@@ -5,7 +5,14 @@
 //!
 //! Nothing from the SDK is copied: the headers are included from `$STEAMWORKS_SDK/public` and
 //! `steam_api64.lib` (`libsteam_api.so`) is linked from `$STEAMWORKS_SDK/redistributable_bin`.
-//! The redistributable library itself goes beside the game from the SDK, under Valve's terms.
+//! The redistributable library itself goes beside the game from the SDK, under Valve's terms
+//! (`ackee package` copies it for a game with `[platform] steam_app_id`).
+//!
+//! Built and run against SDK 1.65 with MSVC. The SDK's headers are included as external headers
+//! with their warnings off, so the shim's own code builds at `/W4`. On Windows `steam_api64.dll`
+//! is delay-loaded: the shim loads without it and its init says it is missing, where an import
+//! would have failed the load with "module not found". On Linux the shim finds
+//! `libsteam_api.so` beside itself through `$ORIGIN`.
 
 use std::env;
 use std::path::PathBuf;
@@ -51,28 +58,27 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .cpp(true)
-        .std("c++17")
+        .std("c++20")
         .file("src/shim.cpp")
         .include("include")
-        .include(&include)
-        .warnings(false);
+        .warnings(true);
     if target_env == "msvc" {
-        build.flag("/EHsc").flag("/utf-8");
-    }
-    // SDK 1.65 replaced ISteamUtils::IsSteamRunningOnSteamDeck with IsRunningOnSteamHardware;
-    // the shim asks whichever the SDK has.
-    let utils =
-        std::fs::read_to_string(include.join("steam").join("isteamutils.h")).unwrap_or_default();
-    if utils.contains("IsRunningOnSteamHardware") {
-        build.define("ACKEE_STEAM_HARDWARE_TYPE", None);
+        build
+            .flag("/EHsc")
+            .flag("/utf-8")
+            .flag("/external:W0")
+            .flag(format!("/external:I{}", include.display()));
+    } else {
+        build.flag("-isystem").flag(include.display().to_string());
     }
     build.compile("ackee_steam_shim");
     println!("cargo::rustc-link-search=native={}", lib_path.display());
     println!("cargo::rustc-link-lib={lib}");
-    // On Linux the shim finds Valve's libsteam_api.so beside itself, where `ackee package` puts
-    // both, rather than on the system's library path (Windows looks beside the executable).
-    if target_os == "linux" {
-        println!("cargo::rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN");
+    if target_os == "windows" {
+        println!("cargo::rustc-link-arg=/DELAYLOAD:steam_api64.dll");
+        println!("cargo::rustc-link-lib=delayimp");
+    } else {
+        println!("cargo::rustc-link-arg=-Wl,-rpath,$ORIGIN");
     }
     println!("cargo::rustc-cfg=ackee_steam_sdk");
 }

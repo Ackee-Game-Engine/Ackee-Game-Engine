@@ -23,7 +23,8 @@
 #                 or with --bless replaces it
 #   determinism  physics snapshot/restore and the deterministic world hash (debug and
 #                 release), and the player built with deterministic physics
-#   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect
+#   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect, then
+#                 Tree Borrows on ackee_core
 #   book          mdBook build
 #   doc           rustdoc for the workspace with warnings as errors (broken intra-doc links)
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
@@ -486,6 +487,10 @@ step_dlss() {
 step_miri() {
     RUSTUP_TOOLCHAIN=nightly MIRIFLAGS=-Zmiri-strict-provenance \
         cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect
+    # The tracking allocator (Phase 47b, ADR 0085's amendment) under Miri's other model too:
+    # each model refused a different part of the header it used to keep.
+    RUSTUP_TOOLCHAIN=nightly MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" \
+        cargo miri test -p ackee_core
 }
 
 step_book() {

@@ -249,3 +249,13 @@ pub(crate) fn weather_field_enum() -> std::sync::Arc<ackee_reflect::EnumDesc> {
             .collect(),
     })
 }
+
+// ----- ABI 1.49 (Phase 53): the drops on the lens ----------------------------------------------
+
+pub(crate) unsafe extern "C" fn weather_lens_drops_set(host: *mut c_void, enabled: bool) {
+    with_weather(host, (), |api, world| api.set_lens_drops(world, enabled));
+}
+
+pub(crate) unsafe extern "C" fn weather_lens_drops_get(host: *mut c_void) -> bool {
+    with_weather(host, false, |api, world| api.lens_drops(world))
+}

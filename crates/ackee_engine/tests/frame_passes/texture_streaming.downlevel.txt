@@ -1,0 +1,12 @@
+# tier Downlevel, ray query false, mesh shaders false, mega geometry false, gpu driven false
+shadow cascades [record shadows] reads () writes (cascade shadow maps)
+spot and point shadows [record shadows] reads () writes (spot and point shadow maps)
+atmosphere [record gi and fog] reads () writes (sky tables)
+depth and motion [record pre-pass] reads () writes (scene depth, motion vectors, normals and roughness, scatter albedo)
+hair depth and motion [record pre-pass] reads (scene depth) writes (scene depth, motion vectors, normals and roughness, scatter albedo)
+ambient occlusion [record pre-pass] reads (scene depth) writes (ambient occlusion)
+forward pass [record forward] reads (cascade shadow maps, spot and point shadow maps, light clusters, sky tables, ambient occlusion) writes (hdr scene, ackee depth)
+hair cards [record forward] reads (hdr scene) writes (hdr scene, ackee depth)
+temporal anti-aliasing [record post] reads (hdr scene, scene depth, motion vectors) writes (hdr scene)
+post-processing [record output] reads (hdr scene) writes (output)
+ui [record ui] reads () writes (output)

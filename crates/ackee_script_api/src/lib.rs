@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 44;
+pub const ACKEE_API_VERSION_MINOR: u32 = 50;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -178,9 +178,113 @@ pub const ACKEE_STAYING_CONNECTED_MINOR: u32 = 42;
 /// The first minor version with destruction and soft bodies, [`AckeeApi::destruction_damage_at`]
 /// to [`AckeeApi::soft_body_set_compliance`] (Phase 62).
 pub const ACKEE_DESTRUCTION_MINOR: u32 = 43;
+/// The first minor version with crowds and post effects, [`AckeeApi::vat_member_count`] to
+/// [`AckeeApi::post_effect_enable`] (Phase 63).
+pub const ACKEE_RENDER_EXTRAS_MINOR: u32 = 44;
+/// The first minor version with synths, [`AckeeApi::synth_play`] to
+/// [`AckeeApi::synth_playing`] (Phase 64).
+pub const ACKEE_SYNTH_MINOR: u32 = 45;
+/// The first minor version with full-body IK, [`AckeeApi::fbik_set_effector`] to
+/// [`AckeeApi::fbik_effector_error`] (Phase 65).
+pub const ACKEE_FULL_BODY_MINOR: u32 = 46;
+/// The first minor version with required components and observers,
+/// [`AckeeApi::component_require`] to [`AckeeApi::event_trigger`] (Phase 66).
+pub const ACKEE_REACTIVITY_MINOR: u32 = 47;
+/// [`AckeeApi::observer_add`]: the observer is called when the component `subject` is added to
+/// an entity that did not have it.
+pub const ACKEE_OBSERVE_ADDED: u32 = 0;
+/// When the component `subject` changes (or is replaced) on an entity that already had it.
+pub const ACKEE_OBSERVE_CHANGED: u32 = 1;
+/// When the component `subject` is about to be removed, or its entity despawned.
+pub const ACKEE_OBSERVE_REMOVED: u32 = 2;
+/// When the event `subject` is triggered on an entity ([`AckeeApi::event_trigger`]).
+pub const ACKEE_OBSERVE_EVENT: u32 = 3;
+/// The first minor version with the agents of walking crowds, [`AckeeApi::crowd_agent_count`]
+/// to [`AckeeApi::crowd_agent`] (Phase 67).
+pub const ACKEE_CROWD_AGENTS_MINOR: u32 = 48;
+/// The first minor version with host migration switched from gameplay,
+/// [`AckeeApi::net_set_host_migration`] and [`AckeeApi::net_host_migration`] (Phase 61).
+pub const ACKEE_HOST_MIGRATION_MINOR: u32 = 49;
+/// The first minor version with [`AckeeApi::platform_services_reason`] (Phase 44).
+pub const ACKEE_SERVICES_REASON_MINOR: u32 = 49;
+/// The first minor version with [`AckeeApi::save_delete`] (Phase 44).
+pub const ACKEE_SAVE_DELETE_MINOR: u32 = 49;
+/// The first minor version with [`AckeeApi::sky_image_weight`] and
+/// [`AckeeApi::sky_night_set`] (Phase 50).
+pub const ACKEE_SKY_NIGHT_MINOR: u32 = 49;
+/// The first minor version with the equalisers, [`AckeeApi::audio_bus_eq_set`] and
+/// [`AckeeApi::sound_eq_set`] (Phase 40a).
+pub const ACKEE_EQ_MINOR: u32 = 49;
+/// An equaliser's first band: a low shelf.
+pub const ACKEE_EQ_LOW_SHELF: u32 = 0;
+/// Its second: a peak.
+pub const ACKEE_EQ_PEAK: u32 = 1;
+/// Its third: a high shelf.
+pub const ACKEE_EQ_HIGH_SHELF: u32 = 2;
+/// The first minor version with the lens drops switched from gameplay,
+/// [`AckeeApi::weather_lens_drops_set`] and [`AckeeApi::weather_lens_drops_get`] (Phase 53).
+pub const ACKEE_LENS_DROPS_MINOR: u32 = 49;
+/// The first minor version with an action's bindings read and set,
+/// [`AckeeApi::input_bindings_get`] and [`AckeeApi::input_bindings_set`] (Phase 54).
+pub const ACKEE_BINDINGS_MINOR: u32 = 49;
+/// [`AckeeBinding::kind`]: a key of the keyboard.
+pub const ACKEE_BINDING_KEY: u32 = 0;
+/// A mouse button.
+pub const ACKEE_BINDING_MOUSE: u32 = 1;
+/// The mouse wheel turned one way.
+pub const ACKEE_BINDING_WHEEL: u32 = 2;
+/// A button of the player's pad.
+pub const ACKEE_BINDING_PAD_BUTTON: u32 = 3;
+/// An axis of the player's pad pushed one way past a threshold.
+pub const ACKEE_BINDING_PAD_AXIS: u32 = 4;
+/// [`AckeeBinding::code`] of a wheel binding: the wheel turned away from the player.
+pub const ACKEE_WHEEL_UP: u32 = 0;
+pub const ACKEE_WHEEL_DOWN: u32 = 1;
+/// A tilting wheel's or a touchpad's sideways scroll.
+pub const ACKEE_WHEEL_LEFT: u32 = 2;
+pub const ACKEE_WHEEL_RIGHT: u32 = 3;
+/// [`AckeeBinding::direction`] of a pad axis binding: pushed towards +1.
+pub const ACKEE_AXIS_POSITIVE: u32 = 0;
+/// Pushed towards -1.
+pub const ACKEE_AXIS_NEGATIVE: u32 = 1;
+/// The first minor version with [`AckeeApi::ui_accessible`] and
+/// [`AckeeApi::ui_world_canvas_depth_test`] (Phase 59).
+pub const ACKEE_ACCESSIBLE_MINOR: u32 = 49;
+/// [`AckeeApi::ui_accessible`]'s roles: text that is read and not used.
+pub const ACKEE_ROLE_LABEL: u32 = 0;
+/// A button.
+pub const ACKEE_ROLE_BUTTON: u32 = 1;
+/// A switch, on or off (a check box).
+pub const ACKEE_ROLE_TOGGLE: u32 = 2;
+/// A slider.
+pub const ACKEE_ROLE_SLIDER: u32 = 3;
+/// An item of a list.
+pub const ACKEE_ROLE_LIST_ITEM: u32 = 4;
+/// A tab.
+pub const ACKEE_ROLE_TAB: u32 = 5;
+/// A field the player types into.
+pub const ACKEE_ROLE_TEXT_FIELD: u32 = 6;
+/// A choice stepped through one option at a time (a combo box).
+pub const ACKEE_ROLE_CYCLE: u32 = 7;
+/// The first minor version with a crowd's distance bands set and read,
+/// [`AckeeApi::crowd_bands_set`] and [`AckeeApi::crowd_bands_get`] (Phase 67c).
+pub const ACKEE_CROWD_BANDS_MINOR: u32 = 49;
+/// The first minor version with impostors set and cleared from gameplay,
+/// [`AckeeApi::impostor_set`] and [`AckeeApi::impostor_clear`] (Phase 51g).
+pub const ACKEE_IMPOSTOR_MINOR: u32 = 49;
+/// The first minor version with an entity's particles counted and hashed,
+/// [`AckeeApi::particle_count`] and [`AckeeApi::particle_state_hash`] (Phase 41).
+pub const ACKEE_PARTICLE_STATE_MINOR: u32 = 49;
+/// The first minor version whose component extension table says what a component requires
+/// ([`AckeeComponentExt::requirements`], Phase 66a).
+pub const ACKEE_REQUIREMENTS_MINOR: u32 = 49;
 /// The first minor version with DLC, [`AckeeApi::dlc_owned`], [`AckeeApi::store_open`] and
 /// [`AckeeApi::dlc_take_installed`] (Phase 44f).
-pub const ACKEE_DLC_MINOR: u32 = 44;
+pub const ACKEE_DLC_MINOR: u32 = 50;
+/// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
+pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
+/// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
+pub const ACKEE_NO_MEMBER: u32 = u32::MAX;
 /// [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
 /// threshold, and a moment after.
 pub const ACKEE_TALK_VOICE_ACTIVITY: u32 = 0;
@@ -1170,6 +1274,19 @@ pub struct AckeeComponentExt {
     /// is at least [`ACKEE_COMPONENT_FLAGS_MINOR`], so older modules keep their behaviour
     /// without knowing this field exists.
     pub flags: u32,
+
+    // ----- ABI 1.49 -------------------------------------------------------------------------
+    /// How many components this component requires ([`AckeeComponentExt::requirements`]).
+    /// Read only when the module's `abi_minor` is at least [`ACKEE_REQUIREMENTS_MINOR`] and
+    /// `component_ext_size` reaches past `requirements`.
+    pub requirement_count: u32,
+    /// `sizeof(AckeeRequirementInfo)` as built by the module.
+    pub requirement_size: u32,
+    /// The components this one requires, in the order they are added, or null. The host
+    /// resolves the names once every module of a load has registered its components (a name
+    /// none has yet waits for a later load), and the requirements end when the module is
+    /// unloaded; a hot reload reads them again.
+    pub requirements: *const AckeeRequirementInfo,
 }
 
 /// Engine functions available to modules. Append-only; see the crate docs.
@@ -3836,6 +3953,410 @@ pub struct AckeeApi {
     ) -> bool,
 
     // ----- ABI 1.44 -------------------------------------------------------------------------
+    // Rendering extras (Phase 63): the members of a crowd drawn from vertex animation textures,
+    // and the parameters of the game's own post effects. A member plays on by the fixed step;
+    // a post effect is named by its file's stem and its parameters by the names its
+    // `*.post.ron` gives them.
+    /// How many members a crowd has; 0 for an entity that is not one.
+    pub vat_member_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// A member of a crowd. False for an entity that is not one, or a member past the end.
+    pub vat_member: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        member: u32,
+        out: *mut AckeeVatMember,
+    ) -> bool,
+    /// Replaces a member. False for an entity that is not a crowd, a member past the end or a
+    /// clip it does not have.
+    pub vat_set_member: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        member: u32,
+        value: *const AckeeVatMember,
+    ) -> bool,
+    /// Adds a member; its index, or [`ACKEE_NO_MEMBER`].
+    pub vat_add_member: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        value: *const AckeeVatMember,
+    ) -> u32,
+    /// Plays a clip by name on a member, from `time` seconds at `speed` times its rate.
+    pub vat_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        member: u32,
+        clip: *const c_char,
+        clip_length: usize,
+        time: f32,
+        speed: f32,
+    ) -> bool,
+    /// Sets a post effect's parameter from the next frame on. False where there is no such
+    /// effect or parameter.
+    pub post_effect_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        effect: *const c_char,
+        effect_length: usize,
+        parameter: *const c_char,
+        parameter_length: usize,
+        x: f32,
+        y: f32,
+        z: f32,
+        w: f32,
+    ) -> bool,
+    /// Reads a post effect's parameter into `out` (four floats).
+    pub post_effect_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        effect: *const c_char,
+        effect_length: usize,
+        parameter: *const c_char,
+        parameter_length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Turns a post effect on or off. False where there is no such effect.
+    pub post_effect_enable: unsafe extern "C" fn(
+        host: *mut c_void,
+        effect: *const c_char,
+        effect_length: usize,
+        enabled: bool,
+    ) -> bool,
+
+    // ----- ABI 1.45 -------------------------------------------------------------------------
+    // Synths (Phase 64): `*.synth.ron` graphs played on the audio thread. A synth is named by
+    // the handle its play call returned; its parameters and triggers by the names its graph
+    // gives them. What gameplay does to one reaches it at the start of its next block, and is
+    // in the run's report.
+    /// Starts a synth heard everywhere at once. Its handle, or 0 for a graph that does not
+    /// build.
+    pub synth_play: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        path_length: usize,
+        volume: f32,
+    ) -> u32,
+    /// Starts a synth heard from a point in the world.
+    pub synth_play_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        path_length: usize,
+        position: *const AckeeVec3,
+        volume: f32,
+    ) -> u32,
+    /// Sets a parameter by name. False for a synth or parameter that is not there.
+    pub synth_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        synth: u32,
+        parameter: *const c_char,
+        parameter_length: usize,
+        value: f32,
+    ) -> bool,
+    /// A parameter as gameplay last set it (its default before that).
+    pub synth_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        synth: u32,
+        parameter: *const c_char,
+        parameter_length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Fires a trigger by name.
+    pub synth_trigger: unsafe extern "C" fn(
+        host: *mut c_void,
+        synth: u32,
+        trigger: *const c_char,
+        trigger_length: usize,
+    ) -> bool,
+    /// Moves where a synth is heard from.
+    pub synth_set_position:
+        unsafe extern "C" fn(host: *mut c_void, synth: u32, position: *const AckeeVec3) -> bool,
+    /// Fades a synth out over `seconds` and ends it.
+    pub synth_stop: unsafe extern "C" fn(host: *mut c_void, synth: u32, seconds: f32) -> bool,
+    /// Whether a synth is playing: started and not stopped.
+    pub synth_playing: unsafe extern "C" fn(host: *mut c_void, synth: u32) -> bool,
+
+    // ----- ABI 1.46 -------------------------------------------------------------------------
+    // Full-body IK (Phase 65): a humanoid's whole body reaching for targets, solved on the fixed
+    // tick after the animation graph and after the rig's limb targets, look-ats and feet, so an
+    // effector's joint ends where it says. The effectors are `hips`, `head`, `left_hand`,
+    // `right_hand`, `left_foot` and `right_foot`; their positions and rotations are in world
+    // space and converted into the character's space every fixed tick, so a character walking
+    // past a handle keeps reaching for the handle.
+    /// Pulls an effector towards a world-space position, and towards a world-space rotation
+    /// when `rotation` is not null (null keeps the joint's rotation). `weight` is how much of
+    /// the way there it goes; zero releases it. False for an entity whose skeleton is not a
+    /// humanoid with a rig, an effector that is not one of the six, and a null `position`.
+    pub fbik_set_effector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+        position: *const AckeeVec3,
+        rotation: *const AckeeQuat,
+        weight: f32,
+    ) -> bool,
+    /// Holds an effector's joint where the animation puts it, by `weight`, while the rest of the
+    /// body reaches.
+    pub fbik_pin_effector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+        weight: f32,
+    ) -> bool,
+    /// Releases an effector, so the animation alone decides where its joint is again.
+    pub fbik_clear_effector: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+    ) -> bool,
+    /// How stiff a joint is, 0 to 1, and how far it may turn from the animation, in degrees
+    /// (180 is no limit). False for a joint the solver does not know.
+    pub fbik_set_joint: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        joint: *const c_char,
+        joint_length: usize,
+        stiffness: f32,
+        max_degrees: f32,
+    ) -> bool,
+    /// How much of the gap a hand cannot reach the body closes by moving the hips
+    /// (`body_pull`) and by leaning the spine (`lean`), each 0 to 1.
+    pub fbik_set_body: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        body_pull: f32,
+        lean: f32,
+    ) -> bool,
+    /// How far an effector ended from its target at the last solve, in metres. False when it
+    /// has not been solved.
+    pub fbik_effector_error: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        effector: *const c_char,
+        effector_length: usize,
+        out: *mut f32,
+    ) -> bool,
+
+    // ----- ABI 1.47 -------------------------------------------------------------------------
+    // Reactivity (Phase 66): components that bring the components they need, and observers
+    // called when a component is added, changed or removed, or an event is triggered on an
+    // entity. Components are named as gameplay names them elsewhere: a module's component
+    // `module.Type` (or a short name only one module uses), or an engine component by its name
+    // (`Transform`, `PointLight`). An observer is a function of a script component taking one
+    // entity, the one the trigger happened to; the host calls it at the start of its next
+    // update or fixed update after the trigger, in the order the triggers happened and, for
+    // one trigger, in the order the observers were added. Added, changed and event triggers are
+    // seen at the end of the stage they happen in, and removals at once, but every call waits
+    // for that next update: by the time a removal's observer runs, the component, or the whole
+    // entity if it was despawned, is gone. A changed observer is not called for its own writes.
+    /// From now on, whenever `component` is added to an entity that lacks `required`, a
+    /// `required` with its defaults is added too, at once, before anything else sees the
+    /// entity. False for a name the host does not know, an engine component it cannot add with
+    /// its defaults as `required`, and a component requiring itself.
+    pub component_require: unsafe extern "C" fn(
+        host: *mut c_void,
+        component: *const c_char,
+        component_length: usize,
+        required: *const c_char,
+        required_length: usize,
+    ) -> bool,
+    /// Calls the function `function` of the script component `component` on `observer` with
+    /// the entity a trigger happened to, each time it happens: `kind` is one of the
+    /// `ACKEE_OBSERVE_*` constants and `subject` the component (added, changed, removed) or the
+    /// event (event) it watches. Returns the observer's id, or 0 when refused: a dead
+    /// `observer` or one without the component, a function that does not take one entity, an
+    /// unknown kind, or an unknown or empty subject. The observer ends with
+    /// [`AckeeApi::observer_remove`], or when its entity is despawned.
+    pub observer_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        observer: AckeeEntity,
+        component: *const c_char,
+        component_length: usize,
+        function: *const c_char,
+        function_length: usize,
+        kind: u32,
+        subject: *const c_char,
+        subject_length: usize,
+    ) -> u32,
+    /// Ends an observer; calls it has already queued are dropped. False for an id that is not
+    /// an observer.
+    pub observer_remove: unsafe extern "C" fn(host: *mut c_void, id: u32) -> bool,
+    /// Triggers the event `event` on `entity`, for the event observers of that name at the end
+    /// of the stage. False for a dead entity or an empty name.
+    pub event_trigger: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        event: *const c_char,
+        event_length: usize,
+    ) -> bool,
+
+    // ----- ABI 1.48 -------------------------------------------------------------------------
+    // Crowd agents (Phase 67): the agents of a crowd that walks (a VAT crowd whose scene
+    // section has a `walk`), each with a goal it steers to around the others and the blocked
+    // ground. Positions and goals are relative to the crowd's entity and on its ground
+    // plane: a call ignores the y it is given and answers with y 0. An agent is named by its
+    // id, which is its own until it is removed; a freed id is reused, lowest first, by the next
+    // agent added. A removed agent's member stays standing where it was.
+    /// How many agents a walking crowd has; 0 for an entity that is not one.
+    pub crowd_agent_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// How many of a walking crowd's agents have arrived at their goals; 0 for an entity that
+    /// is not one.
+    pub crowd_arrived_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// Adds an agent at `position` walking to `goal`, drawn as a new member; its id, or
+    /// [`ACKEE_NO_CROWD_AGENT`] for an entity that is not a walking crowd.
+    pub crowd_agent_add: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        position: *const AckeeVec3,
+        goal: *const AckeeVec3,
+    ) -> u32,
+    /// Removes an agent. False for an entity that is not a walking crowd, or an id that is not
+    /// one of its agents.
+    pub crowd_agent_remove:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, agent: u32) -> bool,
+    /// Gives an agent a new goal; it walks again even if it had arrived. False for an entity
+    /// that is not a walking crowd, or an id that is not one of its agents.
+    pub crowd_agent_set_goal: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        agent: u32,
+        goal: *const AckeeVec3,
+    ) -> bool,
+    /// An agent of a walking crowd. False for an entity that is not one, or an id that is not
+    /// one of its agents.
+    pub crowd_agent: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        agent: u32,
+        out: *mut AckeeCrowdAgent,
+    ) -> bool,
+
+    // ----- ABI 1.49 -------------------------------------------------------------------------
+    // What the phases since 1.44 left for a call (the follow-ups of Phases 40a, 41, 44, 50,
+    // 51g, 53, 54, 59, 61 and 67c), and, in the component extension table, the components a
+    // component requires (Phase 66a, `AckeeComponentExt::requirements`).
+    /// Switches host migration for the relay sessions joined from now on (`[net]
+    /// host_migration`), and for the running relay client session where it can come back
+    /// (joined with a rejoin grace). The setting is kept either way; returns whether a running
+    /// session took it.
+    pub net_set_host_migration: unsafe extern "C" fn(host: *mut c_void, on: bool) -> bool,
+    /// Whether host migration is on for relay sessions.
+    pub net_host_migration: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// Why the store's services (Steam, or any other) are off, for a game's menu to show:
+    /// written as `text_get` writes, the full length returned; 0 when they are on.
+    pub platform_services_reason:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Deletes a save slot, its backup and its copy in the store's cloud storage, at once.
+    /// Whether there was anything to delete; false for an empty name.
+    pub save_delete:
+        unsafe extern "C" fn(host: *mut c_void, slot: *const c_char, slot_length: usize) -> bool,
+    /// How much of the scene's sky image is shown under the computed sky, 0 to 1 (the scene's
+    /// `image_sky_weight`, which render volumes may still override), at the end of the frame.
+    pub sky_image_weight: unsafe extern "C" fn(host: *mut c_void, weight: f32),
+    /// The night over the computed sky, at the end of the frame: the Milky Way's brightness
+    /// (0 to 4, 0 for none) and whether the moon is drawn lit by its phase rather than as a
+    /// flat disc. Nothing for a scene without a computed sky.
+    pub sky_night_set: unsafe extern "C" fn(host: *mut c_void, milky_way: f32, moon_phase: bool),
+    /// Eases one band of a bus's equaliser (`ACKEE_EQ_LOW_SHELF`, `_PEAK`, `_HIGH_SHELF`) to
+    /// a frequency (20 to 20,000 Hz), a gain (-24 to 24 dB) and a Q (0.1 to 10) over `time`
+    /// seconds, at the end of the frame; the bus's filters stay as they are.
+    /// [`ACKEE_ERROR`] for a bus or band there isn't and a value that is not finite.
+    pub audio_bus_eq_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        bus_index: u32,
+        band: u32,
+        freq_hz: f32,
+        gain_db: f32,
+        q: f32,
+        time: f32,
+    ) -> AckeeStatus,
+    /// The same for a looping sound or a container's voice, by its handle, under whatever
+    /// occlusion does to it. [`ACKEE_ERROR`] for handle 0 too.
+    pub sound_eq_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        sound: u32,
+        band: u32,
+        freq_hz: f32,
+        gain_db: f32,
+        q: f32,
+        time: f32,
+    ) -> AckeeStatus,
+    /// Lets the weather's drops run down the camera's lens, or stops them (they are on until
+    /// this says otherwise, where the scene's sky events ask for them).
+    pub weather_lens_drops_set: unsafe extern "C" fn(host: *mut c_void, enabled: bool),
+    /// Whether the lens drops are on.
+    pub weather_lens_drops_get: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// An action's bindings as the player has them (their own, or the input map's), in a
+    /// context or, for an empty context, the map's own actions; up to `capacity` of them
+    /// written to `out`. Returns how many there are: 0 for an action there isn't.
+    pub input_bindings_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        context: *const c_char,
+        context_length: usize,
+        action: *const c_char,
+        action_length: usize,
+        out: *mut AckeeBinding,
+        capacity: u32,
+    ) -> u32,
+    /// Gives an action the player's own bindings, every one of `count`, kept with their other
+    /// bindings beside the settings (no bindings unbinds it). False for an empty action and a
+    /// binding there isn't (an unknown kind or code, a threshold not between 0 and 1).
+    pub input_bindings_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        context: *const c_char,
+        context_length: usize,
+        action: *const c_char,
+        action_length: usize,
+        bindings: *const AckeeBinding,
+        count: u32,
+    ) -> bool,
+    /// Tells a screen reader about a widget drawn this frame: its role (`ACKEE_ROLE_*`), the
+    /// label it reads, and whether it has the focus. The widget kits call it for every widget.
+    pub ui_accessible: unsafe extern "C" fn(
+        host: *mut c_void,
+        role: u32,
+        label: *const c_char,
+        label_length: usize,
+        focused: bool,
+    ),
+    /// Whether an entity's world canvas is hidden by what is in front of it (true) or drawn
+    /// over the scene. False for an entity without one.
+    pub ui_world_canvas_depth_test:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, depth_test: bool) -> bool,
+    /// A crowd's distance bands: where its members start moving on every second and every
+    /// fourth baked frame, and past which nobody is drawn (0 for never). False for an entity
+    /// that is not a crowd, and bands that are not finite or not in order.
+    pub crowd_bands_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        bands: *const AckeeCrowdBands,
+    ) -> bool,
+    /// A crowd's distance bands; a crowd whose scene gave none answers `FLT_MAX` for the near
+    /// and mid distances (every member plays every frame at any distance). False for an entity
+    /// that is not a crowd.
+    pub crowd_bands_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeCrowdBands,
+    ) -> bool,
+    /// Draws an entity's model as an octahedral impostor past a distance, baked from the
+    /// model when the renderer next can; one it had is replaced. False for a dead entity and
+    /// an impostor whose numbers are not finite or whose frames or resolution are 0.
+    pub impostor_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        impostor: *const AckeeImpostor,
+    ) -> bool,
+    /// Draws an entity's model whole again at every distance. False when it had no impostor.
+    pub impostor_clear: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// How many particles an entity's emitter and its sub-emitters have alive; 0 for an entity
+    /// without one.
+    pub particle_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// A hash of an entity's particles (each one's id, age, place and velocity, and whether it
+    /// stuck), as the game report hashes an emitter's; for comparing two runs. 0 for an entity
+    /// without an emitter.
+    pub particle_state_hash: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+
+    // ----- ABI 1.50 -------------------------------------------------------------------------
     // DLC (Phase 44f): what the player owns of the game's DLC, the store's page for one, and
     // one bought while the game runs. `ACKEE_FAKE_DLC=<id>,<id>` makes `dlc_owned` true for
     // those app ids on any backend and `store_open` succeed without a store. The DLC asked
@@ -3847,6 +4368,94 @@ pub struct AckeeApi {
     pub store_open: unsafe extern "C" fn(host: *mut c_void, app_id: u32, add_to_cart: bool) -> bool,
     /// A DLC that finished installing since the last call, one at a time; 0 for none.
     pub dlc_take_installed: unsafe extern "C" fn(host: *mut c_void) -> u32,
+}
+
+/// One binding of an input action (ABI 1.49).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeBinding {
+    /// `ACKEE_BINDING_*`.
+    pub kind: u32,
+    /// A key's `ACKEE_KEY_*` (`ACKEE_KEY_UNKNOWN` for a key the ABI has no code for), a mouse
+    /// button's `ACKEE_MOUSE_*`, the wheel's `ACKEE_WHEEL_*`, a pad button's
+    /// `ACKEE_PAD_BUTTON_*` or a pad axis's `ACKEE_PAD_AXIS_*`.
+    pub code: u32,
+    /// A pad axis's way, `ACKEE_AXIS_POSITIVE` or `ACKEE_AXIS_NEGATIVE`; otherwise 0.
+    pub direction: u32,
+    /// How far a pad axis is pushed before the binding is down, 0 to 1; otherwise 0.
+    pub threshold: f32,
+}
+
+/// A crowd's distance bands (ABI 1.49), in metres from the camera.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCrowdBands {
+    /// Within it members play every baked frame. (Not `near`, which Windows' headers take.)
+    pub near_distance: f32,
+    /// Within it every second frame, past it every fourth; at least `near_distance`.
+    pub mid_distance: f32,
+    /// Past it nobody is drawn; 0 for never.
+    pub cull_distance: f32,
+}
+
+/// An entity's impostor (ABI 1.49): what a scene's `impostor` section says.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeImpostor {
+    /// Metres from the camera past which the impostor is drawn.
+    pub distance: f32,
+    /// Metres over which the model dithers out as the impostor dithers in.
+    pub fade: f32,
+    /// Views across the octahedron's side.
+    pub frames: u32,
+    /// Texels across each view.
+    pub resolution: u32,
+    /// 1 for views from above only (things standing on the ground), 0 for all round.
+    pub hemisphere: u32,
+    /// 1 when the impostor casts shadows past its distance.
+    pub shadows: u32,
+}
+
+/// A component a component requires (ABI 1.49), in [`AckeeComponentExt::requirements`]: added
+/// with its defaults whenever the component is added to an entity without it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeRequirementInfo {
+    /// Named as [`AckeeApi::component_require`] names it: `module.Type`, a short name only
+    /// one module uses (the declaring module's own first), or an engine component's name.
+    pub required: AckeeStr,
+}
+
+/// An agent of a walking crowd (ABI 1.48). Positions are relative to the crowd's entity, on
+/// its ground plane (y is 0).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCrowdAgent {
+    pub position: AckeeVec3,
+    /// Metres per second.
+    pub velocity: AckeeVec3,
+    pub goal: AckeeVec3,
+    /// 1 once the agent has arrived at its goal, else 0.
+    pub arrived: u32,
+    /// How far it is from the camera, which sets how often it steers: 0 near, 1 mid, 2 far.
+    pub band: u32,
+}
+
+/// A member of a crowd (ABI 1.44).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeVatMember {
+    /// Relative to the crowd's entity.
+    pub position: AckeeVec3,
+    /// About +Y, radians.
+    pub yaw: f32,
+    pub scale: f32,
+    /// Index into the crowd's clips, in the order its `*.vat.ron` lists them.
+    pub clip: u32,
+    /// Seconds into the clip.
+    pub time: f32,
+    /// 1 at the clip's own rate.
+    pub speed: f32,
 }
 
 /// How broken a destructible is (ABI 1.43).
@@ -4386,12 +4995,19 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeModuleExt, test_count) == 48);
     assert!(size_of::<AckeeModuleExt>() == 64);
     assert!(size_of::<AckeeTestInfo>() == 40);
-    // 80 through ABI 1.8; the 1.9 `flags` field and its padding add 8.
-    assert!(size_of::<AckeeComponentExt>() == 88);
+    // 80 through ABI 1.8; the 1.9 `flags` field and its padding add 8 (88 through 1.48), and
+    // the 1.49 requirements 16 more.
+    assert!(size_of::<AckeeComponentExt>() == 104);
     // A 1.4–1.6 module's entries end where the 1.7 callbacks begin.
     assert!(std::mem::offset_of!(AckeeComponentExt, on_rep_notify) == 56);
     // A 1.7–1.8 module's entries end where `flags` begins.
     assert!(std::mem::offset_of!(AckeeComponentExt, flags) == 80);
+    // A 1.9–1.48 module's entries are 88 bytes, the last four of them padding where 1.49's
+    // `requirement_count` is: the host reads it only from a 1.49 module.
+    assert!(std::mem::offset_of!(AckeeComponentExt, requirement_count) == 84);
+    assert!(std::mem::offset_of!(AckeeComponentExt, requirement_size) == 88);
+    assert!(std::mem::offset_of!(AckeeComponentExt, requirements) == 96);
+    assert!(size_of::<AckeeRequirementInfo>() == 16);
     assert!(size_of::<AckeeFieldExt>() == 88);
     assert!(size_of::<AckeeValue>() == 24);
     assert!(size_of::<AckeeString>() == 16);
@@ -4436,9 +5052,27 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, voice_set_mode) == ACKEE_API_1_41_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_41_SIZE + 10 * 8);
     assert!(std::mem::offset_of!(AckeeApi, destruction_damage_at) == ACKEE_API_1_42_SIZE);
-    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_42_SIZE + 8 * 8);
-    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_43_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_43_SIZE + 3 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, vat_member_count) == ACKEE_API_1_42_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, vat_member_count) == ACKEE_API_1_43_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_43_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, synth_play) == ACKEE_API_1_44_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_44_SIZE + 8 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, fbik_set_effector) == ACKEE_API_1_45_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_45_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, component_require) == ACKEE_API_1_46_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, crowd_agent_count) == ACKEE_API_1_46_SIZE + 4 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, crowd_agent_count) == ACKEE_API_1_47_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, net_set_host_migration) == ACKEE_API_1_47_SIZE + 6 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, net_set_host_migration) == ACKEE_API_1_48_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_48_SIZE + 20 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_49_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_49_SIZE + 3 * 8);
+    assert!(size_of::<AckeeBinding>() == 16);
+    assert!(size_of::<AckeeCrowdBands>() == 12);
+    assert!(size_of::<AckeeImpostor>() == 24);
+    assert!(size_of::<AckeeCrowdAgent>() == 44);
+    assert!(std::mem::offset_of!(AckeeCrowdAgent, arrived) == 36);
+    assert!(size_of::<AckeeVatMember>() == 32);
     assert!(size_of::<AckeeDestructibleState>() == 16);
     assert!(size_of::<AckeeConnectionEvent>() == 12);
     assert!(size_of::<AckeePlayerInfo>() == 12);
@@ -4566,6 +5200,30 @@ pub const ACKEE_API_1_42_SIZE: usize = 2952;
 /// The size of [`AckeeApi`] as ABI 1.43 laid it out, which is where the 1.44 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_43_SIZE: usize = 3016;
+
+/// The size of [`AckeeApi`] as ABI 1.44 laid it out, which is where the 1.45 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_44_SIZE: usize = 3080;
+
+/// The size of [`AckeeApi`] as ABI 1.45 laid it out, which is where the 1.46 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_45_SIZE: usize = 3144;
+
+/// The size of [`AckeeApi`] as ABI 1.46 laid it out, which is where the 1.47 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_46_SIZE: usize = 3192;
+
+/// The size of [`AckeeApi`] as ABI 1.47 laid it out, which is where the 1.48 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_47_SIZE: usize = 3224;
+
+/// The size of [`AckeeApi`] as ABI 1.48 laid it out, which is where the 1.49 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_48_SIZE: usize = 3272;
+
+/// The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_49_SIZE: usize = 3432;
 
 #[cfg(test)]
 mod tests {

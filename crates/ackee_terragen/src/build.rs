@@ -24,7 +24,7 @@ pub enum Hashes {
     /// The tiles must hash as the manifest records (all-zero hashes are filled in): what the
     /// cook and the player use, so a terrain built on one machine is the one built on another.
     Check,
-    /// The manifest takes the new hashes (`ackee terrain generate`, the editor).
+    /// The manifest takes the new hashes (`ackee terrain build`, the editor).
     Update,
 }
 
@@ -88,7 +88,7 @@ pub fn build_tiles(
             if asset.manifest.hashes[index] != recorded[index] {
                 return Err(format!(
                     "`{}`: tile ({x}, {z}) built from the stack hashes {:016x}, but the manifest records {:016x}; \
-                     the stack's files changed since the manifest was written (run `ackee terrain generate` to update it)",
+                     the stack's files changed since the manifest was written (run `ackee terrain build` on it to rebuild the tiles and record their hashes)",
                     manifest_path.display(),
                     asset.manifest.hashes[index],
                     recorded[index]

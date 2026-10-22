@@ -595,15 +595,62 @@ impl NavQuery {
             k += 1;
         }
         let (a, b, d) = (c[0], c[k + 1], c[k + 2]);
-        let mut u = rng.next_f32();
-        let mut v = rng.next_f32();
-        if u + v > 1.0 {
-            u = 1.0 - u;
-            v = 1.0 - v;
+        // A polygon the circle reaches can reach beyond it: a few tries for a point inside,
+        // then the polygon's nearest point to the centre, which the circle holds.
+        let inside = |p: Vec3| {
+            let (dx, dz) = (p.x - center.x, p.z - center.z);
+            dx * dx + dz * dz <= r2
+        };
+        for _ in 0..RANDOM_POINT_TRIES {
+            let mut u = rng.next_f32();
+            let mut v = rng.next_f32();
+            if u + v > 1.0 {
+                u = 1.0 - u;
+                v = 1.0 - v;
+            }
+            let p = a + (b - a) * u + (d - a) * v;
+            if inside(p) {
+                return Some(Vec3::new(p.x, mesh.poly_height(r, p.x, p.z), p.z));
+            }
         }
-        let p = a + (b - a) * u + (d - a) * v;
+        let p = nearest_in_polygon(&c, center);
         Some(Vec3::new(p.x, mesh.poly_height(r, p.x, p.z), p.z))
     }
+}
+
+/// How many points [`NavQuery::random_point`] tries in its polygon before taking the nearest.
+const RANDOM_POINT_TRIES: usize = 8;
+
+/// The point of a convex polygon (`corners` in order, on the ground) nearest `to`, in x and z.
+fn nearest_in_polygon(corners: &[Vec3], to: Vec3) -> Vec3 {
+    let n = corners.len();
+    let side = |i: usize| {
+        let (a, b) = (corners[i], corners[(i + 1) % n]);
+        (b.x - a.x) * (to.z - a.z) - (b.z - a.z) * (to.x - a.x)
+    };
+    let sides: Vec<f32> = (0..n).map(side).collect();
+    if sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0) {
+        return Vec3::new(to.x, 0.0, to.z);
+    }
+    let mut best = corners[0];
+    let mut best_d2 = f32::INFINITY;
+    for i in 0..n {
+        let (a, b) = (corners[i], corners[(i + 1) % n]);
+        let (ex, ez) = (b.x - a.x, b.z - a.z);
+        let len2 = ex * ex + ez * ez;
+        let t = if len2 > 0.0 {
+            (((to.x - a.x) * ex + (to.z - a.z) * ez) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p = Vec3::new(a.x + ex * t, 0.0, a.z + ez * t);
+        let d2 = (p.x - to.x).powi(2) + (p.z - to.z).powi(2);
+        if d2 < best_d2 {
+            best = p;
+            best_d2 = d2;
+        }
+    }
+    best
 }
 
 /// Appends a corner, folding it into the previous one when they are the same place.

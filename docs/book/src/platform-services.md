@@ -23,29 +23,42 @@ steam_app_id = 480
 **Steam** goes through `ackee_steam`, a small C shim loaded at run time, as DLSS goes through
 `ackee_ngx` ([ADR 0082](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0082-platform-services.md)).
 Nothing of Valve's is in the engine or its repository: the shim is built where `STEAMWORKS_SDK`
-names the Steamworks SDK (`cargo build -p ackee_steam`), and Valve's `steam_api64.dll`
-(`libsteam_api.so`) goes beside the game from the SDK, under Valve's terms. A game without the
-shim, without Valve's library, or started while Steam is not running runs on the null backend,
-and the log says which of those it was. The shim and the engine speak an interface number (2
-since DLC, [ADR 0098](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0098-dlc.md)):
-a shim built from an older engine is refused, with the reason, rather than called for what it
-lacks, so rebuild `ackee_steam` with the engine. It is built against Steamworks SDK 1.65; it
-asks for the Deck the way the SDK in hand does, so earlier SDKs are meant to build too.
+names the Steamworks SDK (1.65 or later; `cargo build --release -p ackee_steam`), and Valve's
+`steam_api64.dll` (`libsteam_api.so`) goes beside the game from the SDK, under Valve's terms. A
+game without the shim, without Valve's library, or started while Steam is not running runs on
+the null backend, and the log says which of those it was:
 
-**Packaging for Steam.** Build the shim beside the tools you package with, then package; for a
-game with a `steam_app_id`, `ackee package` puts `ackee_steam.dll` and Valve's `steam_api64.dll`
-(`libackee_steam.so` and `libsteam_api.so` on Linux, where the shim finds Valve's library beside
-itself through an rpath of `$ORIGIN`) beside the executable:
-
-```sh
-export STEAMWORKS_SDK=/path/to/steamworks/sdk     # the folder with public/steam/steam_api.h
-cargo build --release -p ackee_cli -p ackee_player -p ackee_steam
-target/release/ackee package my_game              # "with Steam (ackee_steam.dll, steam_api64.dll)"
+```text
+INFO ackee_engine::platform_services: no platform services services=NullServices { reason: Some("Steam did not start: Steam is not running (Steamworks: ...)") }
 ```
 
-The shim is taken from `ACKEE_STEAM_DIR` or beside `ackee`, Valve's library from the SDK's
-`redistributable_bin`. Without `STEAMWORKS_SDK`, or with only the stub shim, the package has
-neither and `ackee package` says so: the game runs, without Steam.
+The shim and the engine speak an interface number (3 since DLC,
+[ADR 0103](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0103-dlc.md)):
+a shim built from an older engine is refused, with the reason, rather than called for what it
+lacks, so rebuild `ackee_steam` with the engine.
+
+### Shipping on Steam
+
+`ackee package` puts the shim and Valve's library beside the game when `ackee.toml` has a
+`steam_app_id`, and never otherwise; it says so:
+
+```text
+  with Steam (ackee_steam.dll, steam_api64.dll)
+```
+
+The shim comes from beside `ackee` (or `ACKEE_STEAM_DIR`), Valve's library from beside the shim
+or from `$STEAMWORKS_SDK/redistributable_bin`. When either is missing the game is packaged
+without them, and `ackee package` says why. Valve's library is the only file of the SDK a game
+carries; Valve's terms let it ship with your game, and as we read them ask for no notice
+beside it.
+
+No `steam_appid.txt` is written: Valve asks that it not ship, and the shim tells Steamworks the
+app id itself, so a packaged game started from its folder on a developer's machine finds Steam
+too. Steam must be running and signed in. Valve's public test app, Spacewar (`480`), works for
+trying a game before it has an app id of its own.
+
+The shim needs the Visual C++ runtime (`msvcp140.dll`, `vcruntime140_1.dll`) from the same
+redistributable the player itself needs; list it among the game's Steam redistributables.
 
 ## The run's record
 
@@ -77,12 +90,12 @@ Pause the game while the overlay is up: the store draws over it and takes the in
 
 ## DLC
 
-| Rust | C++ | ABI 1.44 |
+| Rust | C++ | ABI 1.50 |
 |---|---|---|
 | `ctx.dlc_owned(app_id)` | `dlc_owned(app_id)` | `dlc_owned` |
 | `ctx.open_store(app_id, add_to_cart)` | `open_store(app_id, add_to_cart)` | `store_open` |
 | `ctx.take_dlc_installed()` | `take_dlc_installed()` | `dlc_take_installed` |
-| `ctx.has_dlc()` | `has_dlc()` | (the host is 1.44 or newer) |
+| `ctx.has_dlc()` | `has_dlc()` | (the host is 1.50 or newer) |
 
 A DLC is named by its own app id, as the store knows it. `dlc_owned` is whether the player owns
 it and has it installed (Steam's `BIsDlcInstalled`); without a store -- `ackee run`, a headless
@@ -143,6 +156,13 @@ A save slot that is written is also written to the player's cloud storage, as
 `saves/<slot file>`. When the game starts, each cloud save the save directory does not have is
 fetched into it, so a game saved on another machine is there to load.
 
+Deleting a save deletes its cloud copy too: `delete_save(slot)` (ABI 1.49) removes the slot, its
+backup and its copy in the store's cloud storage at once. A slot deleted only on disk would be
+fetched back from the cloud at the next start.
+
+When the store is off -- no Steam app id, Steam not running -- `platform_services_reason()`
+(ABI 1.49) says why, for a menu to show; it answers nothing while a store is there.
+
 ## Lobbies and the relay
 
 | Rust | C++ |
@@ -160,3 +180,10 @@ others call `join_over_relay` and connect to it. Underneath, the session is the 
 
 An invite accepted in the store's overlay while the game runs arrives through
 `take_lobby_invite`: join that lobby, then `join_over_relay`.
+
+With `[net] rejoin_grace` (on by default) a client that loses the host reconnects to it over the
+relay and takes its seat back; with `[net] host_migration = true` as well, when the host quits,
+the client with the lowest id takes over on its own relay id and the others follow it
+([Networking](networking.md) describes both). Steam picks the lobby's new owner itself, and
+need not pick the new host: a client Steam made the owner points the lobby at the new host and
+hands it the lobby, so players who join later find the game.

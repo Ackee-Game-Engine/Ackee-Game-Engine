@@ -53,6 +53,25 @@ struct Download {
     asset: LibraryAsset,
     resolution: String,
     receiver: Receiver<Result<Downloaded, String>>,
+    /// Only to look at (an HDRI's 360° preview): kept in the cache, not imported.
+    preview: bool,
+}
+
+/// An HDRI opened in the 360° preview (Phase 50g), from the download cache.
+pub struct SkyPreview {
+    /// The result it is of, by `key_of`.
+    key: String,
+    sky: ackee_engine::asset::sky::CookedSky,
+    generation: u64,
+    view: crate::sky::Panorama,
+}
+
+impl std::fmt::Debug for SkyPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SkyPreview")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The Library tab's state.
@@ -84,6 +103,8 @@ pub struct LibraryPanel {
     pub set_sky: bool,
     /// The last asset imported, for placing again or making the sky afterwards.
     pub last: Option<LibraryImport>,
+    /// An HDRI opened in the 360° preview.
+    pub sky_preview: Option<SkyPreview>,
 }
 
 impl Default for LibraryPanel {
@@ -107,6 +128,7 @@ impl Default for LibraryPanel {
             place_model: true,
             set_sky: false,
             last: None,
+            sky_preview: None,
         }
     }
 }
@@ -264,7 +286,13 @@ impl LibraryPanel {
         }
     }
 
-    fn start_download(&mut self, asset: LibraryAsset, resolution: String, ctx: &egui::Context) {
+    fn start_download(
+        &mut self,
+        asset: LibraryAsset,
+        resolution: String,
+        ctx: &egui::Context,
+        preview: bool,
+    ) {
         let Some(fetch) = self.fetch.clone() else {
             return;
         };
@@ -293,6 +321,7 @@ impl LibraryPanel {
             asset,
             resolution,
             receiver,
+            preview,
         });
     }
 }
@@ -669,7 +698,34 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, asset: &
         );
     });
     if start && let Some(resolution) = panel.resolution.clone() {
-        panel.start_download(asset.clone(), resolution, ui.ctx());
+        panel.start_download(asset.clone(), resolution, ui.ctx(), false);
+    }
+
+    // An HDRI looked round before it is imported (Phase 50g): the smallest file, into the
+    // cache only, drawn as the sky it would be.
+    if asset.kind == LibraryKind::Hdri {
+        let key = key_of(asset);
+        let open = panel.sky_preview.as_ref().is_some_and(|p| p.key == key);
+        if !open
+            && ui
+                .add_enabled(!busy, egui::Button::new("360° Preview"))
+                .on_hover_text("Download the smallest file into the cache and look round it")
+                .clicked()
+            && let Some(smallest) = asset.resolutions.first().cloned()
+        {
+            panel.start_download(asset.clone(), smallest, ui.ctx(), true);
+        }
+        if let Some(preview) = panel.sky_preview.as_mut().filter(|p| p.key == key) {
+            let width = ui.available_width().min(DETAILS_WIDTH);
+            let generation = preview.generation;
+            preview.view.show(
+                ui,
+                &key,
+                &preview.sky,
+                generation,
+                egui::vec2(width, width * 0.5),
+            );
+        }
     }
 
     // What the last import made, to use again.
@@ -736,6 +792,41 @@ pub fn finish_download(editor: &mut Editor, state: &mut UiState) {
             return;
         }
     };
+    if download.preview {
+        // Drawn from the cache as a plain sky; nothing is imported.
+        let file = downloaded
+            .files
+            .iter()
+            .find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("hdr")))
+            .map(|f| downloaded.dir.join(f));
+        let Some(file) = file else {
+            state.library.status = Some(("The download holds no .hdr".into(), true));
+            return;
+        };
+        match ackee_engine::asset::load_sky(&file) {
+            Ok(sky) => {
+                let generation = state
+                    .library
+                    .sky_preview
+                    .as_ref()
+                    .map_or(0, |p| p.generation + 1);
+                state.library.sky_preview = Some(SkyPreview {
+                    key: key_of(&download.asset),
+                    sky,
+                    generation,
+                    view: Default::default(),
+                });
+                state.library.status = Some((
+                    format!("{}: drag the preview to look round", download.asset.name),
+                    false,
+                ));
+            }
+            Err(error) => {
+                state.library.status = Some((format!("Cannot preview it: {error}"), true));
+            }
+        }
+        return;
+    }
     let into = crate::import::content_folder(editor, state);
     let options = LibraryImportOptions {
         place_at: state.library.place_model.then(|| editor.placement_point()),

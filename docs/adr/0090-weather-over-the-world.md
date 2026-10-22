@@ -29,6 +29,21 @@ The base fields are still what presets set, saves write and the wire carries. Wh
 no volume, storm or climate it never sets a local sample, so a scene of presets alone reads and
 hashes exactly as before; the local sample is in the hash only when present.
 
+### The ground has the weather where it lies
+
+The camera's sample alone could not make a hill snow while the shore below it rains: the
+surface grid stepped every cell with it (amended 2026-10-10, after the audit). Where the field
+varies, each cell of the grid now has its own weather, sampled at the ground's height under it
+(the camera's where there is no terrain) through `WeatherMap::sampler`, which works out the
+base weather and the climate's clock and season once a tick so each point costs its height, the
+volumes and the storms. A cell is sampled when the window takes it in and again with its band of
+rows, the same sixteen-band sweep that re-reads the ground, so a tick samples a sixteenth of the
+window and the ground follows the field a quarter of a second behind. A scene whose field does
+not vary steps the grid with the camera's weather exactly as before, and the grid's hash is
+unchanged for it. The precipitation drawn round the camera is the camera's region's kind (its
+falling kind at its temperature), so walking up into a cold volume turns the rain to snow
+around the player.
+
 ### Storms are the replicated state
 
 A storm is born (from an entity, a forecast or gameplay), drifts with the field's wind at its
@@ -62,10 +77,23 @@ the parameter table.
 Rainbows, cirrus, a horizon band and lens drops are one full-screen pass over the sky pixels and
 one over the frame, fed by a world resource. They do not touch the shared frame uniform or the
 cloud march, so every existing cloud screenshot is unchanged with the new section left out.
+Lens drops are a camera effect a game switches off at run time (`LensDrops`, a world resource
+outside every hash, save and message); the gameplay call for it is ABI 1.49's.
 
 ## Consequences
 
 - A scene opts into each part by naming it; one that names none is unchanged.
 - The seasons sample gains a cold hilltop and a squall line; its weather hash changes by design.
+  The hilltop's volume first started thirty metres up, above a hill that tops out a little over
+  twenty, so it never covered the ground; it now starts at eighteen. The squall first sat 1.6 km
+  out to sea in the west with the run's winds blowing west, so it never came near; it is now
+  born to the north-east and the storm's wind carries it across the island and off it within
+  the run. Both changed the seasons parity report (2026-10-10).
 - Not built: the Full-tier wind texture, mud tracks, snow on meshes and drifts, a ploughable
   snow heightfield, the forecast timeline and the map drawn over the viewport.
+
+## Addendum: the lens drops from gameplay (ABI 1.49, 2026-10-11)
+
+`weather_lens_drops_set(enabled)` and `weather_lens_drops_get()` reach `LensDrops` through the
+weather bridge. They are the camera's, not the simulation's, so any machine may switch them, and
+they stay outside every hash, save and message.

@@ -194,9 +194,20 @@ pub fn bake_tile(
     tx: i32,
     tz: i32,
 ) -> NavTile {
+    let hf = rasterize_tile(input, triangles, agent, settings, tx, tz);
+    finish_tile(hf, input, triangles, agent, settings, tx, tz)
+}
+
+/// The box a tile's heightfield covers for an agent (its border included) and how many
+/// columns it has a side.
+pub fn tile_bounds(
+    agent: &AgentType,
+    settings: &BakeSettings,
+    tx: i32,
+    tz: i32,
+) -> (Vec3, Vec3, i32) {
     let cells = AgentCells::of(agent, settings);
     let cs = settings.cell_size;
-    let ch = settings.cell_height;
     let ts = settings.tile_size.max(1) as i32;
     let border = cells.border;
     let gx0 = tx * ts;
@@ -212,7 +223,47 @@ pub fn bake_tile(
         settings.bounds_max.y,
         cell_to_world(settings.bounds_min.z, gz0 + ts + border, cs),
     );
-    let mut hf = Heightfield::new(width, width, bmin, bmax, cs, ch);
+    (bmin, bmax, width)
+}
+
+/// A triangle's area for an agent: its own, or none where it is steeper than the agent climbs.
+pub fn triangle_area(input: &NavInput, t: u32, walkable_cos: f32) -> u8 {
+    let tri = input.triangles[t as usize];
+    let v = [
+        input.vertices[tri[0] as usize],
+        input.vertices[tri[1] as usize],
+        input.vertices[tri[2] as usize],
+    ];
+    let n = (v[1] - v[0]).cross(v[2] - v[0]);
+    let len = n.length();
+    let mut area = input.areas.get(t as usize).copied().unwrap_or(AREA_NULL);
+    if len <= 0.0 || n.y.abs() < walkable_cos * len {
+        area = AREA_NULL;
+    }
+    area
+}
+
+/// The first stage of a tile's bake: its triangles rasterized into an empty heightfield, the
+/// spans of each column merged. The GPU does this stage too (`crate::gpu`), to the same
+/// spans.
+pub fn rasterize_tile(
+    input: &NavInput,
+    triangles: &[u32],
+    agent: &AgentType,
+    settings: &BakeSettings,
+    tx: i32,
+    tz: i32,
+) -> Heightfield {
+    let cells = AgentCells::of(agent, settings);
+    let (bmin, bmax, width) = tile_bounds(agent, settings, tx, tz);
+    let mut hf = Heightfield::new(
+        width,
+        width,
+        bmin,
+        bmax,
+        settings.cell_size,
+        settings.cell_height,
+    );
     let walkable_cos = det_cos_degrees(agent.max_slope);
     for &t in triangles {
         let tri = input.triangles[t as usize];
@@ -221,14 +272,31 @@ pub fn bake_tile(
             input.vertices[tri[1] as usize],
             input.vertices[tri[2] as usize],
         ];
-        let n = (v[1] - v[0]).cross(v[2] - v[0]);
-        let len = n.length();
-        let mut area = input.areas.get(t as usize).copied().unwrap_or(AREA_NULL);
-        if len <= 0.0 || n.y.abs() < walkable_cos * len {
-            area = AREA_NULL;
-        }
+        let area = triangle_area(input, t, walkable_cos);
         hf.rasterize_triangle(v, area, cells.climb.max(0) as u32);
     }
+    hf
+}
+
+/// The rest of a tile's bake, from its rasterized heightfield: the filters, the compact
+/// heightfield, regions, contours, polygons, their detail and the ledges.
+pub fn finish_tile(
+    mut hf: Heightfield,
+    input: &NavInput,
+    triangles: &[u32],
+    agent: &AgentType,
+    settings: &BakeSettings,
+    tx: i32,
+    tz: i32,
+) -> NavTile {
+    let cells = AgentCells::of(agent, settings);
+    let cs = settings.cell_size;
+    let ch = settings.cell_height;
+    let ts = settings.tile_size.max(1) as i32;
+    let border = cells.border;
+    let gx0 = tx * ts;
+    let gz0 = tz * ts;
+    let width = ts + 2 * border;
     hf.filter_low_hanging_obstacles(cells.climb as u32);
     hf.filter_ledge_spans(cells.height as u32, cells.climb as u32);
     hf.filter_walkable_low_height(cells.height as u32);

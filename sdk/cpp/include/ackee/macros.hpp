@@ -124,6 +124,19 @@ private:
     [[maybe_unused]] static const ::ackee::detail::TestRegistrar ACKEE_DETAIL_CONCAT(               \
         ackee_test_, __LINE__){#Type, scene, replay, frames}
 
+/// The components a registered component requires (ABI 1.49), added with their defaults whenever
+/// it is added to an entity without them. Use beside `ACKEE_REGISTER`, at namespace scope:
+///
+///     ACKEE_REGISTER(Ward);
+///     ACKEE_REQUIRE(Ward, "Shield", "Transform");
+///
+/// Each is named as `Component::require_component` names one -- this module's own types by their
+/// names first -- and declared in the module, so they hold from the moment it loads until it
+/// unloads. An older engine ignores them.
+#define ACKEE_REQUIRE(Type, ...)                                                                    \
+    [[maybe_unused]] static const ::ackee::detail::RequireRegistrar<Type> ACKEE_DETAIL_CONCAT(      \
+        ackee_require_, __LINE__){__VA_ARGS__}
+
 #define ACKEE_REGISTER(Type, ...)                                                                   \
     [[maybe_unused]] static const ::ackee::detail::Registrar<Type> ACKEE_DETAIL_CONCAT(             \
         ackee_registrar_, __LINE__){::ackee::detail::component_flags(__VA_ARGS__)}

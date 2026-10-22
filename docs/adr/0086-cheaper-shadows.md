@@ -46,7 +46,14 @@ camera instead of from a probe:
   path-for-path agreement; a reference image does not.
 
 The editor's **Show ▸ Path Traced Reference** runs it at a quarter of the viewport, a sample per
-frame, and restarts whenever the camera or the scene changes. It traces what the baker sees:
+frame, and restarts whenever the camera or the scene changes. It is exposed as the viewport is
+(added 2026-10-10; it was fixed at 1.0): the scene's multiplier, the physical camera's
+settings, or the meter's settled value computed from the traced image itself, blended with the
+render volumes around the camera. Exposure is applied after accumulation, so a change of
+exposure alone re-exposes the samples rather than restarting.
+
+48b was built before 48a's measurements because it does not depend on them: it is a debug view,
+and the shadow techniques 48a compares are judged against the renderer's own images. It traces what the baker sees:
 geometry, base colours, emission, lights and sky. That is the diffuse lighting the probes,
 shadows and ambient terms should reproduce, not the specular. `ACKEE_BAKE_SOFTWARE=1` lets the
 GPU baker use a software adapter, so its shaders can be checked on a machine with no GPU.

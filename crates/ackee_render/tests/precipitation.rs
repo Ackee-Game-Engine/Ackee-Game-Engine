@@ -437,6 +437,56 @@ fn the_downlevel_field_follows_the_camera_and_repeats() {
     }
 }
 
+/// The Downlevel tier takes its occlusion map up on a fixed frame, `OCCLUSION_READBACK_FRAMES`
+/// after the one that copied it, and not whenever the driver happens to map the buffer: two
+/// renderers running the same ticks place the same drops on every frame, the one the roof
+/// arrives on included. (Taken as it arrived, D3D12 had the map one frame before Vulkan did.)
+#[test]
+fn the_downlevel_roof_arrives_on_the_same_frame_every_run() {
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let Some(mut renderer) = headless_renderer() else {
+            return;
+        };
+        renderer.set_tier(Tier::Downlevel).unwrap();
+        let world = boxed_scene(&mut renderer, Vec3::ZERO);
+        let frames: Vec<Vec<[f32; 4]>> = (555..=562)
+            .map(|tick| {
+                renderer.set_precipitation(Some(rain(tick)));
+                renderer.render_world(&world).unwrap();
+                renderer
+                    .precipitation_drops()
+                    .iter()
+                    .map(|drop| drop.position_radius)
+                    .collect()
+            })
+            .collect();
+        runs.push(frames);
+    }
+    for (frame, (first, second)) in runs[0].iter().zip(&runs[1]).enumerate() {
+        assert_eq!(
+            first, second,
+            "frame {frame} placed different drops in two runs"
+        );
+    }
+    // And the frames do cover the map's arrival: before it some drop is under the roof, and
+    // by the last none is.
+    let under = |drops: &[[f32; 4]]| {
+        drops
+            .iter()
+            .filter(|[x, y, z, _]| {
+                (0.0..ROOF_WIDTH).contains(x) && z.abs() <= 60.0 && *y < ROOF_Y - 0.2
+            })
+            .count()
+    };
+    assert!(under(&runs[0][0]) > 0, "no map yet on the first frame");
+    assert_eq!(
+        under(runs[0].last().unwrap()),
+        0,
+        "the map is in by the last"
+    );
+}
+
 /// Snow falls too, and falls differently: slower, so a flake is still near where it started
 /// long after a drop would have landed.
 #[test]

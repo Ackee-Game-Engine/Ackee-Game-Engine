@@ -13,7 +13,7 @@
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
 //!               [--out file.facecap.ron]
-//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
+//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -121,13 +121,16 @@ USAGE:
         then on PATH, and an error says where to get it. --cues converts a TSV somebody
         else produced and needs no executable. --blend is the cross-fade into each shape
         in seconds. The duration comes from the WAV header, or the last cue without one.
-    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
+    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
         --cpu (the default) traces on the CPU, the same bytes on every machine; --gpu
         traces the same paths in a compute shader on the best GPU (Vulkan, Direct3D 12 or
         Metal), the same bytes run to run on that GPU and within a small tolerance of the
         CPU's. Prints the time taken and the probes baked a second.
+        --reflections captures the scene's reflection probes that name a `captured` file
+        instead: the scene drawn from each probe's centre into a cube on the GPU, which
+        the Downlevel tier lights a camera inside the probe's box from.
     ackee nav bake [project-dir] [--scene level.ron]
         Bake the navigation of the startup scene (or --scene, relative to the project) for
         every agent type its environment.navigation names, and write <scene>.nav beside it:
@@ -235,7 +238,7 @@ fn cmd_terrain(args: &[String]) -> Result<(), String> {
     };
     let parsed = parse(
         rest,
-        &[],
+        &["--water", "--gpu", "--cpu"],
         &[
             "--out",
             "--seed",
@@ -246,6 +249,13 @@ fn cmd_terrain(args: &[String]) -> Result<(), String> {
             "--range",
             "--splat",
             "--props",
+            "--threshold",
+            "--width",
+            "--depth",
+            "--min-length",
+            "--obstacles",
+            "--terrain",
+            "--node",
         ],
     )?;
     terrain::cmd_terrain(action, &parsed.positional, &parsed.options)
@@ -963,9 +973,16 @@ fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--cpu", "--gpu"], &["--scene"])?;
-    if parsed.has("--cpu") && parsed.has("--gpu") {
-        return Err("`ackee bake` takes --cpu or --gpu, not both".to_owned());
+    let parsed = parse(args, &["--cpu", "--gpu", "--reflections"], &["--scene"])?;
+    let flags = ["--cpu", "--gpu", "--reflections"]
+        .iter()
+        .filter(|flag| parsed.has(flag))
+        .count();
+    if flags > 1 {
+        return Err("`ackee bake` takes one of --cpu, --gpu and --reflections".to_owned());
+    }
+    if parsed.has("--reflections") {
+        return bake_reflections(&parsed);
     }
     let device = match parsed.has("--gpu") {
         true => ackee_bake::BakeDevice::Gpu,
@@ -1026,6 +1043,45 @@ fn cmd_bake(args: &[String]) -> Result<(), String> {
         started.elapsed().as_secs_f64() * 1000.0,
         traced * 1000.0,
         ackee_bake::format_rate(probes as f64 / traced.max(1e-9)),
+    );
+    Ok(())
+}
+
+/// `ackee bake --reflections`: the scene's reflection probes that name a `captured` file,
+/// drawn from their centres into cubes on the GPU (Phase 50f).
+fn bake_reflections(parsed: &Parsed) -> Result<(), String> {
+    let dir = parsed.project_dir()?;
+    let scene = match parsed.value("--scene") {
+        Some(scene) => dir.join(scene),
+        None => {
+            let project = Project::load(&dir)?;
+            project.scene_path().ok_or_else(|| {
+                format!(
+                    "`{}` has no [game] scene; pass --scene",
+                    project.manifest_path().display()
+                )
+            })?
+        }
+    };
+    let started = std::time::Instant::now();
+    let captured = ackee_engine::reflection_capture::capture_scene_file(&scene)?;
+    if captured.is_empty() {
+        return Err(format!(
+            "`{}` has no reflection probes that name a `captured` file",
+            scene.display()
+        ));
+    }
+    for probe in &captured {
+        println!(
+            "captured the probe at {} -> {}",
+            probe.position,
+            probe.path.display()
+        );
+    }
+    println!(
+        "captured {} reflection probes in {:.0} ms",
+        captured.len(),
+        started.elapsed().as_secs_f64() * 1000.0
     );
     Ok(())
 }
@@ -1166,22 +1222,6 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     if let Some(icon) = &packaged.icon {
         println!("  with the icon {}", icon.display());
     }
-    // A game with a Steam app id runs without Steam when the libraries are missing, which is
-    // worth a note before it is uploaded.
-    if !packaged.steam.is_empty() {
-        let names: Vec<String> = packaged
-            .steam
-            .iter()
-            .filter_map(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .collect();
-        println!("  with Steam ({})", names.join(", "));
-    } else if let Some(why) = &packaged.no_steam {
-        println!(
-            "note: the game has a Steam app id but no Steam libraries were packaged ({why}); \
-             it will run without Steam"
-        );
-    }
     if let Some(symbols) = &packaged.symbols {
         println!(
             "  debug symbols kept in {} (not shipped; upload them for crash reports)",
@@ -1226,6 +1266,15 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
                 package::DLSS_NOTICES
             );
         }
+    }
+    // Steam is the game's choice (`[platform] steam_app_id`): worth a line when its files
+    // travel, and a note when the game asked for it and they could not.
+    if !packaged.steam.is_empty() {
+        println!("  with Steam ({})", package::steam_summary(&packaged.steam));
+    } else if let Some(reason) = &packaged.steam_missing {
+        println!(
+            "note: `ackee.toml` names a Steam app id, but {reason}; the game is packaged without Steam and will run on the null backend"
+        );
     }
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;

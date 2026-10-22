@@ -374,7 +374,7 @@ impl Game {
         self.running = true;
         self.health = MAX_HEALTH;
         self.shield = MAX_SHIELD;
-        self.push_vitals(ctx);
+        self.set_vitals(ctx);
         self.score = 0;
         self.kills = 0;
         self.shots = 0;
@@ -485,7 +485,7 @@ impl Game {
         self.sector = (g(ctx, "sector") as usize).min(SECTORS.len() - 1);
         self.health = g(ctx, "health") as f32;
         self.shield = g(ctx, "shield") as f32;
-        self.push_vitals(ctx);
+        self.set_vitals(ctx);
         self.score = g(ctx, "score") as u32;
         self.kills = g(ctx, "kills") as u32;
         self.shots = g(ctx, "shots") as u32;
@@ -630,8 +630,9 @@ impl Game {
 
     /// Health and shield are the player's attributes (Phase 54b), declared on the Player in the
     /// level: the engine holds them, saves their bases and replicates them. The fields are
-    /// what a frame works on, read from the attributes as it starts and written back as it
-    /// ends; damage writes through at once (`hurt_player`).
+    /// what a frame works on, read from the attributes as it starts. Damage and healing change
+    /// them through gameplay effects (`effects/hit.effect.ron`, `effects/medkit.effect.ron`),
+    /// read back at once; the shield's recharge is written back as the frame ends.
     pub(crate) fn pull_vitals(&mut self, ctx: &Context<'_>) {
         let me = ctx.entity();
         if let Some(health) = ctx.attribute(me, "health") {
@@ -642,9 +643,17 @@ impl Game {
         }
     }
 
-    pub(crate) fn push_vitals(&mut self, ctx: &mut Context<'_>) {
+    /// Puts health and shield where a new run or a loaded save starts them: not damage or
+    /// healing, which go through effects, but the attributes' starting values.
+    pub(crate) fn set_vitals(&mut self, ctx: &mut Context<'_>) {
         let me = ctx.entity();
         ctx.set_attribute_base(me, "health", self.health);
+        self.push_vitals(ctx);
+    }
+
+    /// The shield's recharge, written back as the frame ends, and the tag it gives.
+    pub(crate) fn push_vitals(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
         ctx.set_attribute_base(me, "shield", self.shield);
         // A shield that is up is a tag other code can ask about.
         if self.shield > 0.0 {
@@ -789,5 +798,10 @@ impl Game {
 
 ackee::module!(
     "breachline_rust",
-    [Game, tests::StartsAtTheMenu, tests::ClearsTheRing]
+    [
+        Game,
+        tests::StartsAtTheMenu,
+        tests::ClearsTheRing,
+        tests::RebindsOnTheContext
+    ]
 );

@@ -26,7 +26,7 @@ mod edition;
 ///     cache: Vec<u8>, // not reflected
 /// }
 /// ```
-#[proc_macro_derive(Component, attributes(property, event, component))]
+#[proc_macro_derive(Component, attributes(property, event, component, require))]
 pub fn derive_component(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_component(&input)
@@ -437,6 +437,38 @@ fn expand_component(input: &DeriveInput) -> syn::Result<TokenStream2> {
         })?;
     }
 
+    // `#[require(Other, "Transform")]` on the type (ABI 1.49): the components it requires, a
+    // type by its name (its last path segment) or any component by a string.
+    let mut requires = Vec::new();
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("require")) {
+        let names = attr.parse_args_with(Punctuated::<Expr, Token![,]>::parse_terminated)?;
+        for name in names {
+            let text = match &name {
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(text),
+                    ..
+                }) => text.value(),
+                Expr::Path(path) => match path.path.segments.last() {
+                    Some(segment) => segment.ident.to_string(),
+                    None => return Err(syn::Error::new_spanned(&name, "expected a type's name")),
+                },
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        &name,
+                        "expected a component type or a component's name as a string",
+                    ));
+                }
+            };
+            if text.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    &name,
+                    "a required component needs a name",
+                ));
+            }
+            requires.push(text);
+        }
+    }
+
     Ok(quote! {
         impl ::ackee::Component for #name {
             const NAME: &'static ::core::ffi::CStr = #type_name;
@@ -444,6 +476,7 @@ fn expand_component(input: &DeriveInput) -> syn::Result<TokenStream2> {
             const FIELD_EXTS: &'static [::ackee::__private::FieldExt] = &[#(#exts),*];
             const EVENTS: &'static [::ackee::__private::EventEntry] = &[#(#events),*];
             const PARALLEL: bool = #parallel;
+            const REQUIRES: &'static [&'static str] = &[#(#requires),*];
             fn register_types(types: &mut ::ackee::__private::TypeRegistry) {
                 #(<#field_types as ::ackee::Property>::register_types(types);)*
                 #(<#event_types as ::ackee::FunctionArg<'static>>::register_types(types);)*

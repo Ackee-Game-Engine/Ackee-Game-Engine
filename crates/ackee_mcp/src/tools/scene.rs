@@ -107,6 +107,9 @@ pub const SECTIONS: &[&str] = &[
     "world_canvas",
     "destructible",
     "soft_body",
+    "lens_flare",
+    "vat_crowd",
+    "impostor",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[
@@ -386,7 +389,7 @@ pub const TOOLS: &[ToolDesc] = &[
             Param::optional(
                 "rotation",
                 VEC3,
-                "Euler angles in degrees, as the scene file writes them: [x, y, z] applied                  Y, then X, then Z",
+                "Euler angles in degrees, as the scene file writes them: [x, y, z] applied Y, then X, then Z",
             ),
             Param::optional("scale", VEC3, "Scale along each axis"),
             Param::optional("world", ParamType::Bool, "Read the values as world space"),
@@ -1590,6 +1593,8 @@ fn environment_fields() -> Vec<String> {
     let probe = EnvironmentDesc {
         skybox: Some("probe".into()),
         sky_intensity: 2.0,
+        image_sky_weight: 0.5,
+        star_catalogue: Some("probe".into()),
         exposure: 2.0,
         exposure_mode: Some(ExposureModeDesc::Physical),
         bloom_threshold: 2.0,
@@ -1635,6 +1640,7 @@ fn environment_fields() -> Vec<String> {
         floating_origin: Some(ackee_engine::scene::format::FloatingOriginDesc::default()),
         physics_2d: Some(Default::default()),
         ambient_2d: Some([0.2; 3]),
+        post_effects: vec!["probe.post.ron".into()],
         seed: 1,
     };
     serde_json::to_value(&probe)

@@ -1,5 +1,6 @@
-//! Terrain brushes in the viewport: the brush outline on the ground under the pointer, and
-//! dabs while the left button is held.
+//! Terrain brushes in the viewport: the brush outline on the ground under the pointer (and, on
+//! the tier that draws decals, a ring projected onto the ground), and dabs while the left
+//! button is held.
 
 use ackee_editor_core::terrain::BrushTool;
 use ackee_editor_core::{Editor, PlayState};
@@ -17,6 +18,22 @@ pub fn viewport(
     painter: &egui::Painter,
     rect: Rect,
     hovered: bool,
+) -> bool {
+    let mut shown = None;
+    let has = brush(ui, editor, state, painter, rect, hovered, &mut shown);
+    editor.show_terrain_brush(shown);
+    has
+}
+
+#[allow(clippy::too_many_arguments)]
+fn brush(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    painter: &egui::Painter,
+    rect: Rect,
+    hovered: bool,
+    shown: &mut Option<(ackee_engine::core::math::Vec3, f32)>,
 ) -> bool {
     if !state.terrain.active || editor.state() != PlayState::Editing || state.navigation.is_some() {
         return false;
@@ -41,6 +58,7 @@ pub fn viewport(
         return true;
     }
     let brush = state.terrain.brush;
+    *shown = Some((point, brush.radius));
     for line in editor.terrain_brush_lines(entity, &brush, point) {
         if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
             painter.line_segment([p, q], gizmo_stroke(line.shape));

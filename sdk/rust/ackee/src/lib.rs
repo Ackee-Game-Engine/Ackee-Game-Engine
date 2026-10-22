@@ -45,10 +45,12 @@ mod audio;
 mod characters;
 mod connection;
 mod context;
+mod crowd_agents;
 mod debug;
 mod destruction;
 mod display;
 pub mod ease;
+mod full_body;
 mod functions;
 mod gameplay;
 mod hierarchy;
@@ -63,12 +65,15 @@ mod physics;
 mod players;
 mod privacy;
 mod ragdoll;
+mod reactivity;
 mod reflect;
+mod render_extras;
 mod sky;
 mod sound;
 mod storefront;
 mod streaming;
 pub mod strings;
+mod synth;
 mod terrain;
 mod terrain_gen;
 mod text;
@@ -94,15 +99,16 @@ pub use characters::{
 };
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
+pub use crowd_agents::CrowdAgent;
 pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
 pub use functions::OwnedValue;
-pub use gameplay::{SmartSlot, TableCell};
+pub use gameplay::{InputBinding, SmartSlot, TableCell, Wheel};
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
-pub use music::{BusId, Quantize};
+pub use music::{BusId, EqBand, Quantize};
 pub use nav::{NavAgent, NavHit, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
 pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
@@ -110,18 +116,22 @@ pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use players::{PadCapabilities, PadMotion, PlayerEvent, PlayerInfo, TriggerEffect};
 pub use privacy::{Consent, Sharing};
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
+pub use reactivity::Observe;
 pub use reflect::{
     AArray, AString, ArgValue, ArrayElement, AssetPath, FunctionArg, FunctionReturn, Property,
     Value,
 };
+pub use render_extras::{CrowdBands, CrowdMember, Impostor};
 pub use sound::{Rolloff, Spatial};
 pub use streaming::{AddedScene, SceneHandle};
+pub use synth::SynthHandle;
 pub use terrain::TerrainLayer;
 pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
 pub use time::AssetState;
 pub use transform::Transform;
 pub use two_d::Move2d;
+pub use ui::AccessRole;
 pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 pub use weather_map::{PrecipitationKind, Season, SeasonInfo, Storm, StormCell, WeatherSample};
@@ -139,10 +149,10 @@ pub mod prelude {
         CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,
         FootFeatures, FootState, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask,
         LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
-        NetMode, NetOwner, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation, Quat,
-        RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
-        TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState, VehicleWheel,
-        Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
+        NetMode, NetOwner, Observe, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation,
+        Quat, RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
+        SynthHandle, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState,
+        VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
     };
 }
 
@@ -165,6 +175,12 @@ pub trait Component: Default + 'static {
     /// callback that touches a `static`, a global, or another entity's component must not be
     /// flagged — nothing can check that for you.
     const PARALLEL: bool = false;
+    /// `#[require(Other, "Transform")]` (ABI 1.49): the components this one requires, added
+    /// with their defaults whenever it is added to an entity without them. Named as
+    /// [`Context::require_component`] names them -- this module's own types by their names
+    /// first -- and declared in the module, so they hold from the moment it loads until it
+    /// unloads. An older engine ignores them.
+    const REQUIRES: &'static [&'static str] = &[];
     /// Adds the enums and structs the component's properties and events use.
     fn register_types(_types: &mut __private::TypeRegistry) {}
 }
@@ -428,6 +444,7 @@ pub mod __private {
         desc: AckeeModuleDesc,
         _components: Vec<AckeeComponentInfo>,
         _component_exts: Vec<AckeeComponentExt>,
+        _requirements: Vec<Vec<AckeeRequirementInfo>>,
         _types: TypeRegistry,
         _ext: Box<AckeeModuleExt>,
         _tests: Vec<AckeeTestInfo>,
@@ -440,10 +457,12 @@ pub mod __private {
     unsafe impl Sync for ModuleDesc {}
 
     /// One component's entries in the module description.
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone)]
     pub struct ComponentEntry {
         pub info: AckeeComponentInfo,
         pub ext: AckeeComponentExt,
+        /// What `ext.requirements` points into (ABI 1.49).
+        pub requirements: Vec<AckeeRequirementInfo>,
         pub register_types: fn(&mut TypeRegistry),
         pub register_function_types: fn(&mut TypeRegistry),
     }
@@ -457,6 +476,21 @@ pub mod __private {
             let toolchain = concat!(env!("ACKEE_RUSTC_VERSION"), "\0");
             let components: Vec<AckeeComponentInfo> = entries.iter().map(|e| e.info).collect();
             let component_exts: Vec<AckeeComponentExt> = entries.iter().map(|e| e.ext).collect();
+            // The requirement tables the extension entries point into; moving the vectors
+            // keeps their buffers where they are.
+            let requirements: Vec<Vec<AckeeRequirementInfo>> =
+                entries.iter().map(|e| e.requirements.clone()).collect();
+            let component_exts: Vec<AckeeComponentExt> = component_exts
+                .into_iter()
+                .zip(&requirements)
+                .map(|(mut ext, table)| {
+                    ext.requirements = match table.is_empty() {
+                        true => std::ptr::null(),
+                        false => table.as_ptr(),
+                    };
+                    ext
+                })
+                .collect();
             let mut types = TypeRegistry::default();
             for entry in &entries {
                 (entry.register_types)(&mut types);
@@ -491,6 +525,7 @@ pub mod __private {
                 desc,
                 _components: components,
                 _component_exts: component_exts,
+                _requirements: requirements,
                 _types: types,
                 _ext: ext,
                 _tests: Vec::new(),
@@ -572,7 +607,20 @@ pub mod __private {
                 } else {
                     0
                 },
+                requirement_count: T::REQUIRES.len() as u32,
+                requirement_size: size_of::<AckeeRequirementInfo>() as u32,
+                // Set by `ModuleDesc::new`, once the table has its place.
+                requirements: std::ptr::null(),
             },
+            requirements: T::REQUIRES
+                .iter()
+                .map(|name| AckeeRequirementInfo {
+                    required: AckeeStr {
+                        data: name.as_ptr().cast(),
+                        length: name.len(),
+                    },
+                })
+                .collect(),
             register_types: register_component_types::<T>,
             register_function_types: functions.register,
         }

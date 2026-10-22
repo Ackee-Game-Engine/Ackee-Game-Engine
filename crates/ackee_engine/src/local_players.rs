@@ -9,18 +9,19 @@
 //! **A platform's controller layer** (Steam Input, Phase 60b) turns each controller it has into
 //! a pad slot, from the last slot down so gilrs's numbering is not disturbed. Each frame the
 //! slot's actions are read by the input map's names, under the action set named by the topmost
-//! active context (`Default` with none), with the controller's motion; rumble, trigger effects
-//! and haptic pulses asked of the slot go back to the layer. While the layer has controllers the
-//! runner does not read gilrs, which would see the same pads again. A replay plays its recorded
-//! actions instead.
+//! active context (`Default` with none) of the local player playing on that pad, or of the
+//! game's own map for a pad no player has; with the controller's motion. Rumble, trigger
+//! effects and haptic pulses asked of the slot go back to the layer. While the layer has
+//! controllers the runner does not read gilrs, which would see the same pads again. A replay
+//! plays its recorded actions instead.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ackee_ecs::World;
 use ackee_platform::{
-    Input, InputMap, LocalPlayers, MAX_PADS, PadCapabilities, PadFamily, PadMotion, PlayerEvent,
-    TriggerEffect, override_file_name,
+    Input, InputMap, LocalPlayers, MAX_PADS, PadCapabilities, PadFamily, PadMotion, PlayerDevice,
+    PlayerEvent, TriggerEffect, override_file_name,
 };
 use ackee_platform_services::{ControllerKind, Services, TriggerFeel};
 
@@ -70,6 +71,14 @@ fn action_names(map: &InputMap) -> (Vec<String>, Vec<String>) {
     (digital, analog)
 }
 
+/// The action set a map's contexts ask for: its topmost active context's name, `Default` with
+/// none.
+fn action_set(map: &InputMap) -> String {
+    map.active_contexts()
+        .first()
+        .map_or_else(|| "Default".to_owned(), |c| (*c).to_owned())
+}
+
 /// First in the frame, after the platform's services: the layer's controllers into pad slots,
 /// their actions read by the map's names. Nothing while a replay plays.
 pub fn update_platform_controllers(world: &mut World) {
@@ -79,14 +88,25 @@ pub fn update_platform_controllers(world: &mut World) {
     let (digital_names, analog_names, set) = match world.resource::<InputMap>() {
         Some(map) => {
             let (digital, analog) = action_names(map);
-            let set = map
-                .active_contexts()
-                .first()
-                .map_or_else(|| "Default".to_owned(), |c| (*c).to_owned());
-            (digital, analog, set)
+            (digital, analog, action_set(map))
         }
         None => (Vec::new(), Vec::new(), "Default".to_owned()),
     };
+    // A local player's pad follows that player's own contexts, not the game's.
+    let player_sets: BTreeMap<usize, String> = world
+        .resource::<LocalPlayers>()
+        .map(|players| {
+            players
+                .players()
+                .iter()
+                .filter(|p| !p.lost)
+                .filter_map(|p| match p.device {
+                    PlayerDevice::Pad(slot) => Some((slot, action_set(&p.map))),
+                    PlayerDevice::KeyboardMouse => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut known = world
         .remove_resource::<PlatformControllers>()
         .unwrap_or_default();
@@ -114,9 +134,15 @@ pub fn update_platform_controllers(world: &mut World) {
     let mut reads = Vec::new();
     for controller in &controllers {
         let handle = controller.handle;
-        let set_changed = known.sets.get(&handle) != Some(&set);
+        let set = known
+            .slots
+            .iter()
+            .find(|(_, h)| **h == handle)
+            .and_then(|(slot, _)| player_sets.get(slot))
+            .unwrap_or(&set);
+        let set_changed = known.sets.get(&handle) != Some(set);
         if set_changed {
-            layer.activate_action_set(handle, &set);
+            layer.activate_action_set(handle, set);
             known.sets.insert(handle, set.clone());
         }
         let glyphs = if set_changed {

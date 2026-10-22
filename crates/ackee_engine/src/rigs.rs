@@ -23,7 +23,10 @@
 use std::collections::BTreeMap;
 
 use ackee_anim::ik::ModelPose;
-use ackee_anim::{IkTarget, Rig, RigAsset, ToeGround, ik};
+use ackee_anim::{
+    Effector, EffectorGoal, FullBodyRig, Goal, IkTarget, JointSettings, Rig, RigAsset, RigStep,
+    ToeGround, ik,
+};
 use ackee_asset::animation::{JointPose, Skeleton};
 use ackee_core::FixedTime;
 use ackee_core::math::{Mat4, Quat, Vec3};
@@ -144,6 +147,29 @@ pub struct CharacterRig {
     /// The entity's speed along its root motion's direction over the root motion's own speed,
     /// smoothed: what stride warping scales a stride by, before each foot's limits.
     stride_ratio: f32,
+    /// The skeleton's humanoid for full-body IK (Phase 65a), if it is one.
+    pub full_body: Option<FullBodyRig>,
+    /// What gameplay asked of each effector, in world space.
+    effectors: BTreeMap<Effector, WorldEffector>,
+    /// How far each effector ended from its target at the last solve, metres.
+    effector_errors: BTreeMap<Effector, f32>,
+    /// Whether the last full-body solve is written down for the rig debugger (Phase 65c).
+    pub record: bool,
+    last_solve: Option<RigStep>,
+}
+
+/// An effector as gameplay set it: in world space, converted to the character's space each
+/// tick, so a hand on a rail stays on the rail as the character moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum WorldEffector {
+    Target {
+        position: Vec3,
+        rotation: Option<Quat>,
+        weight: f32,
+    },
+    Pin {
+        weight: f32,
+    },
 }
 
 impl Component for CharacterRig {}
@@ -169,7 +195,31 @@ impl CharacterRig {
             world_targets: BTreeMap::new(),
             last_origin: None,
             stride_ratio: 1.0,
+            full_body: None,
+            effectors: BTreeMap::new(),
+            effector_errors: BTreeMap::new(),
+            record: false,
+            last_solve: None,
         }
+    }
+
+    /// What the last full-body solve did, if it was recorded.
+    pub fn last_solve(&self) -> Option<&RigStep> {
+        self.last_solve.as_ref()
+    }
+
+    /// The effectors gameplay has set, by name, with their world-space targets (a pin's is
+    /// `None`) and weights.
+    pub fn effectors(&self) -> Vec<(&'static str, Option<Vec3>, f32)> {
+        self.effectors
+            .iter()
+            .map(|(effector, goal)| match *goal {
+                WorldEffector::Target {
+                    position, weight, ..
+                } => (effector.name(), Some(position), weight),
+                WorldEffector::Pin { weight } => (effector.name(), None, weight),
+            })
+            .collect()
     }
 
     /// What one foot (by its index in the rig) is doing.
@@ -218,8 +268,267 @@ impl CharacterRig {
                 &detected
             }
         };
-        Ok(Some(Self::new(Rig::new(asset, skeleton)?)))
+        let mut rig = Self::new(Rig::new(asset, skeleton)?);
+        rig.full_body = FullBodyRig::detect(skeleton);
+        Ok(Some(rig))
     }
+}
+
+// ----- Full-body IK (Phase 65a) ---------------------------------------------------------
+
+/// The rig debugger asked to record an entity that has no rig yet (Phase 65c): a skinned
+/// humanoid whose full-body rig gameplay attaches with its first effector. That rig records
+/// from the moment it is made, so the solve that attached it is already written down.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RecordRig;
+
+impl Component for RecordRig {}
+
+/// Switches the rig debugger's recording (Phase 65c) on or off for an entity: its animation
+/// graph's rig nodes and its gameplay full-body solve. A skinned humanoid with neither yet --
+/// the character studio's figure before its first reach -- is remembered, and records from
+/// the moment gameplay gives it a rig. False for an entity with no graph, no rig and no
+/// humanoid skeleton.
+pub fn record_rig(world: &mut World, entity: Entity, record: bool) -> bool {
+    let mut found = false;
+    if let Some(graph) = world.get_mut::<crate::animation_graph::AnimationGraph>(entity) {
+        graph.set_record_rig(record);
+        found = true;
+    }
+    if let Some(rig) = world.get_mut::<CharacterRig>(entity) {
+        rig.record = record;
+        found = true;
+    }
+    let humanoid = world
+        .get::<Animator>(entity)
+        .is_some_and(|animator| FullBodyRig::detect(animator.skeleton()).is_some());
+    match record {
+        true if humanoid && !world.has::<CharacterRig>(entity) => {
+            found = world.insert(entity, RecordRig).is_ok() || found;
+        }
+        _ => {
+            world.remove::<RecordRig>(entity);
+        }
+    }
+    found
+}
+
+/// The entity's rig with a full body to solve. A skinned humanoid that was given no rig (a mesh
+/// with an animator and no character file) gets one the first time gameplay asks for an
+/// effector: its full body and nothing else, so its limbs and feet are left as they were.
+fn full_body_rig(world: &mut World, entity: Entity) -> Option<&mut CharacterRig> {
+    if !world.has::<CharacterRig>(entity) {
+        let skeleton = world.get::<Animator>(entity)?.skeleton().clone();
+        let full_body = FullBodyRig::detect(&skeleton)?;
+        let mut rig = CharacterRig::new(Rig::new(&RigAsset::default(), &skeleton).ok()?);
+        rig.full_body = Some(full_body);
+        // Recording asked for before the rig existed starts with it.
+        rig.record = world.remove::<RecordRig>(entity).is_some();
+        world.insert(entity, rig).ok()?;
+        // As for a character that names a rig: the animator samples on the fixed step, before
+        // the rigs correct it, and never at the frame rate, which would drop the correction.
+        if let Some(animator) = world.get_mut::<Animator>(entity) {
+            animator.always_sample = true;
+            animator.fixed_step = true;
+        }
+    }
+    world
+        .get_mut::<CharacterRig>(entity)
+        .filter(|rig| rig.full_body.is_some())
+}
+
+/// Puts an effector (`hips`, `head`, `left_hand`, `right_hand`, `left_foot` or `right_foot`) at
+/// a world-space position, and its joint at a world-space rotation if one is given. `weight`
+/// is how far from the animation towards it; zero releases it. False for an entity whose
+/// skeleton is not a humanoid, or a name that is not an effector.
+pub fn fbik_set_effector(
+    world: &mut World,
+    entity: Entity,
+    effector: &str,
+    position_world: Vec3,
+    rotation_world: Option<Quat>,
+    weight: f32,
+) -> bool {
+    let (Some(effector), Some(rig)) = (Effector::parse(effector), full_body_rig(world, entity))
+    else {
+        return false;
+    };
+    if weight <= 0.0 || !position_world.is_finite() {
+        rig.effectors.remove(&effector);
+        return true;
+    }
+    rig.effectors.insert(
+        effector,
+        WorldEffector::Target {
+            position: position_world,
+            rotation: rotation_world.filter(|q| q.is_finite()),
+            weight: weight.min(1.0),
+        },
+    );
+    true
+}
+
+/// Holds an effector where the animation puts it, so the rest of the body moves around it: a
+/// foot that stays planted while the hands reach.
+pub fn fbik_pin_effector(world: &mut World, entity: Entity, effector: &str, weight: f32) -> bool {
+    let (Some(effector), Some(rig)) = (Effector::parse(effector), full_body_rig(world, entity))
+    else {
+        return false;
+    };
+    if weight <= 0.0 {
+        rig.effectors.remove(&effector);
+    } else {
+        rig.effectors.insert(
+            effector,
+            WorldEffector::Pin {
+                weight: weight.min(1.0),
+            },
+        );
+    }
+    true
+}
+
+/// Releases an effector.
+pub fn fbik_clear_effector(world: &mut World, entity: Entity, effector: &str) -> bool {
+    let (Some(effector), Some(rig)) = (Effector::parse(effector), full_body_rig(world, entity))
+    else {
+        return false;
+    };
+    rig.effectors.remove(&effector);
+    rig.effector_errors.remove(&effector);
+    true
+}
+
+/// Sets a joint's stiffness (0 to 1) and how far it may turn from the animation, in degrees
+/// (180 or more is no limit). False for a joint the skeleton has not got.
+pub fn fbik_set_joint(
+    world: &mut World,
+    entity: Entity,
+    joint: &str,
+    stiffness: f32,
+    max_degrees: f32,
+) -> bool {
+    let index = world
+        .get::<Animator>(entity)
+        .and_then(|animator| animator.skeleton().joint_index(joint));
+    let (Some(index), Some(rig)) = (index, full_body_rig(world, entity)) else {
+        return false;
+    };
+    let Some(full_body) = rig.full_body.as_mut() else {
+        return false;
+    };
+    full_body.joints.insert(
+        index,
+        JointSettings {
+            stiffness: if stiffness.is_finite() {
+                stiffness.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            max_angle: if max_degrees.is_finite() {
+                max_degrees.to_radians().clamp(0.0, std::f32::consts::PI)
+            } else {
+                std::f32::consts::PI
+            },
+        },
+    );
+    true
+}
+
+/// How much of the gap a hand cannot reach the body closes by moving (`body_pull`) and by
+/// leaning (`lean`), each 0 to 1.
+pub fn fbik_set_body(world: &mut World, entity: Entity, body_pull: f32, lean: f32) -> bool {
+    let Some(full_body) = full_body_rig(world, entity).and_then(|rig| rig.full_body.as_mut())
+    else {
+        return false;
+    };
+    let unit = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    full_body.body_pull = unit(body_pull);
+    full_body.lean = unit(lean);
+    true
+}
+
+/// How far an effector ended from its target at the last solve, metres; `None` for one that
+/// has not been solved.
+pub fn fbik_effector_error(world: &World, entity: Entity, effector: &str) -> Option<f32> {
+    let effector = Effector::parse(effector)?;
+    world
+        .get::<CharacterRig>(entity)?
+        .effector_errors
+        .get(&effector)
+        .copied()
+}
+
+/// Solves the full body towards gameplay's effectors, in the character's model space. Returns
+/// whether it ran.
+fn solve_full_body(
+    rig: &mut CharacterRig,
+    skeleton: &Skeleton,
+    pose: &mut [JointPose],
+    matrix: Mat4,
+) -> bool {
+    let Some(full_body) = rig.full_body.as_ref() else {
+        return false;
+    };
+    if rig.effectors.is_empty() {
+        rig.effector_errors.clear();
+        rig.last_solve = None;
+        return false;
+    }
+    let to_model = matrix.inverse();
+    let turn = to_model.to_scale_rotation_translation().1;
+    let goals: BTreeMap<Effector, EffectorGoal> = rig
+        .effectors
+        .iter()
+        .map(|(&effector, goal)| {
+            let goal = match *goal {
+                WorldEffector::Target {
+                    position,
+                    rotation,
+                    weight,
+                } => EffectorGoal::Target(Goal {
+                    position: to_model.transform_point3(position),
+                    rotation: rotation.map(|q| (turn * q).normalize()),
+                    weight,
+                }),
+                WorldEffector::Pin { weight } => EffectorGoal::Pin { weight },
+            };
+            (effector, goal)
+        })
+        .collect();
+    let before = rig.record.then(|| ModelPose::new(skeleton, pose).positions);
+    rig.effector_errors = full_body.solve(skeleton, pose, &goals);
+    rig.last_solve = before.map(|before| {
+        let after = ModelPose::new(skeleton, pose).positions;
+        let effectors = goals
+            .iter()
+            .filter_map(|(&effector, goal)| {
+                let joint = full_body.joint(effector)?;
+                let target = match goal {
+                    EffectorGoal::Target(goal) => {
+                        before[joint].lerp(goal.position, goal.weight.clamp(0.0, 1.0))
+                    }
+                    EffectorGoal::Pin { .. } => before[joint],
+                };
+                Some((after[joint], target))
+            })
+            .collect();
+        RigStep {
+            node: 0,
+            kind: "Full Body IK",
+            before,
+            after,
+            effectors,
+            lines: Vec::new(),
+        }
+    });
+    true
 }
 
 // ----- The gameplay API ------------------------------------------------------------------
@@ -509,10 +818,16 @@ pub fn update_rigs(world: &mut World) {
         let Some(rig) = world.get_mut::<CharacterRig>(input.entity) else {
             continue;
         };
-        if !rig.rig.is_active() {
+        let active = rig.rig.is_active();
+        if active {
+            rig.rig.apply(&skeleton, &mut input.pose, input.world, step);
+        }
+        // The whole body last (Phase 65a), so what gameplay put an effector on ends there
+        // whatever a look-at did to the chest, and a pinned foot holds where the ground put it.
+        let full_body = solve_full_body(rig, &skeleton, &mut input.pose, input.world);
+        if !active && !full_body {
             continue;
         }
-        rig.rig.apply(&skeleton, &mut input.pose, input.world, step);
         solved.push((input.entity, input.pose));
     }
 

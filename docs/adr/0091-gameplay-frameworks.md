@@ -36,7 +36,41 @@ numbered as it lands, so the float result does not depend on how a map was itera
 An effect applied as predicted remembers what it did to bases (an instant effect keeps its undo
 until the server's word comes). Rejecting it removes its modifiers and restores the bases,
 latest change first. This is the shape movement's correction already has, at the level of one
-effect; it does not re-simulate the ticks between.
+effect.
+
+### The engine settles predictions as it corrects movement
+
+A networked client's session keeps the tick it is predicting (`PredictionTick`), and an effect
+gameplay predicts there records it (amended 2026-10-10; before, only gameplay's own
+`settle_effect` ever settled one). When the server's state for a tick arrives:
+
+- on an entity the client predicts, the comparison movement already makes decides: the state
+  agrees, and the effects predicted up to that tick are confirmed; it does not, and every effect
+  predicted there is undone, latest first, the server's state is taken, and the ticks since are
+  played again, which predicts the later ones again;
+- on any other entity, the server's attributes as of that tick answer every effect predicted up
+  to it, applied or not: they are laid over the entity's, the predictions are dropped without
+  undoing anything (an instance the server never applied goes, and the server's replicated values
+  show what is in force), and the instant ones predicted since are done again over them, so a
+  predicted hit stays shown until the server's word on it arrives.
+
+### An amount is an attribute
+
+An effect asset has fixed numbers, and a hit's damage is worked out by the game (the weapon, the
+falloff, the armour). A modifier may name a `magnitude`, an attribute of the target whose value
+its `value` is multiplied by as the effect lands (an attribute-based magnitude). The game sets a
+meta attribute (`incoming_damage`) and applies the effect; the magnitude is read once, so a held
+modifier keeps the amount it landed with. A modifier without one is exactly as it was.
+
+### A table's row type is checked against the struct
+
+A table names the reflected struct its rows are (`row_type`). The cook checks the cells against
+the columns; the struct is known only where modules are loaded, so the check against it happens
+there: the first time gameplay reads the table, the script host compares the columns with the
+struct's fields (a component type, or a struct one of its module's components holds), and a
+column that is not a field, a field with no column, or a type that differs is an error the
+Problems panel lists, once. The table is still read by its columns. MCP's `gameplay.table`
+reports the same.
 
 ### Input contexts are part of the input map
 
@@ -55,10 +89,27 @@ so a despawned user frees its slot without anyone having to remember to release 
 ## Consequences
 
 - Breachline's health, damage and rebinding can move onto these without changing its numbers,
-  because its own rules were the same shape (base plus adds times multiplies).
+  because its own rules were the same shape (base plus adds times multiplies). Its damage and
+  healing are gameplay effects (2026-10-10). Its rebinding is not yet: its controls menu binds
+  two keys an action, applies on Apply and takes a key off whatever had it, which needs gameplay
+  to read and write an action's bindings; ABI 1.37 only rebinds to what was pressed this frame.
+  The calls are ABI 1.49's.
 - Tags in `tags.ron` are checked by logging where they are used, not by refusing to load: a
   typo is visible without stopping a level.
 - Effects and tables are read by path, loaded once and cached; a changed file needs a reload of
   the libraries (the editor's hot reload does it), not of the scene.
 - Replicating tags and attributes rides the existing replication sources; effects in flight are
   server state, and clients see their modifiers through the attributes.
+
+## Addendum: an action's bindings, and Breachline's rebinding (ABI 1.49, 2026-10-11)
+
+`input_bindings_get(context, action, out, capacity)` reads an action's bindings as the player has
+them (their override, or the map's), and `input_bindings_set(context, action, bindings, count)`
+gives it a list of the player's own, saved with the others and recorded with a replay
+(`AckeeBinding`: a key, a mouse button, the wheel, a pad button, or a pad axis with a direction
+and a threshold). Breachline's rebinding moved onto them: its actions are the context `on_foot`,
+gameplay reads them with `action_down` and `action_pressed`, and its controls menu reads each
+action's first two keys or buttons and, on Apply, sets the actions that changed, keeping what it
+does not show (a pad's buttons). Its seven replays, run with the module before and after the move
+on the same engine, report the same, apart from the loose barrels and crates, whose positions
+already differ between two runs of one module in one process.

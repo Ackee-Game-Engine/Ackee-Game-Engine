@@ -87,6 +87,11 @@ pub trait PlatformServices: Send + Sync + Debug {
     }
     /// Once a frame: hears back from the store.
     fn update(&mut self) {}
+    /// Why there is no store, where this backend stands in for one that is off (ABI 1.49's
+    /// `platform_services_reason`); `None` for a store that is there.
+    fn unavailable_reason(&self) -> Option<&str> {
+        None
+    }
 
     // ----- Achievements and stats -----------------------------------------------------------
     /// Unlocks an achievement. Whether the store took it (an unlocked one stays unlocked).
@@ -122,6 +127,10 @@ pub trait PlatformServices: Send + Sync + Debug {
     fn cloud_read(&self, name: &str) -> Option<Vec<u8>>;
     /// The files in it.
     fn cloud_files(&self) -> Vec<String>;
+    /// Deletes a file from it. Whether it was there and is gone.
+    fn cloud_delete(&mut self, _name: &str) -> bool {
+        false
+    }
 
     // ----- The overlay ----------------------------------------------------------------------
     /// Whether the store's overlay is over the game (a game pauses for it).
@@ -168,6 +177,12 @@ pub trait PlatformServices: Send + Sync + Debug {
     fn set_lobby_data(&mut self, _key: &str, _value: &str) -> bool {
         false
     }
+    /// Hands the lobby to the member with this relay id, as its owner (Phase 61): after a host
+    /// migration the store may have given the lobby to a player who is not the new host, and
+    /// that player passes it on so the host owns it again. Whether the store did.
+    fn hand_lobby_to(&mut self, _relay_id: u64) -> bool {
+        false
+    }
     /// Invites a friend to the lobby (opens the store's invite page without a name).
     fn invite(&mut self, _friend: Option<&str>) -> bool {
         false
@@ -211,6 +226,9 @@ pub struct NullServices {
 impl PlatformServices for NullServices {
     fn backend(&self) -> &str {
         "null"
+    }
+    fn unavailable_reason(&self) -> Option<&str> {
+        Some(self.reason.as_deref().unwrap_or("no store"))
     }
     fn unlock_achievement(&mut self, _: &str) -> bool {
         false
@@ -391,6 +409,10 @@ impl PlatformServices for RecordingServices {
     }
     fn cloud_files(&self) -> Vec<String> {
         self.cloud.keys().cloned().collect()
+    }
+    fn cloud_delete(&mut self, name: &str) -> bool {
+        self.calls.push(format!("cloud delete {name}"));
+        self.cloud.remove(name).is_some()
     }
     fn overlay_active(&self) -> bool {
         self.overlay
@@ -658,7 +680,7 @@ pub enum RelayRequest {
 pub struct ServicesConfig {
     /// The game's Steam app id; Steam is tried only with one.
     pub steam_app_id: Option<u32>,
-    /// Where to look for `ackee_steam` first (beside the executable otherwise).
+    /// Where to look for `ackee_steam`, and only there; without one, beside the executable.
     pub shim_dir: Option<std::path::PathBuf>,
 }
 
@@ -825,19 +847,6 @@ mod tests {
     fn a_game_without_an_app_id_or_a_shim_runs_on_the_null_backend_and_says_why() {
         let services = load(&ServicesConfig::default());
         assert_eq!(services.backend(), "null");
-        // A shim built against the SDK beside the test binary (`cargo build -p ackee_steam`
-        // with STEAMWORKS_SDK set) would be found and would start Steam as app 480 on whoever
-        // is logged in: a test never does that.
-        let exe = std::env::current_exe().unwrap();
-        if exe
-            .ancestors()
-            .skip(1)
-            .take(2)
-            .any(|dir| dir.join(steam::library_name()).is_file())
-        {
-            eprintln!("an ackee_steam is beside the tests; Steam's fallback is not tried");
-            return;
-        }
         let services = load(&ServicesConfig {
             steam_app_id: Some(480),
             shim_dir: Some(std::env::temp_dir().join("ackee-no-steam-here")),

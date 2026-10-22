@@ -13,7 +13,11 @@
 //!
 //! A client's own `scene_add` and its streaming volumes defer to the server: its volumes do not
 //! act (the server's, measuring its own sources, decide), and a scene it adds itself is taken
-//! away again at the server's next list.
+//! away again on its next frame, held to the list the server last sent (none, before the
+//! first).
+//!
+//! On the server, an added scene's authored entities are level entities like the level's own:
+//! their ids are derived, not allocated, so they are never sent as spawns.
 
 use ackee_ecs::World;
 use ackee_net::{Channel, PeerId, wire};
@@ -21,6 +25,12 @@ use ackee_reflect::binary::{BitReader, BitWriter, DecodeError};
 use ackee_scene::AddedScenes;
 
 use super::{ClientSession, ServerSession, send};
+
+/// What a client was last told: the server's added scenes. Lives on the [`ClientSession`].
+#[derive(Debug, Default)]
+pub(super) struct ServerScenes {
+    list: SceneList,
+}
 
 /// Added scenes one message may list; a server with more sends the first this many.
 pub const MAX_SENT_SCENES: usize = 64;
@@ -141,6 +151,26 @@ pub(super) fn apply(world: &mut World, session: &mut ClientSession, bytes: &[u8]
     };
     session.stats.scene_messages += 1;
     reconcile(world, &list);
+    session.server_scenes.list = list;
+}
+
+/// Client, every frame while joined: a scene this machine added itself, that the server's list
+/// does not have, goes again. Only removals: what the server has comes with its list.
+pub(super) fn hold_to_server(world: &mut World, session: &ClientSession) {
+    let Some(added) = world.resource_mut::<AddedScenes>() else {
+        return;
+    };
+    let list = &session.server_scenes.list;
+    let own: Vec<u32> = added
+        .scenes
+        .iter()
+        .filter(|s| !list.iter().any(|(n, p)| *n == s.namespace && *p == s.path))
+        .map(|s| s.handle)
+        .collect();
+    for handle in own {
+        ackee_core::log::debug!(handle, "a client's own added scene; the server decides");
+        added.remove(handle);
+    }
 }
 
 /// Removes the added scenes `list` does not have and adds the ones it has that are missing, in

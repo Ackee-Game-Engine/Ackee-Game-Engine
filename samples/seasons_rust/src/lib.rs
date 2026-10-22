@@ -13,7 +13,8 @@
 //! * [`Forecast`] is the script: clear, rain, storm, clearing, snow, each a preset applied at a
 //!   named second over a named transition.
 //! * [`Walker`] takes Isla round a fixed loop and gives each footstep the voice of whatever she
-//!   is standing on.
+//!   is standing on, played at her feet, so the hut's walls muffle the steps she takes behind
+//!   it.
 //! * [`Lightning`] watches the bolts and makes her flinch at the near ones.
 //! * [`SeasonsHud`] draws the time, the forecast and the rest.
 //!
@@ -238,9 +239,15 @@ impl Behaviour for Forecast {
     }
 }
 
+/// How near and how far a footstep is heard: full within twelve metres, gone at eighty. The
+/// camera watches from about twenty-five.
+const FOOTSTEP_NEAR: f32 = 12.0;
+const FOOTSTEP_FAR: f32 = 80.0;
+
 /// Isla, walking the loop, with a footstep in the voice of whatever is underfoot.
 ///
-/// ABI 1.15 and older: `terrain_layer_at`, `animation_event_fired`, `play_sound`, `weather`.
+/// ABI 1.15 and older: `terrain_layer_at`, `animation_event_fired`, `play_sound`, `weather`;
+/// ABI 1.22's `sound_play_at` puts the footstep at her feet (Phase 40b's occlusion acts on it).
 #[derive(Component, Debug)]
 pub struct Walker {
     #[property]
@@ -304,7 +311,13 @@ impl Behaviour for Walker {
         if ctx.animation_event_fired(me, "Footstep") {
             self.steps += 1;
             let (sound, index) = self.underfoot(ctx, x, z);
-            ctx.play_sound(sound, 0.7);
+            // At her feet, heard from the camera: behind the hut, its walls muffle the step.
+            if ctx.has_spatial_sound() {
+                let spatial = Spatial::range(FOOTSTEP_NEAR, FOOTSTEP_FAR);
+                ctx.play_sound_at(sound, transform.translation, 0.7, spatial);
+            } else {
+                ctx.play_sound(sound, 0.7);
+            }
             ctx.set_global("surface", f64::from(index));
             ctx.set_global("steps", f64::from(self.steps));
         }

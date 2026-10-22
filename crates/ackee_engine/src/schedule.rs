@@ -240,6 +240,8 @@ struct Entry {
     pending: CommandQueue,
     /// Name for profiles, diagnostics and the graph dump.
     display: String,
+    /// The memory tag its allocations are counted under (Phase 47b).
+    memory: &'static ackee_core::memory::Tag,
     /// What an exclusive system may touch of the guarded resources, made when it first runs
     /// and handed to the world around each run (debug builds).
     guard: Option<ResourceGuard>,
@@ -443,6 +445,7 @@ impl StageSystems {
                 let entry = &mut self.entries[i];
                 let _scope = ackee_core::profile::is_enabled()
                     .then(|| ackee_core::profile::scope(entry.display.clone()));
+                let _memory = entry.memory.enter();
                 world.set_last_change_tick(entry.last_run);
                 world.set_change_tick(entry.this_run);
                 // In a debug build the world holds the system to what it said of the guarded
@@ -482,6 +485,8 @@ impl StageSystems {
         reason = "a parallel layer's systems get disjoint views of the world"
     )]
     fn run_parallel_layer(&mut self, stage: Stage, indices: &[usize], world: &mut World) {
+        let tags: Vec<&'static ackee_core::memory::Tag> =
+            indices.iter().map(|&i| self.entries[i].memory).collect();
         let views: Vec<(&Access, &str, Ticks)> = indices
             .iter()
             .map(|&i| {
@@ -518,10 +523,11 @@ impl StageSystems {
         debug_assert_eq!(bodies.len(), views.len());
 
         tasks::scope(|scope| {
-            for (body, view) in bodies.iter_mut().zip(views.iter_mut()) {
+            for ((body, view), tag) in bodies.iter_mut().zip(views.iter_mut()).zip(&tags) {
                 scope.spawn(move || {
                     let _scope = ackee_core::profile::is_enabled()
                         .then(|| ackee_core::profile::scope(view.label().to_owned()));
+                    let _memory = tag.enter();
                     body(view);
                 });
             }
@@ -597,6 +603,7 @@ impl Schedule {
             Some(label) => label.to_string(),
             None => format!("{stage:?} system {}", systems.entries.len()),
         };
+        let memory = crate::memory_report::subsystem_tag(&display);
         systems.entries.push(Entry {
             label: spec.label,
             before: spec.before,
@@ -607,6 +614,7 @@ impl Schedule {
             this_run: 0,
             pending: CommandQueue::default(),
             display,
+            memory,
             guard: None,
         });
         systems.bodies.push(spec.body);

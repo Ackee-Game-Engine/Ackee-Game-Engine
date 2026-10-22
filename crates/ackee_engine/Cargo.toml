@@ -30,6 +30,8 @@ ackee_terrain.workspace = true
 ackee_terragen.workspace = true
 ackee_water.workspace = true
 ackee_destruction.workspace = true
+ackee_synth.workspace = true
+ackee_crowd.workspace = true
 ackee_voice.workspace = true
 ackee_gameplay.workspace = true
 ackee_platform.workspace = true
@@ -48,6 +50,11 @@ winit.workspace = true
 # kira.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cpal = "0.18.2"
+# Screen readers (`screen_reader.rs`, Phase 59e): the game's UI text and captions as an
+# AccessKit tree for Narrator, NVDA or VoiceOver. The 0.24 line is egui's, so the editor's
+# screen reader (egui-winit's `accesskit`) shares it.
+accesskit = "0.24"
+accesskit_winit = "0.32"
 
 # The monitors' own names and a display mode tested before exclusive fullscreen asks for it
 # (`display_windows.rs`, ABI 1.20). Already in the build for ackee_render.
@@ -63,6 +70,9 @@ workspace = true
 
 [dev-dependencies]
 toml.workspace = true
+# A test reads what one call logs, through a subscriber of its own thread.
+tracing.workspace = true
+tracing-subscriber.workspace = true
 # The `make_human_assets` example generates `content/humans` with the character creator.
 ackee_character.workspace = true
 image.workspace = true

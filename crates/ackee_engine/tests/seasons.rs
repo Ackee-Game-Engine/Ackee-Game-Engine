@@ -2,7 +2,8 @@
 //! seconds, a forecast that walks from clear through a storm to snow, a walk whose footsteps
 //! follow the ground, a character who flinches at the near bolts, and a report that carries the
 //! weather, the surface grid and the ambience loops so that `ackee parity` has something to
-//! compare.
+//! compare. Its `[audio]` is set up as the player sets it up, so the hut muffles the footsteps
+//! behind it and the thunder ducks the beds, both in the report (Phase 40).
 //!
 //! Builds `samples/seasons_rust` and simulates `samples/seasons_assets` without a GPU. The run
 //! is stepped rather than handed to `run_simulation`, because most of what is checked here is
@@ -60,8 +61,25 @@ struct Observed {
     /// Where Isla was at that frame, and which of the five the forecast had reached.
     isla_at_parity: Vec3,
     forecast_at_parity: u32,
+    /// At the end of the storm (Phase 53): the deepest snow on the high ground, the deepest on
+    /// the shore by the hut, and how wet that shore is.
+    hill_snow: f32,
+    shore_snow: f32,
+    shore_wetness: f32,
+    /// Where the squall line's centre was each frame it lived, and how much of it was over
+    /// the middle of the island then.
+    squall: Vec<([f32; 2], f32)>,
     report: GameReport,
 }
+
+/// The frame the storm preset ends at: sixteen seconds in, as `Forecast` has it.
+const END_OF_STORM: u64 = 16 * 60;
+
+/// Ground at least this high is the island's high ground, under the `Hilltop` volume.
+const HIGH_GROUND: f32 = 18.0;
+
+/// The shore in front of the hut, on the beach the walk crosses.
+const SHORE: (f32, f32) = (-6.0, 164.0);
 
 fn observed() -> &'static Observed {
     static ONCE: OnceLock<Observed> = OnceLock::new();
@@ -89,6 +107,10 @@ fn run() -> Observed {
         physics_layers: CollisionLayers::default(),
         net: Default::default(),
     });
+    let project = ackee_project::Project::load(&support::root().join("samples/seasons_rust"))
+        .expect("the seasons project");
+    ackee_engine::audio::configure_mix(app.world_mut(), &project.manifest.audio)
+        .expect("its [audio] mix");
     app.world_mut()
         .insert_resource(InputReplay(InputRecording::default()));
     let mut game = app.into_simulation().unwrap();
@@ -137,6 +159,33 @@ fn run() -> Observed {
             out.flinch_frame = frame;
         }
 
+        if let Some(map) = world.resource::<ackee_engine::weather_map::WeatherMap>()
+            && let Some(squall) = map.storms.first()
+        {
+            out.squall.push((squall.position, squall.weight(0.0, 0.0)));
+        }
+        if frame + 1 == END_OF_STORM {
+            let grid = world
+                .resource::<ackee_engine::surface::SurfaceGrid>()
+                .expect("the scene's surface grid");
+            // Every 8 m of the window, the deepest snow on ground at least `HIGH_GROUND` up.
+            let [x0, z0] = grid.origin();
+            let mut hill = 0.0f32;
+            for i in 0..64 {
+                for j in 0..64 {
+                    let (x, z) = (x0 + 4.0 + 8.0 * i as f32, z0 + 4.0 + 8.0 * j as f32);
+                    if grid
+                        .ground_height_at(x, z)
+                        .is_some_and(|h| h >= HIGH_GROUND)
+                    {
+                        hill = hill.max(grid.snow_depth_at(x, z));
+                    }
+                }
+            }
+            out.hill_snow = hill;
+            out.shore_snow = grid.snow_depth_at(SHORE.0, SHORE.1);
+            out.shore_wetness = grid.wetness_at(SHORE.0, SHORE.1);
+        }
         if frame + 1 == PARITY_FRAME {
             out.weather_at_parity = Some(weather.hash());
             out.isla_at_parity = world
@@ -157,10 +206,11 @@ fn global(world: &World, name: &str) -> f64 {
         .unwrap_or_default()
 }
 
-/// How many times a footstep on one surface was played.
+/// How many times a footstep on one surface was played: a positional one-shot at her feet,
+/// `spatial <handle> once sfx sounds/step_<ground>.wav 0.7 at ...`.
 fn steps_on(report: &GameReport, ground: &str) -> usize {
-    let file = format!("sounds/step_{ground}.wav");
-    report.sounds.iter().filter(|s| **s == file).count()
+    let file = format!(" once sfx sounds/step_{ground}.wav 0.7 at ");
+    report.sounds.iter().filter(|s| s.contains(&file)).count()
 }
 
 #[test]
@@ -429,4 +479,88 @@ fn two_runs_write_the_same_report() {
         })
         .collect();
     assert_eq!(reports[0], reports[1]);
+}
+
+/// Phase 40's occlusion and ducking, acting in the sample: the hut's walls muffle the footsteps
+/// she takes on its far side from the camera and let the others go, and the thunder ducks the
+/// beds; every turn of either is a report line with its frame, so parity compares them.
+#[test]
+fn the_hut_muffles_her_steps_and_the_thunder_ducks_the_beds() {
+    let observed = observed();
+    let lines = &observed.report.sounds;
+    let occluded: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("occlusion ") && line.contains(" 1 frame "))
+        .collect();
+    eprintln!("{} steps muffled: {occluded:?}", occluded.len());
+    assert!(!occluded.is_empty(), "some steps are behind the hut");
+    // Each muffled sound is one of her footsteps.
+    for line in &occluded {
+        let handle = line.split(' ').nth(1).unwrap();
+        let started = format!("spatial {handle} once sfx sounds/step_");
+        assert!(
+            lines.iter().any(|l| l.starts_with(&started)),
+            "{line} is a footstep"
+        );
+    }
+    let total: usize = ["sand", "grass", "wood", "snow"]
+        .iter()
+        .map(|ground| steps_on(&observed.report, ground))
+        .sum();
+    assert!(
+        occluded.len() < total,
+        "and the others are heard in the clear"
+    );
+    let ducks: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("duck ambience "))
+        .collect();
+    eprintln!("{} duck lines: {ducks:?}", ducks.len());
+    assert!(
+        ducks.iter().any(|line| line.starts_with("duck ambience -")),
+        "something on the effects bus ducks the beds"
+    );
+}
+
+/// Phase 53's "Done when": a hill that snows while the shore rains. The `Hilltop` volume makes
+/// the high ground cold; the surface grid samples the weather at each cell's own ground, so by
+/// the end of the storm snow lies up there while the shore by the hut is soaked and bare.
+#[test]
+fn the_hill_snows_while_the_shore_rains() {
+    let observed = observed();
+    assert!(
+        observed.hill_snow > 0.02,
+        "snow on the high ground: {} m",
+        observed.hill_snow
+    );
+    assert_eq!(observed.shore_snow, 0.0, "none on the shore");
+    assert!(
+        observed.shore_wetness > 0.5,
+        "which the rain has wet: {}",
+        observed.shore_wetness
+    );
+}
+
+/// Phase 53's "Done when": the squall line crosses the island. It is born upwind, the storm's
+/// wind carries it over, and it leaves the other side: the middle of the island is under it
+/// for a while, and clear of it before and after.
+#[test]
+fn the_squall_line_crosses_the_island() {
+    let observed = observed();
+    let track = &observed.squall;
+    assert!(!track.is_empty(), "the squall lives");
+    let over: Vec<usize> = (0..track.len()).filter(|&i| track[i].1 > 0.0).collect();
+    let (first, last) = (
+        *over.first().expect("it reaches the island"),
+        *over.last().unwrap(),
+    );
+    assert!(first > 0, "it starts away from the island");
+    assert!(last + 1 < track.len(), "and leaves it again");
+    let (start, end) = (track[0].0, track[track.len() - 1].0);
+    // From one side of the island to the other: measured along the way from where it was born
+    // to the island's middle, it ends past the middle.
+    let distance = start[0].hypot(start[1]);
+    let towards = [-start[0] / distance, -start[1] / distance];
+    let past = end[0] * towards[0] + end[1] * towards[1];
+    assert!(past > 0.0, "from {start:?} past the middle to {end:?}");
 }

@@ -2,7 +2,9 @@
 //!
 //! When a terrain spawns, its grass and tree layers (`*.foliage.ron`) load with their meshes
 //! and materials into a [`GpuFoliage`](ackee_render::GpuFoliage) drawn by a `FoliageRenderer`
-//! on the terrain entity. Every frame, after streaming:
+//! on the terrain entity; a layer with an `impostor` has one baked from its last level of
+//! detail (Phase 51g), drawn in the distance and cross-faded with it. Every frame, after
+//! streaming:
 //! - grass patches of loaded tiles within a layer's cull distance of a view are generated
 //!   ([`ackee_terrain::foliage::scatter_grass`]) and uploaded, nearest first, at most
 //!   [`MAX_PATCHES_PER_FRAME`] a frame; patches farther than the cull distance plus
@@ -25,8 +27,8 @@ use std::path::Path;
 use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
 use ackee_render::{
-    FoliageDesc, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc, FoliageRenderer, GpuMesh,
-    Material, Renderer,
+    FoliageDesc, FoliageImpostor, FoliageInstanceDesc, FoliageLayerDesc, FoliageLodDesc,
+    FoliageRenderer, GpuImpostor, GpuMesh, ImpostorSettings, Material, Renderer,
 };
 use ackee_scene::hierarchy::world_transform;
 use ackee_terrain::foliage::{
@@ -53,6 +55,8 @@ pub struct TerrainFoliage {
     render_layers: Vec<Option<usize>>,
     /// Materials to release with the terrain.
     pub(crate) materials: Vec<Handle>,
+    /// Impostors baked for its layers, to release with it.
+    pub(crate) impostors: Vec<ackee_core::Handle<GpuImpostor>>,
     /// Uploaded patches by key.
     uploaded: HashSet<u64>,
 }
@@ -138,6 +142,30 @@ pub(crate) fn create_foliage_renderer(
             foliage.render_layers.push(None);
             continue;
         }
+        // An impostor of the last level of detail, baked by the renderer with its next frame.
+        let impostor = match (layer.impostor, lods.last()) {
+            (Some(settings), Some(last)) => world.resource_mut::<Renderer>().map(|renderer| {
+                let roughness = renderer
+                    .material_desc(last.material)
+                    .map_or(0.85, |desc| desc.roughness);
+                let handle = renderer.bake_impostor(
+                    &[(last.mesh, last.material)],
+                    ImpostorSettings {
+                        frames: settings.frames,
+                        resolution: settings.resolution,
+                        hemisphere: true,
+                        roughness,
+                    },
+                );
+                foliage.impostors.push(handle);
+                FoliageImpostor {
+                    impostor: handle,
+                    distance: settings.distance,
+                    fade: settings.fade,
+                }
+            }),
+            _ => None,
+        };
         foliage.render_layers.push(Some(desc.layers.len()));
         desc.layers.push(FoliageLayerDesc {
             lods,
@@ -145,6 +173,7 @@ pub(crate) fn create_foliage_renderer(
             shadows: layer.shadows,
             wind_strength: layer.wind.strength,
             wind_frequency: layer.wind.frequency,
+            impostor,
         });
     }
     let Some(renderer) = world.resource_mut::<Renderer>() else {
@@ -231,7 +260,10 @@ pub fn feed_precipitation(world: &mut World) {
         .and_then(|weather| {
             let intensity = weather.precipitation_intensity();
             (intensity > 0.0).then(|| ackee_render::PrecipitationFrame {
-                kind: match weather.precipitation_kind {
+                // What falls where the camera is (Phase 53): the region's kind at the region's
+                // temperature, so walking up into a cold volume turns the rain to snow around
+                // the player. Sleet and hail draw as rain, dust and ash too, for now.
+                kind: match weather.falling_kind() {
                     crate::weather::PrecipitationKind::Snow => {
                         ackee_render::PrecipitationKind::Snow
                     }
@@ -384,11 +416,16 @@ pub fn feed_surface_state(world: &mut World, camera: Vec3) {
         None => true,
     };
     if due {
-        let image = grid.pack(snapped, extent, resolution);
-        let exposure = grid.pack_exposure(&image);
-        // The grid's own hash, which is what lets the renderer skip an upload of an image it
-        // already holds. Asked for only when a pack happens, because it walks the whole grid.
-        let version = grid.hash();
+        let (image, exposure) = grid.pack_with_exposure(snapped, extent, resolution);
+        // What lets the renderer skip an upload of an image it already holds: the last pack's
+        // version where the picture is byte for byte the last one (settled weather, a still
+        // camera), the grid's own otherwise. It was the grid's hash, an FNV over up to a
+        // megabyte of planes every pack; this compares the 320 KB just packed instead, so a
+        // still scene in settled weather still uploads nothing.
+        let version = match world.resource::<SurfaceFeed>() {
+            Some(last) if last.image == image && last.exposure == exposure => last.version,
+            _ => grid.version(),
+        };
         world.insert_resource(SurfaceFeed {
             frame: 0,
             centre: [snapped.x, snapped.z],
@@ -423,7 +460,8 @@ struct SurfaceFeed {
     frame: u64,
     /// The snapped centre the window was packed around.
     centre: [f32; 2],
-    /// The grid's hash when it was packed, which is what tells the renderer whether to upload.
+    /// The grid's version when it was packed, which is what tells the renderer whether to
+    /// upload.
     version: u64,
     image: crate::surface::SurfaceImage,
     /// The baked sky exposure over the same square, one byte a texel.

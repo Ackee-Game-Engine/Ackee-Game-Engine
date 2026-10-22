@@ -429,6 +429,7 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         }
         let controls = world_sky_controls;
         renderer.set_environment_intensity(settings.sky_intensity * controls.intensity_scale());
+        renderer.set_image_sky_weight(settings.image_sky_weight);
         renderer.set_shadow_settings(crate::game::shadow_settings_from(&settings.shadows));
         renderer.set_fog(crate::game::fog_from(&settings.fog));
         renderer.set_toon(settings.toon.as_ref().map(toon_from));

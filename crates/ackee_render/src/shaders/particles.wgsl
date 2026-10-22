@@ -3,7 +3,8 @@
 // Particle simulation (Full tier): places, sizes and fades every live particle into the
 // instance buffer the billboard pipeline draws. A particle's position follows from its birth
 // state and its age, the same way `ParticleEmitter::motion` computes it on the CPU for the
-// Downlevel tier.
+// Downlevel tier. A particle that has gone behind the frame's depth is recorded as a hit, which
+// the CPU reads back and bounces, sticks or kills the particle by (Phase 41c).
 
 struct ParticleState {
     // xyz: where the particle was born, w: its age in seconds
@@ -14,8 +15,29 @@ struct ParticleState {
     // its life (ParticlesDesc::wind is already folded into it); w: its turn at birth, radians
     wind: vec4<f32>,
     // x: which emitter it belongs to; y: 1 when position_age.xyz is already where it is (a
-    // particle stepped on the CPU, Phase 41a)
+    // particle stepped on the CPU, Phase 41a); z: its number in its emitter (Phase 41c)
     emitter: vec4<u32>,
+};
+
+// A particle that met the depth (`ParticleDepthHit` once read back): where on the surface, its
+// number, the surface's normal facing the camera, its age then, and its emitter.
+struct DepthHit {
+    point: vec3<f32>,
+    id: u32,
+    normal: vec3<f32>,
+    age: f32,
+    emitter: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+};
+
+struct DepthHits {
+    count: atomic<u32>,
+    capacity: u32,
+    pad0: u32,
+    pad1: u32,
+    records: array<DepthHit>,
 };
 
 struct EmitterParams {
@@ -72,6 +94,8 @@ struct Camera {
     depth: vec4<f32>,
 };
 @group(0) @binding(6) var<uniform> camera: Camera;
+// The frame's depth hits (Phase 41c), read back by the CPU.
+@group(0) @binding(7) var<storage, read_write> hits: DepthHits;
 
 // The world point at the centre of texel `pixel` of the scene depth, which holds `depth`.
 fn world_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
@@ -87,30 +111,43 @@ fn depth_at(pixel: vec2<i32>) -> f32 {
     return unpack_depth(textureLoad(scene_depth, clamped, 0));
 }
 
+// What the frame's depth makes of a particle (Phase 41c): where it is drawn (xyz, alpha in w),
+// and where it met a surface and the surface's normal when it did.
+struct DepthCollision {
+    drawn: vec4<f32>,
+    hit: bool,
+    surface: vec3<f32>,
+    normal: vec3<f32>,
+};
+
 // Where a particle at `position` is drawn once the frame's depth has had its say (Phase 41c):
 // in front of the surface it is as it was; behind it, by less than a metre, it is bounced back
-// off it (mode 1), stuck to it (2) or hidden (3, alpha 0 in `w`). What is drawn only: the
-// particle itself is where the CPU has it.
-fn collide_with_depth(position: vec3<f32>, mode: f32, bounce: f32) -> vec4<f32> {
+// off it (mode 1), stuck to it (2) or hidden (3, alpha 0 in `w`), and recorded as a hit. The
+// CPU reads the hits back and does the same to the particle itself, a frame or two later; until
+// then the drawing does it.
+fn collide_with_depth(position: vec3<f32>, mode: f32, bounce: f32) -> DepthCollision {
+    var out: DepthCollision;
+    out.drawn = vec4<f32>(position, 1.0);
+    out.hit = false;
     if mode < 0.5 || camera.depth.z < 0.5 {
-        return vec4<f32>(position, 1.0);
+        return out;
     }
     let clip = camera.view_proj * vec4<f32>(position, 1.0);
     if clip.w <= 0.0 {
-        return vec4<f32>(position, 1.0);
+        return out;
     }
     let ndc = clip.xyz / clip.w;
     if any(abs(ndc.xy) > vec2<f32>(1.0)) {
-        return vec4<f32>(position, 1.0);
+        return out;
     }
     let pixel = vec2<i32>((vec2<f32>(ndc.x, -ndc.y) * 0.5 + 0.5) * camera.depth.xy);
     let depth = depth_at(pixel);
     if depth >= 1.0 || ndc.z <= depth {
-        return vec4<f32>(position, 1.0);
+        return out;
     }
     let surface = world_at(pixel, depth);
     if distance(surface, position) > 1.0 {
-        return vec4<f32>(position, 1.0);
+        return out;
     }
     // The surface's normal from its neighbours, turned to face the camera.
     let right = world_at(pixel + vec2<i32>(1, 0), depth_at(pixel + vec2<i32>(1, 0)));
@@ -120,14 +157,18 @@ fn collide_with_depth(position: vec3<f32>, mode: f32, bounce: f32) -> vec4<f32> 
     if dot(normal, eye.xyz / eye.w - surface) < 0.0 {
         normal = -normal;
     }
+    out.hit = true;
+    out.surface = surface;
+    out.normal = normal;
     if mode < 1.5 {
         let depth_in = dot(position - surface, normal);
-        return vec4<f32>(position - normal * depth_in * (1.0 + bounce), 1.0);
+        out.drawn = vec4<f32>(position - normal * depth_in * (1.0 + bounce), 1.0);
+    } else if mode < 2.5 {
+        out.drawn = vec4<f32>(surface + normal * 0.01, 1.0);
+    } else {
+        out.drawn = vec4<f32>(position, 0.0);
     }
-    if mode < 2.5 {
-        return vec4<f32>(surface + normal * 0.01, 1.0);
-    }
-    return vec4<f32>(position, 0.0);
+    return out;
 }
 
 fn sample_curve(first: u32, t: f32) -> vec4<f32> {
@@ -193,7 +234,23 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
             age,
         );
     }
-    let collided = collide_with_depth(position, emitter.look.y, emitter.look.z);
+    let collision = collide_with_depth(position, emitter.look.y, emitter.look.z);
+    let collided = collision.drawn;
+    if collision.hit {
+        let slot = atomicAdd(&hits.count, 1u);
+        if slot < hits.capacity {
+            hits.records[slot] = DepthHit(
+                collision.surface,
+                state.emitter.z,
+                collision.normal,
+                age,
+                state.emitter.x,
+                0u,
+                0u,
+                0u,
+            );
+        }
+    }
     var instance: Instance;
     instance.center = collided.xyz;
     if emitter.curves.x == NO_CURVES {

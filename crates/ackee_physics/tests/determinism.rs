@@ -10,6 +10,12 @@ use ackee_scene::Transform;
 /// into them: contacts, rotation, sleeping and kinematic pushes.
 fn scene() -> (World, Physics) {
     let mut world = World::new();
+    populate(&mut world);
+    (world, Physics::default())
+}
+
+/// The entities of [`scene`].
+fn populate(world: &mut World) {
     world.spawn_bundle((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody(RigidBodyDesc {
@@ -78,7 +84,6 @@ fn scene() -> (World, Physics) {
             grounded: false,
         },
     ));
-    (world, Physics::default())
 }
 
 /// One fixed tick: the character walks right for a while, then physics steps.
@@ -143,6 +148,34 @@ fn restore_puts_transforms_back() {
         world.query_ref::<&Transform>().copied().collect::<Vec<_>>(),
         before
     );
+}
+
+/// A scene unloaded and loaded again (`Physics::clear`, as the engine's `load_scene` does)
+/// simulates the same in every `Physics`. Two of them hash their maps differently, and the
+/// order bodies leave rapier's arenas decides the handles the next scene's bodies get, and with
+/// them the solver's order: in the maps' order, the reloaded scene parted by tenths of a
+/// millimetre within a second.
+#[test]
+fn a_reloaded_scene_simulates_the_same_in_every_physics() {
+    let reloaded = || {
+        let (mut world, mut physics) = scene();
+        run(&mut world, &mut physics, 0..90);
+        let entities: Vec<ackee_ecs::Entity> = world
+            .query_ref::<(ackee_ecs::Entity, &Transform)>()
+            .map(|(e, _)| e)
+            .collect();
+        for entity in entities {
+            world.despawn(entity);
+        }
+        physics.clear();
+        populate(&mut world);
+        run(&mut world, &mut physics, 0..300);
+        physics.world_hash()
+    };
+    let first = reloaded();
+    for _ in 0..4 {
+        assert_eq!(reloaded(), first, "a reload simulated differently");
+    }
 }
 
 /// The hash after 3600 ticks with the `deterministic` feature. It must match on every

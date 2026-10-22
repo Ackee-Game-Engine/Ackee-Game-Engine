@@ -31,6 +31,7 @@ pub enum AnimValue {
     Bool(bool),
     F32(f32),
     Vec2([f32; 2]),
+    Vec3([f32; 3]),
     Text(&'static str),
 }
 
@@ -94,10 +95,28 @@ const SYNC_GROUP: AnimPin = AnimPin {
     value: AnimValue::Text(""),
 };
 
+const fn point(name: &'static str, default: [f32; 3]) -> AnimPin {
+    AnimPin {
+        name,
+        value: AnimValue::Vec3(default),
+    }
+}
+
+const fn named(name: &'static str, default: &'static str) -> AnimPin {
+    AnimPin {
+        name,
+        value: AnimValue::Text(default),
+    }
+}
+
 /// Every animation node this build knows, in catalog order.
 pub fn animation_nodes() -> &'static [AnimationNode] {
     const ANIMATION: &str = "Animation";
     const BLENDING: &str = "Animation|Blending";
+    // Phase 65b: corrections of the pose in the character's model space, in the manner of
+    // Unreal's Control Rig but as pose nodes, so they blend, layer and sit in states like
+    // any other.
+    const RIG: &str = "Animation|Rig";
     static NODES: &[AnimationNode] = &[
         AnimationNode {
             key: "anim.Clip",
@@ -260,6 +279,96 @@ pub fn animation_nodes() -> &'static [AnimationNode] {
             impure: false,
         },
         AnimationNode {
+            key: "anim.FullBodyIk",
+            title: "Full Body IK",
+            category: RIG,
+            native: Some("anim.full_body_ik"),
+            settings: &[],
+            pins: &[
+                pose("Source"),
+                point("Hips", [0.0, 1.0, 0.0]),
+                weight("HipsWeight", 0.0),
+                point("Head", [0.0, 1.6, 0.0]),
+                weight("HeadWeight", 0.0),
+                point("LeftHand", [0.3, 1.0, 0.3]),
+                weight("LeftHandWeight", 0.0),
+                point("RightHand", [-0.3, 1.0, 0.3]),
+                weight("RightHandWeight", 0.0),
+                point("LeftFoot", [0.1, 0.0, 0.0]),
+                weight("LeftFootWeight", 0.0),
+                point("RightFoot", [-0.1, 0.0, 0.0]),
+                weight("RightFootWeight", 0.0),
+                AnimPin {
+                    name: "PinFeet",
+                    value: AnimValue::Bool(true),
+                },
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.SplineIk",
+            title: "Spline IK",
+            category: RIG,
+            native: Some("anim.spline_ik"),
+            settings: &[],
+            pins: &[
+                pose("Source"),
+                named("Root", ""),
+                named("Tip", ""),
+                point("Target", [0.0, 0.0, 0.0]),
+                weight("Weight", 1.0),
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.Aim",
+            title: "Aim",
+            category: RIG,
+            native: Some("anim.aim"),
+            settings: &[],
+            pins: &[
+                pose("Source"),
+                named("Joint", ""),
+                point("Axis", [0.0, 0.0, 1.0]),
+                point("Target", [0.0, 1.5, 2.0]),
+                weight("Weight", 1.0),
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.Constraint",
+            title: "Constraint",
+            category: RIG,
+            native: Some("anim.constraint"),
+            settings: &[],
+            pins: &[
+                pose("Source"),
+                // Parent, Point, Orient or Copy.
+                named("Kind", "Parent"),
+                named("Joint", ""),
+                named("Target", ""),
+                weight("Weight", 1.0),
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.Spring",
+            title: "Spring",
+            category: RIG,
+            native: Some("anim.spring"),
+            settings: &[],
+            pins: &[
+                pose("Source"),
+                named("Root", ""),
+                named("Tip", ""),
+                weight("Stiffness", 0.2),
+                weight("Damping", 0.1),
+                weight("Gravity", 9.81),
+                weight("Weight", 1.0),
+            ],
+            impure: false,
+        },
+        AnimationNode {
             key: "anim.RestPose",
             title: "Rest Pose",
             category: ANIMATION,
@@ -348,6 +457,7 @@ fn pin_kind(value: AnimValue) -> PinKind {
         AnimValue::Bool(_) => PinKind::Value(TypeDesc::Bool),
         AnimValue::F32(_) => PinKind::Value(TypeDesc::F32),
         AnimValue::Vec2(_) => PinKind::Value(TypeDesc::Vec2),
+        AnimValue::Vec3(_) => PinKind::Value(TypeDesc::Vec3),
         AnimValue::Text(_) => PinKind::Value(TypeDesc::String),
     }
 }
@@ -358,6 +468,7 @@ fn pin_default(value: AnimValue) -> Option<PropertyValue> {
         AnimValue::Bool(b) => PropertyValue::Bool(b),
         AnimValue::F32(v) => PropertyValue::F32(v),
         AnimValue::Vec2(v) => PropertyValue::Vec2(v),
+        AnimValue::Vec3(v) => PropertyValue::Vec3(v),
         AnimValue::Text(t) => PropertyValue::String(t.to_owned()),
     })
 }

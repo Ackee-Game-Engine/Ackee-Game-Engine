@@ -156,20 +156,23 @@ fn sculpting_writes_into_the_selected_paint_layer() {
         stack[2].painted((0, 0)).is_some(),
         "the stroke went into the Sculpt layer"
     );
-    // Rebuilding from the stack keeps the stroke.
+    // Rebuilding from the stack gives back exactly what the stroke left, every tile.
     editor.rebuild_terrain_stack(vale).unwrap();
     let rebuilt = tiles(&mut editor, vale);
-    let worst = sculpted[0]
-        .heights()
-        .iter()
-        .zip(rebuilt[0].heights())
-        .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
-        .max()
-        .unwrap();
-    assert!(
-        worst <= 2,
-        "rebuilding moved the sculpted ground by {worst} steps"
-    );
+    for (i, (a, b)) in sculpted.iter().zip(&rebuilt).enumerate() {
+        let worst = a
+            .heights()
+            .iter()
+            .zip(b.heights())
+            .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+            .max()
+            .unwrap();
+        assert_eq!(
+            worst, 0,
+            "rebuilding moved tile {i}'s ground by {worst} steps"
+        );
+        assert_eq!(a, b, "tile {i} is not what the stroke left");
+    }
     // And hiding the Sculpt layer takes the stroke away.
     let mut hidden = stack.clone();
     hidden[2].visible = false;

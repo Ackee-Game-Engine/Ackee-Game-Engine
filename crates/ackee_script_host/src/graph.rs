@@ -64,6 +64,30 @@ pub(crate) struct GraphRuntime {
     tick: Option<usize>,
     fixed_tick: Option<usize>,
     end_play: Option<usize>,
+    /// Latent engine calls whose graph objects went while waiting on them, for the host to
+    /// cancel ([`ScriptHost::cancel_orphaned_waits`](crate::ScriptHost)): an object is freed
+    /// where no callback context exists (the ECS dropping a despawned entity's component), so
+    /// it leaves them here.
+    orphans: std::sync::Mutex<Vec<OrphanedWait>>,
+}
+
+/// A latent engine call a graph object was waiting on when it went (see
+/// [`ackee_graph::vm::waiting_natives`]).
+#[derive(Debug, Clone)]
+pub(crate) struct OrphanedWait {
+    /// The entity the object was on, for the cancel's context.
+    pub(crate) entity: Entity,
+    /// The engine function, without its `#poll`.
+    pub(crate) native: String,
+    /// What its poll and cancel take: the handle, then the node's arguments.
+    pub(crate) args: Vec<Value>,
+}
+
+impl GraphRuntime {
+    /// The waits left by objects that went since the last call, in the order they went.
+    pub(crate) fn take_orphans(&self) -> Vec<OrphanedWait> {
+        std::mem::take(&mut *self.orphans.lock().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +102,8 @@ pub(crate) struct GraphObject {
     pub(crate) instance: vm::Instance,
     /// Whether each input action was down after the last update.
     actions_down: HashMap<String, bool>,
+    /// The entity the object last ran for, which its waits belong to.
+    entity: Option<Entity>,
 }
 
 const HEADER: usize = size_of::<*mut GraphObject>();
@@ -307,6 +333,16 @@ pub(crate) fn load_module(
                 )],
             });
         }
+        if asset.kind == GraphKind::Synth {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "a synth graph is a sound asset, not a module component: name it \
+                     `{stem}{}` and play it with `synth_play`",
+                    ackee_graph::SYNTH_GRAPH_EXTENSION
+                )],
+            });
+        }
         assets.push((path, stem, asset));
     }
     let registered = |stem: &str, asset: &GraphAsset| match asset.kind {
@@ -315,7 +351,8 @@ pub(crate) fn load_module(
         GraphKind::FunctionLibrary
         | GraphKind::MacroLibrary
         | GraphKind::Animation
-        | GraphKind::Behaviour => stem.to_owned(),
+        | GraphKind::Behaviour
+        | GraphKind::Synth => stem.to_owned(),
     };
     let mut registry = registry(host, world, name);
     // Types first, so components' variables and functions can use them.
@@ -347,11 +384,12 @@ pub(crate) fn load_module(
             GraphKind::FunctionLibrary => {
                 libraries.push((stem.clone(), Arc::new(vm::Program::new(graph))));
             }
-            // Macro libraries compile where they are used, and animation and behaviour graphs
-            // are refused above.
+            // Macro libraries compile where they are used, and animation, behaviour and synth
+            // graphs are refused above.
             GraphKind::MacroLibrary
             | GraphKind::Animation
             | GraphKind::Behaviour
+            | GraphKind::Synth
             | GraphKind::Types => {}
         }
     }
@@ -537,9 +575,11 @@ fn component_def(
             fields,
             input_actions,
             callables,
+            orphans: std::sync::Mutex::new(Vec::new()),
         })),
         // Graph components stay serial: the VM keeps state the host does not own.
         parallel: false,
+        requires: asset.requires.clone(),
     }
 }
 
@@ -553,6 +593,7 @@ pub(crate) unsafe fn construct(graph: &GraphRuntime, object: *mut u8, size: usiz
     let state = Box::new(GraphObject {
         instance: graph.program.instantiate(),
         actions_down: HashMap::new(),
+        entity: None,
     });
     for (field, value) in graph.fields.iter().zip(&state.instance.variables) {
         // SAFETY: the field lies within the object and holds a zeroed value of its type.
@@ -572,7 +613,8 @@ pub(crate) unsafe fn construct(graph: &GraphRuntime, object: *mut u8, size: usiz
     };
 }
 
-/// Releases a graph object's fields and VM state.
+/// Releases a graph object's fields and VM state. The latent engine calls its suspended runs
+/// were waiting on are left on the runtime for the host to cancel.
 ///
 /// # Safety
 /// `object` must hold a live object built by [`construct`] for `graph`, not used afterwards.
@@ -582,11 +624,18 @@ pub(crate) unsafe fn destruct(graph: &GraphRuntime, object: *mut u8) {
         unsafe { ackee_reflect::release(&field.ty, object.add(field.offset)) };
     }
     // SAFETY: the header was written by `construct` and is freed once.
-    unsafe {
-        drop(Box::from_raw(
-            object.cast::<*mut GraphObject>().read_unaligned(),
-        ))
-    };
+    let state = unsafe { Box::from_raw(object.cast::<*mut GraphObject>().read_unaligned()) };
+    if let Some(entity) = state.entity {
+        let waits = vm::waiting_natives(&graph.program, &state.instance);
+        if !waits.is_empty() {
+            let mut orphans = graph.orphans.lock().unwrap_or_else(|e| e.into_inner());
+            orphans.extend(waits.into_iter().map(|(native, args)| OrphanedWait {
+                entity,
+                native,
+                args,
+            }));
+        }
+    }
 }
 
 /// Runs `f` with the object's VM state: variables whose fields changed since the last run are
@@ -598,10 +647,12 @@ pub(crate) unsafe fn destruct(graph: &GraphRuntime, object: *mut u8) {
 pub(crate) unsafe fn with_object<T>(
     graph: &GraphRuntime,
     object: *mut u8,
+    entity: Entity,
     f: impl FnOnce(&mut GraphObject) -> T,
 ) -> T {
     // SAFETY: caller contract.
     let state = unsafe { &mut *object.cast::<*mut GraphObject>().read_unaligned() };
+    state.entity = Some(entity);
     for (field, slot) in graph.fields.iter().zip(&mut state.instance.variables) {
         // SAFETY: the field lies within the live object.
         let ptr = unsafe { object.add(field.offset) };
@@ -740,7 +791,7 @@ pub(crate) unsafe fn run_lifecycle(
         };
     // SAFETY: caller contract.
     unsafe {
-        with_object(graph, object, |state| match call {
+        with_object(graph, object, entity, |state| match call {
             Lifecycle::BeginPlay => fire(state, &mut vm_host, graph.begin_play, &[]),
             Lifecycle::EndPlay => fire(state, &mut vm_host, graph.end_play, &[]),
             Lifecycle::FixedTick(step) => {
@@ -815,7 +866,7 @@ pub(crate) unsafe fn run_component_event(
     let mut vm_host = GraphHost::new(host, entity, &graph.name);
     // SAFETY: caller contract.
     unsafe {
-        with_object(graph, object, |state| {
+        with_object(graph, object, entity, |state| {
             for index in indices {
                 if let Err(error) =
                     vm::fire(program, &mut state.instance, &mut vm_host, index, &args)
@@ -842,7 +893,7 @@ pub(crate) unsafe fn run_resume(
     let mut vm_host = GraphHost::new(host, entity, &graph.name);
     // SAFETY: caller contract.
     unsafe {
-        with_object(graph, object, |state| {
+        with_object(graph, object, entity, |state| {
             match vm::resume(&graph.program, &mut state.instance, &mut vm_host, mode) {
                 Ok(resumed) => resumed,
                 Err(error) => {
@@ -890,7 +941,7 @@ pub(crate) unsafe fn run_call(
     let program = &graph.program;
     // SAFETY: caller contract.
     unsafe {
-        with_object(graph, object, |state| match callable {
+        with_object(graph, object, entity, |state| match callable {
             Callable::Function => {
                 vm::call(program, &mut state.instance, &mut vm_host, function, args)
                     .map_err(|e| e.to_string())
@@ -918,7 +969,7 @@ pub(crate) unsafe fn run_notify(
     let mut vm_host = GraphHost::new(host, entity, &graph.name);
     // SAFETY: caller contract.
     unsafe {
-        with_object(graph, object, |state| {
+        with_object(graph, object, entity, |state| {
             if let Err(error) =
                 vm::notify_replicated(&graph.program, &mut state.instance, &mut vm_host, field)
             {

@@ -212,6 +212,77 @@ impl CookedTexture {
         }
     }
 
+    /// Floating-point texels in linear light (a face of a sky's backdrop, Phase 50a): their
+    /// box-filtered mip chain down to 1×1, as BC6H when `compress` asks and the size is whole
+    /// blocks, or half floats. Negative values are clamped to zero, which is all BC6H's
+    /// unsigned form holds; alpha is one.
+    pub fn cook_float(width: u32, height: u32, texels: Vec<[f32; 4]>, compress: bool) -> Self {
+        let encoding = match compress && width.is_multiple_of(4) && height.is_multiple_of(4) {
+            true => TextureEncoding::Bc6h,
+            false => TextureEncoding::Rgba16f,
+        };
+        let top = FloatLevel {
+            width,
+            height,
+            texels,
+        };
+        let levels = top
+            .chain(crate::texture::MipFilter::Box)
+            .iter()
+            .map(|level| encode_float_level_banded(level, encoding))
+            .collect();
+        Self {
+            width,
+            height,
+            encoding,
+            levels,
+        }
+    }
+
+    /// [`Self::cook_float`] with its BC6H blocks from `block_compression`'s GPU encoder
+    /// (Phase 57c), held to the CPU's within [`GPU_BLOCK_PSNR`]. Where the encoder does not
+    /// build (Direct3D 12 with FXC) the blocks are the CPU's. Half floats are the CPU's bytes.
+    pub fn cook_float_gpu(
+        jobs: &mut GpuJobs,
+        width: u32,
+        height: u32,
+        texels: Vec<[f32; 4]>,
+        compress: bool,
+    ) -> Result<Self, String> {
+        let encoding = match compress && width.is_multiple_of(4) && height.is_multiple_of(4) {
+            true => TextureEncoding::Bc6h,
+            false => TextureEncoding::Rgba16f,
+        };
+        let top = FloatLevel {
+            width,
+            height,
+            texels,
+        };
+        let on_gpu = encoding.is_block_compressed() && !jobs.compiles_with_fxc();
+        let levels = top
+            .chain(crate::texture::MipFilter::Box)
+            .iter()
+            .map(|level| match on_gpu {
+                true => encode_float_level_on(jobs, level, encoding),
+                false => Ok(encode_float_level_banded(level, encoding)),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            width,
+            height,
+            encoding,
+            levels,
+        })
+    }
+
+    /// A level of a floating-point texture as RGB floats, rows from the top (BC6H decoded).
+    pub fn decode_level_rgb32f(&self, level: usize) -> Vec<[f32; 3]> {
+        self.decode_level_f32(level)
+            .into_iter()
+            .map(|[r, g, b, _]| [r, g, b])
+            .collect()
+    }
+
     /// What [`Self::cook_source`] decides before it encodes anything, for a source with its
     /// channels already rearranged: the levels it drops,
     /// the top level's size, the encoding and the colour space.
@@ -342,23 +413,28 @@ impl CookedTexture {
     }
 
     /// The peak signal-to-noise ratio of one level against the same level of `reference`, on
-    /// decoded texels (0–1 for eight-bit encodings, clamped to 0–1 for BC6H): infinite when
-    /// they are the same.
+    /// decoded texels: infinite when they are the same.
+    ///
+    /// Eight-bit encodings are measured on their values from 0 to 1. Floating-point ones
+    /// (BC6H) are measured over their whole range, not clamped to 0–1: each value `v` as
+    /// `log2(1 + v)`, so a sky's shadows and its sun count alike, against the reference
+    /// level's brightest such value as the peak (one stop of error at a texel of 1 is
+    /// `1 - log2(1.5)`, about 0.42, in this measure).
     pub fn level_psnr(&self, reference: &Self, level: usize) -> f64 {
-        let (a, b): (Vec<f64>, Vec<f64>) = match self.encoding.is_float() {
-            true => (
-                self.decode_level_f32(level)
-                    .iter()
-                    .flatten()
-                    .map(|&v| f64::from(v.clamp(0.0, 1.0)))
-                    .collect(),
-                reference
-                    .decode_level_f32(level)
-                    .iter()
-                    .flatten()
-                    .map(|&v| f64::from(v.clamp(0.0, 1.0)))
-                    .collect(),
-            ),
+        let (a, b, peak): (Vec<f64>, Vec<f64>, f64) = match self.encoding.is_float() {
+            true => {
+                let log = |texels: Vec<[f32; 4]>| -> Vec<f64> {
+                    texels
+                        .iter()
+                        .flat_map(|t| &t[..3])
+                        .map(|&v| f64::from(v.max(0.0)).ln_1p() / std::f64::consts::LN_2)
+                        .collect()
+                };
+                let a = log(self.decode_level_f32(level));
+                let b = log(reference.decode_level_f32(level));
+                let peak = b.iter().copied().fold(0.0f64, f64::max).max(1.0);
+                (a, b, peak)
+            }
             false => (
                 self.decode_level(level)
                     .rgba8
@@ -371,6 +447,7 @@ impl CookedTexture {
                     .iter()
                     .map(|&v| f64::from(v) / 255.0)
                     .collect(),
+                1.0,
             ),
         };
         let error = a
@@ -381,7 +458,7 @@ impl CookedTexture {
             / a.len().max(1) as f64;
         match error {
             0.0 => f64::INFINITY,
-            error => -10.0 * error.log10(),
+            error => 10.0 * (peak * peak / error).log10(),
         }
     }
 
@@ -629,6 +706,32 @@ fn encode_float_level(level: &FloatLevel, encoding: TextureEncoding) -> Vec<u8> 
         width * 4,
     );
     blocks
+}
+
+/// [`encode_float_level`] with a block-compressed level cut into bands of block rows and the
+/// bands encoded on the engine's workers. Blocks are encoded alone, so the bytes are the same
+/// as one call's at any thread count; a 4096 face is sixteen million texels.
+fn encode_float_level_banded(level: &FloatLevel, encoding: TextureEncoding) -> Vec<u8> {
+    let Some(variant) = encoding.variant() else {
+        return encode_float_level(level, encoding);
+    };
+    const BAND_ROWS: u32 = 64;
+    let (padded, width, _) = padded_rgba16f(level);
+    let row = width as usize * 4;
+    ackee_core::tasks::par_chunks(&padded, row * BAND_ROWS as usize, |_, band| {
+        let rows = (band.len() / row) as u32;
+        let mut blocks = vec![0; variant.blocks_byte_size(width, rows)];
+        block_compression::encode::compress_rgba16(
+            variant,
+            band,
+            &mut blocks,
+            width,
+            rows,
+            width * 4,
+        );
+        blocks
+    })
+    .concat()
 }
 
 /// [`encode_level`] on the GPU: the same padding, `block_compression`'s compute encoder.

@@ -102,6 +102,9 @@ pub struct VoiceChat {
     volumes: BTreeMap<u32, f32>,
     /// On a server: who hears whom.
     pub(crate) router: VoiceRouter,
+    /// On a server: players who came back under another id, old id to new, so a mute that
+    /// names the old one (sent before the client heard of the change) reaches the new.
+    renamed: BTreeMap<u32, u32>,
     pub stats: VoiceStats,
 }
 
@@ -207,18 +210,69 @@ impl VoiceChat {
         self.inbox.retain(|(speaker, _)| *speaker != player);
     }
 
-    /// A player came back under a new id: what this machine held for them is theirs.
+    /// A player came back under a new id: what this machine held for them is theirs, and on
+    /// a server so are their mutes and the mutes of them (Phase 61a).
     pub(crate) fn renumber(&mut self, old: u32, new: u32) {
-        if let Some(speaker) = self.speakers.remove(&old) {
-            self.speakers.insert(new, speaker);
+        if old == new {
+            return;
         }
-        if self.muted_players.remove(&old) {
-            self.muted_players.insert(new);
+        self.remap(|id| Some(if id == old { new } else { id }));
+        self.router.rename(old, new);
+        self.renamed.insert(old, new);
+    }
+
+    /// Gives every player this machine holds something for (a mute, a volume, a voice) the id
+    /// `map` says, or forgets them where it says `None`: what a host migration does to ids.
+    pub(crate) fn remap(&mut self, map: impl Fn(u32) -> Option<u32>) {
+        for (id, speaker) in std::mem::take(&mut self.speakers) {
+            match map(id) {
+                Some(new) => {
+                    self.speakers.insert(new, speaker);
+                }
+                None => {
+                    if let Some(stream) = speaker.stream {
+                        stream.stop();
+                    }
+                }
+            }
         }
-        if let Some(volume) = self.volumes.remove(&old) {
-            self.volumes.insert(new, volume);
+        self.muted_players = std::mem::take(&mut self.muted_players)
+            .into_iter()
+            .filter_map(&map)
+            .collect();
+        self.volumes = std::mem::take(&mut self.volumes)
+            .into_iter()
+            .filter_map(|(id, volume)| Some((map(id)?, volume)))
+            .collect();
+        self.mute_changes = std::mem::take(&mut self.mute_changes)
+            .into_iter()
+            .filter_map(|(id, muted)| Some((map(id)?, muted)))
+            .collect();
+    }
+
+    /// Tells the server every player muted here, not only what changed: a client that is
+    /// back after a lost connection or a host migration, whose server may know none of it
+    /// (Phase 61a, 61b).
+    pub(crate) fn resend_mutes(&mut self) {
+        self.mute_changes = self.muted_players.iter().map(|&id| (id, true)).collect();
+    }
+
+    /// Forgets the renames this machine followed as a client: a new server's ids start again,
+    /// and an old host's renames would send a mute to the wrong player.
+    pub(crate) fn clear_renames(&mut self) {
+        self.renamed.clear();
+    }
+
+    /// On a server: the id a player has now, following renames from the one a client named.
+    fn current_id(&self, mut id: u32) -> u32 {
+        // Each rename points to a later id, so the chain ends; the bound guards anyway.
+        for _ in 0..self.renamed.len() {
+            match self.renamed.get(&id) {
+                Some(&next) => id = next,
+                None => break,
+            }
         }
-        self.router.forget(old);
+        id
     }
 
     /// How `speaker` is heard here now: (gain, pan); `None` before their first packet plays.
@@ -436,6 +490,7 @@ pub(crate) fn server_accept(world: &mut World, peer: PeerId, bytes: &[u8]) -> bo
         },
         Some(wire::VOICE_MUTE) => match decode_mute(bytes) {
             Some((speaker, muted)) => {
+                let speaker = voice.current_id(speaker);
                 voice.router.set_muted(listener, speaker, muted);
                 true
             }
@@ -460,6 +515,7 @@ pub(crate) fn server_send(
     let mut heard = std::mem::take(&mut voice.inbox);
     if host_plays {
         for (speaker, muted) in std::mem::take(&mut voice.mute_changes) {
+            let speaker = voice.current_id(speaker);
             voice.router.set_muted(HOST_SPEAKER, speaker, muted);
         }
         heard.extend(

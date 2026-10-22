@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 ackee_asset.workspace = true
+ackee_gpu_jobs.workspace = true
 ackee_scene.workspace = true
 ackee_terrain.workspace = true
 glam.workspace = true

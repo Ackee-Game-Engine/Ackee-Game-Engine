@@ -1,12 +1,15 @@
 //! Heightmaps in and out (Phase 51f).
 //!
-//! **In:** 8- and 16-bit PNG, 16- and 32-bit TIFF, EXR (32-bit float) and RAW (`.r16` / `.raw`
-//! little-endian `u16`, `.r32` little-endian `f32`, square unless a size is given). Float
-//! images are taken as 0 to 1 unless `range` says otherwise. The image is resampled
+//! **In:** 8- and 16-bit PNG; TIFF of 8, 16 or 32-bit integer or 32 or 64-bit float samples,
+//! greyscale or colour (the first channel), read by the `tiff` crate itself so the 32-bit float
+//! greyscale Gaea and World Machine write is read too; EXR (32-bit float) and RAW (`.r16` /
+//! `.raw` little-endian `u16`, `.r32` little-endian `f32`, square unless a size is given).
+//! Float images are taken as 0 to 1 unless `range` says otherwise. The image is resampled
 //! (bilinear) onto any region of the terrain's grid, so it need not be the terrain's size.
 //!
-//! **Out:** the height as a 16-bit PNG, RAW or 32-bit EXR; each splat map as an RGBA PNG; any
-//! field (a graph's masks) as a 16-bit PNG: the formats Gaea, World Machine and World Creator
+//! **Out:** the height as a 16-bit PNG, 16-bit RAW, 32-bit float RAW, EXR or TIFF (32-bit float
+//! greyscale; [`Heightmap::write_tiff`] writes 16-bit too); each splat map as an RGBA PNG; any
+//! field (a graph's masks) the same way: the formats Gaea, World Machine and World Creator
 //! trade in.
 
 use std::path::Path;
@@ -92,6 +95,52 @@ impl Heightmap {
                         .map(|b| f32::from(u16::from_le_bytes(*b)) / 65535.0)
                         .collect()
                 };
+                Ok(Self {
+                    width,
+                    height,
+                    data,
+                })
+            }
+            "tif" | "tiff" => {
+                let bytes = std::fs::read(path).map_err(|e| err(&e))?;
+                let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes))
+                    .map_err(|e| err(&e))?;
+                let (width, height) = decoder.dimensions().map_err(|e| err(&e))?;
+                let channels = match decoder.colortype().map_err(|e| err(&e))? {
+                    tiff::ColorType::Gray(_) => 1,
+                    tiff::ColorType::GrayA(_) => 2,
+                    tiff::ColorType::RGB(_) => 3,
+                    tiff::ColorType::RGBA(_) => 4,
+                    other => {
+                        return Err(format!(
+                            "`{}` is a {other:?} TIFF; a heightmap is greyscale or colour",
+                            path.display()
+                        ));
+                    }
+                };
+                // The first channel of each pixel, as 0 to 1.
+                fn first<T: Copy>(values: &[T], channels: usize, f: impl Fn(T) -> f32) -> Vec<f32> {
+                    values.iter().step_by(channels).map(|&v| f(v)).collect()
+                }
+                use tiff::decoder::DecodingResult as D;
+                let data = match decoder.read_image().map_err(|e| err(&e))? {
+                    D::U8(v) => first(&v, channels, |s| f32::from(s) / 255.0),
+                    D::U16(v) => first(&v, channels, |s| f32::from(s) / 65535.0),
+                    D::U32(v) => first(&v, channels, |s| {
+                        (f64::from(s) / f64::from(u32::MAX)) as f32
+                    }),
+                    D::F32(v) => first(&v, channels, normalize),
+                    D::F64(v) => first(&v, channels, |s| normalize(s as f32)),
+                    _ => {
+                        return Err(format!(
+                            "`{}` has a TIFF sample type heightmaps do not use",
+                            path.display()
+                        ));
+                    }
+                };
+                if data.len() != (width * height) as usize {
+                    return Err(format!("`{}` is cut short", path.display()));
+                }
                 Ok(Self {
                     width,
                     height,
@@ -223,7 +272,27 @@ impl Heightmap {
         }
     }
 
-    /// Writes it: `.png` (16-bit), `.raw` / `.r16` (16-bit), `.r32` (float) or `.exr` (float).
+    /// Writes it as a greyscale TIFF: 32-bit float samples, or 16-bit with `wide` false.
+    pub fn write_tiff(&self, path: &Path, float: bool) -> Result<(), String> {
+        let err = |e: &dyn std::fmt::Display| format!("cannot write `{}`: {e}", path.display());
+        let file = std::fs::File::create(path).map_err(|e| err(&e))?;
+        let mut encoder =
+            tiff::encoder::TiffEncoder::new(std::io::BufWriter::new(file)).map_err(|e| err(&e))?;
+        if float {
+            encoder.write_image::<tiff::encoder::colortype::Gray32Float>(
+                self.width,
+                self.height,
+                &self.data,
+            )
+        } else {
+            let wide: Vec<u16> = self.data.iter().map(|&v| crate::quantize(v)).collect();
+            encoder.write_image::<tiff::encoder::colortype::Gray16>(self.width, self.height, &wide)
+        }
+        .map_err(|e| err(&e))
+    }
+
+    /// Writes it: `.png` (16-bit), `.raw` / `.r16` (16-bit), `.r32` (float), `.exr` (float) or
+    /// `.tif` / `.tiff` (32-bit float greyscale).
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let err = |e: &dyn std::fmt::Display| format!("cannot write `{}`: {e}", path.display());
         let wide: Vec<u16> = self.data.iter().map(|&v| crate::quantize(v)).collect();
@@ -258,8 +327,9 @@ impl Heightmap {
                     .save(path)
                     .map_err(|e| err(&e))
             }
+            "tif" | "tiff" => self.write_tiff(path, true),
             other => Err(format!(
-                "cannot write a `.{other}` heightmap; use .png, .raw, .r16, .r32 or .exr"
+                "cannot write a `.{other}` heightmap; use .png, .raw, .r16, .r32, .exr or .tif"
             )),
         }
     }
@@ -338,7 +408,7 @@ mod tests {
         asset.check_seams().unwrap();
 
         // Every format round-trips.
-        for name in ["h.r16", "h.r32", "h.exr", "h.png"] {
+        for name in ["h.r16", "h.r32", "h.exr", "h.png", "h.tif"] {
             let path = dir.join(name);
             read.write(&path).unwrap();
             let back = Heightmap::read(&path, None, None).unwrap();
@@ -351,6 +421,62 @@ mod tests {
                 .fold(0.0, f32::max);
             assert!(worst <= 1.0 / 65535.0 + 1e-6, "{name}: {worst}");
         }
+    }
+
+    /// TIFF heightmaps in every sample type the tools write: 16-bit and 32-bit float
+    /// greyscale (Gaea and World Machine's), a float range, and an 8-bit colour one.
+    #[test]
+    fn tiff_heightmaps_import_in_every_sample_type() {
+        let dir = std::env::temp_dir().join(format!("ackee_tiff_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Heightmap {
+            width: 65,
+            height: 33,
+            data: (0..65 * 33)
+                .map(|i| ((i % 65) as f32 / 64.0) * 0.6 + ((i / 65) as f32 / 32.0) * 0.3)
+                .collect(),
+        };
+        let wide = dir.join("wide.tif");
+        source.write_tiff(&wide, false).unwrap();
+        let back = Heightmap::read(&wide, None, None).unwrap();
+        assert_eq!((back.width, back.height), (65, 33));
+        let worst = |a: &Heightmap| {
+            source
+                .data
+                .iter()
+                .zip(&a.data)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
+        };
+        assert!(worst(&back) <= 0.5 / 65535.0 + 1e-7, "{}", worst(&back));
+        let float = dir.join("float.tiff");
+        source.write_tiff(&float, true).unwrap();
+        let back = Heightmap::read(&float, None, None).unwrap();
+        assert_eq!(back.data, source.data, "32-bit float is exact");
+        // Metres, as a tool writes them, mapped by a range.
+        let metres = Heightmap {
+            data: source.data.iter().map(|v| v * 900.0 - 100.0).collect(),
+            ..source.clone()
+        };
+        let path = dir.join("metres.tif");
+        metres.write_tiff(&path, true).unwrap();
+        let back = Heightmap::read(&path, None, Some((-100.0, 800.0))).unwrap();
+        assert!(worst(&back) < 1e-5, "{}", worst(&back));
+        // Colour: the first channel.
+        let rgb = dir.join("rgb.tif");
+        let mut image = image::RgbImage::new(4, 2);
+        image.put_pixel(1, 0, image::Rgb([255, 0, 0]));
+        image.save(&rgb).unwrap();
+        let back = Heightmap::read(&rgb, None, None).unwrap();
+        assert_eq!(back.data[1], 1.0);
+        assert_eq!(back.data[0], 0.0);
+        // And onto a terrain, resampled.
+        let mut asset = TerrainAsset::new((1, 1), vec![TerrainLayer::new("ground")]);
+        Heightmap::read(&wide, None, None)
+            .unwrap()
+            .import(&mut asset, None);
+        assert_eq!(asset.tile(0, 0).height(256, 256), crate::quantize(0.9));
+        assert_eq!(asset.tile(0, 0).height(0, 0), 0);
     }
 
     #[test]

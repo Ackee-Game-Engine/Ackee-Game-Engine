@@ -1,14 +1,27 @@
-// The Steamworks half of ackee_steam (Phase 44b and 44c, ADR 0082; DLC, ADR 0098). Compiled by
+// The Steamworks half of ackee_steam (Phase 44b and 44c, ADR 0082; DLC, ADR 0103). Compiled by
 // build.rs only when STEAMWORKS_SDK names Valve's SDK; src/lib.rs re-exports each function under
 // the name include/ackee_steam.h documents. Every function runs on the game's main thread.
+//
+// Built against Steamworks SDK 1.65. On Windows steam_api64.dll is delay-loaded (build.rs), so
+// this library loads without it and `ackee_steam_init` can say that it is missing rather than
+// the game's loader failing with "module not found".
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 #include "ackee_steam.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -16,9 +29,6 @@
 #include <steam/isteamdualsense.h>
 #include <steam/isteaminput.h>
 #include <steam/isteamnetworkingmessages.h>
-
-#include <algorithm>
-#include <cmath>
 
 namespace {
 
@@ -54,29 +64,71 @@ public:
     bool lobby_answered = false;
     std::map<std::string, SteamLeaderboard_t> boards;
     std::map<std::string, int64_t> pending_scores;
+    // Players this game has talked to over the relay in this run (Phase 61): a client that lost
+    // its connection to Steam drops out of the lobby, and must still reach its host to take its
+    // seat back; the seat itself is guarded by the session's rejoin token.
+    std::set<uint64> peers;
+    // The player's stats and achievements: Steam has them ready when it starts the game, but a
+    // game started outside Steam (a developer's run) hears them a moment after init. What
+    // gameplay unlocks or sets before then is kept and applied when they arrive.
+    bool stats_ready = false;
+    std::set<std::string> pending_achievements;
+    std::map<std::string, double> pending_stats;
 
     STEAM_CALLBACK(Callbacks, on_overlay, GameOverlayActivated_t) { overlay = pParam->m_bActive != 0; }
+    STEAM_CALLBACK(Callbacks, on_stats_received, UserStatsReceived_t) {
+        if (pParam->m_nGameID != CGameID(SteamUtils()->GetAppID()).ToUint64() ||
+            pParam->m_steamIDUser != SteamUser()->GetSteamID()) {
+            return;
+        }
+        stats_ready = true;
+        bool any = false;
+        for (const std::string& id : pending_achievements) {
+            any = SteamUserStats()->SetAchievement(id.c_str()) || any;
+        }
+        for (const auto& [name, value] : pending_stats) {
+            any = set_stat(name.c_str(), value) || any;
+        }
+        pending_achievements.clear();
+        pending_stats.clear();
+        if (any) {
+            SteamUserStats()->StoreStats();
+        }
+    }
+
+    // Stats are tried as float, then as int.
+    static bool set_stat(const char* name, double value) {
+        return SteamUserStats()->SetStat(name, float(value)) || SteamUserStats()->SetStat(name, int32(value));
+    }
     STEAM_CALLBACK(Callbacks, on_join_requested, GameLobbyJoinRequested_t) {
         invite = pParam->m_steamIDLobby.ConvertToUint64();
     }
     // A DLC bought (or re-enabled) while the game runs finished installing: queued, oldest
-    // first, for ackee_steam_dlc_take_installed.
+    // first, for ackee_steam_dlc_take_installed (interface 3).
     std::deque<AppId_t> dlc_installed;
     STEAM_CALLBACK(Callbacks, on_dlc_installed, DlcInstalled_t) { dlc_installed.push_back(pParam->m_nAppID); }
     STEAM_CALLBACK(Callbacks, on_session_request, SteamNetworkingMessagesSessionRequest_t) {
-        // Lobby members only: anyone else's messages are refused.
+        // Lobby members and players already talked to in this run; anyone else's messages are
+        // refused.
         const CSteamID from = pParam->m_identityRemote.GetSteamID();
+        if (peers.count(from.ConvertToUint64()) != 0 || in_lobby(from)) {
+            peers.insert(from.ConvertToUint64());
+            SteamNetworkingMessages()->AcceptSessionWithUser(pParam->m_identityRemote);
+        }
+    }
+
+    bool in_lobby(CSteamID who) const {
         if (lobby == 0) {
-            return;
+            return false;
         }
         const CSteamID room(lobby);
         const int count = SteamMatchmaking()->GetNumLobbyMembers(room);
         for (int i = 0; i < count; ++i) {
-            if (SteamMatchmaking()->GetLobbyMemberByIndex(room, i) == from) {
-                SteamNetworkingMessages()->AcceptSessionWithUser(pParam->m_identityRemote);
-                return;
+            if (SteamMatchmaking()->GetLobbyMemberByIndex(room, i) == who) {
+                return true;
             }
         }
+        return false;
     }
 
     void find_board(const std::string& name) {
@@ -129,20 +181,82 @@ Callbacks* g_callbacks = nullptr;
 
 extern "C" {
 
-uint32_t ackee_steam_impl_interface(void) { return 2; }
+uint32_t ackee_steam_impl_interface(void) { return 3; }
+
+}  // extern "C"
+
+namespace {
+
+#ifdef _WIN32
+// Loads steam_api64.dll before the first call into it goes through the delay-load helper: from
+// beside this library first (where `ackee package` puts both), then by the usual search. Once
+// it is loaded, the helper finds it by name.
+bool load_steam_api(std::string& why) {
+    if (GetModuleHandleW(L"steam_api64.dll") != nullptr) {
+        return true;
+    }
+    HMODULE self = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&load_steam_api), &self)) {
+        std::wstring path(32768, L'\0');
+        const DWORD n = GetModuleFileNameW(self, path.data(), DWORD(path.size()));
+        path.resize(n);
+        const size_t slash = path.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) {
+            path = path.substr(0, slash + 1) + L"steam_api64.dll";
+            if (LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) != nullptr) {
+                return true;
+            }
+        }
+    }
+    if (LoadLibraryW(L"steam_api64.dll") != nullptr) {
+        return true;
+    }
+    why = "steam_api64.dll is not beside ackee_steam.dll (it comes from the Steamworks SDK's "
+          "redistributable_bin/win64)";
+    return false;
+}
+#endif
+
+}  // namespace
+
+extern "C" {
 
 int32_t ackee_steam_impl_init(uint32_t app_id, char* error, size_t error_len) {
     // A game started outside Steam (a developer's run, a test) names its app here rather than in
-    // a steam_appid.txt beside the executable.
+    // a steam_appid.txt beside the executable. Set before steam_api64.dll is loaded, whose own
+    // C runtime reads the environment when it starts.
     const std::string id = std::to_string(app_id);
 #ifdef _WIN32
     _putenv_s("SteamAppId", id.c_str());
+    std::string missing;
+    if (!load_steam_api(missing)) {
+        copy_out(missing, error, error_len);
+        return 0;
+    }
 #else
     setenv("SteamAppId", id.c_str(), 1);
 #endif
     SteamErrMsg message{};
-    if (SteamAPI_InitEx(&message) != k_ESteamAPIInitResult_OK) {
-        copy_out(message[0] != '\0' ? std::string(message) : std::string("SteamAPI_InitEx failed"), error, error_len);
+    const ESteamAPIInitResult result = SteamAPI_InitEx(&message);
+    if (result != k_ESteamAPIInitResult_OK) {
+        std::string why;
+        switch (result) {
+        case k_ESteamAPIInitResult_NoSteamClient:
+            why = "Steam is not running";
+            break;
+        case k_ESteamAPIInitResult_VersionMismatch:
+            why = "the Steam client is older than the Steamworks SDK ackee_steam was built with "
+                  "(update Steam)";
+            break;
+        default:
+            why = "Steam would not start app " + id;
+            break;
+        }
+        if (message[0] != '\0') {
+            why += " (Steamworks: " + std::string(message) + ")";
+        }
+        copy_out(why, error, error_len);
         return 0;
     }
     g_callbacks = new Callbacks();
@@ -161,11 +275,37 @@ size_t ackee_steam_impl_user_name(char* out, size_t len) {
     return copy_out(SteamFriends()->GetPersonaName(), out, len);
 }
 
-int32_t ackee_steam_impl_achievement_set(const char* id) { return SteamUserStats()->SetAchievement(id) ? 1 : 0; }
+}  // extern "C"
+
+namespace {
+
+// Whether the player's stats and achievements have arrived (see Callbacks::stats_ready).
+bool stats_ready() {
+    return g_callbacks == nullptr || g_callbacks->stats_ready || SteamUserStats()->GetNumAchievements() > 0;
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t ackee_steam_impl_achievement_set(const char* id) {
+    if (SteamUserStats()->SetAchievement(id)) {
+        return 1;
+    }
+    if (stats_ready()) {
+        return 0;
+    }
+    g_callbacks->pending_achievements.insert(id);
+    return 1;
+}
 
 int32_t ackee_steam_impl_achievement_get(const char* id, int32_t* unlocked) {
     bool achieved = false;
     if (!SteamUserStats()->GetAchievement(id, &achieved)) {
+        if (g_callbacks != nullptr && g_callbacks->pending_achievements.count(id) != 0) {
+            *unlocked = 1;
+            return 1;
+        }
         return 0;
     }
     *unlocked = achieved ? 1 : 0;
@@ -175,10 +315,14 @@ int32_t ackee_steam_impl_achievement_get(const char* id, int32_t* unlocked) {
 int32_t ackee_steam_impl_achievement_clear(const char* id) { return SteamUserStats()->ClearAchievement(id) ? 1 : 0; }
 
 int32_t ackee_steam_impl_stat_set(const char* name, double value) {
-    if (SteamUserStats()->SetStat(name, float(value))) {
+    if (Callbacks::set_stat(name, value)) {
         return 1;
     }
-    return SteamUserStats()->SetStat(name, int32(value)) ? 1 : 0;
+    if (stats_ready()) {
+        return 0;
+    }
+    g_callbacks->pending_stats[name] = value;
+    return 1;
 }
 
 int32_t ackee_steam_impl_stat_get(const char* name, double* value) {
@@ -251,6 +395,8 @@ size_t ackee_steam_impl_cloud_name(uint32_t index, char* out, size_t len) {
     return copy_out(name != nullptr ? name : "", out, len);
 }
 
+int32_t ackee_steam_impl_cloud_delete(const char* name) { return SteamRemoteStorage()->FileDelete(name) ? 1 : 0; }
+
 int32_t ackee_steam_impl_overlay_active(void) { return g_callbacks != nullptr && g_callbacks->overlay ? 1 : 0; }
 
 int32_t ackee_steam_impl_overlay_open(const char* page) {
@@ -261,7 +407,9 @@ int32_t ackee_steam_impl_overlay_open(const char* page) {
     return 1;
 }
 
-int32_t ackee_steam_impl_dlc_installed(uint32_t app_id) { return SteamApps()->BIsDlcInstalled(AppId_t(app_id)) ? 1 : 0; }
+int32_t ackee_steam_impl_dlc_installed(uint32_t app_id) {
+    return SteamApps()->BIsDlcInstalled(AppId_t(app_id)) ? 1 : 0;
+}
 
 int32_t ackee_steam_impl_store_open(uint32_t app_id, int32_t add_to_cart) {
     if (!SteamUtils()->IsOverlayEnabled()) {
@@ -354,6 +502,11 @@ int32_t ackee_steam_impl_lobby_data_set(const char* key, const char* value) {
     return lobby != 0 && SteamMatchmaking()->SetLobbyData(CSteamID(lobby), key, value) ? 1 : 0;
 }
 
+int32_t ackee_steam_impl_lobby_set_owner(uint64_t member) {
+    const uint64_t lobby = ackee_steam_impl_lobby_current();
+    return lobby != 0 && SteamMatchmaking()->SetLobbyOwner(CSteamID(lobby), CSteamID(member)) ? 1 : 0;
+}
+
 int32_t ackee_steam_impl_invite_overlay(void) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
     if (lobby == 0 || !SteamUtils()->IsOverlayEnabled()) {
@@ -375,6 +528,9 @@ uint64_t ackee_steam_impl_take_invite(void) {
 int32_t ackee_steam_impl_relay_send(uint64_t to, const uint8_t* data, size_t len, int32_t reliable) {
     if (len > size_t(INT32_MAX)) {
         return 0;
+    }
+    if (g_callbacks != nullptr) {
+        g_callbacks->peers.insert(to);
     }
     SteamNetworkingIdentity identity;
     identity.SetSteamID64(to);
@@ -446,6 +602,8 @@ uint8 scaled(float value, int low, int high) {
 }  // namespace
 
 extern "C" {
+
+uint32_t ackee_steam_impl_input_capabilities(uint64_t controller);
 
 int32_t ackee_steam_impl_input_init(void) { return SteamInput() != nullptr && SteamInput()->Init(false) ? 1 : 0; }
 
@@ -536,16 +694,10 @@ size_t ackee_steam_impl_input_glyph(uint64_t controller, const char* action, cha
     return path == nullptr ? 0 : copy_out(path, out, len);
 }
 
+// SDK 1.65 replaced IsSteamRunningOnSteamDeck with IsRunningOnSteamHardware.
 int32_t ackee_steam_impl_input_on_deck(void) {
-#ifdef ACKEE_STEAM_HARDWARE_TYPE
-    // SDK 1.65 replaced IsSteamRunningOnSteamDeck with the kind of Steam hardware.
     return SteamUtils()->IsRunningOnSteamHardware() == k_ESteamHardwareTypeSteamDeck ? 1 : 0;
-#else
-    return SteamUtils()->IsSteamRunningOnSteamDeck() ? 1 : 0;
-#endif
 }
-
-uint32_t ackee_steam_impl_input_capabilities(uint64_t controller);
 
 int32_t ackee_steam_impl_input_motion(uint64_t controller, float* out6) {
     if ((ackee_steam_impl_input_capabilities(controller) & 1) == 0) {

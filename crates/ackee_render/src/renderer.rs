@@ -58,8 +58,11 @@ use crate::voxel::{
     VoxelSnapshot, VoxelView,
 };
 pub use ackee_scene::format::MaterialTemplate;
-pub use frame_debugger::PassImage;
-pub use memory::GpuMemoryReport;
+pub use frame_debugger::{PassBuffer, PassImage, PassView};
+pub use memory::{
+    ALLOCATION_KINDS, AllocatorReport, GpuMemoryReport, KindUsage, allocation_kind,
+    file_allocations,
+};
 pub use texture_residency::TextureStreamingStats;
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -140,6 +143,9 @@ pub struct GpuMesh {
     /// the tier, because the tier can move under a running renderer and the mesh data is not
     /// kept to build them from later.
     downlevel: Vec<DownlevelSection>,
+    /// What the voxel clipmap keeps about the mesh (voxel.rs): its own number, which a settled
+    /// surface is known by, and its longest triangles.
+    voxels: crate::voxel::VoxelMesh,
 }
 
 /// One Downlevel draw of a mesh the tier cannot draw whole (see [`GpuMesh::downlevel`]).
@@ -155,6 +161,11 @@ struct DownlevelSection {
 }
 
 impl GpuMesh {
+    /// What the voxel clipmap keeps about the mesh.
+    pub(crate) fn voxels(&self) -> &crate::voxel::VoxelMesh {
+        &self.voxels
+    }
+
     /// The joint indices and weights, for skinned meshes. The ray scene reads them as a
     /// storage buffer to pose its own copy of the mesh.
     pub(crate) fn skin_buffer(&self) -> Option<&wgpu::Buffer> {
@@ -886,6 +897,9 @@ struct FrameUniform {
     toon_shadow: [f32; 4],
     /// ...and rgb the rim's colour, w the highlight's size.
     toon_rim: [f32; 4],
+    /// rgb: what the specular cube is multiplied by -- a sky asset's tint (Phase 50a), one
+    /// through a blend, whose target has each sky's tint in it already.
+    environment_tint: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -1780,7 +1794,9 @@ pub(crate) struct FramePools {
     materials: PoolSnapshot<Material>,
     terrains: PoolSnapshot<crate::terrain::GpuTerrain>,
     foliage_sets: PoolSnapshot<crate::foliage::GpuFoliage>,
+    vat_sets: PoolSnapshot<crate::vat::GpuVat>,
     grooms: PoolSnapshot<GpuGroom>,
+    impostors: PoolSnapshot<crate::impostor::GpuImpostor>,
 }
 
 /// What the schedule set for a frame, rather than what the world holds.
@@ -1805,9 +1821,15 @@ pub(crate) struct FrameSettings {
     toon: Option<crate::toon::ToonSettings>,
     outline: Option<crate::toon::OutlineSettings>,
     atmosphere: Option<crate::atmosphere::AtmosphereSettings>,
+    /// The night's catalogue stars, Milky Way and moon ([`Renderer::set_night_sky_frame`]).
+    night_sky: crate::atmosphere::NightSkyFrame,
     environment_intensity: f32,
     /// The sky's rotation around +Y in radians ([`Renderer::set_environment_rotation`]).
     environment_rotation: f32,
+    /// How far a sky blend has come ([`Renderer::set_sky_blend`]).
+    environment_blend: f32,
+    /// How much of an image sky shows over a computed one ([`Renderer::set_image_sky_weight`]).
+    image_sky_weight: f32,
     wind: WindFrame,
     previous_wind_seconds: f32,
     /// How each foliage set sways ([`Renderer::set_foliage_wind`]).
@@ -1875,6 +1897,8 @@ pub(crate) struct FrameSettings {
     /// Texture streaming's feedback this frame writes (Phase 28i): the frame's number, which
     /// its readback is taken by, and the words in use. `None` while nothing streams.
     texture_feedback: Option<(u64, u32)>,
+    /// A game's own post effects and their parameters (Phase 63c).
+    post_effects: crate::post_effects::PostEffects,
 }
 
 /// The render scales a renderer is asked to draw at: `scale` without an upscaler, `upscale`
@@ -1982,6 +2006,8 @@ pub(crate) struct FrameContent {
     water_movers: Vec<crate::water::RippleMover>,
     /// How strong the sky events are (Phase 53g).
     sky_events: Option<crate::sky_events::SkyEvents>,
+    /// Lights with a lens flare, in entity order (Phase 63a).
+    flares: Vec<crate::flares::FlareSource>,
     /// The UI's commands, copied before the canvas is cleared for the next frame.
     ui: Option<ackee_scene::ui::UiCanvas>,
     /// The images the UI names, resolved to their views while the texture pool was at hand.
@@ -1994,8 +2020,15 @@ pub(crate) struct FrameContent {
     /// Terrains and where their entities are.
     terrains: Vec<(Vec3, Handle<crate::terrain::GpuTerrain>)>,
     foliage: Vec<Handle<crate::foliage::GpuFoliage>>,
+    /// Crowds drawn from vertex animation textures, in entity order.
+    vat: Vec<crate::vat::VatRenderer>,
+    /// Models and crowd members drawn as impostors (Phase 51g, 67c), by impostor and fade.
+    impostors: Vec<crate::impostor::ImpostorBatch>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
+    /// The reflection probes with a captured cube (Phase 50f), in entity order: what the
+    /// Downlevel tier lights a camera inside one's box with.
+    captured_probes: Vec<(Entity, Vec3, Vec3)>,
     /// Boxes and spheres of thicker air, where their entities put them.
     fog_volumes: Vec<crate::fog::PlacedFogVolume>,
     /// Decals, where their entities put them.
@@ -4006,6 +4039,14 @@ pub(crate) struct RenderAssets {
     /// Whether an environment was set, and whether a probe volume was, as the assets half
     /// knows at once; the frame's own state follows by message.
     environment_present: bool,
+    /// Whether a sky blend is under way, and whether the sky it is going to is a sky.
+    environment_blending: bool,
+    incoming_present: bool,
+    /// The backdrop's face size as uploaded, drawn now and arriving.
+    backdrop_size: Option<u32>,
+    incoming_backdrop_size: Option<u32>,
+    /// The reflection probes given a captured cube (Phase 50f).
+    captured_probes: std::collections::HashSet<Entity>,
     light_probes_present: bool,
     /// The diffusion profiles materials have been given indices for, as the assets half
     /// hands them out; the subsurface pass's table follows by message.
@@ -4046,6 +4087,15 @@ pub(crate) struct RenderAssets {
     soft_dot: Handle<GpuTexture>,
     terrains: SharedPool<crate::terrain::GpuTerrain>,
     foliage_sets: SharedPool<crate::foliage::GpuFoliage>,
+    vat_sets: SharedPool<crate::vat::GpuVat>,
+    /// The layout a VAT's bind group is made against, which the frame half's pipelines bind.
+    vat_layout: wgpu::BindGroupLayout,
+    /// Every impostor asked for (Phase 51g), and the layout and sampler one is made with.
+    impostors: SharedPool<crate::impostor::GpuImpostor>,
+    impostor_layout: wgpu::BindGroupLayout,
+    impostor_sampler: wgpu::Sampler,
+    /// Particles' depth hits read back by the frame half, for the game to take (Phase 41c).
+    particle_hits: crate::particles::DepthHitQueue,
     /// Whether mesh buffers are bound as storage buffers (the voxelizer reads them there).
     mesh_storage: bool,
     /// What the assets half changed since the last frame was read, for the next packet to
@@ -4215,6 +4265,8 @@ pub(crate) struct RenderFrame {
     atmosphere: crate::atmosphere::AtmosphereGpu,
     /// What the scene says the air is made of. `None` leaves the cube-map sky alone.
     atmosphere_settings: Option<crate::atmosphere::AtmosphereSettings>,
+    /// The night's catalogue stars, Milky Way and moon (Phase 50e).
+    night_sky: crate::atmosphere::NightSkyFrame,
     /// Downlevel: a chunk of objects in a uniform buffer, bound with a dynamic offset.
     object_chunk_layout: wgpu::BindGroupLayout,
     /// Full: every object in a storage buffer (only where storage buffers work).
@@ -4347,12 +4399,20 @@ pub(crate) struct RenderFrame {
     overlay: Overlay,
     /// The Full tier's particle simulation.
     particle_compute: Option<ParticleCompute>,
+    /// Where its depth hits go once read back (Phase 41c), kept for a simulation made again.
+    particle_hits: crate::particles::DepthHitQueue,
     /// Rain and snow, and the occlusion map that keeps them out from under a roof.
     precipitation: crate::precipitation::Precipitation,
     /// Water surfaces (Phase 52c).
     water: crate::water::WaterRenderer,
     /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
     sky_events: crate::sky_events::SkyEventsRenderer,
+    flares: crate::flares::FlareRenderer,
+    /// A game's post effects: their pipelines and scratch pictures, the list the last packet
+    /// carried, and the clock their `post_seconds()` reads (Phase 63c).
+    post_effects_gpu: crate::post_effects::PostEffectsGpu,
+    post_effect_list: crate::post_effects::PostEffects,
+    post_effect_seconds: f32,
     /// The cloud deck overhead, and the shadow it throws on the ground.
     clouds: crate::clouds::Clouds,
     /// Timestamp queries per graph pass, where the device supports them.
@@ -4378,6 +4438,12 @@ pub(crate) struct RenderFrame {
     foliage_layers: crate::foliage::FoliageLayers,
     /// How each set sways this frame ([`Renderer::set_foliage_wind`]).
     foliage_sway: crate::foliage::FoliageSways,
+    /// Crowds' pipelines (built the first frame one is drawn) and instance buffer.
+    vat: crate::vat::VatGpu,
+    /// Impostors' pipelines (built the first time one is baked or drawn), and the bakes the
+    /// assets half asked for since the last frame.
+    impostor: crate::impostor::ImpostorGpu,
+    impostor_bakes: Vec<crate::impostor::ImpostorBake>,
     /// The scene as voxels around the camera, for dynamic global illumination. `None` where
     /// the GPU has no compute shaders or storage buffers, whatever tier is set.
     voxels: Option<VoxelClipmap>,
@@ -4802,6 +4868,11 @@ impl Renderer {
         let started = std::time::Instant::now();
         let adapter_info = adapter.get_info();
         let adapter_backend = adapter_info.backend;
+        // wgpu-hal's GL backend makes its context current under a lock with a deadline, and
+        // pipelines compiled side by side on the worker pool wait on it past that deadline
+        // ("Could not lock adapter context"): on GL the renderer builds its pipelines on this
+        // thread, one after another.
+        let _serial = (adapter_backend == wgpu::Backend::Gl).then(SerialPipelines::begin);
         let mut caps = RenderCaps::detect(&adapter);
         // The adapter says what it could do; the device says what was asked for. A renderer
         // sharing another's device (the editor's client viewports) inherits that answer.
@@ -5200,6 +5271,8 @@ impl Renderer {
         };
         // The scene's pipelines (themselves built on the worker pool) beside the overlay, the
         // UI, the debug lines and the particles, each of which builds a few of its own.
+        // Depth hits read back by the frame half and taken by the game (Phase 41c).
+        let particle_hits = crate::particles::DepthHitQueue::default();
         let build_overlays = || {
             let overlay = Overlay::new(
                 &device,
@@ -5218,9 +5291,9 @@ impl Renderer {
                 &shaders.debug_lines,
                 cache,
             );
-            let particle_compute = caps
-                .compute_shaders
-                .then(|| ParticleCompute::new(&device, &shaders.particles, cache));
+            let particle_compute = caps.compute_shaders.then(|| {
+                ParticleCompute::new(&device, &shaders.particles, cache, particle_hits.clone())
+            });
             let precipitation = crate::precipitation::Precipitation::new(
                 &device,
                 &caps,
@@ -5241,18 +5314,26 @@ impl Renderer {
             );
             let sky_events =
                 crate::sky_events::SkyEventsRenderer::new(&device, &shaders.sky_events);
+            let flares = crate::flares::FlareRenderer::new(&device, &shaders.flares);
             (
                 overlay,
                 ui,
                 debug_lines,
                 particle_compute,
                 precipitation,
-                (water, sky_events),
+                (water, sky_events, flares),
             )
         };
         let (
             scene,
-            (overlay, ui, debug_lines, particle_compute, precipitation, (water, sky_events)),
+            (
+                overlay,
+                ui,
+                debug_lines,
+                particle_compute,
+                precipitation,
+                (water, sky_events, flares),
+            ),
         ) = build_both(build_scene, build_overlays);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
@@ -5267,8 +5348,17 @@ impl Renderer {
         });
         let clusters =
             ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters(), cache);
-        let environment =
-            crate::environment::EnvironmentGpu::new(&device, &queue, fog_view, &shaders.sky, cache);
+        let environment = crate::environment::EnvironmentGpu::new(
+            &device,
+            &queue,
+            fog_view,
+            crate::environment::SkyShaders {
+                sky: &shaders.sky,
+                compose: &shaders.sky_compose,
+                frame_layout: frame_layout_full.as_ref(),
+            },
+            cache,
+        );
         let light_probes = crate::probes::LightProbesGpu::new(&device, &queue);
         let screen_space = ScreenSpace::new(
             &device,
@@ -5445,6 +5535,37 @@ impl Renderer {
         );
         terrain.set_pipelines(terrain_pipelines);
         foliage.set_pipelines(foliage_pipelines);
+        let mut vat = crate::vat::VatGpu::new(&device);
+        vat.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &material_layout,
+                &shadow_light_layout,
+                &screen_space,
+                cache,
+            ),
+            [&shaders.vat, &shaders.vat_shadow, &shaders.vat_motion],
+        );
+        let mut impostor = crate::impostor::ImpostorGpu::new(&device);
+        impostor.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &material_layout,
+                &shadow_light_layout,
+                &screen_space,
+                cache,
+            ),
+            foliage.layer_layout(),
+            [
+                &shaders.impostor,
+                &shaders.impostor_motion,
+                &shaders.impostor_bake,
+                &shaders.impostor_mip,
+                &shaders.impostor_shadow,
+            ],
+        );
         let frame_textures = FrameTextures::default();
         let frame_bind_group = clusters.frame_bind_group(
             &device,
@@ -5538,8 +5659,11 @@ impl Renderer {
             toon: None,
             outline: None,
             atmosphere: None,
+            night_sky: Default::default(),
             environment_intensity: environment.intensity,
             environment_rotation: 0.0,
+            environment_blend: 0.0,
+            image_sky_weight: 0.0,
             wind: WindFrame::default(),
             previous_wind_seconds: 0.0,
             foliage_sway: Default::default(),
@@ -5559,6 +5683,7 @@ impl Renderer {
             frame_real_delta: 1.0 / 60.0,
             physical_camera: None,
             profiler_frame: None,
+            post_effects: Default::default(),
             render_scale: RenderScale {
                 scale: 1.0,
                 upscale: 1.0,
@@ -5594,6 +5719,7 @@ impl Renderer {
             texture_feedback: None,
         };
         let photometric_view = photometric_profiles.view.clone();
+        let post_effects_gpu = crate::post_effects::PostEffectsGpu::new(&device, &queue);
         let mut renderer = Self {
             assets: RenderAssets {
                 frame_rate_limit: 0.0,
@@ -5603,6 +5729,11 @@ impl Renderer {
                 backend_outcome: crate::backend::BackendOutcome::told(adapter_backend),
                 why_no_opacity_micromaps,
                 environment_present: false,
+                environment_blending: false,
+                incoming_present: false,
+                backdrop_size: None,
+                incoming_backdrop_size: None,
+                captured_probes: Default::default(),
                 light_probes_present: false,
                 diffusion_profiles: Default::default(),
                 adapter: adapter.clone(),
@@ -5637,6 +5768,12 @@ impl Renderer {
                 soft_dot: Handle::from_raw_parts(u32::MAX, 0),
                 terrains: SharedPool::new(),
                 foliage_sets: SharedPool::new(),
+                vat_sets: SharedPool::new(),
+                vat_layout: vat.layout().clone(),
+                impostors: SharedPool::new(),
+                impostor_layout: impostor.layout().0.clone(),
+                impostor_sampler: impostor.layout().1.clone(),
+                particle_hits: particle_hits.clone(),
                 mesh_storage,
                 pending: Default::default(),
                 grooms: SharedPool::new(),
@@ -5750,6 +5887,7 @@ impl Renderer {
                 outline_gpu: None,
                 atmosphere,
                 atmosphere_settings: None,
+                night_sky: Default::default(),
                 objects,
                 object_chunk_layout,
                 object_storage_layout,
@@ -5773,9 +5911,14 @@ impl Renderer {
                 morph_groups: std::collections::HashMap::new(),
                 overlay,
                 particle_compute,
+                particle_hits,
                 precipitation,
                 water,
                 sky_events,
+                flares,
+                post_effects_gpu,
+                post_effect_list: Default::default(),
+                post_effect_seconds: 0.0,
                 clouds,
                 gpu_timer,
                 pipeline_cache,
@@ -5791,6 +5934,9 @@ impl Renderer {
                 foliage,
                 foliage_layers: Default::default(),
                 foliage_sway: Default::default(),
+                vat,
+                impostor,
+                impostor_bakes: Vec::new(),
                 voxels,
                 mesh_storage,
                 probes,
@@ -6277,16 +6423,283 @@ impl Renderer {
     /// its sky behind everything, or goes back to the hemisphere ambient light and the clear
     /// color. Both tiers shade it the same way.
     pub fn set_environment(&mut self, environment: Option<&ackee_asset::environment::Environment>) {
-        let textures = crate::environment::EnvironmentTextures::upload(
+        self.set_sky_parts(environment.map(crate::environment::SkyParts::plain));
+    }
+
+    /// Lights the scene with a cooked sky (see [`ackee_asset::load_sky`]) and draws its
+    /// backdrop, tint and ground (Phase 50), or goes back to no sky. A plain image's sky is
+    /// exactly [`Renderer::set_environment`]. Ends any blend.
+    ///
+    /// The backdrop is uploaded from its first cooked level that fits: up to the device's
+    /// largest texture on the Full tier and [`crate::DOWNLEVEL_MAX_BACKDROP_SIZE`] on the
+    /// Downlevel tier, BC6H where the device samples it and decoded to half floats where it
+    /// does not.
+    pub fn set_sky(&mut self, sky: Option<&ackee_asset::sky::CookedSky>) {
+        self.set_sky_parts(sky.map(crate::environment::SkyParts::of));
+    }
+
+    fn sky_textures(
+        &self,
+        sky: Option<crate::environment::SkyParts<'_>>,
+    ) -> crate::environment::EnvironmentTextures {
+        let max_size = match self.assets.caps.tier {
+            Tier::Full => self.assets.caps.max_texture_size,
+            _ => self
+                .assets
+                .caps
+                .max_texture_size
+                .min(crate::DOWNLEVEL_MAX_BACKDROP_SIZE),
+        };
+        crate::environment::EnvironmentTextures::upload(
             &self.assets.device,
             &self.assets.queue,
-            environment,
-        );
+            sky,
+            crate::environment::BackdropLimits {
+                max_size,
+                compressed: self.assets.caps.compressed_textures,
+            },
+        )
+    }
+
+    fn set_sky_parts(&mut self, sky: Option<crate::environment::SkyParts<'_>>) {
+        let textures = self.sky_textures(sky);
         self.assets.environment_present = textures.present();
+        self.assets.backdrop_size = textures.present().then(|| textures.backdrop_size());
+        self.assets.environment_blending = false;
+        self.set_sky_blend(0.0);
         self.assets
             .pending
             .changes
             .push(crate::asset_changes::AssetChange::Environment(textures));
+    }
+
+    /// Starts a blend from the sky drawn now to `sky` (`None` is no sky: black, or the
+    /// computed sky where the scene has one), uploading `sky` once (Phase 50d). Each frame
+    /// draws and lights the two mixed by [`Renderer::set_sky_blend`], on the GPU, until
+    /// [`Renderer::end_sky_blend`]. Starting another ends this one where it stands: the sky
+    /// arriving is kept if the blend was past half way, the one leaving if not.
+    pub fn blend_sky_to(&mut self, sky: Option<&ackee_asset::sky::CookedSky>) {
+        if self.assets.environment_blending {
+            let keep = self.assets.settings.environment_blend >= 0.5;
+            self.end_sky_blend(keep);
+        }
+        let textures = self.sky_textures(sky.map(crate::environment::SkyParts::of));
+        self.assets.incoming_present = textures.present();
+        self.assets.incoming_backdrop_size = textures.present().then(|| textures.backdrop_size());
+        self.assets.environment_blending = true;
+        self.set_sky_blend(0.0);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::EnvironmentIncoming(
+                textures,
+            ));
+    }
+
+    /// How far the blend has come: 0 draws the sky it started from, 1 the one it is going to.
+    pub fn set_sky_blend(&mut self, t: f32) {
+        let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+        self.assets.settings.environment_blend = t;
+        if let Some(frame) = self.frame.eager() {
+            frame.environment.blend = t;
+        }
+    }
+
+    /// Ends a blend: the sky it was going to stays, or with `keep_incoming` false (a blend
+    /// turned back) the one it came from. Nothing is uploaded either way.
+    pub fn end_sky_blend(&mut self, keep_incoming: bool) {
+        if !self.assets.environment_blending {
+            return;
+        }
+        self.assets.environment_blending = false;
+        if keep_incoming {
+            self.assets.environment_present = self.assets.incoming_present;
+            self.assets.backdrop_size = self.assets.incoming_backdrop_size;
+        }
+        self.set_sky_blend(0.0);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::EnvironmentBlendEnd(
+                keep_incoming,
+            ));
+    }
+
+    /// Whether a sky blend is under way.
+    pub fn sky_blending(&self) -> bool {
+        self.assets.environment_blending
+    }
+
+    /// Texels across a face of the backdrop drawn now, as uploaded: a sky asset's cooked size,
+    /// or the first of its mips this tier and device take. `None` without a sky.
+    pub fn sky_backdrop_size(&self) -> Option<u32> {
+        self.assets.backdrop_size
+    }
+
+    /// How much of the image sky shows, and lights the scene, over a computed sky when the
+    /// scene has both (Phase 50d): 0 leaves the computed sky alone, as a scene with both always
+    /// drew, and 1 shows the image with the computed sky's clouds, haze and fog over it.
+    pub fn set_image_sky_weight(&mut self, weight: f32) {
+        let weight = if weight.is_nan() {
+            0.0
+        } else {
+            weight.clamp(0.0, 1.0)
+        };
+        self.assets.settings.image_sky_weight = weight;
+        if let Some(frame) = self.frame.eager() {
+            frame.environment.image_weight = weight;
+        }
+    }
+
+    /// See [`Renderer::set_image_sky_weight`].
+    pub fn image_sky_weight(&self) -> f32 {
+        self.assets.settings.image_sky_weight
+    }
+
+    /// Gives a reflection probe the cube captured from its position (Phase 50f,
+    /// [`Renderer::capture_cube`] cooked through [`ackee_asset::environment::Environment`]), or
+    /// takes it away. The Downlevel tier, which cannot trace probes, lights a camera inside the
+    /// probe's box with it in place of the sky's cube and harmonics; the Full tier traces its
+    /// own and leaves it.
+    pub fn set_captured_probe(
+        &mut self,
+        entity: Entity,
+        environment: Option<&ackee_asset::environment::Environment>,
+    ) {
+        let textures = environment.map(|environment| {
+            crate::environment::EnvironmentTextures::upload(
+                &self.assets.device,
+                &self.assets.queue,
+                Some(crate::environment::SkyParts::plain(environment)),
+                crate::environment::BackdropLimits {
+                    max_size: 1,
+                    compressed: false,
+                },
+            )
+        });
+        match textures.is_some() {
+            true => self.assets.captured_probes.insert(entity),
+            false => self.assets.captured_probes.remove(&entity),
+        };
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::CapturedProbe(
+                entity, textures,
+            ));
+    }
+
+    /// Draws the world six times from `position`, a quarter turn a face, into a cube map of
+    /// `size` texels a face in the scene's linear light (Phase 50f): what a reflection probe
+    /// captured at bake time holds. Each face is the frame before tone mapping and exposure,
+    /// with nothing temporal and no screen-space reflections (the frame before is another
+    /// face), at the output size it was, which is put back after.
+    pub fn capture_cube(
+        &mut self,
+        world: &World,
+        position: Vec3,
+        size: u32,
+    ) -> Result<ackee_asset::environment::CubeMap, RenderError> {
+        let output = self.assets.output_size;
+        let post = self.post_settings();
+        self.resize(size, size);
+        self.set_post_settings(crate::post::PostSettings {
+            anti_aliasing: AntiAliasing::None,
+            bloom_intensity: 0.0,
+            tonemapping: false,
+            exposure: crate::exposure::Exposure::Manual(1.0),
+            reflections: None,
+            ambient_occlusion: None,
+            depth_of_field: None,
+            motion_blur: None,
+            ..post
+        });
+        let mut texels = Vec::with_capacity(6 * (size * size) as usize);
+        let mut result = Ok(());
+        for face in 0..6 {
+            // The face's centre, and its rows' way down, as a GPU lays a cube map out.
+            let (forward, down) = match face {
+                0 => (Vec3::X, Vec3::NEG_Y),
+                1 => (Vec3::NEG_X, Vec3::NEG_Y),
+                2 => (Vec3::Y, Vec3::Z),
+                3 => (Vec3::NEG_Y, Vec3::NEG_Z),
+                4 => (Vec3::Z, Vec3::NEG_Y),
+                _ => (Vec3::NEG_Z, Vec3::NEG_Y),
+            };
+            let transform = Transform::from_translation(position).looking_to(forward, -down);
+            let camera = Camera {
+                fov_y_radians: std::f32::consts::FRAC_PI_2,
+                near: 0.05,
+                far: 2000.0,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                active: true,
+                physical: None,
+            };
+            if let Err(error) = self.render_world_with_camera(world, Some((transform, camera))) {
+                result = Err(error);
+                break;
+            }
+            let (width, height, pixels) = match self.read_hdr_pixels() {
+                Ok(read) => read,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            };
+            // A camera's image is mirrored against a cube face's: cube maps are laid out
+            // left-handed, so a face's u runs the other way across the picture.
+            for y in 0..size.min(height) {
+                for x in 0..size.min(width) {
+                    let [r, g, b, _] = pixels[(y * width + (width - 1 - x)) as usize];
+                    texels.push([r, g, b]);
+                }
+            }
+        }
+        self.resize(output.0, output.1);
+        self.set_post_settings(post);
+        result.map(|()| ackee_asset::environment::CubeMap { size, texels })
+    }
+
+    /// Reads the last frame's scene target back before post-processing: linear light, half
+    /// floats widened to floats. Its width, height and texels row by row.
+    pub fn read_hdr_pixels(&self) -> Result<(u32, u32, Vec<[f32; 4]>), RenderError> {
+        let frame = self.frame.sync();
+        let texture = frame
+            .post
+            .hdr_texture
+            .as_ref()
+            .ok_or(RenderError::NotOffscreen)?;
+        read_texture_rgba16f(&frame.device, &frame.queue, texture)
+    }
+
+    /// Gives the computed sky a night sky's map (Phase 50e): a catalogue's stars and the Milky
+    /// Way, in the equatorial frame ([`ackee_scene::night::night_sky_map`]), or takes it away.
+    /// [`Renderer::set_night_sky_frame`] says how it is turned and what of it is drawn. Both
+    /// tiers draw it: the background pass is a fragment pass on each.
+    pub fn set_night_sky(&mut self, map: Option<&ackee_scene::night::NightSkyMap>) {
+        let view = match map {
+            Some(map) => {
+                crate::atmosphere::night_sky_texture(&self.assets.device, &self.assets.queue, map)
+            }
+            None => crate::atmosphere::black_cube(&self.assets.device, &self.assets.queue),
+        };
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::NightSky(
+                view,
+                map.is_some(),
+            ));
+    }
+
+    /// This frame's night: how the night sky's map is turned (the latitude and sidereal time),
+    /// how bright its stars and Milky Way are drawn, and the moon's phase. The default draws
+    /// the hashed star field and a flat moon, as before Phase 50e.
+    pub fn set_night_sky_frame(&mut self, night: crate::atmosphere::NightSkyFrame) {
+        self.assets.settings.night_sky = night;
+        if let Some(frame) = self.frame.eager() {
+            frame.night_sky = night;
+        }
     }
 
     /// Lights surfaces inside a baked light probe volume (see [`ackee_asset::load_light_probes`])
@@ -6381,6 +6794,22 @@ impl RenderFrame {
                     self.environment.replace(&self.device, textures);
                     rebind = true;
                 }
+                AssetChange::EnvironmentIncoming(textures) => {
+                    self.environment.begin_blend(&self.device, textures);
+                    rebind = true;
+                }
+                AssetChange::EnvironmentBlendEnd(keep_incoming) => {
+                    self.environment.end_blend(&self.device, keep_incoming);
+                    rebind = true;
+                }
+                AssetChange::NightSky(view, present) => {
+                    self.atmosphere.set_night_sky(&self.device, view, present);
+                }
+                AssetChange::CapturedProbe(entity, textures) => {
+                    if self.environment.set_local(entity, textures) {
+                        rebind = true;
+                    }
+                }
                 AssetChange::LightProbes(probes) => {
                     self.light_probes = probes;
                     rebind = true;
@@ -6388,6 +6817,7 @@ impl RenderFrame {
                 AssetChange::DiffusionProfile(profile) => {
                     self.subsurface.profile_index(profile);
                 }
+                AssetChange::ImpostorBake(bake) => self.impostor_bakes.push(bake),
                 AssetChange::VirtualMesh {
                     name,
                     header,
@@ -6763,6 +7193,26 @@ impl Renderer {
     pub fn has_voxel_clipmap(&self) -> bool {
         self.frame.published().has_voxel_clipmap
     }
+
+    /// Gives every triangle a voxelizer thread of its own however large it is (`false`), as
+    /// the voxelizer did before large triangles got a thread per row, or goes back to the rows
+    /// (`true`, the default). The voxels are the same either way and only the cost differs;
+    /// this is for testing that they are.
+    pub fn set_voxel_row_threads(&mut self, enabled: bool) {
+        if let Some(voxels) = self.frame.sync_mut().voxels.as_mut() {
+            voxels.set_row_threads(enabled);
+        }
+    }
+
+    /// Voxelizes every surface every frame (`false`), as the clipmap did before it kept the
+    /// surfaces at rest in its settled layer, or keeps them (`true`, the default). The voxels
+    /// are the same either way and only the cost differs; this is for testing that they are,
+    /// and for measuring what the layer saves.
+    pub fn set_voxel_settling(&mut self, enabled: bool) {
+        if let Some(voxels) = self.frame.sync_mut().voxels.as_mut() {
+            voxels.set_settling(enabled);
+        }
+    }
 }
 
 impl RenderFrame {
@@ -7137,6 +7587,7 @@ impl RenderFrame {
                 &self.device,
                 &shaders.particles,
                 cache,
+                self.particle_hits.clone(),
             )),
             (_, false) => None,
         };
@@ -7218,9 +7669,6 @@ impl RenderFrame {
         );
         // Frame generation's composite is made again from the new sources on its next frame.
         self.frame_generation.drop_composite();
-        let sky_pipeline = self
-            .environment
-            .create_pipeline(&self.device, &shaders.sky, cache);
         let screen_space = if self.clusters.is_full() != full
             || self.screen_space.packed_depth() != shaders.packed_depth
         {
@@ -7420,6 +7868,35 @@ impl RenderFrame {
             self.foliage_layers.reset();
         }
         self.foliage.set_pipelines(foliage_pipelines);
+        self.vat.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &self.material_layout,
+                &self.shadow_light_layout,
+                &self.screen_space,
+                cache,
+            ),
+            [&shaders.vat, &shaders.vat_shadow, &shaders.vat_motion],
+        );
+        self.impostor.set_inputs(
+            &foliage_inputs(
+                &shaders,
+                frame_layout,
+                &self.material_layout,
+                &self.shadow_light_layout,
+                &self.screen_space,
+                cache,
+            ),
+            self.foliage.layer_layout(),
+            [
+                &shaders.impostor,
+                &shaders.impostor_motion,
+                &shaders.impostor_bake,
+                &shaders.impostor_mip,
+                &shaders.impostor_shadow,
+            ],
+        );
         self.overlay = overlay;
         self.ui = ui;
         self.post = post;
@@ -7442,7 +7919,15 @@ impl RenderFrame {
         for profile in profiles {
             self.subsurface.profile_index(profile);
         }
-        self.environment.sky_pipeline = sky_pipeline;
+        self.environment.rebuild_pipelines(
+            &self.device,
+            crate::environment::SkyShaders {
+                sky: &shaders.sky,
+                compose: &shaders.sky_compose,
+                frame_layout: self.frame_layout_full.as_ref().filter(|_| full),
+            },
+            cache,
+        );
         // The grooms themselves are buffers rather than pipelines and survive; what is rebuilt
         // is the passes that draw them, and the per-entity state, which the next frame makes
         // again from the groom.
@@ -7679,6 +8164,258 @@ impl Renderer {
     pub fn destroy_foliage(&mut self, foliage: Handle<crate::GpuFoliage>) {
         self.assets.foliage_sets.remove(foliage);
         self.assets.settings.foliage_sway.remove(&foliage);
+    }
+
+    /// Uploads a baked vertex animation texture (Phase 63b). Draw it by giving an entity a
+    /// [`crate::VatRenderer`] with the mesh it was baked from.
+    ///
+    /// The textures' rows are as wide as this device's 2D textures allow, up to
+    /// [`ackee_asset::vat::VAT_WIDTH`]. An asset that would need more rows than that is
+    /// refused ([`RenderError::TooLarge`]) with what it would take.
+    pub fn create_vat(
+        &mut self,
+        asset: &ackee_asset::vat::VatAsset,
+    ) -> Result<Handle<crate::GpuVat>, RenderError> {
+        let set = crate::vat::VatGpu::create(
+            &self.assets.device,
+            &self.assets.queue,
+            &self.assets.vat_layout,
+            asset,
+        )
+        .map_err(RenderError::TooLarge)?;
+        Ok(self.assets.vat_sets.insert(set))
+    }
+
+    pub fn vat(&self, vat: Handle<crate::GpuVat>) -> Option<&crate::GpuVat> {
+        self.assets.vat_sets.get(vat)
+    }
+
+    /// The particles that met the frame's depth on the Full tier and have been read back since
+    /// the last call (Phase 41c), each with the entity whose emitter it is: what
+    /// [`ParticleEmitter::apply_depth_hits`](crate::ParticleEmitter::apply_depth_hits) takes.
+    /// A frame's hits come back once the GPU has finished it, one or two frames later; where the
+    /// frame half is here, its copies are looked at now. Empty on the Downlevel tier, which has
+    /// no depth collision.
+    pub fn take_particle_depth_hits(
+        &mut self,
+    ) -> Vec<(Entity, crate::particles::ParticleDepthHit)> {
+        if let Some(compute) = self
+            .frame
+            .eager()
+            .and_then(|frame| frame.particle_compute.as_mut())
+        {
+            compute.poll_hits(&self.assets.device);
+        }
+        self.assets
+            .particle_hits
+            .lock()
+            .map(|mut hits| std::mem::take(&mut *hits))
+            .unwrap_or_default()
+    }
+
+    /// Bakes an octahedral impostor of meshes, each with its material, as they stand in their
+    /// own space (Phase 51g). The handle is good at once; the atlas is drawn at the start of the
+    /// next frame, before anything draws it. Give it to a foliage layer
+    /// ([`crate::FoliageImpostor`]) to draw it in the distance.
+    pub fn bake_impostor(
+        &mut self,
+        parts: &[(Handle<GpuMesh>, Handle<Material>)],
+        settings: crate::ImpostorSettings,
+    ) -> Handle<crate::GpuImpostor> {
+        let bounds = crate::impostor::bounding_sphere(
+            parts
+                .iter()
+                .filter_map(|(mesh, _)| self.assets.meshes.get(*mesh))
+                .map(|mesh| (mesh.bounds().min, mesh.bounds().max)),
+        );
+        let impostor = crate::impostor::ImpostorGpu::create(
+            &self.assets.device,
+            &self.assets.queue,
+            (&self.assets.impostor_layout, &self.assets.impostor_sampler),
+            settings,
+            bounds,
+        );
+        let handle = self.assets.impostors.insert(impostor);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::ImpostorBake(
+                crate::impostor::ImpostorBake {
+                    impostor: handle,
+                    parts: parts.to_vec(),
+                },
+            ));
+        handle
+    }
+
+    pub fn impostor(&self, impostor: Handle<crate::GpuImpostor>) -> Option<&crate::GpuImpostor> {
+        self.assets.impostors.get(impostor)
+    }
+
+    pub fn destroy_impostor(&mut self, impostor: Handle<crate::GpuImpostor>) {
+        self.assets.impostors.remove(impostor);
+    }
+
+    /// An impostor's atlas as baked: its colour and coverage (premultiplied, sRGB) and its
+    /// normal and depth, the top level of each. For tests and tools; it is baked with the frame
+    /// after it was asked for.
+    pub fn read_impostor_atlas(
+        &self,
+        impostor: Handle<crate::GpuImpostor>,
+    ) -> Result<[ImageData; 2], RenderError> {
+        let gpu = self
+            .assets
+            .impostors
+            .get(impostor)
+            .ok_or_else(|| RenderError::Readback("no such impostor".into()))?;
+        let [albedo, normal_depth] = gpu.textures();
+        let frame = self.frame.sync();
+        Ok([
+            read_texture(&frame.device, &frame.queue, albedo)?,
+            read_texture(&frame.device, &frame.queue, normal_depth)?,
+        ])
+    }
+
+    pub fn destroy_vat(&mut self, vat: Handle<crate::GpuVat>) {
+        self.assets.vat_sets.remove(vat);
+    }
+
+    /// Adds a game's post effect under `name`, or replaces the one there (Phase 63c). The
+    /// source is checked against the interface first; an effect that does not compile is
+    /// refused with naga's message, and nothing changes.
+    pub fn add_post_effect(
+        &mut self,
+        name: &str,
+        effect: crate::post_effects::PostEffect,
+    ) -> Result<(), String> {
+        if effect.parameters.len() > crate::post_effects::MAX_POST_PARAMETERS {
+            return Err(format!(
+                "{} parameters; a post effect has at most {}",
+                effect.parameters.len(),
+                crate::post_effects::MAX_POST_PARAMETERS
+            ));
+        }
+        crate::post_effects::validate_post_effect(&effect.source)?;
+        std::sync::Arc::make_mut(&mut self.assets.settings.post_effects.effects)
+            .insert(name.to_owned(), effect);
+        Ok(())
+    }
+
+    /// Removes a post effect; `false` where there was none by that name.
+    pub fn remove_post_effect(&mut self, name: &str) -> bool {
+        std::sync::Arc::make_mut(&mut self.assets.settings.post_effects.effects)
+            .remove(name)
+            .is_some()
+    }
+
+    /// A post effect by name.
+    pub fn post_effect(&self, name: &str) -> Option<&crate::post_effects::PostEffect> {
+        self.assets.settings.post_effects.effects.get(name)
+    }
+
+    /// The post effects' names, in order.
+    pub fn post_effect_names(&self) -> Vec<String> {
+        self.assets
+            .settings
+            .post_effects
+            .effects
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Sets parameter `index` of a post effect (`params.values[index]` in its shader) from
+    /// the next frame on; `false` where there is no such effect or parameter.
+    pub fn set_post_effect_parameter(&mut self, name: &str, index: usize, value: [f32; 4]) -> bool {
+        if index >= crate::post_effects::MAX_POST_PARAMETERS {
+            return false;
+        }
+        let effects = &mut self.assets.settings.post_effects.effects;
+        match effects.get(name).map(|e| e.parameters.get(index).copied()) {
+            Some(Some(current)) if current == value => true,
+            Some(Some(_)) => {
+                if let Some(effect) = std::sync::Arc::make_mut(effects).get_mut(name) {
+                    effect.parameters[index] = value;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A post effect's parameter.
+    pub fn post_effect_parameter(&self, name: &str, index: usize) -> Option<[f32; 4]> {
+        self.post_effect(name)?.parameters.get(index).copied()
+    }
+
+    /// Turns a post effect on or off; `false` where there is none by that name.
+    pub fn set_post_effect_enabled(&mut self, name: &str, enabled: bool) -> bool {
+        let effects = &mut self.assets.settings.post_effects.effects;
+        match effects.get(name).map(|e| e.enabled) {
+            Some(current) if current == enabled => true,
+            Some(_) => {
+                if let Some(effect) = std::sync::Arc::make_mut(effects).get_mut(name) {
+                    effect.enabled = enabled;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The lights with a [`crate::LensFlare`] that are not hidden, in entity order.
+    fn extract_flares(&self, world: &World, alpha: f32) -> Vec<crate::flares::FlareSource> {
+        let mut flares: Vec<(u64, crate::flares::FlareSource)> = world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &crate::flares::LensFlare,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .filter_map(|(e, t, g, i, flare)| {
+                let transform = render_transform(t, g, i, alpha);
+                let forward = transform.forward();
+                let (directional, color, spot) =
+                    if let Some(light) = world.get::<DirectionalLight>(e) {
+                        let fade = if light.sun || light.moon {
+                            crate::horizon_fade(forward)
+                        } else {
+                            1.0
+                        };
+                        let on = light.intensity > 0.0 && fade > 0.0;
+                        (
+                            true,
+                            light.color.map(|c| c * fade * f32::from(u8::from(on))),
+                            None,
+                        )
+                    } else if let Some(light) = world.get::<PointLight>(e) {
+                        let on = f32::from(u8::from(light.intensity > 0.0));
+                        (false, light.color.map(|c| c * on), None)
+                    } else {
+                        let light = world.get::<SpotLight>(e)?;
+                        let on = f32::from(u8::from(light.intensity > 0.0));
+                        (
+                            false,
+                            light.color.map(|c| c * on),
+                            Some((forward, light.inner_angle, light.outer_angle)),
+                        )
+                    };
+                let place = crate::flares::place_of(directional, transform.translation, forward)?;
+                Some((
+                    e.to_bits(),
+                    crate::flares::FlareSource {
+                        place,
+                        color,
+                        flare: flare.clone(),
+                        spot,
+                    },
+                ))
+            })
+            .collect();
+        flares.sort_by_key(|(e, _)| *e);
+        flares.into_iter().map(|(_, f)| f).collect()
     }
 
     /// Draw counts from the last rendered frame.
@@ -10434,6 +11171,12 @@ impl Renderer {
             (bounds, &joint_spheres, morph_displacement),
         );
         let (vertex_buffer, index_buffer) = own_buffers.unzip();
+        let voxels = crate::voxel::VoxelMesh::new(
+            &self.assets.device,
+            &mesh.positions,
+            &mesh.indices,
+            self.assets.mesh_storage,
+        );
         let handle = self.assets.meshes.insert(GpuMesh {
             vertex_buffer,
             index_buffer,
@@ -10448,6 +11191,7 @@ impl Renderer {
             morph_displacement,
             cloth,
             downlevel,
+            voxels,
         });
         // A section only folded draws the whole mesh's vertices and triangles, which are in the
         // arena under the handle just made. The sections were inserted first, as they always
@@ -10564,6 +11308,8 @@ impl Renderer {
                 morph_displacement,
                 cloth: None,
                 downlevel: Vec::new(),
+                // A skin section is skinned, which the clipmap leaves out.
+                voxels: crate::voxel::VoxelMesh::plain(),
             })
         };
         let rows = vertex_morphs.and_then(|_| {
@@ -11050,6 +11796,8 @@ impl RenderFrame {
             morph_displacement: 0.0,
             cloth: None,
             downlevel: Vec::new(),
+            // The vertices are rewritten every frame, which nothing about the mesh gives away.
+            voxels: crate::voxel::VoxelMesh::rewritten(),
         })
     }
 }
@@ -12292,8 +13040,11 @@ impl RenderFrame {
             toon,
             outline,
             atmosphere,
+            night_sky,
             environment_intensity,
             environment_rotation,
+            environment_blend,
+            image_sky_weight,
             wind,
             previous_wind_seconds,
             foliage_sway,
@@ -12334,7 +13085,9 @@ impl RenderFrame {
             depth_reuse,
             scalability,
             texture_feedback,
+            post_effects,
         } = settings;
+        self.post_effect_list = post_effects;
         self.texture_feedback_frame = texture_feedback.filter(|_| self.texture_feedback.is_some());
         if dlss != self.dlss_enabled {
             // What `Renderer::set_dlss` does as it sets the switch.
@@ -12351,6 +13104,9 @@ impl RenderFrame {
         self.outline = outline;
         self.environment.intensity = environment_intensity;
         self.environment.rotation = environment_rotation;
+        self.environment.blend = environment_blend;
+        self.environment.image_weight = image_sky_weight;
+        self.night_sky = night_sky;
         self.wind = wind;
         self.previous_wind_seconds = previous_wind_seconds;
         self.foliage_sway = foliage_sway;
@@ -12834,6 +13590,7 @@ impl Renderer {
                         * ackee_scene::ui::canvas_to_local(canvas.size, canvas.units))
                     .to_cols_array_2d(),
                     units: canvas.units,
+                    depth_test: canvas.depth_test,
                     commands: canvas.commands.clone(),
                 }
             })
@@ -12934,17 +13691,34 @@ impl Renderer {
                 &MeshRenderer,
                 Option<&crate::components::MeshLods>,
                 Option<&MeshParts>,
+                Option<&crate::impostor::MeshImpostor>,
             )>()
             .filter(|(e, ..)| !self.assets.hidden.contains(e))
             .collect();
-        let walked: Vec<(Entity, crate::rooms::Found, bool, Vec<MeshEntry>)> = {
+        // A model past its impostor's fade (Phase 51g) stays for the ray scene, the clipmap and
+        // the probes as a room-culled one does -- not for the shadows, which its impostor casts.
+        let carry_far = (settings.ray_tracing && settings.post.reflections.is_some())
+            || settings.voxels.enabled
+            || settings.probes.enabled
+            || settings.debug_view != DebugView::None;
+        type Walked = (
+            Entity,
+            crate::rooms::Found,
+            bool,
+            Vec<MeshEntry>,
+            Option<(
+                crate::impostor::MeshImpostor,
+                crate::impostor::ImpostorInstance,
+            )>,
+        );
+        let walked: Vec<Walked> = {
             let (rooms, members, view) = (&rooms, &*room_members, &view);
             let scalability = &settings.scalability;
             let mesh_pool = &self.assets.meshes;
             ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
                 chunk
                     .iter()
-                    .map(|&(e, t, g, i, r, lods, parts)| {
+                    .map(|&(e, t, g, i, r, lods, parts, impostor)| {
                         let model = render_transform(t, g, i, alpha).matrix();
                         // Held by the rooms as the model's own mesh and its other primitives,
                         // together, worked out once for as long as it stands still.
@@ -12965,11 +13739,44 @@ impl Renderer {
                         let key =
                             r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
                         let (keeps, found) = rooms.look_up(graph, members, e, &model, key, bounds);
-                        let behind = !keeps;
+                        let mut behind = !keeps;
                         if behind && !carry_culled {
-                            return (e, found, behind, Vec::new());
+                            return (e, found, behind, Vec::new(), None);
                         }
-                        let chosen = level_choice(mesh_pool, view, model, *r, lods, scalability);
+                        // Its impostor (Phase 51g): from where it starts the model's last level
+                        // fades out as the impostor fades in, and past the fade the impostor is
+                        // drawn alone. A model the rooms cull draws neither.
+                        let far = impostor.filter(|_| keeps).map(|impostor| {
+                            let (scale, rotation, translation) =
+                                model.to_scale_rotation_translation();
+                            let instance = crate::impostor::ImpostorInstance::new(
+                                translation,
+                                rotation,
+                                scale.max_element(),
+                            );
+                            let fade = impostor.mesh_fade(translation.distance(view.position));
+                            (*impostor, instance, fade)
+                        });
+                        let fading = far.map(|(.., fade)| fade);
+                        if fading.is_some_and(|fade| fade <= 0.0) {
+                            if !carry_far {
+                                return (
+                                    e,
+                                    found,
+                                    false,
+                                    Vec::new(),
+                                    far.map(|(i, at, _)| (i, at)),
+                                );
+                            }
+                            behind = true;
+                        }
+                        let chosen = match (fading.filter(|fade| *fade < 1.0), lods) {
+                            // Crossing to its impostor: its last level alone.
+                            (Some(_), Some(lods)) if lods.levels.len() > 1 => {
+                                vec![(lods.levels.len() - 1, 1.0)]
+                            }
+                            _ => level_choice(mesh_pool, view, model, *r, lods, scalability),
+                        };
                         let mut levels = levels_at(&chosen, Some(e), model, *r, lods);
                         match lods.filter(|lods| has_level_parts(lods) && !chosen.is_empty()) {
                             // A model whose levels carry their own further primitives: each
@@ -12998,11 +13805,19 @@ impl Renderer {
                                 }));
                             }
                         }
+                        // Fading out against its impostor: every part at the impostor's
+                        // complement (a level crossover gives way to it).
+                        let crossing = fading.filter(|fade| *fade > 0.0 && *fade < 1.0);
                         let levels = levels
                             .into_iter()
-                            .map(|(e, model, r, fade)| (e, model, r, fade, behind))
+                            .map(|(e, model, r, fade)| {
+                                (e, model, r, crossing.unwrap_or(fade), behind)
+                            })
                             .collect();
-                        (e, found, behind, levels)
+                        let far = far
+                            .filter(|(.., fade)| *fade < 1.0)
+                            .map(|(impostor, at, _)| (impostor, at));
+                        (e, found, !keeps, levels, far)
                     })
                     .collect::<Vec<_>>()
             })
@@ -13011,10 +13826,27 @@ impl Renderer {
             .collect()
         };
         let mut meshes: Vec<MeshEntry> = Vec::with_capacity(walked.len());
-        for (e, found, behind, levels) in walked {
+        // Impostors' instances by impostor and fade, in the world's order.
+        let mut impostor_batches: Vec<crate::impostor::ImpostorBatch> = Vec::new();
+        for (e, found, behind, levels, far) in walked {
             room_members.remember(e, found);
             culled.meshes += u32::from(behind);
             meshes.extend(levels);
+            if let Some((impostor, instance)) = far {
+                let shadows = impostor.shadows && !carry_far;
+                let range = impostor.range();
+                match impostor_batches.iter_mut().find(|b| {
+                    b.impostor == impostor.impostor && b.range == range && b.shadows == shadows
+                }) {
+                    Some(batch) => batch.instances.push(instance),
+                    None => impostor_batches.push(crate::impostor::ImpostorBatch {
+                        impostor: impostor.impostor,
+                        range,
+                        shadows,
+                        instances: vec![instance],
+                    }),
+                }
+            }
         }
         let mut virtual_room_culled = Vec::new();
         let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
@@ -13112,6 +13944,7 @@ impl Renderer {
             .map(|movers| movers.0.clone())
             .unwrap_or_default();
         let sky_events = world.resource::<crate::sky_events::SkyEvents>().copied();
+        let flares = self.extract_flares(world, alpha);
         let mut content = FrameContent {
             appearances: self.assets.appearances.clone(),
             meshes,
@@ -13168,23 +14001,34 @@ impl Renderer {
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
                 .filter(|(e, _)| !self.assets.hidden.contains(e))
-                // An emitter's sub-emitters are drawn beside it, each on its own (Phase 41c).
-                .flat_map(|(_, emitter)| emitter.with_children())
-                .filter(|emitter| !emitter.particles.is_empty())
-                .filter(|emitter| {
+                // An emitter's sub-emitters are drawn beside it, each on its own (Phase 41c),
+                // each copy knowing which of its entity's emitters it is, for its depth hits.
+                .flat_map(|(e, emitter)| {
+                    emitter
+                        .with_children()
+                        .enumerate()
+                        .map(move |(i, emitter)| (e, i as u32, emitter))
+                })
+                .filter(|(.., emitter)| !emitter.particles.is_empty())
+                .filter(|(.., emitter)| {
                     let kept = !rooms.active || keeps(Some(crate::rooms::particle_bounds(emitter)));
                     culled.emitters += u32::from(!kept);
                     kept
                 })
                 // Mesh particles are drawn with the meshes, below.
-                .filter(|emitter| emitter.mesh.is_none())
-                .map(ParticleEmitter::without_children)
+                .filter(|(.., emitter)| emitter.mesh.is_none())
+                .map(|(e, i, emitter)| {
+                    let mut copy = emitter.without_children();
+                    copy.owner = Some((e, i));
+                    copy
+                })
                 .collect(),
             particle_meshes,
             trails,
             water,
             water_movers,
             sky_events,
+            flares,
             ui,
             ui_images,
             ui_fonts,
@@ -13206,6 +14050,56 @@ impl Renderer {
                 .filter(|(e, _)| !self.assets.hidden.contains(e))
                 .map(|(_, renderer)| renderer.foliage)
                 .collect(),
+            vat: {
+                let mut crowds: Vec<_> = world
+                    .query_ref::<(Entity, &crate::vat::VatRenderer)>()
+                    .filter(|(e, r)| {
+                        !self.assets.hidden.contains(e)
+                            && (!r.instances.is_empty()
+                                || r.impostor.as_ref().is_some_and(|i| !i.instances.is_empty()))
+                    })
+                    .map(|(e, r)| (e.to_bits(), r.clone()))
+                    .collect();
+                crowds.sort_by_key(|(e, _)| *e);
+                // A crowd's far members (Phase 67c), after the models', crowd by crowd.
+                for (_, crowd) in &crowds {
+                    if let Some(far) = crowd.impostor.as_ref().filter(|i| !i.instances.is_empty()) {
+                        let start = far.distance.max(0.0);
+                        impostor_batches.push(crate::impostor::ImpostorBatch {
+                            impostor: far.impostor,
+                            range: (start, start + far.fade.max(1e-3)),
+                            shadows: crowd.shadows,
+                            instances: far.instances.to_vec(),
+                        });
+                    }
+                }
+                crowds.into_iter().map(|(_, r)| r).collect()
+            },
+            impostors: Vec::new(),
+            captured_probes: match self.assets.captured_probes.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let mut probes: Vec<(Entity, Vec3, Vec3)> = world
+                        .query_ref::<(
+                            Entity,
+                            &Transform,
+                            Option<&GlobalTransform>,
+                            Option<&Interpolated>,
+                            &crate::components::ReflectionProbe,
+                        )>()
+                        .filter(|(entity, ..)| self.assets.captured_probes.contains(entity))
+                        .map(|(entity, t, g, i, probe)| {
+                            (
+                                entity,
+                                render_transform(t, g, i, alpha).translation,
+                                probe.half_extents,
+                            )
+                        })
+                        .collect();
+                    probes.sort_by_key(|(entity, ..)| entity.to_bits());
+                    probes
+                }
+            },
             reflection_probes: world
                 .query_ref::<(
                     &Transform,
@@ -13293,6 +14187,7 @@ impl Renderer {
                 })
                 .collect(),
         };
+        content.impostors = impostor_batches;
         // Nine-slice sprites (Phase 58d), as their nine parts.
         for (_, t, g, i, sprite, nine) in world
             .query_ref::<(
@@ -13392,7 +14287,9 @@ impl Renderer {
             materials: self.assets.materials.snapshot(),
             terrains: self.assets.terrains.snapshot(),
             foliage_sets: self.assets.foliage_sets.snapshot(),
+            vat_sets: self.assets.vat_sets.snapshot(),
             grooms: self.assets.grooms.snapshot(),
+            impostors: self.assets.impostors.snapshot(),
         }
     }
 
@@ -13407,7 +14304,9 @@ impl Renderer {
             + self.assets.materials.copies()
             + self.assets.terrains.copies()
             + self.assets.foliage_sets.copies()
+            + self.assets.vat_sets.copies()
             + self.assets.grooms.copies()
+            + self.assets.impostors.copies()
     }
 
     /// How many of the uploads' writes into existing resources are waiting for the next frame
@@ -13889,6 +14788,19 @@ impl RenderFrame {
         }
         // And what else changed, into what the frame built from it.
         self.apply_asset_changes(changes.changes);
+        // Impostors asked for since the last frame are baked before anything draws them: their
+        // meshes may live only in the arena, which is the frame's (Phase 51g).
+        if !self.impostor_bakes.is_empty() {
+            let bakes = std::mem::take(&mut self.impostor_bakes);
+            self.impostor.bake(
+                &self.device,
+                &self.queue,
+                &bakes,
+                &self.drawn.impostors,
+                (&self.drawn.meshes, self.geometry.as_ref()),
+                &self.drawn.materials,
+            );
+        }
         // Earlier frames' GPU timings, if the GPU has reported them.
         if let Some(timer) = self.gpu_timer.as_mut() {
             timer.collect(&self.device);
@@ -14287,6 +15199,11 @@ impl RenderFrame {
         // needs the pre-pass, which it therefore asks for.
         let atmosphere = self.atmosphere_settings;
         let atmosphere_sky = atmosphere.is_some();
+        // An image sky that shows under the computed one (Phase 50d): drawn first, with the air
+        // laid over it.
+        let image_over_atmosphere = atmosphere_sky
+            && self.environment.present()
+            && self.environment.image_weight_for(true) > 0.0;
         let fog_settings = self.fog_settings;
         let fog_on = fog_settings.any();
         let soft_shadows = self.caps.tier == Tier::Full && self.shadow_settings.soft;
@@ -14452,6 +15369,24 @@ impl RenderFrame {
             let [r, g, b] = extra.color.map(|c| c * extra.intensity);
             extra_colors[i] = [r, g, b, 1.0];
         }
+        // A captured reflection probe lights a Downlevel camera inside its box (Phase 50f):
+        // the tier has no clipmap to trace probes from, so the cube captured at bake time
+        // stands in for the sky's specular cube and harmonics there. The first probe whose box
+        // holds the camera, in entity order; none on the Full tier, which traces its own.
+        let local_probe = match self.caps.tier {
+            Tier::Full => None,
+            _ => content
+                .captured_probes
+                .iter()
+                .find(|(_, centre, half)| {
+                    let d = (camera_position - *centre).abs();
+                    d.x <= half.x && d.y <= half.y && d.z <= half.z
+                })
+                .map(|(entity, ..)| *entity),
+        };
+        if self.environment.choose_local(local_probe) {
+            self.rebuild_frame_bind_group();
+        }
         let toon_params = crate::toon::ToonSettings::frame_params(self.toon.as_ref());
         let frame = FrameUniform {
             camera_forward: camera.forward.extend(0.0).to_array(),
@@ -14509,12 +15444,15 @@ impl RenderFrame {
                 ],
                 None => [0.0; 4],
             },
-            sh: self.environment.sh,
+            sh: self.environment.sh(atmosphere.is_some()),
             environment: [
                 self.environment.shading_intensity(),
-                self.environment.max_mip,
+                self.environment.max_mip(),
                 self.environment.rotation,
-                0.0,
+                match atmosphere.is_some() {
+                    true => self.environment.image_weight_for(true),
+                    false => 0.0,
+                },
             ],
             shadow_params: [
                 f32::from(u8::from(light.shadows)),
@@ -14574,6 +15512,10 @@ impl RenderFrame {
             toon: toon_params[0],
             toon_shadow: toon_params[1],
             toon_rim: toon_params[2],
+            environment_tint: {
+                let [r, g, b] = self.environment.shading_tint();
+                [r, g, b, 0.0]
+            },
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -14582,13 +15524,14 @@ impl RenderFrame {
         if let Some(settings) = outline_frame {
             self.prepare_outline(&settings, camera.projection, view_proj);
         }
-        if self.environment.present {
+        if self.environment.present() {
             self.environment.prepare_sky(
                 &self.queue,
                 &draw_view_proj,
                 camera_position,
                 (self.width, self.height),
                 fog_on,
+                atmosphere.is_some(),
             );
         }
         if fog_on && let Some(fog) = self.fog.as_mut() {
@@ -14663,6 +15606,11 @@ impl RenderFrame {
                     // properly up: a smooth step over the last few degrees of it, which is
                     // twilight said in one number.
                     stars: (STAR_INTENSITY * night(to_sun), self.wind.seconds),
+                    image_weight: match image_over_atmosphere {
+                        true => self.environment.image_weight_for(true),
+                        false => 0.0,
+                    },
+                    night: self.night_sky,
                 },
             );
         }
@@ -16224,6 +17172,28 @@ impl RenderFrame {
             (camera.position, &view_proj),
             &cascade_view_projs,
             &self.scalability,
+            &self.drawn.impostors,
+        );
+        if foliage_frame.has_impostors() {
+            self.impostor.ensure_pipelines(&self.device);
+        }
+        let vat_frame = self.vat.prepare(
+            &self.device,
+            &self.queue,
+            &self.drawn.vat_sets,
+            &content.vat,
+            (camera.position, &view_proj),
+        );
+        // Models and crowd members drawn as impostors (Phase 51g, 67c): those in view, and
+        // those past their fade for the sun's cascades.
+        let impostor_frame = self.impostor.prepare_batches(
+            &self.device,
+            &self.queue,
+            &content.impostors,
+            &self.drawn.impostors,
+            camera.position,
+            &view_proj,
+            !cascade_view_projs.is_empty(),
         );
         // Hair, decided before the statistics and before the graph: what the passes will draw
         // is laid out here, on the CPU, and the passes below only record it. A frame with no
@@ -16264,6 +17234,14 @@ impl RenderFrame {
             foliage_candidates: foliage_frame.candidates,
             foliage_instances: foliage_frame.drawn,
             foliage_shadow_instances: foliage_frame.shadow_instances,
+            foliage_impostors: foliage_frame.impostor_instances,
+            vat_instances: vat_frame.instances,
+            vat_shadow_instances: vat_frame.shadow_instances,
+            vat_draws: vat_frame.forward_draws(),
+            impostor_instances: impostor_frame.instances,
+            impostor_shadow_instances: impostor_frame.shadow_instances,
+            // Set once the flares are laid out, below.
+            flares_from_pyramid: false,
             visible: forward.len() as u32,
             culled,
             skinned_draws,
@@ -16327,8 +17305,12 @@ impl RenderFrame {
             mega_geometry: Default::default(),
             opacity_micromaps: Default::default(),
         };
-        let (sprite_vertices, sprite_batches) =
-            crate::overlay::build_sprites(&mut content.sprites, content.lighting_2d.as_ref());
+        let mut sprite_vertices = std::mem::take(&mut self.overlay.sprite_vertices);
+        let sprite_batches = crate::overlay::build_sprites(
+            &mut content.sprites,
+            content.lighting_2d.as_ref(),
+            &mut sprite_vertices,
+        );
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
         // tier's own particle path and have to be there when the instances are built.
         self.precipitation.poll_occlusion(&self.device);
@@ -16352,6 +17334,10 @@ impl RenderFrame {
             false => crate::particles::ParticleCamera::NONE,
         };
         let particle_batches = if simulate_particles {
+            // Last frames' depth hits that have come back go to the game first (Phase 41c).
+            if let Some(compute) = self.particle_compute.as_mut() {
+                compute.poll_hits(&self.device);
+            }
             let upload = crate::overlay::build_particle_states(&content.particles, camera.position);
             self.overlay
                 .upload(&self.device, &self.queue, &sprite_vertices, &[]);
@@ -16374,6 +17360,8 @@ impl RenderFrame {
                         &particle_camera,
                         pre_pass.then(|| self.screen_space.depth_view()),
                     ),
+                    &upload.owners,
+                    upload.collides,
                 );
             upload.batches
         } else {
@@ -16396,6 +17384,8 @@ impl RenderFrame {
                 .upload(&self.device, &self.queue, &sprite_vertices, &instances);
             batches
         };
+        // Uploaded: the memory is the next frame's to build into.
+        self.overlay.sprite_vertices = sprite_vertices;
         // Trails (Phase 41e): built on the CPU on both tiers.
         self.overlay
             .upload_trails(&self.device, &self.queue, &content.trails.segments);
@@ -16418,6 +17408,71 @@ impl RenderFrame {
             self.width as f32 / self.height.max(1) as f32,
         );
         let sky_events_drawn = self.sky_events.active();
+        // Lens flares (Phase 63a), read against the depth pyramid where one is built and a frame
+        // has filled it; on a renderer's first frame, against the depth target.
+        let flare_pyramid = occlusion
+            && self
+                .meshlets
+                .as_ref()
+                .is_some_and(MeshletRenderer::pyramid_filled);
+        self.flares.prepare(
+            &self.device,
+            &self.queue,
+            &content.flares,
+            (&draw_view_proj, camera_position),
+            self.width as f32 / self.height.max(1) as f32,
+            (
+                self.post.settings.exposure.is_metered(),
+                self.post
+                    .settings
+                    .exposure
+                    .multiplier(self.frame_camera_physical.as_ref()),
+            ),
+            self.clouds.frame_params(),
+            flare_pyramid,
+        );
+        let flares_drawn = self.flares.active();
+        self.stats.flares_from_pyramid = flares_drawn && flare_pyramid;
+        // A game's post effects (Phase 63c): pipelines for new ones, parameters, scratch.
+        let post_effect_list = self.post_effect_list.clone();
+        self.post_effect_seconds += self.frame_delta;
+        self.post_effects_gpu.prepare(
+            &self.device,
+            &self.queue,
+            &post_effect_list,
+            self.post.output_format(),
+            (self.width, self.height),
+            (
+                self.post.settings.exposure.is_metered(),
+                self.post
+                    .settings
+                    .exposure
+                    .multiplier(self.frame_camera_physical.as_ref()),
+            ),
+            self.post_effect_seconds,
+        );
+        let effect_names = |stage| -> Vec<String> {
+            post_effect_list
+                .at(stage)
+                .into_iter()
+                .map(|(name, _)| name.to_owned())
+                .collect()
+        };
+        let scene_effects = effect_names(crate::post_effects::PostStage::BeforeTonemap);
+        let tonemapped_effects = effect_names(crate::post_effects::PostStage::AfterTonemap);
+        let ui_effects = effect_names(crate::post_effects::PostStage::BeforeUi);
+        if !scene_effects.is_empty() {
+            let source = self.post.source_view().texture().clone();
+            self.post_effects_gpu.ensure_hdr(&self.device, &source);
+        }
+        if !tonemapped_effects.is_empty() || !ui_effects.is_empty() {
+            self.post_effects_gpu.ensure_display(
+                &self.device,
+                (self.output_width, self.output_height),
+                self.post.output_format(),
+            );
+        }
+        let post_effects_drawn = post_effect_list.any();
         let trail_batches: Vec<(OverlayTexture, bool, std::ops::Range<u32>)> = content
             .trails
             .batches
@@ -16803,12 +17858,23 @@ impl RenderFrame {
             && self.caps.tier == Tier::Full
             && !fog_beams.is_empty()
             && matches!(self.debug_view, DebugView::None | DebugView::Fog);
+        // A world canvas hidden behind the scene reads its depth in the UI pass (Phase 59c).
+        let world_canvas_depth = content
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.world.iter().any(|draw| draw.depth_test));
+        let depth_size = (self.width, self.height);
         let depth_desc = TextureDesc {
             label: "ackee depth",
             width: self.width,
             height: self.height,
             format: DEPTH_FORMAT,
-            usage: match fog_beams_drawn || !content.water.is_empty() {
+            usage: match fog_beams_drawn
+                || !content.water.is_empty()
+                || flares_drawn
+                || post_effects_drawn
+                || world_canvas_depth
+            {
                 true => {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
                 }
@@ -16901,6 +17967,8 @@ impl RenderFrame {
             ref precipitation,
             ref mut water,
             ref mut sky_events,
+            ref flares,
+            ref post_effects_gpu,
             ref clouds,
             ref mut gpu_timer,
             ref environment,
@@ -16911,6 +17979,8 @@ impl RenderFrame {
             ref terrain,
             ref foliage,
             ref foliage_layers,
+            ref vat,
+            ref impostor,
             ref voxels,
             ref probes,
             ref reflection_probes,
@@ -16939,7 +18009,9 @@ impl RenderFrame {
             ref materials,
             ref terrains,
             ref foliage_sets,
+            ref vat_sets,
             grooms: ref hair_grooms,
+            ref impostors,
             ..
         } = *drawn;
         // What a draw names: an asset, or a copy the frame made (a garment's).
@@ -16974,6 +18046,16 @@ impl RenderFrame {
         let mut graph = RenderGraph::new();
         graph.inspect(pass_inspect.clone());
         graph.begin_group(RecordingGroup::pool("record setup"));
+        // A sky blend's specular cube (Phase 50d), first of all: everything that reflects the
+        // sky -- the forward pass, the traced reflections, the probes' rays -- reads it through
+        // the frame group.
+        let sky_blend = environment.blending().then(|| {
+            let target = graph.declare("sky blend");
+            graph.add_pass("sky blend", &[], &[target], move |ctx| {
+                environment.record_blend(ctx.encoder);
+            });
+            target
+        });
         // The frame's one skinning pass, before anything that draws or traces: every pass
         // below reads the copies it writes.
         let posed_geometry = skinning
@@ -17152,8 +18234,12 @@ impl RenderFrame {
                 );
             });
         }
-        // The cluster lists compute passes fill (Full tier).
-        let light_clusters = graph.declare("light clusters");
+        // The cluster lists compute passes fill (Full tier), with the ranges buffer for the
+        // frame debugger to show.
+        let light_clusters = match clusters.ranges_buffer() {
+            Some(ranges) => graph.declare_buffer("light clusters", ranges),
+            None => graph.declare("light clusters"),
+        };
         if compute_work.cull {
             graph.add_pass("light cull", &[], &[light_clusters], |ctx| {
                 clusters.run_compute(ctx.encoder, compute_work);
@@ -17271,6 +18357,22 @@ impl RenderFrame {
                     (asset_meshes, arena),
                     materials,
                 );
+                if index < cascades.len() {
+                    vat.draw_shadow(
+                        &mut pass,
+                        (shadow_bind_group, view_offset),
+                        vat_sets,
+                        &vat_frame,
+                        (asset_meshes, arena),
+                        materials,
+                    );
+                    impostor.draw_batches_shadow(
+                        &mut pass,
+                        (shadow_bind_group, view_offset),
+                        impostors,
+                        &impostor_frame,
+                    );
+                }
             }
         };
         let cascade_passes = cascades.len();
@@ -17430,6 +18532,7 @@ impl RenderFrame {
         });
         let overdraw = self.debug_view == DebugView::Overdraw;
         let mut forward_reads = vec![shadow_map, local_shadow_maps, light_clusters];
+        forward_reads.extend(sky_blend);
         forward_reads.extend(cloud_shadow);
         forward_reads.extend(posed_geometry);
         // The fog's froxels: what scatters in each one, then the march along the view. It
@@ -17609,12 +18712,16 @@ impl RenderFrame {
             });
         // The traced reflections' target, which Ray Reconstruction's guides read too.
         let mut traced_target = None;
+        // The depth pyramid's node, where the pre-pass builds one: the lens flares read it too.
+        let mut depth_pyramid = None;
         graph.begin_group(RecordingGroup::pool("record pre-pass"));
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
             let previous_posed = &previous_posed;
             let terrain_draws = &terrain_draws;
             let foliage_frame = &foliage_frame;
+            let vat_frame = &vat_frame;
+            let impostor_frame = &impostor_frame;
             let motion_reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
             let mut motion_writes = vec![scene_depth, velocity, normals, scatter];
             motion_writes.extend(guide_targets.into_iter().flatten());
@@ -17755,6 +18862,21 @@ impl RenderFrame {
                             foliage_frame,
                             (asset_meshes, arena),
                             materials,
+                            (impostor, impostors),
+                        );
+                        vat.draw_motion(
+                            pass,
+                            &screen_space.view_group,
+                            vat_sets,
+                            vat_frame,
+                            (asset_meshes, arena),
+                            materials,
+                        );
+                        impostor.draw_batches_motion(
+                            pass,
+                            &screen_space.view_group,
+                            impostors,
+                            impostor_frame,
                         );
                     };
                     let usual = [
@@ -17946,6 +19068,7 @@ impl RenderFrame {
             // a frame to appear.
             if let Some(meshlets) = meshlets.filter(|_| occlusion) {
                 let pyramid = graph.declare("depth pyramid");
+                depth_pyramid = Some(pyramid);
                 graph.add_pass("depth pyramid", &[scene_depth], &[pyramid], move |ctx| {
                     meshlets.record_pyramid(ctx.encoder);
                 });
@@ -18123,6 +19246,23 @@ impl RenderFrame {
                     (asset_meshes, arena),
                     materials,
                     depth_reuse,
+                    (impostor, impostors),
+                );
+                vat.draw_forward(
+                    pass,
+                    frame_bind_group,
+                    vat_sets,
+                    &vat_frame,
+                    (asset_meshes, arena),
+                    materials,
+                    depth_reuse,
+                );
+                impostor.draw_batches_forward(
+                    pass,
+                    frame_bind_group,
+                    impostors,
+                    &impostor_frame,
+                    depth_reuse,
                 );
             }
             // The GPU-driven buckets: one draw each, covering every mesh in the frame that
@@ -18170,10 +19310,16 @@ impl RenderFrame {
             draw_batches(pass, 0..first_blended, depth_reuse);
             // The sky goes after opaque geometry (so depth rejects most of it) and before
             // transparent geometry (which blends over it).
-            if environment.present || atmosphere_sky {
-                match atmosphere_sky {
-                    true => atmosphere_gpu.draw_background(pass),
-                    false => environment.draw_sky(pass),
+            if environment.present() || atmosphere_sky {
+                match (atmosphere_sky, image_over_atmosphere) {
+                    // An image under a computed sky (Phase 50d): the image, its ground and
+                    // their shadows, then the air's clouds, haze and fog laid over it.
+                    (true, true) => {
+                        environment.draw_sky(pass, frame_bind_group);
+                        atmosphere_gpu.draw_background_over(pass);
+                    }
+                    (true, false) => atmosphere_gpu.draw_background(pass),
+                    (false, _) => environment.draw_sky(pass, frame_bind_group),
                 }
             }
         };
@@ -18444,6 +19590,31 @@ impl RenderFrame {
         // the hair strands did to the opaque scene. Here, before the subsurface blur and the
         // lens: those change opaque pixels too, and a mask made after them would call every
         // blurred pixel reactive.
+        // Lens flares over the finished scene (flares.rs, Phase 63a): before the temporal
+        // filter and the bloom, which take them as light like any other.
+        if flares_drawn {
+            let pyramid = meshlets
+                .as_ref()
+                .filter(|_| flare_pyramid)
+                .map(|m| m.pyramid_or_empty());
+            let metered = &post.exposure.result_view;
+            // The pyramid, where they read it, is an input like the depth: the pass comes after
+            // the one that builds it this frame.
+            let mut reads = vec![hdr, depth];
+            reads.extend(depth_pyramid.filter(|_| pyramid.is_some()));
+            graph.add_pass("lens flares", &reads, &[hdr], move |ctx| {
+                flares.draw(
+                    device,
+                    ctx.encoder,
+                    ctx.view(hdr),
+                    crate::flares::FlareInputs {
+                        depth: ctx.view(depth),
+                        pyramid,
+                        metered,
+                    },
+                );
+            });
+        }
         let render_size = (self.width, self.height);
         graph.begin_group(RecordingGroup::pool("record post"));
         if let (Some((opaque, reactive, transparency, _)), Some((scene_depth, ..))) =
@@ -18821,16 +19992,90 @@ impl RenderFrame {
                 }
             });
         }
+        // A game's post effects (post_effects.rs, Phase 63c): what it supplies to run before
+        // tonemapping, on the picture the chain is about to read, each one's result copied
+        // back into it.
+        let effect_motion = motion_targets
+            .is_some()
+            .then(|| screen_space.velocity_view());
+        let metered = &post.exposure.result_view;
+        for name in &scene_effects {
+            graph.add_pass(
+                "post effect before tonemapping",
+                &[post_source, depth],
+                &[post_source],
+                move |ctx| {
+                    let inputs = crate::post_effects::PostEffectInputs {
+                        depth: ctx.view(depth),
+                        motion: effect_motion,
+                        metered,
+                    };
+                    post_effects_gpu.run_hdr(
+                        device,
+                        ctx.encoder,
+                        name,
+                        ctx.view(post_source),
+                        &inputs,
+                    );
+                },
+            );
+        }
         graph.begin_group(RecordingGroup::pool("record output"));
-        graph.add_pass("post-processing", &[post_source], &[output], |ctx| {
-            let target = ctx.view(output);
+        // The display stages draw through two scratch pictures, the composite into the first
+        // and each effect into the other, and the last of them into the output.
+        let display_scratch = post_effects_gpu
+            .display_views()
+            .filter(|_| !tonemapped_effects.is_empty() || !ui_effects.is_empty())
+            .map(|[a, b]| {
+                [
+                    graph.import("post effect picture a", a),
+                    graph.import("post effect picture b", b),
+                ]
+            });
+        let mut holder = display_scratch.map_or(output, |[a, _]| a);
+        let mut spare = display_scratch.map_or(output, |[_, b]| b);
+        graph.add_pass("post-processing", &[post_source], &[holder], move |ctx| {
+            let target = ctx.view(holder);
             post.run(device, queue, ctx.encoder, target, delta);
         });
-        if debug_lines.has_lines() && native_scale {
-            graph.add_pass("debug lines", &[depth], &[output], |ctx| {
-                let (target, depth) = (ctx.view(output), ctx.view(depth));
-                debug_lines.draw(ctx.encoder, target, depth);
+        // The effects after tonemapping, then the debug lines, then the effects before the UI.
+        let mut effects_left = tonemapped_effects.len() + ui_effects.len();
+        let steps = tonemapped_effects
+            .iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+            .chain(ui_effects.iter().map(Some));
+        for step in steps {
+            let Some(name) = step else {
+                if debug_lines.has_lines() && native_scale {
+                    let target = holder;
+                    graph.add_pass("debug lines", &[depth], &[target], move |ctx| {
+                        let (target, depth) = (ctx.view(target), ctx.view(depth));
+                        debug_lines.draw(ctx.encoder, target, depth);
+                    });
+                }
+                continue;
+            };
+            effects_left -= 1;
+            let target = if effects_left == 0 { output } else { spare };
+            let source = holder;
+            graph.add_pass("post effect", &[source, depth], &[target], move |ctx| {
+                let inputs = crate::post_effects::PostEffectInputs {
+                    depth: ctx.view(depth),
+                    motion: effect_motion,
+                    metered,
+                };
+                post_effects_gpu.run(
+                    device,
+                    ctx.encoder,
+                    name,
+                    ctx.view(source),
+                    ctx.view(target),
+                    &inputs,
+                );
             });
+            spare = source;
+            holder = target;
         }
         match (generation_frame, generation_targets) {
             // A generating frame: the UI goes into its own layer, cleared to transparent, with
@@ -18843,7 +20088,9 @@ impl RenderFrame {
                 let canvas = content.ui.as_ref();
                 let ui_images = &ui_images;
                 let ui_fonts = &ui_fonts;
-                graph.add_pass("ui", &[], &[layer], move |ctx| {
+                let ui_reads: Vec<_> = world_canvas_depth.then_some(depth).into_iter().collect();
+                graph.add_pass("ui", &ui_reads, &[layer], move |ctx| {
+                    let scene_depth = world_canvas_depth.then(|| (ctx.view(depth), depth_size));
                     let target = ctx.view(layer);
                     ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ackee ui layer clear"),
@@ -18871,6 +20118,7 @@ impl RenderFrame {
                             ui_fonts,
                             ui_images,
                             size,
+                            scene_depth,
                         );
                     }
                 });
@@ -18912,7 +20160,10 @@ impl RenderFrame {
             _ => {
                 if let Some(canvas) = content.ui.as_ref() {
                     graph.begin_group(RecordingGroup::in_order("record ui"));
-                    graph.add_pass("ui", &[], &[output], |ctx| {
+                    let ui_reads: Vec<_> =
+                        world_canvas_depth.then_some(depth).into_iter().collect();
+                    graph.add_pass("ui", &ui_reads, &[output], |ctx| {
+                        let scene_depth = world_canvas_depth.then(|| (ctx.view(depth), depth_size));
                         let target = ctx.view(output);
                         ui.draw(
                             device,
@@ -18923,6 +20174,7 @@ impl RenderFrame {
                             &ui_fonts,
                             &ui_images,
                             size,
+                            scene_depth,
                         );
                     });
                 }
@@ -19064,6 +20316,9 @@ impl RenderFrame {
             culler.start_readback();
         }
         self.precipitation.start_occlusion_readback();
+        if let Some(compute) = self.particle_compute.as_mut() {
+            compute.start_readback();
+        }
         if let Some(ring) = self.texture_feedback.as_ref() {
             ring.submitted();
         }
@@ -19563,6 +20818,96 @@ pub fn read_texture_async(
     }
 }
 
+/// Reads an `Rgba16Float` texture (created with `COPY_SRC`) back to the CPU as floats,
+/// blocking until the GPU finishes: the scene target before post-processing, for a captured
+/// reflection probe (Phase 50f) and the tests. Its width, height and texels row by row. Not
+/// available in browsers, which cannot block on the GPU.
+pub fn read_texture_rgba16f(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<(u32, u32, Vec<[f32; 4]>), RenderError> {
+    let size = texture.size();
+    let (width, height) = (size.width, size.height);
+    let unpadded = width * 8;
+    let padded =
+        unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ackee hdr readback"),
+        size: u64::from(padded * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("ackee hdr readback"),
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        let _ = sender.send(result);
+    });
+    let deadline = std::time::Instant::now() + READBACK_TIMEOUT;
+    loop {
+        let _ = device.poll(wgpu::PollType::Poll);
+        if let Ok(result) = receiver.try_recv() {
+            result.map_err(|e| RenderError::Readback(e.to_string()))?;
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(RenderError::Readback(
+                "the HDR readback did not finish in time".into(),
+            ));
+        }
+        std::thread::yield_now();
+    }
+    let data = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| RenderError::Readback(e.to_string()))?;
+    let half = |b: &[u8]| {
+        let bits = u16::from_le_bytes([b[0], b[1]]);
+        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exponent = i32::from((bits >> 10) & 0x1f);
+        let mantissa = f32::from(bits & 0x3ff);
+        sign * match exponent {
+            0 => mantissa / 1024.0 * 2f32.powi(-14),
+            31 => f32::INFINITY,
+            _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+        }
+    };
+    let mut texels = Vec::with_capacity((width * height) as usize);
+    for row in 0..height {
+        let start = (row * padded) as usize;
+        for texel in data[start..start + unpadded as usize].as_chunks::<8>().0 {
+            texels.push([
+                half(&texel[0..]),
+                half(&texel[2..]),
+                half(&texel[4..]),
+                half(&texel[6..]),
+            ]);
+        }
+    }
+    drop(data);
+    buffer.unmap();
+    Ok((width, height, texels))
+}
+
 /// Reads an RGBA8 texture (created with `COPY_SRC`) back to the CPU, blocking until the GPU
 /// finishes (for tests, screenshots and tools; not available in browsers).
 pub fn read_texture(
@@ -19620,7 +20965,6 @@ const LARGE_BUFFER: u64 = 1 << 31;
 pub(crate) const CLASSIC_STORAGE_BINDING: u64 = 128 << 20;
 
 /// How long a blocking readback waits for the GPU before giving up on that copy.
-#[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 async fn request_adapter(
@@ -20283,6 +21627,7 @@ struct BuiltShaders {
     ui: String,
     debug_lines: String,
     sky: String,
+    sky_compose: String,
     motion: String,
     ao: String,
     ssr: String,
@@ -20297,6 +21642,7 @@ struct BuiltShaders {
     water: String,
     /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
     sky_events: String,
+    flares: String,
     water_refracts: bool,
     precipitation_debug: String,
     /// The clouds: the noise volumes, the deck (whichever of the two entry points the tier
@@ -20313,12 +21659,19 @@ struct BuiltShaders {
     foliage_shadow: String,
     foliage_motion: String,
     foliage_cull: String,
+    vat: String,
+    vat_shadow: String,
+    vat_motion: String,
+    impostor: String,
+    impostor_motion: String,
+    impostor_bake: String,
+    impostor_mip: String,
+    impostor_shadow: String,
     probe_rays: String,
     probe_blend: String,
     probe_classify: String,
     probe_debug: String,
     reflection_probe: String,
-    voxel_clear: String,
     voxel_scene: String,
     voxel_terrain: String,
     voxel_resolve: String,
@@ -20383,6 +21736,13 @@ fn shader_defines(caps: &RenderCaps) -> Vec<&'static str> {
     // device has them: every other device's shaders are the text they were.
     if caps.mega_geometry {
         define_list.push("MEGA_GEOMETRY");
+    }
+    // A device made with opacity micromaps traces with ray-query shaders that are modules of
+    // their own (`common/ray_scene.wgsl` says why): NVIDIA's driver would otherwise hand it the
+    // pipelines it compiled, and kept on disk, for a device made without them, which read the
+    // micromaps as all but unknown.
+    if caps.opacity_micromaps {
+        define_list.push("OPACITY_MICROMAPS");
     }
     if caps.mesh_shaders {
         define_list.push("MESH_SHADERS");
@@ -20475,7 +21835,9 @@ impl BuiltShaders {
             ui: sources.build("ui.wgsl", defines)?,
             debug_lines: sources.build("debug_lines.wgsl", defines)?,
             sky: sources.build("sky.wgsl", defines)?,
+            sky_compose: sources.build("sky_compose.wgsl", defines)?,
             sky_events: sources.build("sky_events.wgsl", defines)?,
+            flares: sources.build("flares.wgsl", defines)?,
             motion: sources.build("motion.wgsl", defines)?,
             ao: sources.build("ao.wgsl", defines)?,
             ssr: sources.build("ssr.wgsl", defines)?,
@@ -20506,13 +21868,20 @@ impl BuiltShaders {
             foliage_shadow: sources.build("foliage_shadow.wgsl", defines)?,
             foliage_motion: sources.build("foliage_motion.wgsl", defines)?,
             foliage_cull: sources.build("foliage_cull.wgsl", defines)?,
+            vat: sources.build("vat.wgsl", defines)?,
+            vat_shadow: sources.build("vat_shadow.wgsl", defines)?,
+            vat_motion: sources.build("vat_motion.wgsl", defines)?,
+            impostor: sources.build("impostor.wgsl", defines)?,
+            impostor_motion: sources.build("impostor_motion.wgsl", defines)?,
+            impostor_bake: sources.build("impostor_bake.wgsl", defines)?,
+            impostor_mip: sources.build("impostor_mip.wgsl", defines)?,
+            impostor_shadow: sources.build("impostor_shadow.wgsl", defines)?,
             lit_particles: sources.build("lit_particles.wgsl", defines)?,
             probe_rays: sources.build("probe_rays.wgsl", defines)?,
             probe_blend: sources.build("probe_blend.wgsl", defines)?,
             probe_classify: sources.build("probe_classify.wgsl", defines)?,
             probe_debug: sources.build("probe_debug.wgsl", defines)?,
             reflection_probe: sources.build("reflection_probe.wgsl", defines)?,
-            voxel_clear: sources.build("voxel_clear.wgsl", defines)?,
             voxel_scene: sources.build("voxel_scene.wgsl", defines)?,
             voxel_terrain: sources.build("voxel_terrain.wgsl", defines)?,
             voxel_resolve: sources.build("voxel_resolve.wgsl", defines)?,
@@ -20683,7 +22052,6 @@ impl BuiltShaders {
 
     fn voxels(&self) -> VoxelShaders<'_> {
         VoxelShaders {
-            clear: &self.voxel_clear,
             scene: &self.voxel_scene,
             terrain: &self.voxel_terrain,
             resolve: &self.voxel_resolve,
@@ -22419,6 +23787,24 @@ fn newest_modification(dir: &std::path::Path) -> Option<std::time::SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A renderer whose device builds opacity micromaps builds its shaders with
+    /// `OPACITY_MICROMAPS`, which makes its ray-query shaders modules of their own
+    /// (`tests/shaders.rs` checks they are), and one without builds them as before.
+    #[test]
+    fn a_device_with_micromaps_builds_its_ray_shaders_apart() {
+        let mut caps = RenderCaps::from_parts(
+            &wgpu::DownlevelCapabilities::default(),
+            &wgpu::Limits::default(),
+            RenderCaps::RAY_QUERY_FEATURES | RenderCaps::BINDLESS_FEATURES,
+            wgpu::Backend::Vulkan,
+            Some("full"),
+        );
+        assert!(caps.ray_query, "the parts make a renderer that traces");
+        assert!(!shader_defines(&caps).contains(&"OPACITY_MICROMAPS"));
+        caps.opacity_micromaps = true;
+        assert!(shader_defines(&caps).contains(&"OPACITY_MICROMAPS"));
+    }
 
     /// Where a frame's own work spans half the interval, the copies go by place: the first
     /// place for the generated frame that leaves one for the real frame nearly half the

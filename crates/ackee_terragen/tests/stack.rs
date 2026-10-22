@@ -283,18 +283,14 @@ fn a_plain_terrain_becomes_one_base_layer_and_collapsing_keeps_the_tiles() {
     ctx.rebuild(&mut asset, None).unwrap();
     for (x, z) in asset.manifest.tile_coords() {
         assert_eq!(asset.tile(x, z).heights(), evaluated.tile(x, z).heights());
-        for row in (0..VERTEX_RESOLUTION).step_by(7) {
-            for column in (0..VERTEX_RESOLUTION).step_by(7) {
-                let (a, b) = (
+        // Exactly: the paint byte for byte too.
+        for row in 0..VERTEX_RESOLUTION {
+            for column in 0..VERTEX_RESOLUTION {
+                assert_eq!(
                     asset.tile(x, z).splat(column, row),
                     evaluated.tile(x, z).splat(column, row),
+                    "({x}, {z}) ({column}, {row})"
                 );
-                for l in 0..8 {
-                    assert!(
-                        a[l].abs_diff(b[l]) <= 2,
-                        "({x}, {z}) ({column}, {row}): {a:?} vs {b:?}"
-                    );
-                }
             }
         }
     }
@@ -372,4 +368,204 @@ fn a_lakes_carve_meets_its_water_all_round_its_shore() {
         (ground(offset[0] + 10.0, offset[2] + 10.0) - 22.0).abs() < 0.1,
         "the bed in the middle"
     );
+}
+
+/// The stack's tiles are the whole terrain's evaluation cut into tiles: the rules' slopes at a
+/// tile's edge read the neighbour's samples, the road and the generator are the same either
+/// side, so there is nothing to stitch.
+#[test]
+fn a_stack_has_no_seams() {
+    use ackee_terragen::Rect;
+    let dir = scratch("seams");
+    let (manifest, mut asset) = terrain(&dir);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    asset.check_seams().unwrap();
+    let whole = ctx
+        .evaluate_region(&asset.manifest.stack, Rect::terrain(TILES))
+        .unwrap();
+    let width = whole.height.width;
+    let mut rock_on_edges = 0;
+    for (x, z) in asset.manifest.tile_coords() {
+        let tile = asset.tile(x, z);
+        for row in 0..VERTEX_RESOLUTION {
+            for column in 0..VERTEX_RESOLUTION {
+                let (gx, gz) = (x * CELL_RESOLUTION + column, z * CELL_RESOLUTION + row);
+                let i = gz as usize * width + gx as usize;
+                assert_eq!(
+                    tile.height(column, row),
+                    ackee_terragen::quantize(whole.height.data[i]),
+                    "({x}, {z}) ({column}, {row})"
+                );
+                let splat = ackee_terragen::stack::quantize_weights(&whole.splat[i]);
+                assert_eq!(
+                    tile.splat(column, row),
+                    splat,
+                    "({x}, {z}) ({column}, {row})"
+                );
+                if (column == 0 || column == CELL_RESOLUTION) && splat[ROCK] > 0 {
+                    rock_on_edges += 1;
+                }
+            }
+        }
+    }
+    // The hill's cliffs cross tile edges, so the rules really were tested there.
+    assert!(rock_on_edges > 0);
+}
+
+/// A stroke recorded into a paint layer comes back exactly when the stack is rebuilt: the
+/// sculpted heights through a half-opaque Add layer under the rules, and the paint through
+/// the moss layer on top.
+#[test]
+fn a_stroke_replays_exactly() {
+    let dir = scratch("stroke");
+    let (manifest, mut asset) = terrain(&dir);
+    // A sculpt layer between the generator and the road, half opaque.
+    let mut sculpt = StackLayer::paint("Sculpt", StackBlend::Add);
+    sculpt.opacity = 0.6;
+    asset.manifest.stack.insert(1, sculpt);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+
+    // Raise a bump in tile (2, 0) and paint sand (layer 4) across part of it.
+    let tile = (2, 0);
+    let before = asset.tile(tile.0, tile.1).clone();
+    let mut after = before.clone();
+    for row in 30..90 {
+        for column in 40..120 {
+            let lift = ((column - 40) * (row - 30)) as u16 % 900;
+            after.set_height(
+                column,
+                row,
+                before.height(column, row).saturating_add(lift + 17),
+            );
+            if column > 70 {
+                let mut w = [0u8; 8];
+                w[4] = 200;
+                w[0] = 55;
+                after.set_splat(column, row, w);
+            }
+        }
+    }
+    let mut stack = asset.manifest.stack.clone();
+    // The heights into the sculpt layer, the paint into the moss layer on top.
+    let mut heights_only = after.clone();
+    for row in 0..VERTEX_RESOLUTION {
+        for column in 0..VERTEX_RESOLUTION {
+            heights_only.set_splat(column, row, before.splat(column, row));
+        }
+    }
+    ctx.record_stroke(&mut stack, 1, tile, &before, &heights_only)
+        .unwrap();
+    let top = stack.len() - 1;
+    ctx.record_stroke(&mut stack, top, tile, &heights_only, &after)
+        .unwrap();
+    assert!(stack[1].painted(tile).is_some() && stack[top].painted(tile).is_some());
+    asset.manifest.stack = stack;
+    ctx.rebuild(&mut asset, None).unwrap();
+    let rebuilt = asset.tile(tile.0, tile.1);
+    assert_eq!(rebuilt.heights(), after.heights(), "the heights drifted");
+    // Where the paint stroke went. (Elsewhere the rules above the sculpt layer repaint by the
+    // new slopes, which is the stack doing its job.)
+    for row in 0..VERTEX_RESOLUTION {
+        for column in 0..VERTEX_RESOLUTION {
+            if after.splat(column, row) == before.splat(column, row) {
+                continue;
+            }
+            assert_eq!(
+                rebuilt.splat(column, row),
+                after.splat(column, row),
+                "the paint at ({column}, {row})"
+            );
+        }
+    }
+}
+
+/// What a change of the stack can reach is what gets rebuilt, and rebuilding just that gives
+/// the tiles a full rebuild does.
+#[test]
+fn a_change_rebuilds_only_the_tiles_it_reaches() {
+    use std::collections::BTreeSet;
+    let dir = scratch("reach");
+    let (manifest, mut asset) = terrain(&dir);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    let check = |ctx: &mut ackee_terragen::stack::StackContext,
+                 asset: &TerrainAsset,
+                 touched: &BTreeSet<(u32, u32)>| {
+        let list: Vec<(u32, u32)> = touched.iter().copied().collect();
+        let mut partial = asset.clone();
+        ctx.rebuild(&mut partial, Some(&list)).unwrap();
+        let mut full = asset.clone();
+        let changed = ctx.rebuild(&mut full, None).unwrap();
+        assert!(!changed.is_empty(), "the change changed nothing");
+        for tile in &changed {
+            assert!(
+                touched.contains(tile),
+                "{tile:?} changed, not in {touched:?}"
+            );
+        }
+        assert_eq!(tiles(&partial), tiles(&full));
+        full
+    };
+
+    // Hiding the moss: its one tile and, because rules read beside a sample, the ring round it.
+    let old = asset.manifest.stack.clone();
+    let mut new = old.clone();
+    new[3].visible = false;
+    let touched = ctx.changed_tiles(&old, &new).unwrap();
+    assert_eq!(
+        touched,
+        [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().collect()
+    );
+    asset.manifest.stack = new;
+    asset = check(&mut ctx, &asset, &touched);
+
+    // Moving the road's last control point on disk: the tiles its old and new curve cross
+    // near the end, and the ring round them.
+    let mut moved = ctx.spline("road.spline.ron").unwrap().clone();
+    moved.points[9][2] = 300.0;
+    std::fs::write(dir.join("road.spline.ron"), moved.to_ron()).unwrap();
+    let stack = asset.manifest.stack.clone();
+    let touched = ctx.refresh(&stack).unwrap().unwrap();
+    assert!(!touched.is_empty(), "{touched:?}");
+    let ring: BTreeSet<(u32, u32)> = touched
+        .iter()
+        .flat_map(|&(x, z)| {
+            (z.saturating_sub(1)..=(z + 1).min(TILES.1 - 1)).flat_map(move |z| {
+                (x.saturating_sub(1)..=(x + 1).min(TILES.0 - 1)).map(move |x| (x, z))
+            })
+        })
+        .collect();
+    assert!(ring.len() < 8, "the whole road was rebuilt: {ring:?}");
+    asset = check(&mut ctx, &asset, &ring);
+
+    // Changing a rule reaches everything.
+    let mut rules = asset.manifest.stack.clone();
+    rules[2].opacity = 0.5;
+    assert!(ctx.changed_tiles(&asset.manifest.stack, &rules).is_none());
+}
+
+/// The cook refuses tiles a changed stack no longer gives, and says how to fix it.
+#[test]
+fn a_stale_manifest_names_the_command_that_rebuilds_it() {
+    use ackee_terragen::build::{Hashes, build_tiles};
+    let dir = scratch("stale");
+    let (manifest, mut asset) = terrain(&dir);
+    let mut ctx = context(&manifest, &asset);
+    ctx.rebuild(&mut asset, None).unwrap();
+    asset.save(&manifest).unwrap();
+    // Rebuilt from its files: the same hashes.
+    let built = build_tiles(&manifest, WORLD, RANGE, Hashes::Update).unwrap();
+    assert!(built.built);
+    // The road moves; its tiles no longer hash as recorded.
+    let mut road = ctx.spline("road.spline.ron").unwrap().clone();
+    road.points[3][2] = 200.0;
+    std::fs::write(dir.join("road.spline.ron"), road.to_ron()).unwrap();
+    for (x, z) in asset.manifest.tile_coords() {
+        let _ = std::fs::remove_file(ackee_terrain::tile_path(&manifest, x, z));
+    }
+    let error = build_tiles(&manifest, WORLD, RANGE, Hashes::Check).unwrap_err();
+    assert!(error.contains("ackee terrain build"), "{error}");
+    assert!(!error.contains("terrain generate"), "{error}");
 }

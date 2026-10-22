@@ -3,13 +3,16 @@
 
 use std::path::{Path, PathBuf};
 
+use ackee_engine::terragen::Rect;
 use ackee_engine::terragen::build::{Hashes, build_tiles, dimensions_from_stack};
+use ackee_engine::terragen::gpu::preview;
 use ackee_engine::terragen::graph::Graph;
-use ackee_engine::terragen::heightmap::{Heightmap, Region, export_splat};
-use ackee_engine::terragen::scatter::Scatter;
-use ackee_engine::terragen::spline::Frame;
+use ackee_engine::terragen::heightmap::{Heightmap, Region, export_field, export_splat};
+use ackee_engine::terragen::scatter::{ObstacleDesc, Scatter, obstacles_from_scene};
+use ackee_engine::terragen::spline::{Frame, RiverSettings, graph_rivers};
 use ackee_engine::terragen::{generate, stamp_images};
 use ackee_engine::terrain::{TerrainAsset, TerrainLayer, TerrainManifest};
+use ackee_gpu_jobs::ToolDevice;
 
 pub const USAGE: &str = "\
     ackee terrain generate <graph.terraingen.ron> --out <name.terrain.ron> [--seed N]
@@ -22,11 +25,24 @@ pub const USAGE: &str = "\
         Resample a heightmap (PNG, TIFF, EXR or RAW) onto the terrain, or onto a region of its
         grid in height samples.
     ackee terrain export <name.terrain.ron> --height <out> [--splat <out.png>]
-        Write the heights (.png, .r16, .r32, .exr) and the splat weights (two RGBA PNGs,
+        Write the heights (.png, .r16, .r32, .exr, .tif) and the splat weights (two RGBA PNGs,
         `<out>` and `<out>` with `_1` before the extension).
     ackee terrain scatter <name.terrain.ron> <rules.scatter.ron> [--world-size M --height M]
-                          [--props out.json]
-        Scatter trees into the terrain's tiles; props are listed (or written to --props).";
+                          [--props out.json] [--obstacles <scene.ron>]
+        Scatter trees into the terrain's tiles; props are listed (or written to --props).
+        With --obstacles, the scene's colliders are kept clear of too.
+    ackee terrain obstacles <scene.ron> <rules.scatter.ron> --terrain <name.terrain.ron>
+        Write the scene's colliders on the terrain into the scatter file's `obstacles`, so
+        every rebuild of the stack (the editor's, the cook's) keeps clear of them.
+    ackee terrain rivers <graph.terraingen.ron> --out <dir> [--threshold F] [--width M]
+                         [--depth M] [--min-length M] [--water]
+        Trace the graph's river network (the water its flow nodes route over the whole
+        terrain) into `river_N.spline.ron` files carving their channels, and with --water a
+        `river_N.water.ron` body along each for Phase 52's water.
+    ackee terrain preview <graph.terraingen.ron> --out <out.png> [--node name]
+                          [--region x,z,w,d] [--gpu | --cpu]
+        Evaluate one node (the height output by default) over a region (the whole terrain by
+        default) and write it as a 16-bit PNG: on the GPU, held to the CPU, with --gpu.";
 
 fn value<'a>(options: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
     options
@@ -44,6 +60,41 @@ fn numbers<const N: usize>(text: &str, what: &str) -> Result<[f32; N], String> {
     parts
         .try_into()
         .map_err(|_| format!("{what} takes {N} numbers separated by commas, not `{text}`"))
+}
+
+fn read_graph(path: &Path) -> Result<Graph, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    Graph::parse(&text).map_err(|e| format!("`{}`: {e}", path.display()))
+}
+
+/// A scene's colliders on a terrain (its manifest's path, which the scene names relative to
+/// the scene's asset directory), as obstacles in the terrain's own metres.
+fn scene_obstacles(scene: &Path, manifest: &Path) -> Result<Vec<ObstacleDesc>, String> {
+    let file = ackee_engine::scene::format::SceneFile::load(scene)
+        .map_err(|e| format!("`{}`: {e}", scene.display()))?;
+    let terrain = TerrainManifest::load(manifest).map_err(|e| e.to_string())?;
+    // The scene names the manifest relative to its own directory.
+    let root = scene.parent().unwrap_or(Path::new("."));
+    let name = manifest
+        .strip_prefix(root)
+        .unwrap_or(manifest)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut found = None;
+    for entity in &file.entities {
+        entity.visit(&mut |e| {
+            if let Some(desc) = &e.terrain
+                && desc.asset == name
+            {
+                found = Some(desc.world_size);
+            }
+        });
+    }
+    let world_size =
+        found.ok_or_else(|| format!("`{}` places no terrain `{name}`", scene.display()))?;
+    let depth = world_size * terrain.tiles.1 as f32 / terrain.tiles.0 as f32;
+    Ok(obstacles_from_scene(&file.entities, &name, depth))
 }
 
 /// The terrain's size and height range: given, or its stack's generator graph's.
@@ -229,11 +280,14 @@ pub fn cmd_terrain(
             let manifest = path(0, "a terrain")?;
             let rules = path(1, "a scatter file")?;
             let (size, height) = dimensions(&manifest, options)?;
-            let scatter = Scatter::parse(
-                &std::fs::read_to_string(&rules)
-                    .map_err(|e| format!("cannot read `{}`: {e}", rules.display()))?,
-            )
-            .map_err(|e| format!("`{}`: {e}", rules.display()))?;
+            let scatter = Scatter::load(&rules)?;
+            let obstacles: Vec<(f32, f32, f32)> = match value(options, "--obstacles") {
+                Some(scene) => scene_obstacles(Path::new(scene), &manifest)?
+                    .into_iter()
+                    .map(|o| (o.at[0], o.at[1], o.radius))
+                    .collect(),
+                None => Vec::new(),
+            };
             let mut asset = TerrainAsset::load(&manifest).map_err(|e| e.to_string())?;
             let biome = ackee_engine::terrain::BiomeMap::load(&ackee_engine::terrain::biome_path(
                 &manifest,
@@ -249,7 +303,7 @@ pub fn cmd_terrain(
                 &mut asset,
                 frame,
                 biome.as_ref(),
-                &[],
+                &obstacles,
                 None,
             )?;
             asset.save(&manifest).map_err(|e| e.to_string())?;
@@ -276,6 +330,115 @@ pub fn cmd_terrain(
                 std::fs::write(out, serde_json::to_string_pretty(&list).expect("json"))
                     .map_err(|e| format!("cannot write `{out}`: {e}"))?;
             }
+            Ok(())
+        }
+        "obstacles" => {
+            let scene = path(0, "a scene")?;
+            let rules = path(1, "a scatter file")?;
+            let manifest = value(options, "--terrain")
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("ackee terrain obstacles needs --terrain\n\n{USAGE}"))?;
+            let found = scene_obstacles(&scene, &manifest)?;
+            let text = std::fs::read_to_string(&rules)
+                .map_err(|e| format!("cannot read `{}`: {e}", rules.display()))?;
+            let mut scatter =
+                Scatter::parse(&text).map_err(|e| format!("`{}`: {e}", rules.display()))?;
+            scatter.obstacles = found;
+            std::fs::write(&rules, scatter.to_ron())
+                .map_err(|e| format!("cannot write `{}`: {e}", rules.display()))?;
+            println!(
+                "wrote {} obstacles into `{}`",
+                scatter.obstacles.len(),
+                rules.display()
+            );
+            Ok(())
+        }
+        "rivers" => {
+            let graph_path = path(0, "a generator graph")?;
+            let out = value(options, "--out")
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("ackee terrain rivers needs --out\n\n{USAGE}"))?;
+            let graph = read_graph(&graph_path)?;
+            let images = stamp_images(&graph, graph_path.parent().unwrap_or(Path::new(".")))?;
+            let prepared = graph.prepare(&images)?;
+            let number = |name: &str, default: f32| -> Result<f32, String> {
+                value(options, name).map_or(Ok(default), |v| {
+                    v.parse::<f32>()
+                        .map_err(|_| format!("{name} takes a number"))
+                })
+            };
+            let defaults = RiverSettings::default();
+            let settings = RiverSettings {
+                threshold: number("--threshold", defaults.threshold)?,
+                width: number("--width", defaults.width)?,
+                depth: number("--depth", defaults.depth)?,
+                min_length: number("--min-length", defaults.min_length)?,
+            };
+            let input = graph
+                .nodes
+                .iter()
+                .find_map(|node| match &node.op {
+                    ackee_engine::terragen::graph::Op::FlowAccumulation { input }
+                    | ackee_engine::terragen::graph::Op::RiverCarve { input, .. } => {
+                        Some(input.clone())
+                    }
+                    _ => None,
+                })
+                .ok_or("the graph has no FlowAccumulation or RiverCarve node to route water")?;
+            let rivers = graph_rivers(&prepared, &input, settings)?;
+            std::fs::create_dir_all(&out)
+                .map_err(|e| format!("cannot create `{}`: {e}", out.display()))?;
+            let water = options.iter().any(|(name, _)| name == "--water");
+            for (i, river) in rivers.iter().enumerate() {
+                let spline = out.join(format!("river_{i}.spline.ron"));
+                std::fs::write(&spline, river.to_ron())
+                    .map_err(|e| format!("cannot write `{}`: {e}", spline.display()))?;
+                if water {
+                    let body = out.join(format!("river_{i}.water.ron"));
+                    std::fs::write(&body, river.water(settings.depth * 0.4, 1.0).to_ron())
+                        .map_err(|e| format!("cannot write `{}`: {e}", body.display()))?;
+                }
+            }
+            println!("traced {} rivers into `{}`", rivers.len(), out.display());
+            Ok(())
+        }
+        "preview" => {
+            let graph_path = path(0, "a generator graph")?;
+            let out = value(options, "--out")
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("ackee terrain preview needs --out\n\n{USAGE}"))?;
+            let graph = read_graph(&graph_path)?;
+            let images = stamp_images(&graph, graph_path.parent().unwrap_or(Path::new(".")))?;
+            let prepared = graph.prepare(&images)?;
+            let node = value(options, "--node")
+                .unwrap_or(&graph.outputs.height)
+                .to_owned();
+            let rect = match value(options, "--region") {
+                Some(text) => {
+                    let [x, z, w, d] = numbers::<4>(text, "--region")?;
+                    Rect::new(x as i64, z as i64, w as usize, d as usize)
+                }
+                None => graph.terrain_rect(),
+            };
+            let device = if options.iter().any(|(n, _)| n == "--gpu") {
+                ToolDevice::Gpu
+            } else if options.iter().any(|(n, _)| n == "--cpu") {
+                ToolDevice::Cpu
+            } else {
+                ToolDevice::Auto
+            };
+            let started = std::time::Instant::now();
+            let (fields, ran) =
+                preview(&prepared, rect, &[&node], device, device == ToolDevice::Gpu)?;
+            export_field(&fields[&node], &out)?;
+            println!(
+                "previewed `{node}` over {} × {} samples on the {} in {:.2} s: `{}`",
+                rect.width,
+                rect.height,
+                if ran.on_gpu() { "GPU" } else { "CPU" },
+                started.elapsed().as_secs_f32(),
+                out.display()
+            );
             Ok(())
         }
         other => Err(format!("unknown terrain action `{other}`\n\n{USAGE}")),

@@ -26,10 +26,12 @@ mod api_agents;
 mod api_audio;
 mod api_characters;
 mod api_connection;
+mod api_crowd_agents;
 mod api_debug;
 mod api_destruction;
 mod api_display;
 mod api_frameworks;
+mod api_full_body;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
@@ -41,9 +43,13 @@ mod api_physics;
 mod api_players;
 mod api_privacy;
 mod api_ragdoll;
+mod api_reactivity;
+pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, ScriptObservers};
 mod api_reflect;
+mod api_render_extras;
 mod api_scenes;
 mod api_storefront;
+mod api_synth;
 pub use api_storefront::TestState;
 mod api_sky;
 mod api_terrain;
@@ -58,11 +64,13 @@ mod api_weather;
 mod api_weather_map;
 mod api_world_origin;
 mod bindings;
+mod debug_shapes;
 mod error;
 mod graph;
 mod module;
 mod natives;
 pub use natives::{Coverage, graph_nodes_reference, graph_nodes_reference_path};
+pub use natives_api::shift_latent_moves;
 
 /// How graphs reach each call of the scripting ABI, in the ABI table's order (Phase 36f): the
 /// same for every host, so tools can ask without one.
@@ -176,7 +184,14 @@ pub struct ScriptHost {
     action_api: Option<Box<dyn ActionApi>>,
     agent_api: Option<Box<dyn AgentApi>>,
     connection_api: Option<Box<dyn ConnectionApi>>,
+    /// The requirements modules' components declare (ABI 1.49), met or pending.
+    declared: Vec<api_reactivity::Declared>,
     destruction_api: Option<Box<dyn DestructionApi>>,
+    render_extras_api: Option<Box<dyn RenderExtrasApi>>,
+    synth_api: Option<Box<dyn SynthApi>>,
+    full_body_api: Option<Box<dyn FullBodyApi>>,
+    reactivity_api: Option<Box<dyn ReactivityApi>>,
+    crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -529,6 +544,15 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     /// This frame's connection events, as (`ACKEE_CONNECTION_*`, client, new client).
     fn connection_events(&self, world: &World) -> Vec<(u32, u32, u32)>;
     fn reconnecting(&self, world: &World) -> bool;
+
+    // ----- ABI 1.49 (Phase 61) --------------------------------------------------------------
+    /// Switches host migration for later relay sessions, and for the running relay client
+    /// session where it can come back; whether a running session took it. The default keeps
+    /// the setting in the world's `NetConfig` only, as for a game with no session running.
+    fn set_host_migration(&self, world: &mut World, on: bool) -> bool {
+        crate::api_net::store_host_migration(world, on);
+        false
+    }
 }
 
 /// What the engine answers the ABI 1.43 calls with (Phase 62): destruction and soft bodies,
@@ -564,6 +588,164 @@ pub trait DestructionApi: Send + Sync + std::fmt::Debug {
         edge: f32,
         volume: f32,
     ) -> bool;
+}
+
+/// What the engine answers the ABI 1.45 calls with (Phase 64): synths, which `ackee_engine`
+/// plays. Installed as [`ActionApi`] is; without one, nothing plays.
+pub trait SynthApi: Send + Sync + std::fmt::Debug {
+    /// A synth's handle, or `None` for a graph that does not build.
+    fn play(&self, world: &mut World, path: &str, volume: f32, at: Option<[f32; 3]>)
+    -> Option<u32>;
+    fn set(&self, world: &mut World, synth: u32, parameter: &str, value: f32) -> bool;
+    fn get(&self, world: &World, synth: u32, parameter: &str) -> Option<f32>;
+    fn trigger(&self, world: &mut World, synth: u32, trigger: &str) -> bool;
+    fn set_position(&self, world: &mut World, synth: u32, position: [f32; 3]) -> bool;
+    fn stop(&self, world: &mut World, synth: u32, seconds: f32) -> bool;
+    fn playing(&self, world: &World, synth: u32) -> bool;
+}
+
+/// What the engine answers the ABI 1.46 calls with (Phase 65): full-body IK on a humanoid's
+/// rig, which `ackee_engine` solves. Installed as [`ActionApi`] is; without one, every call
+/// answers as for an entity that is not a humanoid.
+pub trait FullBodyApi: Send + Sync + std::fmt::Debug {
+    /// Pulls an effector towards a world-space position, and a rotation where one is given.
+    fn set_effector(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        effector: &str,
+        position: Vec3,
+        rotation: Option<Quat>,
+        weight: f32,
+    ) -> bool;
+    /// Holds an effector's joint where the animation puts it.
+    fn pin_effector(&self, world: &mut World, entity: Entity, effector: &str, weight: f32) -> bool;
+    fn clear_effector(&self, world: &mut World, entity: Entity, effector: &str) -> bool;
+    fn set_joint(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        joint: &str,
+        stiffness: f32,
+        max_degrees: f32,
+    ) -> bool;
+    fn set_body(&self, world: &mut World, entity: Entity, body_pull: f32, lean: f32) -> bool;
+    /// How far the effector ended from its target at the last solve; `None` before one.
+    fn effector_error(&self, world: &World, entity: Entity, effector: &str) -> Option<f32>;
+}
+
+/// What the engine answers the ABI 1.47 calls with for its own components (Phase 66): which
+/// engine components gameplay can name in a requirement or an observer, and how a requirement
+/// adds one with its defaults. Installed as [`ActionApi`] is; without one, only modules'
+/// components can be named.
+pub trait ReactivityApi: Send + Sync + std::fmt::Debug {
+    /// The engine component gameplay calls `name` (`Transform`, `PointLight`), registered in
+    /// `world` if it was not yet; `None` for a name the engine does not know.
+    fn component(&self, world: &mut World, name: &str) -> Option<ComponentId>;
+    /// What adds the engine component `name` to an entity with its defaults, as a requirement
+    /// does; `None` for a component the engine cannot add that way.
+    fn inserter(&self, name: &str) -> Option<ackee_ecs::RequireFn>;
+}
+
+/// A walking crowd's agent as the ABI 1.48 calls carry it: on the ground relative to the
+/// crowd's entity, each place as `[x, z]`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CrowdAgentState {
+    pub position: [f32; 2],
+    pub velocity: [f32; 2],
+    pub goal: [f32; 2],
+    pub arrived: bool,
+    /// 0 near, 1 mid, 2 far.
+    pub band: u32,
+}
+
+/// What the engine answers the ABI 1.48 calls with (Phase 67): the agents of crowds that walk,
+/// whose sims live in `ackee_engine`. Places are on the ground relative to the crowd's entity,
+/// as `[x, z]`. Installed as [`ActionApi`] is; without one, every call answers as for an
+/// entity that is not a walking crowd.
+pub trait CrowdAgentsApi: Send + Sync + std::fmt::Debug {
+    fn agent_count(&self, world: &World, entity: Entity) -> u32;
+    fn arrived_count(&self, world: &World, entity: Entity) -> u32;
+    /// The new agent's id.
+    fn add_agent(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        position: [f32; 2],
+        goal: [f32; 2],
+    ) -> Option<u32>;
+    fn remove_agent(&self, world: &mut World, entity: Entity, agent: u32) -> bool;
+    fn set_goal(&self, world: &mut World, entity: Entity, agent: u32, goal: [f32; 2]) -> bool;
+    fn agent(&self, world: &World, entity: Entity, agent: u32) -> Option<CrowdAgentState>;
+}
+
+/// A crowd's member as the ABI 1.44 calls carry it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CrowdMember {
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub scale: f32,
+    pub clip: u32,
+    pub time: f32,
+    pub speed: f32,
+}
+
+/// What the engine answers the ABI 1.44 calls with (Phase 63): crowds drawn from vertex
+/// animation textures and the game's post effects, whose systems live in `ackee_engine`.
+/// Installed as [`ActionApi`] is; without one, every call answers as for an entity that is not
+/// a crowd and an effect that is not there.
+pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
+    fn member_count(&self, world: &World, entity: Entity) -> u32;
+    fn member(&self, world: &World, entity: Entity, member: u32) -> Option<CrowdMember>;
+    fn set_member(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        member: u32,
+        value: CrowdMember,
+    ) -> bool;
+    /// The new member's index.
+    fn add_member(&self, world: &mut World, entity: Entity, value: CrowdMember) -> Option<u32>;
+    fn play(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        member: u32,
+        clip: &str,
+        time: f32,
+        speed: f32,
+    ) -> bool;
+    fn post_set(&self, world: &mut World, effect: &str, parameter: &str, value: [f32; 4]) -> bool;
+    fn post_get(&self, world: &World, effect: &str, parameter: &str) -> Option<[f32; 4]>;
+    fn post_enable(&self, world: &mut World, effect: &str, enabled: bool) -> bool;
+
+    // ----- ABI 1.49 (Phases 41, 51g and 67c). Defaults answer as for an entity that is not a
+    // crowd, has no model and no emitter.
+    /// A crowd's distance bands: near, mid and the cull distance.
+    fn crowd_bands(&self, _world: &World, _entity: Entity) -> Option<[f32; 3]> {
+        None
+    }
+    /// Sets a crowd's distance bands (already checked: finite, in order, none negative).
+    fn set_crowd_bands(&self, _world: &mut World, _entity: Entity, _bands: [f32; 3]) -> bool {
+        false
+    }
+    /// Gives an entity an impostor, replacing one it had.
+    fn set_impostor(
+        &self,
+        _world: &mut World,
+        _entity: Entity,
+        _impostor: ackee_scene::render_extras::ImpostorDesc,
+    ) -> bool {
+        false
+    }
+    /// Takes an entity's impostor away; whether it had one.
+    fn clear_impostor(&self, _world: &mut World, _entity: Entity) -> bool {
+        false
+    }
+    /// An entity's live particles and their hash, as the game report counts and hashes them.
+    fn particles(&self, _world: &World, _entity: Entity) -> Option<(u32, u64)> {
+        None
+    }
 }
 
 /// What the engine answers the ABI 1.31 calls with (Phase 45): blackboards, behaviour trees,
@@ -689,6 +871,15 @@ pub trait WeatherApi: Send + Sync + std::fmt::Debug {
     /// The season. `None` without weather.
     fn season(&self, _world: &World) -> Option<SeasonValues> {
         None
+    }
+
+    // ----- ABI 1.49 (Phase 53): the drops on the lens, which are the camera's and not the
+    // simulation's, so any machine may switch them.
+    /// Lets the weather's drops run down the lens, or stops them.
+    fn set_lens_drops(&self, _world: &mut World, _enabled: bool) {}
+    /// Whether the lens drops are on.
+    fn lens_drops(&self, _world: &World) -> bool {
+        false
     }
 }
 
@@ -820,7 +1011,13 @@ impl ScriptHost {
             action_api: None,
             agent_api: None,
             connection_api: None,
+            declared: Vec::new(),
             destruction_api: None,
+            render_extras_api: None,
+            synth_api: None,
+            full_body_api: None,
+            reactivity_api: None,
+            crowd_agents_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -935,6 +1132,57 @@ impl ScriptHost {
 
     pub fn destruction_api(&self) -> Option<&dyn DestructionApi> {
         self.destruction_api.as_deref()
+    }
+
+    /// Answers the ABI 1.44 crowd and post effect calls through `api` (see
+    /// [`RenderExtrasApi`]). `None` makes them answer as for entities and effects that are not
+    /// there.
+    pub fn set_render_extras_api(&mut self, api: Option<Box<dyn RenderExtrasApi>>) {
+        self.render_extras_api = api;
+    }
+
+    pub fn render_extras_api(&self) -> Option<&dyn RenderExtrasApi> {
+        self.render_extras_api.as_deref()
+    }
+
+    /// Answers the ABI 1.45 synth calls through `api` (see [`SynthApi`]). `None` makes them
+    /// answer as for a synth that is not there.
+    pub fn set_synth_api(&mut self, api: Option<Box<dyn SynthApi>>) {
+        self.synth_api = api;
+    }
+
+    pub fn synth_api(&self) -> Option<&dyn SynthApi> {
+        self.synth_api.as_deref()
+    }
+
+    /// Answers the ABI 1.46 full-body IK calls through `api` (see [`FullBodyApi`]). `None`
+    /// makes them answer as for an entity that is not a humanoid.
+    pub fn set_full_body_api(&mut self, api: Option<Box<dyn FullBodyApi>>) {
+        self.full_body_api = api;
+    }
+
+    pub fn full_body_api(&self) -> Option<&dyn FullBodyApi> {
+        self.full_body_api.as_deref()
+    }
+
+    /// Lets the ABI 1.47 requirements and observers name engine components through `api` (see
+    /// [`ReactivityApi`]). `None` leaves them modules' components only.
+    pub fn set_reactivity_api(&mut self, api: Option<Box<dyn ReactivityApi>>) {
+        self.reactivity_api = api;
+    }
+
+    pub fn reactivity_api(&self) -> Option<&dyn ReactivityApi> {
+        self.reactivity_api.as_deref()
+    }
+
+    /// Answers the ABI 1.48 crowd agent calls through `api` (see [`CrowdAgentsApi`]). `None`
+    /// makes them answer as for an entity that is not a walking crowd.
+    pub fn set_crowd_agents_api(&mut self, api: Option<Box<dyn CrowdAgentsApi>>) {
+        self.crowd_agents_api = api;
+    }
+
+    pub fn crowd_agents_api(&self) -> Option<&dyn CrowdAgentsApi> {
+        self.crowd_agents_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {
@@ -1146,6 +1394,13 @@ impl ScriptHost {
         out.expect("the callback always runs")
     }
 
+    /// How many paths graphs' latent `move_to` nodes are walking (Phase 36e). A walk ends when
+    /// it arrives or fails, and when the graph that started it goes ([`ScriptHost::despawn`],
+    /// a despawn by the engine, a removed component, a hot reload).
+    pub fn graph_walks(world: &World) -> usize {
+        natives_api::walks(world)
+    }
+
     /// The description of an engine function, hidden halves of latent ones included.
     pub fn native_desc(&self, name: &str) -> Option<FunctionDesc> {
         natives::find(name).map(|n| n.desc.clone())
@@ -1273,6 +1528,9 @@ impl ScriptHost {
             types = def.components.len(),
             "loaded gameplay module"
         );
+        // What its components require (ABI 1.49), met now that its types are registered, with
+        // any earlier module's that were waiting for them.
+        self.declare_requirements(module_index, &def.info.name.clone(), &def.components);
         self.modules.push(Module {
             info: def.info,
             source_path,
@@ -1283,6 +1541,7 @@ impl ScriptHost {
             types: type_indices,
             pending_change: None,
         });
+        self.resolve_declared(world);
         Ok(ModuleId(module_index))
     }
 
@@ -1342,50 +1601,7 @@ impl ScriptHost {
         if !world.is_alive(entity) {
             return Err(ScriptError::Ecs(ackee_ecs::EcsError::NoSuchEntity(entity)));
         }
-        let ty_ptr = self.types[index];
-        let object = self.create_object(ty_ptr)?;
-        let mut slot = ScriptSlot {
-            object: object.as_ptr(),
-            ty: ty_ptr.as_ptr(),
-            begun: false,
-        };
-        // SAFETY: the slot is a valid `ScriptSlot` value for this component id; on
-        // success the world owns it (and through it, the object).
-        let result = unsafe {
-            world.insert_by_id(
-                entity,
-                self.ty(index).component_id,
-                NonNull::from(&mut slot).cast(),
-            )
-        };
-        if let Err(e) = result {
-            // SAFETY: the world did not take ownership; destroy the object ourselves.
-            unsafe { slot::destroy_object(slot.object, slot.ty) };
-            return Err(ScriptError::Ecs(e));
-        }
-        Ok(())
-    }
-
-    fn create_object(&self, ty_ptr: NonNull<ScriptType>) -> Result<NonNull<u8>, ScriptError> {
-        // SAFETY: type records are never freed.
-        let ty = unsafe { ty_ptr.as_ref() };
-        let vtable = ty
-            .vtable
-            .ok_or_else(|| ScriptError::UnknownType(ty.qualified_name.clone()))?;
-        let object = slot::allocate(ty.layout);
-        if let Some(graph) = &ty.graph {
-            // SAFETY: a fresh allocation of the type's layout.
-            unsafe { graph::construct(graph, object.as_ptr(), ty.layout.size()) };
-            return Ok(object);
-        }
-        // SAFETY: `object` is a fresh allocation of the type's size and alignment.
-        let status = unsafe { (vtable.construct)(object.as_ptr().cast()) };
-        if status != ACKEE_OK {
-            // SAFETY: construction failed, so there is no object to destruct; free the memory.
-            unsafe { slot::deallocate(object, ty.layout) };
-            return Err(ScriptError::ConstructFailed(ty.qualified_name.clone()));
-        }
-        Ok(object)
+        insert_script(world, entity, self.types[index])
     }
 
     /// Resolves `Type` (unique across loaded modules) or `module.Type` to a qualified name.
@@ -1449,6 +1665,66 @@ impl ScriptHost {
             .into_iter()
             .map(|f| (f.name, f.ty))
             .collect()
+    }
+
+    /// The fields of a reflected struct a data table's `row_type` names (Phase 54c), each with
+    /// the column type that holds it (`None` for one no column holds): a component type by its
+    /// qualified name, or a struct (`module.Struct`) one of that module's components has among
+    /// its properties. `None` for a name no loaded module has.
+    pub fn table_row_fields(
+        &self,
+        row_type: &str,
+    ) -> Option<Vec<(String, Option<ackee_gameplay::tables::ColumnType>)>> {
+        use ackee_gameplay::tables::ColumnType;
+        fn column(ty: &TypeDesc) -> Option<ColumnType> {
+            match ty {
+                TypeDesc::Bool => Some(ColumnType::Bool),
+                TypeDesc::I32 | TypeDesc::I64 | TypeDesc::U32 | TypeDesc::U64 => {
+                    Some(ColumnType::Int)
+                }
+                // An enum is stored as its number.
+                TypeDesc::Enum(_) => Some(ColumnType::Int),
+                TypeDesc::F32 | TypeDesc::F64 => Some(ColumnType::Float),
+                TypeDesc::String => Some(ColumnType::Text),
+                TypeDesc::Asset => Some(ColumnType::Asset),
+                _ => None,
+            }
+        }
+        fn find<'a>(ty: &'a TypeDesc, name: &str) -> Option<&'a ackee_reflect::StructDesc> {
+            match ty {
+                TypeDesc::Struct(desc) if desc.name == name => Some(desc),
+                TypeDesc::Struct(desc) => desc.fields.iter().find_map(|f| find(&f.ty, name)),
+                TypeDesc::Array(inner) | TypeDesc::FixedArray(inner, _) => find(inner, name),
+                _ => None,
+            }
+        }
+        let fields: Vec<FieldDesc> = if self.type_by_name.contains_key(row_type) {
+            self.fields(row_type)
+        } else {
+            let (module, name) = row_type.rsplit_once('.')?;
+            let prefix = format!("{module}.");
+            let mut types: Vec<&String> = self
+                .type_by_name
+                .keys()
+                .filter(|t| t.starts_with(&prefix))
+                .collect();
+            types.sort();
+            types.into_iter().find_map(|t| {
+                self.fields(t)
+                    .iter()
+                    .find_map(|f| find(&f.ty, name))
+                    .map(|desc| desc.fields.clone())
+            })?
+        };
+        Some(
+            fields
+                .into_iter()
+                .map(|f| {
+                    let ty = column(&f.ty);
+                    (f.name, ty)
+                })
+                .collect(),
+        )
     }
 
     /// The reflected properties of a component type, with their types and metadata.
@@ -1852,6 +2128,42 @@ impl ScriptHost {
         std::mem::take(&mut self.events)
     }
 
+    /// Cancels the latent engine calls that graph objects were waiting on when they went --
+    /// despawned, removed, reloaded or unloaded -- through each call's `#cancel` engine
+    /// function (Phase 36c), so work that outlives its polls ends with the graph that asked:
+    /// a `move_to`'s walk, a montage. Calls without a cancel simply stop being polled. Runs at
+    /// the start of every update and fixed update, and at once after the host's own despawns,
+    /// removals, reloads and unloads; in type order, and for each type in the order its
+    /// objects went, so a run cancels the same things in the same order every time.
+    pub(crate) fn cancel_orphaned_waits(&mut self, world: &mut World) {
+        let mut orphans = Vec::new();
+        for &ty_ptr in &self.types {
+            // SAFETY: type records are never freed.
+            let ty = unsafe { ty_ptr.as_ref() };
+            if let Some(graph) = &ty.graph {
+                orphans.extend(graph.take_orphans());
+            }
+        }
+        for orphan in orphans {
+            let cancel = ackee_graph::latent_cancel_name(&orphan.native);
+            if natives::find(&cancel).is_none() {
+                continue;
+            }
+            let mut args = orphan.args;
+            let result = self.with_graph_host(world, orphan.entity, |host| {
+                host.call_native(&cancel, &std::mem::take(&mut args))
+            });
+            if let Err(error) = result {
+                ackee_core::log::warn!(
+                    target: "script",
+                    %error,
+                    native = %orphan.native,
+                    "a latent call left by a graph that went could not be cancelled"
+                );
+            }
+        }
+    }
+
     /// Applies what callbacks requested: despawns, then event delivery.
     fn finish(&mut self, world: &mut World, mut state: HostState) {
         let events = std::mem::take(&mut state.events);
@@ -1859,7 +2171,7 @@ impl ScriptHost {
             if self.warned_parallel.insert(name.clone()) {
                 ackee_core::log::warn!(
                     component = %name,
-                    "a parallel component reached for something a parallel tick may not do                      (another entity, or a change to the world's shape); the call returned its                      default. Remove `parallel` from the type, or move the work into a request."
+                    "a parallel component reached for something a parallel tick may not do (another entity, or a change to the world's shape); the call returned its default. Remove `parallel` from the type, or move the work into a request."
                 );
             }
         }
@@ -1916,14 +2228,17 @@ impl ScriptHost {
     // ----- Update ------------------------------------------------------------------------
 
     /// Runs `on_begin_play` (first update only) and `on_tick` for every script instance,
-    /// then applies deferred commands such as despawns.
+    /// then applies deferred commands such as despawns. Before any of that it makes the calls
+    /// bindings and observers (ABI 1.47) queued since the last update or fixed update.
     ///
     /// The host must not be stored inside `world` while this runs (use
     /// `World::resource_scope`).
     pub fn update(&mut self, world: &mut World, delta_seconds: f32) {
         self.elapsed += f64::from(delta_seconds);
+        self.cancel_orphaned_waits(world);
         self.run_graph_events(world);
         self.run_bound_calls(world);
+        self.run_observer_calls(world);
         self.events.clear();
         self.dispatch(world, delta_seconds, true, None, "on_tick", |vtable| {
             vtable.on_tick
@@ -1934,8 +2249,11 @@ impl ScriptHost {
     /// deferred commands. Call it once per fixed simulation step, before physics.
     ///
     /// `on_begin_play` always comes with an instance's first [`ScriptHost::update`], so an
-    /// instance added this frame gets its first fixed tick in the next frame's steps.
+    /// instance added this frame gets its first fixed tick in the next frame's steps. The calls
+    /// observers (ABI 1.47) queued since the last update or fixed update are made first.
     pub fn fixed_update(&mut self, world: &mut World, step_seconds: f32) {
+        self.cancel_orphaned_waits(world);
+        self.run_observer_calls(world);
         self.dispatch(
             world,
             step_seconds,
@@ -2425,6 +2743,9 @@ impl ScriptHost {
         events.push(destroyed);
         self.deliver(events);
         self.drop_bindings(entity, false);
+        // Its observers (ABI 1.47) end with it, and what its graphs were waiting on.
+        api_reactivity::drop_observers(world, |o| o.observer == entity);
+        self.cancel_orphaned_waits(world);
         despawned
     }
 
@@ -2626,7 +2947,7 @@ impl ScriptHost {
             let ty = unsafe { ty_ptr.as_ref() };
             let entities = world.entities_with(ty.component_id);
             if !entities.is_empty()
-                && let Ok(prototype) = self.create_object(ty_ptr)
+                && let Ok(prototype) = create_object(ty_ptr)
             {
                 // SAFETY: a freshly constructed object of this type, destroyed right after.
                 unsafe {
@@ -2661,6 +2982,10 @@ impl ScriptHost {
             }
         }
 
+        // What the old objects' graphs were waiting on ends with them, before their runtimes
+        // are swapped for the new ones'.
+        self.cancel_orphaned_waits(world);
+
         // 3. Swap type records to the new code.
         let mut report = ReloadReport {
             module: old_name.clone(),
@@ -2684,6 +3009,7 @@ impl ScriptHost {
                         (*ty_ptr).events = component.events.clone();
                         (*ty_ptr).vtable = Some(component.vtable);
                         (*ty_ptr).graph = component.graph.clone();
+                        (*ty_ptr).parallel = component.parallel;
                     }
                     new_types.push(type_index);
                 }
@@ -2710,6 +3036,11 @@ impl ScriptHost {
             }
         }
         self.modules[module_index].types = new_types;
+        // What its components require (ABI 1.49), read again: the old declarations end, and
+        // the new ones are met from now on with whatever else was waiting.
+        self.end_declared(world, |module| module == module_index);
+        self.declare_requirements(module_index, &old_name, &def.components);
+        self.resolve_declared(world);
 
         // 4. Recreate objects and restore properties.
         for mut item in captured {
@@ -2725,7 +3056,7 @@ impl ScriptHost {
                 continue; // type was removed
             }
             let component_id = ty.component_id;
-            match self.create_object(ty_ptr) {
+            match create_object(ty_ptr) {
                 Ok(object) => {
                     // SAFETY: fresh object of this type; the slot is live.
                     unsafe {
@@ -2765,10 +3096,70 @@ impl ScriptHost {
         self.graph_libraries.clear();
         self.graph_assets.clear();
         self.graph_events.clear();
+        // What the graphs were waiting on ends with them.
+        self.cancel_orphaned_waits(world);
+        // No component is left to observe with (ABI 1.47), and no module to declare what a
+        // component requires or to make a required module component.
+        self.end_declared(world, |_| true);
+        api_reactivity::drop_observers(world, |_| true);
+        api_reactivity::drop_requirements(world);
+        if let Some(pending) = world.resource_mut::<PendingObserverCalls>() {
+            pending.0.clear();
+        }
         for module in self.modules.drain(..) {
             module.library.unload();
         }
     }
+}
+
+/// Constructs a new object of a script type: the module's constructor, or a graph's defaults.
+fn create_object(ty_ptr: NonNull<ScriptType>) -> Result<NonNull<u8>, ScriptError> {
+    // SAFETY: type records are never freed.
+    let ty = unsafe { ty_ptr.as_ref() };
+    let vtable = ty
+        .vtable
+        .ok_or_else(|| ScriptError::UnknownType(ty.qualified_name.clone()))?;
+    let object = slot::allocate(ty.layout);
+    if let Some(graph) = &ty.graph {
+        // SAFETY: a fresh allocation of the type's layout.
+        unsafe { graph::construct(graph, object.as_ptr(), ty.layout.size()) };
+        return Ok(object);
+    }
+    // SAFETY: `object` is a fresh allocation of the type's size and alignment.
+    let status = unsafe { (vtable.construct)(object.as_ptr().cast()) };
+    if status != ACKEE_OK {
+        // SAFETY: construction failed, so there is no object to destruct; free the memory.
+        unsafe { slot::deallocate(object, ty.layout) };
+        return Err(ScriptError::ConstructFailed(ty.qualified_name.clone()));
+    }
+    Ok(object)
+}
+
+/// Creates a script component of the type `ty_ptr` on a live `entity`, replacing an existing
+/// one: [`ScriptHost::add_script`], and what a required module component (ABI 1.47) adds.
+fn insert_script(
+    world: &mut World,
+    entity: Entity,
+    ty_ptr: NonNull<ScriptType>,
+) -> Result<(), ScriptError> {
+    let object = create_object(ty_ptr)?;
+    let mut slot = ScriptSlot {
+        object: object.as_ptr(),
+        ty: ty_ptr.as_ptr(),
+        begun: false,
+    };
+    // SAFETY: type records are never freed.
+    let component_id = unsafe { ty_ptr.as_ref() }.component_id;
+    // SAFETY: the slot is a valid `ScriptSlot` value for this component id; on success the
+    // world owns it (and through it, the object).
+    let result =
+        unsafe { world.insert_by_id(entity, component_id, NonNull::from(&mut slot).cast()) };
+    if let Err(e) = result {
+        // SAFETY: the world did not take ownership; destroy the object ourselves.
+        unsafe { slot::destroy_object(slot.object, slot.ty) };
+        return Err(ScriptError::Ecs(e));
+    }
+    Ok(())
 }
 
 fn report_failure(status: i32, callback: &str, ty: &ScriptType, entity: Entity) {

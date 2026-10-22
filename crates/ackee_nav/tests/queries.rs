@@ -408,3 +408,53 @@ fn paths_are_the_same_every_time() {
         }
     }
 }
+
+/// Phase 55c: a floating origin's rebase moves the navigation with the world. A path asked for
+/// between the same two places, each now `delta` nearer the origin, is the same path moved by
+/// it, corner for corner, for a walker and for a flyer; and a rebuild asked for before the
+/// rebase is of the same ground after it.
+#[test]
+fn a_rebase_moves_the_navigation_with_the_world() {
+    let mut input = NavInput::default();
+    ground(&mut input, -10.0, -10.0, 10.0, 10.0);
+    input.add_box(Vec3::new(-6.0, 0.0, -0.25), Vec3::new(2.25, 2.5, 0.25));
+    input.add_box(Vec3::new(1.75, 0.0, -6.0), Vec3::new(2.25, 2.5, 0.25));
+    let mut nav = nav(
+        &input,
+        Vec3::new(-10.0, -1.0, -10.0),
+        Vec3::new(10.0, 4.0, 10.0),
+        agents(),
+    );
+    let (from, to) = (Vec3::new(-2.0, 0.0, -3.0), Vec3::new(-2.0, 0.0, 4.0));
+    let before = nav.find_path(0, from, to).unwrap();
+    let flown = nav.find_path(2, from + Vec3::Y, to + Vec3::Y).unwrap();
+    nav.requests
+        .push((Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)));
+
+    let delta = Vec3::new(4096.0, 0.0, -2048.0);
+    nav.shift_origin(delta);
+    let after = nav.find_path(0, from - delta, to - delta).unwrap();
+    assert!(!after.partial);
+    let (a, b) = (points(&before), points(&after));
+    assert_eq!(a.len(), b.len(), "{a:?} then {b:?}");
+    for (a, b) in a.iter().zip(&b) {
+        assert!((*a - delta - *b).abs().max_element() < 5e-3, "{a} then {b}");
+    }
+    let flown_after = nav
+        .find_path(2, from + Vec3::Y - delta, to + Vec3::Y - delta)
+        .unwrap();
+    assert_eq!(flown.points.len(), flown_after.points.len());
+    // Where it was asked for before the rebase, a rebuild is the same ground after it.
+    assert_eq!(
+        nav.requests,
+        [(
+            Vec3::new(-1.0, -1.0, -1.0) - delta,
+            Vec3::new(1.0, 1.0, 1.0) - delta
+        )]
+    );
+    // And the old place is off the mesh now.
+    assert!(
+        nav.find_path(0, from, to)
+            .is_none_or(|p| p.points.is_empty() || p.partial)
+    );
+}

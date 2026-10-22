@@ -880,6 +880,7 @@ fn latent_program(text: &str) -> Program {
             },
             category: "Test".into(),
             latent: true,
+            assets: Vec::new(),
         },
         ackee_graph::NativeNode {
             function: FunctionDesc {
@@ -890,6 +891,7 @@ fn latent_program(text: &str) -> Program {
             },
             category: "Test".into(),
             latent: false,
+            assets: Vec::new(),
         },
     ]);
     let output = support::parse(text).compile(&registry);
@@ -996,6 +998,7 @@ fn latent_engine_functions_belong_in_event_graphs_only() {
         },
         category: "Test".into(),
         latent: true,
+        assets: Vec::new(),
     }]);
     let output = support::parse(&text).compile(&registry);
     assert!(output.graph.is_none());

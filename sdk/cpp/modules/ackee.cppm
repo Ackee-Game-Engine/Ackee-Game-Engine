@@ -196,6 +196,34 @@ using ackee::Shape;
 using ackee::ShapeHit;
 using ackee::TerrainLayer;
 
+// Gameplay frameworks, local players, connections, destruction, crowds, synths and reactivity
+// (ABI 1.37 to 1.48).
+using ackee::CellKind;
+using ackee::ConnectionEvent;
+using ackee::CrowdAgent;
+using ackee::CrowdMember;
+using ackee::DestructibleState;
+using ackee::Observe;
+using ackee::PadCapabilities;
+using ackee::PadMotion;
+using ackee::PlayerEvent;
+using ackee::PlayerInfo;
+using ackee::SmartSlot;
+using ackee::SynthHandle;
+using ackee::TableCell;
+using ackee::TalkMode;
+using ackee::TriggerEffect;
+using ackee::WorldOrigin;
+
+// The equalisers, an action's bindings, widgets for a screen reader, crowds' bands and impostors
+// (ABI 1.49).
+using ackee::AccessRole;
+using ackee::CrowdBands;
+using ackee::EqBand;
+using ackee::Impostor;
+using ackee::InputBinding;
+using ackee::Wheel;
+
 // Reflection v2.
 using ackee::Array;
 using ackee::AssetPath;

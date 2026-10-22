@@ -10,7 +10,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Demo (3D) | `samples/demo_rust` | `samples/demo_cpp` | Character controller, physics, pickups, save/load, a skinned animated robot, particles, a HUD (also in graphs: `samples/demo_graph`) |
 | Blaster (2D) | `samples/blaster_rust` | `samples/blaster_cpp` | Sprites and sprite animation, a 2D camera, particles, UI text and images, prefabs, seeded randomness, profiling scopes |
 | Night market (lights) | `samples/lights_rust` | `samples/lights_cpp` | 500 point and spot lights driven by gameplay code, clustered shading, spot shadows, image-based lighting from an HDR sky, baked light probes, ambient occlusion, TAA |
-| Ragdoll playground | `samples/ragdoll_playground_rust` | `samples/ragdoll_playground_cpp` | Powered ragdolls with hit reactions, knockdowns and get-ups, a rope bridge of revolute joints, a motorised prismatic elevator, a CCD bullet gallery, layer-masked bone raycasts, a breakable wall and a soft crate |
+| Ragdoll playground | `samples/ragdoll_playground_rust` | `samples/ragdoll_playground_cpp` | Powered ragdolls with hit reactions, knockdowns and get-ups, a rope bridge of revolute joints, a motorised prismatic elevator, a CCD bullet gallery, layer-masked bone raycasts, a breakable wall, a soft crate, a crowd drawn from vertex animation textures, a lens flare and a game post effect |
 | Graph interop | `samples/graph_interop_rust` | `samples/graph_interop_cpp` | A native component used by visual scripts: graphs calling its function and handling its events, native code calling a graph function, a graph function library, graph modules in a project and a package |
 | Net arena | `samples/net_arena_rust` | `samples/net_arena_cpp` | Networked play for up to 16 players: players spawned per client, predicted movement, lag-compensated hitscan, a replicated score, RepNotify pickups, interpolated physics crates, ragdoll deaths by multicast, collision layers |
 | Island (terrain) | `samples/terrain_rust` | `samples/terrain_cpp` | A 2 × 2 km streamed heightfield island: CDLOD terrain with four splat layers, height field collisions, grass and painted palms, footsteps chosen by the ground underfoot, boulders rolling down the hill |
@@ -25,9 +25,11 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Import gallery (asset import) | `samples/import_gallery_rust` | `samples/import_gallery_cpp` | A small gallery built from files other tools wrote and the import pipeline brought in: an FBX plinth in centimetres with Z up carrying a `UCX_` hull and a `_LOD1`, an OBJ with a PBR MTL, a meshopt-compressed glTF, and a Poly Haven texture set with a DirectX normal map made into a material; the sources and what the import wrote committed side by side |
 | Tower (navigation) | `samples/nav_tower_rust` | `samples/nav_tower_cpp` | Three kinds of agent chasing a target through a two-storey building: a walker that takes the stair and drops off the balcony, a brute too wide for the stair that rides a lift switched on while its car stands at a floor, a wisp that flies, a pond that costs more to wade, and a door that rebuilds the navigation when it opens |
 | Hound (behaviour) | `samples/hound_rust` | `samples/hound_cpp` | A hound that is a behaviour graph: it walks between two posts, goes to look where it heard the player sprint, chases what it sees round a mill that blocks its sight and bites what it catches, with three seconds of memory |
-| Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, an engine drone, tyre and skid sounds and a thump when it lands |
-| Highlands (procedural terrain) | `samples/highlands_rust` | `samples/highlands_cpp` | An 8 × 8 km valley none of whose tiles are committed: a generator graph of ridged mountains worn by rock falls and cut by streams, a road levelled along the valley floor, ground painted by slope, height, flow and biome, a pine forest scattered into the tiles, ferns grown around the walker at runtime, and the biome and the ferns underfoot read by gameplay |
+| Buggy (vehicles) | `samples/buggy_rust` | `samples/buggy_cpp` | A buggy on the island's beach road: the physics' vehicle with sphere-cast wheels, an automatic gearbox and a handbrake, its wheels drawn where the physics puts them, a synthesized engine that backfires on gear changes, tyre and skid sounds and a thump when it lands |
+| Highlands (procedural terrain) | `samples/highlands_rust` | `samples/highlands_cpp` | An 8 × 8 km valley none of whose tiles are committed: a generator graph of ridged mountains worn by rain (hydraulic erosion) and rock falls and cut by streams, a river network traced from the water routed over the whole valley, with water in the main river, a road levelled along it and laid as a mesh from its spline, ground painted by slope, height, flow and biome, a pine forest scattered into the tiles, ferns grown around the walker at runtime, and the biome and the ferns underfoot read by gameplay |
 | Harbour (water) | `samples/harbour_rust` | `samples/harbour_cpp` | A harbour of boxes and water: an ocean inside and beyond a breakwater whose waves follow the weather, a river running down its channel into it, two boats moored on rope, a dinghy to push, a sailor who walks off the quay and swims, and a storm the harbour master calls in that raises the sea |
+| Platformer (2D) | `samples/platformer_rust` | `samples/platformer_cpp` | A level of tiles painted by rule, a skeletal hero who runs and jumps as a 2D character and takes coins by emptying their tiles, a crate and 2D lights (see [2D](two-d.md)) |
+| Reach (graph probe) | `samples/reach_rust` | `samples/reach_cpp` | A probe that spawns and parents a child, pushes a crate and reads a ray's hit, the crate's velocity and position and its children into globals; `samples/reach_graph` does the same in a graph, and the three reports must agree (see [Visual scripting](visual-scripting.md)) |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
@@ -105,7 +107,7 @@ collider-only child with the second joint), a prismatic elevator rides up and do
 position motor retargeted by `set_joint_motor_target`, and a cannon fires 6 cm balls at 200
 m/s into a 4 cm screen with continuous collision detection; the `tunneled` global stays 0.
 
-Components: `Shooter`, `Dummy`, `Elevator`, `Cannon`, `Wrecker` (strikes the breakable wall once) and `Jelly` (tosses the soft crate and reports its volume). Assets: `samples/ragdoll_playground_assets`
+Components: `Shooter`, `Dummy`, `Elevator`, `Cannon`, `Wrecker` (strikes the breakable wall once), `Jelly` (tosses the soft crate and reports its volume) and `Spectators` (sets the crowd of twelve robots waving three seconds in and deepens the dusk post effect, Phase 63). Assets: `samples/ragdoll_playground_assets`
 (the robot comes from `cargo run -p ackee_engine --example make_demo_assets`, which writes it
 for both the demo and the playground). The aim uses sines and cosines rather than quaternion
 rotation so both languages compute the same bits, and the parity report carries a hash of every
@@ -230,13 +232,15 @@ terrain, sea and sun) is the physics' [vehicle](vehicles.md): four wheels that s
 terrain's height field, rear-wheel drive through a five-speed automatic, the handbrake on the
 rear wheels. The module hands it the player's input on the fixed step, draws its four wheels
 where the physics puts them, follows it with the camera, and plays Phase 40's sounds through
-it: the engine drone louder with the revs, the tyres with the speed while on the ground, a skid
-while any wheel slides and a thump when it lands from a jump.
+it: the tyres with the speed while on the ground, a skid while any wheel slides and a thump when
+it lands from a jump. Its engine is a [synth](procedural-audio.md) (`terrain_assets/engine.synth.ron`,
+Phase 64) heard from the car: the module sets its revs and throttle each step and fires its
+`backfire` trigger on each gear change.
 
-Components: `Buggy`, `ChaseCamera`. Sounds: `terrain_assets/sounds/engine.flac`,
-`tyres_roll.flac`, `tyres_skid.flac` and `land.flac`, made by `scripts/make_vehicle_sounds.py`.
+Components: `Buggy`, `ChaseCamera`. Sounds: `terrain_assets/sounds/tyres_roll.flac`, `tyres_skid.flac` and `land.flac`, made by `scripts/make_vehicle_sounds.py`.
 `replays/drive.ron` is what `ackee parity` and the tests replay; the report counts landings,
-airborne and skidding frames, the top speed and the gear, and hashes the vehicle.
+airborne and skidding frames, the top speed, the gear and the backfires, and hashes the vehicle
+and the engine's synth.
 
 ## Highlands
 
@@ -246,21 +250,26 @@ target/debug/ackee run samples/highlands_rust
 
 WASD walks, Space jumps, Q and E orbit the camera. The valley is
 [procedural terrain](terrain-generation.md): `highlands_assets/terrain/highlands.terrain.ron`
-holds a layer stack (the generator graph `highlands.terraingen.ron`, the road
-`road.spline.ron`, the rules `highlands.rules.ron` and the scatter `forest.scatter.ron`) and the
-hashes of the 64 tiles it makes, but not the tiles. The cook builds them, and so does a loose
+holds a layer stack (the generator graph `highlands.terraingen.ron`, the rivers
+`river_0.spline.ron` to `river_2.spline.ron`, the road `road.spline.ron`, the rules
+`highlands.rules.ron` and the scatter `forest.scatter.ron`) and the hashes of the 64 tiles it
+makes, but not the tiles. The cook builds them, and so does a loose
 run the first time it loads the level (about twenty seconds), each checking what it built
 against those hashes — the same bytes on every machine. Three biomes come out of the graph: the
-valley forest, the moor and the bare tops.
+valley forest, the moor and the bare tops. Rain wears the mountains (hydraulic erosion), the
+water is routed over the whole valley at once, and the three longest streams are rivers carving
+their channels; the main one holds water (`river.water.ron`). The road is drawn from its spline
+(`mesh: Some(Gltf("terrain/road.spline.ron"))`), and the forest's far pines are octahedral
+impostors baked when the level loads.
 
 The walker follows the road north. Every two metres it asks which biome it is in
 (`terrain_biome_at`) and how many ferns the forest's runtime scatter layer grows within five
 metres (`terrain_scatter_near`); ferns are never stored, so every machine grows the same ones
 around the walker. The report records both.
 
-Components: `Walker`, `HighlandsCamera`. The models, the road and the heather texture are made by
-`cargo run --release -p ackee_terragen --example make_highlands_assets`, which also surveys the
-road and rewrites the manifest's hashes.
+Components: `Walker`, `HighlandsCamera`. The models and the heather texture are made by
+`cargo run --release -p ackee_terragen --example make_highlands_assets`, which also traces the
+rivers, surveys the road and rewrites the manifest's hashes.
 
 ## Harbour
 
@@ -440,6 +449,12 @@ turn the turntable by hand, W/S dolly in and out, F swaps between the whole figu
 head-and-shoulders portrait, and 1, 2 and 3 switch between the idle, the greeting and the walk.
 The walk carries the character around a 1.15 m circle at exactly the 1.10 m/s its cycle was
 built for, so its feet stay planted; stopping walks it back to the middle of the studio.
+
+Half a second in, `Reach` (Phase 65) has the figure reach its right hand out in front of it and
+back again with [full-body IK](full-body-ik.md): `set_effector` on the right hand and
+`pin_effector` on both feet, at a weight that eases in and out. The scene gives the figure no
+rig, so the first effector attaches one from its skeleton's humanoid roles. How far the hand
+ended from the point goes into the report as `reach_miss`.
 
 Everything the sample renders is generated, with no scanned or downloaded assets:
 

@@ -95,3 +95,61 @@ fn the_same_rain_lands_the_same_way_every_run() {
     };
     assert_eq!(run("first"), run("second"));
 }
+
+/// The report carries every named emitter's particles (Phase 41): how many are alive, its
+/// sparks with it, and a hash of them, the same every run, so the parity runs cover effects.
+#[test]
+fn the_report_counts_and_hashes_the_particles() {
+    let run = |name| {
+        let mut sim = start(name);
+        for _ in 0..90 {
+            sim.step().unwrap();
+        }
+        let alive = emitter(&sim)
+            .with_children()
+            .map(|e| e.particles.len() as u32)
+            .sum::<u32>();
+        (ackee_engine::game::GameReport::capture(sim.world()), alive)
+    };
+    let (first, alive) = run("report_first");
+    let (count, _) = first.particles["Rain"];
+    assert_eq!(count, alive);
+    assert!(count > 30, "the rain and its sparks: {count}");
+    assert!(first.to_json().contains(
+        "\"particles\": {
+    \"Rain\": ["
+    ));
+    let (second, _) = run("report_second");
+    assert_eq!(first.particles, second.particles);
+}
+
+/// ABI 1.49's `particle_count` and `particle_state_hash` answer through the engine's bridge
+/// what the report says of the emitter, sparks and all; an entity without one answers nothing.
+#[test]
+fn gameplay_reads_an_emitters_particles_as_the_report_does() {
+    use ackee_script_host::RenderExtrasApi;
+    let mut sim = start("abi_1_49");
+    for _ in 0..90 {
+        sim.step().unwrap();
+    }
+    let world = sim.world();
+    let rain = world
+        .query_ref::<(ackee_engine::prelude::Entity, &ParticleEmitter)>()
+        .next()
+        .map(|(entity, _)| entity)
+        .unwrap();
+    let bridge = ackee_engine::render_extras_api::EngineRenderExtras;
+    let report = ackee_engine::game::GameReport::capture(world);
+    assert_eq!(
+        bridge.particles(world, rain),
+        Some(report.particles["Rain"])
+    );
+    let camera = world
+        .query_ref::<(ackee_engine::prelude::Entity, &ackee_render::Camera)>()
+        .next()
+        .map(|(entity, _)| entity)
+        .unwrap();
+    assert_eq!(bridge.particles(world, camera), None);
+    // Where `save_delete` finds the slots (ABI 1.49).
+    assert!(world.resource::<ackee_engine::scene::SaveDir>().is_some());
+}

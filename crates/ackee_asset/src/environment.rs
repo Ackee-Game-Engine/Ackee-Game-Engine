@@ -154,6 +154,13 @@ impl CubeMap {
         Self { size, texels }
     }
 
+    /// The direction through the centre of a texel of a face, as [`CubeMap::from_fn`] samples
+    /// it.
+    pub fn texel_direction(size: u32, face: usize, x: u32, y: u32) -> Vec3 {
+        let (u, v) = Self::texel_coordinates(size, x, y);
+        face_direction(face, u, v).normalize()
+    }
+
     pub(crate) fn texel_coordinates(size: u32, x: u32, y: u32) -> (f32, f32) {
         (
             2.0 * (x as f32 + 0.5) / size as f32 - 1.0,
@@ -271,102 +278,46 @@ impl Environment {
 
     /// Cooks any sky given as radiance by direction (a sky asset's adjusted image, Phase 50).
     pub fn from_fn(sky: impl Fn(Vec3) -> Vec3, settings: EnvironmentSettings) -> Self {
-        let skybox = CubeMap::from_fn(settings.skybox_size, &sky);
+        Self::from_fns(&sky, &sky, settings)
+    }
 
-        // Blurrier copies of the sky, so each GGX sample reads the mip matching its footprint.
-        let mut source = vec![CubeMap::from_fn(settings.specular_size, &sky)];
-        while source.last().expect("one level").size > 1 {
-            let next = source.last().expect("one level").downsample();
-            source.push(next);
-        }
-        let sample_source = |direction: Vec3, lod: f32| {
-            let lod = lod.clamp(0.0, (source.len() - 1) as f32);
-            let (low, t) = (lod.floor() as usize, lod.fract());
-            let high = (low + 1).min(source.len() - 1);
-            source[low]
-                .sample(direction)
-                .lerp(source[high].sample(direction), t)
-        };
-
-        let texel_solid_angle =
-            4.0 * PI / (6.0 * (settings.specular_size * settings.specular_size) as f32);
-        let mips = settings.specular_mips.max(1);
-        let specular = (0..mips)
-            .map(|mip| {
-                let size = (settings.specular_size >> mip).max(1);
-                let roughness = mip as f32 / (mips - 1).max(1) as f32;
-                if mip == 0 {
-                    return CubeMap::from_fn(size, |d| sample_source(d, 0.0));
-                }
-                CubeMap::from_fn(size, |n| {
-                    // N = V = R, as the split-sum approximation assumes.
-                    let mut sum = Vec3::ZERO;
-                    let mut weight = 0.0;
-                    for i in 0..settings.samples {
-                        let h =
-                            importance_sample_ggx(hammersley(i, settings.samples), n, roughness);
-                        let v_dot_h = n.dot(h);
-                        let l = h * (2.0 * v_dot_h) - n;
-                        let n_dot_l = n.dot(l);
-                        if n_dot_l > 0.0 {
-                            let pdf = distribution_ggx(n.dot(h).max(0.0), roughness) * 0.25;
-                            let sample_solid_angle = 1.0 / (settings.samples as f32 * pdf + 1e-4);
-                            let lod = 0.5 * (sample_solid_angle / texel_solid_angle).log2() + 1.0;
-                            sum += sample_source(l, lod) * n_dot_l;
-                            weight += n_dot_l;
-                        }
-                    }
-                    if weight > 0.0 {
-                        sum / weight
-                    } else {
-                        sample_source(n, 0.0)
-                    }
-                })
-            })
-            .collect();
-
-        // Project a small copy of the sky onto the SH basis, then convolve with a cosine lobe.
-        let projected = source
-            .iter()
-            .find(|level| level.size <= 32)
-            .unwrap_or(source.last().expect("one level"));
-        let mut coefficients = [Vec3::ZERO; 9];
-        let mut total_solid_angle = 0.0;
-        for face in 0..6 {
-            for y in 0..projected.size {
-                for x in 0..projected.size {
-                    let (u, v) = CubeMap::texel_coordinates(projected.size, x, y);
-                    let direction = face_direction(face, u, v).normalize();
-                    let solid_angle = CubeMap::texel_solid_angle(projected.size, u, v);
-                    let radiance = projected.texel(face, x, y);
-                    for (c, basis) in coefficients.iter_mut().zip(sh_basis(direction)) {
-                        *c += radiance * basis * solid_angle;
-                    }
-                    total_solid_angle += solid_angle;
-                }
-            }
-        }
-        // The texel solid angles sum to slightly less than 4π; rescale.
-        let correction = 4.0 * PI / total_solid_angle;
-        let band = [
-            1.0,
-            2.0 / 3.0,
-            2.0 / 3.0,
-            2.0 / 3.0,
-            0.25,
-            0.25,
-            0.25,
-            0.25,
-            0.25,
-        ];
-        let irradiance =
-            std::array::from_fn(|i| (coefficients[i] * correction * band[i]).to_array());
-
+    /// The same, with the skybox drawn from one function and the lighting cooked from another:
+    /// a sky whose sun is a light of its own keeps the sun in the picture and takes it out of
+    /// the lighting, so the sun is seen once and counted once (Phase 50b).
+    pub fn from_fns(
+        backdrop: impl Fn(Vec3) -> Vec3,
+        sky: impl Fn(Vec3) -> Vec3,
+        settings: EnvironmentSettings,
+    ) -> Self {
+        let skybox = CubeMap::from_fn(settings.skybox_size, &backdrop);
+        let source = source_chain(&sky, settings);
+        let specular = prefilter(&source, settings);
+        let irradiance = project_irradiance(&source);
         Self {
             skybox,
             specular,
             irradiance,
         }
+    }
+
+    /// [`Environment::from_fns`] with the GGX prefilter and the SH projection on a GPU the
+    /// caller holds (Phase 57c): the skybox and the source chain are the CPU's, and the rest is
+    /// held to the CPU's within `gpu_sky`'s tolerances.
+    pub fn from_fns_gpu(
+        jobs: &mut ackee_gpu_jobs::GpuJobs,
+        backdrop: impl Fn(Vec3) -> Vec3,
+        sky: impl Fn(Vec3) -> Vec3,
+        settings: EnvironmentSettings,
+    ) -> Result<Self, String> {
+        let skybox = CubeMap::from_fn(settings.skybox_size, &backdrop);
+        let source = source_chain(&sky, settings);
+        let specular = crate::gpu_sky::prefilter_on(jobs, &source, settings)?;
+        let irradiance = crate::gpu_sky::irradiance_on(jobs, &source)?;
+        Ok(Self {
+            skybox,
+            specular,
+            irradiance,
+        })
     }
 
     /// This environment `t` of the way to `other` (Phase 50d): every cube texel and SH
@@ -435,6 +386,122 @@ impl Environment {
             .map(|(b, c)| Vec3::from(*c) * *b)
             .sum()
     }
+}
+
+/// Blurrier copies of the sky down to one texel a face, the specular size first, so each GGX
+/// sample reads the mip matching its footprint: what [`prefilter`] and
+/// [`project_irradiance`] read.
+pub fn source_chain(sky: impl Fn(Vec3) -> Vec3, settings: EnvironmentSettings) -> Vec<CubeMap> {
+    let mut source = vec![CubeMap::from_fn(settings.specular_size, &sky)];
+    while source.last().expect("one level").size > 1 {
+        let next = source.last().expect("one level").downsample();
+        source.push(next);
+    }
+    source
+}
+
+/// Radiance along `direction` from a [`source_chain`] at a fractional level, the two levels
+/// either side mixed.
+pub(crate) fn sample_chain(source: &[CubeMap], direction: Vec3, lod: f32) -> Vec3 {
+    let lod = lod.clamp(0.0, (source.len() - 1) as f32);
+    let (low, t) = (lod.floor() as usize, lod.fract());
+    let high = (low + 1).min(source.len() - 1);
+    source[low]
+        .sample(direction)
+        .lerp(source[high].sample(direction), t)
+}
+
+/// The GGX-prefiltered specular cube's mips from a [`source_chain`]: mip 0 the sky itself,
+/// the last roughness 1 (Phase 57c holds the GPU's to this).
+pub fn prefilter(source: &[CubeMap], settings: EnvironmentSettings) -> Vec<CubeMap> {
+    let sample_source = |direction: Vec3, lod: f32| sample_chain(source, direction, lod);
+    let texel_solid_angle =
+        4.0 * PI / (6.0 * (settings.specular_size * settings.specular_size) as f32);
+    let mips = settings.specular_mips.max(1);
+    (0..mips)
+        .map(|mip| {
+            let size = (settings.specular_size >> mip).max(1);
+            let roughness = mip as f32 / (mips - 1).max(1) as f32;
+            if mip == 0 {
+                return CubeMap::from_fn(size, |d| sample_source(d, 0.0));
+            }
+            CubeMap::from_fn(size, |n| {
+                // N = V = R, as the split-sum approximation assumes.
+                let mut sum = Vec3::ZERO;
+                let mut weight = 0.0;
+                for i in 0..settings.samples {
+                    let h = importance_sample_ggx(hammersley(i, settings.samples), n, roughness);
+                    let v_dot_h = n.dot(h);
+                    let l = h * (2.0 * v_dot_h) - n;
+                    let n_dot_l = n.dot(l);
+                    if n_dot_l > 0.0 {
+                        let pdf = distribution_ggx(n.dot(h).max(0.0), roughness) * 0.25;
+                        let sample_solid_angle = 1.0 / (settings.samples as f32 * pdf + 1e-4);
+                        let lod = 0.5 * (sample_solid_angle / texel_solid_angle).log2() + 1.0;
+                        sum += sample_source(l, lod) * n_dot_l;
+                        weight += n_dot_l;
+                    }
+                }
+                if weight > 0.0 {
+                    sum / weight
+                } else {
+                    sample_source(n, 0.0)
+                }
+            })
+        })
+        .collect()
+}
+
+/// The cube of a [`source_chain`] the irradiance is projected from: the first at most 32 a face.
+pub fn irradiance_source(source: &[CubeMap]) -> &CubeMap {
+    source
+        .iter()
+        .find(|level| level.size <= 32)
+        .unwrap_or(source.last().expect("one level"))
+}
+
+/// The cosine lobe's factor for each L2 band, applied to projected radiance to give
+/// irradiance divided by pi.
+pub(crate) const IRRADIANCE_BANDS: [f32; 9] = [
+    1.0,
+    2.0 / 3.0,
+    2.0 / 3.0,
+    2.0 / 3.0,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+];
+
+/// Irradiance / pi as L2 spherical harmonics from a [`source_chain`]: a small copy of the sky
+/// projected onto the SH basis, then convolved with a cosine lobe.
+pub fn project_irradiance(source: &[CubeMap]) -> [[f32; 3]; 9] {
+    let projected = irradiance_source(source);
+    let mut coefficients = [Vec3::ZERO; 9];
+    let mut total_solid_angle = 0.0;
+    for face in 0..6 {
+        for y in 0..projected.size {
+            for x in 0..projected.size {
+                let (u, v) = CubeMap::texel_coordinates(projected.size, x, y);
+                let direction = face_direction(face, u, v).normalize();
+                let solid_angle = CubeMap::texel_solid_angle(projected.size, u, v);
+                let radiance = projected.texel(face, x, y);
+                for (c, basis) in coefficients.iter_mut().zip(sh_basis(direction)) {
+                    *c += radiance * basis * solid_angle;
+                }
+                total_solid_angle += solid_angle;
+            }
+        }
+    }
+    irradiance_from(coefficients, total_solid_angle)
+}
+
+/// Projected radiance and the texels' total solid angle as irradiance / pi: rescaled to 4 pi
+/// (the texel solid angles sum to slightly less) and convolved with the cosine lobe.
+pub(crate) fn irradiance_from(coefficients: [Vec3; 9], total_solid_angle: f32) -> [[f32; 3]; 9] {
+    let correction = 4.0 * PI / total_solid_angle;
+    std::array::from_fn(|i| (coefficients[i] * correction * IRRADIANCE_BANDS[i]).to_array())
 }
 
 /// The split-sum BRDF lookup table: for each `n·v` (x, left to right) and roughness (y, top to

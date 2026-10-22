@@ -42,6 +42,65 @@ impl Behaviour for StartsAtTheMenu {
     }
 }
 
+/// The controls menu's bindings are the engine's input context's (Phase 54d, ABI 1.49): a key
+/// bound to Fire is taken from Flashlight, which had it, both reach the engine, and Reset puts
+/// `input.ron`'s back.
+#[ackee::test(scene = "level.ron", frames = 10)]
+#[derive(Component, Debug, Default)]
+pub struct RebindsOnTheContext {
+    ticks: u32,
+}
+
+impl Behaviour for RebindsOnTheContext {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        use crate::settings::{Action, Binding, CONTEXT, Settings};
+        use ackee::InputBinding;
+        self.ticks += 1;
+        if self.ticks != 2 {
+            return;
+        }
+        let mut settings = Settings::load(ctx);
+        ctx.check(
+            settings.key_name(Action::Fire) == "Mouse 1"
+                && settings.key_name(Action::Flashlight) == "F",
+            "the menu shows input.ron's bindings",
+        );
+        let f = settings.bindings[Action::Flashlight as usize][0];
+        settings.bind(Action::Fire as usize, 0, f);
+        settings.apply_bindings(ctx);
+        ctx.check(
+            ctx.input_bindings(CONTEXT, "fire")
+                == [
+                    InputBinding::Key(Key::F),
+                    InputBinding::Key(Key::ControlLeft),
+                ],
+            "fire is F and left Ctrl",
+        );
+        ctx.check(
+            ctx.input_bindings(CONTEXT, "flashlight").is_empty(),
+            "the flashlight let F go",
+        );
+        let again = Settings::load(ctx);
+        ctx.check(
+            again.bindings[Action::Fire as usize] == settings.bindings[Action::Fire as usize]
+                && again.bindings[Action::Flashlight as usize] == [Binding::NONE; 2],
+            "the menu reads back what it set",
+        );
+        settings.reset_bindings();
+        settings.apply_bindings(ctx);
+        ctx.check(
+            ctx.input_bindings(CONTEXT, "fire")
+                == [
+                    InputBinding::Mouse(MouseButton::Left),
+                    InputBinding::Key(Key::ControlLeft),
+                ]
+                && ctx.input_bindings(CONTEXT, "flashlight") == [InputBinding::Key(Key::F)],
+            "Reset puts input.ron's back",
+        );
+        ctx.test_pass();
+    }
+}
+
 /// The scripted run through the docking ring: New Game, clear the ring with the carbine, open
 /// the door into the cargo bay. The first kill and the breach are unlocked, the kills stat
 /// counts the ring's two machines, and the presence says where the player is.

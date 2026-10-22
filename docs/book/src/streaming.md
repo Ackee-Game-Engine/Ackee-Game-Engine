@@ -128,7 +128,8 @@ add and remove scenes to match, in the server's namespaces. An added scene's aut
 derive their network ids from their namespaced ids, so the server's crates are the client's
 crates without a spawn message for any of them. On a client, `add_scene`, `remove_scene` and
 `change_scene` do nothing and streaming volumes do not act: the server's volumes, measuring the
-server's sources, decide for everyone.
+server's sources, decide for everyone. A scene engine code adds on a client anyway is taken
+away again on the next frame.
 
 ## Reference
 

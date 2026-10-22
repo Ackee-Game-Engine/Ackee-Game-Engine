@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
+use ackee_graph::AssetType;
 use ackee_physics::Physics;
 use ackee_reflect::{FunctionDesc, FunctionFlags, ParamDesc, PropertyValue, TypeDesc};
 use ackee_scene::{Globals, PrefabRequest, Transform};
@@ -47,9 +48,47 @@ impl Native {
             function: self.desc.clone(),
             category: self.category.to_owned(),
             latent: self.latent,
+            assets: asset_types(&self.desc.name)
+                .iter()
+                .map(|(param, ty)| ((*param).to_owned(), *ty))
+                .collect(),
         }
     }
 }
+
+/// What each engine function's asset parameters load (Phase 38b), so the graph editor's asset
+/// picker offers files of that type. A test holds every asset parameter of every node to a row
+/// here; a function's hidden poll and cancel take the start's parameters and share its row.
+pub(crate) fn asset_types(function: &str) -> &'static [(&'static str, AssetType)] {
+    use AssetType::*;
+    let function = function.split('#').next().unwrap_or(function);
+    match function {
+        "play_sound" | "sound_play_at" | "music_play" | "music_stinger" => &[("path", Sound)],
+        "sound_play_loop" => &[("sound", Sound)],
+        "sound_container_play" | "sound_container_play_at" => &[("path", SoundContainer)],
+        "spawn_prefab" => &[("path", Prefab)],
+        "net_spawn" => &[("prefab", Prefab)],
+        "load_scene" | "add_scene" | "change_scene" => &[("path", Scene)],
+        "ui_image" | "ui_nine_slice" | "ui_quad" => &[("path", Texture)],
+        "ui_font" => &[("path", Font)],
+        "play_sequence" | "start_sequence" => &[("path", Sequence)],
+        "play_property_clip" => &[("path", PropertyClip)],
+        "play_animation_graph" => &[("path", AnimationGraph)],
+        "play_synth" | "play_synth_at" => &[("path", SynthGraph)],
+        "play_face_performance" => &[("path", FacePerformance)],
+        "start_behaviour" => &[("tree", BehaviourTree)],
+        "env_query" | "env_query_best" => &[("query", EnvironmentQuery)],
+        "sky_set" | "sky_blend" => &[("sky", Sky)],
+        "set_forecast" => &[("forecast", Forecast)],
+        "apply_effect" => &[("effect", Effect)],
+        "table_number" | "table_text" | "table_rows" => &[("table", Table)],
+        _ => &[],
+    }
+}
+
+/// Engine functions whose asset parameter takes any file: they load whatever they are given.
+#[cfg(test)]
+const ANY_ASSET: &[&str] = &["preload", "asset_state"];
 
 /// A latent engine function as its two rows: the start, which answers a `u64` handle, and its
 /// hidden poll, which takes the handle and the start's arguments again and answers
@@ -633,6 +672,58 @@ mod tests {
              `cargo run -p ackee_script_host --example graph_nodes_reference`",
             path.display()
         );
+    }
+
+    /// Every asset parameter of every node says what it loads, or is one of the few that load
+    /// anything; and every row names a parameter that is there and is an asset.
+    #[test]
+    fn every_asset_parameter_says_what_it_loads() {
+        let mut undeclared = Vec::new();
+        for native in natives() {
+            let name = native.desc.name.as_str();
+            let declared = asset_types(name);
+            for param in &native.desc.params {
+                let is_asset = matches!(param.ty, TypeDesc::Asset);
+                let row = declared.iter().find(|(p, _)| *p == param.name);
+                match (is_asset, row) {
+                    (true, None) if !ANY_ASSET.contains(&name.split('#').next().unwrap()) => {
+                        undeclared.push(format!("{name}({})", param.name));
+                    }
+                    (false, Some(_)) => panic!("`{name}`'s `{}` is not an asset", param.name),
+                    _ => {}
+                }
+            }
+            for (param, _) in declared {
+                assert!(
+                    native.desc.params.iter().any(|p| p.name == *param),
+                    "`{name}` has no parameter `{param}`"
+                );
+            }
+        }
+        assert!(
+            undeclared.is_empty(),
+            "asset parameters with no type: {undeclared:?}"
+        );
+        // The registry carries the type to the node's pin.
+        let mut registry = ackee_graph::NodeRegistry::with_builtins();
+        registry.add_native_nodes(&natives().iter().map(Native::node).collect::<Vec<_>>());
+        let asset = ackee_graph::GraphAsset::new(ackee_graph::GraphKind::Component);
+        let section = ackee_graph::Section::EventGraph("Events".into());
+        let ctx = ackee_graph::GraphContext::new(&asset, &section);
+        for (key, pin, ty) in [
+            ("native.play_sound", "path", AssetType::Sound),
+            ("native.spawn_prefab", "path", AssetType::Prefab),
+            ("native.preload", "path", AssetType::Sound),
+        ] {
+            let node = ackee_graph::Node::new(ackee_graph::NodeId(1), key, [0.0, 0.0]);
+            let def = registry.resolve(&node, &ctx).unwrap();
+            let asset = def.pin(pin).unwrap().asset;
+            if key == "native.preload" {
+                assert_eq!(asset, None, "preload takes any file");
+            } else {
+                assert_eq!(asset, Some(ty), "{key}");
+            }
+        }
     }
 
     #[test]

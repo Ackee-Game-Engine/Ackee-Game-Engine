@@ -274,11 +274,21 @@ fn an_hdri_becomes_the_sky_and_undo_puts_the_old_one_back() {
         imported.primary,
         assets.join("skies/kloofendal_48d_partly_cloudy.hdr")
     );
+    // The scene's sky is a sky asset beside the image, calibrated to a day's light, made in
+    // the same step (Phase 50g).
     assert_eq!(
         editor.document().environment.skybox.as_deref(),
-        Some("skies/kloofendal_48d_partly_cloudy.hdr")
+        Some("skies/kloofendal_48d_partly_cloudy.sky.ron")
+    );
+    let sky = assets.join("skies/kloofendal_48d_partly_cloudy.sky.ron");
+    let asset =
+        ackee_engine::asset::sky::SkyAsset::parse(&std::fs::read_to_string(&sky).unwrap()).unwrap();
+    assert_eq!(
+        asset.exposure,
+        ackee_engine::asset::sky::SkyExposure::Lux(20_000.0)
     );
     editor.undo().unwrap();
     assert_eq!(editor.document().environment.skybox, before);
     assert!(!imported.primary.exists());
+    assert!(!sky.exists(), "the sky asset went with it");
 }

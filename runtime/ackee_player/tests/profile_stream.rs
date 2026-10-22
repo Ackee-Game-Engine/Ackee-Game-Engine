@@ -94,6 +94,53 @@ fn a_packaged_game_refuses_the_connection_without_the_switch() {
     assert!(output.contains("does not serve its profiler"), "{output}");
 }
 
+/// A shipped player started with `--graph` (or `--module`) skips its `game.toml`, but still
+/// refuses to serve its profiler when the `game.toml` beside it says no: the switch is the
+/// package's, not the command line's.
+#[test]
+fn a_shipped_player_started_with_modules_still_refuses() {
+    let dir = scratch("shipped");
+    let port = free_port();
+    // The player, copied into a package of its own with a `game.toml` beside it.
+    let exe = dir.join(
+        Path::new(env!("CARGO_BIN_EXE_ackee_player"))
+            .file_name()
+            .unwrap(),
+    );
+    std::fs::copy(env!("CARGO_BIN_EXE_ackee_player"), &exe).unwrap();
+    game(&dir, false);
+    let samples = repo().join("samples");
+    let child = Command::new(&exe)
+        .arg("--graph")
+        .arg(format!(
+            "demo_graph={}",
+            samples.join("demo_graph/graphs").display()
+        ))
+        .arg("--scene")
+        .arg(samples.join("demo_assets/level.ron"))
+        .arg("--input")
+        .arg(samples.join("demo_assets/input.ron"))
+        .args(["--simulate", "--frames", "120", "--mute"])
+        .args(["--profile-port", &port.to_string()])
+        .arg("--save-dir")
+        .arg(dir.join("saves"))
+        .current_dir(&dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "a shipped player started with --graph served its profiler"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = finish(child);
+    assert!(output.contains("does not serve its profiler"), "{output}");
+}
+
 /// A trace or stream event: name, thread, start and duration in microseconds.
 type Event = (String, u64, u128, u128);
 

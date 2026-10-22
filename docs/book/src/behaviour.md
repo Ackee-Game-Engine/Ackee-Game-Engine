@@ -100,6 +100,10 @@ where it was sensed into `location_key`; a noise from no one moves only `locatio
 lines of sight are cast in parallel, laid out and gathered in entity order, so the result is the
 same at one thread and many.
 
+Perception runs before the tick's physics step, so a wall spawned or streamed in since the last
+step is not yet in the world the rays search; it blocks a sight line anyway (exactly, or by its
+bounds for a mesh not built yet), so nothing is seen through it on its first tick.
+
 ## Environment queries
 
 ```ron

@@ -180,7 +180,9 @@ entity, and `native.transform` gives location, rotation and scale together. And 
 **latent**, like `latent.Delay`: `native.preload`, `native.move_to` and
 `native.wait_for_animation_event` start, wait a tick or more, and leave by `Completed` or
 `Failed`. They belong in event graphs, as every latent node does; a run that reaches one while it
-is still waiting ends there and starts nothing.
+is still waiting ends there and starts nothing. A latent node waiting when its graph goes -- the
+entity despawned, the component removed, the module reloaded -- ends without running either
+output, and what it started stops with it: a `move_to` stops walking.
 
 | Function | Does |
 |---|---|
@@ -197,6 +199,7 @@ is still waiting ends there and starts nothing.
 | `save_game`, `load_game` | Saves or loads a slot at the end of the frame |
 | `elapsed`, `random` | Seconds since the game started; the game's seeded random numbers |
 | `debug_line` | A line drawn this frame, in a colour, through the scene or on top of it |
+| `debug_box`, `debug_sphere`, `debug_capsule`, `debug_circle`, `debug_arrow` | The SDKs' debug shapes, made of the same lines as `debug_box` and the rest in Rust and C++, to the bit |
 | `set_animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | One parameter of the entity's animation graph; a pin has one type, so there is one node per type |
 | `animation_parameter_f32`, `_bool`, `_i32`, `_vec3`, `_text` | Reads one back; a parameter the graph holds as another type reads as that type's zero |
 | `play_animation_graph`, `animation_state` | Swaps the graph; the state a machine is in |

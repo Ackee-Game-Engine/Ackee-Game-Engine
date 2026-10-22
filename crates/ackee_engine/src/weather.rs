@@ -726,6 +726,12 @@ impl Weather {
         (base + self.rain_pulse).clamp(0.0, 1.0)
     }
 
+    /// What the last bolt still adds to the precipitation everywhere, 0 to [`STRIKE_RAIN`]:
+    /// the part of [`Weather::precipitation_intensity`] that is not the field's.
+    pub fn rain_pulse(&self) -> f32 {
+        self.rain_pulse
+    }
+
     pub fn wetness(&self) -> f32 {
         self.field(WeatherField::Wetness)
     }
@@ -1795,6 +1801,14 @@ impl ackee_script_host::WeatherApi for EngineWeather {
             progress,
             warmth: crate::weather_map::season_warmth(weather.date, weather.latitude),
         })
+    }
+
+    fn set_lens_drops(&self, world: &mut World, enabled: bool) {
+        crate::weather_map::set_lens_drops(world, enabled);
+    }
+
+    fn lens_drops(&self, world: &World) -> bool {
+        crate::weather_map::lens_drops_enabled(world)
     }
 }
 

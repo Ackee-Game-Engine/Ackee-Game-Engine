@@ -100,3 +100,161 @@ fn an_hdri_becomes_the_sky_and_the_sun_follows_it() {
     assert!(doc.environment.skybox.is_none());
     assert!(doc.entities.iter().all(|e| e.directional_light.is_none()));
 }
+
+fn editor_with_hdri(name: &str) -> (Editor, PathBuf) {
+    let dir = root().join("target/ackee-test-scratch/editor").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("skies")).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(entities: [(name: Some("Camera"), camera: Some(()))])"#,
+    )
+    .unwrap();
+    write_hdri(
+        &dir.join("skies/meadow.hdr"),
+        Vec3::new(0.6, 0.5, -0.62).normalize(),
+    );
+    let editor = Editor::new(
+        World::new(),
+        EditorOptions {
+            scene: Some(dir.join("level.ron")),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    (editor, dir)
+}
+
+#[test]
+fn an_hdri_is_the_sky_in_one_step_and_one_undo() {
+    // The Library's "Use as Sky" (Phase 50g): the sky asset, the scene's sky and its sun light,
+    // made together and undone together.
+    let (mut editor, dir) = editor_with_hdri("sky_one_step");
+    let (sky, sun) = editor
+        .use_image_as_sky(&dir.join("skies/meadow.hdr"), 20_000.0)
+        .unwrap();
+    assert_eq!(sky, dir.join("skies/meadow.sky.ron"));
+    assert!(sun.is_some(), "the image's sun was found");
+    let doc = editor.document();
+    assert_eq!(
+        doc.environment.skybox.as_deref(),
+        Some("skies/meadow.sky.ron")
+    );
+    assert!(
+        doc.entities
+            .iter()
+            .any(|e| e.directional_light.as_ref().is_some_and(|l| l.sun))
+    );
+    editor.undo().unwrap();
+    assert!(!sky.exists(), "the file went with the undo");
+    assert!(editor.document().environment.skybox.is_none());
+    assert!(
+        editor
+            .document()
+            .entities
+            .iter()
+            .all(|e| e.directional_light.is_none())
+    );
+}
+
+#[test]
+fn a_draft_previews_saves_as_one_step_and_edits_follow_the_sun() {
+    let (mut editor, dir) = editor_with_hdri("sky_draft");
+    editor
+        .use_image_as_sky(&dir.join("skies/meadow.hdr"), 20_000.0)
+        .unwrap();
+    let mut draft = editor.open_sky_draft("skies/meadow.sky.ron").unwrap();
+    assert!(!draft.dirty());
+    draft.asset.rotation = 90.0;
+    draft.asset.tint = [1.0, 0.8, 0.6];
+    assert!(draft.dirty());
+    // A quick cook for the viewport, small whatever the asset says.
+    let preview = editor.preview_sky_draft(&draft).unwrap();
+    assert!(preview.backdrop_size() <= ackee_editor_core::sky_tools::PREVIEW_BACKDROP_SIZE);
+    assert_eq!(preview.tint, [1.0, 0.8, 0.6]);
+    // Saved: the file, one undo step.
+    editor.save_sky_draft(&mut draft).unwrap();
+    assert!(!draft.dirty());
+    let file = dir.join("skies/meadow.sky.ron");
+    let saved = SkyAsset::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved.rotation, 90.0);
+    editor.undo().unwrap();
+    let back = SkyAsset::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(back.rotation, 0.0);
+
+    // Changed through `edit_sky` (MCP's `sky.set`), the scene's sun light turns with the sky.
+    let before = editor
+        .document()
+        .entities
+        .iter()
+        .find_map(|e| {
+            e.directional_light
+                .as_ref()
+                .filter(|l| l.sun)
+                .map(|_| e.transform)
+        })
+        .unwrap();
+    let (asset, sun) = editor
+        .edit_sky("skies/meadow.sky.ron", |a| a.rotation = 45.0)
+        .unwrap();
+    assert_eq!(asset.rotation, 45.0);
+    let sun = sun.unwrap();
+    let after = editor
+        .document()
+        .entities
+        .iter()
+        .find_map(|e| {
+            e.directional_light
+                .as_ref()
+                .filter(|l| l.sun)
+                .map(|_| e.transform)
+        })
+        .unwrap();
+    assert_ne!(before.rotation, after.rotation, "the light turned");
+    let forward = after.to_transform().rotation * Vec3::NEG_Z;
+    assert!(
+        forward.dot(-sun.direction) > 0.999,
+        "{forward} {}",
+        sun.direction
+    );
+    // Nonsense is refused and changes nothing.
+    assert!(
+        editor
+            .edit_sky("skies/meadow.sky.ron", |a| a.backdrop_size = 9000)
+            .is_err()
+    );
+}
+
+#[test]
+fn every_preset_has_a_thumbnail_of_its_own_sky() {
+    use ackee_engine::scene::sky_presets::{BUILT_IN, built_in};
+    let thumbnails: Vec<_> = BUILT_IN
+        .iter()
+        .map(|name| {
+            ackee_editor_core::sky_tools::preset_thumbnail(&built_in(name).unwrap(), (24, 14))
+        })
+        .collect();
+    for (name, thumbnail) in BUILT_IN.iter().zip(&thumbnails) {
+        assert_eq!((thumbnail.width, thumbnail.height), (24, 14));
+        assert!(
+            thumbnail.rgba8.chunks(4).any(|p| p[0] > 20 || p[2] > 20),
+            "{name} is not black"
+        );
+    }
+    // The presets look different: no two thumbnails are the same picture.
+    for i in 0..thumbnails.len() {
+        for j in i + 1..thumbnails.len() {
+            assert_ne!(
+                thumbnails[i].rgba8, thumbnails[j].rgba8,
+                "{} {}",
+                BUILT_IN[i], BUILT_IN[j]
+            );
+        }
+    }
+    // The alien sky is redder than the clear one at the zenith.
+    let top = |image: &ackee_engine::asset::ImageData| {
+        let p = image.pixel(12, 1);
+        f32::from(p[0]) / f32::from(p[2]).max(1.0)
+    };
+    assert!(top(&thumbnails[5]) > top(&thumbnails[0]));
+}

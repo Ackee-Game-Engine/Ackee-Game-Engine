@@ -53,6 +53,275 @@ fn render_needs_somewhere_to_put_the_frames() {
     assert!(usage.contains("--samples"), "{usage}");
 }
 
+/// `ackee render --sequence` (Phase 42c): the player plays the sequence from the first fixed
+/// tick and keeps a frame a tick until the frame that shows its last key, so a lamp the
+/// sequence brings up from dark is darker in the first frame than in the last.
+#[test]
+fn render_plays_a_sequence_to_its_end() {
+    let dir = scratch("render_sequence");
+    let real_player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    if !real_player.is_file() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_GPU").is_none(),
+            "ackee render needs ackee_player beside ackee: `cargo build -p ackee_player`"
+        );
+        eprintln!("skipping: build ackee_player to render");
+        return;
+    }
+    let out = ackee(&["new", "lit", "--lang", "graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("lit");
+    std::fs::write(
+        project.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Camera"), transform: (translation: (0.0, 1.5, 4.0), look_at: Some((0.0, 0.0, 0.0))),
+     camera: Some((fov_degrees: 60.0, clear_color: (0.0, 0.0, 0.0, 1.0)))),
+    (name: Some("Floor"), mesh: Some(Plane(uv_repeat: 1.0)), transform: (scale: (8.0, 1.0, 8.0))),
+    (name: Some("Lamp"), transform: (translation: (0.0, 1.0, 0.5)),
+     point_light: Some((intensity: 0.0, range: 12.0))),
+])"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join("cutscenes")).unwrap();
+    std::fs::write(
+        project.join("cutscenes/up.sequence.ron"),
+        r#"(properties: [
+    (target: "Lamp", component: "PointLight", field: "intensity", keys: [
+        (time: 0.0, value: 0.0), (time: 0.25, value: 40.0),
+    ]),
+])"#,
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[game]\nscene = \"level.ron\"\n"),
+    )
+    .unwrap();
+    let frames = dir.join("frames");
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["render", "lit", "--out"])
+        .arg(&frames)
+        .args(["--sequence", "cutscenes/up.sequence.ron", "--size", "64x48"])
+        .current_dir(&dir)
+        .env("ACKEE_PLAYER", &real_player)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    // A quarter of a second at 60 a second, and the frame that shows the last key.
+    let mut written: Vec<String> = std::fs::read_dir(&frames)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    written.sort();
+    assert_eq!(written.len(), 16, "{written:?}");
+    let brightness = |name: &str| {
+        let image = ackee_engine::asset::load_image(frames.join(name)).unwrap();
+        image.rgba8.iter().map(|&v| u64::from(v)).sum::<u64>()
+    };
+    let (first, last) = (brightness(&written[0]), brightness(&written[15]));
+    assert!(
+        last > first,
+        "the lamp came up over the sequence: {first} then {last}"
+    );
+}
+
+/// The module `ackee_test_runs_tests_in_processes_of_their_own` tests: two tests that save into
+/// a slot of the same name and read their own marker back, and one that fails with a message
+/// full of what JSON has to escape.
+const TESTED_LIB: &str = r#"use ackee::prelude::*;
+
+fn save_and_check(ctx: &mut Context<'_>, ticks: u32, marker: f64) {
+    match ticks {
+        1 => {
+            ctx.set_global("marker", marker);
+            ctx.save_game("shared");
+        }
+        12 => {
+            let found = ctx.save_peek("shared", "marker");
+            ctx.check(found == Some(marker), &format!("found {found:?}, not {marker}"));
+            ctx.test_pass();
+        }
+        _ => {}
+    }
+}
+
+#[ackee::test(scene = "level.ron", frames = 20)]
+#[derive(Component, Debug, Default)]
+pub struct SavesFirst {
+    ticks: u32,
+}
+
+impl Behaviour for SavesFirst {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.ticks += 1;
+        save_and_check(ctx, self.ticks, 1.0);
+    }
+}
+
+#[ackee::test(scene = "level.ron", frames = 20)]
+#[derive(Component, Debug, Default)]
+pub struct SavesSecond {
+    ticks: u32,
+}
+
+impl Behaviour for SavesSecond {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.ticks += 1;
+        save_and_check(ctx, self.ticks, 2.0);
+    }
+}
+
+#[ackee::test(scene = "level.ron", frames = 10)]
+#[derive(Component, Debug, Default)]
+pub struct FailsAwkwardly {
+    ticks: u32,
+}
+
+impl Behaviour for FailsAwkwardly {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.ticks += 1;
+        if self.ticks == 3 {
+            ctx.test_fail("the door is \"shut\" \\ \u{1b}[31mred\u{1b}[0m caf\u{e9}");
+        }
+    }
+}
+
+ackee::module!("tested", [SavesFirst, SavesSecond, FailsAwkwardly]);
+"#;
+
+/// `ackee test` end to end (Phase 44d): the parent builds the module, starts a process for
+/// each test, two at a time, and reads each one's result line back; the two tests that save
+/// into a slot of the same name each find their own, in a save directory of their own; a
+/// failing test's message comes back whole; and `--filter` runs only the tests it names.
+#[test]
+fn ackee_test_runs_tests_in_processes_of_their_own() {
+    let dir = scratch("ackee_test");
+    let out = ackee(&["new", "tested", "--lang", "rust"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("tested");
+    std::fs::write(project.join("src/lib.rs"), TESTED_LIB).unwrap();
+    std::fs::write(
+        project.join("level.ron"),
+        r#"(entities: [(name: Some("Camera"), camera: Some(()))])"#,
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[game]\nscene = \"level.ron\"\n"),
+    )
+    .unwrap();
+
+    let out = ackee(&["test", "tested", "--jobs", "2"], &dir);
+    let all = text(&out);
+    assert!(!out.status.success(), "one test fails: {all}");
+    assert!(all.contains("2 passed, 1 failed"), "{all}");
+    for name in ["saves_first", "saves_second"] {
+        assert!(
+            all.lines()
+                .any(|l| l.starts_with("ok ") && l.contains(name)),
+            "{name}: {all}"
+        );
+    }
+    assert!(
+        all.contains("fails_awkwardly")
+            && all.contains("the door is \"shut\" \\ \u{1b}[31mred\u{1b}[0m caf\u{e9}"),
+        "the message came back whole through the result line: {all}"
+    );
+    // One run directory, a save directory a test, and each of the two saved there.
+    let runs: Vec<_> = std::fs::read_dir(project.join("target/ackee-test"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    for name in ["saves_first", "saves_second"] {
+        let saves = runs[0].join(name);
+        let files: Vec<_> = std::fs::read_dir(&saves)
+            .unwrap_or_else(|e| panic!("{}: {e}", saves.display()))
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            files.iter().any(|f| f.contains("shared")),
+            "{name} saved in its own directory: {files:?}"
+        );
+    }
+
+    // A filter runs only what it names.
+    let out = ackee(&["test", "tested", "--filter", "saves_"], &dir);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(all.contains("2 passed, 0 failed"), "{all}");
+    assert!(!all.contains("fails_awkwardly"), "{all}");
+
+    // And through MCP's `test.game`, with a filter each way.
+    mcp_test_game(&project);
+}
+
+/// `test.game` over `ackee mcp`'s stdio on the project above: a filter naming one passing test
+/// runs it alone, and one naming the failing test brings back its frame and message.
+fn mcp_test_game(project: &Path) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["mcp", project.to_str().unwrap()])
+        .env(
+            "CARGO_TARGET_DIR",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ackee-test-modules/cli"),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("ackee mcp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut answer = |stdin: &mut std::process::ChildStdin, line: &str| {
+        writeln!(stdin, "{line}").expect("the server is reading");
+        stdin.flush().expect("the server is reading");
+        loop {
+            let mut reply = String::new();
+            stdout.read_line(&mut reply).expect("the server answers");
+            if reply.contains("\"id\"") {
+                return reply;
+            }
+            assert!(!reply.is_empty(), "the server stopped");
+        }
+    };
+    answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+    );
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+    let one = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"test.game","arguments":{"filter":"saves_second"}}}"#,
+    );
+    assert!(one.contains(r#""ok":true"#), "{one}");
+    assert!(one.contains(r#""passed":1"#), "only the one named: {one}");
+    assert!(one.contains(r#""failed":0"#), "{one}");
+    let failing = answer(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"test.game","arguments":{"filter":"awkward"}}}"#,
+    );
+    assert!(failing.contains(r#""ok":false"#), "{failing}");
+    assert!(failing.contains(r#""passed":0"#), "{failing}");
+    assert!(failing.contains(r#""failed":1"#), "{failing}");
+    assert!(
+        failing.contains(r#""test":"fails_awkwardly""#) && failing.contains(r#""frame":"#),
+        "{failing}"
+    );
+    drop(stdin);
+    let status = child.wait().expect("ackee mcp stops");
+    assert!(status.success());
+}
+
 #[test]
 fn rejects_invalid_names_and_languages() {
     let dir = scratch("invalid");
@@ -127,12 +396,17 @@ fn new_rust_project_builds_a_module() {
         .find(|w| w[0] == "--module")
         .map(|w| w[1].as_str().unwrap().replace("${workspaceFolder}", ""))
         .expect("the editor loads the module");
-    // By name: CARGO_TARGET_DIR can put the build elsewhere.
-    let built_name = Path::new(built.trim()).file_name().unwrap();
+    // The very file `ackee build` made, though CARGO_TARGET_DIR puts it outside the project.
+    let module = if Path::new(&module).is_absolute() {
+        PathBuf::from(&module)
+    } else {
+        dir.join("hello_rust").join(module.trim_start_matches('/'))
+    };
     assert_eq!(
-        Path::new(&module).file_name().unwrap(),
-        built_name,
-        "{module}"
+        ackee_project::normalize(&module).unwrap(),
+        ackee_project::normalize(Path::new(built.trim())).unwrap(),
+        "{}",
+        module.display()
     );
     let exe = std::env::consts::EXE_SUFFIX;
     let program = configs[1]["program"].as_str().unwrap();
@@ -296,6 +570,45 @@ fn new_cpp_project_builds_a_module() {
         .join("hello_cpp/build/bin")
         .join(format!("hello_cpp{}", std::env::consts::DLL_SUFFIX));
     assert!(module.is_file(), "missing {}", module.display());
+
+    // The launch configurations `ackee new` wrote for C++ parse, debug with the platform's
+    // native debugger, build first, and load the module `ackee build` made (Phase 47f).
+    let project = dir.join("hello_cpp");
+    let launch = std::fs::read_to_string(project.join(".vscode/launch.json")).unwrap();
+    let launch: serde_json::Value = serde_json::from_str(&launch).unwrap();
+    let configs = launch["configurations"].as_array().unwrap();
+    assert_eq!(configs.len(), 2);
+    let exe = std::env::consts::EXE_SUFFIX;
+    for (config, program) in configs.iter().zip(["ackee_editor", "ackee_player"]) {
+        let path = config["program"].as_str().unwrap();
+        assert!(path.ends_with(&format!("/{program}{exe}")), "{path}");
+        let debugger = if cfg!(windows) { "cppvsdbg" } else { "cppdbg" };
+        assert_eq!(config["type"], debugger);
+        assert_eq!(config["preLaunchTask"], "ackee: build");
+        let loaded = config["args"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .find(|w| w[0] == "--module")
+            .map(|w| w[1].as_str().unwrap().replace("${workspaceFolder}/", ""))
+            .expect("loads the module");
+        assert_eq!(
+            ackee_project::normalize(&project.join(loaded)).unwrap(),
+            ackee_project::normalize(&module).unwrap()
+        );
+    }
+    let tasks = std::fs::read_to_string(project.join(".vscode/tasks.json")).unwrap();
+    let tasks: serde_json::Value = serde_json::from_str(&tasks).unwrap();
+    assert_eq!(tasks["tasks"][0]["args"][0], "build");
+    let vs = std::fs::read_to_string(project.join(".vs/launch.vs.json")).unwrap();
+    let vs: serde_json::Value = serde_json::from_str(&vs).unwrap();
+    let vs_configs = vs["configurations"].as_array().unwrap();
+    assert!(
+        vs_configs[1]["project"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/ackee_player{exe}"))
+    );
 
     // Creating over an existing project is refused.
     let out = ackee(&["new", "hello_cpp"], &dir);
@@ -679,6 +992,128 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
         !text(&out).contains("no DLSS-NOTICES.txt"),
         "{}",
         text(&out)
+    );
+}
+
+/// Phase 44b: a game with `[platform] steam_app_id` carries the Steam shim and Valve's library
+/// beside the player -- the shim from `ACKEE_STEAM_DIR` (or beside `ackee`), Valve's library
+/// beside it or from the SDK `STEAMWORKS_SDK` names -- and a game without one carries neither,
+/// whatever is there. A game with an app id whose files are missing is packaged without them
+/// and the package says why. No `steam_appid.txt` is ever written. The files here are stand-ins;
+/// where `STEAMWORKS_SDK` names the real SDK, Valve's library is also taken from it.
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn packages_carry_steam_only_for_a_game_with_an_app_id() {
+    let dir = scratch("package_steam");
+    let out = ackee(&["new", "steamy", "--lang", "graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("steamy");
+    std::fs::write(project.join("level.ron"), "(entities: [])").unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    let write_manifest = |platform: &str| {
+        std::fs::write(
+            project.join("ackee.toml"),
+            format!("{manifest}\n[game]\nscene = \"level.ron\"\n{platform}"),
+        )
+        .unwrap();
+    };
+    let (shim, valve, platform) = if cfg!(windows) {
+        ("ackee_steam.dll", "steam_api64.dll", "win64")
+    } else {
+        ("libackee_steam.so", "libsteam_api.so", "linux64")
+    };
+    let tools = dir.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::write(tools.join(shim), b"shim").unwrap();
+    let fake_sdk = dir.join("sdk");
+    std::fs::create_dir_all(fake_sdk.join("redistributable_bin").join(platform)).unwrap();
+    std::fs::write(
+        fake_sdk
+            .join("redistributable_bin")
+            .join(platform)
+            .join(valve),
+        b"from the sdk",
+    )
+    .unwrap();
+    let package = |sdk: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ackee"));
+        command
+            .args(["package", "steamy", "--out", "dist"])
+            .current_dir(&dir)
+            .env("ACKEE_PLAYER", env!("CARGO_BIN_EXE_ackee"))
+            .env("ACKEE_STEAM_DIR", &tools)
+            .env_remove("STEAMWORKS_SDK");
+        if let Some(sdk) = sdk {
+            command.env("STEAMWORKS_SDK", sdk);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        text(&output)
+    };
+    let dist = dir.join("dist");
+    let no_appid_file = |said: &str| {
+        assert!(
+            !dist.join("steam_appid.txt").exists(),
+            "a steam_appid.txt was written: {said}"
+        );
+    };
+
+    // No app id: nothing of Steam's, though the shim and the SDK are both there.
+    write_manifest("");
+    let said = package(Some(&fake_sdk));
+    for file in [shim, valve] {
+        assert!(
+            !dist.join(file).exists(),
+            "{file} travelled without an app id"
+        );
+    }
+    assert!(!said.contains("Steam"), "{said}");
+    no_appid_file(&said);
+
+    // An app id, the shim, and no Valve library anywhere: packaged without Steam, saying why.
+    write_manifest("\n[platform]\nsteam_app_id = 480\n");
+    let said = package(None);
+    for file in [shim, valve] {
+        assert!(
+            !dist.join(file).exists(),
+            "{file} travelled without its pair"
+        );
+    }
+    assert!(
+        said.contains("names a Steam app id") && said.contains("STEAMWORKS_SDK is not set"),
+        "{said}"
+    );
+    let launcher = std::fs::read_to_string(dist.join("game.toml")).unwrap();
+    assert!(launcher.contains("steam_app_id = 480"), "{launcher}");
+
+    // With the SDK named, Valve's library comes from it.
+    let said = package(Some(&fake_sdk));
+    assert_eq!(std::fs::read(dist.join(shim)).unwrap(), b"shim");
+    assert_eq!(std::fs::read(dist.join(valve)).unwrap(), b"from the sdk");
+    assert!(
+        said.contains(&format!("with Steam ({shim}, {valve})")),
+        "{said}"
+    );
+    no_appid_file(&said);
+
+    // Valve's library beside the shim is taken before the SDK's.
+    std::fs::write(tools.join(valve), b"beside").unwrap();
+    package(Some(&fake_sdk));
+    assert_eq!(std::fs::read(dist.join(valve)).unwrap(), b"beside");
+    std::fs::remove_file(tools.join(valve)).unwrap();
+
+    // And the real SDK, where this machine has it.
+    let Some(sdk) = std::env::var_os("STEAMWORKS_SDK")
+        .map(PathBuf::from)
+        .filter(|sdk| sdk.join("public/steam/steam_api.h").is_file())
+    else {
+        eprintln!("skipped in part: STEAMWORKS_SDK does not name the Steamworks SDK");
+        return;
+    };
+    package(Some(&sdk));
+    assert_eq!(
+        std::fs::read(dist.join(valve)).unwrap(),
+        std::fs::read(sdk.join("redistributable_bin").join(platform).join(valve)).unwrap()
     );
 }
 
@@ -1926,4 +2361,207 @@ files = [\"prefabs/**\"]
             _ => assert_eq!(data, before, "{name}"),
         }
     }
+}
+
+/// Phase 44's Done-when: Breachline ships as a base pack and a patch pack.
+///
+/// The sample is packaged as it is, chunked (its sounds in a pack of their own). The release
+/// before it is that package with an older level, rewritten into its base pack; packaging the
+/// sample again with `--patch` over that release writes a patch holding only the level, and the
+/// old packs with the patch over them show exactly what the full package does. Where the player
+/// is built, the patched release runs, and a mod the player's load order names
+/// (`<user data>/<game>/mods/load_order.txt`) is mounted over it.
+#[test]
+fn breachline_ships_as_a_base_pack_and_a_patch_pack() {
+    use ackee_engine::vfs::{Pack, PackWriter, layers};
+
+    let dir = scratch("breachline_packs");
+    let real_player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    let player = if real_player.is_file() {
+        real_player.clone()
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_ackee"))
+    };
+    let project = repo().join("samples/breachline_rust");
+    let package = |out: &Path, extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .arg("package")
+            .arg(&project)
+            .args(["--chunk", "--out"])
+            .arg(out)
+            .args(extra)
+            .current_dir(&dir)
+            .env("ACKEE_PLAYER", &player)
+            .env(
+                "CARGO_TARGET_DIR",
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../target/ackee-test-modules/cli"),
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        text(&output)
+    };
+    let read = |path: &Path| {
+        Pack::from_bytes(std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+            .unwrap()
+    };
+
+    // The release as it is now: a base pack and the sounds' chunk.
+    let full = dir.join("full");
+    package(&full, &[]);
+    let config = ackee_project::launcher::LauncherConfig::load(&full.join("game.toml")).unwrap();
+    let base_name = config
+        .game
+        .pack
+        .clone()
+        .expect("a packaged game has a base pack");
+    assert_eq!(config.game.packs, ["breachline_rust_sounds.ackpak"]);
+    let sounds = read(&full.join("breachline_rust_sounds.ackpak"));
+    assert!(
+        sounds.entries().count() > 0 && sounds.entries().all(|e| e.name.starts_with("sounds/")),
+        "the sounds are a pack of their own"
+    );
+
+    // The release before it: the same, with the level as it was.
+    let old = dir.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    for entry in std::fs::read_dir(&full).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, old.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let base = read(&full.join(&base_name));
+    let mut writer = PackWriter::new();
+    for entry in base.entries() {
+        let mut data = base.read(&entry.name).unwrap().unwrap();
+        if entry.name == "level.ron" {
+            let text = String::from_utf8(data).unwrap();
+            let older = text.replacen(
+                "\"dev_mode\": 0.0",
+                "\"dev_mode\": 0.0, \"release\": 1.0",
+                1,
+            );
+            assert_ne!(older, text, "the level has the globals this edits");
+            data = older.into_bytes();
+        }
+        writer
+            .add(&entry.name, data, entry.is_compressed())
+            .unwrap();
+    }
+    writer.write(old.join(&base_name)).unwrap();
+
+    // The patch over the old release holds the level and nothing else.
+    let said = package(&dir.join("new"), &["--patch", old.to_str().unwrap()]);
+    let patch_dir = dir.join("new/patch");
+    let patched = ackee_project::launcher::LauncherConfig::load(&patch_dir.join("game.toml"))
+        .unwrap_or_else(|e| panic!("{e}: {said}"));
+    assert_eq!(patched.game.pack.as_deref(), Some(base_name.as_str()));
+    let patch_name = patched.game.packs.last().unwrap().clone();
+    assert_eq!(
+        patched.game.packs,
+        [
+            "breachline_rust_sounds.ackpak".to_owned(),
+            patch_name.clone()
+        ],
+        "the sounds' chunk is untouched and the patch goes over it"
+    );
+    let patch = read(&patch_dir.join(&patch_name));
+    let names: Vec<(&str, bool)> = patch
+        .entries()
+        .map(|e| (e.name.as_str(), e.is_removed()))
+        .collect();
+    assert_eq!(names, [("level.ron", false)], "only what changed");
+    let shown = |packs: &[Pack]| -> Vec<(String, Vec<u8>)> {
+        layers::layered(packs)
+            .into_iter()
+            .map(|(name, (index, _))| {
+                let data = packs[index].read(&name).unwrap().unwrap();
+                (name, data)
+            })
+            .collect()
+    };
+    let old_and_patch = [
+        read(&old.join(&base_name)),
+        read(&old.join("breachline_rust_sounds.ackpak")),
+        read(&patch_dir.join(&patch_name)),
+    ];
+    let now = [
+        read(&full.join(&base_name)),
+        read(&full.join("breachline_rust_sounds.ackpak")),
+    ];
+    assert_eq!(
+        shown(&old_and_patch),
+        shown(&now),
+        "patched, it is the new release"
+    );
+
+    if !real_player.is_file() {
+        eprintln!("skipping the patched run: build ackee_player to include it");
+        return;
+    }
+    // The patched release, as a store lays it out: the old release with the patch's files over
+    // it. It runs, from the patch's level.
+    for entry in std::fs::read_dir(&patch_dir).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, old.join(path.file_name().unwrap())).unwrap();
+    }
+    let user = dir.join("user");
+    let run = |name: &str| {
+        let report = dir.join(format!("{name}.json"));
+        let exe = old.join(format!("breachline_rust{}", std::env::consts::EXE_SUFFIX));
+        let output = Command::new(&exe)
+            .args(["--simulate", "--frames", "20", "--save-dir"])
+            .arg(dir.join("saves"))
+            .arg("--report")
+            .arg(&report)
+            .env("APPDATA", &user)
+            .env("XDG_DATA_HOME", &user)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        std::fs::read_to_string(&report).unwrap()
+    };
+    let report = run("patched");
+    assert!(report.contains("\"Player\""), "{report}");
+    assert!(
+        !report.contains("\"release\""),
+        "the patch's level: {report}"
+    );
+
+    // A mod in the player's load order is mounted over the patched release.
+    let mods = user.join(&patched.game.name).join("mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    let level = String::from_utf8(
+        shown(&old_and_patch)
+            .into_iter()
+            .find(|(name, _)| name == "level.ron")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let mut writer = PackWriter::new();
+    writer
+        .add(
+            "level.ron",
+            level
+                .replacen("\"dev_mode\": 0.0", "\"dev_mode\": 0.0, \"modded\": 1.0", 1)
+                .into_bytes(),
+            false,
+        )
+        .unwrap();
+    writer.write(mods.join("modded.ackpak")).unwrap();
+    std::fs::write(
+        mods.join("load_order.txt"),
+        "# Mine.\nmodded.ackpak\nmissing.ackpak\n",
+    )
+    .unwrap();
+    let report = run("modded");
+    assert!(
+        report.contains("\"modded\": 1"),
+        "the mod's level: {report}"
+    );
 }

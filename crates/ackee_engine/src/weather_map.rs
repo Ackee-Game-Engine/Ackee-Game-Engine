@@ -248,9 +248,35 @@ impl WeatherMap {
     /// The weather at `point` with the global weather `weather` as the base, the clock's
     /// `time_of_day`, `date` and `latitude` deciding the climate's part.
     pub fn sample(&self, weather: &Weather, point: Vec3) -> WeatherSample {
-        let mut sample = weather.base_sample();
-        if let Some(climate) = &self.climate {
-            sample.temperature += climate_offset(climate, weather, point.y);
+        self.sampler(weather).at(point)
+    }
+
+    /// [`WeatherMap::sample`] for many points at one moment: the base weather and the
+    /// climate's clock and season are worked out once, so each point costs only its height,
+    /// the volumes and the storms. What the surface grid samples each of its cells with.
+    pub fn sampler<'a>(&'a self, weather: &Weather) -> FieldSampler<'a> {
+        FieldSampler {
+            map: self,
+            base: weather.base_sample(),
+            climate: self.climate.map(|climate| {
+                (
+                    climate,
+                    climate_offset(&climate, weather, climate.sea_level),
+                )
+            }),
+        }
+    }
+
+    fn sample_over(
+        &self,
+        base: WeatherSample,
+        climate: Option<(ClimateDesc, f32)>,
+        point: Vec3,
+    ) -> WeatherSample {
+        let mut sample = base;
+        if let Some((climate, at_sea_level)) = climate {
+            sample.temperature +=
+                at_sea_level - climate.lapse_rate * (point.y - climate.sea_level) / 1000.0;
             sample.humidity = self.humidity;
         }
         for volume in &self.volumes {
@@ -443,6 +469,22 @@ impl WeatherMap {
             eat(forecast.cycle);
         }
         hash
+    }
+}
+
+/// The field at one moment, for sampling many points: see [`WeatherMap::sampler`].
+#[derive(Debug, Clone, Copy)]
+pub struct FieldSampler<'a> {
+    map: &'a WeatherMap,
+    base: WeatherSample,
+    /// The climate, and its part of the temperature at sea level now.
+    climate: Option<(ClimateDesc, f32)>,
+}
+
+impl FieldSampler<'_> {
+    /// The weather at `point`, exactly as [`WeatherMap::sample`] answers it.
+    pub fn at(&self, point: Vec3) -> WeatherSample {
+        self.map.sample_over(self.base, self.climate, point)
     }
 }
 
@@ -743,7 +785,7 @@ pub fn feed_sky_events(world: &mut World) {
         },
         cirrus: sky.cirrus * (1.0 - cover).clamp(0.0, 1.0) * f32::from(u8::from(elevation > -6.0)),
         horizon_band: sky.horizon_band * cover,
-        lens_drops: if sky.lens_drops {
+        lens_drops: if sky.lens_drops && lens_drops_enabled(world) {
             (rain * open * (0.4 + 0.6 * facing)).clamp(0.0, 1.0)
         } else {
             0.0
@@ -754,6 +796,33 @@ pub fn feed_sky_events(world: &mut World) {
         wind: weather.wind_vector(),
     };
     world.insert_resource(events);
+}
+
+/// Whether the game lets drops land on the lens (Phase 53g): a camera effect a game can switch
+/// off at run time, from an options menu or for a cutscene, whatever the scene's `sky_events`
+/// ask for. A world resource; without one the drops are on. It is a choice of how the frame is
+/// drawn, so it is in no weather hash, save or replication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LensDrops {
+    pub enabled: bool,
+}
+
+impl Default for LensDrops {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Switches the lens drops on or off from the next frame (see [`LensDrops`]).
+pub fn set_lens_drops(world: &mut World, enabled: bool) {
+    world.insert_resource(LensDrops { enabled });
+}
+
+/// Whether the lens drops are on: the game's switch, on unless it turned them off.
+pub fn lens_drops_enabled(world: &World) -> bool {
+    world
+        .resource::<LensDrops>()
+        .is_none_or(|drops| drops.enabled)
 }
 
 /// A per-season number at a point of the year, blended as the tints are.
@@ -898,6 +967,260 @@ mod tests {
             .into_iter()
             .map(|t| PrecipitationKind::Auto.at_temperature(t))
             .collect();
+        assert_eq!(
+            kinds,
+            [
+                PrecipitationKind::Rain,
+                PrecipitationKind::Sleet,
+                PrecipitationKind::Snow
+            ]
+        );
+    }
+
+    /// A weather at a seed, a date and a latitude, with a climate and seasons when given.
+    fn dated(
+        seed: u32,
+        date: u32,
+        climate: Option<ClimateDesc>,
+        seasons: Option<ackee_scene::weather_map::SeasonsDesc>,
+    ) -> Weather {
+        Weather::from_desc(
+            &WeatherDesc {
+                temperature: 2.0,
+                latitude: 45.0,
+                date,
+                climate,
+                seasons,
+                ..Default::default()
+            },
+            seed,
+        )
+    }
+
+    /// A map playing a random forecast that draws a preset (and maybe a storm) every six hours.
+    fn forecast_map(odds: &str) -> WeatherMap {
+        let desc = ForecastDesc::parse(&format!(
+            r#"(random: Some((
+                every_hours: 6.0,
+                presets: [("clear", 1.0), ("drizzle", 1.0), ("storm", 1.0)],
+                storm_chance: 0.5,
+                season_odds: [{odds}],
+            )))"#
+        ))
+        .unwrap();
+        let mut map = WeatherMap::new(None);
+        map.forecast = Some(ForecastState {
+            desc,
+            path: "test.forecast.ron".into(),
+            hours: 0.0,
+            entries_done: 0,
+            storms_done: 0,
+            cycle: 0,
+            slot: None,
+        });
+        map
+    }
+
+    /// Twenty draws: the presets asked for, and where each storm was born.
+    fn draws(map: &mut WeatherMap, weather: &Weather) -> (Vec<ForecastAction>, Vec<[f32; 2]>) {
+        let mut born = Vec::new();
+        for _ in 0..20 {
+            map.advance(weather, 0.0, 6.0);
+            born.extend(map.storms.iter().map(|s| s.position));
+            map.storms.clear();
+        }
+        (std::mem::take(&mut map.actions), born)
+    }
+
+    /// Phase 53b: a random forecast's draws are seeded by the scene's seed and the slot, so the
+    /// same seed draws the same presets and storms every run, and another seed others.
+    #[test]
+    fn a_seeded_forecast_draws_the_same_weather_every_run() {
+        let weather = dated(7, 80, None, None);
+        let first = draws(&mut forecast_map(""), &weather);
+        let again = draws(&mut forecast_map(""), &weather);
+        assert_eq!(first, again);
+        assert_eq!(first.0.len(), 20, "one preset a slot");
+        assert!(
+            !first.1.is_empty() && first.1.len() < 20,
+            "{}",
+            first.1.len()
+        );
+        let names: std::collections::BTreeSet<String> = first
+            .0
+            .iter()
+            .map(|ForecastAction::Preset { name, .. }| name.clone())
+            .collect();
+        assert_eq!(names.len(), 3, "every preset is drawn: {names:?}");
+        let other = draws(&mut forecast_map(""), &dated(8, 80, None, None));
+        assert_ne!(first, other, "another seed, another forecast");
+    }
+
+    /// Phase 53e: a forecast's seasonal odds follow the date, unless the season is pinned, when
+    /// the forecast is the same whatever the date.
+    #[test]
+    fn a_pinned_season_keeps_the_forecast_whatever_the_date() {
+        // Storms only in winter.
+        let odds = r#"("storm", (0.0, 0.0, 0.0, 10.0))"#;
+        let storms = |actions: &[ForecastAction]| {
+            actions
+                .iter()
+                .filter(|ForecastAction::Preset { name, .. }| name == "storm")
+                .count()
+        };
+        let seasons = |pinned| ackee_scene::weather_map::SeasonsDesc {
+            pinned,
+            ..Default::default()
+        };
+        let july = draws(
+            &mut forecast_map(odds),
+            &dated(7, 196, None, Some(seasons(None))),
+        );
+        let january = draws(
+            &mut forecast_map(odds),
+            &dated(7, 15, None, Some(seasons(None))),
+        );
+        assert_eq!(storms(&july.0), 0, "no storms drawn in summer");
+        assert!(storms(&january.0) > 5, "and mostly storms in winter");
+        let pinned_july = draws(
+            &mut forecast_map(odds),
+            &dated(7, 196, None, Some(seasons(Some(1.0)))),
+        );
+        let pinned_january = draws(
+            &mut forecast_map(odds),
+            &dated(7, 15, None, Some(seasons(Some(1.0)))),
+        );
+        assert_eq!(pinned_july, pinned_january);
+        assert_eq!(pinned_july, july, "pinned to summer is summer's forecast");
+    }
+
+    /// Phase 53e: the same place in July and January differs only in its temperature, which
+    /// moves the snow line, and in the seasonal tints; the clouds, rain, wind and fog are the
+    /// same.
+    #[test]
+    fn july_and_january_differ_only_by_the_tints_and_the_snow_line() {
+        let climate = ClimateDesc {
+            season_range: 16.0,
+            diurnal_range: 0.0,
+            ..Default::default()
+        };
+        let tint = ackee_scene::weather_map::SeasonalTintDesc {
+            parameter: "leaves".into(),
+            spring: [0.4, 0.8, 0.3],
+            summer: [0.2, 0.6, 0.1],
+            autumn: [0.8, 0.4, 0.1],
+            winter: [0.5, 0.4, 0.3],
+        };
+        let seasons = ackee_scene::weather_map::SeasonsDesc {
+            tints: vec![tint.clone()],
+            ..Default::default()
+        };
+        let mut july = dated(3, 196, Some(climate), Some(seasons.clone()));
+        let mut january = dated(3, 15, Some(climate), Some(seasons));
+        for weather in [&mut july, &mut january] {
+            weather.snap(crate::weather::WeatherField::PrecipitationIntensity, 0.6);
+            weather.precipitation_kind = PrecipitationKind::Auto;
+        }
+        let map = WeatherMap::new(Some(climate));
+        let (mut snow_line_july, mut snow_line_january) = (None, None);
+        for metres in (0..4000).step_by(10) {
+            let point = Vec3::new(120.0, metres as f32, -40.0);
+            let (a, b) = (map.sample(&july, point), map.sample(&january, point));
+            assert!(a.temperature > b.temperature + 15.0, "{a:?} {b:?}");
+            let same = WeatherSample {
+                temperature: b.temperature,
+                ..a
+            };
+            assert_eq!(same, b, "only the temperature differs at {metres} m");
+            if snow_line_july.is_none() && a.falling() == PrecipitationKind::Snow {
+                snow_line_july = Some(metres);
+            }
+            if snow_line_january.is_none() && b.falling() == PrecipitationKind::Snow {
+                snow_line_january = Some(metres);
+            }
+        }
+        let (july_line, january_line) = (snow_line_july.unwrap(), snow_line_january.unwrap());
+        assert!(
+            july_line > january_line + 1000,
+            "the snow line is lower in winter: {january_line} m and {july_line} m"
+        );
+        assert_ne!(
+            tint.at(july.season_position()),
+            tint.at(january.season_position())
+        );
+    }
+
+    /// Phase 53c: a sandstorm (dust, in a volume of thick fog) is seen through as far as its
+    /// fog density says, and a clear day beside it as far as the clear day's.
+    #[test]
+    fn a_sandstorms_visibility_is_its_fog_density() {
+        let mut weather = weather();
+        weather.snap(crate::weather::WeatherField::FogDensity, 0.002);
+        let mut map = WeatherMap::new(None);
+        map.volumes.push(PlacedVolume {
+            desc: WeatherVolumeDesc {
+                shape: WeatherVolumeShapeDesc::Sphere { radius: 500.0 },
+                falloff: 0.0,
+                weather: WeatherOverrideDesc {
+                    precipitation: Some(0.7),
+                    kind: Some(PrecipitationKind::Dust),
+                    fog_density: Some(0.06),
+                    wind_speed: Some(16.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            center: Vec3::ZERO,
+            rotation: Default::default(),
+            order: 0,
+        });
+        let inside = map.sample(&weather, Vec3::new(100.0, 2.0, 0.0));
+        assert_eq!(inside.falling(), PrecipitationKind::Dust);
+        assert_eq!(
+            inside.visibility(),
+            ackee_scene::format::visibility(inside.fog_density)
+        );
+        assert!((inside.visibility() - 65.2).abs() < 0.01);
+        let outside = map.sample(&weather, Vec3::new(900.0, 2.0, 0.0));
+        assert_eq!(outside.visibility(), 3.912 / 0.002);
+        // Dust neither wets nor settles.
+        assert_eq!(inside.falling().wet_and_settle(), (0.0, 0.0));
+    }
+
+    /// Phase 53c: through an evening under a climate the air cools, and what falls goes from
+    /// rain to sleet to snow, in that order and never back.
+    #[test]
+    fn rain_turns_to_sleet_then_snow_over_a_cooling_evening() {
+        let climate = ClimateDesc {
+            diurnal_range: 12.0,
+            ..Default::default()
+        };
+        let mut weather = Weather::from_desc(
+            &WeatherDesc {
+                temperature: 2.5,
+                time_of_day: 15.0,
+                day_length: 24.0,
+                advance_time: true,
+                climate: Some(climate),
+                ..Default::default()
+            },
+            5,
+        );
+        weather.snap(crate::weather::WeatherField::PrecipitationIntensity, 0.6);
+        weather.precipitation_kind = PrecipitationKind::Auto;
+        let map = WeatherMap::new(Some(climate));
+        let mut kinds: Vec<PrecipitationKind> = Vec::new();
+        let mut last = f32::INFINITY;
+        // Twelve game hours, 15:00 to 03:00, at a day of twenty-four seconds.
+        for tick in 0..720 {
+            weather.advance(1.0 / 60.0, tick, Vec3::ZERO);
+            let here = map.sample(&weather, Vec3::new(0.0, 0.0, 0.0));
+            assert!(here.temperature <= last + 1e-4, "it only cools");
+            last = here.temperature;
+            if kinds.last() != Some(&here.falling()) {
+                kinds.push(here.falling());
+            }
+        }
         assert_eq!(
             kinds,
             [

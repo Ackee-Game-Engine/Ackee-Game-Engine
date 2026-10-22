@@ -1,0 +1,29 @@
+(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "prize", type: "Loot", flags: [replicated, save_game]),
+        (name: "label", type: "string"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "self.set.prize"),
+                (id: 3, key: "struct.Make.Loot", pins: {"count": 3.0, "kind": "Rare"}),
+                (id: 4, key: "event.Tick"),
+                (id: 5, key: "self.set.label"),
+                (id: 6, key: "enum.ToString.Rarity"),
+                (id: 7, key: "self.get.prize"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "Result"), to: (2, "Value")),
+                (from: (4, "then"), to: (5, "exec")),
+                (from: (7, "Value.kind"), to: (6, "Value")),
+                (from: (6, "Result"), to: (5, "Value")),
+            ],
+        ),
+    ],
+)

@@ -62,8 +62,10 @@ ok starts_at_the_menu (80 frames)
 
 The module is built once, and each test runs in a process of its own, several at once
 (`--jobs`), with a save directory of its own under `target/ackee-test/`, so tests that save
-never read each other's slots. `--filter` runs the tests whose names contain it. A failure
-prints its test, frame and message, and the test's log:
+never read each other's slots. `--filter` runs the tests whose names contain it. Each process
+reports to `ackee test` in one line of JSON, so a failure's message comes back whole whatever it
+holds -- quotes, back slashes, colour codes, any Unicode. A failure prints its test, frame and
+message, and the test's log:
 
 ```text
 FAILED clears_the_ring at frame 1580: never left the ring

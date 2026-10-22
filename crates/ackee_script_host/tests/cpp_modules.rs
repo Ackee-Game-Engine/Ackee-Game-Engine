@@ -42,9 +42,12 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppAlarmWriter",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppCouch",
+            "probe_cpp20.CppCrowded",
+            "probe_cpp20.CppCrowder",
             "probe_cpp20.CppDirector",
             "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
+            "probe_cpp20.CppFollowUp",
             "probe_cpp20.CppForager",
             "probe_cpp20.CppForecaster",
             "probe_cpp20.CppGamer",
@@ -53,16 +56,20 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppLifeline",
             "probe_cpp20.CppListener",
             "probe_cpp20.CppMechanic",
+            "probe_cpp20.CppMedic",
             "probe_cpp20.CppMenus",
             "probe_cpp20.CppMixer",
             "probe_cpp20.CppNavigator",
             "probe_cpp20.CppNetter",
+            "probe_cpp20.CppObserver",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppPassesQuietly",
+            "probe_cpp20.CppPatient",
             "probe_cpp20.CppPlacard",
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
+            "probe_cpp20.CppReacher",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppRubble",
             "probe_cpp20.CppRuler",
@@ -75,8 +82,10 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppStreamer",
             "probe_cpp20.CppStrider",
             "probe_cpp20.CppSurveyor",
+            "probe_cpp20.CppSynthesist",
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppTimekeeper",
+            "probe_cpp20.CppWaiter",
             "probe_cpp20.CppWayfarer",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
@@ -84,9 +93,12 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppAlarmWriter",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppCouch",
+            "probe_cpp23.CppCrowded",
+            "probe_cpp23.CppCrowder",
             "probe_cpp23.CppDirector",
             "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
+            "probe_cpp23.CppFollowUp",
             "probe_cpp23.CppForager",
             "probe_cpp23.CppForecaster",
             "probe_cpp23.CppGamer",
@@ -95,16 +107,20 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppLifeline",
             "probe_cpp23.CppListener",
             "probe_cpp23.CppMechanic",
+            "probe_cpp23.CppMedic",
             "probe_cpp23.CppMenus",
             "probe_cpp23.CppMixer",
             "probe_cpp23.CppNavigator",
             "probe_cpp23.CppNetter",
+            "probe_cpp23.CppObserver",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppPassesQuietly",
+            "probe_cpp23.CppPatient",
             "probe_cpp23.CppPlacard",
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
+            "probe_cpp23.CppReacher",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppRubble",
             "probe_cpp23.CppRuler",
@@ -117,8 +133,10 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppStreamer",
             "probe_cpp23.CppStrider",
             "probe_cpp23.CppSurveyor",
+            "probe_cpp23.CppSynthesist",
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppTimekeeper",
+            "probe_cpp23.CppWaiter",
             "probe_cpp23.CppWayfarer",
             "probe_cpp23.CppWeather"
         ]
@@ -768,7 +786,7 @@ fn cpp_vehicles_from_gameplay_code() {
     }
 }
 
-/// ABI 1.44: DLC from C++ gameplay code, through the same check the Rust probe runs
+/// ABI 1.50: DLC from C++ gameplay code, through the same check the Rust probe runs
 /// (`dlc_from_gameplay_code`).
 #[test]
 fn cpp_dlc_from_gameplay_code() {
@@ -857,6 +875,81 @@ fn cpp_players_from_gameplay_code() {
     }
 }
 
+/// ABI 1.48: a walking crowd's agents from C++ gameplay code, through the same check the Rust
+/// probe runs (`crowd_agents_from_gameplay_code`).
+#[test]
+fn cpp_crowd_agents_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_crowd_agents(&mut host, &mut world, &format!("{target}.CppCrowder"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.47: required components and observers from C++ gameplay code, through the same check
+/// the Rust probe runs (`reactivity_from_gameplay_code`).
+#[test]
+fn cpp_reactivity_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_reactivity(&mut host, &mut world, &format!("{target}.CppObserver"));
+        common::check_requirements_end_with_modules(&mut host, &mut world);
+    }
+}
+
+/// ABI 1.46: full-body IK from C++ gameplay code, through the same check the Rust probe runs
+/// (`full_body_from_gameplay_code`).
+#[test]
+fn cpp_full_body_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_full_body(&mut host, &mut world, &format!("{target}.CppReacher"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.45: synths from C++ gameplay code, through the same check the Rust probe runs
+/// (`synths_from_gameplay_code`).
+#[test]
+fn cpp_synths_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_synth(&mut host, &mut world, &format!("{target}.CppSynthesist"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.44: crowds and post effects from C++ gameplay code, through the same check the Rust
+/// probe runs (`render_extras_from_gameplay_code`).
+#[test]
+fn cpp_render_extras_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_render_extras(&mut host, &mut world, &format!("{target}.CppCrowded"));
+        host.unload_all(&mut world);
+    }
+}
+
 /// ABI 1.43: destruction and soft bodies from C++ gameplay code, through the same check the
 /// Rust probe runs (`destruction_from_gameplay_code`).
 #[test]
@@ -869,6 +962,35 @@ fn cpp_destruction_from_gameplay_code() {
             .unwrap();
         common::check_destruction(&mut host, &mut world, &format!("{target}.CppRubble"));
         host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.49: every call the phases since 1.44 left for one, from C++ gameplay code, through the
+/// same check the Rust probe runs (`follow_ups_from_gameplay_code`).
+#[test]
+fn cpp_follow_ups_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_follow_ups(&mut host, &mut world, &format!("{target}.CppFollowUp"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.49 (Phase 66a): `ACKEE_REQUIRE` in C++, through the check the Rust module runs
+/// (`declared_requirements_from_a_rust_module`).
+#[test]
+fn cpp_declared_requirements() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        common::check_declared_requirements(
+            &module_path(&bin, target),
+            target,
+            ["CppPatient", "CppMedic", "CppWaiter"],
+        );
     }
 }
 
@@ -929,5 +1051,47 @@ fn cpp_two_d_from_gameplay_code() {
             .unwrap();
         common::check_two_d(&mut host, &mut world, &format!("{target}.CppPlateau"));
         host.unload_all(&mut world);
+    }
+}
+
+/// Phase 59c on the GPU in both languages: the Rust probe's UI calls and both C++ probes' draw
+/// the same pixels, with the world canvas tested against the scene's depth (part of it behind a
+/// block) and drawn over it, which differ.
+#[test]
+fn rust_and_cpp_ui_draw_the_same_pixels() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let draw = |path: std::path::PathBuf, type_name: &str| {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, &path).unwrap();
+        common::check_ui(&mut host, &mut world, type_name);
+        let images = common::draw_ui(&mut world);
+        host.unload_all(&mut world);
+        images
+    };
+    let Some((tested, over)) = draw(common::probe_rust("a"), "probe_rust.Placard") else {
+        return;
+    };
+    if let Some(dir) = std::env::var_os("ACKEE_TEST_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        tested.save_png(dir.join("ui_tested.png")).unwrap();
+        over.save_png(dir.join("ui_over.png")).unwrap();
+    }
+    assert_ne!(
+        tested.rgba8, over.rgba8,
+        "the block hides part of a tested canvas and none of an untested one"
+    );
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let (cpp_tested, cpp_over) =
+            draw(module_path(&bin, target), &format!("{target}.CppPlacard"))
+                .expect("drawn once already");
+        assert!(
+            cpp_tested.rgba8 == tested.rgba8,
+            "{target}: the tested canvas differs from Rust's"
+        );
+        assert!(
+            cpp_over.rgba8 == over.rgba8,
+            "{target}: the untested canvas differs from Rust's"
+        );
     }
 }

@@ -1,10 +1,12 @@
 //! Phase 57b: mips on the GPU, held byte for byte to the CPU's, on the samples' own textures
-//! and on odd sizes. Runs on a software adapter where there is no GPU, and is skipped with a
-//! message where there is no device at all.
+//! and on odd sizes; block compression held to the CPU's within a PSNR. Runs on a software
+//! adapter where there is no GPU, and is skipped with a message where there is no device at
+//! all, unless `ACKEE_REQUIRE_GPU=1`, which makes that a failure. `WGPU_BACKEND=dx12` (or
+//! `vulkan`) picks the backend measured; `--nocapture` prints each measurement.
 
 use ackee_asset::gpu_tools::mip_chain_with_jobs;
 use ackee_asset::{
-    ColorSpace, CookedTexture, ImageData, MipFilter, SourceImage, TextureEncoding,
+    ColorSpace, CookedTexture, ImageData, MipFilter, SourceImage, SourceTexels, TextureEncoding,
     TextureProcessing, TextureUsage,
 };
 use ackee_gpu_jobs::GpuJobs;
@@ -15,12 +17,8 @@ fn root() -> std::path::PathBuf {
 
 #[test]
 fn mips_are_byte_identical_to_the_cpus() {
-    let mut jobs = match GpuJobs::new_allowing_software() {
-        Ok(jobs) => jobs,
-        Err(error) => {
-            eprintln!("skipping: {error}");
-            return;
-        }
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
     };
     // Odd sizes, both colour spaces, every byte value.
     let odd = ImageData {
@@ -73,18 +71,72 @@ const NORMAL: TextureUsage = TextureUsage {
     sprite: false,
 };
 
+/// A cook on the GPU, or `None` with a message where the block encoders do not build on this
+/// device (Direct3D 12's default compiler, FXC, rejects BC6H's shader and takes minutes over
+/// BC7's; with DXC they build): the cook falls back to the CPU there.
+fn gpu_cook(
+    jobs: &mut GpuJobs,
+    source: &SourceImage,
+    usage: TextureUsage,
+    compress: bool,
+) -> Option<CookedTexture> {
+    match CookedTexture::cook_source_gpu(
+        jobs,
+        source,
+        usage,
+        &TextureProcessing::default(),
+        compress,
+    ) {
+        Ok(cooked) => Some(cooked),
+        Err(reason) if reason.contains("do not build") || reason.contains("need DXC") => {
+            eprintln!("skipped on {}: {reason}", jobs.adapter_name());
+            None
+        }
+        Err(reason) => panic!("{reason}"),
+    }
+}
+
+/// A high dynamic range picture with the range a real sky has: shadows at a thousandth, a
+/// sky from 0.1 to 5, a sun disk at 40,000, and one texel past what a half float holds.
+fn hdr_sky(width: u32, height: u32) -> SourceImage {
+    let mut texels = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+            let sky = 0.1 + 4.9 * (1.0 - v).powi(3) * (0.6 + 0.4 * (u * 12.0).sin().abs());
+            let shade = if v > 0.75 { 0.001 + 0.002 * u } else { sky };
+            let (du, dv) = (u - 0.3, v - 0.2);
+            let sun = if du * du + dv * dv < 0.0036 {
+                40_000.0
+            } else {
+                0.0
+            };
+            texels.extend([
+                shade + sun,
+                shade * 0.9 + sun * 0.95,
+                shade * 0.8 + sun * 0.85,
+                1.0,
+            ]);
+        }
+    }
+    texels[4 * (5 * width as usize + 5)] = 1.0e6;
+    SourceImage {
+        width,
+        height,
+        texels: SourceTexels::Rgba32F(texels),
+    }
+}
+
 /// BC7, BC5 and BC6H blocks from the GPU encoder, against the CPU's, measured on the samples'
-/// textures: every level within `GPU_BLOCK_PSNR` of the CPU's decoded texels.
+/// textures, the samples' normal maps (BC5) and a high dynamic range sky over its whole range
+/// (BC6H): every level within `GPU_BLOCK_PSNR` of the CPU's decoded texels. Prints each
+/// texture's worst level and both encoders' times.
 #[test]
 fn gpu_blocks_are_within_the_stated_psnr_of_the_cpus() {
-    let mut jobs = match GpuJobs::new_allowing_software() {
-        Ok(jobs) => jobs,
-        Err(error) => {
-            eprintln!("skipping: {error}");
-            return;
-        }
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
     };
-    let mut checked = Vec::new();
+    let mut sources = Vec::new();
     for (name, usage, expected) in [
         (
             "samples/blaster_assets/textures/nebula.png",
@@ -97,7 +149,12 @@ fn gpu_blocks_are_within_the_stated_psnr_of_the_cpus() {
             TextureEncoding::Bc7,
         ),
         (
-            "samples/blaster_assets/textures/ship.png",
+            "samples/character_assets/textures/character_normal.png",
+            NORMAL,
+            TextureEncoding::Bc5,
+        ),
+        (
+            "samples/portrait_assets/Ada_head_normal.png",
             NORMAL,
             TextureEncoding::Bc5,
         ),
@@ -111,21 +168,46 @@ fn gpu_blocks_are_within_the_stated_psnr_of_the_cpus() {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        let source = SourceImage::decode(&path, &bytes).unwrap();
+        sources.push((
+            name.to_owned(),
+            SourceImage::decode(&path, &bytes).unwrap(),
+            usage,
+            expected,
+        ));
+    }
+    sources.push((
+        "a sky from 0.001 to 40,000 (synthetic)".to_owned(),
+        hdr_sky(512, 256),
+        COLOR,
+        TextureEncoding::Bc6h,
+    ));
+    let mut checked = Vec::new();
+    for (name, source, usage, expected) in &sources {
         let processing = TextureProcessing::default();
-        let cpu = CookedTexture::cook_source(&source, usage, &processing, true);
-        let gpu =
-            CookedTexture::cook_source_gpu(&mut jobs, &source, usage, &processing, true).unwrap();
-        assert_eq!(cpu.encoding, expected, "{name}");
+        let started = std::time::Instant::now();
+        let cpu = CookedTexture::cook_source(source, *usage, &processing, true);
+        let cpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+        // Once to build the encoder's pipelines, once timed.
+        if gpu_cook(&mut jobs, source, *usage, true).is_none() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let gpu = gpu_cook(&mut jobs, source, *usage, true).unwrap();
+        let gpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(cpu.encoding, *expected, "{name}");
         let worst = (0..cpu.levels.len())
             .map(|level| gpu.level_psnr(&cpu, level))
             .fold(f64::INFINITY, f64::min);
         eprintln!(
-            "{name} as {expected:?}: worst level {worst:.1} dB from the CPU's (identical: {})",
+            "{name} ({}x{}) as {expected:?} on {}: worst level {worst:.1} dB from the CPU's \
+             (identical: {}); CPU {cpu_ms:.1} ms, GPU {gpu_ms:.1} ms",
+            source.width,
+            source.height,
+            jobs.adapter_name(),
             gpu == cpu
         );
         gpu.held_to(&cpu).unwrap_or_else(|e| panic!("{name}: {e}"));
-        checked.push(expected);
+        checked.push(*expected);
     }
     for encoding in [
         TextureEncoding::Bc7,
@@ -136,15 +218,66 @@ fn gpu_blocks_are_within_the_stated_psnr_of_the_cpus() {
     }
 }
 
+/// BC6H keeps a high dynamic range picture's range: a sun of 40,000 decodes near 40,000, not
+/// 1, and a texel past a half float's largest value is stored as that value, not infinity.
+#[test]
+fn bc6h_keeps_the_whole_range() {
+    let source = hdr_sky(64, 32);
+    let cooked = CookedTexture::cook_source(&source, COLOR, &TextureProcessing::default(), true);
+    assert_eq!(cooked.encoding, TextureEncoding::Bc6h);
+    let texels = cooked.decode_level_rgb32f(0);
+    let brightest = texels.iter().map(|t| t[0]).fold(0.0f32, f32::max);
+    assert!(texels.iter().flatten().all(|v| v.is_finite()));
+    assert!(
+        brightest >= 40_000.0 * 0.98,
+        "the sun and the hot texel keep their range: {brightest}"
+    );
+    // The sun disk's centre, 40,000 within BC6H's precision.
+    let (sx, sy) = ((0.3 * 64.0) as usize, (0.2 * 32.0) as usize);
+    let sun = texels[sy * 64 + sx][0];
+    assert!((sun - 40_000.0).abs() < 40_000.0 * 0.05, "the sun: {sun}");
+    // A shadow at a thousandth keeps its stop.
+    let shadow = texels[30 * 64 + 2][0];
+    assert!((0.0005..0.004).contains(&shadow), "a shadow: {shadow}");
+    // And the GPU's blocks of it are within the PSNR over that range.
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
+    };
+    if let Some(gpu) = gpu_cook(&mut jobs, &source, COLOR, true) {
+        gpu.held_to(&cooked).unwrap();
+    }
+}
+
+/// A level larger than the device can hold is turned away with the reason, before anything
+/// is made, rather than panicking in validation; the device is still good afterwards.
+#[test]
+fn a_level_too_large_for_the_device_is_turned_away() {
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
+    };
+    let side = jobs
+        .device()
+        .limits()
+        .max_texture_dimension_2d
+        .next_multiple_of(4)
+        + 4;
+    let error = ackee_asset::gpu_tools::compress_on(
+        &mut jobs,
+        block_compression::CompressionVariant::BC5,
+        ackee_asset::gpu_tools::BlockSource::Rgba8(&[]),
+        side,
+        4,
+    )
+    .unwrap_err();
+    assert!(error.contains("larger than the device"), "{error}");
+    assert!(!jobs.is_lost());
+}
+
 /// Uncompressed, the GPU's cook is the CPU's to the byte, and so is what `auto` may take.
 #[test]
 fn an_uncompressed_cook_on_the_gpu_is_the_cpus() {
-    let mut jobs = match GpuJobs::new_allowing_software() {
-        Ok(jobs) => jobs,
-        Err(error) => {
-            eprintln!("skipping: {error}");
-            return;
-        }
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
     };
     let path = root().join("samples/blaster_assets/textures/ship.png");
     let source = SourceImage::decode(&path, &std::fs::read(&path).unwrap()).unwrap();

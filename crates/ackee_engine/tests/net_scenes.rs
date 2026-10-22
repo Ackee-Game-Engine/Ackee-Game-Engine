@@ -1,8 +1,12 @@
 //! Phase 43e: additive loading in a networked session, over the loopback with latency and loss.
 //!
 //! The server adds and removes scenes; its client adds and removes the same ones, in the same
-//! namespaces, without being sent a spawn for any of their entities, and a replicated crate in
-//! an added scene moves on the client as the server moves it. Headless, both sessions stepped by hand as `net_weather.rs` does.
+//! namespaces, without being sent a spawn for any of their entities (the server counts them as
+//! level entities), and a replicated crate in an added scene moves on the client as the server
+//! moves it. A client's own scene calls and streaming volumes defer to the server. Headless,
+//! both sessions stepped by hand as `net_weather.rs` does.
+
+mod support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,7 +16,8 @@ use ackee_engine::game::{GameAssets, GamePlugin};
 use ackee_engine::net::{LoopbackHub, NetId, NetRole, NetworkConditions};
 use ackee_engine::netplay::{ClientSession, ServerSession, start_client, start_server};
 use ackee_engine::prelude::*;
-use ackee_engine::scene::{AddedScenes, Name, SceneId};
+use ackee_engine::reflect::PropertyValue;
+use ackee_engine::scene::{AddedScenes, EngineRequests, Name, PrefabRequest, SceneId};
 
 const CONDITIONS: NetworkConditions = NetworkConditions {
     latency: Duration::from_millis(100),
@@ -29,12 +34,24 @@ fn assets(test: &str) -> PathBuf {
         .join(test);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("levels")).unwrap();
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    // Each machine's own streaming source, and a volume that streams the east level in around
+    // x 40.
     std::fs::write(
         dir.join("level.ron"),
         r#"(entities: [
             (id: Some(1), name: Some("Ground"), transform: (translation: (0.0, -0.5, 0.0)),
              collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+            (id: Some(2), name: Some("Source"), transform: (translation: (0.0, 1.0, 0.0)),
+             streaming_source: Some(())),
+            (id: Some(3), name: Some("East volume"), transform: (translation: (40.0, 0.0, 0.0)),
+             streaming_volume: Some((half_extents: (5.0, 5.0, 5.0), levels: ["levels/east.ron"], margin: 5.0))),
         ])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("prefabs/barrel.ron"),
+        r#"(name: Some("Barrel"), replicated: Some(()))"#,
     )
     .unwrap();
     // Both files have an entity 1: their namespaces keep them apart on both machines.
@@ -58,7 +75,15 @@ fn assets(test: &str) -> PathBuf {
 }
 
 fn game(dir: &Path) -> Simulation {
+    game_with(dir, None)
+}
+
+/// The game with a gameplay module loaded.
+fn game_with(dir: &Path, module: Option<&Path>) -> Simulation {
     let mut app = App::new();
+    if let Some(module) = module {
+        app.load_module(module).unwrap();
+    }
     app.add_plugin(GamePlugin {
         assets: GameAssets {
             root: dir.to_owned(),
@@ -152,6 +177,16 @@ fn a_client_adds_and_removes_the_scenes_its_server_does() {
         SceneId(ackee_engine::scene::ids::namespaced(1, 1))
     );
     assert!(net_id.is_some_and(|id| !id.is_allocated()), "{net_id:?}");
+    // The server counts the added scene's entities as the level's: never a spawn to send.
+    let server_session = |sim: &Simulation| {
+        let session = sim.world().resource::<ServerSession>().unwrap();
+        (
+            session.is_level_entity(net_id.unwrap()),
+            session.dynamic_entities(),
+            session.stats.spawns,
+        )
+    };
+    assert_eq!(server_session(&server), (true, Vec::new(), 0));
     let stats = |sim: &Simulation| sim.world().resource::<ClientSession>().unwrap().stats;
     assert_eq!(
         stats(&client).spawns,
@@ -159,6 +194,22 @@ fn a_client_adds_and_removes_the_scenes_its_server_does() {
         "no spawn messages for an added scene's entities"
     );
     assert!(stats(&client).scene_messages >= 1);
+    // What the server spawns at run time is still sent, once: the count above can move.
+    let world = server.world_mut();
+    let barrel = world.spawn();
+    world
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .prefabs
+        .push(PrefabRequest {
+            entity: barrel,
+            path: "prefabs/barrel.ron".into(),
+            transform: Transform::from_xyz(-3.0, 1.0, 0.0),
+        });
+    step(&mut [&mut server, &mut client], 30);
+    assert_eq!(stats(&client).spawns, 1, "the barrel, and nothing else");
+    assert_eq!(server_session(&server).2, 1);
+    assert!(find(client.world(), "Barrel").is_some());
 
     // The crate falls on the server, and the client sees it where the server has it.
     step(&mut [&mut server, &mut client], 120);
@@ -193,4 +244,102 @@ fn a_client_adds_and_removes_the_scenes_its_server_does() {
         .stats
         .scene_messages;
     assert!(sent >= 2, "{sent}");
+    assert_eq!(stats(&client).spawns, 1, "still only the barrel");
+}
+
+fn move_source(game: &mut Simulation, x: f32) {
+    let world = game.world_mut();
+    let source = find(world, "Source").unwrap();
+    world.get_mut::<Transform>(source).unwrap().translation = Vec3::new(x, 1.0, 0.0);
+}
+
+/// A client's own `scene_add` and its own streaming volumes defer to the server: a scene the
+/// client adds itself goes again, its source inside a volume streams nothing in, and the levels
+/// come and stay as the server's volume, measuring the server's source, says.
+#[test]
+fn a_clients_own_scene_calls_and_volumes_defer_to_the_server() {
+    let dir = assets("defer");
+    let hub = LoopbackHub::with_seed(47);
+    // Both run the probe module (its replicated fields are in the handshake), whose `Streamer`
+    // makes the scene calls gameplay makes.
+    let module = support::rust_module("probe_rust");
+    let mut server = game_with(&dir, Some(&module));
+    let mut client = game_with(&dir, Some(&module));
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client_with_conditions(CONDITIONS)).unwrap();
+    step(&mut [&mut server, &mut client], 60);
+    assert!(
+        client
+            .world()
+            .resource::<ClientSession>()
+            .unwrap()
+            .session
+            .is_joined()
+    );
+
+    // The client's source walks into the volume: on its own, that would stream east in.
+    move_source(&mut client, 40.0);
+    step(&mut [&mut server, &mut client], 90);
+    assert_eq!(
+        added(client.world()),
+        [],
+        "the client's volume does not act"
+    );
+    assert!(find(client.world(), "East crate").is_none());
+
+    // Gameplay on the client asks for a scene and a scene change: neither is the client's to
+    // make, so the calls answer no.
+    let world = client.world_mut();
+    let streamer = world.spawn_bundle((Transform::default(),));
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        host.add_script(world, streamer, "probe_rust.Streamer")
+            .unwrap();
+        host.call_function(world, streamer, "probe_rust.Streamer", "stream", &[])
+            .unwrap();
+    });
+    let get = |client: &Simulation, name: &str| {
+        let world = client.world();
+        world
+            .resource::<ScriptHost>()
+            .unwrap()
+            .get_property(world, streamer, "probe_rust.Streamer", name)
+            .unwrap()
+    };
+    assert_eq!(get(&client, "east"), PropertyValue::I32(0), "no handle");
+    assert_eq!(get(&client, "changed"), PropertyValue::Bool(false));
+    // Engine code that adds a scene on the client anyway: it goes again at once, its entities
+    // with it.
+    ackee_engine::added_scenes::add_scene(client.world_mut(), "levels/west.ron").unwrap();
+    step(&mut [&mut server, &mut client], 5);
+    assert_eq!(added(client.world()), added(server.world()));
+    assert_eq!(added(client.world()), []);
+    assert!(find(client.world(), "West post").is_none());
+    assert!(find(client.world(), "East crate").is_none());
+
+    // The server's source walks in: the server streams east in, and the client follows.
+    move_source(&mut server, 40.0);
+    let mut frames = 0;
+    while added(server.world()).is_empty() {
+        step(&mut [&mut server, &mut client], 1);
+        frames += 1;
+        assert!(frames < 300, "the server's volume streamed nothing in");
+    }
+    step(&mut [&mut server, &mut client], 60);
+    assert_eq!(
+        added(client.world()),
+        [(1, "levels/east.ron".to_owned(), true)]
+    );
+    assert_eq!(added(client.world()), added(server.world()));
+    assert!(find(client.world(), "East crate").is_some());
+
+    // The client's source walks away: east stays, while the server's source is in.
+    move_source(&mut client, 0.0);
+    step(&mut [&mut server, &mut client], 90);
+    assert_eq!(added(client.world()), added(server.world()));
+    assert_eq!(added(client.world()).len(), 1);
 }

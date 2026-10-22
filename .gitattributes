@@ -41,3 +41,4 @@ samples/highlands_assets/**/*.glb !filter !diff !merge -text
 samples/highlands_assets/**/*.gltf !filter !diff !merge -text
 samples/highlands_assets/**/*.png !filter !diff !merge -text
 samples/platformer_assets/**/*.png !filter !diff !merge -text
+samples/lights_assets/**/*.gltf !filter !diff !merge -text

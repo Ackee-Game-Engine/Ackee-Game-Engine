@@ -60,6 +60,7 @@ port = 7777                # the server's UDP port
 max_clients = 16           # 1 to 1024
 rejoin_grace = 30          # seconds a dropped client's seat is kept; 0 lets it go at once
 voice_chat = false         # open players' microphones for voice chat
+host_migration = false     # a listen server's clients carry the game on when its host leaves
 
 [cook]
 compress_textures = true   # BC7/BC5 material textures in packs; false keeps RGBA8 mips
@@ -115,8 +116,8 @@ steam_app_id = 480           # Steam, where the shim and Steam are there (480: V
 ```
 
 With a `steam_app_id`, `ackee package` also carries the Steam shim and Valve's library when
-`STEAMWORKS_SDK` names the SDK. See [Packaging](../packaging.md) and
-[Platform services](../platform-services.md#backends).
+this installation has them. See [Packaging](../packaging.md) and
+[Platform services](../platform-services.md#shipping-on-steam).
 
 ### `[tools]`
 

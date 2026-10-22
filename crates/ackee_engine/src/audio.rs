@@ -284,6 +284,15 @@ pub fn mix_config(section: &ackee_project::AudioSection) -> MixConfig {
                                 volume: settings.volume,
                                 low_pass: settings.low_pass,
                                 high_pass: settings.high_pass,
+                                eq: [settings.low_shelf, settings.peak, settings.high_shelf].map(
+                                    |band| {
+                                        band.map(|band| EqBand {
+                                            freq: band.freq,
+                                            gain_db: band.gain_db,
+                                            q: band.q,
+                                        })
+                                    },
+                                ),
                             },
                         )
                     })
@@ -353,6 +362,67 @@ pub fn set_voice_filter(
             seconds,
         },
     );
+}
+
+/// Sends one of a bus's EQ bands (0 the low shelf, 1 the peak, 2 the high shelf) towards
+/// `band` over `seconds`, leaving the bus's cutoffs and its other bands where they were sent
+/// (Phase 40a). False for a band index that is not one.
+pub fn set_bus_eq(world: &mut World, bus: Bus, index: usize, band: EqBand, seconds: f32) -> bool {
+    if index >= 3 {
+        return false;
+    }
+    request(
+        world,
+        AudioRequest::BusEq {
+            bus: bus.index(),
+            band: index as u8,
+            eq: [band.freq, band.gain_db, band.q],
+            seconds,
+        },
+    );
+    true
+}
+
+/// [`set_bus_eq`] for a loop's or a positional sound's own filters.
+pub fn set_voice_eq(
+    world: &mut World,
+    handle: SoundHandle,
+    index: usize,
+    band: EqBand,
+    seconds: f32,
+) -> bool {
+    if index >= 3 {
+        return false;
+    }
+    request(
+        world,
+        AudioRequest::VoiceEq {
+            handle: handle.0,
+            band: index as u8,
+            eq: [band.freq, band.gain_db, band.q],
+            seconds,
+        },
+    );
+    true
+}
+
+/// An EQ band from a request, in its range.
+fn eq_from_request([freq, gain_db, q]: [f32; 3]) -> EqBand {
+    let mut filter = FilterSettings::OFF;
+    filter.eq[1] = EqBand { freq, gain_db, q };
+    filter.clamped().eq[1]
+}
+
+/// Tells the audio record which frame it is (the frame its container, occlusion and ducking
+/// lines name), from the engine's clock. Every system that can write one of those calls it
+/// first, so a line names the frame it was written in.
+pub(crate) fn stamp_frame(world: &mut World) {
+    let frame = world
+        .resource::<ackee_core::Time>()
+        .map_or(0, ackee_core::Time::frame);
+    if let Some(audio) = world.resource_mut::<Audio>() {
+        audio.set_frame(frame);
+    }
 }
 
 /// Sends one of the project's snapshots towards `weight` (0 out, 1 in) over `seconds`. Whether
@@ -573,6 +643,7 @@ pub fn update_spatial_audio(world: &mut World) {
     let dt = world
         .resource::<ackee_core::Time>()
         .map_or(0.0, ackee_core::Time::delta_secs);
+    stamp_frame(world);
     let audio = world.resource_mut::<Audio>().expect("checked above");
     audio.poll();
     // Snapshot blends and bus filter eases move with the frame's time (Phase 40a).
@@ -638,6 +709,7 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
     if requests.is_empty() || world.resource::<Audio>().is_none() {
         return;
     }
+    stamp_frame(world);
     for request in requests {
         // An attachment needs the entity's place and name as well as the audio.
         let request = match request {
@@ -674,6 +746,14 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
                 fade,
             } => {
                 crate::music::play(world, root, &path, Quantize::from_index(quantize), fade);
+                continue;
+            }
+            AudioRequest::MusicStop { quantize, fade } => {
+                let quantize = Quantize::from_index(quantize);
+                crate::synths::note_music(world, None, quantize, fade);
+                if let Some(audio) = world.resource_mut::<Audio>() {
+                    audio.music_stop(quantize, fade);
+                }
                 continue;
             }
             AudioRequest::Container {
@@ -783,6 +863,32 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
                 filter,
                 seconds,
             } => audio.set_voice_filter(SoundHandle(handle), filter_from_request(filter), seconds),
+            AudioRequest::BusEq {
+                bus,
+                band,
+                eq,
+                seconds,
+            } => {
+                audio.set_bus_eq(
+                    Bus::from_index(bus),
+                    usize::from(band),
+                    eq_from_request(eq),
+                    seconds,
+                );
+            }
+            AudioRequest::VoiceEq {
+                handle,
+                band,
+                eq,
+                seconds,
+            } => {
+                audio.set_voice_eq(
+                    SoundHandle(handle),
+                    usize::from(band),
+                    eq_from_request(eq),
+                    seconds,
+                );
+            }
             AudioRequest::Snapshot {
                 name,
                 weight,
@@ -805,9 +911,7 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             AudioRequest::MusicIntensity { value, seconds } => {
                 audio.music_intensity(value, seconds)
             }
-            AudioRequest::MusicStop { quantize, fade } => {
-                audio.music_stop(Quantize::from_index(quantize), fade)
-            }
+            AudioRequest::MusicStop { .. } => {}
         }
     }
 }

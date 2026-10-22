@@ -25,6 +25,17 @@ replay = "demo_assets/replays/collect.ron"
 simulate_frames = 360
 graph = true
 
+# The demo's opening caught part way (Phase 42): at frame 60 the sun is near the bottom of its
+# dip, so the screenshot is taken inside the sequence, and the report carries the sequence's
+# time and the sun's intensity ("sequences"), in all three languages.
+[[sample]]
+name = "demo_opening"
+sample = "demo"
+frames = 60
+replay = "demo_assets/replays/collect.ron"
+simulate_frames = 60
+graph = true
+
 # The demo's couch (Phase 60): two pads join as two local players, each with a robot.
 [[sample]]
 name = "demo_couch"
@@ -51,6 +62,10 @@ package = true
 [[sample]]
 name = "lights"
 frames = 180
+# The night market's 5,000-agent crowd and its Shoppers (Phase 67), simulated headless in both
+# languages: seven seconds is three agents sent to stalls and the shopper's first trip under way.
+replay = "lights_assets/replays/idle.ron"
+simulate_frames = 420
 package = true
 
 [[sample]]
@@ -286,10 +301,10 @@ simulate_frames = 900
 package = true
 
 [[sample]]
-# Phase 51: the highlands valley, built from its generator graph, road, rules and forest
+# Phase 51: the highlands valley, built from its generator graph, rivers, road, rules and forest
 # scatter (its tiles are not committed: the cook and a loose run build them and check them
-# against the manifest's hashes). At frame 300 the walker is forty metres up the road into the
-# forest with the camera swung half round to look back down the valley; the globals record the
+# against the manifest's hashes). At frame 300 the walker has set off north from the road into
+# the forest, the camera swung round towards the river and its water; the globals record the
 # biome underfoot and the runtime ferns within five metres at every stride.
 name = "highlands"
 frames = 300

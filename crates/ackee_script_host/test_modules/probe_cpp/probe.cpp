@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <cstdint>
 #include <limits>
@@ -600,6 +601,17 @@ public:
     ACKEE_PROPERTY(std::int32_t, spheres) = 0;
     ACKEE_PROPERTY(std::int32_t, boxes) = 0;
     ACKEE_PROPERTY(std::int32_t, capsules) = 0;
+    // What each query found first and second, and what the sensor `sensor` names (set by the
+    // test) overlaps, so the results are compared by entity and in order.
+    ACKEE_PROPERTY(ackee::Entity, sphere_first);
+    ACKEE_PROPERTY(ackee::Entity, sphere_second);
+    ACKEE_PROPERTY(ackee::Entity, box_first);
+    ACKEE_PROPERTY(ackee::Entity, box_second);
+    ACKEE_PROPERTY(ackee::Entity, capsule_first);
+    ACKEE_PROPERTY(ackee::Entity, capsule_second);
+    ACKEE_PROPERTY(ackee::Entity, sensor);
+    ACKEE_PROPERTY(ackee::Entity, sensor_first);
+    ACKEE_PROPERTY(ackee::Entity, sensor_second);
     ACKEE_PROPERTY(bool, resize_ok) = false;
 
     void volume(std::int32_t bus, float value) {
@@ -610,9 +622,24 @@ public:
 
     void overlaps(float x, float y, float z, float size) {
         const ackee::Vec3 at{x, y, z};
-        spheres = static_cast<std::int32_t>(overlap_sphere(at, size).size());
-        boxes = static_cast<std::int32_t>(overlap_box(at, ackee::Vec3{size, size, size}, ackee::Quat::identity()).size());
-        capsules = static_cast<std::int32_t>(overlap_capsule(at, size, size * 0.5f, ackee::Quat::identity()).size());
+        const auto nth = [](const std::vector<ackee::Entity>& found, std::size_t n) {
+            return n < found.size() ? found[n] : ackee::Entity{};
+        };
+        const auto found_spheres = overlap_sphere(at, size);
+        spheres = static_cast<std::int32_t>(found_spheres.size());
+        sphere_first = nth(found_spheres, 0);
+        sphere_second = nth(found_spheres, 1);
+        const auto found_boxes = overlap_box(at, ackee::Vec3{size, size, size}, ackee::Quat::identity());
+        boxes = static_cast<std::int32_t>(found_boxes.size());
+        box_first = nth(found_boxes, 0);
+        box_second = nth(found_boxes, 1);
+        const auto found_capsules = overlap_capsule(at, size, size * 0.5f, ackee::Quat::identity());
+        capsules = static_cast<std::int32_t>(found_capsules.size());
+        capsule_first = nth(found_capsules, 0);
+        capsule_second = nth(found_capsules, 1);
+        const auto sensed = overlaps_of(sensor, ackee::LayerMask::all());
+        sensor_first = nth(sensed, 0);
+        sensor_second = nth(sensed, 1);
     }
 
     void resize(float half_height) { resize_ok = resize_character(half_height); }
@@ -741,7 +768,7 @@ public:
 };
 ACKEE_REGISTER(CppStorefront);
 
-// Every ABI 1.44 call from gameplay code, like `Stall` in the Rust probe.
+// Every ABI 1.50 call from gameplay code, like `Stall` in the Rust probe.
 class CppStall : public ackee::Component {
     ACKEE_COMPONENT(CppStall)
 public:
@@ -788,6 +815,22 @@ public:
     ACKEE_PROPERTY(float, best_x) = 0.0f;
     ACKEE_PROPERTY(float, best_score) = 0.0f;
     ACKEE_PROPERTY(bool, no_query) = false;
+    // What `survey` found (Phase 45d), like `Agent` in the Rust probe.
+    ACKEE_PROPERTY(std::int32_t, grid_count) = -1;
+    ACKEE_PROPERTY(std::int64_t, grid_hash) = 0;
+    ACKEE_PROPERTY(std::int32_t, cover_count) = -1;
+    ACKEE_PROPERTY(std::int64_t, cover_hash) = 0;
+
+    // Runs `ai/grid.query.ron` and `ai/cover.query.ron` against the engine's own agents.
+    void survey() {
+        const ackee::Entity me = entity();
+        const auto grid = env_query(me, "ai/grid.query.ron").value_or(std::vector<ackee::QueryItem>{});
+        grid_count = static_cast<std::int32_t>(grid.size());
+        grid_hash = query_hash(grid);
+        const auto cover = env_query(me, "ai/cover.query.ron").value_or(std::vector<ackee::QueryItem>{});
+        cover_count = static_cast<std::int32_t>(cover.size());
+        cover_hash = query_hash(cover);
+    }
 
     void think() {
         const ackee::Entity me = entity();
@@ -821,7 +864,24 @@ public:
         no_query = !env_query(me, "ai/missing.query.ron").has_value();
     }
 
-    ACKEE_FUNCTIONS(ACKEE_FUNCTION(think))
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(think), ACKEE_FUNCTION(survey))
+
+private:
+    // FNV-1a over each item's position and score, by their bits, in order, as the Rust
+    // probe's `query_hash`.
+    static std::int64_t query_hash(const std::vector<ackee::QueryItem>& items) {
+        std::uint64_t hash = 0xcbf29ce484222325ull;
+        for (const ackee::QueryItem& item : items) {
+            for (const float value : {item.position.x, item.position.y, item.position.z, item.score}) {
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &value, sizeof bits);
+                for (int byte = 0; byte < 4; ++byte) {
+                    hash = (hash ^ ((bits >> (8 * byte)) & 0xffu)) * 0x100000001b3ull;
+                }
+            }
+        }
+        return static_cast<std::int64_t>(hash);
+    }
 };
 ACKEE_REGISTER(CppAgent);
 
@@ -832,9 +892,15 @@ class CppAlarmWriter : public ackee::Component {
 public:
     ACKEE_PROPERTY(std::int32_t, ticks) = 0;
 
+    // Raises `alarm` on even ticks and clears it on odd ones, so a decorator that checks it
+    // lets its task in every other step and blocks it in between.
     void on_fixed_tick(float) override {
         ++ticks;
-        set_blackboard_int(entity(), "alarm", ticks);
+        if (ticks % 2 == 0) {
+            set_blackboard_int(entity(), "alarm", ticks);
+        } else {
+            clear_blackboard_key(entity(), "alarm");
+        }
     }
 };
 ACKEE_REGISTER(CppAlarmWriter);
@@ -906,6 +972,14 @@ public:
     ACKEE_PROPERTY(bool, haptic) = false;
     ACKEE_PROPERTY(bool, deck) = false;
     ACKEE_PROPERTY(std::int32_t, events) = 0;
+    ACKEE_PROPERTY(bool, rebound) = false;
+    ACKEE_PROPERTY(bool, pad_rebound) = false;
+    ACKEE_PROPERTY(bool, jumps_rebound) = false;
+    ACKEE_PROPERTY(bool, menu_pushed) = false;
+    ACKEE_PROPERTY(float, look_x) = 0.0f;
+    ACKEE_PROPERTY(bool, popped) = false;
+    ACKEE_PROPERTY(bool, popped_again) = false;
+    ACKEE_PROPERTY(float, look_after) = 0.0f;
     ACKEE_PROPERTY(bool, pushed) = false;
     ACKEE_PROPERTY(bool, removed) = false;
 
@@ -930,6 +1004,17 @@ public:
         haptic = haptic_pulse(pad, false, 1.0f, 0.1f);
         deck = on_steam_deck();
         events = static_cast<std::int32_t>(player_events().size());
+        // The keyboard pressed D this frame: Jump is D for player 0 now. The pad pressed
+        // nothing new, so player 1 has nothing to rebind to.
+        rebound = player_rebind(0, "", "Jump");
+        pad_rebound = player_rebind(1, "", "Jump");
+        jumps_rebound = player_action_down(0, "Jump");
+        // Player 0's menu has a Look vector, read while it is open.
+        menu_pushed = player_push_context(0, "Menu");
+        look_x = player_vector(0, "Look").x;
+        popped = player_pop_context(0, "Menu");
+        popped_again = player_pop_context(0, "Menu");
+        look_after = player_vector(0, "Look").x;
         pushed = player_push_context(1, "Menu");
         removed = remove_player(1);
     }
@@ -987,6 +1072,327 @@ public:
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
 };
 ACKEE_REGISTER(CppLifeline);
+
+// Every ABI 1.45 call from gameplay code, like `Synthesist` in the Rust probe.
+class CppSynthesist : public ackee::Component {
+    ACKEE_COMPONENT(CppSynthesist)
+public:
+    ACKEE_PROPERTY(std::int32_t, engine) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(std::int32_t, horn) = 0;
+    ACKEE_PROPERTY(bool, moved) = false;
+    ACKEE_PROPERTY(bool, revved) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(float, rpm) = 0.0f;
+    ACKEE_PROPERTY(bool, fired) = false;
+    ACKEE_PROPERTY(bool, playing) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+
+    void play() {
+        const auto started = play_synth("engine.synth.ron", 0.8f);
+        engine = started ? static_cast<std::int32_t>(started->handle) : -1;
+        missing = !play_synth("nope.synth.ron", 1.0f);
+        const auto honk = play_synth_at("horn.synth.ron", ackee::Vec3{3.0f, 0.0f, 1.0f}, 1.0f);
+        horn = honk ? static_cast<std::int32_t>(honk->handle) : -1;
+        moved = honk && set_synth_position(*honk, ackee::Vec3{0.0f, 0.0f, 9.0f});
+        const ackee::SynthHandle synth = started.value_or(ackee::SynthHandle{});
+        revved = set_synth_parameter(synth, "rpm", 2500.0f);
+        unknown = set_synth_parameter(synth, "load", 1.0f);
+        rpm = synth_parameter(synth, "rpm").value_or(-1.0f);
+        fired = fire_synth_trigger(synth, "backfire");
+        playing = synth_playing(synth);
+        stopped = stop_synth(synth, 0.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppSynthesist);
+
+// Every ABI 1.46 call from gameplay code, like `Reacher` in the Rust probe.
+class CppReacher : public ackee::Component {
+    ACKEE_COMPONENT(CppReacher)
+public:
+    ACKEE_PROPERTY(bool, reached) = false;
+    ACKEE_PROPERTY(bool, turned) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, elsewhere) = false;
+    ACKEE_PROPERTY(bool, pinned) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, stiffened) = false;
+    ACKEE_PROPERTY(bool, no_joint) = false;
+    ACKEE_PROPERTY(bool, leaning) = false;
+    ACKEE_PROPERTY(float, error) = 0.0f;
+    ACKEE_PROPERTY(bool, unsolved) = false;
+
+    void play(ackee::Entity hero) {
+        const ackee::Vec3 ledge{0.5f, 1.5f, 0.0f};
+        reached = set_effector(hero, "left_hand", ledge, std::nullopt, 1.0f);
+        turned = set_effector(hero, "head", ackee::Vec3{0.0f, 1.75f, 0.0f}, ackee::Quat::identity(), 0.5f);
+        unknown = set_effector(hero, "tail", ackee::Vec3{}, std::nullopt, 1.0f);
+        elsewhere = set_effector(entity(), "left_hand", ledge, std::nullopt, 1.0f);
+        pinned = pin_effector(hero, "left_foot", 1.0f);
+        cleared = clear_effector(hero, "head");
+        stiffened = set_ik_joint(hero, "spine", 0.5f, 30.0f);
+        no_joint = set_ik_joint(hero, "tail", 0.5f, 30.0f);
+        leaning = set_ik_body(hero, 0.25f, 0.75f);
+        error = effector_error(hero, "left_hand").value_or(-1.0f);
+        unsolved = !effector_error(hero, "head");
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("hero")))
+};
+ACKEE_REGISTER(CppReacher);
+
+// Every ABI 1.47 call from gameplay code, like `Observer` in the Rust probe.
+class CppObserver : public ackee::Component {
+    ACKEE_COMPONENT(CppObserver)
+public:
+    ACKEE_PROPERTY(bool, required) = false;
+    ACKEE_PROPERTY(bool, chained) = false;
+    ACKEE_PROPERTY(bool, itself) = false;
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, added) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, event) = false;
+    ACKEE_PROPERTY(bool, no_function) = false;
+    ACKEE_PROPERTY(bool, no_subject) = false;
+    ACKEE_PROPERTY(bool, elsewhere) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+    ACKEE_PROPERTY(bool, stale) = false;
+    ACKEE_PROPERTY(bool, triggered) = false;
+    ACKEE_PROPERTY(bool, unnamed) = false;
+    ACKEE_PROPERTY(std::int32_t, seen) = 0;
+    ACKEE_PROPERTY(std::int32_t, heard) = 0;
+    ACKEE_PROPERTY(std::int32_t, lost) = 0;
+    ACKEE_PROPERTY(ackee::Entity, subject);
+
+    void play(ackee::Entity hero) {
+        required = require_component("Ward", "Shield");
+        chained = require_component("Shield", "CppObserver");
+        itself = require_component("Ward", "Ward");
+        unknown = require_component("Ward", "Nothing");
+        const ackee::Entity me = entity();
+        added = observe(me, "CppObserver", "on_seen", ackee::Observe::added, "Shield").has_value();
+        removed = observe(me, "CppObserver", "on_lost", ackee::Observe::removed, "Shield").has_value();
+        event = observe(me, "CppObserver", "on_heard", ackee::Observe::event, "ping").has_value();
+        no_function = !observe(me, "CppObserver", "nothing", ackee::Observe::added, "Shield");
+        no_subject = !observe(me, "CppObserver", "on_seen", ackee::Observe::added, "Nothing");
+        elsewhere = !observe(hero, "CppObserver", "on_seen", ackee::Observe::added, "Shield");
+        const std::optional<std::uint32_t> changed =
+            observe(me, "CppObserver", "on_seen", ackee::Observe::changed, "Ward");
+        stopped = changed && stop_observing(*changed);
+        stale = changed && !stop_observing(*changed);
+        triggered = trigger_event(hero, "ping");
+        unnamed = trigger_event(hero, "");
+    }
+    void on_seen(ackee::Entity who) {
+        seen += 1;
+        subject = who;
+    }
+    void on_heard(ackee::Entity who) {
+        heard += 1;
+        subject = who;
+    }
+    void on_lost(ackee::Entity who) {
+        lost += 1;
+        subject = who;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("hero")),
+                    ACKEE_FUNCTION(on_seen, ackee::params("subject")),
+                    ACKEE_FUNCTION(on_heard, ackee::params("subject")),
+                    ACKEE_FUNCTION(on_lost, ackee::params("subject")))
+};
+ACKEE_REGISTER(CppObserver);
+
+// Every ABI 1.49 call from gameplay code, like `FollowUp` in the Rust probe.
+class CppFollowUp : public ackee::Component {
+    ACKEE_COMPONENT(CppFollowUp)
+public:
+    ACKEE_PROPERTY(bool, migration_took) = false;
+    ACKEE_PROPERTY(bool, migration_on) = false;
+    ACKEE_PROPERTY(std::int32_t, reason_length) = 0;
+    ACKEE_PROPERTY(bool, deleted) = false;
+    ACKEE_PROPERTY(bool, deleted_again) = false;
+    ACKEE_PROPERTY(bool, bus_eq) = false;
+    ACKEE_PROPERTY(bool, sound_eq) = false;
+    ACKEE_PROPERTY(bool, silent_eq) = false;
+    ACKEE_PROPERTY(bool, lens_before) = false;
+    ACKEE_PROPERTY(bool, lens_after) = false;
+    ACKEE_PROPERTY(std::int32_t, bindings_before) = 0;
+    ACKEE_PROPERTY(bool, first_is_space) = false;
+    ACKEE_PROPERTY(bool, bound) = false;
+    ACKEE_PROPERTY(std::int32_t, bindings_after) = 0;
+    ACKEE_PROPERTY(float, axis_threshold) = 0.0f;
+    ACKEE_PROPERTY(bool, other_key_refused) = false;
+    ACKEE_PROPERTY(bool, depth_set) = false;
+    ACKEE_PROPERTY(bool, no_canvas) = false;
+    ACKEE_PROPERTY(float, near_band) = 0.0f;
+    ACKEE_PROPERTY(float, mid) = 0.0f;
+    ACKEE_PROPERTY(float, cull) = 0.0f;
+    ACKEE_PROPERTY(bool, bands_set) = false;
+    ACKEE_PROPERTY(bool, bands_refused) = false;
+    ACKEE_PROPERTY(bool, impostor_set) = false;
+    ACKEE_PROPERTY(bool, impostor_cleared) = false;
+    ACKEE_PROPERTY(std::int32_t, particles) = 0;
+    ACKEE_PROPERTY(bool, hash_matches) = false;
+
+    void play(ackee::Entity crowd, ackee::Entity canvas) {
+        migration_took = net_set_host_migration(true);
+        migration_on = net_host_migration();
+        const std::optional<std::string> reason = platform_services_reason();
+        reason_length = reason ? static_cast<std::int32_t>(reason->size()) : -1;
+        deleted = delete_save("slot1");
+        deleted_again = delete_save("slot1");
+        sky_image_weight(0.25f);
+        sky_night(2.0f, true);
+        bus_eq = set_bus_eq(ackee::Bus::Music, ackee::EqBand::Peak, 3000.0f, -6.0f, 1.4f, 0.5f);
+        sound_eq = set_sound_eq(ackee::Sound{7}, ackee::EqBand::HighShelf, 8000.0f, 3.0f, 0.7f, 0.0f);
+        silent_eq = set_sound_eq(ackee::Sound{}, ackee::EqBand::LowShelf, 100.0f, 0.0f, 1.0f, 0.0f);
+        lens_before = lens_drops();
+        set_lens_drops(false);
+        lens_after = lens_drops();
+        const std::vector<ackee::InputBinding> before = input_bindings("", "Jump");
+        bindings_before = static_cast<std::int32_t>(before.size());
+        first_is_space = !before.empty() && before.front() == ackee::InputBinding::key(ackee::Key::Space);
+        const std::array<ackee::InputBinding, 2> two{ackee::InputBinding::key(ackee::Key::Up),
+                                                     ackee::InputBinding::pad_axis(ackee::PadAxis::LeftY, true, 0.25f)};
+        bound = set_input_bindings("", "Jump", two);
+        const std::vector<ackee::InputBinding> after = input_bindings("", "Jump");
+        bindings_after = static_cast<std::int32_t>(after.size());
+        axis_threshold = after.size() > 1 && after[1].kind == ackee::InputBinding::Kind::PadAxis ? after[1].threshold
+                                                                                                 : -1.0f;
+        const std::array<ackee::InputBinding, 1> other{ackee::InputBinding::other_key()};
+        other_key_refused = !set_input_bindings("", "Jump", other);
+        ui_accessible(ackee::AccessRole::Slider, "Volume: 80%", true);
+        depth_set = set_world_canvas_depth_test(canvas, true);
+        no_canvas = !set_world_canvas_depth_test(entity(), true);
+        const ackee::CrowdBands bands = crowd_bands(crowd).value_or(ackee::CrowdBands{});
+        near_band = bands.near_distance;
+        mid = bands.mid_distance;
+        cull = bands.cull_distance;
+        bands_set = set_crowd_bands(crowd, ackee::CrowdBands{10.0f, 40.0f, 0.0f});
+        bands_refused = !set_crowd_bands(crowd, ackee::CrowdBands{50.0f, 40.0f, 0.0f});
+        impostor_set = set_impostor(crowd, ackee::Impostor{});
+        impostor_cleared = clear_impostor(crowd);
+        particles = static_cast<std::int32_t>(particle_count(crowd));
+        hash_matches = particle_state_hash(crowd) == 0x1234'5678'9abc'def0ull;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd", "canvas")))
+};
+ACKEE_REGISTER(CppFollowUp);
+
+// ABI 1.49 (Phase 66a): what a component requires, said in the module, like `Patient`.
+class CppPatient : public ackee::Component {
+    ACKEE_COMPONENT(CppPatient)
+public:
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+};
+ACKEE_REGISTER(CppPatient);
+ACKEE_REQUIRE(CppPatient, "CppMedic", "Shield");
+
+// What a `CppPatient` brings with it.
+class CppMedic : public ackee::Component {
+    ACKEE_COMPONENT(CppMedic)
+public:
+    ACKEE_PROPERTY(std::int32_t, visits) = 0;
+};
+ACKEE_REGISTER(CppMedic);
+
+// A requirement on a module loaded later, like `Waiter`.
+class CppWaiter : public ackee::Component {
+    ACKEE_COMPONENT(CppWaiter)
+public:
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+};
+ACKEE_REGISTER(CppWaiter);
+ACKEE_REQUIRE(CppWaiter, "later.Wanted");
+
+// Every ABI 1.48 call from gameplay code, like `Crowder` in the Rust probe.
+class CppCrowder : public ackee::Component {
+    ACKEE_COMPONENT(CppCrowder)
+public:
+    ACKEE_PROPERTY(std::int32_t, agents) = 0;
+    ACKEE_PROPERTY(std::int32_t, arrived) = 0;
+    ACKEE_PROPERTY(std::int32_t, added) = 0;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(float, x) = 0.0f;
+    ACKEE_PROPERTY(float, height) = 0.0f;
+    ACKEE_PROPERTY(float, z) = 0.0f;
+    ACKEE_PROPERTY(float, pace) = 0.0f;
+    ACKEE_PROPERTY(float, goal_z) = 0.0f;
+    ACKEE_PROPERTY(bool, there) = false;
+    ACKEE_PROPERTY(std::int32_t, band) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, sent) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, stale) = false;
+
+    void play(ackee::Entity crowd) {
+        agents = static_cast<std::int32_t>(crowd_agent_count(crowd));
+        arrived = static_cast<std::int32_t>(crowd_arrived_count(crowd));
+        const std::optional<std::uint32_t> agent =
+            add_crowd_agent(crowd, ackee::Vec3{0.0f, 5.0f, -5.0f}, ackee::Vec3{20.0f, 0.0f, 10.0f});
+        added = agent ? static_cast<std::int32_t>(*agent) : -1;
+        refused = !add_crowd_agent(entity(), ackee::Vec3{}, ackee::Vec3{});
+        const ackee::CrowdAgent walker = crowd_agent(crowd, 3).value_or(ackee::CrowdAgent{});
+        x = walker.position.x;
+        height = walker.position.y;
+        z = walker.position.z;
+        pace = walker.velocity.x;
+        goal_z = walker.goal.z;
+        there = walker.arrived;
+        band = static_cast<std::int32_t>(walker.band);
+        missing = !crowd_agent(crowd, 30);
+        sent = set_crowd_agent_goal(crowd, 3, ackee::Vec3{-20.0f, 1.0f, 10.0f});
+        removed = remove_crowd_agent(crowd, 3);
+        stale = !remove_crowd_agent(crowd, 30);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd")))
+};
+ACKEE_REGISTER(CppCrowder);
+
+// Every ABI 1.44 call from gameplay code, like `Crowded` in the Rust probe.
+class CppCrowded : public ackee::Component {
+    ACKEE_COMPONENT(CppCrowded)
+public:
+    ACKEE_PROPERTY(std::int32_t, members) = 0;
+    ACKEE_PROPERTY(std::int32_t, clip) = 0;
+    ACKEE_PROPERTY(float, speed) = 0.0f;
+    ACKEE_PROPERTY(bool, placed) = false;
+    ACKEE_PROPERTY(std::int32_t, added) = 0;
+    ACKEE_PROPERTY(bool, played) = false;
+    ACKEE_PROPERTY(float, strength) = 0.0f;
+    ACKEE_PROPERTY(bool, tuned) = false;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, disabled) = false;
+
+    void play(ackee::Entity crowd) {
+        members = static_cast<std::int32_t>(crowd_member_count(crowd));
+        const ackee::CrowdMember member = crowd_member(crowd, 4).value_or(ackee::CrowdMember{});
+        clip = static_cast<std::int32_t>(member.clip);
+        speed = member.speed;
+        ackee::CrowdMember walker = member;
+        walker.clip = 2;
+        walker.speed = 0.5f;
+        placed = set_crowd_member(crowd, 3, walker);
+        ackee::CrowdMember newcomer = walker;
+        newcomer.position = ackee::Vec3{4.0f, 0.0f, 0.0f};
+        const auto index = add_crowd_member(crowd, newcomer);
+        added = index ? static_cast<std::int32_t>(*index) : -1;
+        played = play_crowd_clip(crowd, 5, "wave", 0.5f, 2.0f);
+        const auto value = post_effect_parameter("vignette", "strength");
+        strength = value ? (*value)[0] : -1.0f;
+        tuned = set_post_effect_parameter("vignette", "strength", {0.7f, 0.0f, 0.0f, 1.0f});
+        missing = !post_effect_parameter("grain", "amount");
+        disabled = enable_post_effect("vignette", false);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play, ackee::params("crowd")))
+};
+ACKEE_REGISTER(CppCrowded);
 
 // Every ABI 1.43 call from gameplay code, like `Rubble` in the Rust probe.
 class CppRubble : public ackee::Component {

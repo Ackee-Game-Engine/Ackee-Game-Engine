@@ -127,31 +127,25 @@ pub fn dlss_libraries() -> Option<Vec<PathBuf>> {
     Some(libraries)
 }
 
-/// What a game with a Steam app id carries for Steam (ADR 0082, ADR 0098): the engine's shim,
-/// `ackee_steam`, from `ACKEE_STEAM_DIR` or beside this executable, and Valve's own library
-/// (`steam_api64.dll`, `libsteam_api.so`) from the SDK `STEAMWORKS_SDK` names. Why not, when
-/// one is missing or the shim is the stub built without the SDK.
+/// The two libraries a packaged game needs for Steam (Phase 44b), from this installation: the
+/// shim, `ackee_steam.dll` (`libackee_steam.so`), from `ACKEE_STEAM_DIR` or beside this
+/// executable, and Valve's `steam_api64.dll` (`libsteam_api.so`) beside the shim or, failing
+/// that, in the Steamworks SDK `STEAMWORKS_SDK` names (`redistributable_bin/win64`,
+/// `redistributable_bin/linux64`). Both or neither: the reason when either is missing.
 ///
-/// Both or neither, as for DLSS: the shim is useless without Valve's library, and Valve's
-/// library has nothing in the game that calls it without the shim.
+/// The shim is built from `crates/ackee_steam` with `STEAMWORKS_SDK` set; Valve's library is a
+/// redistributable of the SDK, which its access agreement lets a developer ship with their
+/// game. Neither is ever in this repository.
 pub fn steam_libraries() -> Result<[PathBuf; 2], String> {
-    let (sdk_dir, valve_name) = match std::env::consts::OS {
-        "windows" => ("win64", "steam_api64.dll"),
-        "linux" => ("linux64", "libsteam_api.so"),
-        other => return Err(format!("the Steam shim is not built for {other}")),
+    let valve = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "steam_api64.dll",
+        ("linux", "x86_64") => "libsteam_api.so",
+        (os, arch) => {
+            return Err(format!(
+                "Steam's libraries are packaged for 64-bit Windows and Linux, not {arch} {os}"
+            ));
+        }
     };
-    let sdk = std::env::var_os("STEAMWORKS_SDK")
-        .filter(|sdk| !sdk.is_empty())
-        .ok_or(
-            "STEAMWORKS_SDK is not set, so there is no Steamworks SDK to take Valve's library from",
-        )?;
-    let valve = PathBuf::from(sdk)
-        .join("redistributable_bin")
-        .join(sdk_dir)
-        .join(valve_name);
-    if !valve.is_file() {
-        return Err(format!("no `{}` in the Steamworks SDK", valve.display()));
-    }
     let dir = match std::env::var_os("ACKEE_STEAM_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => std::env::current_exe()
@@ -160,33 +154,38 @@ pub fn steam_libraries() -> Result<[PathBuf; 2], String> {
             .ok_or("this executable has no directory")?
             .to_path_buf(),
     };
-    let shim = dir.join(format!(
-        "{}ackee_steam{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
-    let bytes = std::fs::read(&shim).map_err(|_| {
-        format!(
-            "no `{}`; build it with `cargo build --release -p ackee_steam` with STEAMWORKS_SDK set",
-            shim.display()
-        )
-    })?;
-    if !names_library(&bytes, valve_name) {
+    let shim = dir.join(ackee_engine::platform_services::steam_library_name());
+    if !shim.is_file() {
         return Err(format!(
-            "`{}` is the stub built without the Steamworks SDK; rebuild it with STEAMWORKS_SDK set",
+            "there is no {} (build it with STEAMWORKS_SDK set: `cargo build -p ackee_steam`)",
             shim.display()
         ));
     }
-    Ok([shim, valve])
-}
-
-/// Whether a library's bytes name `library`: the shim built against the SDK imports Valve's
-/// library by name (an import, or a `DT_NEEDED` entry), and the stub names nothing of Valve's.
-fn names_library(bytes: &[u8], library: &str) -> bool {
-    let needle = library.as_bytes();
-    bytes
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
+    let beside = dir.join(valve);
+    if beside.is_file() {
+        return Ok([shim, beside]);
+    }
+    let platform = if valve.ends_with(".dll") {
+        "win64"
+    } else {
+        "linux64"
+    };
+    let sdk = std::env::var_os("STEAMWORKS_SDK")
+        .filter(|sdk| !sdk.is_empty())
+        .map(|sdk| {
+            PathBuf::from(sdk)
+                .join("redistributable_bin")
+                .join(platform)
+                .join(valve)
+        });
+    match sdk {
+        Some(library) if library.is_file() => Ok([shim, library]),
+        Some(library) => Err(format!("there is no {}", library.display())),
+        None => Err(format!(
+            "there is no {valve} beside {} and STEAMWORKS_SDK is not set",
+            shim.display()
+        )),
+    }
 }
 
 pub use ackee_project::normalize;
@@ -194,21 +193,4 @@ pub use ackee_project::normalize;
 /// Path with forward slashes, for embedding in TOML and CMake files.
 pub fn forward_slashes(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_shim_built_against_the_sdk_is_told_from_the_stub() {
-        let real = b"MZ...KERNEL32.dll\0STEAM_API64.dll\0VCRUNTIME140.dll";
-        let stub = b"MZ...KERNEL32.dll\0VCRUNTIME140.dll\0set STEAMWORKS_SDK";
-        assert!(names_library(real, "steam_api64.dll"));
-        assert!(!names_library(stub, "steam_api64.dll"));
-        assert!(names_library(
-            b"\x7fELF...libsteam_api.so\0",
-            "libsteam_api.so"
-        ));
-    }
 }

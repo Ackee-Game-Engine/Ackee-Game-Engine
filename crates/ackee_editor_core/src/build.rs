@@ -25,8 +25,13 @@ pub struct BuildJob {
 
 impl BuildJob {
     /// Starts `command`, forwarding its stdout and stderr lines.
+    ///
+    /// The lines are read as text -- the editor's output, and the diagnostics the MCP server
+    /// picks file and line out of -- so colour is switched off whatever the environment asks
+    /// for: `CARGO_TERM_COLOR=always` (GitHub's CI sets it) would wrap every path in escape codes.
     pub fn spawn(mut command: Command) -> std::io::Result<Self> {
         let mut child = command
+            .env("CARGO_TERM_COLOR", "never")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null())

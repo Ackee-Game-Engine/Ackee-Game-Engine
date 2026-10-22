@@ -57,6 +57,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry
         header(ui, tab, registry);
         naming_prompt(ui, tab, registry);
         sections(ui, tab);
+        declarations(ui, tab);
         signature(ui, tab);
         state_machines(ui, tab);
         behaviour_tree(ui, editor, tab);
@@ -316,6 +317,176 @@ fn sections(ui: &mut egui::Ui, tab: &mut GraphTab) {
             });
         },
     );
+}
+
+/// A component's declared events (Phase 37f), and a `Types` asset's structs and enums (37g):
+/// each renamed, its parameters, fields or values edited as a line of text, and removed; an
+/// event's Emit node added to the open graph.
+fn declarations(ui: &mut egui::Ui, tab: &mut GraphTab) {
+    use ackee_editor_core::graph_editor::{
+        enum_values_text, fields_text, text_enum_values, text_fields,
+    };
+    use ackee_engine::graph::GraphKind;
+    let asset = tab.doc.asset().clone();
+    match asset.kind {
+        GraphKind::Component => widgets::card(
+            ui,
+            "Events",
+            Icon::Bell,
+            theme::GRAPH,
+            "Events",
+            None,
+            |_| {},
+            |ui| {
+                ui.weak("Events this component raises, which other graphs, C++ and Rust hear.");
+                for event in &asset.events {
+                    let name = event.name.clone();
+                    ui.horizontal(|ui| {
+                        if let Some(new) = text_field(ui, tab, &format!("event name {name}"), &name)
+                        {
+                            let result = tab.doc.rename_event(&name, new.trim());
+                            tab.report(result, "Renamed the event");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Parameters");
+                        let key = format!("event params {name}");
+                        if let Some(text) = text_field(ui, tab, &key, &fields_text(&event.params)) {
+                            let result = text_fields(&text)
+                                .and_then(|params| tab.doc.set_event_params(&name, params));
+                            tab.report(result, "Changed the parameters");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("Emit")
+                            .on_hover_text("Add a node that raises this event to the open graph")
+                            .clicked()
+                        {
+                            let section = tab.section.clone();
+                            let center = tab.rect.center();
+                            let at = (center.to_vec2() - tab.rect.min.to_vec2()) / tab.view.zoom
+                                + tab.view.offset;
+                            let result = tab.doc.add_node(
+                                &section,
+                                &format!("event.Emit.{name}"),
+                                [at.x, at.y],
+                                Default::default(),
+                            );
+                            if let Some(id) = tab.report(result, "Added an Emit node") {
+                                tab.selection = [id].into_iter().collect();
+                            }
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            let result = tab.doc.remove_event(&name);
+                            tab.report(result, "Deleted the event");
+                        }
+                    });
+                    ui.separator();
+                }
+                if widgets::button(ui, Some(Icon::Plus), "Event", ButtonKind::Quiet).clicked() {
+                    let taken: Vec<String> = asset.events.iter().map(|e| e.name.clone()).collect();
+                    let result = tab.doc.add_event(&fresh(&taken, "NewEvent"));
+                    tab.report(result, "Added an event");
+                }
+            },
+        ),
+        GraphKind::Types => {
+            let taken: Vec<String> = asset
+                .structs
+                .iter()
+                .map(|s| s.name.clone())
+                .chain(asset.enums.iter().map(|e| e.name.clone()))
+                .collect();
+            widgets::card(
+                ui,
+                "Structs",
+                Icon::Box,
+                theme::GRAPH,
+                "Structs",
+                None,
+                |_| {},
+                |ui| {
+                    for decl in &asset.structs {
+                        let name = decl.name.clone();
+                        ui.horizontal(|ui| {
+                            if let Some(new) =
+                                text_field(ui, tab, &format!("struct name {name}"), &name)
+                            {
+                                let result = tab.doc.rename_type(&name, new.trim());
+                                tab.report(result, "Renamed the struct");
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                let result = tab.doc.remove_type(&name);
+                                tab.report(result, "Deleted the struct");
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Fields");
+                            let key = format!("struct fields {name}");
+                            if let Some(text) =
+                                text_field(ui, tab, &key, &fields_text(&decl.fields))
+                            {
+                                let result = text_fields(&text)
+                                    .and_then(|fields| tab.doc.set_struct_fields(&name, fields));
+                                tab.report(result, "Changed the fields");
+                            }
+                        });
+                        ui.separator();
+                    }
+                    if widgets::button(ui, Some(Icon::Plus), "Struct", ButtonKind::Quiet).clicked()
+                    {
+                        let result = tab.doc.add_struct(&fresh(&taken, "NewStruct"));
+                        tab.report(result, "Added a struct");
+                    }
+                },
+            );
+            widgets::card(
+                ui,
+                "Enums",
+                Icon::Box,
+                theme::GRAPH,
+                "Enums",
+                None,
+                |_| {},
+                |ui| {
+                    ui.weak("Values as `Name = number`; the numbers are what saves and the network keep.");
+                    for decl in &asset.enums {
+                        let name = decl.name.clone();
+                        ui.horizontal(|ui| {
+                            if let Some(new) =
+                                text_field(ui, tab, &format!("enum name {name}"), &name)
+                            {
+                                let result = tab.doc.rename_type(&name, new.trim());
+                                tab.report(result, "Renamed the enum");
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                let result = tab.doc.remove_type(&name);
+                                tab.report(result, "Deleted the enum");
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Values");
+                            let key = format!("enum values {name}");
+                            if let Some(text) =
+                                text_field(ui, tab, &key, &enum_values_text(&decl.values))
+                            {
+                                let result = text_enum_values(&text)
+                                    .and_then(|values| tab.doc.set_enum_values(&name, values));
+                                tab.report(result, "Changed the values");
+                            }
+                        });
+                        ui.separator();
+                    }
+                    if widgets::button(ui, Some(Icon::Plus), "Enum", ButtonKind::Quiet).clicked() {
+                        let result = tab.doc.add_enum(&fresh(&taken, "NewEnum"));
+                        tab.report(result, "Added an enum");
+                    }
+                },
+            );
+        }
+        _ => {}
+    }
 }
 
 /// Parameters as one line of text: `name: type, name: type`.
@@ -898,7 +1069,7 @@ fn variables(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registr
                                 tab,
                                 &format!("default {name}"),
                                 ty.as_ref(),
-                                &name,
+                                None,
                                 variable.default.as_ref(),
                                 variable.range,
                                 variable.step,
@@ -986,16 +1157,17 @@ fn variables(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registr
 }
 
 /// A typed editor for a literal of `ty` (Phase 38b): a checkbox, number fields (refusing a
-/// value outside `range` rather than clamping it), vector fields, a rotation in degrees, a
-/// colour picker, an enum's names or the asset files of the pin's kind. Returns the new
-/// literal when it changed; text and unknown types keep the RON text field.
+/// value outside `range`, or outside what an integer type holds, rather than clamping it),
+/// vector fields, a rotation in degrees, a colour picker, an enum's names or the asset files of
+/// the type the pin's node loads. Returns the new literal when it changed; text and unknown
+/// types keep the RON text field.
 #[allow(clippy::too_many_arguments)]
 fn typed_value(
     ui: &mut egui::Ui,
     tab: &mut GraphTab,
     key: &str,
     ty: Option<&ackee_engine::reflect::TypeDesc>,
-    pin: &str,
+    asset_type: Option<ackee_engine::graph::AssetType>,
     current: Option<&PropertyLiteral>,
     range: Option<(f64, f64)>,
     step: Option<f64>,
@@ -1015,14 +1187,14 @@ fn typed_value(
         _ => vec![0.0; n],
     };
     let speed = step.unwrap_or(0.05);
-    match pin_values::editor_for(ty, pin) {
+    match pin_values::editor_for(ty, asset_type) {
         PinEditor::Checkbox => {
             let mut on = matches!(current, Some(PropertyLiteral::Bool(true)));
             ui.checkbox(&mut on, "")
                 .changed()
                 .then_some(Ok(Some(PropertyLiteral::Bool(on))))
         }
-        PinEditor::Number { integer } => {
+        PinEditor::Number { integer, bounds } => {
             let mut value = number_of(current);
             let field = egui::DragValue::new(&mut value).speed(if integer { 1.0 } else { speed });
             let field = if integer {
@@ -1030,9 +1202,16 @@ fn typed_value(
             } else {
                 field
             };
-            ui.add(field)
+            // An unsigned pin says so beside its field; a value it can't hold is refused with
+            // the reason, not clamped.
+            let unsigned = bounds.is_some_and(|(min, _)| min == 0.0);
+            let response = ui.add(field);
+            if unsigned {
+                ui.weak("≥ 0");
+            }
+            response
                 .changed()
-                .then(|| pin_values::number(value, integer, range).map(Some))
+                .then(|| pin_values::typed_number(value, ty, range).map(Some))
         }
         PinEditor::Vector(n) => {
             let mut values = vector_of(current, n);
@@ -1075,20 +1254,25 @@ fn typed_value(
                 });
             (choice != selected).then(|| pin_values::enum_value(&names, &choice).map(Some))
         }
-        PinEditor::Asset(extensions) => {
+        PinEditor::Asset(asset_type) => {
             let selected = match current {
                 Some(PropertyLiteral::Text(path)) => path.clone(),
                 _ => String::new(),
             };
             let mut choice = selected.clone();
-            egui::ComboBox::from_id_salt(key)
+            let response = egui::ComboBox::from_id_salt(key)
                 .selected_text(if choice.is_empty() { "(none)" } else { &choice })
                 .show_ui(ui, |ui| {
-                    for path in pin_values::assets_under(assets, &extensions) {
+                    for path in pin_values::assets_of(assets, asset_type) {
                         ui.selectable_value(&mut choice, path.clone(), &path);
                     }
                 });
-            (choice != selected).then(|| pin_values::asset(&choice, &extensions).map(Some))
+            if let Some(asset_type) = asset_type {
+                response
+                    .response
+                    .on_hover_text(format!("A {} file", asset_type.label()));
+            }
+            (choice != selected).then(|| pin_values::asset(assets, &choice, asset_type).map(Some))
         }
         PinEditor::Entity => {
             ui.weak("none")
@@ -1160,12 +1344,12 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry:
                 .find(|(s, _)| s == &section)
                 .map(|(_, b)| b);
             if let (Some(def), Some(body)) = (&def, body) {
-                let inputs: Vec<_> = def
-                    .pins
-                    .iter()
+                // A split struct input shows a value for each field (Phase 38c).
+                let inputs: Vec<_> = ackee_editor_core::graph_arrange::shown_pins(&node, def)
+                    .0
+                    .into_iter()
                     .filter(|p| p.dir == PinDir::In && !p.kind.is_exec())
                     .filter(|p| body.links_to(id, &p.name).next().is_none())
-                    .cloned()
                     .collect();
                 if !inputs.is_empty() {
                     ui.label("Pin values");
@@ -1192,7 +1376,7 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry:
                             tab,
                             &format!("pin {id} {}", pin.name),
                             ty,
-                            &pin.name,
+                            pin.asset,
                             node.pins.get(&pin.name),
                             range,
                             step,
@@ -1209,14 +1393,50 @@ fn details(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry:
             if !node.settings.is_empty() {
                 ui.label("Settings");
             }
+            // A custom event's name and parameters as a signature is written (Phase 38).
+            let custom = tab.doc.custom_event(&section, id);
+            if let Some((event, params)) = &custom {
+                use ackee_editor_core::graph_editor::{fields_text, text_fields};
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    if let Some(text) = text_field(ui, tab, &format!("custom name {id}"), event) {
+                        let result = tab.doc.set_custom_event(&section, id, text.trim(), params);
+                        tab.report(result, "Renamed the event");
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Parameters");
+                    let key = format!("custom params {id}");
+                    if let Some(text) = text_field(ui, tab, &key, &fields_text(params)) {
+                        let result = text_fields(&text).and_then(|params| {
+                            tab.doc.set_custom_event(&section, id, event, &params)
+                        });
+                        tab.report(result, "Changed the parameters");
+                    }
+                });
+            }
             for (setting, value) in &node.settings {
+                if custom.is_some() && matches!(setting.as_str(), "name" | "params") {
+                    continue;
+                }
                 ui.horizontal(|ui| {
                     ui.label(setting);
-                    let current = literal_to_text(Some(value));
+                    // Text settings (a handler's name, an action's) are edited as they read,
+                    // without the quotes their RON has.
+                    let plain = matches!(value, PropertyLiteral::Text(_));
+                    let current = match value {
+                        PropertyLiteral::Text(text) => text.clone(),
+                        other => literal_to_text(Some(other)),
+                    };
                     if let Some(text) =
                         text_field(ui, tab, &format!("setting {id} {setting}"), &current)
                     {
-                        let result = text_to_literal(&text)
+                        let value = if plain {
+                            Ok(Some(PropertyLiteral::Text(text)))
+                        } else {
+                            text_to_literal(&text)
+                        };
+                        let result = value
                             .and_then(|value| tab.doc.set_setting(&section, id, setting, value));
                         tab.report(result, "Changed a setting");
                     }

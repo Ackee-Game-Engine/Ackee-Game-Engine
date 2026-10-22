@@ -4,9 +4,10 @@
 //!
 //! The driving is the engine's: the buggy's `vehicle` section is solved in the physics step.
 //! This module hands it the player's throttle, steering and handbrake each fixed step, draws
-//! its wheels where the physics puts them, follows it with the camera, and gives it Phase 40's
-//! sounds: the engine with the revs, the tyres with the speed, a skid when they slide and a
-//! thump when it lands.
+//! its wheels where the physics puts them, follows it with the camera, and gives it its
+//! sounds: an engine synthesized from the revs and the throttle (Phase 64's `engine.synth.ron`,
+//! with a backfire at each change of gear), Phase 40's tyres with the speed, a skid when they
+//! slide and a thump when it lands.
 //!
 //! Both languages must produce the same numbers frame for frame (the parity run compares
 //! them), so the code does the same arithmetic in the same order and keeps every value that
@@ -16,9 +17,6 @@ use ackee::prelude::*;
 
 /// Seconds off the ground that make the next touch a landing.
 const AIRBORNE: f32 = 0.25;
-/// The engine's revs, for its sound's volume.
-const IDLE_RPM: f32 = 900.0;
-const MAX_RPM: f32 = 6500.0;
 /// How each sound is heard: from a couple of metres to most of a valley.
 const NEAR: f32 = 2.0;
 const FAR: f32 = 80.0;
@@ -39,7 +37,10 @@ pub struct Buggy {
     air: f32,
     #[property]
     started: bool,
-    engine: Sound,
+    /// The gear last tick, for the backfire at a change.
+    #[property]
+    gear: i32,
+    engine: SynthHandle,
     rolling: Sound,
     skid: Sound,
 }
@@ -64,10 +65,13 @@ impl Behaviour for Buggy {
         let at = ctx.transform().translation;
         if !self.started {
             self.started = true;
-            self.engine = ctx.play_sound_at("sounds/engine.flac", at, 0.3, spatial(true));
+            self.engine = ctx
+                .play_synth_at("engine.synth.ron", at, 0.8)
+                .unwrap_or_default();
+            self.gear = state.gear;
             self.rolling = ctx.play_sound_at("sounds/tyres_roll.flac", at, 0.0, spatial(true));
             self.skid = ctx.play_sound_at("sounds/tyres_skid.flac", at, 0.0, spatial(true));
-            for sound in [self.engine, self.rolling, self.skid] {
+            for sound in [self.rolling, self.skid] {
                 ctx.attach_sound(sound, me);
             }
         }
@@ -94,10 +98,17 @@ impl Behaviour for Buggy {
             }
         }
 
-        // The engine with the revs; the tyres with the speed while on the ground, and a skid
-        // while any slides.
-        let revs = ((state.rpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM)).clamp(0.0, 1.0);
-        ctx.set_loop_volume(self.engine, 0.3 + 0.5 * revs);
+        // The engine, synthesized from the revs and the throttle where the buggy is, with a
+        // backfire when the gear changes; the tyres with the speed while on the ground, and a
+        // skid while any slides.
+        ctx.set_synth_position(self.engine, at);
+        ctx.set_synth_parameter(self.engine, "rpm", state.rpm);
+        ctx.set_synth_parameter(self.engine, "throttle", ctx.axis("Throttle").abs());
+        if state.gear != self.gear {
+            self.gear = state.gear;
+            ctx.fire_synth_trigger(self.engine, "backfire");
+            ctx.set_global("backfires", ctx.global("backfires") + 1.0);
+        }
         let grounded = state.wheels_on_ground > 0;
         let roll = if grounded {
             (state.speed.abs() / 25.0).min(1.0) * 0.6

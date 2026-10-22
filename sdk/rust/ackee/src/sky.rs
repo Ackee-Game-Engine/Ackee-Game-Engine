@@ -54,3 +54,28 @@ impl Context<'_> {
         }
     }
 }
+
+impl Context<'_> {
+    /// Whether the host has the ABI 1.49 sky calls: the image's weight and the night.
+    pub fn has_sky_night(&self) -> bool {
+        self.api().abi_minor >= ACKEE_SKY_NIGHT_MINOR
+    }
+
+    /// How much of the scene's sky image shows under the computed sky, 0 to 1, from the end of
+    /// the frame (a render volume may still override it).
+    pub fn sky_image_weight(&mut self, weight: f32) {
+        if self.has_sky_night() {
+            // SAFETY: plain values.
+            unsafe { (self.api().sky_image_weight)(self.raw.host, weight) };
+        }
+    }
+
+    /// The night over the computed sky, from the end of the frame: the Milky Way's brightness
+    /// (0 to 4, 0 for none) and whether the moon is lit by its phase rather than drawn flat.
+    pub fn sky_night(&mut self, milky_way: f32, moon_phase: bool) {
+        if self.has_sky_night() {
+            // SAFETY: plain values.
+            unsafe { (self.api().sky_night_set)(self.raw.host, milky_way, moon_phase) };
+        }
+    }
+}

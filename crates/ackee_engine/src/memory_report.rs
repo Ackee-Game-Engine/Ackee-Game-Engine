@@ -10,12 +10,85 @@ use ackee_core::memory::{self, MemoryReport, Tag};
 use ackee_ecs::World;
 use ackee_render::{GpuMemoryReport, Renderer};
 
-/// The tags the engine counts its own allocations under.
+/// The tags the engine counts its own allocations under. Every scheduled system runs under
+/// its subsystem's ([`subsystem_tag`]), and the task pool carries a system's tag to its
+/// parallel work, so little lands in `untagged`.
 pub static ASSETS: Tag = Tag::new("assets");
 pub static PHYSICS: Tag = Tag::new("physics");
 pub static SCRIPTS: Tag = Tag::new("scripts");
 pub static RENDER: Tag = Tag::new("render");
 pub static AI: Tag = Tag::new("ai");
+pub static ANIMATION: Tag = Tag::new("animation");
+pub static AUDIO: Tag = Tag::new("audio");
+pub static EFFECTS: Tag = Tag::new("effects");
+pub static WORLD: Tag = Tag::new("world");
+pub static STREAMING: Tag = Tag::new("streaming");
+pub static NETWORK: Tag = Tag::new("network");
+pub static UI: Tag = Tag::new("ui");
+pub static INPUT: Tag = Tag::new("input");
+/// Scheduled work no other subsystem claims: transforms, interpolation, unlabelled systems.
+pub static ENGINE: Tag = Tag::new("engine");
+
+/// The tag a scheduled system's allocations are counted under, from its label: what the
+/// Profiler's CPU table groups a frame's allocations by.
+pub fn subsystem_tag(label: &str) -> &'static Tag {
+    let label = label.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| label.contains(w));
+    if has(&["net ", "net_", "relay", "replication", "platform services"]) {
+        &NETWORK
+    } else if has(&["input"]) {
+        &INPUT
+    } else if has(&[
+        "streaming",
+        "preload",
+        "scene change",
+        "hot reload",
+        "asset",
+    ]) {
+        &STREAMING
+    } else if has(&["script", "gameplay", "engine requests", "sequences"]) {
+        &SCRIPTS
+    } else if has(&["behaviour", "perception", "navigation", "crowd agents"]) {
+        &AI
+    } else if has(&[
+        "physics",
+        "ragdoll",
+        "destruction",
+        "collider",
+        "character",
+        "soft bod",
+    ]) {
+        &PHYSICS
+    } else if has(&["animation", "faces", "rigs", "sockets", "full body", "ik"]) {
+        &ANIMATION
+    } else if has(&[
+        "audio", "sound", "ambience", "reverb", "music", "synth", "voice",
+    ]) {
+        &AUDIO
+    } else if has(&[
+        "particle", "trails", "hair", "cloth", "vat", "crowds", "decal", "lens",
+    ]) {
+        &EFFECTS
+    } else if has(&[
+        "weather",
+        "lightning",
+        "wind",
+        "surface",
+        "water",
+        "sun and moon",
+        "sky",
+        "foliage",
+        "probe",
+        "render volumes",
+        "opacity micromaps",
+    ]) {
+        &WORLD
+    } else if has(&["ui ", "ui_", "overlay", "privacy", "caption", "accessib"]) {
+        &UI
+    } else {
+        &ENGINE
+    }
+}
 
 /// One asset's share of video memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +173,31 @@ impl MemorySnapshot {
             out += ",\n  \"gpu\": {\n";
             for (kind, bytes) in gpu.kinds() {
                 out += &format!("    {:?}: {bytes},\n", kind.replace(' ', "_"));
+            }
+            // Every allocation of the GPU allocator by kind, and the driver's figures (47b).
+            if let Some(allocator) = &gpu.allocator {
+                let kinds: Vec<String> = allocator
+                    .kinds
+                    .iter()
+                    .map(|k| {
+                        format!(
+                            "      {{ \"kind\": {:?}, \"bytes\": {}, \"allocations\": {} }}",
+                            k.kind, k.bytes, k.allocations
+                        )
+                    })
+                    .collect();
+                out += &format!(
+                    "    \"allocator\": {{ \"allocated_bytes\": {}, \"reserved_bytes\": {}, \"kinds\": [\n{}\n    ] }},\n",
+                    allocator.allocated,
+                    allocator.reserved,
+                    kinds.join(",\n")
+                );
+            }
+            if let Some(device) = &gpu.device {
+                out += &format!(
+                    "    \"device\": {{ \"local_budget_bytes\": {}, \"local_usage_bytes\": {}, \"non_local_usage_bytes\": {}, \"source\": {:?} }},\n",
+                    device.local_budget, device.local_usage, device.non_local_usage, device.source
+                );
             }
             let s = &gpu.streaming;
             out += &format!(

@@ -650,6 +650,12 @@ impl MeshletRenderer {
         })
     }
 
+    /// Whether a frame has filled the pyramid, so what reads it reads depth rather than the
+    /// stand-in's zeros.
+    pub fn pyramid_filled(&self) -> bool {
+        self.pyramid.as_ref().is_some_and(|p| p.filled)
+    }
+
     /// The pyramid's texture, or the 1x1 stand-in, so a bind group has the same shape whether
     /// there is a pyramid or not.
     pub fn pyramid_or_empty(&self) -> &wgpu::TextureView {

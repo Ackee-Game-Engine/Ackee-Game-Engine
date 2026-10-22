@@ -3,10 +3,9 @@
 //! Like `probe_abi_1_42` and the older probes, it deliberately doesn't use the SDK or
 //! `ackee_script_api`: what a 1.43 module knows is frozen here and must never change. It knows
 //! the API table as 1.43 laid it out — 3,016 bytes on a 64-bit target, ending with destruction
-//! and soft bodies — and reads only inside that; it describes itself as ABI 1.43
-//! with the 1.3 extension pointer left null (so no test table). A newer host must load it,
-//! hand it a table at least that long, and answer the 1.43 calls where 1.43 put them
-//! (ADR 0001, ADR 0011).
+//! and soft bodies — and reads only inside that; it describes itself as ABI 1.43 with the 1.3
+//! extension pointer left null (so no test table). A newer host must load it, hand it a table
+//! at least that long, and answer the 1.43 calls where 1.43 put them (ADR 0001, ADR 0011).
 #![expect(
     unsafe_code,
     reason = "a module written by hand against ABI 1.43, as a module built then would be"
@@ -60,7 +59,7 @@ struct ApiPrefix {
 /// `vehicle_state`, 1.33's `sky_set`, 1.34's `terrain_scatter_near`, 1.35's `in_water`, 1.36's
 /// `season_get`, 1.37's `tag_has`, 1.38's `world_origin_get`, 1.39's `body2d_velocity`, 1.40's
 /// `locale_get`, 1.41's `player_count`, 1.42's `net_reconnecting` and 1.43's
-/// `soft_body_volume`.
+/// `soft_body_set_compliance`.
 const API_1_43_SIZE: usize = 3016;
 const COMPONENT_HAS: usize = 1616;
 /// ABI 1.26's `audio_bus_volume_get`, the second of its entries.
@@ -101,8 +100,8 @@ const LOCALE_GET: usize = 2696;
 const PLAYER_COUNT: usize = 2736;
 /// ABI 1.42's `net_reconnecting`, the last of its entries.
 const NET_RECONNECTING: usize = 2944;
-/// ABI 1.43's `soft_body_volume`, the seventh of its entries.
-const SOFT_BODY_VOLUME: usize = 3000;
+/// ABI 1.43's `soft_body_set_compliance`, the last of its entries.
+const SOFT_BODY_SET_COMPLIANCE: usize = 3008;
 
 /// `AckeeStr`.
 #[repr(C)]
@@ -215,8 +214,8 @@ struct Keeper {
     players: i32,
     /// Whether the host's 1.42 `net_reconnecting` says a session is on its way back: no.
     reconnecting: bool,
-    /// What the host's 1.43 `soft_body_volume` says of an entity that is not a soft body: -1.
-    jelly_volume: f32,
+    /// Whether the host's 1.43 `soft_body_set_compliance` took the keeper for a soft body: no.
+    softened: bool,
 }
 
 unsafe extern "C" fn construct(object: *mut c_void) -> i32 {
@@ -248,7 +247,7 @@ unsafe extern "C" fn construct(object: *mut c_void) -> i32 {
             locale_length: -1,
             players: -1,
             reconnecting: true,
-            jelly_volume: 0.0,
+            softened: true,
         })
     };
     0
@@ -411,9 +410,12 @@ unsafe extern "C" fn on_tick(object: *mut c_void, context: *const Context, _: f3
             let reconnecting: Reconnecting =
                 table.add(NET_RECONNECTING).cast::<Reconnecting>().read();
             this.reconnecting = reconnecting(context.host);
-            type SoftVolume = unsafe extern "C" fn(*mut c_void, Entity) -> f32;
-            let soft_volume: SoftVolume = table.add(SOFT_BODY_VOLUME).cast::<SoftVolume>().read();
-            this.jelly_volume = soft_volume(context.host, context.entity);
+            type Compliance = unsafe extern "C" fn(*mut c_void, Entity, f32, f32) -> bool;
+            let compliance: Compliance = table
+                .add(SOFT_BODY_SET_COMPLIANCE)
+                .cast::<Compliance>()
+                .read();
+            this.softened = compliance(context.host, context.entity, 0.01, 0.0);
         }
     }
     0
@@ -497,11 +499,7 @@ pub unsafe extern "C" fn ackee_module_init(_api: *const c_void) -> *const Module
                     1,
                     std::mem::offset_of!(Keeper, reconnecting),
                 ),
-                field(
-                    c"jelly_volume",
-                    6,
-                    std::mem::offset_of!(Keeper, jelly_volume),
-                ),
+                field(c"softened", 1, std::mem::offset_of!(Keeper, softened)),
             ],
             components: [ComponentInfo {
                 name: c"Keeper".as_ptr(),

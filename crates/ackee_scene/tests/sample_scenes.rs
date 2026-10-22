@@ -28,9 +28,21 @@ fn resolutions() -> String {
     scenes.sort();
     let mut out = String::new();
     for path in scenes {
-        // Input maps, presets and the like are `.ron` too, and are not scenes.
-        let Ok(scene) = SceneFile::load(&path) else {
-            continue;
+        // Input maps, presets and the like are `.ron` too, and are not scenes. A file that
+        // names `entities` is meant to be one, and one that does not parse is a broken sample
+        // (the night market's crowd closed its entity before its components and nothing said
+        // so), not a file to pass over.
+        let scene = match SceneFile::load(&path) {
+            Ok(scene) => scene,
+            Err(error) => {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                assert!(
+                    !text.contains("entities:"),
+                    "{} looks like a scene and does not load: {error}",
+                    path.display()
+                );
+                continue;
+            }
         };
         if scene.entities.is_empty() {
             continue;

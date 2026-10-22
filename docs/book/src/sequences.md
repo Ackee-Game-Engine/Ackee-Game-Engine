@@ -93,6 +93,17 @@ if let Some(intro) = intro && ctx.sequence_time(intro).is_none() { /* it has end
 In a graph, **Play Sequence** waits until the sequence has ended (`Completed`) or fails if it does
 not load; **Start Sequence** starts one without waiting and gives its handle.
 
+An event's function can stop or ask after any playing sequence, its own included. Asked from
+its own sequence's event, `sequence_time` is the time this tick moves the sequence to. A stop
+takes effect at once -- `sequence_time` answers none from then on, and a sequence that stops
+itself fires nothing keyed after that event -- and what it leaves (`Keep` or `Restore`) is put
+in place at the end of that tick.
+
+While a sequence plays, the game report a headless run writes carries its time and every number
+its property tracks key, under `"sequences"` (`"cutscenes/opening.sequence.ron Sun
+DirectionalLight.intensity": 0.35`), so two runs caught part way through a sequence compare by
+what it was doing; outside a sequence the report has no such entry.
+
 ### The Sequencer
 
 The editor's **Sequencer** tab shows a sequence's tracks on a timeline (double-click a
@@ -143,4 +154,6 @@ match ctx.montage_state(me, combo.unwrap()) {
 A montage named by a clip rather than a file plays that clip with the default blends. One played
 into a slot that already has one interrupts it, and the first ends `Interrupted`; a stopped one
 eases out and ends `Stopped`; one that plays to its end ends `Completed`. Its clip's events fire
-as a clip's do. In a graph, **Play Montage** waits for the end and has an `interrupted` output. A graph whose file is reloaded starts again from nothing, and the montages it was playing end without a result.
+as a clip's do. In a graph, **Play Montage** waits for the end and has an `interrupted` output.
+A graph remembers how its last 64 montages ended; asked after an older one, it answers
+`Unknown`. A graph whose file is reloaded starts again from nothing, and the montages it was playing end without a result.

@@ -37,6 +37,15 @@ pub enum Quantize {
     Bar = ACKEE_QUANTIZE_BAR,
 }
 
+/// One of the three bands of a bus's or a sound's equaliser (ABI 1.49).
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EqBand {
+    LowShelf = ACKEE_EQ_LOW_SHELF,
+    Peak = ACKEE_EQ_PEAK,
+    HighShelf = ACKEE_EQ_HIGH_SHELF,
+}
+
 impl Context<'_> {
     /// Whether the host has the ABI 1.27 calls: the mix, sound containers and music.
     pub fn has_heard(&self) -> bool {
@@ -204,6 +213,69 @@ impl Context<'_> {
         if self.has_heard() {
             // SAFETY: no pointers.
             unsafe { (self.api().music_stop)(self.raw.host, at as u32, fade) }
+        }
+    }
+}
+
+impl Context<'_> {
+    /// Whether the engine has the equalisers (ABI 1.49).
+    pub fn has_eq(&self) -> bool {
+        self.api().abi_minor >= ACKEE_EQ_MINOR
+    }
+
+    /// Eases one band of `bus`'s equaliser to `freq_hz` (20 to 20,000), `gain_db` (-24 to 24)
+    /// and `q` (0.1 to 10) over `seconds`; the bus's filters stay as they are. False for a bus
+    /// there isn't, a value that is not finite, and on an older engine.
+    pub fn set_bus_eq(
+        &mut self,
+        bus: impl Into<BusId>,
+        band: EqBand,
+        freq_hz: f32,
+        gain_db: f32,
+        q: f32,
+        seconds: f32,
+    ) -> bool {
+        if !self.has_eq() {
+            return false;
+        }
+        // SAFETY: no pointers.
+        unsafe {
+            (self.api().audio_bus_eq_set)(
+                self.raw.host,
+                bus.into().0,
+                band as u32,
+                freq_hz,
+                gain_db,
+                q,
+                seconds,
+            ) == ACKEE_OK
+        }
+    }
+
+    /// The same for a loop's or a container's voice, under whatever occlusion does to it.
+    pub fn set_sound_eq(
+        &mut self,
+        sound: Sound,
+        band: EqBand,
+        freq_hz: f32,
+        gain_db: f32,
+        q: f32,
+        seconds: f32,
+    ) -> bool {
+        if !self.has_eq() {
+            return false;
+        }
+        // SAFETY: no pointers.
+        unsafe {
+            (self.api().sound_eq_set)(
+                self.raw.host,
+                sound.0,
+                band as u32,
+                freq_hz,
+                gain_db,
+                q,
+                seconds,
+            ) == ACKEE_OK
         }
     }
 }

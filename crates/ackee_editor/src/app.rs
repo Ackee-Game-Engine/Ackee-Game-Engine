@@ -424,6 +424,8 @@ pub struct UiState {
     pub asset: crate::asset::AssetPanel,
     /// The Library tab's searches, results and downloads.
     pub library: crate::library::LibraryPanel,
+    /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
+    pub sky: crate::sky::SkyPanel,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -671,6 +673,7 @@ impl EditorApp {
                 asset_selection: None,
                 asset: Default::default(),
                 library: Default::default(),
+                sky: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -719,6 +722,11 @@ impl EditorApp {
     fn load_preferences(&mut self) {
         if let Some(project) = self.editor.project() {
             self.ui.prefs = crate::prefs::Preferences::load(&project.dir);
+            // Counting from launch: on as soon as the project's preferences say so (an
+            // `--count-memory` run turned it on before anything loaded).
+            if self.ui.prefs.count_memory {
+                ackee_engine::core::memory::set_enabled(true);
+            }
         }
         if let Some(scene) = self.editor.scene_path().map(std::path::Path::to_path_buf) {
             self.ui.prefs.opened(&scene);
@@ -1453,6 +1461,15 @@ impl EditorApp {
             Default::default()
         };
         let (rooms_overlay, room_culling) = (self.ui.rooms_overlay, self.ui.room_culling);
+        // The colour-vision preview (Phase 59e) wins over a game's own setting while it is on;
+        // off, editing shows the scene as it is and play shows what the game's setting asks.
+        let vision_preview = match self.ui.show.color_vision {
+            0 if editing => Some(ackee_engine::render::color_vision::ColorVision::Normal),
+            0 => None,
+            value => Some(
+                ackee_engine::render::color_vision::ColorVision::from_setting(f64::from(value)),
+            ),
+        };
         let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
@@ -1465,6 +1482,12 @@ impl EditorApp {
                 renderer.draw_debug_lines(ackee_engine::render::rooms::debug_lines(world, &report));
             }
             renderer.set_hidden(hidden);
+            if let Some(vision) = vision_preview {
+                renderer.set_color_vision(vision.matrix(
+                    ackee_engine::render::color_vision::VisionFilter::Simulate,
+                    1.0,
+                ));
+            }
             renderer.set_orthographic(if game_view { None } else { orthographic });
             renderer.set_debug_view(debug_view);
             if game_view {
@@ -2233,6 +2256,21 @@ impl EditorApp {
             {
                 self.bake_lighting();
             }
+            if ui
+                .button("Capture Reflections")
+                .on_hover_text(
+                    "Draw the scene from each reflection probe that names a captured file into \
+                     its cube: what the Downlevel tier lights a room inside the probe's box from",
+                )
+                .clicked()
+                && let Some(lines) = self.ui.report(self.editor.capture_reflections())
+            {
+                for line in &lines {
+                    self.ui.log.push(format!("[capture] {line}"));
+                }
+                self.ui
+                    .notify(format!("Captured {} reflection probes", lines.len()));
+            }
             ui.add_enabled(
                 !baking,
                 egui::Checkbox::new(&mut self.ui.bake_on_gpu, "Bake Lighting on the GPU"),
@@ -2264,7 +2302,7 @@ impl EditorApp {
             if ui
                 .add_enabled(!baking, egui::Button::new("Bake from Dynamic GI"))
                 .on_hover_text(
-                    "Fill the scene's light probe volumes from the probes the viewport is                      already tracing, so WebGL2-class GPUs see the same light",
+                    "Fill the scene's light probe volumes from the probes the viewport is already tracing, so WebGL2-class GPUs see the same light",
                 )
                 .clicked()
             {

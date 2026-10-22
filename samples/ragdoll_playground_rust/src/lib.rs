@@ -8,7 +8,9 @@
 //! themselves after a while. A rope bridge of revolute joints carries a crate, a prismatic
 //! elevator rides up and down on a motor, and a cannon fires small fast balls at a thin screen
 //! that continuous collision detection keeps them from passing. In the far corner a wall is
-//! struck once and breaks (Phase 62), and a soft crate drops, squashes and is tossed.
+//! struck once and breaks (Phase 62), and a soft crate drops, squashes and is tossed. Across
+//! the floor a crowd of robots drawn from vertex animation textures starts waving, and the
+//! dusk post effect deepens (Phase 63).
 //!
 //! The aim uses sines and cosines rather than quaternion rotation so the C++ and Rust versions
 //! compute the same bits.
@@ -356,9 +358,54 @@ impl Behaviour for Jelly {
     }
 }
 
+/// A crowd of robots drawn from vertex animation textures (Phase 63): `at` seconds in, every
+/// member starts waving, a tenth of a second after the one before, and the dusk post effect
+/// deepens. Reports the crowd's size and the effect's strength as read back.
+#[derive(Component, Debug)]
+pub struct Spectators {
+    #[property]
+    at: f32,
+    #[property]
+    dusk: f32,
+    #[property]
+    elapsed: f32,
+    #[property]
+    cheered: bool,
+}
+
+impl Default for Spectators {
+    fn default() -> Self {
+        Self {
+            at: 3.0,
+            dusk: 0.6,
+            elapsed: 0.0,
+            cheered: false,
+        }
+    }
+}
+
+impl Behaviour for Spectators {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        self.elapsed += dt;
+        let me = ctx.entity();
+        let members = ctx.crowd_member_count(me);
+        ctx.set_global("crowd_members", f64::from(members));
+        if !self.cheered && self.elapsed >= self.at {
+            self.cheered = true;
+            for member in 0..members {
+                ctx.play_crowd_clip(me, member, "Wave", member as f32 * 0.1, 1.0);
+            }
+            ctx.set_post_effect_parameter("dusk", "strength", [self.dusk, 0.0, 0.0, 0.0]);
+        }
+        if let Some(strength) = ctx.post_effect_parameter("dusk", "strength") {
+            ctx.set_global("dusk", f64::from((strength[0] * 100.0).round()));
+        }
+    }
+}
+
 ackee::module!(
     "ragdoll_playground_rust",
-    [Shooter, Dummy, Elevator, Cannon, Wrecker, Jelly]
+    [Shooter, Dummy, Elevator, Cannon, Wrecker, Jelly, Spectators]
 );
 
 #[cfg(test)]

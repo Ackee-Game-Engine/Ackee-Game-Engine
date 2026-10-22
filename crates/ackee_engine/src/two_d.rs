@@ -2,9 +2,10 @@
 //! skeletons, from their scene sections to what the renderer and physics see.
 //!
 //! - A tilemap entity keeps its map and tile set ([`Tilemap2d`]) and is drawn by its
-//!   [`TilemapRender`], rebuilt when its tiles change or an animated tile turns a frame. Its
-//!   collision layers' solid tiles become one set of chains: 2D physics' static colliders and
-//!   2D lights' occluders.
+//!   [`TilemapRender`]: when its tiles change, only the chunks that changed are drawn again
+//!   (its [`TilemapDrawCache`] keeps what each chunk was drawn from), and when an animated
+//!   tile turns a frame, only the quads that show it change. Its collision layers' solid
+//!   tiles become one set of chains: 2D physics' static colliders and 2D lights' occluders.
 //! - `environment.physics_2d` gives the scene a [`Physics2d`], stepped on the fixed tick
 //!   after gameplay's frameworks, the same way 3D physics is.
 //! - `environment.ambient_2d` lights sprites with [`Light2d`]s.
@@ -21,8 +22,9 @@ pub use ackee_physics2d::{Character2d, Collider2d, Joint2d, Layers2d, Physics2d,
 use ackee_render::GpuTexture;
 use ackee_render::Sprite;
 pub use ackee_render::two_d::{
-    Ambient2d, Light2d, NineSliceSprite, Occluder2d, Skeleton2d, TileChunkRender, TileLayerRender,
-    TileQuad, Tilemap2d, TilemapRender, affine_transform, pose_skeleton,
+    Ambient2d, Light2d, NineSliceSprite, Occluder2d, Redraw, Skeleton2d, TileChunkRender,
+    TileLayerRender, TileQuad, Tilemap2d, TilemapDrawCache, TilemapRender, affine_transform,
+    pose_skeleton,
 };
 use ackee_scene::Transform;
 use ackee_scene::format::{EntityDesc, EnvironmentDesc};
@@ -125,6 +127,7 @@ pub fn spawn_sections(
                 size: canvas.size,
                 units: canvas.units,
                 billboard: canvas.billboard,
+                depth_test: canvas.depth_test,
                 commands: Vec::new(),
             },
         );
@@ -227,7 +230,8 @@ pub fn spawn_sections(
 }
 
 /// Every frame: tilemaps whose tiles changed or whose animated tiles turned are drawn again,
-/// and skeletons advance and pose their sprites.
+/// only as much as changed ([`Tilemap2d::redraw`]), and skeletons advance and pose their
+/// sprites.
 pub fn update_2d(world: &mut World) {
     let seconds = world
         .resource::<ackee_core::Time>()
@@ -240,19 +244,33 @@ pub fn update_2d(world: &mut World) {
         .map(|(e, _)| e)
         .collect();
     for entity in maps {
+        let Some(state) = world.get::<Tilemap2d>(entity) else {
+            continue;
+        };
+        let drawn = world.get::<TilemapRender>(entity).is_some();
+        if drawn && !state.changed() && state.frames_at(seconds) == state.shown {
+            continue;
+        }
+        // The drawing and its cache come out of the entity while the map brings them up to
+        // date; a map without a drawing starts from nothing.
+        let mut render = world
+            .get_mut::<TilemapRender>(entity)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let mut cache = match drawn {
+            true => world
+                .get_mut::<TilemapDrawCache>(entity)
+                .map(std::mem::take)
+                .unwrap_or_default(),
+            false => TilemapDrawCache::default(),
+        };
         let Some(state) = world.get_mut::<Tilemap2d>(entity) else {
             continue;
         };
-        let frames = state.frames_at(seconds);
-        if !state.dirty && frames == state.shown {
-            continue;
-        }
-        let rebuilt_outline = state.dirty;
-        state.shown = frames;
-        state.dirty = false;
-        let render = state.render(seconds);
-        let outlines = rebuilt_outline.then(|| state.outlines());
+        let done = state.redraw(&mut render, &mut cache, seconds);
+        let outlines = done.tiles_changed.then(|| state.outlines());
         let _ = world.insert(entity, render);
+        let _ = world.insert(entity, cache);
         if let Some(outlines) = outlines {
             let segments = ackee_2d::light::segments_of(&outlines);
             let _ = world.insert(entity, Occluder2d { segments });

@@ -25,7 +25,7 @@ use crate::rpc::RateLimiter;
 use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEvent};
 
 /// The version of everything on the wire. Bumped when a message changes shape.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// How long a server waits for a client's hello.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -355,7 +355,69 @@ pub struct NetServer {
     /// Clients this side dropped: they lose their seat rather than keep it.
     dropped: std::collections::HashSet<PeerId>,
     /// Where rejoin tokens come from.
-    tokens: u64,
+    tokens: TokenSource,
+}
+
+/// Where a server's rejoin tokens come from: a secret key drawn once from the operating
+/// system's random source, and a count, put through HMAC-SHA-256. One token says nothing about
+/// the next, or about any other server's, so a client that knows its own token and the ids the
+/// migration plan names cannot work out another player's and take their seat.
+///
+/// Tokens are outside the simulation: nothing a game does or reports depends on one, so a run
+/// replays the same whatever its tokens were.
+struct TokenSource {
+    key: [u8; 32],
+    count: u64,
+}
+
+impl fmt::Debug for TokenSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The key stays out of logs.
+        f.debug_struct("TokenSource")
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TokenSource {
+    fn new() -> Self {
+        Self {
+            key: Self::secret_key(),
+            count: 0,
+        }
+    }
+
+    /// The operating system's random source.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn secret_key() -> [u8; 32] {
+        let mut key = [0; 32];
+        if let Err(error) = getrandom::getrandom(&mut key) {
+            // Every desktop system has one; a server without it must not hand out tokens
+            // anyone could guess.
+            panic!("no random source for rejoin tokens: {error}");
+        }
+        key
+    }
+
+    /// The web player has no random source without a JavaScript backend (Phase 11): the
+    /// standard library's hasher keys, which its runtime seeds, are the best it has.
+    #[cfg(target_arch = "wasm32")]
+    fn secret_key() -> [u8; 32] {
+        use std::hash::{BuildHasher, Hasher};
+        let mut key = [0; 32];
+        for (i, chunk) in key.chunks_mut(8).enumerate() {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_usize(i);
+            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+        key
+    }
+
+    fn next(&mut self) -> u64 {
+        self.count += 1;
+        let mac = hmac_sha256::HMAC::mac(self.count.to_le_bytes(), self.key);
+        u64::from_le_bytes(mac[..8].try_into().expect("eight bytes"))
+    }
 }
 
 /// A client's place in the game, kept while it is away.
@@ -370,12 +432,14 @@ struct Seat {
 }
 
 /// What a server keeps of a rejoin token: enough to check one, not enough to forge it, so a
-/// host can hand every client's to the one that would succeed it (Phase 61b).
+/// host can hand every client's to the one that would succeed it (Phase 61b). A one-way hash
+/// (SHA-256), since every client of a listen server is sent every other's.
 pub fn token_hash(token: u64) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    ("ackee rejoin", token).hash(&mut hasher);
-    hasher.finish()
+    let mut input = [0; 20];
+    input[..12].copy_from_slice(b"ackee rejoin");
+    input[12..].copy_from_slice(&token.to_le_bytes());
+    let digest = hmac_sha256::Hash::hash(&input);
+    u64::from_le_bytes(digest[..8].try_into().expect("eight bytes"))
 }
 
 impl NetServer {
@@ -395,23 +459,14 @@ impl NetServer {
             handshakes: RateLimiter::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
             seats: HashMap::new(),
             dropped: Default::default(),
-            tokens: {
-                use std::hash::{BuildHasher, Hasher};
-                let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-                hasher.write_u64(schema_hash);
-                hasher.finish() | 1
-            },
+            tokens: TokenSource::new(),
         }
     }
 
-    /// A rejoin token nobody can guess from the ones before (xorshift over a random seed).
+    /// A rejoin token nobody can guess, from the ones before or anything else
+    /// ([`TokenSource`]).
     fn next_token(&mut self) -> u64 {
-        let mut x = self.tokens;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.tokens = x;
-        x
+        self.tokens.next()
     }
 
     /// Every joined client's id and its rejoin token's hash, by id: what a listen server

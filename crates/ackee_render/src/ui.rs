@@ -35,6 +35,9 @@ pub struct UiVertex {
     pub position: [f32; 2],
     pub uv: [f32; 2],
     pub color: [f32; 4],
+    /// A world canvas's depth (Phase 59c): its normalized depth, and 1 to test it against the
+    /// scene's or 0 to draw on top, which is what every screen vertex has.
+    pub depth: [f32; 2],
 }
 
 /// A glyph's place in the atlas and its metrics, in pixels.
@@ -105,11 +108,19 @@ impl AtlasPage {
     }
 }
 
-/// The glyph atlas: pages of rasterized glyphs, by face, character and pixel size.
+/// What a glyph in the atlas is: a character's, or a glyph index the shaper chose (Phase 59d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GlyphKey {
+    Character(char),
+    Index(u16),
+}
+
+/// The glyph atlas: pages of rasterized glyphs, by face, character or glyph index, and pixel
+/// size.
 #[derive(Debug, Clone)]
 pub struct GlyphAtlas {
     pub pages: Vec<AtlasPage>,
-    glyphs: HashMap<(u32, char, u32), Option<Glyph>>,
+    glyphs: HashMap<(u32, GlyphKey, u32), Option<Glyph>>,
 }
 
 impl Default for GlyphAtlas {
@@ -133,11 +144,29 @@ impl GlyphAtlas {
     /// The glyph for `character` in face `face` at `px` pixels, rasterized into the atlas the
     /// first time it is asked for.
     pub fn glyph(&mut self, fonts: &UiFonts, face: u32, character: char, px: u32) -> Option<Glyph> {
-        if let Some(glyph) = self.glyphs.get(&(face, character, px)) {
+        self.rasterized(fonts, face, GlyphKey::Character(character), px)
+    }
+
+    /// The glyph with index `index` in face `face` at `px` pixels: what the shaper chose.
+    pub fn indexed_glyph(
+        &mut self,
+        fonts: &UiFonts,
+        face: u32,
+        index: u16,
+        px: u32,
+    ) -> Option<Glyph> {
+        self.rasterized(fonts, face, GlyphKey::Index(index), px)
+    }
+
+    fn rasterized(&mut self, fonts: &UiFonts, face: u32, key: GlyphKey, px: u32) -> Option<Glyph> {
+        if let Some(glyph) = self.glyphs.get(&(face, key, px)) {
             return *glyph;
         }
         let font = &fonts.face(face)?.font;
-        let (metrics, coverage) = font.rasterize(character, px as f32);
+        let (metrics, coverage) = match key {
+            GlyphKey::Character(character) => font.rasterize(character, px as f32),
+            GlyphKey::Index(index) => font.rasterize_indexed(index, px as f32),
+        };
         let (w, h) = (metrics.width as u32, metrics.height as u32);
         let mut glyph = Glyph {
             page: 0,
@@ -150,7 +179,7 @@ impl GlyphAtlas {
         };
         if w > 0 && h > 0 {
             if w + 1 > ATLAS_SIZE || h + 1 > ATLAS_SIZE {
-                self.glyphs.insert((face, character, px), None);
+                self.glyphs.insert((face, key, px), None);
                 return None;
             }
             // Shelf packing on the last page; a full page starts the next one.
@@ -181,7 +210,7 @@ impl GlyphAtlas {
             ];
             self.pages[page].dirty = true;
         }
-        self.glyphs.insert((face, character, px), Some(glyph));
+        self.glyphs.insert((face, key, px), Some(glyph));
         Some(glyph)
     }
 }
@@ -255,6 +284,7 @@ impl UiBuilder<'_> {
                         let p = to_clip * ackee_core::math::Vec4::new(x, y, 0.0, 1.0);
                         (p.w > 1e-4).then(|| UiVertex {
                             position: [p.x / p.w, p.y / p.w],
+                            depth: [p.z / p.w, f32::from(u8::from(draw.depth_test))],
                             ..*v
                         })
                     })
@@ -528,7 +558,8 @@ impl UiBuilder<'_> {
     /// A line is drawn exactly as the single line of Hack text always was: its glyphs
     /// rasterized at the rounded pixel size, its width the sum of their pixel advances, the pen
     /// starting at the rounded left edge. Kerning, which Hack does not have, is added between
-    /// neighbours from the same face.
+    /// neighbours from the same face. A shaped line (Phase 59d) draws the shaper's glyphs, in
+    /// visual order, at the shaper's advances and offsets scaled to the pixel size.
     #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
@@ -555,11 +586,19 @@ impl UiBuilder<'_> {
                 .glyphs
                 .iter()
                 .map(|placed| {
-                    (
-                        *placed,
-                        self.atlas
+                    let glyph = match placed.shaped {
+                        Some(shaped) => self
+                            .atlas
+                            .indexed_glyph(self.fonts, placed.face, shaped.glyph, px)
+                            .map(|glyph| Glyph {
+                                advance: shaped.advance * px as f32,
+                                ..glyph
+                            }),
+                        None => self
+                            .atlas
                             .glyph(self.fonts, placed.face, placed.character, px),
-                    )
+                    };
+                    (*placed, glyph)
                 })
                 .collect();
             let kerning: Vec<f32> = (0..glyphs.len())
@@ -588,14 +627,17 @@ impl UiBuilder<'_> {
             let top = (position[1] + size * index as f32) * scale;
             let baseline = (top + ascent).round();
             let mut pen = left.round();
-            for (i, (_, glyph)) in glyphs.into_iter().enumerate() {
+            for (i, (placed, glyph)) in glyphs.into_iter().enumerate() {
                 if has_kerning {
                     pen += kerning[i];
                 }
                 let Some(glyph) = glyph else { continue };
                 if glyph.width > 0.0 {
-                    let x0 = pen + glyph.xmin;
-                    let y1 = baseline - glyph.ymin;
+                    let [dx, dy] = placed
+                        .shaped
+                        .map_or([0.0, 0.0], |shaped| shaped.offset.map(|o| o * px as f32));
+                    let x0 = pen + glyph.xmin + dx;
+                    let y1 = baseline - glyph.ymin - dy;
                     push_quad(
                         mesh,
                         target,
@@ -755,6 +797,7 @@ fn push_quad(
             position: clip_space(x, y),
             uv: [u, v],
             color,
+            depth: [0.0, 0.0],
         });
     }
     let end = mesh.vertices.len() as u32;
@@ -896,6 +939,7 @@ fn push_polygon(
                 position: clip_space(p.0[0], p.0[1]),
                 uv: p.1,
                 color: p.2,
+                depth: [0.0, 0.0],
             });
         }
     }
@@ -947,11 +991,18 @@ struct GpuPage {
 pub(crate) struct UiRenderer {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    /// The scene's depth and how to read it, for depth-tested world canvases (Phase 59c).
+    depth_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     atlas: GlyphAtlas,
     pages: Vec<GpuPage>,
     vertex_buffer: wgpu::Buffer,
     vertex_capacity: usize,
+    /// A 1 x 1 depth texture at the far plane, read when the frame has no scene depth.
+    far: (wgpu::Texture, wgpu::TextureView),
+    far_cleared: bool,
+    /// The scale from the target's pixels to the depth texture's.
+    depth_params: wgpu::Buffer,
 }
 
 impl UiRenderer {
@@ -966,9 +1017,37 @@ impl UiRenderer {
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
         });
         let layout = texture_layout(device, "ackee ui texture layout");
+        let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee ui depth layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    // The depth buffer as an unfilterable float texture, as the flare pass
+                    // binds it: wgpu's GL backend cannot load from a depth texture, and the
+                    // UI pipeline would not be made at all on the Downlevel GL tier.
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ackee ui layout"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&depth_layout)],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -981,7 +1060,7 @@ impl UiRenderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<UiVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2],
                 })],
             },
             primitive: Default::default(),
@@ -1007,14 +1086,41 @@ impl UiRenderer {
             ..Default::default()
         });
         let vertex_capacity = 1024;
+        // What the world canvases are tested against when there is no scene depth to read:
+        // the far plane everywhere, which hides nothing.
+        let far = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ackee ui far depth"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::renderer::DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let far_view = far.create_view(&Default::default());
+        let depth_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee ui depth params"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             vertex_buffer: vertex_buffer(device, vertex_capacity),
             vertex_capacity,
             pipeline,
             layout,
+            depth_layout,
             sampler,
             atlas: GlyphAtlas::default(),
             pages: Vec::new(),
+            far: (far, far_view),
+            far_cleared: false,
+            depth_params,
         }
     }
 
@@ -1080,6 +1186,8 @@ impl UiRenderer {
     }
 
     /// Builds this frame's vertices for a target of `width` x `height` pixels and draws them.
+    /// `depth` is the scene's depth buffer and its size, which depth-tested world canvases are
+    /// hidden behind (Phase 59c); without it they draw on top, as other canvases do.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
@@ -1091,10 +1199,52 @@ impl UiRenderer {
         fonts: &UiFonts,
         textures: &HashMap<String, wgpu::TextureView>,
         (width, height): (u32, u32),
+        depth: Option<(&wgpu::TextureView, (u32, u32))>,
     ) {
         if canvas.commands.is_empty() && canvas.world.is_empty() {
             return;
         }
+        if !self.far_cleared {
+            // The far plane, once: a depth texture starts undefined.
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ackee ui far depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.far.1,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.far_cleared = true;
+        }
+        let (depth_view, depth_size) = depth.unwrap_or((&self.far.1, (1, 1)));
+        let scale = [
+            depth_size.0 as f32 / width.max(1) as f32,
+            depth_size.1 as f32 / height.max(1) as f32,
+            0.0,
+            0.0,
+        ];
+        queue.write_buffer(&self.depth_params, 0, bytemuck::cast_slice(&scale));
+        let depth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee ui depth"),
+            layout: &self.depth_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.depth_params.as_entire_binding(),
+                },
+            ],
+        });
         // Only between frames: a glyph drawn earlier in this frame keeps its place.
         self.atlas.trim();
         let mesh = UiBuilder {
@@ -1145,6 +1295,7 @@ impl UiRenderer {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(1, &depth_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         for (texture, range) in mesh.batches {
             let group = match &texture {
@@ -1373,6 +1524,7 @@ mod tests {
                             position: clip(x, y),
                             uv: [u, v],
                             color: [1.0; 4],
+                            depth: [0.0, 0.0],
                         });
                     }
                 }
@@ -1480,7 +1632,8 @@ mod tests {
         for size in sizes {
             let px = size as u32;
             for &c in &characters {
-                let Some(Some(glyph)) = atlas.glyphs.get(&(0, c, px)).copied() else {
+                let Some(Some(glyph)) = atlas.glyphs.get(&(0, GlyphKey::Character(c), px)).copied()
+                else {
                     continue;
                 };
                 if glyph.width == 0.0 {
@@ -1815,6 +1968,7 @@ mod tests {
         canvas.world.push(ackee_scene::ui::WorldDraw {
             to_clip: to_clip.to_cols_array_2d(),
             units: [400.0, 200.0],
+            depth_test: false,
             commands: vec![UiCommand::Rect {
                 rect: [0.0, 0.0, 400.0, 200.0],
                 color: [1.0; 4],
@@ -1853,6 +2007,7 @@ mod tests {
         canvas.world.push(ackee_scene::ui::WorldDraw {
             to_clip: behind.to_cols_array_2d(),
             units: [400.0, 200.0],
+            depth_test: false,
             commands: vec![UiCommand::Rect {
                 rect: [0.0, 0.0, 400.0, 200.0],
                 color: [1.0; 4],

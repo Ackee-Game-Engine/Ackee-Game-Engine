@@ -2,10 +2,13 @@
 //!
 //! The shim (`crates/ackee_steam`) is built against Valve's Steamworks SDK where
 //! `STEAMWORKS_SDK` names it, and as a stub that says so everywhere else; nothing of Valve's is
-//! in this repository. It is looked for in the directory the game names, then beside the
-//! executable, then (for test binaries in `target/<profile>/deps`) in the profile directory.
+//! in this repository. It is looked for in the directory the game names (the player names its
+//! own); a caller that names none has it looked for beside the executable, then (for test
+//! binaries in `target/<profile>/deps`) in the profile directory.
 //! Valve's own `steam_api64.dll` (`libsteam_api.so`) goes beside it, from the SDK, and Steam
 //! must be running: any of that missing leaves the game on the null backend, with the reason.
+//! The shim delay-loads Valve's library on Windows and looks for it beside itself first, so a
+//! missing `steam_api64.dll` is reported as that rather than as the shim failing to load.
 #![expect(
     unsafe_code,
     reason = "the Steam shim is loaded and called through FFI"
@@ -21,9 +24,10 @@ use crate::{
     PlatformServices, TriggerFeel,
 };
 
-/// The shim interface this engine speaks; a shim reporting another is not used. Interface 2
-/// added the DLC functions (ADR 0098).
-pub const INTERFACE: u32 = 2;
+/// The shim interface this engine speaks; a shim reporting another is not used. 2 since
+/// 2026-10-10 (Phase 61): `cloud_delete`, `lobby_set_owner`, and Steamworks SDK 1.65; 3 since
+/// Phase 44f: the DLC functions (ADR 0103).
+pub const INTERFACE: u32 = 3;
 
 /// The shim's file name on this platform.
 pub fn library_name() -> String {
@@ -34,10 +38,15 @@ pub fn library_name() -> String {
     )
 }
 
-/// Where the shim is looked for, in order.
+/// Where the shim is looked for, in order: only in the directory the game names, if it names
+/// one (the player names its own), so what a game loads never depends on what else is beside
+/// the process that runs it.
 fn candidates(dir: Option<&Path>) -> Vec<PathBuf> {
     let name = library_name();
-    let mut out: Vec<PathBuf> = dir.map(|d| d.join(&name)).into_iter().collect();
+    if let Some(dir) = dir {
+        return vec![dir.join(&name)];
+    }
+    let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
@@ -72,6 +81,7 @@ struct Api {
     cloud_read: unsafe extern "C" fn(Text, *mut u8, usize) -> i32,
     cloud_count: unsafe extern "C" fn() -> u32,
     cloud_name: unsafe extern "C" fn(u32, *mut c_char, usize) -> usize,
+    cloud_delete: unsafe extern "C" fn(Text) -> i32,
     overlay_active: unsafe extern "C" fn() -> i32,
     overlay_open: unsafe extern "C" fn(Text) -> i32,
     dlc_installed: unsafe extern "C" fn(u32) -> i32,
@@ -87,6 +97,7 @@ struct Api {
     lobby_max_members: unsafe extern "C" fn() -> u32,
     lobby_data_get: unsafe extern "C" fn(Text, *mut c_char, usize) -> usize,
     lobby_data_set: unsafe extern "C" fn(Text, Text) -> i32,
+    lobby_set_owner: unsafe extern "C" fn(u64) -> i32,
     invite_overlay: unsafe extern "C" fn() -> i32,
     take_invite: unsafe extern "C" fn() -> u64,
     relay_send: unsafe extern "C" fn(u64, *const u8, usize, i32) -> i32,
@@ -160,6 +171,14 @@ impl SteamServices {
             .iter()
             .find(|p| p.is_file())
             .ok_or_else(|| format!("no {} beside the game", library_name()))?;
+        Self::load_from(app_id, path)
+    }
+
+    /// As [`SteamServices::load`], from the shim at `path` and nowhere else.
+    pub fn load_from(app_id: u32, path: &Path) -> Result<Self, String> {
+        if !path.is_file() {
+            return Err(format!("no {}", path.display()));
+        }
         // SAFETY: loading the shim runs its initializers, which do nothing but set statics.
         let library = unsafe { Library::new(path) }
             .map_err(|e| format!("cannot load `{}`: {e}", path.display()))?;
@@ -186,16 +205,9 @@ impl SteamServices {
                 path.display()
             ));
         }
+        // Every entry point is found before Steam is started, so a shim that lacks one never
+        // leaves Steam running with nothing to shut it down.
         let init: unsafe extern "C" fn(u32, *mut c_char, usize) -> i32 = symbol!("init");
-        let mut error = vec![0u8; 512];
-        // SAFETY: the buffer is writable for its length.
-        if unsafe { init(app_id, error.as_mut_ptr().cast(), error.len()) } != 1 {
-            let end = error.iter().position(|&b| b == 0).unwrap_or(error.len());
-            return Err(format!(
-                "Steam did not start: {}",
-                String::from_utf8_lossy(&error[..end])
-            ));
-        }
         let api = Api {
             shutdown: symbol!("shutdown"),
             run_callbacks: symbol!("run_callbacks"),
@@ -214,6 +226,7 @@ impl SteamServices {
             cloud_read: symbol!("cloud_read"),
             cloud_count: symbol!("cloud_count"),
             cloud_name: symbol!("cloud_name"),
+            cloud_delete: symbol!("cloud_delete"),
             overlay_active: symbol!("overlay_active"),
             overlay_open: symbol!("overlay_open"),
             dlc_installed: symbol!("dlc_installed"),
@@ -229,6 +242,7 @@ impl SteamServices {
             lobby_max_members: symbol!("lobby_max_members"),
             lobby_data_get: symbol!("lobby_data_get"),
             lobby_data_set: symbol!("lobby_data_set"),
+            lobby_set_owner: symbol!("lobby_set_owner"),
             invite_overlay: symbol!("invite_overlay"),
             take_invite: symbol!("take_invite"),
             relay_send: symbol!("relay_send"),
@@ -236,6 +250,15 @@ impl SteamServices {
             self_id: symbol!("self_id"),
             lobby_owner_id: symbol!("lobby_owner_id"),
         };
+        let mut error = vec![0u8; 512];
+        // SAFETY: the buffer is writable for its length.
+        if unsafe { init(app_id, error.as_mut_ptr().cast(), error.len()) } != 1 {
+            let end = error.iter().position(|&b| b == 0).unwrap_or(error.len());
+            return Err(format!(
+                "Steam did not start: {}",
+                String::from_utf8_lossy(&error[..end])
+            ));
+        }
         // Steam Input: a shim from before Phase 60 lacks it, and a game with Steam Input off
         // for it gets 0 from `input_init`; either way pads come through gilrs.
         macro_rules! optional {
@@ -549,6 +572,10 @@ impl PlatformServices for SteamServices {
         (unsafe { (self.shim.api.cloud_read)(name.as_ptr(), data.as_mut_ptr(), size) } == 1)
             .then_some(data)
     }
+    fn cloud_delete(&mut self, name: &str) -> bool {
+        // SAFETY: as above.
+        unsafe { (self.shim.api.cloud_delete)(c(name).as_ptr()) == 1 }
+    }
     fn cloud_files(&self) -> Vec<String> {
         // SAFETY: a plain call.
         let count = unsafe { (self.shim.api.cloud_count)() };
@@ -625,6 +652,11 @@ impl PlatformServices for SteamServices {
         self.lobby_keys.insert(key.to_owned());
         // SAFETY: as above.
         unsafe { (self.shim.api.lobby_data_set)(c(key).as_ptr(), c(value).as_ptr()) == 1 }
+    }
+    fn hand_lobby_to(&mut self, relay_id: u64) -> bool {
+        // A player's relay id is their Steam id.
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.lobby_set_owner)(relay_id) == 1 }
     }
     fn invite(&mut self, _friend: Option<&str>) -> bool {
         // Steam picks the friend in its overlay.

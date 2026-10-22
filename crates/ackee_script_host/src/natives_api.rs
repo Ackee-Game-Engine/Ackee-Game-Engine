@@ -20,14 +20,18 @@ use ackee_script_api::{
 };
 use ackee_script_api::{ACKEE_MOVE2D_GROUNDED, ACKEE_MOVE2D_MOVED, ACKEE_NO_TILE};
 use ackee_script_api::{
+    ACKEE_OBSERVE_ADDED, ACKEE_OBSERVE_CHANGED, ACKEE_OBSERVE_EVENT, ACKEE_OBSERVE_REMOVED,
+};
+use ackee_script_api::{
     ACKEE_PAD_CAP_ADAPTIVE_TRIGGERS, ACKEE_PAD_CAP_HD_HAPTICS, ACKEE_PAD_CAP_MOTION,
     AckeePadMotion, AckeePlayerInfo, AckeeTriggerEffect,
 };
+use ackee_script_api::{AckeeBinding, AckeeCrowdBands, AckeeImpostor};
 use ackee_script_api::{AckeeSmartSlot, AckeeTableCell, AckeeTableRef, AckeeWorldOrigin};
 
 use crate::api::HOST_API;
 use crate::natives::{Native, latent, latent_cancel, results};
-use crate::natives_context::{context, float, target, text, vec};
+use crate::natives_context::{ContextFn, context, float, target, text, vec};
 use crate::{from_abi_entity, to_abi_entity};
 
 const PURE: FunctionFlags = FunctionFlags::PURE;
@@ -239,6 +243,12 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(local_players());
     natives.extend(staying_connected());
     natives.extend(destruction());
+    natives.extend(render_extras());
+    natives.extend(synths());
+    natives.extend(full_body());
+    natives.extend(reactivity());
+    natives.extend(crowd_agents());
+    natives.extend(follow_ups());
     natives
 }
 
@@ -3120,6 +3130,28 @@ struct Move {
     path: Vec<AckeeVec3>,
     next: usize,
     last_time: f64,
+}
+
+/// How many `move_to` walks are under way.
+pub(crate) fn walks(world: &ackee_ecs::World) -> usize {
+    world
+        .resource::<Moves>()
+        .map_or(0, |moves| moves.moves.len())
+}
+
+/// Moves every latent `move_to`'s path by `-delta` with the rest of the world (a floating
+/// origin's rebase, Phase 55c), so a walk under way goes on to the same places.
+pub fn shift_latent_moves(world: &mut ackee_ecs::World, delta: ackee_core::math::Vec3) {
+    let Some(moves) = world.resource_mut::<Moves>() else {
+        return;
+    };
+    for walk in moves.moves.values_mut() {
+        for point in &mut walk.path {
+            point.x -= delta.x;
+            point.y -= delta.y;
+            point.z -= delta.z;
+        }
+    }
 }
 
 /// `move_to`'s start: finds a path from the entity to the goal and remembers it.
@@ -6776,6 +6808,842 @@ fn staying_connected() -> Vec<Native> {
     ]
 }
 
+/// ABI 1.45 (Phase 64): synths.
+fn synths() -> Vec<Native> {
+    vec![
+        context(
+            "play_synth",
+            IMPURE,
+            &[("path", TypeDesc::Asset), ("volume", TypeDesc::F32)],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                // SAFETY: the path is readable for the call.
+                let synth = unsafe {
+                    (HOST_API.synth_play)(host, path.as_ptr().cast(), path.len(), float(&args[1]))
+                };
+                Ok(Some(PropertyValue::U32(synth)))
+            },
+        )
+        .at("Audio|Synths", &["synth_play"]),
+        context(
+            "play_synth_at",
+            IMPURE,
+            &[
+                ("path", TypeDesc::Asset),
+                ("position", TypeDesc::Vec3),
+                ("volume", TypeDesc::F32),
+            ],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                let at = v3(&args[1]);
+                // SAFETY: the path and the point are readable for the call.
+                let synth = unsafe {
+                    (HOST_API.synth_play_at)(
+                        host,
+                        path.as_ptr().cast(),
+                        path.len(),
+                        &at,
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::U32(synth)))
+            },
+        )
+        .at("Audio|Synths", &["synth_play_at"]),
+        context(
+            "set_synth_parameter",
+            IMPURE,
+            &[
+                ("synth", TypeDesc::U32),
+                ("parameter", TypeDesc::String),
+                ("value", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let set = unsafe {
+                    (HOST_API.synth_set)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Audio|Synths", &["synth_set"]),
+        context(
+            "synth_parameter",
+            PURE,
+            &[("synth", TypeDesc::U32), ("parameter", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "synth_parameter",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F32)],
+            )),
+            |host, _, args| {
+                let name = text(&args[1]);
+                let mut value = 0.0f32;
+                // SAFETY: the name is readable and the float writable.
+                let found = unsafe {
+                    (HOST_API.synth_get)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &mut value,
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", PropertyValue::F32(value)),
+                ])))
+            },
+        )
+        .at("Audio|Synths", &["synth_get"]),
+        context(
+            "fire_synth_trigger",
+            IMPURE,
+            &[("synth", TypeDesc::U32), ("trigger", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let fired = unsafe {
+                    (HOST_API.synth_trigger)(
+                        host,
+                        unsigned(&args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(fired)))
+            },
+        )
+        .at("Audio|Synths", &["synth_trigger"]),
+        context(
+            "set_synth_position",
+            IMPURE,
+            &[("synth", TypeDesc::U32), ("position", TypeDesc::Vec3)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let at = v3(&args[1]);
+                // SAFETY: the point is readable for the call.
+                let moved = unsafe { (HOST_API.synth_set_position)(host, unsigned(&args[0]), &at) };
+                Ok(Some(PropertyValue::Bool(moved)))
+            },
+        )
+        .at("Audio|Synths", &["synth_set_position"]),
+        context(
+            "stop_synth",
+            IMPURE,
+            &[("synth", TypeDesc::U32), ("fade", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let stopped =
+                    unsafe { (HOST_API.synth_stop)(host, unsigned(&args[0]), float(&args[1])) };
+                Ok(Some(PropertyValue::Bool(stopped)))
+            },
+        )
+        .at("Audio|Synths", &["synth_stop"]),
+        context(
+            "synth_playing",
+            PURE,
+            &[("synth", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let playing = unsafe { (HOST_API.synth_playing)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(playing)))
+            },
+        )
+        .at("Audio|Synths", &["synth_playing"]),
+    ]
+}
+
+/// ABI 1.46 (Phase 65): full-body IK.
+fn full_body() -> Vec<Native> {
+    vec![
+        context(
+            "set_effector",
+            IMPURE,
+            &[
+                entity(),
+                ("effector", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("weight", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let at = v3(&args[2]);
+                // SAFETY: the name and the point are readable for the call; a null rotation
+                // keeps the joint's own.
+                let set = unsafe {
+                    (HOST_API.fbik_set_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &at,
+                        std::ptr::null(),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_effector"]),
+        context(
+            "set_effector_rotated",
+            IMPURE,
+            &[
+                entity(),
+                ("effector", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+                ("weight", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let at = v3(&args[2]);
+                let rotation = quat(&args[3]);
+                // SAFETY: the name, the point and the rotation are readable for the call.
+                let set = unsafe {
+                    (HOST_API.fbik_set_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &at,
+                        &rotation,
+                        float(&args[4]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_effector"]),
+        context(
+            "pin_effector",
+            IMPURE,
+            &[
+                entity(),
+                ("effector", TypeDesc::String),
+                ("weight", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let pinned = unsafe {
+                    (HOST_API.fbik_pin_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(pinned)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_pin_effector"]),
+        context(
+            "clear_effector",
+            IMPURE,
+            &[entity(), ("effector", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let cleared = unsafe {
+                    (HOST_API.fbik_clear_effector)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(cleared)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_clear_effector"]),
+        context(
+            "set_ik_joint",
+            IMPURE,
+            &[
+                entity(),
+                ("joint", TypeDesc::String),
+                ("stiffness", TypeDesc::F32),
+                ("max_degrees", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let name = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let set = unsafe {
+                    (HOST_API.fbik_set_joint)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        float(&args[2]),
+                        float(&args[3]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_joint"]),
+        context(
+            "set_ik_body",
+            IMPURE,
+            &[
+                entity(),
+                ("body_pull", TypeDesc::F32),
+                ("lean", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let set = unsafe {
+                    (HOST_API.fbik_set_body)(
+                        host,
+                        target(me, &args[0]),
+                        float(&args[1]),
+                        float(&args[2]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_set_body"]),
+        context(
+            "effector_error",
+            PURE,
+            &[entity(), ("effector", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "effector_error",
+                &[("solved", TypeDesc::Bool), ("error", TypeDesc::F32)],
+            )),
+            |host, me, args| {
+                let name = text(&args[1]);
+                let mut error = 0.0f32;
+                // SAFETY: the name is readable and the float writable.
+                let solved = unsafe {
+                    (HOST_API.fbik_effector_error)(
+                        host,
+                        target(me, &args[0]),
+                        name.as_ptr().cast(),
+                        name.len(),
+                        &mut error,
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("solved", PropertyValue::Bool(solved)),
+                    ("error", PropertyValue::F32(error)),
+                ])))
+            },
+        )
+        .at("Animation|Full Body IK", &["fbik_effector_error"]),
+    ]
+}
+
+/// ABI 1.47 (Phase 66): required components and observers.
+fn reactivity() -> Vec<Native> {
+    let mut natives = vec![
+        context(
+            "require_component",
+            IMPURE,
+            &[
+                ("component", TypeDesc::String),
+                ("required", TypeDesc::String),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let component = text(&args[0]);
+                let required = text(&args[1]);
+                // SAFETY: both names are readable for the call.
+                let set = unsafe {
+                    (HOST_API.component_require)(
+                        host,
+                        component.as_ptr().cast(),
+                        component.len(),
+                        required.as_ptr().cast(),
+                        required.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Gameplay|Reactivity", &["component_require"]),
+    ];
+    natives.extend([
+        observe_node(
+            "observe_added",
+            "subject",
+            observe_with::<ACKEE_OBSERVE_ADDED>,
+        ),
+        observe_node(
+            "observe_changed",
+            "subject",
+            observe_with::<ACKEE_OBSERVE_CHANGED>,
+        ),
+        observe_node(
+            "observe_removed",
+            "subject",
+            observe_with::<ACKEE_OBSERVE_REMOVED>,
+        ),
+        observe_node(
+            "observe_event",
+            "event",
+            observe_with::<ACKEE_OBSERVE_EVENT>,
+        ),
+        context(
+            "stop_observing",
+            IMPURE,
+            &[("observer", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let stopped = unsafe { (HOST_API.observer_remove)(host, unsigned(&args[0])) };
+                Ok(Some(PropertyValue::Bool(stopped)))
+            },
+        )
+        .at("Gameplay|Reactivity", &["observer_remove"]),
+        context(
+            "trigger_event",
+            IMPURE,
+            &[entity(), ("event", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let event = text(&args[1]);
+                // SAFETY: the name is readable for the call.
+                let triggered = unsafe {
+                    (HOST_API.event_trigger)(
+                        host,
+                        target(me, &args[0]),
+                        event.as_ptr().cast(),
+                        event.len(),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(triggered)))
+            },
+        )
+        .at("Gameplay|Reactivity", &["event_trigger"]),
+    ]);
+    natives
+}
+
+/// An observer node of one kind: the observing entity (0 is the caller's), its component and
+/// function, and the component or event watched (`subject`). Answers the observer's id, 0 when
+/// refused.
+fn observe_node(name: &str, subject: &str, call: ContextFn) -> Native {
+    context(
+        name,
+        IMPURE,
+        &[
+            entity(),
+            ("component", TypeDesc::String),
+            ("function", TypeDesc::String),
+            (subject, TypeDesc::String),
+        ],
+        Some(TypeDesc::U32),
+        call,
+    )
+    .at("Gameplay|Reactivity", &["observer_add"])
+}
+
+/// The body of an [`observe_node`] of the kind `KIND` (an `ACKEE_OBSERVE_*` constant).
+///
+/// # Safety
+/// As for [`ContextFn`].
+unsafe fn observe_with<const KIND: u32>(
+    host: *mut c_void,
+    me: Entity,
+    args: &[PropertyValue],
+) -> Answer {
+    let component = text(&args[1]);
+    let function = text(&args[2]);
+    let subject = text(&args[3]);
+    // SAFETY: the names are readable for the call.
+    let id = unsafe {
+        (HOST_API.observer_add)(
+            host,
+            target(me, &args[0]),
+            component.as_ptr().cast(),
+            component.len(),
+            function.as_ptr().cast(),
+            function.len(),
+            KIND,
+            subject.as_ptr().cast(),
+            subject.len(),
+        )
+    };
+    Ok(Some(PropertyValue::U32(id)))
+}
+
+/// ABI 1.48 (Phase 67): the agents of crowds that walk. Places are relative to the crowd's
+/// entity; their y is ignored on the way in and 0 on the way out.
+fn crowd_agents() -> Vec<Native> {
+    vec![
+        context(
+            "crowd_agent_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.crowd_agent_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_count"]),
+        context(
+            "crowd_arrived_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.crowd_arrived_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_arrived_count"]),
+        context(
+            "add_crowd_agent",
+            IMPURE,
+            &[
+                entity(),
+                ("position", TypeDesc::Vec3),
+                ("goal", TypeDesc::Vec3),
+            ],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                let (position, goal) = (v3(&args[1]), v3(&args[2]));
+                // SAFETY: both places are readable for the call.
+                let agent = unsafe {
+                    (HOST_API.crowd_agent_add)(host, target(me, &args[0]), &position, &goal)
+                };
+                Ok(Some(PropertyValue::I32(
+                    if agent == ackee_script_api::ACKEE_NO_CROWD_AGENT {
+                        -1
+                    } else {
+                        agent as i32
+                    },
+                )))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_add"]),
+        context(
+            "remove_crowd_agent",
+            IMPURE,
+            &[entity(), ("agent", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let removed = unsafe {
+                    (HOST_API.crowd_agent_remove)(host, target(me, &args[0]), unsigned(&args[1]))
+                };
+                Ok(Some(PropertyValue::Bool(removed)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_remove"]),
+        context(
+            "set_crowd_agent_goal",
+            IMPURE,
+            &[entity(), ("agent", TypeDesc::U32), ("goal", TypeDesc::Vec3)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let goal = v3(&args[2]);
+                // SAFETY: the goal is readable for the call.
+                let set = unsafe {
+                    (HOST_API.crowd_agent_set_goal)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        &goal,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent_set_goal"]),
+        context(
+            "crowd_agent",
+            PURE,
+            &[entity(), ("agent", TypeDesc::U32)],
+            Some(crate::natives::outputs_struct(
+                "crowd_agent",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("position", TypeDesc::Vec3),
+                    ("velocity", TypeDesc::Vec3),
+                    ("goal", TypeDesc::Vec3),
+                    ("arrived", TypeDesc::Bool),
+                    ("band", TypeDesc::I32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = ackee_script_api::AckeeCrowdAgent::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe {
+                    (HOST_API.crowd_agent)(host, target(me, &args[0]), unsigned(&args[1]), &mut out)
+                };
+                let place = |v: AckeeVec3| PropertyValue::Vec3([v.x, v.y, v.z]);
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("position", place(out.position)),
+                    ("velocity", place(out.velocity)),
+                    ("goal", place(out.goal)),
+                    ("arrived", PropertyValue::Bool(out.arrived != 0)),
+                    ("band", PropertyValue::I32(out.band as i32)),
+                ])))
+            },
+        )
+        .at("Gameplay|Crowds", &["crowd_agent"]),
+    ]
+}
+
+/// A crowd member from a node's six member inputs.
+fn crowd_member(args: &[PropertyValue]) -> ackee_script_api::AckeeVatMember {
+    ackee_script_api::AckeeVatMember {
+        position: v3(&args[0]),
+        yaw: float(&args[1]),
+        scale: float(&args[2]),
+        clip: unsigned(&args[3]),
+        time: float(&args[4]),
+        speed: float(&args[5]),
+    }
+}
+
+/// ABI 1.44 (Phase 63): crowds drawn from vertex animation textures and the game's post
+/// effects.
+fn render_extras() -> Vec<Native> {
+    let member_inputs = [
+        ("position", TypeDesc::Vec3),
+        ("yaw", TypeDesc::F32),
+        ("scale", TypeDesc::F32),
+        ("clip", TypeDesc::U32),
+        ("time", TypeDesc::F32),
+        ("speed", TypeDesc::F32),
+    ];
+    let mut set_inputs = vec![entity(), ("member", TypeDesc::U32)];
+    set_inputs.extend(member_inputs.clone());
+    let mut add_inputs = vec![entity()];
+    add_inputs.extend(member_inputs);
+    vec![
+        context(
+            "crowd_member_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.vat_member_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_member_count"]),
+        context(
+            "crowd_member",
+            PURE,
+            &[entity(), ("member", TypeDesc::U32)],
+            Some(crate::natives::outputs_struct(
+                "crowd_member",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("position", TypeDesc::Vec3),
+                    ("yaw", TypeDesc::F32),
+                    ("scale", TypeDesc::F32),
+                    ("clip", TypeDesc::I32),
+                    ("time", TypeDesc::F32),
+                    ("speed", TypeDesc::F32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = ackee_script_api::AckeeVatMember::default();
+                // SAFETY: `out` is writable.
+                let found = unsafe {
+                    (HOST_API.vat_member)(host, target(me, &args[0]), unsigned(&args[1]), &mut out)
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    (
+                        "position",
+                        PropertyValue::Vec3([out.position.x, out.position.y, out.position.z]),
+                    ),
+                    ("yaw", PropertyValue::F32(out.yaw)),
+                    ("scale", PropertyValue::F32(out.scale)),
+                    ("clip", PropertyValue::I32(out.clip as i32)),
+                    ("time", PropertyValue::F32(out.time)),
+                    ("speed", PropertyValue::F32(out.speed)),
+                ])))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_member"]),
+        context(
+            "set_crowd_member",
+            IMPURE,
+            &set_inputs,
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let member = crowd_member(&args[2..]);
+                // SAFETY: `member` is readable for the call.
+                let set = unsafe {
+                    (HOST_API.vat_set_member)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        &member,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_set_member"]),
+        context(
+            "add_crowd_member",
+            IMPURE,
+            &add_inputs,
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                let member = crowd_member(&args[1..]);
+                // SAFETY: `member` is readable for the call.
+                let index =
+                    unsafe { (HOST_API.vat_add_member)(host, target(me, &args[0]), &member) };
+                Ok(Some(PropertyValue::I32(
+                    if index == ackee_script_api::ACKEE_NO_MEMBER {
+                        -1
+                    } else {
+                        index as i32
+                    },
+                )))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_add_member"]),
+        context(
+            "play_crowd_clip",
+            IMPURE,
+            &[
+                entity(),
+                ("member", TypeDesc::U32),
+                ("clip", TypeDesc::String),
+                ("time", TypeDesc::F32),
+                ("speed", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let clip = text(&args[2]);
+                // SAFETY: the clip's name is readable for the call.
+                let played = unsafe {
+                    (HOST_API.vat_play)(
+                        host,
+                        target(me, &args[0]),
+                        unsigned(&args[1]),
+                        clip.as_ptr().cast(),
+                        clip.len(),
+                        float(&args[3]),
+                        float(&args[4]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(played)))
+            },
+        )
+        .at("Rendering|Crowds", &["vat_play"]),
+        context(
+            "set_post_effect_parameter",
+            IMPURE,
+            &[
+                ("effect", TypeDesc::String),
+                ("parameter", TypeDesc::String),
+                ("value", TypeDesc::Vec4),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (effect, parameter) = (text(&args[0]), text(&args[1]));
+                let [x, y, z, w] = vec(&args[2]);
+                // SAFETY: the names are readable for the call.
+                let set = unsafe {
+                    (HOST_API.post_effect_set)(
+                        host,
+                        effect.as_ptr().cast(),
+                        effect.len(),
+                        parameter.as_ptr().cast(),
+                        parameter.len(),
+                        x,
+                        y,
+                        z,
+                        w,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Post Effects", &["post_effect_set"]),
+        context(
+            "post_effect_parameter",
+            PURE,
+            &[
+                ("effect", TypeDesc::String),
+                ("parameter", TypeDesc::String),
+            ],
+            Some(crate::natives::outputs_struct(
+                "post_effect_parameter",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::Vec4)],
+            )),
+            |host, _, args| {
+                let (effect, parameter) = (text(&args[0]), text(&args[1]));
+                let mut value = [0.0f32; 4];
+                // SAFETY: the names are readable and the four floats writable.
+                let found = unsafe {
+                    (HOST_API.post_effect_get)(
+                        host,
+                        effect.as_ptr().cast(),
+                        effect.len(),
+                        parameter.as_ptr().cast(),
+                        parameter.len(),
+                        value.as_mut_ptr(),
+                    )
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", PropertyValue::Vec4(value)),
+                ])))
+            },
+        )
+        .at("Rendering|Post Effects", &["post_effect_get"]),
+        context(
+            "enable_post_effect",
+            IMPURE,
+            &[("effect", TypeDesc::String), ("enabled", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let effect = text(&args[0]);
+                // SAFETY: the name is readable for the call.
+                let done = unsafe {
+                    (HOST_API.post_effect_enable)(
+                        host,
+                        effect.as_ptr().cast(),
+                        effect.len(),
+                        boolean(&args[1]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Rendering|Post Effects", &["post_effect_enable"]),
+    ]
+}
+
 /// ABI 1.43 (Phase 62): blows, how broken a destructible is, and soft bodies.
 fn destruction() -> Vec<Native> {
     vec![
@@ -6936,5 +7804,439 @@ fn destruction() -> Vec<Native> {
             },
         )
         .at("Physics|Soft Bodies", &["soft_body_set_compliance"]),
+    ]
+}
+
+/// An array pin's items as `i32`s.
+fn ints(value: &PropertyValue) -> Vec<i32> {
+    match value {
+        PropertyValue::Array(items) => items.iter().map(int).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// An array pin's items as `f32`s.
+fn floats(value: &PropertyValue) -> Vec<f32> {
+    match value {
+        PropertyValue::Array(items) => items.iter().map(float).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// An equaliser node's inputs after its first (the bus or the sound): the band, the
+/// frequency, the gain, the Q and the seconds.
+fn eq_inputs(first: (&'static str, TypeDesc)) -> Vec<(&'static str, TypeDesc)> {
+    vec![
+        first,
+        ("band", TypeDesc::I32),
+        ("frequency", TypeDesc::F32),
+        ("gain_db", TypeDesc::F32),
+        ("q", TypeDesc::F32),
+        ("seconds", TypeDesc::F32),
+    ]
+}
+
+/// ABI 1.49: what the phases since 1.44 left for a call -- host migration, the store's reason,
+/// deleting a save, the sky's image and night, the equalisers, the lens drops, an action's
+/// bindings, widgets for a screen reader, a world canvas's depth test, crowds' bands,
+/// impostors and an entity's particles.
+fn follow_ups() -> Vec<Native> {
+    let context_action = || [("context", TypeDesc::String), ("action", TypeDesc::String)];
+    let int_array = || TypeDesc::Array(Box::new(TypeDesc::I32));
+    let float_array = || TypeDesc::Array(Box::new(TypeDesc::F32));
+    let mut set_bindings = context_action().to_vec();
+    set_bindings.extend([
+        ("kinds", int_array()),
+        ("codes", int_array()),
+        ("directions", int_array()),
+        ("thresholds", float_array()),
+    ]);
+    vec![
+        context(
+            "set_host_migration",
+            IMPURE,
+            &[("on", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let took = unsafe { (HOST_API.net_set_host_migration)(host, boolean(&args[0])) };
+                Ok(Some(PropertyValue::Bool(took)))
+            },
+        )
+        .at("Networking", &["net_set_host_migration"]),
+        context(
+            "host_migration",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let on = unsafe { (HOST_API.net_host_migration)(host) };
+                Ok(Some(PropertyValue::Bool(on)))
+            },
+        )
+        .at("Networking", &["net_host_migration"]),
+        context(
+            "platform_services_reason",
+            PURE,
+            &[],
+            Some(TypeDesc::String),
+            |host, _, _| {
+                let reason = read_text(|out, capacity| {
+                    // SAFETY: `out` has room for `capacity` bytes.
+                    unsafe { (HOST_API.platform_services_reason)(host, out, capacity) }
+                });
+                Ok(Some(PropertyValue::String(reason)))
+            },
+        )
+        .at("Game|Platform", &["platform_services_reason"]),
+        context(
+            "delete_save",
+            IMPURE,
+            &[("slot", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let deleted = unsafe { by_name(host, text(&args[0]), HOST_API.save_delete) };
+                Ok(Some(PropertyValue::Bool(deleted)))
+            },
+        )
+        .at("Game|Saves", &["save_delete"]),
+        context(
+            "sky_image_weight",
+            IMPURE,
+            &[("weight", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sky_image_weight)(host, float(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Rendering|Sky", &["sky_image_weight"]),
+        context(
+            "sky_night",
+            IMPURE,
+            &[("milky_way", TypeDesc::F32), ("moon_phase", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.sky_night_set)(host, float(&args[0]), boolean(&args[1])) };
+                Ok(None)
+            },
+        )
+        .at("Rendering|Sky", &["sky_night_set"]),
+        context(
+            "set_bus_eq",
+            IMPURE,
+            &eq_inputs(("bus", TypeDesc::I32)),
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.audio_bus_eq_set)(
+                        host,
+                        unsigned(&args[0]),
+                        unsigned(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                        float(&args[4]),
+                        float(&args[5]),
+                    )
+                };
+                done(status, || {
+                    "no such bus or band, or a value that is not finite".into()
+                })
+            },
+        )
+        .at("Audio|Buses", &["audio_bus_eq_set"]),
+        context(
+            "set_sound_eq",
+            IMPURE,
+            &eq_inputs(("sound", TypeDesc::U32)),
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                let status = unsafe {
+                    (HOST_API.sound_eq_set)(
+                        host,
+                        unsigned(&args[0]),
+                        unsigned(&args[1]),
+                        float(&args[2]),
+                        float(&args[3]),
+                        float(&args[4]),
+                        float(&args[5]),
+                    )
+                };
+                done(status, || {
+                    "no such sound or band, or a value that is not finite".into()
+                })
+            },
+        )
+        .at("Audio|Loops", &["sound_eq_set"]),
+        context(
+            "set_lens_drops",
+            IMPURE,
+            &[("enabled", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                // SAFETY: context function contract.
+                unsafe { (HOST_API.weather_lens_drops_set)(host, boolean(&args[0])) };
+                Ok(None)
+            },
+        )
+        .at("Weather", &["weather_lens_drops_set"]),
+        context(
+            "lens_drops",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                // SAFETY: context function contract.
+                let on = unsafe { (HOST_API.weather_lens_drops_get)(host) };
+                Ok(Some(PropertyValue::Bool(on)))
+            },
+        )
+        .at("Weather", &["weather_lens_drops_get"]),
+        context(
+            "input_bindings",
+            PURE,
+            &context_action(),
+            Some(crate::natives::outputs_struct(
+                "input_bindings",
+                &[
+                    ("count", TypeDesc::I32),
+                    ("kinds", int_array()),
+                    ("codes", int_array()),
+                    ("directions", int_array()),
+                    ("thresholds", float_array()),
+                ],
+            )),
+            |host, _, args| {
+                let (context, action) = (text(&args[0]), text(&args[1]));
+                let call = |out: *mut AckeeBinding, capacity: u32| {
+                    // SAFETY: both names are readable and `out` has room for `capacity`.
+                    unsafe {
+                        (HOST_API.input_bindings_get)(
+                            host,
+                            context.as_ptr().cast(),
+                            context.len(),
+                            action.as_ptr().cast(),
+                            action.len(),
+                            out,
+                            capacity,
+                        )
+                    }
+                };
+                let count = call(std::ptr::null_mut(), 0);
+                let mut bindings = vec![AckeeBinding::default(); count as usize];
+                let written = call(bindings.as_mut_ptr(), count).min(count);
+                bindings.truncate(written as usize);
+                let column = |f: fn(&AckeeBinding) -> PropertyValue| {
+                    PropertyValue::Array(bindings.iter().map(f).collect())
+                };
+                Ok(Some(results(vec![
+                    ("count", PropertyValue::I32(bindings.len() as i32)),
+                    ("kinds", column(|b| PropertyValue::I32(b.kind as i32))),
+                    ("codes", column(|b| PropertyValue::I32(b.code as i32))),
+                    (
+                        "directions",
+                        column(|b| PropertyValue::I32(b.direction as i32)),
+                    ),
+                    ("thresholds", column(|b| PropertyValue::F32(b.threshold))),
+                ])))
+            },
+        )
+        .at("Input|Contexts", &["input_bindings_get"]),
+        context(
+            "set_input_bindings",
+            IMPURE,
+            &set_bindings,
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (context, action) = (text(&args[0]), text(&args[1]));
+                let (kinds, codes) = (ints(&args[2]), ints(&args[3]));
+                let (directions, thresholds) = (ints(&args[4]), floats(&args[5]));
+                let at = |items: &[i32], i: usize| items.get(i).map_or(0, |&v| v.max(0) as u32);
+                let bindings: Vec<AckeeBinding> = (0..kinds.len())
+                    .map(|i| AckeeBinding {
+                        kind: at(&kinds, i),
+                        code: at(&codes, i),
+                        direction: at(&directions, i),
+                        threshold: thresholds.get(i).copied().unwrap_or(0.0),
+                    })
+                    .collect();
+                // SAFETY: both names and the bindings are readable for the call.
+                let set = unsafe {
+                    (HOST_API.input_bindings_set)(
+                        host,
+                        context.as_ptr().cast(),
+                        context.len(),
+                        action.as_ptr().cast(),
+                        action.len(),
+                        bindings.as_ptr(),
+                        bindings.len() as u32,
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Input|Contexts", &["input_bindings_set"]),
+        context(
+            "ui_accessible",
+            IMPURE,
+            &[
+                ("role", TypeDesc::I32),
+                ("label", TypeDesc::String),
+                ("focused", TypeDesc::Bool),
+            ],
+            None,
+            |host, _, args| {
+                let label = text(&args[1]);
+                // SAFETY: the label is readable for the call.
+                unsafe {
+                    (HOST_API.ui_accessible)(
+                        host,
+                        unsigned(&args[0]),
+                        label.as_ptr().cast(),
+                        label.len(),
+                        boolean(&args[2]),
+                    );
+                }
+                Ok(None)
+            },
+        )
+        .at("Accessibility|Screen Readers", &["ui_accessible"]),
+        context(
+            "set_world_canvas_depth_test",
+            IMPURE,
+            &[entity(), ("depth_test", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let set = unsafe {
+                    (HOST_API.ui_world_canvas_depth_test)(
+                        host,
+                        target(me, &args[0]),
+                        boolean(&args[1]),
+                    )
+                };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("UI|World", &["ui_world_canvas_depth_test"]),
+        context(
+            "set_crowd_bands",
+            IMPURE,
+            &[
+                entity(),
+                ("near_distance", TypeDesc::F32),
+                ("mid_distance", TypeDesc::F32),
+                ("cull_distance", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let bands = AckeeCrowdBands {
+                    near_distance: float(&args[1]),
+                    mid_distance: float(&args[2]),
+                    cull_distance: float(&args[3]),
+                };
+                // SAFETY: the bands are readable for the call.
+                let set = unsafe { (HOST_API.crowd_bands_set)(host, target(me, &args[0]), &bands) };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Crowds", &["crowd_bands_set"]),
+        context(
+            "crowd_bands",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "crowd_bands",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("near_distance", TypeDesc::F32),
+                    ("mid_distance", TypeDesc::F32),
+                    ("cull_distance", TypeDesc::F32),
+                ],
+            )),
+            |host, me, args| {
+                let mut out = AckeeCrowdBands::default();
+                // SAFETY: `out` is writable.
+                let found =
+                    unsafe { (HOST_API.crowd_bands_get)(host, target(me, &args[0]), &mut out) };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("near_distance", PropertyValue::F32(out.near_distance)),
+                    ("mid_distance", PropertyValue::F32(out.mid_distance)),
+                    ("cull_distance", PropertyValue::F32(out.cull_distance)),
+                ])))
+            },
+        )
+        .at("Rendering|Crowds", &["crowd_bands_get"]),
+        context(
+            "set_impostor",
+            IMPURE,
+            &[
+                entity(),
+                ("distance", TypeDesc::F32),
+                ("fade", TypeDesc::F32),
+                ("frames", TypeDesc::I32),
+                ("resolution", TypeDesc::I32),
+                ("hemisphere", TypeDesc::Bool),
+                ("shadows", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let impostor = AckeeImpostor {
+                    distance: float(&args[1]),
+                    fade: float(&args[2]),
+                    frames: unsigned(&args[3]),
+                    resolution: unsigned(&args[4]),
+                    hemisphere: u32::from(boolean(&args[5])),
+                    shadows: u32::from(boolean(&args[6])),
+                };
+                // SAFETY: the impostor is readable for the call.
+                let set = unsafe { (HOST_API.impostor_set)(host, target(me, &args[0]), &impostor) };
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Rendering|Impostors", &["impostor_set"]),
+        context(
+            "clear_impostor",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let cleared = unsafe { (HOST_API.impostor_clear)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::Bool(cleared)))
+            },
+        )
+        .at("Rendering|Impostors", &["impostor_clear"]),
+        context(
+            "particle_count",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::I32),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let count = unsafe { (HOST_API.particle_count)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::I32(count as i32)))
+            },
+        )
+        .at("Particles", &["particle_count"]),
+        context(
+            "particle_state_hash",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::U64),
+            |host, me, args| {
+                // SAFETY: context function contract.
+                let hash = unsafe { (HOST_API.particle_state_hash)(host, target(me, &args[0])) };
+                Ok(Some(PropertyValue::U64(hash)))
+            },
+        )
+        .at("Particles", &["particle_state_hash"]),
     ]
 }

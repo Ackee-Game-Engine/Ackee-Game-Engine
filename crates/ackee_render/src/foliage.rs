@@ -12,7 +12,11 @@
 //!    - on the Full tier by compute passes (`foliage_cull.wgsl`) that fill each level's block
 //!      of instances, in the order the candidates came in, and its indirect draw's count;
 //!    - on the Downlevel tier by the same test on the CPU, with ordinary instanced draws;
-//! 3. layers with shadows are also selected on the CPU for each cascade.
+//! 3. layers with shadows are also selected on the CPU for each cascade;
+//! 4. a layer with an impostor ([`FoliageImpostor`], Phase 51g) draws it, on the CPU's
+//!    selection on both tiers, for the instances past its distance: its meshes fade out over
+//!    the impostor's fade as the impostor fades in (`common/foliage.wgsl`), and no mesh is
+//!    drawn past it. Shadows keep the meshes out to the cull distance, as before.
 //!
 //! Instances are vertex attributes (slot 1), so the Downlevel tier needs no storage buffers.
 
@@ -50,6 +54,18 @@ pub struct FoliageLayerDesc {
     /// Sway in meters per meter of height, and sways per second.
     pub wind_strength: f32,
     pub wind_frequency: f32,
+    /// Drawn as an impostor in the distance; `None` for meshes all the way out.
+    pub impostor: Option<FoliageImpostor>,
+}
+
+/// A layer's impostor (Phase 51g): drawn instead of its meshes from `distance` out to the
+/// layer's cull distance, its last level of detail fading out over the `fade` metres after
+/// `distance` while the impostor fades in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoliageImpostor {
+    pub impostor: Handle<crate::impostor::GpuImpostor>,
+    pub distance: f32,
+    pub fade: f32,
 }
 
 /// What a [`GpuFoliage`] draws.
@@ -90,6 +106,10 @@ const INSTANCE_SIZE: u64 = size_of::<InstanceGpu>() as u64;
 struct WindUniform {
     wind: [f32; 4],
     direction: [f32; 4],
+    /// Where the meshes fade out and the impostor in (zeros: no impostor).
+    fade: [f32; 4],
+    /// The camera the frame is drawn from.
+    camera: [f32; 4],
 }
 
 #[repr(C)]
@@ -130,6 +150,9 @@ struct LayerGpu {
     ranks: Option<(wgpu::Buffer, wgpu::Buffer)>,
     shadow: wgpu::Buffer,
     shadow_capacity: u64,
+    /// The instances drawn as the layer's impostor this frame.
+    impostors: wgpu::Buffer,
+    impostor_capacity: u64,
 }
 
 /// A foliage set: what it is and the instances its patches hold. The buffers a frame culls
@@ -263,10 +286,22 @@ pub(crate) struct FoliageDraw {
 /// A shadow draw: foliage, layer, level of detail, and instances in the layer's shadow buffer.
 type ShadowDraw = (Handle<GpuFoliage>, usize, usize, std::ops::Range<u32>);
 
+/// A layer's impostor draw: set, layer, impostor and how many instances of the layer's impostor
+/// buffer.
+type ImpostorDraw = (
+    Handle<GpuFoliage>,
+    usize,
+    Handle<crate::impostor::GpuImpostor>,
+    u32,
+);
+
 /// A frame's foliage draws.
 #[derive(Debug, Default)]
 pub(crate) struct FoliageFrame {
     forward: Vec<FoliageDraw>,
+    impostors: Vec<ImpostorDraw>,
+    /// Instances drawn as impostors.
+    pub impostor_instances: u32,
     /// Per cascade: the shadow draws.
     shadows: Vec<Vec<ShadowDraw>>,
     /// Instances in patches that passed patch culling.
@@ -348,7 +383,19 @@ fn vertex_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
     ]
 }
 
+impl FoliageFrame {
+    /// Whether any layer draws its impostor this frame.
+    pub fn has_impostors(&self) -> bool {
+        !self.impostors.is_empty()
+    }
+}
+
 impl FoliageGpu {
+    /// The layout of a layer's uniform (its wind, fade and camera), which impostors bind too.
+    pub fn layer_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.wind_layout
+    }
+
     /// `compute` when the tier has compute shaders and storage buffers.
     pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         let wind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -680,6 +727,13 @@ impl FoliageGpu {
                         false,
                     ),
                     shadow_capacity: 1,
+                    impostors: create_buffer(
+                        device,
+                        "ackee foliage impostor instances",
+                        INSTANCE_SIZE,
+                        false,
+                    ),
+                    impostor_capacity: 1,
                 };
                 self.grow(device, &mut gpu, layer, 1);
                 gpu
@@ -800,6 +854,7 @@ impl FoliageGpu {
         (camera, view_proj): (Vec3, &Mat4),
         cascades: &[Mat4],
         scalability: &crate::scalability::Scalability,
+        impostors: &PoolSnapshot<crate::impostor::GpuImpostor>,
     ) -> FoliageFrame {
         let mut frame = FoliageFrame {
             shadows: vec![Vec::new(); cascades.len()],
@@ -836,6 +891,23 @@ impl FoliageGpu {
                     continue;
                 }
                 let direction = wind.direction.normalize_or(Vec3::X);
+                // The layer's reach and its switch distances under the scalability settings
+                // (ADR 0071), which leave them as they are by default.
+                let reach = scalability.cull_distance(layer_desc.cull_distance);
+                // Its impostor, where it has one baked: the meshes fade out from `start` and
+                // are gone at `end`, and stop being drawn there (shadows still reach `reach`).
+                let impostor = layer_desc.impostor.and_then(|i| {
+                    let set = impostors.get(i.impostor)?;
+                    let start = scalability.switch_distance(i.distance);
+                    let end = scalability.switch_distance(i.distance + i.fade.max(0.0));
+                    (start < reach).then_some((
+                        i.impostor,
+                        set.bounds(),
+                        start,
+                        end.max(start + 1e-3),
+                    ))
+                });
+                let mesh_reach = impostor.map_or(reach, |(_, _, _, end)| end.min(reach));
                 queue.write_buffer(
                     &layer.wind,
                     0,
@@ -850,11 +922,11 @@ impl FoliageGpu {
                             time.1,
                         ],
                         direction: [direction.x, direction.y, direction.z, 0.0],
+                        fade: impostor
+                            .map_or([0.0; 4], |(_, _, start, end)| [start, end, 0.0, 0.0]),
+                        camera: camera.extend(1.0).to_array(),
                     }),
                 );
-                // The layer's reach and its switch distances under the scalability settings
-                // (ADR 0071), which leave them as they are by default.
-                let reach = scalability.cull_distance(layer_desc.cull_distance);
                 let thinned = scalability.foliage_density < 1.0;
                 let kept = |instance: &InstanceGpu| {
                     !thinned
@@ -896,10 +968,10 @@ impl FoliageGpu {
                         .get(i)
                         .map_or(f32::MAX, |lod| scalability.switch_distance(lod.distance))
                 });
-                let lod_of = |instance: &InstanceGpu| -> Option<usize> {
+                let lod_within = |instance: &InstanceGpu, limit: f32| -> Option<usize> {
                     let base = Vec3::from_slice(&instance.placement[..3]);
                     let distance = base.distance(camera);
-                    if distance > reach {
+                    if distance > limit {
                         return None;
                     }
                     Some(
@@ -908,6 +980,10 @@ impl FoliageGpu {
                             .unwrap_or(lods - 1),
                     )
                 };
+                // The camera draws meshes out to where the impostor has taken over; shadows,
+                // out to the cull distance.
+                let lod_of = |instance: &InstanceGpu| lod_within(instance, mesh_reach);
+                let shadow_lod_of = |instance: &InstanceGpu| lod_within(instance, reach);
                 if let (
                     Some(pipeline),
                     Some(candidate_buffer),
@@ -941,7 +1017,7 @@ impl FoliageGpu {
                         0,
                         bytemuck::bytes_of(&CullUniform {
                             planes: planes.map(|p| p.to_array()),
-                            camera: camera.extend(reach).to_array(),
+                            camera: camera.extend(mesh_reach).to_array(),
                             lods: lod_ends,
                             counts: [
                                 candidates.len() as u32,
@@ -1017,6 +1093,41 @@ impl FoliageGpu {
                     }
                 }
 
+                // The impostor: every candidate past where it starts and within reach, in
+                // view, the same on both tiers.
+                if let Some((handle_of, (center, radius), start, _)) = impostor {
+                    let mut chosen: Vec<InstanceGpu> = Vec::new();
+                    for instance in &candidates {
+                        let scale = instance.placement[3];
+                        let base = Vec3::from_slice(&instance.placement[..3]);
+                        let distance = base.distance(camera);
+                        if distance <= start || distance > reach {
+                            continue;
+                        }
+                        let at = base + Quat::from_array(instance.rotation) * (center * scale);
+                        if sphere_in(&planes, at, radius * scale.abs()) {
+                            chosen.push(*instance);
+                        }
+                    }
+                    if !chosen.is_empty() {
+                        let needed = chosen.len() as u64;
+                        if needed > layer.impostor_capacity {
+                            layer.impostor_capacity = needed.next_power_of_two();
+                            layer.impostors = create_buffer(
+                                device,
+                                "ackee foliage impostor instances",
+                                layer.impostor_capacity * INSTANCE_SIZE,
+                                false,
+                            );
+                        }
+                        queue.write_buffer(&layer.impostors, 0, bytemuck::cast_slice(&chosen));
+                        frame.impostor_instances += chosen.len() as u32;
+                        frame
+                            .impostors
+                            .push((handle, index, handle_of, chosen.len() as u32));
+                    }
+                }
+
                 // Shadows: per cascade, the instances in the cascade's view, by the level the
                 // camera sees them at.
                 if layer_desc.shadows && !cascades.is_empty() {
@@ -1040,7 +1151,7 @@ impl FoliageGpu {
                                 ) {
                                     continue;
                                 }
-                                if let Some(lod) = lod_of(instance) {
+                                if let Some(lod) = shadow_lod_of(instance) {
                                     blocks[lod].push(*instance);
                                 }
                             }
@@ -1188,10 +1299,32 @@ impl FoliageGpu {
         ),
         materials: &PoolSnapshot<Material>,
         reuse: bool,
+        impostors: (
+            &crate::impostor::ImpostorGpu,
+            &PoolSnapshot<crate::impostor::GpuImpostor>,
+        ),
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
+        for &(set, layer, impostor, count) in &frame.impostors {
+            let (Some(layers), Some(gpu)) = (buffers.sets.get(&set), impostors.1.get(impostor))
+            else {
+                continue;
+            };
+            let Some(layer) = layers.get(layer) else {
+                continue;
+            };
+            impostors.0.draw_forward(
+                pass,
+                frame_group,
+                gpu,
+                &layer.wind_group,
+                layer.impostors.slice(..u64::from(count) * INSTANCE_SIZE),
+                count,
+                reuse,
+            );
+        }
         for draw in &frame.forward {
             let (Some(set), Some(layers)) =
                 (foliage.get(draw.foliage), buffers.sets.get(&draw.foliage))
@@ -1221,6 +1354,7 @@ impl FoliageGpu {
     }
 
     /// Draws foliage into the depth and motion pre-pass.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_motion(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1232,10 +1366,31 @@ impl FoliageGpu {
             Option<&crate::geometry::GeometryArena>,
         ),
         materials: &PoolSnapshot<Material>,
+        impostors: (
+            &crate::impostor::ImpostorGpu,
+            &PoolSnapshot<crate::impostor::GpuImpostor>,
+        ),
     ) {
         let Some(pipelines) = &self.pipelines else {
             return;
         };
+        for &(set, layer, impostor, count) in &frame.impostors {
+            let (Some(layers), Some(gpu)) = (buffers.sets.get(&set), impostors.1.get(impostor))
+            else {
+                continue;
+            };
+            let Some(layer) = layers.get(layer) else {
+                continue;
+            };
+            impostors.0.draw_motion(
+                pass,
+                view_group,
+                gpu,
+                &layer.wind_group,
+                layer.impostors.slice(..u64::from(count) * INSTANCE_SIZE),
+                count,
+            );
+        }
         for draw in &frame.forward {
             let (Some(set), Some(layers)) =
                 (foliage.get(draw.foliage), buffers.sets.get(&draw.foliage))
@@ -1385,7 +1540,7 @@ mod tests {
     #[test]
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<InstanceGpu>(), 32);
-        assert_eq!(size_of::<WindUniform>(), 32);
+        assert_eq!(size_of::<WindUniform>(), 64);
         assert_eq!(size_of::<CullUniform>(), 6 * 16 + 4 * 16);
     }
 

@@ -9,22 +9,31 @@
 //!
 //! - the terrain is cut into square cells, each scattered from a seed made of the cell's
 //!   coordinates, so editing one area never moves anything in another;
-//! - within a cell, Poisson-disk sampling (Bridson 2007) with each layer's radius, kept half a
-//!   radius inside the cell's edges so neighbouring cells never crowd each other;
+//! - a layer's points come from its [`Sampler`]: over the ground, Poisson-disk sampling
+//!   (Bridson 2007) with the layer's radius, kept half a radius inside each cell's edges so
+//!   neighbouring cells never crowd each other; along a spline, every so many metres on it or
+//!   either side of it, each piece of the curve (between two control points) on its own, so
+//!   moving a point moves only what stands along the pieces it shapes; or within a volume, the
+//!   ground's Poisson-disk points inside a box;
 //! - a point survives where its layer's conditions (slope, height, biome, splat) hold, with
 //!   probability its density;
-//! - layers are pruned in order: a later layer's point too near an earlier one's (or a placed
-//!   object) is dropped;
+//! - layers are pruned in order: a later layer's point too near an earlier one's is dropped,
+//!   and so is any point too near a placed object (the scatter's `obstacles`, which
+//!   [`obstacles_from_scene`] reads from a scene's colliders, and any the caller adds);
 //! - each point gets a random scale, yaw and tilt.
 //!
 //! Tree layers are written into the tiles' stored trees, so the runtime sees them as painted
 //! trees (and the navmesh as obstacles); prop layers come out as prefab placements; a layer
 //! marked `runtime` is left out of both and scattered by the game around streaming sources.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::field::Field;
 use crate::noise::uniform;
+use crate::spline::Spline;
 
 /// Height samples for each biome map sample.
 pub const BIOME_STEP: u32 = 4;
@@ -86,6 +95,37 @@ fn scale() -> (f32, f32) {
     (0.8, 1.2)
 }
 
+/// Where a layer's points come from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum Sampler {
+    /// Poisson-disk points over the ground, cell by cell.
+    #[default]
+    Surface,
+    /// Points along a spline (a `*.spline.ron` beside the scatter file), `spacing` metres
+    /// apart along each piece of the curve, on it (`offset` 0) or `offset` metres either side
+    /// of it, each moved up to `jitter` metres by its own draw: an avenue, a hedge, a fence.
+    Spline {
+        spline: String,
+        spacing: f32,
+        #[serde(default)]
+        offset: f32,
+        #[serde(default)]
+        jitter: f32,
+    },
+    /// The ground's Poisson-disk points inside a box: `min` and `max` in metres from the
+    /// terrain's −X −Z corner, Y above its base, so only where the ground's height is between
+    /// the two.
+    Volume { min: [f32; 3], max: [f32; 3] },
+}
+
+/// A placed object scattering keeps clear of, in metres from the terrain's −X −Z corner.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObstacleDesc {
+    pub at: [f32; 2],
+    pub radius: f32,
+}
+
 /// What a layer places.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Place {
@@ -126,6 +166,18 @@ pub struct ScatterLayer {
     /// Grown by the game around streaming sources instead of written.
     #[serde(default)]
     pub runtime: bool,
+    /// Where its points come from: over the ground (the default), along a spline or in a box.
+    #[serde(default, skip_serializing_if = "is_surface")]
+    pub sampler: Sampler,
+    /// A prop layer's props drawn as impostors in the distance (Phase 51g): written onto each
+    /// placed prop, over whatever its prefab says. Tree layers take theirs from the tree's
+    /// foliage layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<ackee_scene::render_extras::ImpostorDesc>,
+}
+
+fn is_surface(sampler: &Sampler) -> bool {
+    *sampler == Sampler::Surface
 }
 
 fn cell() -> f32 {
@@ -141,6 +193,12 @@ pub struct Scatter {
     #[serde(default = "cell")]
     pub cell: f32,
     pub layers: Vec<ScatterLayer>,
+    /// Placed objects every layer keeps clear of (by the object's radius plus half its own).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obstacles: Vec<ObstacleDesc>,
+    /// The splines the layers' samplers follow, by file name, read with [`Scatter::resolve`].
+    #[serde(skip)]
+    pub splines: BTreeMap<String, Spline>,
 }
 
 /// A placed point, in metres from the terrain's −X −Z corner.
@@ -160,6 +218,10 @@ pub struct Point {
 pub trait GroundSample {
     /// Normalized height.
     fn height(&self, x: f32, z: f32) -> f32;
+    /// Metres a normalized height of 1 is.
+    fn height_range(&self) -> f32 {
+        1.0
+    }
     /// Degrees.
     fn slope(&self, x: f32, z: f32) -> f32;
     fn biome(&self, _x: f32, _z: f32) -> Option<u8> {
@@ -198,7 +260,90 @@ impl Scatter {
         if scatter.cell <= 0.0 || scatter.layers.iter().any(|l| l.radius <= 0.0) {
             return Err("a scatter needs a cell size and every layer a radius".into());
         }
+        for layer in &scatter.layers {
+            if let Sampler::Spline { spacing, .. } = &layer.sampler
+                && *spacing <= 0.0
+            {
+                return Err(format!("`{}` needs a spacing along its spline", layer.name));
+            }
+        }
         Ok(scatter)
+    }
+
+    /// Reads the splines its layers' samplers follow, from `dir` (beside the scatter file).
+    pub fn resolve(&mut self, dir: &Path) -> Result<(), String> {
+        for layer in &self.layers {
+            if let Sampler::Spline { spline, .. } = &layer.sampler
+                && !self.splines.contains_key(spline)
+            {
+                let path = dir.join(spline);
+                let text = ackee_vfs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+                let parsed = Spline::parse(&text).map_err(|e| format!("`{spline}`: {e}"))?;
+                self.splines.insert(spline.clone(), parsed);
+            }
+        }
+        Ok(())
+    }
+
+    /// A scatter file and the splines its samplers follow.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = ackee_vfs::read_to_string(path)
+            .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+        let mut scatter = Self::parse(&text).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        scatter.resolve(path.parent().unwrap_or(Path::new("")))?;
+        Ok(scatter)
+    }
+
+    /// A layer's points along its spline, before any condition: each piece of the curve (from
+    /// one control point to the next) on its own, `spacing` metres apart starting half a
+    /// spacing in, on the curve or `offset` either side of it, moved by up to `jitter`. Empty
+    /// for a layer whose spline was not read.
+    fn spline_points(&self, index: usize, layer: &ScatterLayer) -> Vec<(f32, f32)> {
+        let Sampler::Spline {
+            spline,
+            spacing,
+            offset,
+            jitter,
+        } = &layer.sampler
+        else {
+            return Vec::new();
+        };
+        let Some(curve) = self.splines.get(spline) else {
+            return Vec::new();
+        };
+        let seed = self
+            .seed
+            .wrapping_add((index as u32).wrapping_mul(0x9E37_79B9));
+        let sides: &[f32] = if *offset > 0.0 { &[-1.0, 1.0] } else { &[0.0] };
+        let mut out = Vec::new();
+        for (piece, line) in curve.pieces().iter().enumerate() {
+            let path = crate::spline_mesh::CurvePath::new(line.clone());
+            let length = path.length();
+            let mut k = 0;
+            loop {
+                let s = (k as f32 + 0.5) * spacing;
+                if s > length {
+                    break;
+                }
+                let frame = path.frame(s);
+                for (side, &sign) in sides.iter().enumerate() {
+                    let n = (piece as i32).wrapping_mul(7919).wrapping_add(k);
+                    let angle = uniform(n, side as i32 * 2, seed) * std::f32::consts::TAU;
+                    let reach = uniform(n, side as i32 * 2 + 1, seed) * jitter;
+                    out.push((
+                        frame.position[0]
+                            + frame.right[0] * offset * sign
+                            + crate::math::cos(angle) * reach,
+                        frame.position[2]
+                            + frame.right[2] * offset * sign
+                            + crate::math::sin(angle) * reach,
+                    ));
+                }
+                k += 1;
+            }
+        }
+        out
     }
 
     pub fn to_ron(&self) -> String {
@@ -222,6 +367,12 @@ impl Scatter {
         let size = self.cell;
         let (cx, cz) = (cell.0 as f32 * size, cell.1 as f32 * size);
         let mut placed: Vec<Point> = Vec::new();
+        let kept_clear = self
+            .obstacles
+            .iter()
+            .map(|o| (o.at[0], o.at[1], o.radius))
+            .chain(obstacles.iter().copied())
+            .collect::<Vec<Obstacle>>();
         for (index, layer) in self.layers.iter().enumerate() {
             if layer.runtime && !runtime {
                 continue;
@@ -234,11 +385,34 @@ impl Scatter {
                 n: 0,
             };
             let r = layer.radius;
-            let inset = r * 0.5;
-            if size <= 2.0 * inset {
-                continue;
-            }
-            let candidates = bridson(&mut draw, (cx + inset, cz + inset), size - 2.0 * inset, r);
+            let candidates = match &layer.sampler {
+                Sampler::Spline { .. } => self
+                    .spline_points(index, layer)
+                    .into_iter()
+                    .filter(|&(x, z)| x >= cx && x < cx + size && z >= cz && z < cz + size)
+                    .collect(),
+                Sampler::Surface | Sampler::Volume { .. } => {
+                    let inset = r * 0.5;
+                    if size <= 2.0 * inset {
+                        continue;
+                    }
+                    let mut points =
+                        bridson(&mut draw, (cx + inset, cz + inset), size - 2.0 * inset, r);
+                    if let Sampler::Volume { min, max } = &layer.sampler {
+                        let range = ground.height_range();
+                        points.retain(|&(x, z)| {
+                            let y = ground.height(x, z) * range;
+                            x >= min[0]
+                                && x <= max[0]
+                                && z >= min[2]
+                                && z <= max[2]
+                                && y >= min[1]
+                                && y <= max[1]
+                        });
+                    }
+                    points
+                }
+            };
             for (x, z) in candidates {
                 // Every draw is made whatever the outcome, so one point's fate never shifts
                 // another's.
@@ -259,7 +433,7 @@ impl Scatter {
                     }
                     let other = other_layer.radius;
                     (p.x - x).powi(2) + (p.z - z).powi(2) < ((r + other) * 0.5).powi(2)
-                }) || obstacles.iter().any(|&(ox, oz, or)| {
+                }) || kept_clear.iter().any(|&(ox, oz, or)| {
                     (ox - x).powi(2) + (oz - z).powi(2) < (or + r * 0.5).powi(2)
                 });
                 if crowded {
@@ -334,6 +508,120 @@ impl ScatterLayer {
         }
         true
     }
+}
+
+/// The placed objects of a scene a terrain's scatter keeps clear of: every entity with a
+/// collider, in metres from the terrain's −X −Z corner. A shape's reach across the ground is
+/// its own size (colliders are not scaled by their entity's transform, as in physics); a box
+/// much longer than it is wide, such as a wall, becomes a row of circles along its length
+/// rather than one circle round all of it. `terrain` names the terrain's manifest as the scene
+/// does; `depth` is its size along Z. Entities off the terrain are left out.
+pub fn obstacles_from_scene(
+    entities: &[ackee_scene::format::EntityDesc],
+    terrain: &str,
+    depth: f32,
+) -> Vec<ObstacleDesc> {
+    use ackee_scene::format::{EntityDesc, ShapeDesc};
+    fn walk(
+        entity: &EntityDesc,
+        parent: &ackee_scene::Transform,
+        out: &mut Vec<(ackee_scene::Transform, EntityDesc)>,
+    ) {
+        let transform = parent.mul_transform(&entity.transform.to_transform());
+        out.push((transform, entity.clone()));
+        for child in &entity.children {
+            walk(child, &transform, out);
+        }
+    }
+    let mut all = Vec::new();
+    for entity in entities {
+        walk(entity, &ackee_scene::Transform::default(), &mut all);
+    }
+    let Some((placed, desc)) = all.iter().find_map(|(t, e)| {
+        e.terrain
+            .as_ref()
+            .filter(|d| d.asset == terrain)
+            .map(|d| (*t, d.clone()))
+    }) else {
+        return Vec::new();
+    };
+    let corner = (
+        placed.translation.x - desc.world_size * 0.5,
+        placed.translation.z - depth * 0.5,
+    );
+    let mut out = Vec::new();
+    for (transform, entity) in &all {
+        let Some(collider) = &entity.collider else {
+            continue;
+        };
+        if collider.sensor {
+            continue;
+        }
+        let at = [
+            transform.translation.x - corner.0,
+            transform.translation.z - corner.1,
+        ];
+        if at[0] < 0.0 || at[1] < 0.0 || at[0] > desc.world_size || at[1] > depth {
+            continue;
+        }
+        let (half_x, half_z) = match &collider.shape {
+            ShapeDesc::Cuboid { half_extents } => (half_extents[0], half_extents[2]),
+            ShapeDesc::RoundCuboid {
+                half_extents,
+                border_radius,
+            } => (
+                half_extents[0] + border_radius,
+                half_extents[2] + border_radius,
+            ),
+            ShapeDesc::Ball { radius }
+            | ShapeDesc::Capsule { radius, .. }
+            | ShapeDesc::Cylinder { radius, .. }
+            | ShapeDesc::Cone { radius, .. } => {
+                out.push(ObstacleDesc {
+                    at,
+                    radius: *radius,
+                });
+                continue;
+            }
+            _ => {
+                out.push(ObstacleDesc { at, radius: 0.5 });
+                continue;
+            }
+        };
+        let (half_x, half_z) = (half_x.abs(), half_z.abs());
+        let (short, long) = (half_x.min(half_z), half_x.max(half_z));
+        if long <= 2.0 * short || short <= 0.0 {
+            // Nearly square: one circle through its corners.
+            out.push(ObstacleDesc {
+                at,
+                radius: (half_x * half_x + half_z * half_z).sqrt(),
+            });
+            continue;
+        }
+        // Long: circles through the corners of squares `short` across, spaced at most a
+        // square apart along the long axis (turned with the entity), so the row covers the box.
+        let axis = if half_x >= half_z {
+            transform.rotation * ackee_core::math::Vec3::X
+        } else {
+            transform.rotation * ackee_core::math::Vec3::Z
+        };
+        let flat = (axis.x * axis.x + axis.z * axis.z).sqrt();
+        let (ax, az) = if flat > 1e-6 {
+            (axis.x / flat, axis.z / flat)
+        } else {
+            (1.0, 0.0)
+        };
+        let count = (long / short).ceil() as u32;
+        let span = long - short;
+        for i in 0..count {
+            let along = -span + 2.0 * span * i as f32 / (count - 1) as f32;
+            out.push(ObstacleDesc {
+                at: [at[0] + ax * along, at[1] + az * along],
+                radius: short * std::f32::consts::SQRT_2,
+            });
+        }
+    }
+    out
 }
 
 /// Bridson's Poisson-disk sampling over a square from `corner`, `size` metres across, no two
@@ -453,6 +741,156 @@ mod tests {
             after.iter().filter(outside).collect::<Vec<_>>()
         );
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn placed_objects_listed_in_the_scatter_are_kept_clear_of() {
+        let mut scatter = forest();
+        let before = scatter.points_in([0.0, 0.0, 96.0, 96.0], &Flat, &[], true);
+        assert!(
+            before
+                .iter()
+                .any(|p| (p.x - 48.0).powi(2) + (p.z - 48.0).powi(2) < 100.0)
+        );
+        scatter.obstacles.push(ObstacleDesc {
+            at: [48.0, 48.0],
+            radius: 10.0,
+        });
+        let text = scatter.to_ron();
+        assert!(text.contains("obstacles"), "{text}");
+        let scatter = Scatter::parse(&text).unwrap();
+        let after = scatter.points_in([0.0, 0.0, 96.0, 96.0], &Flat, &[], true);
+        for p in &after {
+            let r = scatter.layers[p.layer].radius * 0.5 + 10.0;
+            assert!(
+                (p.x - 48.0).powi(2) + (p.z - 48.0).powi(2) >= r * r,
+                "{p:?}"
+            );
+        }
+        // Only the cells the object reaches changed.
+        let far = |p: &&Point| (p.x - 48.0).abs() > 50.0 || (p.z - 48.0).abs() > 50.0;
+        assert_eq!(
+            before.iter().filter(far).collect::<Vec<_>>(),
+            after.iter().filter(far).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_spline_sampler_lines_its_curve_and_a_volume_sampler_fills_its_box() {
+        use crate::spline::{Spline, SplineMode};
+        let avenue = Spline {
+            points: vec![
+                [10.0, 0.0, 50.0],
+                [60.0, 0.0, 50.0],
+                [110.0, 0.0, 50.0],
+                [160.0, 0.0, 55.0],
+                [190.0, 0.0, 60.0],
+            ],
+            width: 4.0,
+            falloff: 2.0,
+            mode: SplineMode::Flatten,
+            paint: None,
+            mesh: None,
+            step: 1.0,
+        };
+        let mut scatter = Scatter::parse(
+            r#"(seed: 2, cell: 32.0, layers: [
+                (name: "avenue", place: Tree(0), radius: 2.0, sampler: Spline(spline: "avenue.spline.ron", spacing: 8.0, offset: 5.0, jitter: 0.5)),
+                (name: "copse", place: Tree(1), radius: 3.0, sampler: Volume(min: (120.0, 0.0, 100.0), max: (180.0, 50.0, 160.0))),
+            ])"#,
+        )
+        .unwrap();
+        scatter
+            .splines
+            .insert("avenue.spline.ron".into(), avenue.clone());
+        let area = [0.0, 0.0, 200.0, 200.0];
+        let points = scatter.points_in(area, &Flat, &[], true);
+        let avenue_points: Vec<&Point> = points.iter().filter(|p| p.layer == 0).collect();
+        // Two rows, about every 8 m along 180-odd metres of curve.
+        assert!(avenue_points.len() > 35, "{}", avenue_points.len());
+        let line = crate::spline_mesh::CurvePath::new(avenue.polyline());
+        for p in &avenue_points {
+            let nearest = (0..=400)
+                .map(|k| line.frame(k as f32 * line.length() / 400.0).position)
+                .map(|q| ((q[0] - p.x).powi(2) + (q[2] - p.z).powi(2)).sqrt())
+                .fold(f32::MAX, f32::min);
+            assert!(
+                (nearest - 5.0).abs() < 0.8,
+                "{p:?} is {nearest} m off the curve"
+            );
+        }
+        // The copse stays in its box (the flat ground is 0.3 of a 1 m range: inside 0..50).
+        let copse: Vec<&Point> = points.iter().filter(|p| p.layer == 1).collect();
+        assert!(copse.len() > 20);
+        assert!(
+            copse
+                .iter()
+                .all(|p| p.x >= 120.0 && p.x <= 180.0 && p.z >= 100.0 && p.z <= 160.0)
+        );
+
+        // Moving the last control point moves only what stands along the pieces it shapes.
+        let mut moved = scatter.clone();
+        let mut bent = avenue.clone();
+        bent.points[4] = [190.0, 0.0, 90.0];
+        moved.splines.insert("avenue.spline.ron".into(), bent);
+        let after = moved.points_in(area, &Flat, &[], true);
+        let first_pieces = |p: &&Point| p.layer == 0 && p.x < 100.0;
+        assert_eq!(
+            points.iter().filter(first_pieces).collect::<Vec<_>>(),
+            after.iter().filter(first_pieces).collect::<Vec<_>>()
+        );
+        assert_ne!(points, after);
+    }
+
+    #[test]
+    fn a_scenes_colliders_become_obstacles_on_its_terrain() {
+        let scene = ackee_scene::format::SceneFile::parse(
+            r#"(entities: [
+                (name: Some("Land"), transform: (translation: (100.0, 0.0, 50.0)), terrain: Some((asset: "terrain/land.terrain.ron", world_size: 200.0, height_scale: 50.0))),
+                (name: Some("Hut"), transform: (translation: (110.0, 3.0, 60.0)), collider: Some((shape: Cuboid(half_extents: (3.0, 2.0, 4.0))))),
+                (name: Some("Far"), transform: (translation: (900.0, 0.0, 0.0)), collider: Some((shape: Ball(radius: 1.0)))),
+                (name: Some("Ghost"), transform: (translation: (100.0, 0.0, 50.0)), collider: Some((shape: Ball(radius: 1.0), sensor: true))),
+            ])"#,
+            std::path::Path::new("level.ron"),
+        )
+        .unwrap();
+        let found = obstacles_from_scene(&scene.entities, "terrain/land.terrain.ron", 100.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].at, [110.0, 60.0]);
+        assert!((found[0].radius - 5.0).abs() < 1e-5);
+    }
+
+    /// A wall is a row of small circles along its length, turned with it, not one circle as
+    /// wide as it is long; its scale (drawing only) does not grow it.
+    #[test]
+    fn a_long_wall_keeps_clear_only_along_itself() {
+        let scene = ackee_scene::format::SceneFile::parse(
+            r#"(entities: [
+                (name: Some("Land"), transform: (translation: (100.0, 0.0, 100.0)), terrain: Some((asset: "terrain/land.terrain.ron", world_size: 200.0, height_scale: 50.0))),
+                (name: Some("Wall"), transform: (translation: (100.0, 1.0, 100.0), rotation: (0.0, 90.0, 0.0), scale: (40.0, 2.0, 1.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 1.0, 0.5))))),
+            ])"#,
+            std::path::Path::new("level.ron"),
+        )
+        .unwrap();
+        let found = obstacles_from_scene(&scene.entities, "terrain/land.terrain.ron", 200.0);
+        assert_eq!(found.len(), 40, "{found:?}");
+        let covered = |p: [f32; 2]| {
+            found.iter().any(|o| {
+                let (dx, dz) = (p[0] - o.at[0], p[1] - o.at[1]);
+                dx * dx + dz * dz <= o.radius * o.radius
+            })
+        };
+        // Turned a quarter round, the wall runs along Z through the terrain's middle.
+        for k in 0..=40 {
+            let z = 80.0 + k as f32;
+            assert!(
+                covered([100.4, z]) && covered([99.6, z]),
+                "a gap in the wall at z {z}"
+            );
+        }
+        assert!(!covered([100.0, 79.0 - 1.0]), "past its end");
+        assert!(!covered([102.0, 100.0]), "beside it");
+        assert!(found.iter().all(|o| o.radius < 1.0), "{found:?}");
     }
 
     #[test]

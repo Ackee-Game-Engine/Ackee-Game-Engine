@@ -1173,11 +1173,11 @@ pub fn licenses(baked: &BakedCharacter, recipe: &CharacterRecipe) -> String {
         } else if name.ends_with(".character.ron") {
             "The character file: what all of the above adds up to. Generated; CC0."
         } else if name.ends_with(".material.ron") {
-            "How a face is shaded: skin, an eye or teeth, rather than metallic-roughness              plastic. Generated; CC0."
+            "How a face is shaded: skin, an eye or teeth, rather than metallic-roughness plastic. Generated; CC0."
         } else if name.ends_with(".creator.ron") {
-            "The recipe this character was baked from, so the creator can reopen it.              Generated; CC0."
+            "The recipe this character was baked from, so the creator can reopen it. Generated; CC0."
         } else if name.ends_with(".png") {
-            "A generated texture map: skin colour, occlusion and roughness, pores, or the              eye. CC0."
+            "A generated texture map: skin colour, occlusion and roughness, pores, or the eye. CC0."
         } else if name.ends_with(".glb") {
             "A binary glTF: meshes, skeleton, morph targets and embedded textures, all \
              generated. CC0."

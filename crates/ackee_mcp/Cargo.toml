@@ -20,9 +20,7 @@ ackee_project.workspace = true
 ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-# Writing the images the import tests bring in.
+# The PNG `sky.preview` answers with (Phase 50g); the import tests write their images with it.
 image.workspace = true
 
 [lints]

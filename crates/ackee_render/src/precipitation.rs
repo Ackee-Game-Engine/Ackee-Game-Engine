@@ -131,6 +131,11 @@ pub const OCCLUSION_CELL: f32 = 8.0;
 /// Frames between renders of the occlusion map, where the camera has stayed in its cell. The
 /// map is static geometry, so what makes it stale is a door opening, not the camera.
 pub const OCCLUSION_PERIOD: u64 = 8;
+/// Frames after the one that copied it that the Downlevel tier takes the occlusion map up: never
+/// sooner, and waited for if it has not arrived by then. Two, so the GPU has almost always
+/// finished the copy and nothing waits; fixed, so which frames see a roof does not depend on how
+/// quickly a driver maps a buffer, and a replay repeats on every backend.
+pub const OCCLUSION_READBACK_FRAMES: u64 = 2;
 /// How far above the top of the box the map's eye sits, in metres. A whole snapping cell, so
 /// that the box still fits in the map's range once the camera has moved within its cell.
 const OCCLUSION_ABOVE: f32 = OCCLUSION_CELL;
@@ -421,13 +426,15 @@ struct Gpu {
 
 /// The Downlevel tier's copy of the occlusion map, and the readback that keeps it up to date.
 ///
-/// A quarter-megabyte of depth, asked for after the map is rendered and taken whenever it
-/// arrives -- never waited on. The field it culls is therefore kept out from under a roof by a
-/// map a frame or two old, which for static geometry is the same map.
+/// A quarter-megabyte of depth, asked for after the map is rendered and taken up
+/// [`OCCLUSION_READBACK_FRAMES`] frames later. The field it culls is therefore kept out from
+/// under a roof by a map two frames old, which for static geometry is the same map.
 struct CpuOcclusion {
     staging: wgpu::Buffer,
     ready: Arc<AtomicBool>,
     mapping: bool,
+    /// The frame that recorded the copy in flight.
+    copied_on: u64,
     /// The last map that arrived, row-major, and the view it was rendered from.
     heights: Vec<f32>,
     view: Option<OcclusionView>,
@@ -798,7 +805,13 @@ impl Precipitation {
         else {
             return;
         };
-        cpu.record(encoder, &self.occlusion_texture, self.occlusion_size, view);
+        cpu.record(
+            encoder,
+            &self.occlusion_texture,
+            self.occlusion_size,
+            view,
+            self.frames,
+        );
     }
 
     /// Asks for the copy to be mapped, once the frame that made it has been submitted.
@@ -808,10 +821,11 @@ impl Precipitation {
         }
     }
 
-    /// Takes whatever the last copy holds, without waiting for one that has not arrived.
+    /// Takes the last copy up, on the frame [`OCCLUSION_READBACK_FRAMES`] after the one that made
+    /// it.
     pub fn poll_occlusion(&mut self, device: &wgpu::Device) {
         if let Some(cpu) = self.cpu_occlusion.as_mut() {
-            cpu.poll(device);
+            cpu.poll(device, self.frames);
         }
     }
 
@@ -1317,6 +1331,7 @@ impl CpuOcclusion {
             }),
             ready: Arc::new(AtomicBool::new(false)),
             mapping: false,
+            copied_on: 0,
             heights: Vec::new(),
             view: None,
             pending: None,
@@ -1336,10 +1351,12 @@ impl CpuOcclusion {
         texture: &wgpu::Texture,
         size: u32,
         view: OcclusionView,
+        frame: u64,
     ) {
         if self.mapping || self.pending.is_some() {
             return;
         }
+        self.copied_on = frame;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -1380,11 +1397,21 @@ impl CpuOcclusion {
             });
     }
 
-    fn poll(&mut self, device: &wgpu::Device) {
-        if !self.mapping {
+    /// Takes the copy up on its frame, `frame` being the one about to place the field.
+    fn poll(&mut self, device: &wgpu::Device, frame: u64) {
+        if !self.mapping || frame.wrapping_sub(self.copied_on) < OCCLUSION_READBACK_FRAMES {
             return;
         }
         let _ = device.poll(wgpu::PollType::Poll);
+        // A browser cannot wait on the GPU, so there the map is taken on the first frame it is
+        // there by; everywhere else this is the frame, and the copy is finished first.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.ready.load(Ordering::Acquire) {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(5)),
+            });
+        }
         if !self.ready.load(Ordering::Acquire) {
             return;
         }

@@ -56,17 +56,7 @@ pub struct GameAssets {
 
 impl GameAssets {
     pub fn save_path(&self, slot: &str) -> PathBuf {
-        let slot: String = slot
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        self.save_dir.join(format!("{slot}.ron"))
+        ackee_scene::save_slot::slot_path(&self.save_dir, slot)
     }
 }
 
@@ -223,6 +213,8 @@ pub mod labels {
     /// Fixed update, after [`PHYSICS`]: contact forces damage destructibles, and broken ones
     /// come apart into bodies (Phase 62b).
     pub const DESTRUCTION: &str = "destruction";
+    /// Crowds drawn from vertex animation textures play on (Phase 63b).
+    pub const VAT_CROWDS: &str = "vat crowds";
     /// Update, after the particles: particles hit the physics scene (Phase 41c).
     pub const PARTICLE_COLLISION: &str = "particle_collision";
     /// Update, after the sockets: entity trails follow where their entities now are (Phase
@@ -355,6 +347,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         system(crate::audio::update_spatial_audio)
             .label(SPATIAL_AUDIO)
             .after(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        // Synths (Phase 64) are heard from where the listener now is.
+        system(crate::synths::update_synths).after(SPATIAL_AUDIO),
     );
     schedule.add_system(
         Stage::PostUpdate,
@@ -761,6 +758,31 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            // Crowds (Phase 63b): made once the renderer can take their textures, then played
+            // on by the step.
+            system(|world: &mut World| {
+                crate::render_extras::activate_vat_crowds(world);
+                // Crowds that walk (Phase 67) move their members before they play on.
+                crate::crowds::activate_crowds(world);
+                crate::crowds::step_crowds(world);
+                crate::render_extras::step_vat_crowds(world);
+            })
+            .label(VAT_CROWDS)
+            .after(ANIMATION_FIXED),
+        )
+        .add_system(
+            Stage::PostUpdate,
+            system(crate::render_extras::draw_vat_crowds)
+                .after(TRANSFORMS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::PostUpdate,
+            // Impostors for models (Phase 51g), baked once their meshes are in.
+            system(crate::impostors::bake_pending).resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             // Exclusive, and in handle order: audio stays off the parallel tick (Phase 31a),
             // and the rays see this tick's bodies.
             system(crate::sound_occlusion::update_sound_occlusion)
@@ -932,9 +954,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::Update,
             // Exclusive: the physics is a resource the parallel particle walk cannot hold
             // (Phase 41c). After the update that moved the particles.
+            // The renderer too: the depth hits it read back are applied first (Phase 41c).
             system(collide_particles)
                 .label(PARTICLE_COLLISION)
-                .after(ANIMATION),
+                .after(ANIMATION)
+                .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::Update,
@@ -1077,6 +1101,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         Stage::PostUpdate,
         system(crate::sky::update_sky)
             .after(RENDER_VOLUMES)
+            .resource_mut::<Renderer>(),
+    );
+    // The night's stars, Milky Way and moon phase from the weather's clock (Phase 50e).
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::sky::update_night_sky)
+            .after(SUN_AND_MOON)
             .resource_mut::<Renderer>(),
     );
 }
@@ -1277,6 +1308,8 @@ impl GamePlugin {
         world.insert_resource(Globals::default());
         world.insert_resource(EngineRequests::default());
         world.insert_resource(save_peeker(self.assets.clone()));
+        // Where ABI 1.49's `save_delete` finds the slots it deletes.
+        world.insert_resource(ackee_scene::SaveDir(self.assets.save_dir.clone()));
         let settings = load_player_settings(&self.assets);
         apply_privacy(&settings);
         world.insert_resource(settings);
@@ -1448,7 +1481,22 @@ fn build_emitter(
 /// Particles that collide with the physics scene (Phase 41c): each emitter's last segments,
 /// tested against the colliders on the layers its collision names, after the frame's update.
 /// Exclusive, as the physics is a resource the parallel particle walk cannot hold.
+///
+/// First, the depth hits the renderer has read back since the last frame (the Full tier's
+/// depth collision) go to the emitters they came from, which bounce, stick or kill those
+/// particles as a physics hit would.
 pub fn collide_particles(world: &mut World) {
+    let depth_hits = world
+        .resource_mut::<Renderer>()
+        .map(Renderer::take_particle_depth_hits)
+        .unwrap_or_default();
+    // In entity order, each entity's hits together (they come sorted).
+    for chunk in depth_hits.chunk_by(|a, b| a.0 == b.0) {
+        let hits: Vec<ackee_render::ParticleDepthHit> = chunk.iter().map(|(_, h)| *h).collect();
+        if let Some(emitter) = world.get_mut::<ParticleEmitter>(chunk[0].0) {
+            emitter.apply_depth_hits(&hits);
+        }
+    }
     let colliding: Vec<Entity> = world
         .query_ref::<(Entity, &ParticleEmitter)>()
         .filter(|(_, emitter)| emitter.collides())
@@ -1673,6 +1721,9 @@ pub fn prepare_ui_images(world: &mut World) {
 
 /// Clears the UI commands drawn this frame and records the screen size in UI units.
 pub fn end_ui_frame(world: &mut World) {
+    // What a screen reader is given of the frame, while one listens (Phase 59e).
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::screen_reader::keep_frame(world);
     let size = world.resource::<Renderer>().map(Renderer::size);
     // World canvases are drawn afresh each frame too (Phase 59c).
     for (_, canvas) in world.query::<(ackee_ecs::Entity, &mut ackee_scene::ui::WorldCanvas)>() {
@@ -1680,6 +1731,7 @@ pub fn end_ui_frame(world: &mut World) {
     }
     if let Some(canvas) = world.resource_mut::<UiCanvas>() {
         canvas.commands.clear();
+        canvas.accessible.clear();
         if let Some((width, height)) = size {
             let height_units = ackee_scene::ui::UI_HEIGHT / canvas.scale();
             canvas.size = [
@@ -1844,6 +1896,17 @@ pub fn process_requests(world: &mut World) {
             }
             ackee_scene::SkyRequest::Exposure(ev) => {
                 crate::sky::sky_exposure(world, ev);
+                Ok(())
+            }
+            ackee_scene::SkyRequest::ImageWeight(weight) => {
+                crate::sky::sky_image_weight(world, weight);
+                Ok(())
+            }
+            ackee_scene::SkyRequest::Night {
+                milky_way,
+                moon_phase,
+            } => {
+                crate::sky::sky_night(world, milky_way, moon_phase);
                 Ok(())
             }
         };
@@ -2222,6 +2285,8 @@ pub fn apply_environment(world: &mut World, environment: EnvironmentDesc) {
 fn apply_environment_in(world: &mut World, environment: EnvironmentDesc, asset_root: &Path) {
     // 2D physics and lighting (Phase 58).
     crate::two_d::apply_environment(world, &environment);
+    // The game's own post effects (Phase 63c), in place of the last scene's.
+    crate::render_extras::apply_post_effects(world, asset_root, &environment.post_effects);
     apply_sky(
         world,
         environment.skybox.as_deref(),
@@ -2725,30 +2790,40 @@ pub struct LoadedSky(pub Option<String>);
 /// Loads the scene's sky into the renderer for the skybox and image-based lighting, or
 /// removes it.
 fn apply_sky(world: &mut World, skybox: Option<&str>, intensity: f32, asset_root: &Path) {
-    if ackee_render::is_headless(world) {
-        // Nothing draws it, so nothing is loaded; which sky it is still counts (Phase 50).
-        world.insert_resource(crate::sky::CurrentSky {
-            path: skybox.map(str::to_owned),
-            environment: None,
-        });
-        return;
-    }
+    let headless = ackee_render::is_headless(world);
     let loaded = world.resource::<LoadedSky>().and_then(|l| l.0.as_deref());
-    if loaded != skybox {
-        let environment = skybox.and_then(|path| match crate::sky::load(asset_root, path) {
-            Ok(environment) => Some(environment),
-            Err(error) => {
-                ackee_core::log::error!(%error, "cannot load the sky");
-                None
+    if loaded != skybox || world.resource::<crate::sky::CurrentSky>().is_none() {
+        // Nothing draws it in a headless world, so only what it does to the sun light is read
+        // there; which sky it is still counts (Phase 50).
+        let entry = match skybox {
+            Some(path) if headless => ackee_asset::load_sky_light(asset_root.join(path))
+                .map(|light| crate::sky::SkyEntry {
+                    path: Some(path.to_owned()),
+                    sky: None,
+                    light,
+                })
+                .map_err(|e| e.to_string()),
+            Some(path) => crate::sky::load(asset_root, path).map(|sky| crate::sky::SkyEntry {
+                path: Some(path.to_owned()),
+                light: sky.light,
+                sky: Some(sky),
+            }),
+            None => Ok(crate::sky::SkyEntry::default()),
+        };
+        let entry = entry.unwrap_or_else(|error| {
+            ackee_core::log::error!(%error, "cannot load the sky");
+            crate::sky::SkyEntry {
+                path: skybox.map(str::to_owned),
+                ..Default::default()
             }
         });
         world.remove_resource::<crate::sky::SkyBlend>();
-        crate::sky::install(world, skybox.map(str::to_owned), environment);
+        // The scene's own sky, which the environment applying it already says it is.
+        crate::sky::install(world, entry, false);
     }
-    world
-        .resource_mut::<Renderer>()
-        .expect("checked above")
-        .set_environment_intensity(intensity);
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        renderer.set_environment_intensity(intensity);
+    }
 }
 
 /// A baked light probe volume on an entity: the file it was loaded from.
@@ -3113,6 +3188,8 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 /// script despawns ([`ackee_script_host::ScriptHost::set_despawn_cleanup`]), so every way an
 /// entity leaves frees the same things.
 pub fn release_entity(world: &mut World, member: Entity) {
+    // Remove observers first (Phase 66b), while everything the entity holds is still there.
+    world.notify_despawn(member);
     {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
@@ -3133,10 +3210,28 @@ pub fn release_entity(world: &mut World, member: Entity) {
         }
         if let Some(foliage) = world.get_mut::<crate::terrain_foliage::TerrainFoliage>(member) {
             let materials = std::mem::take(&mut foliage.materials);
+            let impostors = std::mem::take(&mut foliage.impostors);
             for material in materials {
                 release_material(world, material);
             }
+            if let Some(renderer) = world.resource_mut::<Renderer>() {
+                for impostor in impostors {
+                    renderer.destroy_impostor(impostor);
+                }
+            }
         }
+        // A crowd's impostor and the posed mesh it was baked from (Phase 67c).
+        if let Some((impostor, posed)) = world
+            .get_mut::<crate::render_extras::VatCrowd>(member)
+            .and_then(|crowd| crowd.impostor.take())
+            && let Some(renderer) = world.resource_mut::<Renderer>()
+        {
+            renderer.destroy_impostor(impostor);
+            renderer.remove_mesh(posed);
+        }
+        // A model's impostor (Phase 51g), shared by every entity drawing that model alike: the
+        // last of them gives it back.
+        crate::impostors::release(world, member);
         let material = world
             .get::<MeshRenderer>(member)
             .map(|r| r.material)
@@ -3382,6 +3477,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 blend: probe.blend,
             },
         );
+        // Its cube captured at bake time, for the Downlevel tier (Phase 50f).
+        if let Some(path) = &probe.captured {
+            crate::reflection_capture::load_captured(world, entity, asset_root, path);
+        }
     }
     if let Some(decal) = &desc.decal {
         // The images go into the renderer's own atlas, which is what a per-fragment decal loop
@@ -3475,10 +3574,12 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(portal) = &desc.portal {
         let _ = world.insert(entity, ackee_render::Portal::from_desc(portal));
     }
-    if let Some(sky) = &desc.sky_atmosphere
-        && let Some(renderer) = world.resource_mut::<ackee_render::Renderer>()
-    {
-        renderer.set_atmosphere(Some(atmosphere_from(sky)));
+    if let Some(sky) = &desc.sky_atmosphere {
+        // The night is drawn from it too (Phase 50e), in a system of its own.
+        world.insert_resource(crate::sky::SceneAtmosphere(*sky));
+        if let Some(renderer) = world.resource_mut::<ackee_render::Renderer>() {
+            renderer.set_atmosphere(Some(atmosphere_from(sky)));
+        }
     }
     if let Some(volume) = &desc.render_volume {
         let profile = match &volume.profile {
@@ -3570,6 +3671,25 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             entity,
             crate::soft_bodies::PendingSoftBody(settings.clone(), desc.mesh.clone()),
         );
+    }
+    // Rendering extras (Phase 63): a flare on a light, a crowd from a baked mesh.
+    if let Some(section) = &desc.lens_flare {
+        match crate::render_extras::load_flare(asset_root, section) {
+            Ok(flare) => {
+                let _ = world.insert(entity, flare);
+            }
+            Err(error) => ackee_core::log::warn!(%error, "a lens flare is left out"),
+        }
+    }
+    if let Some(crowd) = &desc.vat_crowd {
+        let _ = world.insert(
+            entity,
+            crate::render_extras::PendingVatCrowd(crowd.clone(), desc.material.clone()),
+        );
+    }
+    // Its model as an impostor in the distance (Phase 51g), baked once the mesh is here.
+    if let Some(impostor) = desc.impostor {
+        let _ = world.insert(entity, crate::impostors::PendingImpostor(impostor));
     }
     if let Some(body) = desc.rigid_body.filter(|_| desc.soft_body.is_none()) {
         let _ = world.insert(entity, RigidBody(body));
@@ -6017,6 +6137,34 @@ impl ModelMaterial {
     }
 }
 
+/// A crowd's material (Phase 63b): the entity's own, else the baked primitive's in its model,
+/// shared as any entity's is.
+pub(crate) fn crowd_material(
+    world: &mut World,
+    asset_root: &Path,
+    scene: Option<&SceneMaterial>,
+    model: &str,
+    slot: Option<usize>,
+) -> Handle<Material> {
+    let mut cache = world
+        .remove_resource::<RenderAssetCache>()
+        .unwrap_or_default();
+    let model = asset_root.join(model);
+    let material = match world.resource_mut::<Renderer>() {
+        Some(renderer) => shared_material(
+            &mut cache,
+            renderer,
+            asset_root,
+            scene,
+            Some(&model),
+            ModelMaterial::Slot(slot),
+        ),
+        None => Handle::from_raw_parts(u32::MAX, 0),
+    };
+    world.insert_resource(cache);
+    material
+}
+
 /// The GPU material for an entity: an existing one with the same source, or a new one.
 ///
 /// Parameters come from the material file the scene names, else the scene's inline
@@ -6688,7 +6836,18 @@ pub fn mesh_source(path: &Path) -> std::path::PathBuf {
 
 fn load_gltf_into<'a>(cache: &'a mut RenderAssetCache, path: &Path) -> Option<&'a ModelData> {
     if !cache.models.contains_key(path) {
-        store_model(cache, path, ackee_asset::load_gltf(path));
+        // A spline that lays a mesh (a road, Phase 51c) is a model too: built from the curve
+        // when it is first asked for, cooked or loose alike.
+        let decoded = match path.to_string_lossy().ends_with(".spline.ron") {
+            true => ackee_terragen::spline::load_model(path).map_err(|reason| {
+                ackee_asset::AssetError::Unsupported {
+                    path: path.to_owned(),
+                    reason,
+                }
+            }),
+            false => ackee_asset::load_gltf(path),
+        };
+        store_model(cache, path, decoded);
     }
     cache.models.get(path)
 }
@@ -7052,6 +7211,80 @@ pub struct GameReport {
     /// A hash of every named soft body's particles (Phase 62c). Left out of the JSON when there
     /// are none.
     pub soft_bodies: std::collections::BTreeMap<String, u64>,
+    /// A hash of every named crowd's members: their clips, times and places (Phase 63b). Left
+    /// out of the JSON when there are none.
+    pub crowds: std::collections::BTreeMap<String, u64>,
+    /// A hash of every named crowd that walks (Phase 67): its agents' places and velocities, to
+    /// the bit, as the step left them. Left out of the JSON when there are none.
+    pub crowd_sims: std::collections::BTreeMap<String, u64>,
+    /// Each synth gameplay started, rendered offline from its start to the run's end and
+    /// hashed (Phase 64): `"<handle> <path>"` to the hash. Left out of the JSON when there are
+    /// none.
+    pub synths: std::collections::BTreeMap<String, u64>,
+    /// Each playing sequence's time and the numbers its property tracks key, as they stand
+    /// (Phase 42, [`crate::sequences::report`]), so a frame caught mid-sequence compares by
+    /// its values. Left out of the JSON while no sequence plays.
+    pub sequences: std::collections::BTreeMap<String, f64>,
+    /// Every named particle emitter's live particles, its sub-emitters' with them: how many,
+    /// and a hash of each one's number, age, place and velocity to the bit (Phase 41). What the
+    /// CPU simulates on every tier, so the parity runs cover effects. Left out of the JSON when
+    /// no named emitter has anything alive.
+    pub particles: std::collections::BTreeMap<String, (u32, u64)>,
+}
+
+/// Every named emitter's live particles and their hash, for [`GameReport::particles`]. Emitters
+/// sharing a name are taken together, in entity order.
+pub fn particle_states(world: &World) -> std::collections::BTreeMap<String, (u32, u64)> {
+    let mut emitters: Vec<(u64, String, &ParticleEmitter)> = world
+        .query_ref::<(Entity, &Name, &ParticleEmitter)>()
+        .map(|(entity, name, emitter)| (entity.to_bits(), name.0.clone(), emitter))
+        .collect();
+    emitters.sort_by_key(|(entity, ..)| *entity);
+    let mut out: std::collections::BTreeMap<String, (u32, u64)> = Default::default();
+    for (_, name, root) in emitters {
+        let (count, hash) = out.entry(name).or_insert((0, PARTICLE_HASH_SEED));
+        fold_particles(root, count, hash);
+    }
+    out.retain(|_, (count, _)| *count > 0);
+    out
+}
+
+/// Where a particle hash starts: 64-bit FNV-1a's offset basis.
+const PARTICLE_HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// One emitter's live particles and their hash, its sub-emitters' with them, as
+/// [`particle_states`] counts and hashes a named emitter (ABI 1.49's `particle_count` and
+/// `particle_state_hash`).
+pub fn particle_state(root: &ParticleEmitter) -> (u32, u64) {
+    let (mut count, mut hash) = (0, PARTICLE_HASH_SEED);
+    fold_particles(root, &mut count, &mut hash);
+    (count, hash)
+}
+
+/// Adds an emitter's particles, and its sub-emitters', to a count and a hash: each one's
+/// number, age, place and velocity to the bit, and whether it stuck.
+fn fold_particles(root: &ParticleEmitter, count: &mut u32, hash: &mut u64) {
+    for emitter in root.with_children() {
+        for p in &emitter.particles {
+            let at = emitter.position_of(p);
+            let velocity = emitter.velocity_of(p);
+            let words = [
+                p.id,
+                p.age.to_bits(),
+                at.x.to_bits(),
+                at.y.to_bits(),
+                at.z.to_bits(),
+                velocity.x.to_bits(),
+                velocity.y.to_bits(),
+                velocity.z.to_bits(),
+                u32::from(p.stuck),
+            ];
+            for word in words {
+                *hash = (*hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3);
+            }
+            *count += 1;
+        }
+    }
 }
 
 impl GameReport {
@@ -7155,6 +7388,11 @@ impl GameReport {
                 .unwrap_or_default(),
             destruction: crate::destruction::destruction_hashes(world),
             soft_bodies: crate::soft_bodies::soft_body_hashes(world),
+            crowds: crate::render_extras::crowd_hashes(world),
+            crowd_sims: crate::crowds::crowd_sim_hashes(world),
+            synths: crate::synths::synth_hashes(world),
+            sequences: crate::sequences::report(world, &root),
+            particles: particle_states(world),
         }
     }
 
@@ -7269,8 +7507,33 @@ impl GameReport {
         // And destruction and soft bodies (Phase 62), on the same terms.
         let destruction = hashes("destruction", &self.destruction);
         let soft_bodies = hashes("soft_bodies", &self.soft_bodies);
+        // And crowds (Phase 63b).
+        let crowds = hashes("crowds", &self.crowds);
+        let crowd_sims = hashes("crowd_sims", &self.crowd_sims);
+        // And synths (Phase 64).
+        let synths = hashes("synths", &self.synths);
+        // And particles (Phase 41): how many each named emitter has alive, and their hash.
+        let particles = match self.particles.is_empty() {
+            true => String::new(),
+            false => {
+                let entries: Vec<String> = self
+                    .particles
+                    .iter()
+                    .map(|(k, (count, hash))| format!("    {k:?}: [{count}, {hash}]"))
+                    .collect();
+                format!(",\n  \"particles\": {{\n{}\n  }}", entries.join(",\n"))
+            }
+        };
+        // And the sequences playing (Phase 42), on the same terms.
+        let sequences = numbers(
+            "sequences",
+            self.sequences
+                .iter()
+                .map(|(k, v)| format!("    {k:?}: {v}"))
+                .collect(),
+        );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7292,7 +7555,12 @@ impl GameReport {
             tilemaps,
             captions,
             destruction,
-            soft_bodies
+            soft_bodies,
+            crowds,
+            crowd_sims,
+            synths,
+            sequences,
+            particles
         )
     }
 }

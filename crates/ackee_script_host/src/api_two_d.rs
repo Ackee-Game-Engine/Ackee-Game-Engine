@@ -196,14 +196,15 @@ pub(crate) unsafe extern "C" fn tile_set(
         let Some(state) = world.get_mut::<Tilemap2d>(entity) else {
             return false;
         };
-        let Tilemap2d {
-            map, set, dirty, ..
-        } = state;
-        let Some(target) = map.layers.iter_mut().find(|l| l.name == layer) else {
+        let Tilemap2d { map, set, .. } = state;
+        let Some(index) = map.layers.iter().position(|l| l.name == layer) else {
             return false;
         };
-        if tile == ACKEE_NO_TILE {
+        let target = &mut map.layers[index];
+        // The rule-aware eraser turns the cell's neighbours too.
+        let reach = if tile == ACKEE_NO_TILE {
             target.erase(set, x, y);
+            1
         } else {
             let Some(tile) = u16::try_from(tile)
                 .ok()
@@ -212,8 +213,13 @@ pub(crate) unsafe extern "C" fn tile_set(
                 return false;
             };
             target.set(x, y, tile);
-        }
-        *dirty = true;
+            0
+        };
+        state.touch(
+            index,
+            (x.saturating_sub(reach), y.saturating_sub(reach)),
+            (x.saturating_add(reach), y.saturating_add(reach)),
+        );
         true
     })
 }
@@ -240,16 +246,19 @@ pub(crate) unsafe extern "C" fn tile_paint_terrain(
         let Some(state) = world.get_mut::<Tilemap2d>(entity) else {
             return false;
         };
-        let Tilemap2d {
-            map, set, dirty, ..
-        } = state;
-        let Some(target) = map.layers.iter_mut().find(|l| l.name == layer) else {
+        let Tilemap2d { map, set, .. } = state;
+        let Some(index) = map.layers.iter().position(|l| l.name == layer) else {
             return false;
         };
-        if target.paint_terrain(set, terrain, x, y).is_err() {
+        if map.layers[index].paint_terrain(set, terrain, x, y).is_err() {
             return false;
         }
-        *dirty = true;
+        // The cell and its eight neighbours choose their tiles again.
+        state.touch(
+            index,
+            (x.saturating_sub(1), y.saturating_sub(1)),
+            (x.saturating_add(1), y.saturating_add(1)),
+        );
         true
     })
 }

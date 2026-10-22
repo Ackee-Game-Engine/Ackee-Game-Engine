@@ -396,6 +396,49 @@ fn cooking_rejects_broken_scenes() {
 /// Phase 15k: `ackee cook` runs on the worker pool, and the pack it writes must not depend on
 /// how many workers there were. The two runs are separate processes, because the pool's size is
 /// fixed for the life of one.
+/// A post effect's WGSL goes into the pack with its `*.post.ron`, so a packaged game runs its
+/// effects (the playground's `dusk` did not, and its packaged frames lost it).
+#[test]
+fn a_post_effects_shader_is_packed_with_it() {
+    let scratch = support::scratch("package", "post_effect");
+    let assets = scratch.join("assets");
+    std::fs::create_dir_all(assets.join("effects")).unwrap();
+    let sample = support::root().join("samples/ragdoll_playground_assets/effects");
+    for file in ["dusk.post.ron", "dusk.wgsl"] {
+        std::fs::copy(sample.join(file), assets.join("effects").join(file)).unwrap();
+    }
+    std::fs::write(
+        assets.join("level.ron"),
+        "(environment: (post_effects: [\"effects/dusk.post.ron\"]), entities: [])",
+    )
+    .unwrap();
+    let pack_path = scratch.join("post.ackpak");
+    let report = cook_to_file(
+        &CookOptions {
+            root: assets.clone(),
+            scene: Some(assets.join("level.ron")),
+            cache: None,
+            ..Default::default()
+        },
+        &pack_path,
+    )
+    .unwrap();
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert_eq!(report.count(CookKind::PostEffect), 1);
+
+    let mount_root = scratch.join("post_content");
+    assert!(!mount_root.exists());
+    vfs::mount(&mount_root, vfs::Pack::open(&pack_path).unwrap());
+    let (desc, shader) =
+        ackee_engine::render_extras::load_post_effect(&mount_root, "effects/dusk.post.ron")
+            .unwrap();
+    assert_eq!(desc.shader, "effects/dusk.wgsl");
+    assert_eq!(
+        shader,
+        std::fs::read_to_string(sample.join("dusk.wgsl")).unwrap()
+    );
+}
+
 #[test]
 fn a_pack_is_identical_however_many_threads_cooked_it() {
     if std::env::var("ACKEE_COOK_THREAD_CHILD").is_ok() {

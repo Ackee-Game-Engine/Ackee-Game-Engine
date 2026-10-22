@@ -1,5 +1,5 @@
 //! ABI 1.30 engine functions (Phase 44): platform services, lobbies, the relay, and tests; and
-//! ABI 1.44's DLC (Phase 44f).
+//! ABI 1.50's DLC (Phase 44f).
 //!
 //! The platform services' calls go to the world's [`Services`] (made with the null backend where
 //! the engine installed none), which keeps the run's record whatever the store says. A session
@@ -15,10 +15,13 @@ use ackee_script_api::*;
 use crate::api::with_host;
 use crate::api_gameplay::text;
 
+/// Why there are no services where the engine installed none.
+const NO_SERVICES: &str = "no services were installed";
+
 /// The services, made (null) where the engine installed none.
 fn services(world: &mut World) -> &mut Services {
     if world.resource::<Services>().is_none() {
-        world.insert_resource(Services::null("no services were installed"));
+        world.insert_resource(Services::null(NO_SERVICES));
     }
     world.resource_mut::<Services>().expect("inserted above")
 }
@@ -45,7 +48,20 @@ pub(crate) unsafe extern "C" fn achievement_unlock(
         return false;
     };
     with_host(host, false, |_, world| {
-        services(world).unlock_achievement(id)
+        let services = services(world);
+        let newly = services.unlock_achievement(id);
+        // The record keeps it whatever the store said; a store that refused it (a misspelt id,
+        // one not declared to the store) is worth a line in the log, as the engine's own call
+        // writes one.
+        let backend = &services.backend;
+        if backend.backend() != "null" && backend.achievement(id) != Some(true) {
+            ackee_core::log::warn!(
+                achievement = id,
+                backend = backend.backend(),
+                "the store did not take the achievement"
+            );
+        }
+        newly
     })
 }
 
@@ -248,4 +264,55 @@ pub(crate) unsafe extern "C" fn test_pass(host: *mut c_void) {
             state.passed = true;
         }
     });
+}
+
+// ----- ABI 1.49 (Phase 44): why the store is off, and deleting a save ------------------------
+
+pub(crate) unsafe extern "C" fn platform_services_reason(
+    host: *mut c_void,
+    out: *mut c_char,
+    capacity: usize,
+) -> usize {
+    let reason = crate::api::with_host_parallel_safe(host, String::new(), |_, world| {
+        match world.resource::<Services>() {
+            Some(services) => services
+                .backend
+                .unavailable_reason()
+                .unwrap_or_default()
+                .to_owned(),
+            None => NO_SERVICES.to_owned(),
+        }
+    });
+    // SAFETY: the module gives room for `capacity` bytes.
+    unsafe { crate::api_characters::write_text(&reason, out, capacity) }
+}
+
+pub(crate) unsafe extern "C" fn save_delete(
+    host: *mut c_void,
+    slot: *const c_char,
+    slot_length: usize,
+) -> bool {
+    // SAFETY: the module passes a valid string.
+    let Some(slot) = (unsafe { text(slot, slot_length) }).filter(|slot| !slot.is_empty()) else {
+        return false;
+    };
+    with_host(host, false, |_, world| {
+        let Some(dir) = world
+            .resource::<ackee_scene::SaveDir>()
+            .map(|d| d.0.clone())
+        else {
+            return false;
+        };
+        let path = ackee_scene::save_slot::slot_path(&dir, slot);
+        let mut deleted = ackee_scene::save_slot::delete(&path);
+        // And the cloud's copy, which the next start would otherwise fetch back.
+        if let (Some(name), Some(services)) = (
+            ackee_scene::save_slot::cloud_name(&path),
+            world.resource_mut::<Services>(),
+        ) && services.backend.backend() != "null"
+        {
+            deleted |= services.backend.cloud_delete(&name);
+        }
+        deleted
+    })
 }

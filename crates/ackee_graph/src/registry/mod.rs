@@ -34,6 +34,7 @@ mod dispatch;
 mod math;
 mod reference;
 mod structs;
+mod synth;
 mod timers;
 
 use std::collections::BTreeMap;
@@ -81,7 +82,11 @@ pub use crate::types::is_collection_name;
 pub use dispatch::{ENTITY_COMPONENT, NET_COMPONENT};
 pub use math::{MathFn, MathOp};
 pub use reference::{node_reference, node_reference_path};
+pub(crate) use structs::make_node;
 pub use structs::{EnumOp, StructOp};
+pub use synth::{
+    FILTER_MODES, NOISES, SynthNode, SynthSetting, SynthSettingKind, WAVES, synth_node, synth_nodes,
+};
 pub use timers::{TIMERS_VARIABLE, TimerOp, timer_table_type, uses_timers};
 
 /// Which way a pin faces.
@@ -188,6 +193,71 @@ impl fmt::Display for PinKind {
     }
 }
 
+/// What an asset pin loads (Phase 38b): the graph editor's asset picker offers files of this
+/// type and refuses others. The engine function that takes the asset declares it; a variable,
+/// or a pin whose function declares none, takes any file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AssetType {
+    /// A sound file: WAV, Ogg Vorbis, MP3 or FLAC.
+    Sound,
+    /// A sound container (`*.sound.ron`, Phase 40b).
+    SoundContainer,
+    /// A prefab (`*.ron` holding one entity).
+    Prefab,
+    /// A scene (`*.ron` holding `entities`).
+    Scene,
+    /// An image the renderer loads as a texture.
+    Texture,
+    /// A TrueType or OpenType font.
+    Font,
+    /// A sequence (`*.sequence.ron`, Phase 42).
+    Sequence,
+    /// A property clip (`*.propclip.ron`, Phase 42).
+    PropertyClip,
+    /// An animation graph (`*.animgraph.ron`).
+    AnimationGraph,
+    /// A synth graph (`*.synth.ron`, Phase 64).
+    SynthGraph,
+    /// A recorded facial performance (`*.facecap.ron`).
+    FacePerformance,
+    /// A behaviour graph (`*.behaviour.ron`, Phase 45).
+    BehaviourTree,
+    /// An environment query (`*.query.ron`, Phase 45).
+    EnvironmentQuery,
+    /// A sky (`*.sky.ron`, or an HDR or EXR image, Phase 50).
+    Sky,
+    /// A weather forecast (`*.forecast.ron`, Phase 53).
+    Forecast,
+    /// A gameplay effect (`*.effect.ron`, Phase 54).
+    Effect,
+    /// A data table (`*.table.ron`, Phase 54).
+    Table,
+}
+
+impl AssetType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sound => "sound",
+            Self::SoundContainer => "sound container",
+            Self::Prefab => "prefab",
+            Self::Scene => "scene",
+            Self::Texture => "texture",
+            Self::Font => "font",
+            Self::Sequence => "sequence",
+            Self::PropertyClip => "property clip",
+            Self::AnimationGraph => "animation graph",
+            Self::SynthGraph => "synth graph",
+            Self::FacePerformance => "facial performance",
+            Self::BehaviourTree => "behaviour graph",
+            Self::EnvironmentQuery => "environment query",
+            Self::Sky => "sky",
+            Self::Forecast => "forecast",
+            Self::Effect => "effect",
+            Self::Table => "data table",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PinDef {
     pub name: String,
@@ -195,6 +265,8 @@ pub struct PinDef {
     pub kind: PinKind,
     /// The value of an unconnected input pin the node doesn't set.
     pub default: Option<PropertyValue>,
+    /// What an asset pin loads, where its node says (Phase 38b).
+    pub asset: Option<AssetType>,
 }
 
 impl PinDef {
@@ -220,6 +292,7 @@ impl PinDef {
             dir,
             kind,
             default: None,
+            asset: None,
         }
     }
 
@@ -231,6 +304,12 @@ impl PinDef {
     #[must_use]
     pub fn with_default(mut self, value: PropertyValue) -> Self {
         self.default = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub fn with_asset(mut self, asset: Option<AssetType>) -> Self {
+        self.asset = asset;
         self
     }
 }
@@ -327,6 +406,8 @@ pub struct NativeNode {
     /// also offers [`latent_poll_name`] for it, and `function.returns` describes the outputs
     /// that poll gives when it is done.
     pub latent: bool,
+    /// What each asset parameter loads, by parameter name (Phase 38b).
+    pub assets: Vec<(String, AssetType)>,
 }
 
 /// Where an RPC runs (reflection v2's `RPC_*` function flags).
@@ -415,6 +496,8 @@ pub enum NodeOp {
     FunctionReturn,
     MacroEntry,
     MacroExit,
+    /// A signal node of a synth graph: `ackee_synth` builds it, never the bytecode compiler.
+    Synth,
     GetVariable(String),
     SetVariable(String),
     GetLocal(String),
@@ -537,6 +620,18 @@ impl NodeDef {
     pub fn split_output<'a>(&self, name: &'a str) -> Option<(usize, &'a str, TypeDesc)> {
         let (pin, field) = name.split_once('.')?;
         let index = self.pin_index(pin, PinDir::Out)?;
+        let PinKind::Value(TypeDesc::Struct(desc)) = &self.pins[index].kind else {
+            return None;
+        };
+        let found = desc.fields.iter().find(|f| f.name == field)?;
+        Some((index, field, found.ty.clone()))
+    }
+
+    /// One field of a struct input, split as `Pin.Field` (Phase 38c). Answers the struct pin's
+    /// index, the field's name and its type.
+    pub fn split_input<'a>(&self, name: &'a str) -> Option<(usize, &'a str, TypeDesc)> {
+        let (pin, field) = name.split_once('.')?;
+        let index = self.pin_index(pin, PinDir::In)?;
         let PinKind::Value(TypeDesc::Struct(desc)) = &self.pins[index].kind else {
             return None;
         };
@@ -668,6 +763,8 @@ pub struct NodeRegistry {
     natives: BTreeMap<String, FunctionDesc>,
     /// Palette categories and latency of the engine functions that have them.
     native_nodes: BTreeMap<String, (String, bool)>,
+    /// What engine functions' asset parameters load, by function and parameter.
+    native_assets: BTreeMap<String, Vec<(String, AssetType)>>,
     components: BTreeMap<String, ComponentDesc>,
     libraries: BTreeMap<String, Vec<FunctionDesc>>,
     macro_libraries: BTreeMap<String, Vec<Macro>>,
@@ -721,6 +818,7 @@ impl NodeRegistry {
             if node.function.flags.contains(FunctionFlags::GRAPH_CALLABLE) {
                 let name = node.function.name.clone();
                 self.natives.insert(name.clone(), node.function.clone());
+                self.native_assets.insert(name.clone(), node.assets.clone());
                 self.native_nodes
                     .insert(name, (node.category.clone(), node.latent));
             }
@@ -857,7 +955,7 @@ impl NodeRegistry {
             // the engine runs for an animator or an agent, not a component, library or macro
             // library. Its own
             // functions and macros still resolve inside it, through `ctx.asset`.
-            GraphKind::Animation | GraphKind::Behaviour => {}
+            GraphKind::Animation | GraphKind::Behaviour | GraphKind::Synth => {}
             GraphKind::Types => {
                 // Qualified with the module, as a C++ or Rust module's types are.
                 let owner = name.split('.').next().unwrap_or(name);
@@ -998,7 +1096,7 @@ impl NodeRegistry {
 
     /// The definition of `node` where it sits.
     pub fn resolve(&self, node: &Node, ctx: &GraphContext<'_>) -> Result<NodeDef, ResolveError> {
-        if let Some(def) = self.fixed.get(&node.key) {
+        if let Some(def) = self.fixed.get(&node.key).filter(|_| !ctx.asset.is_synth()) {
             return Ok(def.clone());
         }
         let (family, rest) = node.key.split_once('.').ok_or(ResolveError::Unknown)?;
@@ -1006,6 +1104,9 @@ impl NodeRegistry {
             // Pose nodes exist only where poses do.
             "anim" if ctx.asset.is_animation() => animation::node(rest, &node.settings),
             "anim" => Err(ResolveError::Unknown),
+            // Signal nodes exist only in synth graphs, and only they.
+            "synth" if ctx.asset.is_synth() => synth::node(rest, &node.settings),
+            _ if ctx.asset.is_synth() => Err(ResolveError::Unknown),
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
             "event" if rest.starts_with("Emit.") => {
                 dispatch::emit_node(self, &rest["Emit.".len()..], ctx)
@@ -1102,17 +1203,29 @@ impl NodeRegistry {
             Some((_, latent)) => ("Engine".to_owned(), *latent),
             None => ("Engine".to_owned(), false),
         };
-        if latent {
-            return Ok(Self::latent_native_node(name, &category, function));
+        let mut def = if latent {
+            Self::latent_native_node(name, &category, function)
+        } else {
+            self.function_node(
+                format!("native.{name}"),
+                name.to_owned(),
+                &category,
+                function,
+                false,
+                NodeOp::CallNative(name.to_owned()),
+            )
+        };
+        if let Some(assets) = self.native_assets.get(name) {
+            for pin in &mut def.pins {
+                if pin.dir == PinDir::In {
+                    pin.asset = assets
+                        .iter()
+                        .find(|(param, _)| *param == pin.name)
+                        .map(|(_, ty)| *ty);
+                }
+            }
         }
-        Ok(self.function_node(
-            format!("native.{name}"),
-            name.to_owned(),
-            &category,
-            function,
-            false,
-            NodeOp::CallNative(name.to_owned()),
-        ))
+        Ok(def)
     }
 
     /// A latent engine function: execution in, `Completed` and `Failed` out, its parameters
@@ -1472,6 +1585,21 @@ impl NodeRegistry {
     /// registered components, libraries and the asset itself.
     pub fn catalog(&self, ctx: &GraphContext<'_>) -> Vec<CatalogEntry> {
         let mut out: Vec<CatalogEntry> = Vec::new();
+        // A synth graph holds signal nodes and nothing else.
+        if ctx.asset.is_synth() {
+            for entry in synth::synth_nodes() {
+                let node = Node::new(crate::asset::NodeId(0), entry.key, [0.0, 0.0]);
+                if let Ok(def) = self.resolve(&node, ctx) {
+                    out.push(CatalogEntry {
+                        key: def.key,
+                        title: def.title,
+                        category: def.category,
+                        settings: node.settings,
+                    });
+                }
+            }
+            return out;
+        }
         let animation = ctx.asset.is_animation();
         let mut push = |node: Node| {
             if let Ok(def) = self.resolve(&node, ctx) {

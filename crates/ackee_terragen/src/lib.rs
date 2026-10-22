@@ -1,15 +1,18 @@
 //! Procedural terrain (Phase 51).
 //!
 //! - [`graph`]: `*.terraingen.ron` generator graphs of noise, shapes, filters, erosion and
-//!   hydrology nodes, evaluated a tile at a time with a margin.
+//!   hydrology nodes, evaluated by [`eval`] without seams: hydrology over the whole terrain,
+//!   everything else over any region with exactly the margin it needs.
 //! - [`erosion`] and [`hydrology`]: the neighbourhood operations the graphs run.
 //! - [`generate`] writes a graph's tiles into a [`TerrainAsset`]: heights, splat weights and
-//!   foliage density, with tile edges stitched so neighbours share their samples exactly.
+//!   foliage density. Neighbouring tiles share their edge samples exactly, as evaluated.
 
 pub mod apply;
 pub mod build;
 pub mod erosion;
+pub mod eval;
 pub mod field;
+pub mod gpu;
 pub mod graph;
 pub mod heightmap;
 pub mod hydrology;
@@ -19,6 +22,7 @@ pub mod rules;
 pub mod runtime;
 pub mod scatter;
 pub mod spline;
+pub mod spline_mesh;
 pub mod stack;
 
 use ackee_terrain::{
@@ -26,7 +30,8 @@ use ackee_terrain::{
 };
 use rayon::prelude::*;
 
-pub use field::Field;
+pub use eval::{Mode, Prepared};
+pub use field::{Field, Rect};
 pub use graph::{Graph, Images, TileFields};
 
 /// A normalized height as a tile's sample.
@@ -77,33 +82,6 @@ pub fn write_tile(fields: &TileFields, tile: &mut TileData) {
     }
 }
 
-/// Copies each tile's shared edges from its -X and -Z neighbours, so the terrain has no seams
-/// where neighbourhood nodes (erosion, blur) differed a little across a tile edge.
-pub fn stitch(asset: &mut TerrainAsset) {
-    let (tiles_x, tiles_z) = asset.manifest.tiles;
-    let last = CELL_RESOLUTION;
-    for tz in 0..tiles_z {
-        for tx in 0..tiles_x {
-            if tx > 0 {
-                let left = asset.tile(tx - 1, tz).clone();
-                let tile = asset.tile_mut(tx, tz);
-                for row in 0..VERTEX_RESOLUTION {
-                    tile.set_height(0, row, left.height(last, row));
-                    tile.set_splat(0, row, left.splat(last, row));
-                }
-            }
-            if tz > 0 {
-                let above = asset.tile(tx, tz - 1).clone();
-                let tile = asset.tile_mut(tx, tz);
-                for column in 0..VERTEX_RESOLUTION {
-                    tile.set_height(column, 0, above.height(column, last));
-                    tile.set_splat(column, 0, above.splat(column, last));
-                }
-            }
-        }
-    }
-}
-
 /// A generated terrain and, if the graph has a biome output, its biome map.
 #[derive(Debug, Clone)]
 pub struct Generated {
@@ -127,15 +105,26 @@ pub fn generate(
     Ok(Generated { asset, biome })
 }
 
-/// Evaluates the tiles named (every tile for `None`) into an existing terrain, then stitches
-/// and rehashes it. Tiles left out keep what they had, so editing a corner rewrites the corner.
-/// Returns the evaluated tiles' biome fields, if the graph has a biome output.
+/// Evaluates the tiles named (every tile for `None`) into an existing terrain and rehashes it.
+/// Tiles left out keep what they had, so editing a corner rewrites the corner. Returns the
+/// evaluated tiles' biome fields, if the graph has a biome output.
 pub fn regenerate(
     graph: &Graph,
     images: &Images,
     asset: &mut TerrainAsset,
     only: Option<&[(u32, u32)]>,
 ) -> Result<std::collections::HashMap<(u32, u32), Field>, String> {
+    let prepared = graph.prepare(images)?;
+    regenerate_prepared(&prepared, asset, only)
+}
+
+/// [`regenerate`] from a graph already prepared.
+pub fn regenerate_prepared(
+    prepared: &Prepared,
+    asset: &mut TerrainAsset,
+    only: Option<&[(u32, u32)]>,
+) -> Result<std::collections::HashMap<(u32, u32), Field>, String> {
+    let graph = prepared.graph();
     if asset.manifest.tiles != graph.tiles {
         return Err(format!(
             "the graph is {:?} tiles and the terrain {:?}",
@@ -149,7 +138,7 @@ pub fn regenerate(
     let evaluated: Vec<((u32, u32), TileFields)> = ackee_core::tasks::install(|| {
         coords
             .par_iter()
-            .map(|&(x, z)| graph.evaluate_tile(x, z, images).map(|f| ((x, z), f)))
+            .map(|&(x, z)| prepared.tile(x, z).map(|f| ((x, z), f)))
             .collect::<Result<_, String>>()
     })?;
     let mut biomes = std::collections::HashMap::new();
@@ -159,8 +148,8 @@ pub fn regenerate(
             biomes.insert((x, z), biome);
         }
     }
-    stitch(asset);
     asset.update_hashes();
+    // Nothing is stitched: tiles that share an edge evaluated the same samples.
     asset
         .check_seams()
         .map_err(|e| format!("the generated tiles do not meet: {e}"))?;

@@ -20,7 +20,8 @@ port = 7777
 max_clients = 16
 
 # Sound design (Phase 40): shots are a container's voices, heard through the arena's walls
-# muffled, and they duck the ambience.
+# muffled, and they duck the ambience bed `ArenaCamera` starts. The threshold is set for a shot
+# heard from the camera, eight metres behind the shooter: about -15 dBFS.
 [audio.occlusion]
 layer = "arena"
 
@@ -28,7 +29,7 @@ layer = "arena"
 bus = "ambience"
 by = "sfx"
 amount_db = -6
-threshold_db = -12
+threshold_db = -24
 
 [window]
 title = "Ackee Net Arena (C++)"

@@ -5,6 +5,7 @@
 //! `Despawner` and adds `Added`, to exercise hot reload.
 
 use ackee::prelude::*;
+use ackee::{AccessRole, CrowdBands, EqBand, Impostor, InputBinding};
 
 #[derive(Component, Debug)]
 pub struct Probe {
@@ -1097,6 +1098,15 @@ ackee::module!(
         Couch,
         Lifeline,
         Rubble,
+        Crowded,
+        Synthesist,
+        Reacher,
+        Observer,
+        Crowder,
+        FollowUp,
+        Patient,
+        Medic,
+        Waiter,
         Diver,
         Shipper,
         Heard,
@@ -1152,6 +1162,15 @@ ackee::module!(
         Couch,
         Lifeline,
         Rubble,
+        Crowded,
+        Synthesist,
+        Reacher,
+        Observer,
+        Crowder,
+        FollowUp,
+        Patient,
+        Medic,
+        Waiter,
         Diver,
         Shipper,
         Heard,
@@ -1674,8 +1693,9 @@ fn bus_of(bus: i32) -> Option<ackee::Bus> {
 
 impl Behaviour for Mixer {}
 
-/// Every ABI 1.26 call from gameplay code: a bus's volume, the three overlap queries and a
-/// character's resize. `CppShipper` in the C++ probe does exactly the same.
+/// Every ABI 1.26 call from gameplay code: a bus's volume, the three overlap queries (with what
+/// they found, in order, beside a sensor's overlaps) and a character's resize. `CppShipper` in
+/// the C++ probe does exactly the same.
 #[derive(Component, Debug, Default)]
 pub struct Shipper {
     #[property]
@@ -1688,6 +1708,26 @@ pub struct Shipper {
     boxes: i32,
     #[property]
     capsules: i32,
+    /// What each query found first and second, and what the sensor `sensor` names (set by
+    /// the test) overlaps, so the results are compared by entity and in order.
+    #[property]
+    sphere_first: Entity,
+    #[property]
+    sphere_second: Entity,
+    #[property]
+    box_first: Entity,
+    #[property]
+    box_second: Entity,
+    #[property]
+    capsule_first: Entity,
+    #[property]
+    capsule_second: Entity,
+    #[property]
+    sensor: Entity,
+    #[property]
+    sensor_first: Entity,
+    #[property]
+    sensor_second: Entity,
     #[property]
     resize_ok: bool,
 }
@@ -1704,13 +1744,18 @@ impl Shipper {
     fn overlaps(&mut self, ctx: &mut Context<'_>, x: f32, y: f32, z: f32, size: f32) {
         let at = ackee::Vec3::new(x, y, z);
         let all = ackee::LayerMask::ALL;
-        self.spheres = ctx.overlap_sphere(at, size, all).len() as i32;
-        self.boxes = ctx
-            .overlap_box(at, ackee::Vec3::splat(size), ackee::Quat::IDENTITY, all)
-            .len() as i32;
-        self.capsules = ctx
-            .overlap_capsule(at, size, size * 0.5, ackee::Quat::IDENTITY, all)
-            .len() as i32;
+        let nth = |found: &[Entity], n: usize| found.get(n).copied().unwrap_or_default();
+        let spheres = ctx.overlap_sphere(at, size, all);
+        self.spheres = spheres.len() as i32;
+        (self.sphere_first, self.sphere_second) = (nth(&spheres, 0), nth(&spheres, 1));
+        let boxes = ctx.overlap_box(at, ackee::Vec3::splat(size), ackee::Quat::IDENTITY, all);
+        self.boxes = boxes.len() as i32;
+        (self.box_first, self.box_second) = (nth(&boxes, 0), nth(&boxes, 1));
+        let capsules = ctx.overlap_capsule(at, size, size * 0.5, ackee::Quat::IDENTITY, all);
+        self.capsules = capsules.len() as i32;
+        (self.capsule_first, self.capsule_second) = (nth(&capsules, 0), nth(&capsules, 1));
+        let sensed = ctx.overlaps_of(self.sensor, all);
+        (self.sensor_first, self.sensor_second) = (nth(&sensed, 0), nth(&sensed, 1));
     }
 
     #[function]
@@ -2312,7 +2357,7 @@ impl Storefront {
 
 impl Behaviour for Storefront {}
 
-/// Every ABI 1.44 call from gameplay code (Phase 44f): DLC owned and not, the store's page for
+/// Every ABI 1.50 call from gameplay code (Phase 44f): DLC owned and not, the store's page for
 /// one in the cart, and one installed while the game runs, taken once. `CppStall` in the C++
 /// probe does exactly the same.
 #[derive(Component, Debug, Default)]
@@ -2388,6 +2433,31 @@ pub struct Agent {
     best_score: f32,
     #[property]
     no_query: bool,
+    /// What `survey` found (Phase 45d): how many points each of two real queries answered,
+    /// and a fingerprint of every point and score in their order, ties included.
+    #[property]
+    grid_count: i32,
+    #[property]
+    grid_hash: i64,
+    #[property]
+    cover_count: i32,
+    #[property]
+    cover_hash: i64,
+}
+
+/// FNV-1a over each item's position and score, by their bits, in order: equal only for the
+/// same points, scores and ranking. `CppAgent` computes the same.
+fn query_hash(items: &[ackee::QueryItem]) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for item in items {
+        let p = item.position;
+        for value in [p.x, p.y, p.z, item.score] {
+            for byte in value.to_bits().to_le_bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    hash as i64
 }
 
 #[ackee::functions]
@@ -2434,12 +2504,26 @@ impl Agent {
         self.best_score = items.first().map_or(0.0, |i| i.score);
         self.no_query = ctx.env_query(me, "ai/missing.query.ron").is_none();
     }
+
+    /// Runs `ai/grid.query.ron` and `ai/cover.query.ron` against the engine's own agents
+    /// (Phase 45d), for a test to compare with C++ and with the engine.
+    #[function]
+    fn survey(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        let grid = ctx.env_query(me, "ai/grid.query.ron").unwrap_or_default();
+        self.grid_count = grid.len() as i32;
+        self.grid_hash = query_hash(&grid);
+        let cover = ctx.env_query(me, "ai/cover.query.ron").unwrap_or_default();
+        self.cover_count = cover.len() as i32;
+        self.cover_hash = query_hash(&cover);
+    }
 }
 
 impl Behaviour for Agent {}
 
-/// Reads its entity's `alarm` key every fixed step (Phase 45b): `CppAlarmWriter` in the C++
-/// probe writes it, earlier in the same step, and a behaviour graph copies it later in it.
+/// Reads its entity's `alarm` key every fixed step (Phase 45b), -1 while it is unset:
+/// `CppAlarmWriter` in the C++ probe writes it on even steps and clears it on odd ones, earlier
+/// in the same step, and a behaviour graph copies it later in it.
 #[derive(Component, Debug, Default)]
 pub struct AlarmReader {
     #[property]
@@ -2449,7 +2533,12 @@ pub struct AlarmReader {
 impl Behaviour for AlarmReader {
     fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, _step: f32) {
         let me = ctx.entity();
-        self.seen = ctx.blackboard_int(me, "alarm").unwrap_or(-1);
+        // A cleared key holds its type's zero; whether it is set is what says it was cleared.
+        self.seen = if ctx.blackboard_is_set(me, "alarm") {
+            ctx.blackboard_int(me, "alarm").unwrap_or(-1)
+        } else {
+            -1
+        };
     }
 }
 
@@ -2915,6 +3004,22 @@ pub struct Couch {
     #[property]
     events: i32,
     #[property]
+    rebound: bool,
+    #[property]
+    pad_rebound: bool,
+    #[property]
+    jumps_rebound: bool,
+    #[property]
+    menu_pushed: bool,
+    #[property]
+    look_x: f32,
+    #[property]
+    popped: bool,
+    #[property]
+    popped_again: bool,
+    #[property]
+    look_after: f32,
+    #[property]
     pushed: bool,
     #[property]
     removed: bool,
@@ -2950,6 +3055,17 @@ impl Couch {
         self.haptic = ctx.haptic_pulse(pad, false, 1.0, 0.1);
         self.deck = ctx.on_steam_deck();
         self.events = ctx.player_events().len() as i32;
+        // The keyboard pressed D this frame: Jump is D for player 0 now. The pad pressed
+        // nothing new, so player 1 has nothing to rebind to.
+        self.rebound = ctx.player_rebind(0, "", "Jump");
+        self.pad_rebound = ctx.player_rebind(1, "", "Jump");
+        self.jumps_rebound = ctx.player_action_down(0, "Jump");
+        // Player 0's menu has a Look vector, read while it is open.
+        self.menu_pushed = ctx.player_push_context(0, "Menu");
+        self.look_x = ctx.player_vector(0, "Look").x;
+        self.popped = ctx.player_pop_context(0, "Menu");
+        self.popped_again = ctx.player_pop_context(0, "Menu");
+        self.look_after = ctx.player_vector(0, "Look").x;
         self.pushed = ctx.player_push_context(1, "Menu");
         self.removed = ctx.remove_player(1);
     }
@@ -3014,6 +3130,336 @@ impl Lifeline {
 }
 
 impl Behaviour for Lifeline {}
+
+/// Every ABI 1.45 call from gameplay code (Phase 64): synths started, moved, played by
+/// parameter and trigger, and stopped. `CppSynthesist` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Synthesist {
+    #[property]
+    engine: i32,
+    #[property]
+    missing: bool,
+    #[property]
+    horn: i32,
+    #[property]
+    moved: bool,
+    #[property]
+    revved: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    rpm: f32,
+    #[property]
+    fired: bool,
+    #[property]
+    playing: bool,
+    #[property]
+    stopped: bool,
+}
+
+#[ackee::functions]
+impl Synthesist {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        let engine = ctx.play_synth("engine.synth.ron", 0.8);
+        self.engine = engine.map_or(-1, |s| s.0 as i32);
+        self.missing = ctx.play_synth("nope.synth.ron", 1.0).is_none();
+        let horn = ctx.play_synth_at("horn.synth.ron", Vec3::new(3.0, 0.0, 1.0), 1.0);
+        self.horn = horn.map_or(-1, |s| s.0 as i32);
+        self.moved = horn.is_some_and(|h| ctx.set_synth_position(h, Vec3::new(0.0, 0.0, 9.0)));
+        let engine = engine.unwrap_or_default();
+        self.revved = ctx.set_synth_parameter(engine, "rpm", 2500.0);
+        self.unknown = ctx.set_synth_parameter(engine, "load", 1.0);
+        self.rpm = ctx.synth_parameter(engine, "rpm").unwrap_or(-1.0);
+        self.fired = ctx.fire_synth_trigger(engine, "backfire");
+        self.playing = ctx.synth_playing(engine);
+        self.stopped = ctx.stop_synth(engine, 0.5);
+    }
+}
+
+impl Behaviour for Synthesist {}
+
+/// Every ABI 1.46 call from gameplay code (Phase 65): full-body IK's effectors set, pinned and
+/// cleared, a joint and the body tuned, and an effector's error read. `CppReacher` in the C++
+/// probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Reacher {
+    #[property]
+    reached: bool,
+    #[property]
+    turned: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    elsewhere: bool,
+    #[property]
+    pinned: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    stiffened: bool,
+    #[property]
+    no_joint: bool,
+    #[property]
+    leaning: bool,
+    #[property]
+    error: f32,
+    #[property]
+    unsolved: bool,
+}
+
+#[ackee::functions]
+impl Reacher {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, hero: Entity) {
+        let ledge = Vec3::new(0.5, 1.5, 0.0);
+        self.reached = ctx.set_effector(hero, "left_hand", ledge, None, 1.0);
+        self.turned = ctx.set_effector(
+            hero,
+            "head",
+            Vec3::new(0.0, 1.75, 0.0),
+            Some(Quat::IDENTITY),
+            0.5,
+        );
+        self.unknown = ctx.set_effector(hero, "tail", Vec3::ZERO, None, 1.0);
+        let me = ctx.entity();
+        self.elsewhere = ctx.set_effector(me, "left_hand", ledge, None, 1.0);
+        self.pinned = ctx.pin_effector(hero, "left_foot", 1.0);
+        self.cleared = ctx.clear_effector(hero, "head");
+        self.stiffened = ctx.set_ik_joint(hero, "spine", 0.5, 30.0);
+        self.no_joint = ctx.set_ik_joint(hero, "tail", 0.5, 30.0);
+        self.leaning = ctx.set_ik_body(hero, 0.25, 0.75);
+        self.error = ctx.effector_error(hero, "left_hand").unwrap_or(-1.0);
+        self.unsolved = ctx.effector_error(hero, "head").is_none();
+    }
+}
+
+impl Behaviour for Reacher {}
+
+/// Every ABI 1.47 call from gameplay code (Phase 66): components required (an engine one by
+/// another, and this one by an engine one), observers added for a component added and removed
+/// and for an event, one stopped, and an event triggered; `seen`, `heard` and `lost` are what
+/// the observers call. `CppObserver` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Observer {
+    #[property]
+    required: bool,
+    #[property]
+    chained: bool,
+    #[property]
+    itself: bool,
+    #[property]
+    unknown: bool,
+    #[property]
+    added: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    event: bool,
+    #[property]
+    no_function: bool,
+    #[property]
+    no_subject: bool,
+    #[property]
+    elsewhere: bool,
+    #[property]
+    stopped: bool,
+    #[property]
+    stale: bool,
+    #[property]
+    triggered: bool,
+    #[property]
+    unnamed: bool,
+    /// Calls to `seen`, `heard` and `lost`, and the entity the latest was about.
+    #[property]
+    seen: i32,
+    #[property]
+    heard: i32,
+    #[property]
+    lost: i32,
+    #[property]
+    subject: Entity,
+}
+
+#[ackee::functions]
+impl Observer {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, hero: Entity) {
+        self.required = ctx.require_component("Ward", "Shield");
+        self.chained = ctx.require_component("Shield", "Observer");
+        self.itself = ctx.require_component("Ward", "Ward");
+        self.unknown = ctx.require_component("Ward", "Nothing");
+        let me = ctx.entity();
+        self.added = ctx
+            .observe(me, "Observer", "seen", Observe::Added("Shield"))
+            .is_some();
+        self.removed = ctx
+            .observe(me, "Observer", "lost", Observe::Removed("Shield"))
+            .is_some();
+        self.event = ctx
+            .observe(me, "Observer", "heard", Observe::Event("ping"))
+            .is_some();
+        self.no_function = ctx
+            .observe(me, "Observer", "nothing", Observe::Added("Shield"))
+            .is_none();
+        self.no_subject = ctx
+            .observe(me, "Observer", "seen", Observe::Added("Nothing"))
+            .is_none();
+        self.elsewhere = ctx
+            .observe(hero, "Observer", "seen", Observe::Added("Shield"))
+            .is_none();
+        let changed = ctx.observe(me, "Observer", "seen", Observe::Changed("Ward"));
+        self.stopped = changed.is_some_and(|id| ctx.stop_observing(id));
+        self.stale = changed.is_some_and(|id| !ctx.stop_observing(id));
+        self.triggered = ctx.trigger_event(hero, "ping");
+        self.unnamed = ctx.trigger_event(hero, "");
+    }
+
+    #[function]
+    fn seen(&mut self, subject: Entity) {
+        self.seen += 1;
+        self.subject = subject;
+    }
+
+    #[function]
+    fn heard(&mut self, subject: Entity) {
+        self.heard += 1;
+        self.subject = subject;
+    }
+
+    #[function]
+    fn lost(&mut self, subject: Entity) {
+        self.lost += 1;
+        self.subject = subject;
+    }
+}
+
+impl Behaviour for Observer {}
+
+/// Every ABI 1.48 call from gameplay code (Phase 67): a walking crowd's agents counted, one
+/// added (with a y that is dropped) and one refused, one read, sent somewhere else and removed.
+/// `CppCrowder` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Crowder {
+    #[property]
+    agents: i32,
+    #[property]
+    arrived: i32,
+    #[property]
+    added: i32,
+    #[property]
+    refused: bool,
+    /// Agent 3 as it reads.
+    #[property]
+    x: f32,
+    #[property]
+    height: f32,
+    #[property]
+    z: f32,
+    #[property]
+    pace: f32,
+    #[property]
+    goal_z: f32,
+    #[property]
+    there: bool,
+    #[property]
+    band: i32,
+    #[property]
+    missing: bool,
+    #[property]
+    sent: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    stale: bool,
+}
+
+#[ackee::functions]
+impl Crowder {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity) {
+        self.agents = ctx.crowd_agent_count(crowd) as i32;
+        self.arrived = ctx.crowd_arrived_count(crowd) as i32;
+        self.added = ctx
+            .add_crowd_agent(crowd, Vec3::new(0.0, 5.0, -5.0), Vec3::new(20.0, 0.0, 10.0))
+            .map_or(-1, |agent| agent as i32);
+        let me = ctx.entity();
+        self.refused = ctx.add_crowd_agent(me, Vec3::ZERO, Vec3::ZERO).is_none();
+        let agent = ctx.crowd_agent(crowd, 3).unwrap_or_default();
+        self.x = agent.position.x;
+        self.height = agent.position.y;
+        self.z = agent.position.z;
+        self.pace = agent.velocity.x;
+        self.goal_z = agent.goal.z;
+        self.there = agent.arrived;
+        self.band = agent.band as i32;
+        self.missing = ctx.crowd_agent(crowd, 30).is_none();
+        self.sent = ctx.set_crowd_agent_goal(crowd, 3, Vec3::new(-20.0, 1.0, 10.0));
+        self.removed = ctx.remove_crowd_agent(crowd, 3);
+        self.stale = !ctx.remove_crowd_agent(crowd, 30);
+    }
+}
+
+impl Behaviour for Crowder {}
+
+/// Every ABI 1.44 call from gameplay code (Phase 63): a crowd's members read, placed, added
+/// and played, and a post effect's parameter. `CppCrowded` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct Crowded {
+    #[property]
+    members: i32,
+    #[property]
+    clip: i32,
+    #[property]
+    speed: f32,
+    #[property]
+    placed: bool,
+    #[property]
+    added: i32,
+    #[property]
+    played: bool,
+    #[property]
+    strength: f32,
+    #[property]
+    tuned: bool,
+    #[property]
+    missing: bool,
+    #[property]
+    disabled: bool,
+}
+
+#[ackee::functions]
+impl Crowded {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity) {
+        self.members = ctx.crowd_member_count(crowd) as i32;
+        let member = ctx.crowd_member(crowd, 4).unwrap_or_default();
+        self.clip = member.clip as i32;
+        self.speed = member.speed;
+        let walker = ackee::CrowdMember {
+            clip: 2,
+            speed: 0.5,
+            ..member
+        };
+        self.placed = ctx.set_crowd_member(crowd, 3, walker);
+        let newcomer = ackee::CrowdMember {
+            position: Vec3::new(4.0, 0.0, 0.0),
+            ..walker
+        };
+        self.added = ctx
+            .add_crowd_member(crowd, newcomer)
+            .map_or(-1, |i| i as i32);
+        self.played = ctx.play_crowd_clip(crowd, 5, "wave", 0.5, 2.0);
+        self.strength = ctx
+            .post_effect_parameter("vignette", "strength")
+            .map_or(-1.0, |v| v[0]);
+        self.tuned = ctx.set_post_effect_parameter("vignette", "strength", [0.7, 0.0, 0.0, 1.0]);
+        self.missing = ctx.post_effect_parameter("grain", "amount").is_none();
+        self.disabled = ctx.enable_post_effect("vignette", false);
+    }
+}
+
+impl Behaviour for Crowded {}
 
 /// Every ABI 1.43 call from gameplay code (Phase 62): blows, a destructible's state and hash,
 /// and soft bodies. `CppRubble` in the C++ probe does the same.
@@ -3403,3 +3849,172 @@ impl Plateau {
 }
 
 impl Behaviour for Plateau {}
+
+/// Every ABI 1.49 call from gameplay code: host migration, the store's reason, a save deleted,
+/// the sky's image and night, the equalisers, the lens drops, an action's bindings read and set,
+/// a widget for a screen reader, a world canvas's depth test, a crowd's bands, an impostor set
+/// and cleared, and an entity's particles. `CppFollowUp` in the C++ probe does the same.
+#[derive(Component, Debug, Default)]
+pub struct FollowUp {
+    #[property]
+    migration_took: bool,
+    #[property]
+    migration_on: bool,
+    #[property]
+    reason_length: i32,
+    #[property]
+    deleted: bool,
+    #[property]
+    deleted_again: bool,
+    #[property]
+    bus_eq: bool,
+    #[property]
+    sound_eq: bool,
+    #[property]
+    silent_eq: bool,
+    #[property]
+    lens_before: bool,
+    #[property]
+    lens_after: bool,
+    #[property]
+    bindings_before: i32,
+    #[property]
+    first_is_space: bool,
+    #[property]
+    bound: bool,
+    #[property]
+    bindings_after: i32,
+    #[property]
+    axis_threshold: f32,
+    #[property]
+    other_key_refused: bool,
+    #[property]
+    depth_set: bool,
+    #[property]
+    no_canvas: bool,
+    #[property]
+    near_band: f32,
+    #[property]
+    mid: f32,
+    #[property]
+    cull: f32,
+    #[property]
+    bands_set: bool,
+    #[property]
+    bands_refused: bool,
+    #[property]
+    impostor_set: bool,
+    #[property]
+    impostor_cleared: bool,
+    #[property]
+    particles: i32,
+    #[property]
+    hash_matches: bool,
+}
+
+#[ackee::functions]
+impl FollowUp {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>, crowd: Entity, canvas: Entity) {
+        self.migration_took = ctx.net_set_host_migration(true);
+        self.migration_on = ctx.net_host_migration();
+        self.reason_length = ctx
+            .platform_services_reason()
+            .map_or(-1, |reason| reason.len() as i32);
+        self.deleted = ctx.delete_save("slot1");
+        self.deleted_again = ctx.delete_save("slot1");
+        ctx.sky_image_weight(0.25);
+        ctx.sky_night(2.0, true);
+        self.bus_eq = ctx.set_bus_eq(Bus::Music, EqBand::Peak, 3000.0, -6.0, 1.4, 0.5);
+        self.sound_eq = ctx.set_sound_eq(Sound(7), EqBand::HighShelf, 8000.0, 3.0, 0.7, 0.0);
+        self.silent_eq = ctx.set_sound_eq(Sound(0), EqBand::LowShelf, 100.0, 0.0, 1.0, 0.0);
+        self.lens_before = ctx.lens_drops();
+        ctx.set_lens_drops(false);
+        self.lens_after = ctx.lens_drops();
+        let before = ctx.input_bindings("", "Jump");
+        self.bindings_before = before.len() as i32;
+        self.first_is_space = before.first() == Some(&InputBinding::Key(Key::Space));
+        self.bound = ctx.set_input_bindings(
+            "",
+            "Jump",
+            &[
+                InputBinding::Key(Key::Up),
+                InputBinding::PadAxis {
+                    axis: PadAxis::LeftY,
+                    negative: true,
+                    threshold: 0.25,
+                },
+            ],
+        );
+        let after = ctx.input_bindings("", "Jump");
+        self.bindings_after = after.len() as i32;
+        self.axis_threshold = match after.get(1) {
+            Some(InputBinding::PadAxis { threshold, .. }) => *threshold,
+            _ => -1.0,
+        };
+        self.other_key_refused = !ctx.set_input_bindings("", "Jump", &[InputBinding::OtherKey]);
+        ctx.ui_accessible(AccessRole::Slider, "Volume: 80%", true);
+        self.depth_set = ctx.set_world_canvas_depth_test(canvas, true);
+        let me = ctx.entity();
+        self.no_canvas = !ctx.set_world_canvas_depth_test(me, true);
+        let bands = ctx.crowd_bands(crowd).unwrap_or_default();
+        self.near_band = bands.near_distance;
+        self.mid = bands.mid_distance;
+        self.cull = bands.cull_distance;
+        self.bands_set = ctx.set_crowd_bands(
+            crowd,
+            CrowdBands {
+                near_distance: 10.0,
+                mid_distance: 40.0,
+                cull_distance: 0.0,
+            },
+        );
+        self.bands_refused = !ctx.set_crowd_bands(
+            crowd,
+            CrowdBands {
+                near_distance: 50.0,
+                mid_distance: 40.0,
+                cull_distance: 0.0,
+            },
+        );
+        self.impostor_set = ctx.set_impostor(crowd, Impostor::default());
+        self.impostor_cleared = ctx.clear_impostor(crowd);
+        self.particles = ctx.particle_count(crowd) as i32;
+        self.hash_matches = ctx.particle_state_hash(crowd) == 0x1234_5678_9abc_def0;
+    }
+}
+
+impl Behaviour for FollowUp {}
+
+/// ABI 1.49 (Phase 66a): a component that says in the module what it requires -- another of this
+/// module's components by its type, and an engine component by its name. Variant `b` drops the
+/// engine component, for a hot reload to read again. `CppPatient` does the same.
+#[derive(Component, Debug, Default)]
+#[cfg_attr(not(probe_variant_b), require(Medic, "Shield"))]
+#[cfg_attr(probe_variant_b, require(Medic))]
+pub struct Patient {
+    #[property]
+    ticks: i32,
+}
+
+impl Behaviour for Patient {}
+
+/// What a [`Patient`] brings with it.
+#[derive(Component, Debug, Default)]
+pub struct Medic {
+    #[property]
+    visits: i32,
+}
+
+impl Behaviour for Medic {}
+
+/// ABI 1.49: a requirement on a component of a module loaded later (`later.Wanted`), pending
+/// until that module loads. `CppWaiter` does the same.
+#[derive(Component, Debug, Default)]
+#[require("later.Wanted")]
+pub struct Waiter {
+    #[property]
+    ticks: i32,
+}
+
+impl Behaviour for Waiter {}

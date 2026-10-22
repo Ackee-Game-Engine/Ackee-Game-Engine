@@ -23,7 +23,7 @@ samples/blaster_rust/dist/blaster_rust/
   nvngx_dlss.dll          Windows, with DLSS set up: NVIDIA DLSS (and nvngx_dlssd.dll,
                           nvngx_dlssg.dll when the SDK had them)
   DLSS-LICENSE.txt        Windows, with DLSS set up: the terms NVIDIA's libraries ship under
-  ackee_steam.dll         with a [platform] steam_app_id and the Steamworks SDK set up: the
+  ackee_steam.dll         with a [platform] steam_app_id, when this installation has them: the
   steam_api64.dll         Steam shim and Valve's library (libackee_steam.so, libsteam_api.so
                           on Linux); see Platform services
 ```

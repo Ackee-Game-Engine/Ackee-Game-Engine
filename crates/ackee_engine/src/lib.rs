@@ -39,14 +39,18 @@ pub mod env_query;
 mod error;
 pub mod faces;
 pub mod frame_pacing;
+pub mod full_body_api;
 pub mod game;
 /// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
 /// where the script host reaches them too.
 pub use ackee_scene::gameplay;
 pub mod accessibility;
+pub mod crowd_agents_api;
+pub mod crowds;
 pub mod hair;
 pub mod impact_sounds;
 pub mod import_report;
+pub mod impostors;
 #[cfg(windows)]
 mod key_labels_windows;
 pub mod level_streaming;
@@ -65,13 +69,20 @@ pub mod privacy_prompt;
 pub mod probe_keyframes;
 pub mod profile_stream;
 pub mod property_animation;
+pub mod reactivity_api;
+pub mod reflection_capture;
+pub mod render_extras;
+pub mod render_extras_api;
 pub mod render_volumes;
 pub mod replication;
 pub mod reverb_zones;
 pub mod rigs;
+pub mod rollback;
 mod runner;
 pub mod scene_change;
 pub mod schedule;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod screen_reader;
 mod scripting;
 pub mod sequences;
 pub mod simulation;
@@ -81,6 +92,8 @@ pub mod sound_containers;
 pub mod sound_occlusion;
 pub mod strings;
 pub mod surface;
+pub mod synth_api;
+pub mod synths;
 pub mod terrain_foliage;
 pub mod terrain_physics;
 pub mod terrain_streaming;

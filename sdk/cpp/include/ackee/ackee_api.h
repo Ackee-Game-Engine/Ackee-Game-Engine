@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 44
+#define ACKEE_API_VERSION_MINOR 50
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -149,9 +149,158 @@
 // to [`AckeeApi::soft_body_set_compliance`] (Phase 62).
 #define ACKEE_DESTRUCTION_MINOR 43
 
+// The first minor version with crowds and post effects, [`AckeeApi::vat_member_count`] to
+// [`AckeeApi::post_effect_enable`] (Phase 63).
+#define ACKEE_RENDER_EXTRAS_MINOR 44
+
+// The first minor version with synths, [`AckeeApi::synth_play`] to
+// [`AckeeApi::synth_playing`] (Phase 64).
+#define ACKEE_SYNTH_MINOR 45
+
+// The first minor version with full-body IK, [`AckeeApi::fbik_set_effector`] to
+// [`AckeeApi::fbik_effector_error`] (Phase 65).
+#define ACKEE_FULL_BODY_MINOR 46
+
+// The first minor version with required components and observers,
+// [`AckeeApi::component_require`] to [`AckeeApi::event_trigger`] (Phase 66).
+#define ACKEE_REACTIVITY_MINOR 47
+
+// [`AckeeApi::observer_add`]: the observer is called when the component `subject` is added to
+// an entity that did not have it.
+#define ACKEE_OBSERVE_ADDED 0
+
+// When the component `subject` changes (or is replaced) on an entity that already had it.
+#define ACKEE_OBSERVE_CHANGED 1
+
+// When the component `subject` is about to be removed, or its entity despawned.
+#define ACKEE_OBSERVE_REMOVED 2
+
+// When the event `subject` is triggered on an entity ([`AckeeApi::event_trigger`]).
+#define ACKEE_OBSERVE_EVENT 3
+
+// The first minor version with the agents of walking crowds, [`AckeeApi::crowd_agent_count`]
+// to [`AckeeApi::crowd_agent`] (Phase 67).
+#define ACKEE_CROWD_AGENTS_MINOR 48
+
+// The first minor version with host migration switched from gameplay,
+// [`AckeeApi::net_set_host_migration`] and [`AckeeApi::net_host_migration`] (Phase 61).
+#define ACKEE_HOST_MIGRATION_MINOR 49
+
+// The first minor version with [`AckeeApi::platform_services_reason`] (Phase 44).
+#define ACKEE_SERVICES_REASON_MINOR 49
+
+// The first minor version with [`AckeeApi::save_delete`] (Phase 44).
+#define ACKEE_SAVE_DELETE_MINOR 49
+
+// The first minor version with [`AckeeApi::sky_image_weight`] and
+// [`AckeeApi::sky_night_set`] (Phase 50).
+#define ACKEE_SKY_NIGHT_MINOR 49
+
+// The first minor version with the equalisers, [`AckeeApi::audio_bus_eq_set`] and
+// [`AckeeApi::sound_eq_set`] (Phase 40a).
+#define ACKEE_EQ_MINOR 49
+
+// An equaliser's first band: a low shelf.
+#define ACKEE_EQ_LOW_SHELF 0
+
+// Its second: a peak.
+#define ACKEE_EQ_PEAK 1
+
+// Its third: a high shelf.
+#define ACKEE_EQ_HIGH_SHELF 2
+
+// The first minor version with the lens drops switched from gameplay,
+// [`AckeeApi::weather_lens_drops_set`] and [`AckeeApi::weather_lens_drops_get`] (Phase 53).
+#define ACKEE_LENS_DROPS_MINOR 49
+
+// The first minor version with an action's bindings read and set,
+// [`AckeeApi::input_bindings_get`] and [`AckeeApi::input_bindings_set`] (Phase 54).
+#define ACKEE_BINDINGS_MINOR 49
+
+// [`AckeeBinding::kind`]: a key of the keyboard.
+#define ACKEE_BINDING_KEY 0
+
+// A mouse button.
+#define ACKEE_BINDING_MOUSE 1
+
+// The mouse wheel turned one way.
+#define ACKEE_BINDING_WHEEL 2
+
+// A button of the player's pad.
+#define ACKEE_BINDING_PAD_BUTTON 3
+
+// An axis of the player's pad pushed one way past a threshold.
+#define ACKEE_BINDING_PAD_AXIS 4
+
+// [`AckeeBinding::code`] of a wheel binding: the wheel turned away from the player.
+#define ACKEE_WHEEL_UP 0
+
+#define ACKEE_WHEEL_DOWN 1
+
+// A tilting wheel's or a touchpad's sideways scroll.
+#define ACKEE_WHEEL_LEFT 2
+
+#define ACKEE_WHEEL_RIGHT 3
+
+// [`AckeeBinding::direction`] of a pad axis binding: pushed towards +1.
+#define ACKEE_AXIS_POSITIVE 0
+
+// Pushed towards -1.
+#define ACKEE_AXIS_NEGATIVE 1
+
+// The first minor version with [`AckeeApi::ui_accessible`] and
+// [`AckeeApi::ui_world_canvas_depth_test`] (Phase 59).
+#define ACKEE_ACCESSIBLE_MINOR 49
+
+// [`AckeeApi::ui_accessible`]'s roles: text that is read and not used.
+#define ACKEE_ROLE_LABEL 0
+
+// A button.
+#define ACKEE_ROLE_BUTTON 1
+
+// A switch, on or off (a check box).
+#define ACKEE_ROLE_TOGGLE 2
+
+// A slider.
+#define ACKEE_ROLE_SLIDER 3
+
+// An item of a list.
+#define ACKEE_ROLE_LIST_ITEM 4
+
+// A tab.
+#define ACKEE_ROLE_TAB 5
+
+// A field the player types into.
+#define ACKEE_ROLE_TEXT_FIELD 6
+
+// A choice stepped through one option at a time (a combo box).
+#define ACKEE_ROLE_CYCLE 7
+
+// The first minor version with a crowd's distance bands set and read,
+// [`AckeeApi::crowd_bands_set`] and [`AckeeApi::crowd_bands_get`] (Phase 67c).
+#define ACKEE_CROWD_BANDS_MINOR 49
+
+// The first minor version with impostors set and cleared from gameplay,
+// [`AckeeApi::impostor_set`] and [`AckeeApi::impostor_clear`] (Phase 51g).
+#define ACKEE_IMPOSTOR_MINOR 49
+
+// The first minor version with an entity's particles counted and hashed,
+// [`AckeeApi::particle_count`] and [`AckeeApi::particle_state_hash`] (Phase 41).
+#define ACKEE_PARTICLE_STATE_MINOR 49
+
+// The first minor version whose component extension table says what a component requires
+// ([`AckeeComponentExt::requirements`], Phase 66a).
+#define ACKEE_REQUIREMENTS_MINOR 49
+
 // The first minor version with DLC, [`AckeeApi::dlc_owned`], [`AckeeApi::store_open`] and
 // [`AckeeApi::dlc_take_installed`] (Phase 44f).
-#define ACKEE_DLC_MINOR 44
+#define ACKEE_DLC_MINOR 50
+
+// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
+#define ACKEE_NO_CROWD_AGENT UINT32_MAX
+
+// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
+#define ACKEE_NO_MEMBER UINT32_MAX
 
 // [`AckeeApi::voice_set_mode`]: the microphone sends while the voice is louder than a
 // threshold, and a moment after.
@@ -946,6 +1095,24 @@
 // The size of [`AckeeApi`] as ABI 1.43 laid it out, which is where the 1.44 entries begin.
 #define ACKEE_API_1_43_SIZE 3016
 
+// The size of [`AckeeApi`] as ABI 1.44 laid it out, which is where the 1.45 entries begin.
+#define ACKEE_API_1_44_SIZE 3080
+
+// The size of [`AckeeApi`] as ABI 1.45 laid it out, which is where the 1.46 entries begin.
+#define ACKEE_API_1_45_SIZE 3144
+
+// The size of [`AckeeApi`] as ABI 1.46 laid it out, which is where the 1.47 entries begin.
+#define ACKEE_API_1_46_SIZE 3192
+
+// The size of [`AckeeApi`] as ABI 1.47 laid it out, which is where the 1.48 entries begin.
+#define ACKEE_API_1_47_SIZE 3224
+
+// The size of [`AckeeApi`] as ABI 1.48 laid it out, which is where the 1.49 entries begin.
+#define ACKEE_API_1_48_SIZE 3272
+
+// The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
+#define ACKEE_API_1_49_SIZE 3432
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1462,6 +1629,74 @@ typedef struct {
     uint32_t connections;
     uint32_t broken;
 } AckeeDestructibleState;
+
+// A member of a crowd (ABI 1.44).
+typedef struct {
+    // Relative to the crowd's entity.
+    AckeeVec3 position;
+    // About +Y, radians.
+    float yaw;
+    float scale;
+    // Index into the crowd's clips, in the order its `*.vat.ron` lists them.
+    uint32_t clip;
+    // Seconds into the clip.
+    float time;
+    // 1 at the clip's own rate.
+    float speed;
+} AckeeVatMember;
+
+// An agent of a walking crowd (ABI 1.48). Positions are relative to the crowd's entity, on
+// its ground plane (y is 0).
+typedef struct {
+    AckeeVec3 position;
+    // Metres per second.
+    AckeeVec3 velocity;
+    AckeeVec3 goal;
+    // 1 once the agent has arrived at its goal, else 0.
+    uint32_t arrived;
+    // How far it is from the camera, which sets how often it steers: 0 near, 1 mid, 2 far.
+    uint32_t band;
+} AckeeCrowdAgent;
+
+// One binding of an input action (ABI 1.49).
+typedef struct {
+    // `ACKEE_BINDING_*`.
+    uint32_t kind;
+    // A key's `ACKEE_KEY_*` (`ACKEE_KEY_UNKNOWN` for a key the ABI has no code for), a mouse
+    // button's `ACKEE_MOUSE_*`, the wheel's `ACKEE_WHEEL_*`, a pad button's
+    // `ACKEE_PAD_BUTTON_*` or a pad axis's `ACKEE_PAD_AXIS_*`.
+    uint32_t code;
+    // A pad axis's way, `ACKEE_AXIS_POSITIVE` or `ACKEE_AXIS_NEGATIVE`; otherwise 0.
+    uint32_t direction;
+    // How far a pad axis is pushed before the binding is down, 0 to 1; otherwise 0.
+    float threshold;
+} AckeeBinding;
+
+// A crowd's distance bands (ABI 1.49), in metres from the camera.
+typedef struct {
+    // Within it members play every baked frame. (Not `near`, which Windows' headers take.)
+    float near_distance;
+    // Within it every second frame, past it every fourth; at least `near_distance`.
+    float mid_distance;
+    // Past it nobody is drawn; 0 for never.
+    float cull_distance;
+} AckeeCrowdBands;
+
+// An entity's impostor (ABI 1.49): what a scene's `impostor` section says.
+typedef struct {
+    // Metres from the camera past which the impostor is drawn.
+    float distance;
+    // Metres over which the model dithers out as the impostor dithers in.
+    float fade;
+    // Views across the octahedron's side.
+    uint32_t frames;
+    // Texels across each view.
+    uint32_t resolution;
+    // 1 for views from above only (things standing on the ground), 0 for all round.
+    uint32_t hemisphere;
+    // 1 when the impostor casts shadows past its distance.
+    uint32_t shadows;
+} AckeeImpostor;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3329,6 +3564,266 @@ typedef struct {
     float (*soft_body_volume)(void *host, AckeeEntity entity);
     // How much a soft body's edges and volume give (XPBD compliance; 0 is rigid).
     bool (*soft_body_set_compliance)(void *host, AckeeEntity entity, float edge, float volume);
+    // How many members a crowd has; 0 for an entity that is not one.
+    uint32_t (*vat_member_count)(void *host, AckeeEntity entity);
+    // A member of a crowd. False for an entity that is not one, or a member past the end.
+    bool (*vat_member)(void *host, AckeeEntity entity, uint32_t member, AckeeVatMember *out);
+    // Replaces a member. False for an entity that is not a crowd, a member past the end or a
+    // clip it does not have.
+    bool (*vat_set_member)(void *host,
+                           AckeeEntity entity,
+                           uint32_t member,
+                           const AckeeVatMember *value);
+    // Adds a member; its index, or [`ACKEE_NO_MEMBER`].
+    uint32_t (*vat_add_member)(void *host, AckeeEntity entity, const AckeeVatMember *value);
+    // Plays a clip by name on a member, from `time` seconds at `speed` times its rate.
+    bool (*vat_play)(void *host,
+                     AckeeEntity entity,
+                     uint32_t member,
+                     const char *clip,
+                     size_t clip_length,
+                     float time,
+                     float speed);
+    // Sets a post effect's parameter from the next frame on. False where there is no such
+    // effect or parameter.
+    bool (*post_effect_set)(void *host,
+                            const char *effect,
+                            size_t effect_length,
+                            const char *parameter,
+                            size_t parameter_length,
+                            float x,
+                            float y,
+                            float z,
+                            float w);
+    // Reads a post effect's parameter into `out` (four floats).
+    bool (*post_effect_get)(void *host,
+                            const char *effect,
+                            size_t effect_length,
+                            const char *parameter,
+                            size_t parameter_length,
+                            float *out);
+    // Turns a post effect on or off. False where there is no such effect.
+    bool (*post_effect_enable)(void *host, const char *effect, size_t effect_length, bool enabled);
+    // Starts a synth heard everywhere at once. Its handle, or 0 for a graph that does not
+    // build.
+    uint32_t (*synth_play)(void *host, const char *path, size_t path_length, float volume);
+    // Starts a synth heard from a point in the world.
+    uint32_t (*synth_play_at)(void *host,
+                              const char *path,
+                              size_t path_length,
+                              const AckeeVec3 *position,
+                              float volume);
+    // Sets a parameter by name. False for a synth or parameter that is not there.
+    bool (*synth_set)(void *host,
+                      uint32_t synth,
+                      const char *parameter,
+                      size_t parameter_length,
+                      float value);
+    // A parameter as gameplay last set it (its default before that).
+    bool (*synth_get)(void *host,
+                      uint32_t synth,
+                      const char *parameter,
+                      size_t parameter_length,
+                      float *out);
+    // Fires a trigger by name.
+    bool (*synth_trigger)(void *host, uint32_t synth, const char *trigger, size_t trigger_length);
+    // Moves where a synth is heard from.
+    bool (*synth_set_position)(void *host, uint32_t synth, const AckeeVec3 *position);
+    // Fades a synth out over `seconds` and ends it.
+    bool (*synth_stop)(void *host, uint32_t synth, float seconds);
+    // Whether a synth is playing: started and not stopped.
+    bool (*synth_playing)(void *host, uint32_t synth);
+    // Pulls an effector towards a world-space position, and towards a world-space rotation
+    // when `rotation` is not null (null keeps the joint's rotation). `weight` is how much of
+    // the way there it goes; zero releases it. False for an entity whose skeleton is not a
+    // humanoid with a rig, an effector that is not one of the six, and a null `position`.
+    bool (*fbik_set_effector)(void *host,
+                              AckeeEntity entity,
+                              const char *effector,
+                              size_t effector_length,
+                              const AckeeVec3 *position,
+                              const AckeeQuat *rotation,
+                              float weight);
+    // Holds an effector's joint where the animation puts it, by `weight`, while the rest of the
+    // body reaches.
+    bool (*fbik_pin_effector)(void *host,
+                              AckeeEntity entity,
+                              const char *effector,
+                              size_t effector_length,
+                              float weight);
+    // Releases an effector, so the animation alone decides where its joint is again.
+    bool (*fbik_clear_effector)(void *host,
+                                AckeeEntity entity,
+                                const char *effector,
+                                size_t effector_length);
+    // How stiff a joint is, 0 to 1, and how far it may turn from the animation, in degrees
+    // (180 is no limit). False for a joint the solver does not know.
+    bool (*fbik_set_joint)(void *host,
+                           AckeeEntity entity,
+                           const char *joint,
+                           size_t joint_length,
+                           float stiffness,
+                           float max_degrees);
+    // How much of the gap a hand cannot reach the body closes by moving the hips
+    // (`body_pull`) and by leaning the spine (`lean`), each 0 to 1.
+    bool (*fbik_set_body)(void *host, AckeeEntity entity, float body_pull, float lean);
+    // How far an effector ended from its target at the last solve, in metres. False when it
+    // has not been solved.
+    bool (*fbik_effector_error)(void *host,
+                                AckeeEntity entity,
+                                const char *effector,
+                                size_t effector_length,
+                                float *out);
+    // From now on, whenever `component` is added to an entity that lacks `required`, a
+    // `required` with its defaults is added too, at once, before anything else sees the
+    // entity. False for a name the host does not know, an engine component it cannot add with
+    // its defaults as `required`, and a component requiring itself.
+    bool (*component_require)(void *host,
+                              const char *component,
+                              size_t component_length,
+                              const char *required,
+                              size_t required_length);
+    // Calls the function `function` of the script component `component` on `observer` with
+    // the entity a trigger happened to, each time it happens: `kind` is one of the
+    // `ACKEE_OBSERVE_*` constants and `subject` the component (added, changed, removed) or the
+    // event (event) it watches. Returns the observer's id, or 0 when refused: a dead
+    // `observer` or one without the component, a function that does not take one entity, an
+    // unknown kind, or an unknown or empty subject. The observer ends with
+    // [`AckeeApi::observer_remove`], or when its entity is despawned.
+    uint32_t (*observer_add)(void *host,
+                             AckeeEntity observer,
+                             const char *component,
+                             size_t component_length,
+                             const char *function,
+                             size_t function_length,
+                             uint32_t kind,
+                             const char *subject,
+                             size_t subject_length);
+    // Ends an observer; calls it has already queued are dropped. False for an id that is not
+    // an observer.
+    bool (*observer_remove)(void *host, uint32_t id);
+    // Triggers the event `event` on `entity`, for the event observers of that name at the end
+    // of the stage. False for a dead entity or an empty name.
+    bool (*event_trigger)(void *host, AckeeEntity entity, const char *event, size_t event_length);
+    // How many agents a walking crowd has; 0 for an entity that is not one.
+    uint32_t (*crowd_agent_count)(void *host, AckeeEntity entity);
+    // How many of a walking crowd's agents have arrived at their goals; 0 for an entity that
+    // is not one.
+    uint32_t (*crowd_arrived_count)(void *host, AckeeEntity entity);
+    // Adds an agent at `position` walking to `goal`, drawn as a new member; its id, or
+    // [`ACKEE_NO_CROWD_AGENT`] for an entity that is not a walking crowd.
+    uint32_t (*crowd_agent_add)(void *host,
+                                AckeeEntity entity,
+                                const AckeeVec3 *position,
+                                const AckeeVec3 *goal);
+    // Removes an agent. False for an entity that is not a walking crowd, or an id that is not
+    // one of its agents.
+    bool (*crowd_agent_remove)(void *host, AckeeEntity entity, uint32_t agent);
+    // Gives an agent a new goal; it walks again even if it had arrived. False for an entity
+    // that is not a walking crowd, or an id that is not one of its agents.
+    bool (*crowd_agent_set_goal)(void *host,
+                                 AckeeEntity entity,
+                                 uint32_t agent,
+                                 const AckeeVec3 *goal);
+    // An agent of a walking crowd. False for an entity that is not one, or an id that is not
+    // one of its agents.
+    bool (*crowd_agent)(void *host, AckeeEntity entity, uint32_t agent, AckeeCrowdAgent *out);
+    // Switches host migration for the relay sessions joined from now on (`[net]
+    // host_migration`), and for the running relay client session where it can come back
+    // (joined with a rejoin grace). The setting is kept either way; returns whether a running
+    // session took it.
+    bool (*net_set_host_migration)(void *host, bool on);
+    // Whether host migration is on for relay sessions.
+    bool (*net_host_migration)(void *host);
+    // Why the store's services (Steam, or any other) are off, for a game's menu to show:
+    // written as `text_get` writes, the full length returned; 0 when they are on.
+    size_t (*platform_services_reason)(void *host, char *out, size_t capacity);
+    // Deletes a save slot, its backup and its copy in the store's cloud storage, at once.
+    // Whether there was anything to delete; false for an empty name.
+    bool (*save_delete)(void *host, const char *slot, size_t slot_length);
+    // How much of the scene's sky image is shown under the computed sky, 0 to 1 (the scene's
+    // `image_sky_weight`, which render volumes may still override), at the end of the frame.
+    void (*sky_image_weight)(void *host, float weight);
+    // The night over the computed sky, at the end of the frame: the Milky Way's brightness
+    // (0 to 4, 0 for none) and whether the moon is drawn lit by its phase rather than as a
+    // flat disc. Nothing for a scene without a computed sky.
+    void (*sky_night_set)(void *host, float milky_way, bool moon_phase);
+    // Eases one band of a bus's equaliser (`ACKEE_EQ_LOW_SHELF`, `_PEAK`, `_HIGH_SHELF`) to
+    // a frequency (20 to 20,000 Hz), a gain (-24 to 24 dB) and a Q (0.1 to 10) over `time`
+    // seconds, at the end of the frame; the bus's filters stay as they are.
+    // [`ACKEE_ERROR`] for a bus or band there isn't and a value that is not finite.
+    AckeeStatus (*audio_bus_eq_set)(void *host,
+                                    uint32_t bus_index,
+                                    uint32_t band,
+                                    float freq_hz,
+                                    float gain_db,
+                                    float q,
+                                    float time);
+    // The same for a looping sound or a container's voice, by its handle, under whatever
+    // occlusion does to it. [`ACKEE_ERROR`] for handle 0 too.
+    AckeeStatus (*sound_eq_set)(void *host,
+                                uint32_t sound,
+                                uint32_t band,
+                                float freq_hz,
+                                float gain_db,
+                                float q,
+                                float time);
+    // Lets the weather's drops run down the camera's lens, or stops them (they are on until
+    // this says otherwise, where the scene's sky events ask for them).
+    void (*weather_lens_drops_set)(void *host, bool enabled);
+    // Whether the lens drops are on.
+    bool (*weather_lens_drops_get)(void *host);
+    // An action's bindings as the player has them (their own, or the input map's), in a
+    // context or, for an empty context, the map's own actions; up to `capacity` of them
+    // written to `out`. Returns how many there are: 0 for an action there isn't.
+    uint32_t (*input_bindings_get)(void *host,
+                                   const char *context,
+                                   size_t context_length,
+                                   const char *action,
+                                   size_t action_length,
+                                   AckeeBinding *out,
+                                   uint32_t capacity);
+    // Gives an action the player's own bindings, every one of `count`, kept with their other
+    // bindings beside the settings (no bindings unbinds it). False for an empty action and a
+    // binding there isn't (an unknown kind or code, a threshold not between 0 and 1).
+    bool (*input_bindings_set)(void *host,
+                               const char *context,
+                               size_t context_length,
+                               const char *action,
+                               size_t action_length,
+                               const AckeeBinding *bindings,
+                               uint32_t count);
+    // Tells a screen reader about a widget drawn this frame: its role (`ACKEE_ROLE_*`), the
+    // label it reads, and whether it has the focus. The widget kits call it for every widget.
+    void (*ui_accessible)(void *host,
+                          uint32_t role,
+                          const char *label,
+                          size_t label_length,
+                          bool focused);
+    // Whether an entity's world canvas is hidden by what is in front of it (true) or drawn
+    // over the scene. False for an entity without one.
+    bool (*ui_world_canvas_depth_test)(void *host, AckeeEntity entity, bool depth_test);
+    // A crowd's distance bands: where its members start moving on every second and every
+    // fourth baked frame, and past which nobody is drawn (0 for never). False for an entity
+    // that is not a crowd, and bands that are not finite or not in order.
+    bool (*crowd_bands_set)(void *host, AckeeEntity entity, const AckeeCrowdBands *bands);
+    // A crowd's distance bands; a crowd whose scene gave none answers `FLT_MAX` for the near
+    // and mid distances (every member plays every frame at any distance). False for an entity
+    // that is not a crowd.
+    bool (*crowd_bands_get)(void *host, AckeeEntity entity, AckeeCrowdBands *out);
+    // Draws an entity's model as an octahedral impostor past a distance, baked from the
+    // model when the renderer next can; one it had is replaced. False for a dead entity and
+    // an impostor whose numbers are not finite or whose frames or resolution are 0.
+    bool (*impostor_set)(void *host, AckeeEntity entity, const AckeeImpostor *impostor);
+    // Draws an entity's model whole again at every distance. False when it had no impostor.
+    bool (*impostor_clear)(void *host, AckeeEntity entity);
+    // How many particles an entity's emitter and its sub-emitters have alive; 0 for an entity
+    // without one.
+    uint32_t (*particle_count)(void *host, AckeeEntity entity);
+    // A hash of an entity's particles (each one's id, age, place and velocity, and whether it
+    // stuck), as the game report hashes an emitter's; for comparing two runs. 0 for an entity
+    // without an emitter.
+    uint64_t (*particle_state_hash)(void *host, AckeeEntity entity);
     // Whether the player owns DLC `app_id` and has it installed. False without a store.
     bool (*dlc_owned)(void *host, uint32_t app_id);
     // Opens the store's overlay on DLC `app_id`'s page, put in the cart when `add_to_cart`.
@@ -3430,6 +3925,14 @@ typedef struct {
     const AckeeParamInfo *params;
 } AckeeEventInfo;
 
+// A component a component requires (ABI 1.49), in [`AckeeComponentExt::requirements`]: added
+// with its defaults whenever the component is added to an entity without it.
+typedef struct {
+    // Named as [`AckeeApi::component_require`] names it: `module.Type`, a short name only
+    // one module uses (the declaring module's own first), or an engine component's name.
+    AckeeStr required;
+} AckeeRequirementInfo;
+
 // Component callbacks and data added after 1.2.
 typedef struct {
     // Called once per fixed simulation step (before physics) with the fixed step length,
@@ -3460,6 +3963,17 @@ typedef struct {
     // is at least [`ACKEE_COMPONENT_FLAGS_MINOR`], so older modules keep their behaviour
     // without knowing this field exists.
     uint32_t flags;
+    // How many components this component requires ([`AckeeComponentExt::requirements`]).
+    // Read only when the module's `abi_minor` is at least [`ACKEE_REQUIREMENTS_MINOR`] and
+    // `component_ext_size` reaches past `requirements`.
+    uint32_t requirement_count;
+    // `sizeof(AckeeRequirementInfo)` as built by the module.
+    uint32_t requirement_size;
+    // The components this one requires, in the order they are added, or null. The host
+    // resolves the names once every module of a load has registered its components (a name
+    // none has yet waits for a later load), and the requirements end when the module is
+    // unloaded; a hot reload reads them again.
+    const AckeeRequirementInfo *requirements;
 } AckeeComponentExt;
 
 typedef struct {

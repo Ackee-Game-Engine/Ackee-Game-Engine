@@ -1,7 +1,9 @@
 //! The Sequencer tab (Phase 42c): a `*.sequence.ron` file's tracks on a timeline. Drag the
 //! playhead to scrub the scene view (nothing is saved), drag keys to move them, pick a key to
 //! set its ease -- by the Phase 41 curve widget for a curve -- and key the selected entity's
-//! field from what the scene shows. Every change is an undo step of the file.
+//! field from what the scene shows. Captions (Phase 59e) are added at the playhead, with who
+//! speaks, the line or its string key, and how long it shows. Every change is an undo step of
+//! the file.
 
 use std::path::{Path, PathBuf};
 
@@ -36,6 +38,8 @@ pub struct SequencePanel {
     /// The track being added: component and field.
     pub new_component: String,
     pub new_field: String,
+    /// The caption being added: speaker (none when empty), line or string key, seconds.
+    pub new_caption: (String, String, f32),
 }
 
 impl SequencePanel {
@@ -48,6 +52,7 @@ impl SequencePanel {
             history: Some(editor.history().state_id()),
             new_component: "Transform".into(),
             new_field: "translation".into(),
+            new_caption: (String::new(), String::new(), 2.0),
             ..Default::default()
         };
         Ok(())
@@ -185,9 +190,77 @@ fn body(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, panel: &mut
     if panel.path.is_none() {
         return;
     }
+    // A caption at the playhead (Phase 59e), shown as gameplay's `caption_show` shows one.
+    ui.horizontal(|ui| {
+        let (speaker, text, seconds) = &mut panel.new_caption;
+        ui.label("Caption");
+        ui.add(
+            egui::TextEdit::singleline(speaker)
+                .hint_text("speaker")
+                .desired_width(80.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("line or string key")
+                .desired_width(200.0),
+        );
+        ui.add(
+            egui::DragValue::new(seconds)
+                .range(0.1..=30.0)
+                .speed(0.05)
+                .suffix(" s"),
+        );
+        let ready = !text.trim().is_empty();
+        if ui
+            .add_enabled_ui(ready, |ui| {
+                widgets::button(ui, Some(Icon::Plus), "At playhead", ButtonKind::Normal)
+            })
+            .inner
+            .on_hover_text("Show this caption from the playhead for its seconds")
+            .clicked()
+        {
+            let key = ackee_engine::scene::format::CaptionKey {
+                time: panel.time,
+                speaker: (!speaker.trim().is_empty()).then(|| speaker.trim().to_owned()),
+                text: text.trim().to_owned(),
+                seconds: *seconds,
+            };
+            text.clear();
+            panel.edit(editor, state, "Add Caption", move |desc| {
+                let at = desc
+                    .captions
+                    .iter()
+                    .position(|k| k.time > key.time)
+                    .unwrap_or(desc.captions.len());
+                desc.captions.insert(at, key);
+                Ok(())
+            });
+        }
+        if ui
+            .add_enabled_ui(!panel.desc.captions.is_empty(), |ui| {
+                widgets::button(ui, Some(Icon::Trash), "Last caption", ButtonKind::Quiet)
+            })
+            .inner
+            .on_hover_text("Remove the caption nearest the playhead")
+            .clicked()
+        {
+            let time = panel.time;
+            panel.edit(editor, state, "Remove Caption", move |desc| {
+                let nearest = desc
+                    .captions
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| (a.1.time - time).abs().total_cmp(&(b.1.time - time).abs()))
+                    .map(|(i, _)| i)
+                    .ok_or("there is no caption")?;
+                desc.captions.remove(nearest);
+                Ok(())
+            });
+        }
+    });
     ui.add_space(4.0);
 
-    let rows = panel.desc.properties.len() + 5;
+    let rows = panel.desc.properties.len() + 6;
     let width = ui.available_width().max(LABEL + 120.0);
     let (rect, response) = ui.allocate_exact_size(
         vec2(width, ROW * (rows as f32 + 1.0)),
@@ -264,7 +337,7 @@ fn body(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, panel: &mut
     }
     // The moments, a row each kind.
     let base = panel.desc.properties.len();
-    let moments: [(&str, Vec<f32>); 5] = [
+    let moments: [(&str, Vec<f32>); 6] = [
         ("Camera", panel.desc.camera.iter().map(|k| k.time).collect()),
         (
             "Animation",
@@ -276,6 +349,10 @@ fn body(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, panel: &mut
             panel.desc.particles.iter().map(|k| k.time).collect(),
         ),
         ("Events", panel.desc.events.iter().map(|k| k.time).collect()),
+        (
+            "Captions",
+            panel.desc.captions.iter().map(|k| k.time).collect(),
+        ),
     ];
     for (row, (name, times)) in moments.iter().enumerate() {
         label(base + row, (*name).to_owned());

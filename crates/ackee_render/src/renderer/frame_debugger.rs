@@ -2,14 +2,16 @@
 //! and a RenderDoc capture of one frame when RenderDoc is loaded.
 //!
 //! The pass list is the render graph's own ([`crate::graph::RenderGraph::describe`]), kept
-//! from the last frame drawn. Inspecting a texture copies it after its pass into a texture of
-//! its own, read back on the CPU and turned into an image to show: the pass and everything
-//! after it draw what they would have, since the copy only reads.
+//! from the last frame drawn. Inspecting a texture or a buffer copies it after its pass into
+//! one of its own, read back on the CPU and turned into an image or bytes to show: the pass and
+//! everything after it draw what they would have, since the copy only reads. A transient
+//! texture, an imported one made to allow copies (the depth buffer, the HDR target, the shadow
+//! maps) and a buffer declared with the graph can all be inspected.
 
 use ackee_asset::ImageData;
 
 use super::{RenderFrame, Renderer};
-use crate::graph::{PassInfo, PassInspect, TextureDesc};
+use crate::graph::{CaptureContent, PassInfo, PassInspect, TextureDesc};
 
 /// A texture as a pass left it, as an image to show.
 #[derive(Debug, Clone)]
@@ -19,6 +21,32 @@ pub struct PassImage {
     /// The texture's texels in eight bits per channel: colour formats clamped to 0..1, single
     /// channel and depth formats stretched from their smallest value to their largest.
     pub image: ImageData,
+}
+
+/// A buffer as a pass left it: its first bytes, for the frame debugger to show as numbers.
+#[derive(Debug, Clone)]
+pub struct PassBuffer {
+    pub inspect: PassInspect,
+    /// Up to [`crate::graph::BUFFER_CAPTURE_LIMIT`] bytes from its start.
+    pub bytes: Vec<u8>,
+    /// The whole buffer's size.
+    pub size: u64,
+}
+
+/// What [`Renderer::read_pass_capture`] read back.
+#[derive(Debug, Clone)]
+pub enum PassView {
+    Image(PassImage),
+    Buffer(PassBuffer),
+}
+
+impl PassView {
+    pub fn inspect(&self) -> &PassInspect {
+        match self {
+            Self::Image(image) => &image.inspect,
+            Self::Buffer(buffer) => &buffer.inspect,
+        }
+    }
 }
 
 impl Renderer {
@@ -36,19 +64,32 @@ impl Renderer {
     }
 
     /// The last copy [`Renderer::inspect_pass`] made, read back: `None` when no frame has
-    /// made one since, or the format has no image to show.
-    pub fn read_pass_capture(&mut self) -> Option<Result<PassImage, String>> {
+    /// made one since. An error says why there is nothing to show (a format with no image).
+    pub fn read_pass_capture(&mut self) -> Option<Result<PassView, String>> {
         let frame = self.frame.sync_mut();
         let capture = frame.pass_capture.take()?;
-        Some(
-            read_capture(&frame.device, &frame.queue, &capture.texture, &capture.desc).map(
-                |image| PassImage {
+        Some(match capture.content {
+            CaptureContent::Texture { desc, texture } => {
+                read_capture(&frame.device, &frame.queue, &texture, &desc).map(|image| {
+                    PassView::Image(PassImage {
+                        inspect: capture.inspect,
+                        format: desc.format,
+                        image,
+                    })
+                })
+            }
+            CaptureContent::Buffer {
+                buffer,
+                copied,
+                size,
+            } => read_buffer(&frame.device, &buffer, copied).map(|bytes| {
+                PassView::Buffer(PassBuffer {
                     inspect: capture.inspect,
-                    format: capture.desc.format,
-                    image,
-                },
-            ),
-        )
+                    bytes,
+                    size,
+                })
+            }),
+        })
     }
 
     /// Whether RenderDoc is loaded into this process, and so can capture a frame.
@@ -102,6 +143,35 @@ fn renderdoc_loaded() -> bool {
 #[cfg(not(any(target_os = "linux", windows)))]
 fn renderdoc_loaded() -> bool {
     false
+}
+
+/// Reads a captured buffer's first `copied` bytes back.
+fn read_buffer(
+    device: &wgpu::Device,
+    buffer: &wgpu::Buffer,
+    copied: u64,
+) -> Result<Vec<u8>, String> {
+    if copied == 0 {
+        return Ok(Vec::new());
+    }
+    let slice = buffer.slice(..copied);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| e.to_string())?;
+    receiver
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let bytes = slice
+        .get_mapped_range()
+        .map_err(|e| e.to_string())?
+        .to_vec();
+    buffer.unmap();
+    Ok(bytes)
 }
 
 /// Reads a captured texture back and turns it into an image.

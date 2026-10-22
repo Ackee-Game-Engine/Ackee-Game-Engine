@@ -10,11 +10,18 @@
 //! - **Raise** heaps a rounded ridge `height` above it.
 //!
 //! It may paint a splat layer under itself, and a road may lay a mesh along itself
-//! ([`Spline::mesh`]), the curve's own cross-section swept along its length.
+//! ([`Spline::model`]): a cross-section (a crowned road with shoulders, by default) swept along
+//! the curve, or a model bent along it and repeated over its length ([`crate::spline_mesh`]).
+//! A scene draws it by naming the spline file as its mesh, which the engine builds when the
+//! scene loads, cooked or loose ([`load_model`]).
 //!
-//! [`rivers`] turns the hydrology's flow network into river splines.
+//! [`rivers`] turns the hydrology's flow network, routed over the whole terrain, into river
+//! splines, and [`Spline::water`] turns a river spline into the water body Phase 52's water
+//! draws along it.
 
-use ackee_asset::{MaterialData, MeshData, ModelData, Primitive};
+#[cfg(test)]
+use ackee_asset::Primitive;
+use ackee_asset::{MaterialData, ModelData};
 use ackee_core::math::Mat4;
 use serde::{Deserialize, Serialize};
 
@@ -37,9 +44,43 @@ pub struct SplineMesh {
     /// Metres of road one texture repeat covers along its length.
     #[serde(default = "repeat")]
     pub repeat: f32,
-    /// Base colour, linear.
+    /// Base colour, linear (for a swept cross-section; a model keeps its own materials).
     #[serde(default = "grey")]
     pub color: [f32; 3],
+    /// The cross-section swept along the curve: `(across, up)` points in metres, left to
+    /// right. Empty for a crowned road as wide as the spline, with shoulders that sink into
+    /// the ground either side so its edges never float.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<[f32; 2]>,
+    /// A glTF model (beside the spline file) bent along the curve instead: its −Z runs along
+    /// it, +X to the right, +Y up, one length of it repeated to fill the curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl SplineMesh {
+    /// The cross-section swept for a spline `width` wide, `lift` above the curve.
+    pub fn cross_section(&self, width: f32) -> Vec<[f32; 2]> {
+        if !self.profile.is_empty() {
+            return self
+                .profile
+                .iter()
+                .map(|p| [p[0], p[1] + self.lift])
+                .collect();
+        }
+        let half = width * 0.5;
+        let shoulder = 0.75;
+        let crown = width * 0.015;
+        [
+            [-half - shoulder, -0.5],
+            [-half, 0.0],
+            [0.0, crown],
+            [half, 0.0],
+            [half + shoulder, -0.5],
+        ]
+        .map(|p| [p[0], p[1] + self.lift])
+        .to_vec()
+    }
 }
 
 fn lift() -> f32 {
@@ -173,6 +214,25 @@ impl Spline {
         out
     }
 
+    /// Each piece of the curve (from one control point to the next) sampled about every
+    /// `step` metres, its ends included.
+    pub fn pieces(&self) -> Vec<Vec<[f32; 3]>> {
+        let p = &self.points;
+        let n = p.len();
+        (0..n.saturating_sub(1))
+            .map(|i| {
+                let p0 = p[i.saturating_sub(1)];
+                let (p1, p2) = (p[i], p[i + 1]);
+                let p3 = p[(i + 2).min(n - 1)];
+                let length = ((p2[0] - p1[0]).powi(2) + (p2[2] - p1[2]).powi(2)).sqrt();
+                let count = ((length / self.step.max(0.05)).ceil() as usize).max(1);
+                (0..=count)
+                    .map(|k| catmull_rom(p0, p1, p2, p3, k as f32 / count as f32))
+                    .collect()
+            })
+            .collect()
+    }
+
     fn segments(&self) -> Vec<Segment> {
         self.polyline()
             .windows(2)
@@ -293,146 +353,224 @@ impl Spline {
         }
     }
 
-    /// The road mesh: the cross-section swept along the curve, `mesh.lift` above it, with
+    /// The mesh it lays: its cross-section swept along the curve, `mesh.lift` above it, with
     /// positions relative to `origin` (the terrain's −X −Z corner in its entity's space).
+    /// `None` for a spline without a mesh.
     pub fn mesh(&self, origin: [f32; 3]) -> Option<ModelData> {
+        self.model(origin, None)
+    }
+
+    /// The mesh it lays, bending `model` along the curve when the spline names one (the model
+    /// already loaded), its cross-section otherwise.
+    pub fn model(&self, origin: [f32; 3], model: Option<&ModelData>) -> Option<ModelData> {
         let style = self.mesh.as_ref()?;
-        let line = self.polyline();
-        let half = self.width * 0.5;
-        let mut mesh = MeshData::default();
-        let mut along = 0.0;
-        for (i, p) in line.iter().enumerate() {
-            let prev = line[i.saturating_sub(1)];
-            let next = line[(i + 1).min(line.len() - 1)];
-            let (dx, dz) = (next[0] - prev[0], next[2] - prev[2]);
-            let length = (dx * dx + dz * dz).sqrt().max(1e-6);
-            // Right of the direction of travel.
-            let (rx, rz) = (-dz / length, dx / length);
-            if i > 0 {
-                along += ((p[0] - line[i - 1][0]).powi(2) + (p[2] - line[i - 1][2]).powi(2)).sqrt();
+        let path = crate::spline_mesh::CurvePath::new(self.polyline());
+        match model.filter(|_| style.model.is_some()) {
+            Some(source) => {
+                let mut out = source.clone();
+                for primitive in &mut out.primitives {
+                    let mut mesh = primitive.mesh.clone();
+                    // The primitive's own placement in its file, kept, then lifted, then bent.
+                    let transform = Mat4::from_cols_array_2d(&primitive.transform);
+                    for p in &mut mesh.positions {
+                        let placed = transform.transform_point3((*p).into());
+                        *p = [placed.x, placed.y + style.lift, placed.z];
+                    }
+                    for n in &mut mesh.normals {
+                        *n = transform
+                            .transform_vector3((*n).into())
+                            .normalize_or_zero()
+                            .to_array();
+                    }
+                    primitive.mesh = crate::spline_mesh::bend(&path, &mesh, origin);
+                    primitive.transform = Mat4::IDENTITY.to_cols_array_2d();
+                }
+                Some(out)
             }
-            for side in [-1.0f32, 1.0] {
-                mesh.positions.push([
-                    origin[0] + p[0] + rx * half * side,
-                    origin[1] + p[1] + style.lift,
-                    origin[2] + p[2] + rz * half * side,
-                ]);
-                mesh.normals.push([0.0, 1.0, 0.0]);
-                mesh.uvs.push([(side + 1.0) * 0.5, along / style.repeat]);
+            None => {
+                let mesh = crate::spline_mesh::sweep(
+                    &path,
+                    &style.cross_section(self.width),
+                    style.repeat,
+                    origin,
+                );
+                Some(crate::spline_mesh::single(
+                    mesh,
+                    MaterialData {
+                        base_color_factor: [style.color[0], style.color[1], style.color[2], 1.0],
+                        roughness_factor: 0.9,
+                        ..Default::default()
+                    },
+                ))
             }
         }
-        for i in 0..line.len().saturating_sub(1) as u32 {
-            let (l0, r0, l1, r1) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
-            // Counter-clockwise from above.
-            mesh.indices.extend_from_slice(&[l0, l1, r0, r0, l1, r1]);
+    }
+
+    /// The water a river spline holds, for Phase 52's water to draw along it: a river body
+    /// through the curve, its surface `below` metres under the curve's height (the channel
+    /// carved below it holds the rest), as wide as the spline.
+    pub fn water(&self, below: f32, flow_speed: f32) -> ackee_water::WaterBody {
+        let points = self
+            .polyline()
+            .into_iter()
+            .map(|p| [p[0], p[1] - below, p[2]])
+            .collect();
+        ackee_water::WaterBody {
+            shape: ackee_water::Shape::River {
+                points,
+                width: self.width,
+            },
+            level: 0.0,
+            depth: match self.mode {
+                SplineMode::Carve { depth } => (depth - below).max(0.1),
+                _ => 1.0,
+            },
+            shore: self.falloff,
+            flow_speed,
+            waves: None,
+            ambience: None,
+            absorption: [0.45, 0.09, 0.06],
+            scattering: [0.02, 0.07, 0.08],
         }
-        let mut model = ModelData::default();
-        model.materials.push(MaterialData {
-            base_color_factor: [style.color[0], style.color[1], style.color[2], 1.0],
-            roughness_factor: 0.9,
-            ..Default::default()
-        });
-        model.primitives.push(Primitive::new(
-            mesh,
-            Some(0),
-            Mat4::IDENTITY.to_cols_array_2d(),
-        ));
-        Some(model)
     }
 }
 
-/// River splines along the flow network: every stream whose flow passes `threshold`, traced
-/// downhill from where it starts until it leaves the field or meets a river already traced.
-/// `height` and `flow` are fields over the same samples (flow from
-/// [`crate::hydrology::flow_accumulation`]); rivers shorter than `min_points` samples are
-/// dropped.
-pub fn rivers(
-    height: &Field,
-    flow: &Field,
-    threshold: f32,
-    frame: Frame,
-    width: f32,
-    depth: f32,
-    min_points: usize,
-) -> Vec<Spline> {
-    let filled = crate::hydrology::fill_pits(height);
-    let (w, h) = (height.width as i64, height.height as i64);
-    let wet = |x: i64, z: i64| flow.get(x as usize, z as usize) >= threshold;
-    let downhill = |x: i64, z: i64| -> Option<(i64, i64)> {
-        let here = filled.get(x as usize, z as usize);
-        let mut best = None;
-        let mut steepest = 0.0;
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let (nx, nz) = (x + dx, z + dz);
-                if (dx, dz) == (0, 0) || nx < 0 || nz < 0 || nx >= w || nz >= h {
-                    continue;
-                }
-                let drop = (here - filled.get(nx as usize, nz as usize))
-                    / ((dx * dx + dz * dz) as f32).sqrt();
-                if drop > steepest {
-                    steepest = drop;
-                    best = Some((nx, nz));
-                }
-            }
+/// The mesh a spline file lays (its model, if it names one, read from beside it), positions
+/// from the terrain's −X −Z corner: what a scene's `mesh: Some(Gltf("road.spline.ron"))`
+/// draws.
+pub fn load_model(path: &std::path::Path) -> Result<ModelData, String> {
+    let text = ackee_vfs::read_to_string(path)
+        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    let spline = Spline::parse(&text).map_err(|e| format!("`{}`: {e}", path.display()))?;
+    let model = match spline.mesh.as_ref().and_then(|m| m.model.as_ref()) {
+        Some(model) => {
+            let at = path
+                .parent()
+                .unwrap_or(std::path::Path::new(""))
+                .join(model);
+            Some(
+                ackee_asset::load_gltf(&at)
+                    .map_err(|e| format!("cannot load `{}`: {e}", at.display()))?,
+            )
         }
-        best
+        None => None,
     };
-    // A source is a wet sample no wet sample drains into.
-    let mut fed = vec![false; (w * h) as usize];
-    for z in 0..h {
-        for x in 0..w {
-            if wet(x, z)
-                && let Some((nx, nz)) = downhill(x, z)
-            {
-                fed[(nz * w + nx) as usize] = true;
-            }
+    spline
+        .model([0.0; 3], model.as_ref())
+        .ok_or_else(|| format!("`{}` lays no mesh", path.display()))
+}
+
+/// What [`rivers`] traces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RiverSettings {
+    /// The flow (0 to 1, as `FlowAccumulation` gives it) a stream needs to be a river.
+    pub threshold: f32,
+    /// Metres across.
+    pub width: f32,
+    /// Metres the channel is carved below the stream.
+    pub depth: f32,
+    /// Rivers shorter than this many metres are left out.
+    pub min_length: f32,
+}
+
+impl Default for RiverSettings {
+    fn default() -> Self {
+        Self {
+            threshold: 0.85,
+            width: 8.0,
+            depth: 1.5,
+            min_length: 200.0,
         }
     }
-    let mut traced = vec![false; (w * h) as usize];
+}
+
+/// River splines along the flow network: every stream whose flow passes the threshold, traced
+/// downhill from where it starts (a wet sample no wet sample drains into) along the drainage the
+/// flow was routed by, until it leaves the field or meets a river already traced. `height` and
+/// `flow` cover the same samples, `frame.spacing` apart (a coarse flow grid has a coarser
+/// spacing). Each river's points are every fourth sample of its path, metres from the
+/// terrain's −X −Z corner, at the height of the water's way down (the ground, with any pit it
+/// passes filled). Rivers come in the order their sources lie
+/// in the field, row by row, so the same field always gives the same rivers.
+pub fn rivers(height: &Field, flow: &Field, frame: Frame, settings: RiverSettings) -> Vec<Spline> {
+    let drainage = crate::hydrology::Drainage::of(height);
+    let w = height.width;
+    let n = w * height.height;
+    let wet = |i: usize| flow.data[i] >= settings.threshold;
+    let downhill = |i: usize| {
+        let j = drainage.receiver[i];
+        (j != u32::MAX).then_some(j as usize)
+    };
+    // A source is a wet sample no wet sample drains into.
+    let mut fed = vec![false; n];
+    for i in (0..n).filter(|&i| wet(i)) {
+        if let Some(j) = downhill(i) {
+            fed[j] = true;
+        }
+    }
+    let mut traced = vec![false; n];
     let mut out = Vec::new();
-    for z in 0..h {
-        for x in 0..w {
-            if !wet(x, z) || fed[(z * w + x) as usize] {
-                continue;
+    for source in (0..n).filter(|&i| wet(i) && !fed[i]) {
+        let mut path = Vec::new();
+        let mut at = Some(source);
+        while let Some(i) = at {
+            let joined = traced[i];
+            traced[i] = true;
+            let (x, z) = ((i % w) as i64, (i / w) as i64);
+            // The filled surface's height: it never rises downstream (a pit is filled to the
+            // water that would fill it), so a river's level only ever falls.
+            path.push([
+                (height.origin.0 + x) as f32 * frame.spacing,
+                drainage.filled[i] * frame.height_range,
+                (height.origin.1 + z) as f32 * frame.spacing,
+            ]);
+            if joined {
+                break;
             }
-            let mut path = Vec::new();
-            let mut at = Some((x, z));
-            while let Some((px, pz)) = at {
-                let index = (pz * w + px) as usize;
-                let joined = traced[index];
-                traced[index] = true;
-                let gx = (height.origin.0 + px) as f32 * frame.spacing;
-                let gz = (height.origin.1 + pz) as f32 * frame.spacing;
-                path.push([
-                    gx,
-                    height.get(px as usize, pz as usize) * frame.height_range,
-                    gz,
-                ]);
-                if joined {
-                    break;
-                }
-                at = downhill(px, pz);
+            at = downhill(i);
+        }
+        let length: f32 = path
+            .windows(2)
+            .map(|p| ((p[1][0] - p[0][0]).powi(2) + (p[1][2] - p[0][2]).powi(2)).sqrt())
+            .sum();
+        if path.len() >= 2 && length >= settings.min_length {
+            // Every fourth sample is enough to steer a Catmull-Rom curve.
+            let mut points: Vec<[f32; 3]> = path.iter().step_by(4).copied().collect();
+            if points.last() != path.last() {
+                points.push(*path.last().expect("not empty"));
             }
-            if path.len() >= min_points {
-                // Every fourth sample is enough to steer a Catmull-Rom curve.
-                let mut points: Vec<[f32; 3]> = path.iter().step_by(4).copied().collect();
-                if points.last() != path.last() {
-                    points.push(*path.last().expect("not empty"));
-                }
-                out.push(Spline {
-                    points,
-                    width,
-                    falloff: width,
-                    mode: SplineMode::Carve { depth },
-                    paint: None,
-                    mesh: None,
-                    step: frame.spacing,
-                });
-            }
+            out.push(Spline {
+                points,
+                width: settings.width,
+                falloff: settings.width,
+                mode: SplineMode::Carve {
+                    depth: settings.depth,
+                },
+                paint: None,
+                mesh: None,
+                step: frame.spacing,
+            });
         }
     }
     out
+}
+
+/// The rivers of a prepared generator graph, traced over the water it routed for `input` (the
+/// field a `FlowAccumulation` or `RiverCarve` node reads) across the whole terrain.
+pub fn graph_rivers(
+    prepared: &crate::Prepared,
+    input: &str,
+    settings: RiverSettings,
+) -> Result<Vec<Spline>, String> {
+    let flow = prepared
+        .flow(input)
+        .ok_or_else(|| format!("no water is routed over `{input}`"))?;
+    let graph = prepared.graph();
+    let frame = Frame {
+        spacing: graph.spacing() * flow.stride as f32,
+        height_range: graph.height_range,
+    };
+    Ok(rivers(&flow.height, &flow.field, frame, settings))
 }
 
 #[cfg(test)]
@@ -450,6 +588,8 @@ mod tests {
                 lift: 0.05,
                 repeat: 8.0,
                 color: grey(),
+                profile: Vec::new(),
+                model: None,
             }),
             step: 1.0,
         }
@@ -496,10 +636,103 @@ mod tests {
     }
 
     #[test]
-    fn a_road_lays_a_mesh() {
-        let model = road().mesh([0.0; 3]).unwrap();
+    fn a_road_lays_a_crowned_mesh_with_shoulders() {
+        let road = road();
+        let model = road.mesh([0.0; 3]).unwrap();
         let mesh = &model.primitives[0].mesh;
-        assert_eq!(mesh.positions.len(), road().polyline().len() * 2);
-        assert_eq!(mesh.indices.len(), (road().polyline().len() - 1) * 6);
+        let rings = road.polyline().len();
+        let section = road.mesh.as_ref().unwrap().cross_section(road.width);
+        assert_eq!(mesh.positions.len(), rings * section.len());
+        assert_eq!(mesh.indices.len(), (rings - 1) * (section.len() - 1) * 6);
+        // Over the hill's top at x = 50: the crown is above the curve, the carriageway's edges
+        // just above it and the shoulders below it, as wide as the road and more.
+        let top = road
+            .polyline()
+            .iter()
+            .position(|p| *p == [50.0, 30.0, 50.0])
+            .unwrap();
+        let ring = &mesh.positions[top * section.len()..(top + 1) * section.len()];
+        assert!(ring[2][1] > 30.05 && ring[1][1] < ring[2][1] && ring[0][1] < 30.0);
+        assert!((ring[1][2] - ring[3][2]).abs() > 7.9, "{ring:?}");
+    }
+
+    #[test]
+    fn a_model_is_bent_along_the_road() {
+        // A kerb stone a metre long along −Z, half a metre wide.
+        let stone = ModelData {
+            primitives: vec![Primitive::new(
+                ackee_asset::MeshData {
+                    positions: vec![
+                        [-0.25, 0.0, 0.0],
+                        [0.25, 0.0, 0.0],
+                        [-0.25, 0.0, -1.0],
+                        [0.25, 0.0, -1.0],
+                    ],
+                    normals: vec![[0.0, 1.0, 0.0]; 4],
+                    uvs: vec![[0.0; 2]; 4],
+                    indices: vec![0, 1, 2, 1, 3, 2],
+                    ..Default::default()
+                },
+                None,
+                Mat4::IDENTITY.to_cols_array_2d(),
+            )],
+            ..Default::default()
+        };
+        let mut road = road();
+        road.mesh.as_mut().unwrap().model = Some("stone.glb".into());
+        let model = road.model([0.0; 3], Some(&stone)).unwrap();
+        let mesh = &model.primitives[0].mesh;
+        let length = crate::spline_mesh::CurvePath::new(road.polyline()).length();
+        assert_eq!(mesh.positions.len(), 4 * length.round() as usize);
+        // It climbs the hill with the curve.
+        assert!(mesh.positions.iter().any(|p| p[1] > 29.0));
+    }
+
+    #[test]
+    fn a_river_holds_water_along_it() {
+        let river = Spline {
+            mode: SplineMode::Carve { depth: 2.0 },
+            ..road()
+        };
+        let water = river.water(0.5, 1.5);
+        let ackee_water::Shape::River { points, width } = &water.shape else {
+            panic!("a river");
+        };
+        assert_eq!(*width, river.width);
+        assert_eq!(points.len(), river.polyline().len());
+        assert_eq!(points[0][1], 10.0 - 0.5);
+        assert!(water.contains(50.0, 50.0) && !water.contains(50.0, 80.0));
+    }
+
+    #[test]
+    fn rivers_follow_the_drainage_downhill() {
+        // A V-shaped valley falling along +Z: one river down its floor.
+        let frame = Frame {
+            spacing: 4.0,
+            height_range: 100.0,
+        };
+        let height = Field::from_fn((0, 0), 65, 65, |x, z| {
+            (x as f32 - 32.0).abs() * 0.01 + (64 - z) as f32 * 0.002
+        });
+        let flow = crate::hydrology::flow_accumulation(&height);
+        let settings = RiverSettings {
+            threshold: 0.8,
+            min_length: 40.0,
+            ..Default::default()
+        };
+        let found = rivers(&height, &flow, frame, settings);
+        assert!(!found.is_empty());
+        let longest = found.iter().max_by_key(|river| river.points.len()).unwrap();
+        // Down the floor at x = 128 m, falling as it goes.
+        for p in &longest.points {
+            assert!((p[0] - 128.0).abs() <= 8.0, "{p:?}");
+        }
+        let (first, last) = (longest.points[0], *longest.points.last().unwrap());
+        assert!(last[2] > first[2] && last[1] < first[1]);
+        // Its level never rises on the way down.
+        for pair in longest.points.windows(2) {
+            assert!(pair[1][1] <= pair[0][1], "{pair:?}");
+        }
+        assert_eq!(found, rivers(&height, &flow, frame, settings));
     }
 }

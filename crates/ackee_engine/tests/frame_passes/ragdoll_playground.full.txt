@@ -1,0 +1,10 @@
+# tier Full, ray query true, mesh shaders true, mega geometry false, gpu driven true
+skinning [record setup] reads () writes (posed geometry)
+meshlet cull [record setup] reads () writes (visible meshlets)
+shadow cascades [record shadows] reads (visible meshlets, posed geometry) writes (cascade shadow maps)
+coloured shadows [record gi and fog] reads () writes (coloured shadows)
+particle simulation [record gi and fog] reads () writes (particle instances)
+forward pass [record forward] reads (cascade shadow maps, spot and point shadow maps, light clusters, posed geometry, coloured shadows, particle instances, visible meshlets) writes (hdr scene, ackee depth)
+post-processing [record output] reads (hdr scene) writes (post effect picture a)
+post effect [record output] reads (post effect picture a, ackee depth) writes (output)
+ui [record ui] reads () writes (output)

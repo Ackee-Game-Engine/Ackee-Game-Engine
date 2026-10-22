@@ -165,3 +165,21 @@ execution model that:
   structs are reset when an event ends with no other run of that graph under way, waiting or
   paused, so a large old value isn't kept alive. Pure nodes run again before anything reads
   them, so no graph can tell.
+
+## Addendum: the audit of Phases 36-67 (2026-10-10)
+
+- **A suspended latent engine call is cancelled when its instance goes.** A latent node's work
+  can outlive its polls: `move_to` keeps the path it walks in a world resource, keyed by the
+  handle its start answered, and only its poll, on arriving or failing, forgot it. An instance
+  dropped mid-walk (its entity despawned, its component removed, its module hot reloaded or
+  unloaded) took its suspended run with it, so nothing ever polled again and the entry stayed
+  for the rest of the run. `vm::waiting_natives` now reads, from an instance's suspended runs,
+  each latent engine call it waits on and the arguments its poll takes (the instruction a
+  latent node resumes at is its poll, so no new metadata is compiled). The script host takes
+  them when it frees a graph object (`graph::destruct`, which the ECS's drop of a despawned
+  entity's component also reaches, where no callback context exists) and leaves them on the
+  type's runtime; it cancels them through each call's `#cancel` engine function -- the one a
+  behaviour tree's abort already called -- at the start of every update and fixed update, and
+  at once after its own despawns, removals, reloads and unloads. Calls without a cancel
+  (`preload`, `wait_for_animation_event`) simply stop being polled, as before. Neither
+  `Completed` nor `Failed` runs for an instance that went.

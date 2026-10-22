@@ -8,9 +8,10 @@ is optional, so a scene with presets alone has the weather, and the weather hash
 ## The field
 
 `weather_at(position)` answers for any point: the global weather, then the climate, the
-volumes and the storms there. The weather the engine itself reads — the sky, the rain, the
-wind every groom and grass blade feels, the surfaces, the ambience — is the field at the
-camera. Gameplay, AI and audio can ask anywhere:
+volumes and the storms there. The weather the engine itself reads — the sky, the rain falling
+round the camera, the wind every groom and grass blade feels, the ambience — is the field at
+the camera; the ground is the exception, and each cell of the surface grid has the field's
+weather where it lies (below). Gameplay, AI and audio can ask anywhere:
 
 | Rust | C++ |
 |---|---|
@@ -28,10 +29,10 @@ A `weather_volume` section makes the weather different inside a box or a sphere:
 ```ron
 (
     name: Some("Hilltop"),
-    transform: (translation: (0.0, 90.0, 0.0)),
+    transform: (translation: (0.0, 78.0, 0.0)),
     weather_volume: Some((
         shape: Box(half_extents: (2400.0, 60.0, 2400.0)),
-        falloff: 8.0,
+        falloff: 2.0,
         priority: 1,
         weather: (temperature: Some(-3.0), kind: Some(Auto)),
     )),
@@ -41,7 +42,8 @@ A `weather_volume` section makes the weather different inside a box or a sphere:
 Each field it names overrides the weather inside, fading to nothing over `falloff` metres
 outside; the fields it leaves out are the weather outside. Higher priorities are laid over lower
 ones. A desert that stays dry is a volume with `precipitation: Some(0.0)`; a summit that snows is
-the one above.
+the one above, which in the seasons sample is everything eighteen metres up and more: the hill
+in the island's middle gathers snow while the beach under the camera is rained on.
 
 ## Storms
 
@@ -98,6 +100,15 @@ season too (falling leaves in autumn), and a climate's `season_range` moves the 
 
 ## Surfaces
 
+Where the field varies, every two-metre cell of the [surface grid](weather.md) has its own
+weather: the field sampled at the ground's height under the cell (at the camera's height where
+there is no terrain), with the bolt's pulse of rain everywhere. So a cold volume over a hill
+settles snow on the hill and not on the shore below, and a storm wets the ground it crosses and
+not the ground it has not reached. A cell's weather is sampled when the window takes it in and
+again with its band of rows, sixteen ticks round, so it follows the field a quarter of a second
+behind. A scene whose weather is the same everywhere steps the grid with the camera's weather,
+exactly as before.
+
 Under a climate, puddles fill from the rain to the edge of their hollow and evaporate with the
 warmth, the wind and the sun, rather than following the wetness.
 
@@ -106,7 +117,10 @@ warmth, the wind and the sun, rather than following the wetness.
 `sky_events` in the weather section adds rainbows (40.6–42.3° from the point opposite the sun,
 with a fainter reversed secondary, where it rains with the sun low behind the viewer), a high
 cirrus layer, a band of distant cloud along the horizon, rain drops on the camera's lens, and
-thunder chosen by distance and the bolt's seed from near and far lists. Where the field sets a
+thunder chosen by distance and the bolt's seed from near and far lists. The lens drops are a
+camera effect a game can switch off at run time, for an options menu or a cutscene:
+`weather_map::set_lens_drops(world, false)` in the engine (the gameplay call comes with ABI
+1.49). Where the field sets a
 cloud type the deck follows it: stratus a low smooth third, cumulonimbus towering to
 `cumulonimbus_top`.
 
@@ -121,6 +135,9 @@ square), `weather.volume` and `weather.storm`.
 `weather_at`, `spawn_storm`, `storms`, `set_forecast` and `season` in both SDKs, and the
 `ACKEE_PRECIPITATION_*` kinds sleet, hail, dust and ash beside rain and snow.
 
+The drops on the camera's lens are switched with `set_lens_drops` and read with `lens_drops`
+(ABI 1.49). They are the camera's, not the simulation's, so any machine may switch them.
+
 ## What is not here yet
 
 - The wind is sampled on the CPU per object on both tiers; the camera-centred 3D wind texture
@@ -128,3 +145,6 @@ square), `weather.volume` and `weather.storm`.
 - Mud tracks, snow settling on meshes, drifts in the lee of walls and a ploughable deep-snow
   heightfield.
 - A forecast timeline that scrubs in the editor, and the weather map drawn over the viewport.
+- Sleet, hail, dust and ash fall as the rain or snow particles; what falls round the camera is
+  the camera's own region's kind.
+- Lens drops are switched off from gameplay only through the engine until ABI 1.49.

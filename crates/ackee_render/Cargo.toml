@@ -22,6 +22,10 @@ ackee_upscale.workspace = true
 ackee_water.workspace = true
 bytemuck.workspace = true
 fontdue = "0.9"
+# Shaping and bidirectional text for the in-game UI (Phase 59d): HarfBuzz ported to Rust
+# (MIT) and the Unicode Bidirectional Algorithm (MIT or Apache-2.0).
+rustybuzz = { version = "0.20", default-features = false, features = ["std"] }
+unicode-bidi = "0.3"
 pollster.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
@@ -51,8 +55,9 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Di
 ackee_anim.workspace = true
 glam.workspace = true
 # The HLSL back end too, so `tests/shaders.rs` can check what naga hands DXC for the mesh
-# shaders on D3D12 without a GPU (or Windows) to hand.
-naga = { workspace = true, features = ["hlsl-out"] }
+# shaders on D3D12 without a GPU (or Windows) to hand; and the SPIR-V one, so it can check that
+# a device made with opacity micromaps is given ray-query modules of its own.
+naga = { workspace = true, features = ["hlsl-out", "spv-out"] }
 
 [lints]
 workspace = true

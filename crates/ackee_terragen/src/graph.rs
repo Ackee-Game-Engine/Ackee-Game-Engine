@@ -20,27 +20,18 @@
 //! )
 //! ```
 //!
-//! **Evaluation is per tile.** Every tile is evaluated over itself plus a margin of
-//! [`MARGIN`] samples on each side, and the tile's own samples are kept. Point operations
-//! (noise, shapes, arithmetic) give the same value at a sample whatever region it is in;
-//! neighbourhood operations (blur, erosion, flow) see the margin, so they run smoothly across
-//! tile edges. Because the unit of evaluation is always one tile with its margin, a tile
-//! evaluated alone is byte-identical to the same tile evaluated in a batch with its neighbours,
-//! and a 16 km terrain is evaluated a tile at a time.
+//! **Evaluation** is in [`crate::eval`]: the whole terrain at once when it is small enough, or
+//! a region at a time with exactly the margin its neighbourhood nodes reach, which gives the
+//! same bits. Hydrology always runs over the whole terrain.
 
 use std::collections::HashMap;
 
-use ackee_terrain::{CELL_RESOLUTION, VERTEX_RESOLUTION};
+use ackee_terrain::CELL_RESOLUTION;
 use serde::{Deserialize, Serialize};
 
-use crate::erosion::{self, Hydraulic};
+use crate::erosion::Hydraulic;
 use crate::field::Field;
-use crate::hydrology;
 use crate::math as m;
-use crate::noise::{self, Fractal};
-
-/// Samples evaluated beyond each side of a tile.
-pub const MARGIN: usize = 32;
 
 fn one() -> f32 {
     1.0
@@ -229,10 +220,13 @@ pub enum Op {
     },
     DropletErosion {
         input: String,
-        /// Drops for each tile.
+        /// Drops for every 256 × 256 samples.
         droplets: u32,
         #[serde(default = "lifetime")]
         lifetime: u32,
+        /// The drops run in this many rounds, each over the ground the last left.
+        #[serde(default = "rounds")]
+        rounds: u32,
     },
     /// Where the erosion `eroded` wore ground away from `before`, or laid it down.
     Wear {
@@ -291,6 +285,9 @@ pub enum Op {
 fn lifetime() -> u32 {
     48
 }
+fn rounds() -> u32 {
+    2
+}
 fn five() -> f32 {
     5.0
 }
@@ -320,6 +317,8 @@ pub struct Outputs {
     /// A field quantized into biome indices: 0 below 1/n, n-1 at the top (see
     /// [`Graph::biomes`]).
     pub biome: Option<String>,
+    /// How much water gathers (a `FlowAccumulation` node), for the stack's rules and rivers.
+    pub flow: Option<String>,
 }
 
 /// A `*.terraingen.ron`.
@@ -350,6 +349,7 @@ pub struct TileFields {
     pub splat: Vec<(usize, Field)>,
     pub density: Option<Field>,
     pub biome: Option<Field>,
+    pub flow: Option<Field>,
 }
 
 /// Images a graph's stamps read, by name.
@@ -368,7 +368,7 @@ impl Graph {
     }
 
     /// The names a node reads.
-    fn inputs(op: &Op) -> Vec<&str> {
+    pub(crate) fn inputs(op: &Op) -> Vec<&str> {
         use Op::*;
         match op {
             Fbm { .. }
@@ -413,6 +413,57 @@ impl Graph {
         }
     }
 
+    /// The names a node reads, to change (a rename follows them).
+    pub fn inputs_mut(op: &mut Op) -> Vec<&mut String> {
+        use Op::*;
+        match op {
+            Fbm { .. }
+            | Ridged { .. }
+            | Billow { .. }
+            | Worley { .. }
+            | Constant(_)
+            | Ramp { .. }
+            | IslandFalloff { .. }
+            | Mountain { .. }
+            | Crater { .. }
+            | Stamp { .. } => vec![],
+            DomainWarp { input, .. }
+            | Plateau { input, .. }
+            | Scale { input, .. }
+            | Terrace { input, .. }
+            | Curve { input, .. }
+            | Blur { input, .. }
+            | Clamp { input, .. }
+            | Level { input, .. }
+            | HydraulicErosion { input, .. }
+            | ThermalErosion { input, .. }
+            | DropletErosion { input, .. }
+            | FlowAccumulation { input }
+            | RiverCarve { input, .. }
+            | Slope { input, .. }
+            | Height { input, .. }
+            | Curvature { input } => vec![input],
+            Add { a, b } | Subtract { a, b } | Multiply { a, b } | Max { a, b } | Min { a, b } => {
+                vec![a, b]
+            }
+            Lerp { a, b, t } => vec![a, b, t],
+            Mask {
+                input,
+                mask,
+                otherwise,
+            } => vec![input, mask, otherwise],
+            Wear { before, eroded } | Deposition { before, eroded } => vec![before, eroded],
+            Biomes {
+                height, moisture, ..
+            } => vec![height, moisture],
+        }
+    }
+
+    /// The names of the nodes a node reads (for a tool listing its wires).
+    pub fn node_inputs(op: &Op) -> Vec<&str> {
+        Self::inputs(op)
+    }
+
     /// Every input names an earlier node, every output a node, and there are tiles.
     pub fn check(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
@@ -432,7 +483,8 @@ impl Graph {
         let outputs = std::iter::once(&self.outputs.height)
             .chain(self.outputs.splat.iter().map(|s| &s.mask))
             .chain(&self.outputs.density)
-            .chain(&self.outputs.biome);
+            .chain(&self.outputs.biome)
+            .chain(&self.outputs.flow);
         for output in outputs {
             if !seen.contains(output.as_str()) {
                 return Err(format!("the output `{output}` is not a node"));
@@ -445,7 +497,7 @@ impl Graph {
     }
 
     /// Samples across the whole terrain along X (the noise's frame).
-    fn samples_x(&self) -> f32 {
+    pub(crate) fn samples_x(&self) -> f32 {
         (self.tiles.0 * CELL_RESOLUTION) as f32
     }
 
@@ -454,380 +506,15 @@ impl Graph {
         self.world_size / self.samples_x()
     }
 
-    /// One tile's fields: the tile's 257 × 257 samples, evaluated with its margin.
+    /// One tile's fields. This prepares the whole graph first (its hydrology runs over the
+    /// whole terrain), so to evaluate many tiles, [`Graph::prepare`] once and ask the result.
     pub fn evaluate_tile(&self, x: u32, z: u32, images: &Images) -> Result<TileFields, String> {
-        let size = VERTEX_RESOLUTION as usize + 2 * MARGIN;
-        let origin = (
-            i64::from(x * CELL_RESOLUTION) - MARGIN as i64,
-            i64::from(z * CELL_RESOLUTION) - MARGIN as i64,
-        );
-        let fields = self.evaluate_region(origin, size, size, images, (x, z))?;
-        let keep = |field: &Field| {
-            field.crop(
-                MARGIN,
-                MARGIN,
-                VERTEX_RESOLUTION as usize,
-                VERTEX_RESOLUTION as usize,
-            )
-        };
-        let get = |name: &str| {
-            fields
-                .get(name)
-                .map(keep)
-                .ok_or_else(|| format!("no node `{name}`"))
-        };
-        Ok(TileFields {
-            height: get(&self.outputs.height)?,
-            splat: self
-                .outputs
-                .splat
-                .iter()
-                .map(|s| Ok((s.layer, get(&s.mask)?)))
-                .collect::<Result<_, String>>()?,
-            density: self.outputs.density.as_deref().map(get).transpose()?,
-            biome: self.outputs.biome.as_deref().map(get).transpose()?,
-        })
-    }
-
-    /// Every node over a region.
-    fn evaluate_region(
-        &self,
-        origin: (i64, i64),
-        width: usize,
-        height: usize,
-        images: &Images,
-        tile: (u32, u32),
-    ) -> Result<HashMap<String, Field>, String> {
-        let mut fields: HashMap<String, Field> = HashMap::new();
-        let n = self.samples_x();
-        let seed = self.seed;
-        let spacing = self.spacing();
-        let range = self.height_range;
-        // A sample's position as a fraction of the terrain's width (both axes, so it is square).
-        let at = move |x: i64, z: i64| (x as f32 / n, z as f32 / n);
-        let positional = |f: &(dyn Fn(f32, f32) -> f32 + Sync)| {
-            Field::from_fn(origin, width, height, |x, z| {
-                let (u, v) = at(x, z);
-                f(u, v)
-            })
-        };
-        for (index, node) in self.nodes.iter().enumerate() {
-            let node_seed = seed.wrapping_add(index as u32 * 1_000_003);
-            let input = |name: &String| fields.get(name).expect("checked: an earlier node");
-            use Op::*;
-            let field = match &node.op {
-                Fbm {
-                    frequency,
-                    octaves,
-                    lacunarity,
-                    gain,
-                }
-                | Ridged {
-                    frequency,
-                    octaves,
-                    lacunarity,
-                    gain,
-                }
-                | Billow {
-                    frequency,
-                    octaves,
-                    lacunarity,
-                    gain,
-                } => {
-                    let kind = match node.op {
-                        Fbm { .. } => Fractal::Fbm,
-                        Ridged { .. } => Fractal::Ridged,
-                        _ => Fractal::Billow,
-                    };
-                    let (f, o, l, g) = (*frequency, *octaves, *lacunarity, *gain);
-                    positional(&|u, v| {
-                        let value = noise::fractal(kind, u * f, v * f, node_seed, o, l, g);
-                        // Fbm runs -1..1; bring every kind to 0..1.
-                        if kind == Fractal::Fbm {
-                            value * 0.5 + 0.5
-                        } else {
-                            value
-                        }
-                    })
-                }
-                Worley { frequency, jitter } => {
-                    let (f, j) = (*frequency, *jitter);
-                    positional(&|u, v| noise::worley(u * f, v * f, node_seed, j))
-                }
-                DomainWarp {
-                    input: source,
-                    frequency,
-                    strength,
-                    curl,
-                } => {
-                    // Read the source again at warped positions: a point operation over the
-                    // source's own definition, so it is evaluated by re-running the graph up to
-                    // the source at each warped point would be too slow; instead the source
-                    // field is sampled bilinearly, clamped to the region (the margin keeps the
-                    // tile's own samples inside it for warps up to the margin).
-                    let src = input(source);
-                    let (f, s, c) = (*frequency, *strength, *curl);
-                    let reach = s * n;
-                    Field::from_fn(origin, width, height, |x, z| {
-                        let (u, v) = at(x, z);
-                        let (dx, dz) = if c {
-                            noise::curl(u * f, v * f, node_seed)
-                        } else {
-                            (
-                                noise::perlin(u * f, v * f, node_seed),
-                                noise::perlin(u * f + 31.7, v * f + 17.3, node_seed),
-                            )
-                        };
-                        let sx = (x - origin.0) as f32 + dx * reach;
-                        let sz = (z - origin.1) as f32 + dz * reach;
-                        bilinear(src, sx, sz)
-                    })
-                }
-                Constant(value) => Field::new(origin, width, height, *value),
-                Ramp { from, to } => {
-                    let (a, b) = (*from, *to);
-                    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
-                    let length = (dx * dx + dz * dz).max(1e-12);
-                    positional(&|u, v| (((u - a.0) * dx + (v - a.1) * dz) / length).clamp(0.0, 1.0))
-                }
-                IslandFalloff { radius, power } => {
-                    let (r, p) = (*radius, *power);
-                    let depth = self.tiles.1 as f32 / self.tiles.0 as f32;
-                    positional(&|u, v| {
-                        let (dx, dz) = (u - 0.5, v - depth * 0.5);
-                        let d = (dx * dx + dz * dz).sqrt();
-                        let t = ((0.5 - d) / (0.5 - r).max(1e-3)).clamp(0.0, 1.0);
-                        if d <= r { 1.0 } else { m::powf(t, p) }
-                    })
-                }
-                Mountain {
-                    center,
-                    radius,
-                    height: h,
-                } => {
-                    let (c, r, h) = (*center, *radius, *h);
-                    positional(&|u, v| {
-                        let d = (m::sq(u - c.0) + m::sq(v - c.1)).sqrt() / r.max(1e-4);
-                        // A smooth cone: cos² falloff to the radius.
-                        if d >= 1.0 {
-                            0.0
-                        } else {
-                            h * m::sq(m::cos(d * std::f32::consts::FRAC_PI_2))
-                        }
-                    })
-                }
-                Crater {
-                    center,
-                    radius,
-                    depth,
-                    rim,
-                } => {
-                    let (c, r, d0, rim) = (*center, *radius, *depth, *rim);
-                    positional(&|u, v| {
-                        let d = (m::sq(u - c.0) + m::sq(v - c.1)).sqrt() / r.max(1e-4);
-                        if d < 1.0 {
-                            -d0 * (1.0 - d * d) + rim * m::sq(d * d * d)
-                        } else {
-                            rim * m::exp(-(d - 1.0) * 4.0)
-                        }
-                    })
-                }
-                Plateau {
-                    input: source,
-                    height: h,
-                    sharpness,
-                } => {
-                    let (h, k) = (*h, *sharpness);
-                    input(source).map(|v| {
-                        if v <= h {
-                            v
-                        } else {
-                            h + (v - h) / (1.0 + k * (v - h) * 10.0)
-                        }
-                    })
-                }
-                Stamp {
-                    image,
-                    center,
-                    size,
-                    height: h,
-                } => {
-                    let picture = images
-                        .get(image)
-                        .ok_or_else(|| format!("`{}`: no stamp image `{image}`", node.name))?;
-                    let (c, s, h) = (*center, *size, *h);
-                    let (iw, ih) = (picture.width() as f32, picture.height() as f32);
-                    positional(&|u, v| {
-                        let px = ((u - c.0) / s + 0.5) * iw;
-                        let pz = ((v - c.1) / s + 0.5) * ih;
-                        if px < 0.0 || pz < 0.0 || px >= iw || pz >= ih {
-                            return 0.0;
-                        }
-                        f32::from(picture.get_pixel(px as u32, pz as u32).0[0]) / 255.0 * h
-                    })
-                }
-                Add { a, b } => input(a).zip(input(b), |x, y| x + y),
-                Subtract { a, b } => input(a).zip(input(b), |x, y| x - y),
-                Multiply { a, b } => input(a).zip(input(b), |x, y| x * y),
-                Max { a, b } => input(a).zip(input(b), f32::max),
-                Min { a, b } => input(a).zip(input(b), f32::min),
-                Lerp { a, b, t } => {
-                    let ab = input(a).zip(input(b), |x, y| y - x);
-                    let base = input(a);
-                    let weights = input(t);
-                    Field {
-                        data: base
-                            .data
-                            .iter()
-                            .zip(&ab.data)
-                            .zip(&weights.data)
-                            .map(|((&x, &d), &w)| x + d * w.clamp(0.0, 1.0))
-                            .collect(),
-                        ..base.clone()
-                    }
-                }
-                Mask {
-                    input: source,
-                    mask,
-                    otherwise,
-                } => {
-                    let (s, m, o) = (input(source), input(mask), input(otherwise));
-                    Field {
-                        data: s
-                            .data
-                            .iter()
-                            .zip(&m.data)
-                            .zip(&o.data)
-                            .map(|((&s, &m), &o)| o + (s - o) * m.clamp(0.0, 1.0))
-                            .collect(),
-                        ..s.clone()
-                    }
-                }
-                Scale {
-                    input: source,
-                    scale,
-                    offset,
-                } => {
-                    let (k, o) = (*scale, *offset);
-                    input(source).map(|v| v * k + o)
-                }
-                Terrace {
-                    input: source,
-                    steps,
-                    sharpness,
-                } => {
-                    let (n, s) = (*steps.max(&1) as f32, sharpness.clamp(0.0, 1.0));
-                    input(source).map(|v| {
-                        let scaled = v * n;
-                        let base = scaled.floor();
-                        let t = scaled - base;
-                        // Flat treads with a smoothstep riser, as sharp as asked.
-                        let edge = (t - (1.0 - s * 0.9)).max(0.0) / (s * 0.9).max(1e-3);
-                        let riser = edge * edge * (3.0 - 2.0 * edge);
-                        (base + riser) / n
-                    })
-                }
-                Curve {
-                    input: source,
-                    points,
-                } => {
-                    let points = points.clone();
-                    input(source).map(|v| curve(&points, v))
-                }
-                Blur {
-                    input: source,
-                    radius,
-                } => blur(input(source), *radius as usize),
-                Clamp {
-                    input: source,
-                    min,
-                    max,
-                } => {
-                    let (lo, hi) = (*min, *max);
-                    input(source).map(|v| v.clamp(lo, hi))
-                }
-                Level {
-                    input: source,
-                    in_min,
-                    in_max,
-                    out_min,
-                    out_max,
-                } => {
-                    let (a, b, c, d) = (*in_min, *in_max, *out_min, *out_max);
-                    input(source)
-                        .map(|v| c + (d - c) * ((v - a) / (b - a).max(1e-6)).clamp(0.0, 1.0))
-                }
-                HydraulicErosion {
-                    input: source,
-                    settings,
-                } => erosion::hydraulic(input(source), spacing, range, *settings).height,
-                ThermalErosion {
-                    input: source,
-                    iterations,
-                    angle,
-                } => erosion::thermal(input(source), spacing, range, *iterations, *angle).height,
-                DropletErosion {
-                    input: source,
-                    droplets,
-                    lifetime,
-                } => {
-                    // Seeded by the tile, so a tile's drops are its own wherever it is evaluated.
-                    let tile_seed = node_seed
-                        ^ (tile.0.wrapping_mul(73_856_093) ^ tile.1.wrapping_mul(19_349_663));
-                    erosion::droplets(input(source), *droplets, *lifetime, tile_seed).height
-                }
-                Wear { before, eroded } => {
-                    input(before).zip(input(eroded), |b, a| ((b - a) * 20.0).clamp(0.0, 1.0))
-                }
-                Deposition { before, eroded } => {
-                    input(before).zip(input(eroded), |b, a| ((a - b) * 20.0).clamp(0.0, 1.0))
-                }
-                FlowAccumulation { input: source } => hydrology::flow_accumulation(input(source)),
-                RiverCarve {
-                    input: source,
-                    threshold,
-                    depth,
-                } => {
-                    let flow = hydrology::flow_accumulation(input(source));
-                    let (t, d) = (*threshold, *depth);
-                    input(source).zip(&flow, |h, f| {
-                        h - d * ((f - t) / (1.0 - t).max(1e-3)).clamp(0.0, 1.0)
-                    })
-                }
-                Slope {
-                    input: source,
-                    min,
-                    max,
-                    blend,
-                } => {
-                    let degrees = slope_degrees(input(source), spacing, range);
-                    let (lo, hi, b) = (*min, *max, blend.max(1e-3));
-                    degrees.map(|s| band(s, lo, hi, b))
-                }
-                Height {
-                    input: source,
-                    min,
-                    max,
-                    blend,
-                } => {
-                    let (lo, hi, b) = (*min, *max, blend.max(1e-6));
-                    input(source).map(|v| band(v, lo, hi, b))
-                }
-                Curvature { input: source } => curvature_of(input(source), spacing, range),
-                Biomes {
-                    height: h,
-                    moisture,
-                    table,
-                } => table.classify(input(h), input(moisture)),
-            };
-            fields.insert(node.name.clone(), field);
-        }
-        Ok(fields)
+        self.prepare(images)?.tile(x, z)
     }
 }
 
 /// 1 inside `lo..=hi`, fading to 0 over `blend` outside it.
-fn band(v: f32, lo: f32, hi: f32, blend: f32) -> f32 {
+pub(crate) fn band(v: f32, lo: f32, hi: f32, blend: f32) -> f32 {
     if v < lo {
         (1.0 - (lo - v) / blend).max(0.0)
     } else if v > hi {
@@ -837,7 +524,7 @@ fn band(v: f32, lo: f32, hi: f32, blend: f32) -> f32 {
     }
 }
 
-fn curve(points: &[(f32, f32)], v: f32) -> f32 {
+pub(crate) fn curve(points: &[(f32, f32)], v: f32) -> f32 {
     match points {
         [] => v,
         [only] => only.1,
@@ -871,7 +558,7 @@ pub fn bilinear(field: &Field, x: f32, z: f32) -> f32 {
 }
 
 /// A box blur of `radius` samples, separable, edges clamped.
-fn blur(field: &Field, radius: usize) -> Field {
+pub(crate) fn blur(field: &Field, radius: usize) -> Field {
     if radius == 0 {
         return field.clone();
     }
@@ -941,6 +628,7 @@ pub fn curvature_of(height: &Field, spacing: f32, range: f32) -> Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ackee_terrain::VERTEX_RESOLUTION;
 
     pub(crate) fn sample_graph() -> Graph {
         Graph::parse(
@@ -994,13 +682,15 @@ mod tests {
     }
 
     #[test]
-    fn neighbouring_tiles_agree_on_their_shared_edge_for_point_nodes() {
-        // Noise and shapes are point operations: tile (0, 0)'s last column is tile (1, 0)'s
+    fn neighbouring_tiles_agree_on_their_shared_edge() {
+        // Every node, erosion and rivers too: tile (0, 0)'s last column is tile (1, 0)'s
         // first, sample for sample.
-        let mut graph = sample_graph();
-        graph.outputs.height = "shaped".into();
-        let left = graph.evaluate_tile(0, 0, &Images::new()).unwrap().height;
-        let right = graph.evaluate_tile(1, 0, &Images::new()).unwrap().height;
+        let graph = sample_graph();
+        let prepared = graph
+            .prepare_with(std::sync::Arc::new(Images::new()), crate::eval::Mode::Tiled)
+            .unwrap();
+        let left = prepared.tile(0, 0).unwrap().height;
+        let right = prepared.tile(1, 0).unwrap().height;
         let last = VERTEX_RESOLUTION as usize - 1;
         for z in 0..VERTEX_RESOLUTION as usize {
             assert_eq!(left.get(last, z), right.get(0, z), "row {z}");

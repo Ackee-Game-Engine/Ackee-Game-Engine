@@ -209,7 +209,14 @@ impl ScriptHost {
         self.end_play_one(world, entity, &qualified);
         self.bindings
             .retain(|b| !(b.listener == entity && b.component == qualified));
-        world.remove_by_id(entity, id)
+        // Its observers (ABI 1.47) end with it.
+        crate::api_reactivity::drop_observers(world, |o| {
+            o.observer == entity && o.component == qualified
+        });
+        let removed = world.remove_by_id(entity, id);
+        // And what a graph component was waiting on.
+        self.cancel_orphaned_waits(world);
+        removed
     }
 
     /// The entities holding a script component, oldest first.

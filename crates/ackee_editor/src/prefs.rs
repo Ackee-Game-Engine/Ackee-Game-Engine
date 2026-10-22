@@ -33,6 +33,9 @@ pub struct Preferences {
     pub online_library: bool,
     /// Listen on localhost for the Blender add-on's live link (`.ackee/livelink.json`).
     pub live_link: bool,
+    /// Count CPU allocations by tag from the moment the project opens, not only while the
+    /// Profiler records (Phase 47b). Off by default: counting costs about 17 ns an allocation.
+    pub count_memory: bool,
 }
 
 impl Default for Preferences {
@@ -50,6 +53,7 @@ impl Default for Preferences {
             auto_reimport: false,
             online_library: false,
             live_link: false,
+            count_memory: false,
         }
     }
 }

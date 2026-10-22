@@ -678,7 +678,7 @@ impl ClusterData {
             },
             wgpu::BindGroupEntry {
                 binding: 8,
-                resource: wgpu::BindingResource::TextureView(&environment.specular),
+                resource: wgpu::BindingResource::TextureView(environment.specular_view()),
             },
             wgpu::BindGroupEntry {
                 binding: 9,
@@ -892,6 +892,15 @@ impl ClusterData {
                 write_texels(queue, &downlevel.indices, &indices, 1);
                 ComputeWork::default()
             }
+        }
+    }
+
+    /// The Full tier's per-cluster ranges (where each cluster's lights start, and how many
+    /// lights, decals and fog volumes it lists), for the frame debugger to show (Phase 47c).
+    pub fn ranges_buffer(&self) -> Option<&wgpu::Buffer> {
+        match self {
+            Self::Full(full) => Some(&full.ranges),
+            Self::Downlevel(_) => None,
         }
     }
 

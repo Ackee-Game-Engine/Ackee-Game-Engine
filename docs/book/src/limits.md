@@ -55,7 +55,8 @@ needs more.
 | <a id="decal-images"></a>Distinct decal images | 16 | — | renderer | A decal whose image does not fit paints its base colour only, with a warning. Raising it needs a texture array that grows. | ADR 0052; `ackee_render::decals::MAX_DECAL_IMAGES` |
 | <a id="fog-volumes"></a>Local fog volumes | 256 | — | frame | The nearest are kept, in their order, with a warning once. Downlevel draws analytic height fog and no volumes. | ADR 0052; `ackee_render::fog::MAX_FOG_VOLUMES` |
 | <a id="fog-volumes-per-cluster"></a>Fog volumes overlapping one cluster of the view | 32 | — | cluster | The first in the frame's order are summed there; the rest are not. | ADR 0052; `ackee_render::clustered::FULL_FOG_VOLUMES_PER_CLUSTER` |
-| <a id="reflection-probes"></a>Reflection probes | 32 | — | frame | The nearest to the camera (by distance to their boxes) are kept, with a warning once; a probe keeps its slot while it stays among them. 0.5 MiB of cube array a probe. | ADR 0052; `ackee_render::MAX_REFLECTION_PROBES` |
+| <a id="reflection-probes"></a>Reflection probes | 32 | 1 | frame | The nearest to the camera (by distance to their boxes) are kept, with a warning once; a probe keeps its slot while it stays among them. 0.5 MiB of cube array a probe. The Downlevel tier traces none: a probe's cube captured at bake time (Phase 50f) lights a camera inside its box, one probe at a time, the first in entity order whose box holds the camera. | ADR 0052; `ackee_render::MAX_REFLECTION_PROBES` |
+| <a id="sky-backdrop"></a>A sky asset's backdrop, texels a face | 4,096 | 1,024 | sky | A sky asset asking for more is refused when it is read. The cook writes every mip (BC6H where it compresses textures); a device or tier with a smaller limit uploads the first that fits, so a 4096 sky draws from its 1024 mip on the Downlevel tier. | ADR 0087; `ackee_asset::sky::MAX_BACKDROP_SIZE` |
 | <a id="photometric-profiles"></a>Distinct IES light profiles | 64 | 64 | renderer | A profile past it is refused with a warning, and its light keeps a plain cone. Profiles are never freed, so the count is over the renderer's whole life. | ADR 0052; `ackee_render::MAX_PHOTOMETRIC_PROFILES` |
 | <a id="ray-instances"></a>Instances in the ray-traced scene | the device's (max_tlas_instance_count) | — | frame | The instances nearest the camera are kept. The budget is the device's count or what one 128 MiB storage binding holds of the 80-byte instance records, whichever is smaller: 1,677,721 on an RTX 4070 under Vulkan and D3D12. | ADR 0052; `wgpu::Limits::max_tlas_instance_count` |
 | <a id="bindless-textures"></a>Textures the ray-traced materials read | the device's (max_binding_array_elements_per_shader_stage) | — | scene | A material whose maps do not fit is traced with its factors alone, warned about once, and named in the Problems panel. The table starts at 4,096 and doubles as a scene needs it: up to 1,048,576 on an RTX 4070 under Vulkan, 125,000 under D3D12 (an eighth of its descriptor heap). | ADR 0052; `wgpu::Limits::max_binding_array_elements_per_shader_stage` |
@@ -79,6 +80,13 @@ needs more.
 | <a id="terrain-trees"></a>Painted trees | 65,536 | 65,536 | tile | Painting stops at it, and a tile file with more is refused. | `ackee_terrain::tile::MAX_TREES` |
 | <a id="terrain-slots"></a>Tiles resident on the GPU | 128 | 128 | terrain | The streaming budget is clamped to it; the nearest tiles stream in first. | ADR 0028; `ackee_render::terrain::MAX_TERRAIN_SLOTS` |
 | <a id="foliage-lods"></a>Levels of detail in a foliage layer | 4 | 4 | layer | Later levels are not drawn. | `ackee_render::foliage::MAX_FOLIAGE_LODS` |
+
+## Scene
+
+| Limit | Full | Downlevel | Per | Past it | Set by |
+|---|---|---|---|---|---|
+| <a id="vat-texels"></a>Texels in a vertex animation texture (vertices times frames) | 67,108,864 | 67,108,864 | baked asset | The bake is refused: fewer frames a second, or fewer clips. On a GPU whose 2D textures are smaller, the rows are narrowed to fit, and an asset still too large is refused when its crowd is drawn, with what it would need, and the crowd is left out. | ADR 0098; `ackee_asset::vat::VAT_MAX_ROWS` |
+| <a id="post-effect-parameters"></a>Parameters of a game post effect | 16 | 16 | effect | The effect is refused when it loads. | ADR 0098; `ackee_scene::render_extras::MAX_POST_PARAMETERS` |
 
 ## Physics, networking and scripting
 

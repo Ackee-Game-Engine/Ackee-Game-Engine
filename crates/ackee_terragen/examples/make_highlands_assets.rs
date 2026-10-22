@@ -1,6 +1,7 @@
 //! Makes the highlands sample's generated assets (Phase 51j): the pine and fern models, the
-//! road along the valley floor (surveyed from the generator graph), and the terrain manifest
-//! with its layer stack and the hashes of the tiles it builds.
+//! river network and the road along the valley (both surveyed from the generator graph), the
+//! main river's water, and the terrain manifest with its layer stack and the hashes of the
+//! tiles it builds.
 //!
 //! ```text
 //! cargo run --release -p ackee_terragen --example make_highlands_assets
@@ -8,7 +9,11 @@
 //!
 //! Every model here is made from code, so it is CC0 like the rest of the sample. The tiles it
 //! builds are not committed; the manifest's hashes are, and the cook checks the tiles it builds
-//! against them.
+//! against them. The road is not a model either: the scene draws `terrain/road.spline.ron`,
+//! which the engine lays along the curve when the scene loads.
+//!
+//! With `ACKEE_HIGHLANDS_PREVIEW=<file.png>` it also writes a shaded relief of the built terrain
+//! with its rivers and road, for a look before the sample is run.
 
 use std::path::{Path, PathBuf};
 
@@ -16,9 +21,9 @@ use ackee_asset::{MaterialData, MeshData, ModelData, Primitive};
 use ackee_core::math::Mat4;
 use ackee_terragen::build::{Hashes, build_tiles};
 use ackee_terragen::graph::{Graph, Images};
-use ackee_terragen::spline::{Spline, SplineMesh, SplineMode};
+use ackee_terragen::spline::{RiverSettings, Spline, SplineMesh, SplineMode, graph_rivers};
 use ackee_terrain::stack::{StackBlend, StackLayer, StackSource};
-use ackee_terrain::{TerrainAsset, TerrainLayer, TerrainManifest};
+use ackee_terrain::{CELL_RESOLUTION, TerrainAsset, TerrainLayer, TerrainManifest};
 
 fn assets() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/highlands_assets")
@@ -73,20 +78,53 @@ fn write(path: &Path, bytes: &[u8]) {
     println!("wrote {}", path.display());
 }
 
-/// A pine: a trunk and three tiers of needles; `segments` sets how round it is.
+/// A pine: a trunk and three tiers of needles; `segments` sets how round it is. One primitive
+/// (foliage draws a model's first), coloured from a two-colour palette: bark on the left half,
+/// needles on the right.
 fn pine(segments: u32) -> ModelData {
-    let bark = [0.23, 0.15, 0.09];
-    let needles = [0.07, 0.17, 0.08];
-    let mut parts = vec![(frustum(segments.min(6), 0.28, 0.0, 0.18, 3.0), bark)];
+    let mut tree = frustum(segments.min(6), 0.28, 0.0, 0.18, 3.0);
+    tree.uvs.fill([0.25, 0.5]);
     for (r, y0, y1) in [(2.6, 2.0, 6.5), (2.0, 4.8, 9.0), (1.3, 7.4, 11.5)] {
-        parts.push((frustum(segments, r, y0, 0.0, y1), needles));
+        let tier = frustum(segments, r, y0, 0.0, y1);
+        let base = tree.positions.len() as u32;
+        tree.positions.extend(tier.positions);
+        tree.normals.extend(tier.normals);
+        tree.uvs
+            .extend(std::iter::repeat_n([0.75, 0.5], tier.uvs.len()));
+        tree.indices.extend(tier.indices.iter().map(|i| i + base));
     }
-    model(parts)
+    // Sixteen texels square, so every mip but the last keeps the two colours apart.
+    let (bark, needles) = ([75u8, 54, 37], [36u8, 74, 40]);
+    let mut palette = Vec::with_capacity(16 * 16 * 4);
+    for _ in 0..16 {
+        for x in 0..16 {
+            let c = if x < 8 { bark } else { needles };
+            palette.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    let mut model = model(vec![(tree, [1.0, 1.0, 1.0])]);
+    model
+        .images
+        .push(ackee_asset::TextureData::Image(ackee_asset::ImageData {
+            width: 16,
+            height: 16,
+            rgba8: palette,
+        }));
+    model.materials[0].base_color_texture = Some(ackee_asset::TextureRef::new(0));
+    model
 }
 
 /// A fern: a low spray of fronds as one cone.
 fn fern() -> ModelData {
     model(vec![(frustum(7, 0.7, 0.0, 0.05, 0.6), [0.13, 0.32, 0.1])])
+}
+
+/// A curve's x at `z` (its polyline's nearest point along Z).
+fn x_at(line: &[[f32; 3]], z: f32) -> Option<f32> {
+    line.iter()
+        .min_by(|a, b| (a[2] - z).abs().total_cmp(&(b[2] - z).abs()))
+        .filter(|p| (p[2] - z).abs() < 200.0)
+        .map(|p| p[0])
 }
 
 fn main() {
@@ -127,28 +165,118 @@ fn main() {
     heather.save(&heather_path).unwrap();
     println!("wrote {}", heather_path.display());
 
-    // Survey the valley floor down the middle from the generator alone, for the road.
+    // The valley as the generator gives it, its water routed over the whole of it.
     let graph_path = dir.join("terrain/highlands.terraingen.ron");
     let graph = Graph::parse(&std::fs::read_to_string(&graph_path).unwrap()).unwrap();
-    let generated =
-        ackee_terragen::generate(&graph, &Images::new(), vec![TerrainLayer::new("ground")])
-            .unwrap();
-    let survey = ackee_terragen::heightmap::Heightmap::from_terrain(&generated.asset);
+    let started = std::time::Instant::now();
+    let prepared = graph.prepare(&Images::new()).unwrap();
+    println!(
+        "evaluated the graph over the whole valley in {:.1} s",
+        started.elapsed().as_secs_f32()
+    );
+    let ground = prepared
+        .fields(graph.terrain_rect(), &["ground"])
+        .unwrap()
+        .remove("ground")
+        .unwrap();
     let spacing = graph.spacing();
-    let metres = |x: f32, z: f32| survey.sample(x / spacing, z / spacing) * graph.height_range;
-    // The floor's lowest line, every 320 m, smoothed: the road follows it a little above.
+    let metres = |x: f32, z: f32| {
+        ackee_terragen::graph::bilinear(&ground, x / spacing, z / spacing) * graph.height_range
+    };
+
+    // The river network: the streams that gather the most water, as splines
+    // carving their channels and laying gravel on their banks.
+    let mut rivers = graph_rivers(
+        &prepared,
+        "worn",
+        RiverSettings {
+            threshold: 0.75,
+            width: 10.0,
+            depth: 2.0,
+            min_length: 1500.0,
+        },
+    )
+    .unwrap();
+    let length = |s: &Spline| {
+        s.points
+            .windows(2)
+            .map(|p| ((p[1][0] - p[0][0]).powi(2) + (p[1][2] - p[0][2]).powi(2)).sqrt())
+            .sum::<f32>()
+    };
+    // The main river first: the one that runs furthest down the valley floor (the tributaries
+    // come down from the mountains to join it), then the longest of the rest.
+    let on_floor = |s: &Spline| {
+        s.points
+            .iter()
+            .filter(|p| (p[0] - 4096.0).abs() < 300.0)
+            .count()
+    };
+    rivers.sort_by(|a, b| {
+        on_floor(b)
+            .cmp(&on_floor(a))
+            .then(length(b).total_cmp(&length(a)))
+    });
+    assert!(!rivers.is_empty(), "the valley has no river");
+    rivers[1..].sort_by(|a, b| length(b).total_cmp(&length(a)));
+    rivers.truncate(3);
+    for (i, river) in rivers.iter_mut().enumerate() {
+        river.paint = Some((1, 3.0));
+        river.falloff = 8.0;
+        // Whole decimetres and metres, so the file reads.
+        for p in &mut river.points {
+            *p = [p[0].round(), (p[1] * 10.0).round() / 10.0, p[2].round()];
+        }
+        let text = format!(
+            "// River {i} of the highlands, traced from the generator graph's water by\n\
+             // `cargo run --release -p ackee_terragen --example make_highlands_assets`: it carves\n\
+             // its channel two metres deep and lays gravel along its banks.\n{}\n",
+            river.to_ron()
+        );
+        write(
+            &dir.join(format!("terrain/river_{i}.spline.ron")),
+            text.as_bytes(),
+        );
+        println!("river {i}: {:.0} m", length(river));
+    }
+    let main_river = rivers[0].polyline();
+    // Water down the valley floor: river 0 from where it comes down onto the floor.
+    let mut floor = rivers[0].clone();
+    let from = floor
+        .points
+        .iter()
+        .rposition(|p| (p[0] - 4096.0).abs() >= 300.0)
+        .map_or(0, |i| i + 1);
+    floor.points.drain(..from.min(floor.points.len() - 2));
+    let water = floor.water(0.8, 1.2);
+    let water_text = format!(
+        "// The highlands' main river (Phase 52's water along river 0's spline, from where it\n\
+         // reaches the valley floor): the surface eight tenths of a metre under the curve, in\n\
+         // its two-metre channel.\n{}\n",
+        water.to_ron()
+    );
+    write(&dir.join("terrain/river.water.ron"), water_text.as_bytes());
+
+    // The road runs north to south along the river's east bank, a little above the ground,
+    // every 320 m, smoothed; where the river is not on the valley floor (a tributary coming
+    // down from the mountains), it keeps to the floor's lowest line.
     let mut points = Vec::new();
     for k in 0..=24 {
         let z = 256.0 + k as f32 * 320.0;
-        let (mut best_x, mut best_h) = (4096.0, f32::MAX);
-        for step in -12..=12 {
-            let x = 4096.0 + step as f32 * 16.0;
-            let h = metres(x, z);
-            if h < best_h {
-                (best_x, best_h) = (x, h);
+        let x = match x_at(&main_river, z).filter(|x| (x - 4096.0).abs() < 300.0) {
+            Some(x) => x + 48.0,
+            None => {
+                let mut best = (4096.0, f32::MAX);
+                for step in -12..=12 {
+                    let x = 4096.0 + step as f32 * 16.0;
+                    let h = metres(x, z);
+                    if h < best.1 {
+                        best = (x, h);
+                    }
+                }
+                best.0 + 48.0
             }
-        }
-        points.push([best_x, best_h + 1.5, z]);
+        };
+        points.push([x, metres(x, z) + 1.0, z]);
     }
     let smoothed: Vec<[f32; 3]> = (0..points.len())
         .map(|i| {
@@ -175,13 +303,17 @@ fn main() {
             lift: 0.05,
             repeat: 8.0,
             color: [0.2, 0.19, 0.17],
+            profile: Vec::new(),
+            model: None,
         }),
         step: 4.0,
     };
     let road_text = format!(
-        "// The road down the valley floor, surveyed from the generator graph by\n\
-         // `cargo run --release -p ackee_terragen --example make_highlands_assets`. It levels the\n\
-         // ground across six metres, fades out over ten, and lays gravel a metre and a half wider.\n{}\n",
+        "// The road up the valley along the river's east bank, surveyed from the generator graph\n\
+         // by `cargo run --release -p ackee_terragen --example make_highlands_assets`. It levels\n\
+         // the ground across six metres, fades out over ten and lays gravel a metre and a half\n\
+         // wider; the scene draws it (`mesh: Gltf(\"terrain/road.spline.ron\")`), a crowned\n\
+         // carriageway with shoulders swept along the curve when the scene loads.\n{}\n",
         road.to_ron()
     );
     write(&dir.join("terrain/road.spline.ron"), road_text.as_bytes());
@@ -220,13 +352,21 @@ fn main() {
         blend: StackBlend::Alpha,
         source,
     };
-    manifest.stack = vec![
-        source(
-            "Valley",
-            StackSource::Generator {
-                graph: "highlands.terraingen.ron".into(),
+    manifest.stack = vec![source(
+        "Valley",
+        StackSource::Generator {
+            graph: "highlands.terraingen.ron".into(),
+        },
+    )];
+    for i in 0..rivers.len() {
+        manifest.stack.push(source(
+            &format!("River {i}"),
+            StackSource::Spline {
+                spline: format!("river_{i}.spline.ron"),
             },
-        ),
+        ));
+    }
+    manifest.stack.extend([
         source(
             "Road",
             StackSource::Spline {
@@ -245,7 +385,7 @@ fn main() {
                 scatter: "forest.scatter.ron".into(),
             },
         ),
-    ];
+    ]);
     asset.manifest = manifest;
     asset.save(&manifest_path).unwrap();
     let started = std::time::Instant::now();
@@ -264,19 +404,65 @@ fn main() {
 
     // Where the walker starts: on the road, near the south end.
     let start = road.points[21];
+    let built = TerrainAsset::load(&manifest_path).unwrap();
+    let ground_at = |x: f32, z: f32| {
+        let (gx, gz) = (
+            ((x / spacing).round() as u32).min(8 * CELL_RESOLUTION),
+            ((z / spacing).round() as u32).min(8 * CELL_RESOLUTION),
+        );
+        let (tx, tz) = ((gx / CELL_RESOLUTION).min(7), (gz / CELL_RESOLUTION).min(7));
+        f32::from(
+            built
+                .tile(tx, tz)
+                .height(gx - tx * CELL_RESOLUTION, gz - tz * CELL_RESOLUTION),
+        ) / 65535.0
+            * graph.height_range
+    };
     println!(
-        "walker start: ({:.1}, {:.1}, {:.1}) in the terrain's corner frame",
-        start[0], start[1], start[2]
+        "walker start: ({:.1}, {:.1}, {:.1}) in the terrain's corner frame, the ground at {:.2}",
+        start[0],
+        start[1],
+        start[2],
+        ground_at(start[0], start[2])
     );
     println!(
         "in the level (terrain centred on the origin): ({:.1}, {:.1}, {:.1})",
         start[0] - 4096.0,
-        start[1],
+        ground_at(start[0], start[2]) + 0.5,
         start[2] - 4096.0
     );
-    let road_model = road.mesh([-4096.0, 0.0, -4096.0]).unwrap();
-    write(
-        &dir.join("models/road.glb"),
-        &ackee_asset::export_glb(&road_model),
-    );
+
+    if let Some(out) = std::env::var_os("ACKEE_HIGHLANDS_PREVIEW") {
+        let size = 1024u32;
+        let mut image = image::RgbImage::new(size, size);
+        let scale = 8192.0 / size as f32;
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let (mx, mz) = (x as f32 * scale, y as f32 * scale);
+            let h = ground_at(mx, mz);
+            let dx = ground_at(mx + scale, mz) - ground_at((mx - scale).max(0.0), mz);
+            let dz = ground_at(mx, mz + scale) - ground_at(mx, (mz - scale).max(0.0));
+            let n = ackee_core::math::Vec3::new(-dx / (2.0 * scale), 1.0, -dz / (2.0 * scale))
+                .normalize();
+            let light = n
+                .dot(ackee_core::math::Vec3::new(-0.5, 0.8, -0.4).normalize())
+                .max(0.0);
+            let t = (h / graph.height_range).clamp(0.0, 1.0);
+            let base = [0.3 + 0.6 * t, 0.45 + 0.4 * t, 0.25 + 0.6 * t];
+            *pixel = image::Rgb(base.map(|c| ((c * (0.3 + 0.8 * light)).min(1.0) * 255.0) as u8));
+        }
+        for (line, colour) in rivers
+            .iter()
+            .map(|r| (r.polyline(), [40u8, 90, 220]))
+            .chain(std::iter::once((road.polyline(), [230u8, 200, 60])))
+        {
+            for p in line {
+                let (x, y) = ((p[0] / scale) as u32, (p[2] / scale) as u32);
+                if x < size && y < size {
+                    image.put_pixel(x, y, image::Rgb(colour));
+                }
+            }
+        }
+        image.save(PathBuf::from(&out)).unwrap();
+        println!("wrote a preview to {}", PathBuf::from(out).display());
+    }
 }

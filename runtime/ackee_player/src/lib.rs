@@ -182,6 +182,10 @@ struct Args {
     /// The project's `[debug]` (from `--project`, or `game.toml`'s): gameplay's debug lines and
     /// the performance overlay's key.
     debug: Option<ackee_project::DebugSection>,
+    /// A shipped game's own `[debug]`, from the `game.toml` it started from or the one beside
+    /// the player. `--project` can't change it, so its `profile_stream` switch is the only one
+    /// a shipped build obeys (Phase 47d).
+    shipped_debug: Option<ackee_project::DebugSection>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -377,6 +381,7 @@ fn net_config(section: &ackee_project::NetSection) -> ackee_engine::net::NetConf
         max_clients: section.max_clients,
         rejoin_grace: std::time::Duration::from_secs(u64::from(section.rejoin_grace)),
         voice_chat: section.voice_chat,
+        host_migration: section.host_migration,
     }
 }
 
@@ -399,6 +404,20 @@ fn launcher_path(args: &Args) -> Option<PathBuf> {
     }
     let beside = std::env::current_exe().ok()?.with_file_name(LAUNCHER_FILE);
     beside.is_file().then_some(beside)
+}
+
+/// The `[debug]` of a `game.toml` beside the player, read even when `--module` or `--graph`
+/// skipped it: a player with one beside it is a shipped game's, however it was started, and must
+/// not serve its profiler on the command line's say-so (Phase 47d).
+fn shipped_beside() -> Result<Option<ackee_project::DebugSection>, String> {
+    let Some(beside) = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(LAUNCHER_FILE))
+        .filter(|path| path.is_file())
+    else {
+        return Ok(None);
+    };
+    LauncherConfig::load(&beside).map(|config| Some(config.debug))
 }
 
 /// Fills in everything the command line didn't set from a packaged game's `game.toml`.
@@ -424,6 +443,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     if args.debug.is_none() {
         args.debug = Some(config.debug.clone());
     }
+    args.shipped_debug = Some(config.debug.clone());
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -926,11 +946,14 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         return Ok(());
     }
     if args.require_deterministic && !ackee_engine::physics::DETERMINISTIC {
-        return Err("this game needs deterministic physics, but this player was built without                     it (build with `--features deterministic`)"
+        return Err("this game needs deterministic physics, but this player was built without it (build with `--features deterministic`)"
             .into());
     }
     if let Some(path) = launcher_path(&args) {
         apply_launcher(&mut args, &path)?;
+    }
+    if args.shipped_debug.is_none() {
+        args.shipped_debug = shipped_beside()?;
     }
     start_reporting(&args);
     if let Some(kind) = args.crash_test.as_deref() {
@@ -1240,7 +1263,12 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     );
     // Serves until the run ends, when dropping it sends the frames still held back.
     let _profile_server = match args.profile_port {
-        Some(_) if args.packaged && !args.debug.as_ref().is_some_and(|d| d.profile_stream) => {
+        Some(_)
+            if args
+                .shipped_debug
+                .as_ref()
+                .is_some_and(|d| !d.profile_stream) =>
+        {
             eprintln!(
                 "warning: this packaged game does not serve its profiler; \
                  [debug] profile_stream turns it on for a test build"
@@ -1392,17 +1420,17 @@ fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
     )
 }
 
-/// Runs the player with the given linked modules (none for the stock player) and the process's
-/// command line.
-///
-/// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
-/// than unwinding out of `main`.
 /// Counts allocations by tag while `--profile` is on (Phase 47b). In the library, so a
 /// statically linked game's player has it too.
 #[global_allocator]
 static ALLOCATOR: ackee_engine::core::memory::TrackingAllocator =
     ackee_engine::core::memory::TrackingAllocator;
 
+/// Runs the player with the given linked modules (none for the stock player) and the process's
+/// command line.
+///
+/// A panic that ends the run leaves a crash report (Phase 29) and a failing exit code rather
+/// than unwinding out of `main`.
 pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
     // The crash monitor is this executable started again (Phase 29b); it opens no window and
     // touches nothing of the engine's.

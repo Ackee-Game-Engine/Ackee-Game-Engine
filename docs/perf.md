@@ -34,6 +34,104 @@ each fragment only loops over its cluster's list. The Downlevel tier shades at m
 passes use the simpler SSAO path. The GL numbers use the native NVIDIA driver, not a software
 rasterizer.
 
+### Where the 1.8 ms went (2026-10-12)
+
+On 2026-10-11 the same line took 3.97 ms instead of 2.16 (*Lights at scale*, below), so the
+history between the two was bisected. Measured 2026-10-12 on the reference machine (Windows 11,
+Ryzen 5 7600, RTX 4070 with driver 617.14, Vulkan, release builds). The final figures were taken
+**on a quiet machine**: no build or benchmark running (checked before every run) and the GPU
+idle. Three interleaved rounds of every binary, each 600 frames after 60 of warm-up (the Phase 7
+defaults); each figure is the median of the three runs' medians, with their range. The Phase 7
+binary is commit 37a9161b0 rebuilt today, so the driver and the machine are the same for all
+three.
+
+```bash
+cargo run --release -p ackee_render --example many_lights                          # 1080p
+cargo run --release -p ackee_render --example many_lights -- --width 3840 --height 2160
+ACKEE_GPU_DRIVEN=0 cargo run --release -p ackee_render --example many_lights        # vertex path
+```
+
+| Build | 1920×1080 | GPU forward | 3840×2160 | GPU forward |
+|---|---:|---:|---:|---:|
+| Phase 7 (37a9161b0, 2026-09-14), rebuilt | **2.15 ms (465 fps;** 2.15–2.16) | — | **6.95 ms (144 fps;** 6.94–6.97) | — |
+| Before the fix (ecf0e8a2) | 3.91 ms (256 fps; 3.90–3.94) | 2.264 ms | 11.66 ms (86 fps; 11.65–11.69) | 8.368 ms |
+| After the fix | **3.73 ms (268 fps;** 3.72–3.75) | **2.096 ms** | **11.07 ms (90 fps;** 11.07–11.09) | **7.783 ms** |
+| Before the fix, `ACKEE_GPU_DRIVEN=0` | 3.65 ms (274 fps; 3.63–3.65) | 2.262 ms | | |
+| After the fix, `ACKEE_GPU_DRIVEN=0` | 3.47 ms (288 fps; 3.47–3.47) | 2.093 ms | | |
+
+**It is a genuine regression, not the example measuring more.** The scene and the post settings
+are Phase 7's; the example's only changes are flags (`--shadowed`, `--warmup`) that default to
+what it did before, and the profiler it now turns on for the timed frames costs nothing
+measurable (3.86 ms with it, 3.88 without, one run each). What *is* on by default now and was
+not then is the GPU-driven meshlet path (Phase 17, on wherever the device can drive itself, which
+culls and draws the example's boxes): its cull, depth pyramid and recovery passes cost 0.26 ms of the 1080p frame, which `ACKEE_GPU_DRIVEN=0` takes back with
+the forward pass unchanged. Most of the remaining 1.5 ms at 1080p is the forward pass, which on
+its own is now longer than the whole Phase 7 frame was (2.26 ms against 2.15 at 1080p, 8.37
+against 6.95 at 4K).
+
+**The bisection.** `git bisect run` over the history of `ackee_render` and the crates it pulls
+in, each step a release build of the example in a target directory of its own and one run of 300
+frames at 1080p; these runs were taken while another agent was building, so they are good to a
+tenth of a millisecond and are shown for their shape, not as measurements:
+
+| Commit | 1080p median |
+|---|---:|
+| 37a9161b0 Phase 7n (the line's own) | 2.21 ms |
+| 91f498382 Phase 15 | 2.22 ms |
+| bc45e395f Phase 17h, the eight storage buffers | 2.37 ms |
+| c3116ea32 Phase 17h, the caps stop assuming ray tracing | 2.47 ms |
+| 40f2573eb Phase 18a | 2.54 ms |
+| 413095186 Phase 19a | 2.67 ms |
+| e98aa82c4 Phase 19g | 2.82 ms |
+| **c3abc71eb Phase 19h, the lamp gets a shape and a size** | **3.22 ms** |
+| d11a2fd06 Phase 20g | 3.17 ms |
+| **15a71ba60 Phase 20f, layered lamps** | **3.60 ms** |
+| 8eb088919 the Phase 22 merge (#121) | 3.68 ms |
+| 6a9c448d8, 597ab06e9 Phase 28g | 3.84, 3.87 ms |
+| f7d627866 Phase 43e | 3.99 ms |
+
+Most of it is a slope rather than a step -- the photoreal renderer of Phase 19 added a tenth of a
+millisecond at a time -- with two steps of about 0.4 ms each, both in the clustered light loop:
+
+- **Phase 19h** gave every point and spot light a radius (a sphere light's representative point),
+  spot lights a photometric profile, and the loop an area-light branch, and grew the light record
+  from 64 to 96 bytes. All of that is shader code inside the per-light loop, run or not.
+- **Phase 20f** made local lights see layered materials (skin, clearcoat, sheen) by putting
+  `if layered { layered_local_light_contribution } else { local_light_contribution }` *inside*
+  the loop. `layered` is per material, so the branch never diverges, but with both paths in one
+  loop body the layered surface (about twenty more values) stayed live across every light of every
+  plain material.
+
+**The fix** (`forward_shading.wgsl`): the `layered` branch is taken once, outside the loop, with a
+loop on each side. The arithmetic is the same in the same order; the storm's screenshot below is
+byte-identical before and after. It takes 0.17 ms off the 1080p forward pass (2.264 → 2.096 ms)
+and 0.59 ms off the 4K one (8.368 → 7.783 ms): 3.91 → 3.73 ms (256 → 268 fps) at 1080p and
+11.66 → 11.07 ms (86 → 90 fps) at 4K.
+
+**What the rest is, and a proposal.** The forward pass behaves like a shader limited by its
+registers, not by its arithmetic. On top of the fix, one run each at 1080p (under the same build
+load as the bisection), taking out any *one* of Phase 19h's three features from the loop gives
+about the same saving, and taking out all three gives hardly more:
+
+| Forward pass at 1080p, on top of the fix | GPU forward |
+|---|---:|
+| As built | 2.10 ms |
+| Without the photometric profile lookup | 1.94 ms |
+| Without the sphere light's representative point | 1.93 ms |
+| Without the call to `local_shadow` (no light here is shadowed) | 1.95 ms |
+| Without all three | 1.92–1.94 ms |
+| Without the area-light branch | 2.25 ms (slower) |
+
+None of these is a fix -- each removes a feature -- but together they say where the remaining
+cost lives: the loop is sized for its most demanding light, and every fragment pays for it in
+occupancy whether any such light is in view or not. The contained way to get it back is a
+specialisation of the forward pipeline on what the frame's lights use -- any photometric profile,
+any light with a radius, any area light, any shadowed local light -- as WGSL `override` constants
+(or preprocessor variants) the renderer picks per frame from the light list it already builds.
+The cost of that is up to sixteen pipeline variants per material pipeline and a compile the first
+time a scene turns a feature on, which wants the pipeline cache warmed at load. It is a change to
+how the forward pipelines are keyed rather than to a shader, and it is left as the proposal.
+
 ## Graph event dispatch (Phase 10)
 
 Target: a graph component's event dispatch costs no more than 10× the same component written in
@@ -63,9 +161,31 @@ Measured 2026-09-15 on Windows 11 with an AMD Ryzen 5 7600, Rust 1.98.1 and a re
 | Script host | 10,000 | 101–110 ns | 10.1–11.0 ns | 9.9–10.2× |
 | VM alone (inlined native method) | 1 | 62 ns | 2.4 ns | 25× |
 
+**Measured again 2026-10-11 for Phase 38e, on a quiet machine:** the same benches in release on
+the same Windows 11 machine (Ryzen 5 7600, RTX 4070 with driver 617.14, Rust 1.98.1), nothing
+else running and no build in progress. Each script-host size was run three times, interleaved,
+each run the fastest of its ten rounds; the figure is the median of the three runs and the range
+follows it. Calls per second are one over the time. (A first re-measure the same morning ran
+beside the GPU test suite and two other agents' builds and gave 9.0×, 10.6× and 15.4×; these
+numbers replace it.)
+
+| Bench | Components | Graph | Native | Ratio |
+|---|---|---|---|---|
+| Script host | 100 | 91.7 ns (10.9 M calls/s; 91.4–92.5) | 10.9 ns (91.7 M calls/s; 10.7–11.3) | **8.5×** (8.1–8.6) |
+| Script host | 1,000 | 92.6 ns (10.8 M calls/s; 91.9–95.9) | 9.9 ns (101 M calls/s; 9.7–9.9) | **9.4×** (9.3–9.9) |
+| Script host | 10,000 | 102.8 ns (9.7 M calls/s; 102.4–106.4) | 9.9 ns (101 M calls/s; 9.8–10.0) | **10.5×** (10.3–10.7) |
+| VM alone (inlined native method) | 1 | 58.6 ns (17.1 M calls/s; 58.6–60.6) | 2.44 ns (410 M calls/s) | 24.0× (24.0–24.8) |
+
+The VM alone is a little faster than on 2026-09-15 (58.6 ns against 62): Phase 38's constant
+folding and the clearing of stale registers cost nothing measurable, and the debugger's work
+stays out of the dispatch loop. The script host is where it was on 2026-09-15 at every size (the
+busy-machine figures were the machine, not a regression). **The 10× target is met at 100 and
+1,000 components and missed at 10,000 by about 5%** (10.5×, every run over 10×, where
+2026-09-15 measured 9.9–10.2×).
+
 The target is met at the bench's default size, with little margin: with 10,000 components the
 graph's scattered per-object state (the object, its VM instance and their vectors) costs cache
-misses the native components don't pay, and the ratio reaches 10×. The VM is about 60% of a graph
+misses the native components don't pay, and the ratio passes 10×. The VM is about 60% of a graph
 component's cost; the rest is the host's work around it (synchronizing variables with the
 component's memory and the callback context). Keeping an instance's registers next to its
 variables is the next step if the margin matters.
@@ -197,6 +317,12 @@ the 2.56. It is also the one cost in the phase that does not care about the reso
 1080p the whole rest of the frame is 1.2 ms. Updating the coarser cascades every second or
 fourth frame is the obvious next move (they cover 64 m and 256 m, where a frame changes least),
 and it is left to the ray-tracing phase, which revisits how the scene is kept for tracing.
+
+**Since 2026-10-10** the clipmap keeps what stands still (the settled layer) and gives a large
+triangle a thread per row: on the same sample the voxelize pass is 0.085 ms rather than 2.3 ms,
+with the same voxels and the same screenshot. See
+[the settled layer](#the-voxel-clipmaps-settled-layer-and-rows-pass-on-the-gi-sample-port-of-7b0ce149e)
+below.
 
 ## The parallel schedule (Phase 15)
 
@@ -3042,9 +3168,15 @@ whole and the bake decides all but 2,363 of the card's 32,768 micro-triangles, l
   (D3D12), and the time saved is within the noise on Vulkan and 4% on D3D12. Baking finer than
   the alpha test reads would change what rays see; that waits for the alpha test itself to read a
   finer level (ADR 0077, *Alternatives*).
-- **D3D12 hands the shader far fewer candidates than Vulkan for the same micromaps** — 3,758
-  against 29,081 at full detail, with identical hits. The traversal order is the driver's; the
-  layout proof passes on both at every level.
+- **The Vulkan rows with micromaps were measured with stale pipelines** (found 2026-10-12).
+  NVIDIA's Vulkan driver keeps compiled pipelines on disk per executable, keyed without the
+  device's extensions, and gave the micromap renderer the ray-query pipelines the probe's first
+  two renderers had compiled, which read most micro-triangles as unknown: that, not the
+  traversal order, is why Vulkan showed 55,661 and 29,081 candidates where D3D12 showed 48,558
+  and 3,758. With the ray-query shaders built as modules of their own on a device with
+  micromaps (ADR 0077, amended), Vulkan hands the shader exactly D3D12's counts, 48,558 and
+  3,758, with the same hits. The Vulkan times of those two rows, and the Vulkan figures in the
+  bullet above, are to be measured again on a quiet machine.
 - **Step 0 is a few percent of the candidates and no measurable time here**: the opaque
   geometry in this scene is a floor and 48 trunks, and its candidates were confirmed by the
   shader at once. It changes no frame.
@@ -3478,9 +3610,10 @@ counting off:
 
 ## Cheaper shadows: what to measure (Phase 48a)
 
-Not yet measured: the numbers need the reference machine (RTX 4070, Ryzen 5 7600, Windows 11,
-Vulkan), and the phase was built where the only GPU is llvmpipe. ADR 0086 records the decision
-once they are in. The plan, so the run is the same whoever makes it:
+Measured in part (2026-10-11): the cascades as built on the villa, below. The two candidates are
+not built, so nothing can be compared with them yet, and the Veilwood is Fogbound's, in its own
+repository. ADR 0086 records the decision once the comparison is in. The plan, so the run is the
+same whoever makes it:
 
 - **Views.** The Veilwood's ring under the giants and the Heartwood's balcony (the two whose
   cascades cost the most in *Ultra's shadows and Max*), and the villa's courtyard at noon and
@@ -3501,6 +3634,40 @@ once they are in. The plan, so the run is the same whoever makes it:
      of direction invalidates them.
 - **The rule.** Build what beats the cascades by more than its cost elsewhere: memory, and the
   image's differences. The Downlevel tier keeps cascades whatever wins.
+
+### The villa's cascades as built (2026-10-11)
+
+Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070 with driver
+617.14, Vulkan, release build) **on a quiet machine**: nothing else running, no build in progress,
+and the GPU idle (`nvidia-smi`) before every run. The villa with its sun moved for each view (a
+scratch copy of `level.ron`: noon is the sun 62° up, six in the evening 15° up across the
+colonnade) and its shadows at Ultra's 2048 over 120 m or Max's 4096 over 160 m, four cascades,
+soft, with the contact march; 3840×2160 headless, DLSS Quality (`ACKEE_DLSS=on
+ACKEE_GRAPHICS=anti_aliasing=4,upscaler_quality=1`), 720 frames with the first 360 left out,
+`--profile` recording. *Still* is the scene as it plays without input; *moving* adds the villa's
+tour replay, which turned out not to pan the camera in the timed frames (its cascades' times are
+the still runs' to the thousandth), so the slow pan the plan asks for is still to be taken. Three runs each: the frame is the median of the three runs' medians, with their range; the
+cascades are the GPU's `GPU shadow cascades` scope over the timed frames (every run within 0.002
+ms); the memory is the allocator's `shadows` kind (the cascade array and the spot and point layers)
+from the run's `.memory.json`.
+
+| View | Shadows | Frame, still | Frame, moving | GPU shadow cascades | Shadow memory |
+|---|---|---:|---:|---:|---:|
+| Noon | Ultra (2048, 120 m) | 12.61 ms (79 fps; 11.83–13.00) | 12.54 ms (80 fps; 11.83–12.66) | 0.066 ms | 132.3 MiB |
+| Noon | Max (4096, 160 m) | 12.68 ms (79 fps; 12.51–12.82) | 12.46 ms (80 fps; 12.15–12.59) | 0.181 ms | 372.3 MiB |
+| Six in the evening | Ultra | 12.35 ms (81 fps; 11.84–12.67) | 12.67 ms (79 fps; 12.33–12.72) | 0.052 ms | 132.3 MiB |
+| Six in the evening | Max | 13.07 ms (77 fps; 12.47–13.90) | 13.18 ms (76 fps; 12.64–13.32) | 0.112 ms | 372.3 MiB |
+
+The GPU's whole frame was 9.5–10.6 ms (the forward pass 3.7 ms and DLSS 2.4 ms of it).
+
+- **On the villa the cascades are not worth replacing**: 0.05–0.18 ms of a 12–13 ms frame, less
+  than the run-to-run spread of the frame itself. Max costs 0.06–0.12 ms more than Ultra and
+  240 MiB more memory. A ray-traced or virtual-map sun would have to cost under 0.07 ms at Ultra
+  to win here, so the villa cannot decide 48a; it can only show that a technique does not make a
+  small scene dearer.
+- **The decision rests on the Veilwood**, whose cascades cost 9–30 ms (*Veilwood's frame*, *Ultra's
+  shadows and Max*, 2026-10-01, quiet machine), and on the two candidates, neither of which is
+  built. Neither was measured here.
 
 ## Far from the origin (Phase 55a)
 
@@ -3543,13 +3710,18 @@ out would still not repeat a run near the origin.
 every system in `f32` and the ABI's positions as they are, and is the only one of the two under
 which a scene played 30 km out is the same scene as at the origin.
 
+**Again on Windows, 2026-10-11** (release, Ryzen 5 7600, quiet machine, three runs of the same
+test): every error in the table is the same to the last digit, so the table is the platform's and
+not the container's. The remedies are faster here: a rebase of 10,000 bodies took **0.46 ms**
+(0.41–0.50), once a rebase, and 10,000 camera-relative matrices **0.007 ms** a frame
+(0.006–0.008). The frames themselves were still not captured on the GPU at 8, 16 and 32 km; the
+close-up vertex column is the renderer's own arithmetic.
+
 ## Lights at scale: what to measure (Phase 56a)
 
-Not yet measured: the comparison is of a ray-traced pass, which needs the reference machine
-(RTX 4070, Ryzen 5 7600, Windows 11, Vulkan) or another GPU with ray queries, and the phase was
-built where the only GPU is llvmpipe, which has none. Nothing was built past the baseline's
-harness: the roadmap builds the stochastic pass only if it wins. The plan, so the run is the same
-whoever makes it:
+The baseline is measured (2026-10-11, below); the candidate is not built, so the comparison is
+not made. Nothing was built past the baseline's harness: the roadmap builds the stochastic pass
+only if it wins. The plan, so the run is the same whoever makes it:
 
 - **Scene.** `many_lights` (a floor, rows of boxes, seeded point and spot lights, all in view)
   at 1000 lights, every one shadowed: `cargo run --release -p ackee_render --example
@@ -3573,3 +3745,529 @@ whoever makes it:
 - **The rule.** Build the pass when, at 1000 shadowed lights, it is faster than the baseline at
   the same resolution and nearer the reference on both a still and a moving camera. Downlevel,
   and GPUs without ray queries, keep clustered shading whatever wins.
+
+### The baseline (2026-10-11)
+
+Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070 with driver
+617.14, Vulkan, release build) **on a quiet machine**: nothing else running, no build in progress,
+and the GPU idle (`nvidia-smi`) before every run. Three runs of each line; the frame is the median
+of the runs' medians, with their range. `many_lights` now takes `--warmup` and prints how many
+lights drew a shadow map and each GPU pass's mean time:
+
+```bash
+cargo run --release -p ackee_render --example many_lights -- --lights 1000 --shadowed 1000 \
+    --width 3840 --height 2160 --frames 360 --warmup 360
+```
+
+| Scene | Resolution | Lights shadowed | Frame (median) | GPU forward | GPU spot and point shadows |
+|---|---|---:|---:|---:|---:|
+| `many_lights`, 1000 lights, `--shadowed 1000` | 3840×2160 | 8 of 1000 | **13.39 ms (75 fps;** 12.75–13.49) | 8.82 ms (8.67–8.84) | 0.120 ms (0.105–0.143) |
+| the same, `--shadowed 0` | 3840×2160 | 0 | 12.33 ms (81 fps; 12.07–12.54) | 8.64 ms (8.60–8.76) | — |
+| `many_lights`, 1000 lights, `--shadowed 1000` | 1920×1080 | 8 of 1000 | 4.78 ms (209 fps; 4.56–4.79) | 2.37 ms | 0.115 ms (0.102–0.128) |
+| the same, `--shadowed 0` | 1920×1080 | 0 | 3.97 ms (252 fps; 3.96–4.10) | 2.31 ms | — |
+| The night market, its 500 lanterns and stall lamps all shadowed (a scratch copy), profiled | 3840×2160 | at most 8 (`FULL_LOCAL_SHADOWS`) | 54.31 ms (18 fps; 54.17–54.37) | 27.87 ms (27.84–27.91) | 0.201 ms (0.185–0.205) |
+| The night market as it ships (stall lamps only), profiled, one run | 3840×2160 | | 53.11 ms (19 fps) | 26.75 ms | |
+| The night market, every lantern shadowed, one run | 1920×1080 | at most 8 | 34.59 ms (29 fps) | 10.47 ms | 0.199 ms |
+
+- **The decision input:** clustered shading with shadow maps gives **8 of 1000** shadowed lights a
+  shadow, the eight nearest within `MAX_SHADOW_VIEWS`, for 0.10–0.14 ms of shadow maps; the
+  other 992 leak through walls. A stochastic pass has to beat a **13.4 ms (75 fps)** frame at 4K
+  (8.8 ms of it the forward pass) on `many_lights`, and a 27.9 ms forward pass on the market at
+  4K, while giving all 1000 their shadows. Shadowing all 1000 by shadow maps (the reference) needs
+  `MAX_SHADOW_VIEWS` raised, which is an engine change and was not made: the reference images and
+  the noise and stability columns wait for the candidate.
+- **The market at 4K is the forward pass's,** not the shadows': 26.7–27.9 ms of GPU for the 500
+  lanterns' clustered lights over five thousand robots. Shadowing every lantern adds 1.1 ms to it
+  and 0.2 ms of shadow maps, because only eight get one.
+- **An observation for Phase 7's line:** `many_lights` at 1080p with no shadowed lights took
+  2.16 ms (median) on 2026-09-14 and takes 3.97 ms now, its forward pass alone 2.31 ms. The scene
+  is the same; the renderer has gained passes and work in the forward shader since. The
+  60 fps target is still met with room, but the frame is 1.8 ms (84%) dearer than when the line
+  was written. Bisected and partly fixed 2026-10-12: see *Where the 1.8 ms went*, under Phase 7.
+
+## Crowds from vertex animation textures, with and without bands (Phases 63b and 67c)
+
+Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070 with driver
+617.14, Vulkan, release build) **on a quiet machine**: nothing else running, no build in progress,
+and the GPU idle (`nvidia-smi`) before every run. Each line is three runs of 300 frames after 60 of
+warm-up, waiting for the GPU after every frame, so a frame's time is the CPU's work and the GPU's
+together; each figure is the median of the three runs' figures, with their range. These replace the
+provisional figures of 2026-10-10, taken while four other agents built and used the GPU.
+
+```bash
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000 --width 3840 --height 2160
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000 --lod
+cargo run --release -p ackee_engine --example crowd_bench -- --agents 10000 --walk --lod
+```
+
+The scene is the engine's own path end to end: a `vat_crowd` of the ragdoll playground's robot
+(`robots.vat.ron`, its three clips baked at 30 frames a second) spawned by the scene loader as
+a 100 × 100 grid 1.5 m apart, every member walking, a ground plane and a sun with shadows, the
+temporal filter on, the camera 6 m up at one edge looking across the square. Each frame steps
+the crowd by the fixed step, lays it out with `draw_vat_crowds` (its own time below) and renders.
+`--lod` gives the crowd the bands Phase 67c added (every frame within 25 m, every second baked
+frame to 60 m and every fourth beyond, the impostor from 80 m over 8 m, nobody past 250 m);
+`--walk` makes the members agents that walk (Phase 67's simulation steps them every frame too).
+*Standing* below is the grid playing its clip in place; *walking* is `--walk`.
+
+| Crowd | Resolution | Drawn from the VAT (in view / into shadows) | As impostors | Frame: mean | Median | 95th percentile | Laying out |
+|---|---|---|---|---|---|---|---|
+| 10,000 standing, every member from the VAT (63b) | 1080p | 7,942 / 10,000 | 0 | 5.55 ms (180 fps; 5.47–6.03) | **5.44 ms (184 fps;** 5.32–5.82) | 6.25 ms (160 fps; 6.17–6.76) | 0.61 ms |
+| the same | 4K | 7,942 / 10,000 | 0 | 7.81 ms (128 fps; 7.79–7.93) | **7.70 ms (130 fps;** 7.67–7.93) | 8.59 ms (116 fps; 8.46–8.84) | 0.55 ms |
+| 10,000 standing, with the bands (67c) | 1080p | 2,826 / 4,768 | 5,594 | 3.72 ms (269 fps; 3.62–3.73) | **3.64 ms (275 fps;** 3.54–3.65) | 4.37 ms (229 fps; 4.17–4.41) | 0.61 ms |
+| the same | 4K | 2,826 / 4,768 | 5,594 | 6.23 ms (161 fps; 6.03–6.39) | **6.13 ms (163 fps;** 5.90–6.28) | 7.07 ms (141 fps; 6.72–7.14) | 0.63 ms |
+| 10,000 agents walking, every member from the VAT | 1080p | 7,934 / 10,000 | 0 | 28.78 ms (35 fps; 27.54–29.09) | **27.92 ms (36 fps;** 27.08–28.00) | 33.59 ms (30 fps; 30.91–34.39) | 0.50 ms |
+| 10,000 agents walking, with the bands | 1080p | 2,837 / 4,760 | 5,596 | 25.63 ms (39 fps; 24.89–26.07) | **25.20 ms (40 fps;** 24.74–25.36) | 28.77 ms (35 fps; 26.13–30.64) | 0.58 ms |
+| the same | 4K | 2,837 / 4,760 | 5,596 | 27.98 ms (36 fps; 26.98–28.52) | **27.36 ms (37 fps;** 26.79–27.83) | 32.74 ms (31 fps; 28.32–32.74) | 0.58 ms |
+
+The GPU's share, from the passes' timestamps: 10,000 members from the VAT cost 2.17–2.26 ms of
+shadow cascades and 1.48–1.53 ms of forward pass at 1080p (3.49–3.57 ms of forward at 4K); with
+the bands, 0.95 ms of cascades and 1.07–1.11 ms of forward (3.20–3.25 ms at 4K). The bands take a
+third off the frame at 1080p (5.44 to 3.64 ms) and a fifth at 4K (7.70 to 6.13 ms), most of it in
+the shadows, where the far members are one card each instead of the robot's triangles.
+
+**Ten thousand VAT instances draw in budget** (63b's line): 5.4 ms at 1080p and 7.7 ms at 4K, all
+of them with shadows, inside a 16.67 ms (60 fps) frame with room to spare. **Ten thousand
+agents standing draw in budget too** (67c's line): with the bands the drawing is 3.6 ms at 1080p
+and 6.1 ms at 4K. **Walking, they are not in a 60 fps frame**: 25.2 ms (40 fps) with the bands
+at 1080p, 8.5 ms over the 16.67 ms frame, and 27.9 ms (36 fps) without them, 11.3 ms over. The
+difference from the standing lines is the simulation: stepping ten thousand agents with ORCA and
+the flow fields takes about 21.6–22.5 ms a step here (the busy machine's "about 25 ms" was the
+machine's), which is Phase 67's simulation and outside the drawing this measures. It runs on the
+fixed step, so at 60 fps it is that every frame.
+
+### The night market's crowd (Phase 67)
+
+The 5,000-agent night market (`samples/lights_*`), through the release player and the sample's
+Rust module, the sample as it ships; three runs of each line, quiet machine, 2026-10-11:
+
+```bash
+target/release/ackee_player --module target/release/lights_rust.dll \
+    --scene samples/lights_assets/level.ron --mute --no-hot-reload \
+    --headless-size 1920x1080 --frames 900 --frame-times 600 --screenshot market.png
+```
+
+| Run | Resolution | Mean | Median | 99th percentile |
+|---|---|---|---|---|
+| the sample as it ships, three runs | 1080p | 29.97 ms (33 fps; 29.90–30.63) | **29.58 ms (34 fps;** 29.49–30.10) | 34.86 ms (29 fps; 34.57–36.50) |
+| the same | 4K | 48.97 ms (20 fps; 48.91–49.10) | **48.69 ms (21 fps;** 48.49–48.69) | 53.83 ms (19 fps; 53.59–54.03) |
+
+The provisional runs of 2026-10-10 and the morning of 2026-10-11 (31.3–40.0 ms at 1080p, 48.7–49.1
+ms at 4K, a scratch copy with a `lod` section 33.8 and 55.5 ms) are replaced by these; the bands
+change nothing here (below). A profile of the timed frames (`--profile`, which adds about 4 ms
+to the frame) says where the time goes: at 1080p the crowd's fixed step (`vat crowds`: the
+agents' steering and the members' clips) takes 17.8 ms of the CPU's 21.5 ms frame, and the GPU's
+forward pass 10.4 ms (the 500 lanterns' clustered lights shading five thousand robots) of a
+12.3 ms GPU frame, with the shadow cascades at 0.17 ms and the depth and motion pre-pass at
+0.56 ms. At 4K the forward pass is 26.7 ms of a 30.6 ms GPU frame, so the 4K market is the GPU's
+as much as the simulation's. The square is 80 m across and the camera stands in it, so almost
+every agent is nearer than an impostor's distance. The market is not in budget at 60 fps on this
+machine: 12.9 ms over at 1080p, 32.0 ms over at 4K. The agents' step has to come down (Phase 67's
+simulation), and at 4K the lights' forward pass as well (Phase 56).
+## The voxel clipmap's settled layer and rows pass, on the gi sample (port of 7b0ce149e)
+
+Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070 with driver
+617.14, Vulkan, release build) **on a quiet machine**: nothing else running, no build in progress,
+and the GPU idle (`nvidia-smi`) before every run. The gi sample's Cornell box runs its tour; the
+probes trace the acceleration structures on this GPU, and the room's reflection probe keeps the
+clipmap built. "Before" is the same build with `ACKEE_VOXEL_SETTLE=0 ACKEE_VOXEL_ROWS=0`, which
+voxelizes every surface every frame with a thread a triangle as the clipmap did before the port
+(and copies an empty settled layer where it used to clear, which costs the same); "rows only" is
+`ACKEE_VOXEL_SETTLE=0`. These replace the provisional figures of 2026-10-10 (busy machine).
+
+```bash
+target/release/ackee_player --module target/release/gi_rust.dll --scene samples/gi_assets/level.ron \
+    --input samples/gi_assets/input.ron --replay samples/gi_assets/replays/tour.ron --mute \
+    --no-hot-reload --headless-size 1920x1080 --frames 900 --frame-times 600 --screenshot gi.png
+ACKEE_VOXEL_SETTLE=0 ACKEE_VOXEL_ROWS=0 target/release/ackee_player ...   # before
+# The voxelize pass's own GPU time: the same with --profile gi.json, read over frames 601-900.
+# --frame-times must stay on: without it the GPU's timestamps of most frames are not read back.
+```
+
+| | Before | Rows only | After |
+|---|---|---|---|
+| frame, mean (three runs) | 6.06 ms (165 fps; 6.04–6.07) | | 3.84 ms (260 fps; 3.82–3.94) |
+| frame, median (three runs) | **5.92 ms (169 fps;** 5.90–5.94) | | **3.72 ms (269 fps;** 3.71–3.85) |
+| frame, median, profiled (one run) | 6.20 ms (161 fps) | 4.55 ms (220 fps) | 3.95 ms (253 fps) |
+| voxelize, GPU, mean | 2.16 ms | 0.555 ms | 0.059 ms |
+| voxelize, GPU, median | 2.07 ms | 0.538 ms | 0.059 ms |
+
+The screenshot at frame 900 is the same file byte for byte before and after (and from the
+profiled runs), and `tests/voxel.rs` holds every cascade to a full rebuild frame by frame through
+a move, a camera step, a despawn and a spawn. The frame loses 2.2 ms, the voxelize pass's 2.1 ms
+and the encoding of its dispatches, in line with what the change found in Breachline on the side
+branch (5.21 ms to 0.42 ms).
+## Baked light probes read per pixel (overlapping volumes)
+
+Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070 with driver
+617.14, Vulkan, release build) **on a quiet machine**: nothing else running, no build in progress,
+and the GPU idle (`nvidia-smi`) before every run. Each run is the median of 300 frames after 30 of
+warm-up, the pass alone timed by GPU timestamps around it; each figure is the median of three runs,
+with the range where they differ. They agree with the provisional figures of 2026-10-10 (busy
+machine) to 0.01 ms at 1080p and 0.04 ms at 4K, which is what a pass timed alone on the GPU should
+do.
+
+```bash
+cargo run --release -p ackee_render --example probe_reads -- --width 1920 --height 1080
+cargo run --release -p ackee_render --example probe_reads -- --width 3840 --height 2160
+```
+
+The question is whether to allow more probes per pixel, which overlapping probe volumes would
+need: today a pixel reads the eight corner probes of its cell in one volume. The example reads a
+baked volume the way `probe_corner` in `common/lighting.wgsl` does -- four texels of the
+`Rgba16Float` 3D texture a probe, the wrap-around and visibility weights, the order-1 spherical
+harmonics along the normal -- in a full-screen pass over a surface sloping through a 48 × 16 × 48
+probe grid, so neighbouring pixels read neighbouring probes as a frame's do. 16 probes is two
+overlapping volumes of eight; 27 and 64 are 3³ and 4³ neighbourhoods. "Reads" is the pass's
+time less the same pass reading no probes (0.031 ms at 1080p, 0.117 ms at 4K), so it is the
+reads' own cost, which is linear in the probes read: about 0.017 ms per probe per pixel at 1080p
+and 0.068 ms at 4K. The last column is what a frame of 16.67 ms (60 fps) becomes with the reads
+added, once per pixel, so with no overdraw.
+
+| Probes a pixel | 1080p: reads | 1080p: a 60 fps frame becomes | 4K: reads | 4K: a 60 fps frame becomes |
+|---|---|---|---|---|
+| 8 (one volume, as today) | 0.131 ms (0.130–0.131) | 16.80 ms (59.5 fps) | 0.489 ms (0.458–0.493) | 17.16 ms (58.3 fps) |
+| 16 (two volumes) | 0.282 ms (0.280–0.282) | 16.95 ms (59.0 fps) | 1.033 ms (1.030–1.033) | 17.70 ms (56.5 fps) |
+| 27 (3 × 3 × 3) | 0.445 ms (0.444–0.446) | 17.11 ms (58.4 fps) | 1.778 ms (1.772–1.779) | 18.44 ms (54.2 fps) |
+| 64 (4 × 4 × 4) | 1.105 ms (1.102–1.105) | 17.77 ms (56.3 fps) | 4.368 ms (4.343–4.370) | 21.04 ms (47.5 fps) |
+
+On D3D12 at 1080p the same (2026-10-10): 0.13, 0.28, 0.44 and 1.09 ms. Reading 16 probes where
+pixels fall in two volumes costs one extra eighth of a millisecond at 1080p and half a
+millisecond at 4K, and only for those pixels. A 4³ neighbourhood everywhere would take a quarter
+of a 4K frame's budget at 60 fps.
+## A synth voice (Phase 64)
+
+What one voice of the buggy's engine costs: the shipped `samples/terrain_assets/engine.synth.ron`
+(17 nodes: two oscillators, pink and brown noise, a curve, a mixer, a low-pass that follows the
+revs and the maps between them), rendered offline for a second at 48 kHz through a drive (idle,
+the throttle open, 4,500 and 6,500 rpm, a backfire, off the throttle), in its 64-sample blocks.
+
+```bash
+cargo nextest run -p ackee_synth --cargo-profile release --no-capture -E 'test(budget)'
+```
+
+The test prints the best of five renders. Measured again 2026-10-11 on Windows 11 with an AMD
+Ryzen 5 7600, Rust 1.98.1, **on a quiet machine**, five runs of the release test binary (the
+median and the range); the other two rows are from 2026-10-10, with other builds running:
+
+| Build | A second of audio | A 64-sample block (1.33 ms of audio) | A 60 fps frame's worth (800 samples) |
+|---|---|---|---|
+| Release, quiet (2026-10-11) | **2.38 ms** (2.35–2.40; 0.24% of one core) | 3.18 µs (3.13–3.20) | 0.040 ms |
+| Release, the platform's maths instead of `libm`'s | 2.24–2.31 ms | 3.0–3.1 µs | 0.04 ms |
+| Test profile (engine crates at opt-level 1) | 3.0–3.1 ms | 4.0–4.1 µs | 0.05 ms |
+
+At 60 fps (16.7 ms a frame) a voice needs 0.04 ms of the audio thread for each frame's worth of
+sound, and it runs off the game thread, so it costs the frame rate nothing measurable. Taking every sine, logarithm and power from `libm` so
+that a render is the same bytes on every platform costs about 4%. The test holds a release build
+to 10 ms a second and the test profile to 50 ms; the 20 ms the book used to give, and the "under
+a millisecond" of the test's old comment (a simpler five-node graph), are replaced by these.
+
+## The GPU toolbelt (Phase 57i)
+
+Each Phase 57 task's time on the CPU and on the GPU, measured again 2026-10-11 on Windows 11 with a
+Ryzen 5 7600 (the engine's pool of 11 workers) and an RTX 4070 (driver 617.14), **on a quiet
+machine**, from the release-profile tests that hold each GPU path to the CPU, run with
+`--include-ignored --nocapture --test-threads=1` three times on Vulkan and three times on
+Direct3D 12 (DXC 1.9, `WGPU_DX12_COMPILER=dxc`). Each figure is the median of the three runs, the
+range in brackets. The CPU column is the Vulkan runs' (the D3D12 runs' CPU halves agree within
+their ranges). These are tool times, not frame costs, so they are given in milliseconds only. GPU
+times include uploads and read-backs and exclude building a kernel the first time in a process
+(seconds for the exact-arithmetic kernels, about a minute for the block encoders on D3D12 with
+DXC). They replace the busy-machine table of 2026-10-10, whose CPU columns were ranges up to 2×
+wide.
+
+```bash
+cargo test --release -p ackee_asset --test gpu_tools --test gpu_sky --test gpu_micromap -- \
+    --include-ignored --nocapture --test-threads=1
+cargo test --release -p ackee_bake --test sky_exposure_gpu --test mesh_maps -- --include-ignored --nocapture --test-threads=1
+cargo test --release -p ackee_terragen --test whole_terrain_gpu -- --nocapture --test-threads=1
+cargo test --release -p ackee_editor_core --test terrain_dabs_gpu -- --nocapture
+cargo test --release -p ackee_nav --test gpu -- --include-ignored --nocapture --test-threads=1
+# D3D12: WGPU_BACKEND=dx12 WGPU_DX12_COMPILER=dxc, with DXC's dxcompiler.dll on the PATH
+```
+
+| Task (test) | Input | CPU | GPU, Vulkan | GPU, D3D12 (DXC) | Promise |
+|---|---|---:|---:|---:|---|
+| BC7 (`gpu_tools`) | `nebula.png`, 320 × 180, every level | 402 ms (401–410) | 39 ms (39–43) | 48 ms (48–49) | 45 dB |
+| BC6H (`gpu_tools`) | `studio.hdr`, 1024 × 512 | 925 ms (912–946) | 32 ms (30–33) | 50 ms (49–52) | 45 dB |
+| BC5 (`gpu_tools`) | a 1024² normal map (`character_normal.png`) | 20 ms (19–22) | 10 ms (8–12) | 13 ms (11–14) | 45 dB |
+| GGX prefilter (`gpu_sky`) | 128 a face, 5 mips, 128 samples (a clear sky) | 317 ms (315–331) | 4.7 ms (4.5–5.6) | 4.6 ms (4.5–5.3) | 1e-4 |
+| An HDRI's sun and lux (`gpu_sky`) | 8192 × 4096 | 1,526 ms (1,356–1,699) | 158 ms (152–167) | 120 ms (119–130) | 0.05° |
+| The same (`gpu_sky`, ignored test) | 16384 × 8192 | not run (4 GB more) | 3,167 ms (2,595–3,695) | 1,571 ms (1,491–1,789) | — |
+| Sky exposure (`sky_exposure_gpu`) | 1 km of hills, 33.5 million rays | 1,328 ms (1,311–1,530) | 691 ms (652–695) | 608 ms (604–632) | same bytes |
+| Navmesh rasterization (`ackee_nav` `gpu`) | 384 m terrain, 729 tiles | 58 ms (57–60) | 433 ms (341–440) | 137 ms (134–137) | same bytes |
+| Navmesh bake, rasterizing on the GPU | 4 × 4 km, 4,096 tiles | 5,762 ms (5,617–6,292) | 6,536 ms (6,518–7,040) | 6,106 ms (5,951–6,250) | same bytes |
+| Opacity micromaps (`gpu_micromap`) | 200,000 leaves, 7.6 million micro-triangles | 3,232 ms (3,230–3,559) | 769 ms (736–823) | 815 ms (790–816) | same bytes |
+| Maps from a mesh (`mesh_maps`) | 2048 × 1024, 147,456 triangles, 64 AO rays | 15,179 ms (14,798–15,507) | 791 ms (775–837) | 798 ms (780–828) | 0.5° |
+| Generator graph, whole terrain (`whole_terrain_gpu`) | the highlands, 2049² samples | 1,787 ms (1,783–1,996) | 900 ms (851–914) | 923 ms (922–944) | 1/256 |
+| Terrain stack rebuild, generator on the GPU | the highlands, 64 tiles | 5,743 ms (5,711–6,004) | 4,861 ms (4,837–4,872) | 4,910 ms (4,867–4,928) | 1/256 |
+| Terrain dabs (`terrain_dabs_gpu`) | 200 dabs | 2.3 ms (2.2–2.5) | 58 ms (55–389) | 545 ms (466–1,520) | same heights |
+
+- **Where the GPU wins:** block compression (10–30×; BC5's small map 2×), the sky's prefilter
+  (about 65×) and HDRI measuring (10–13×), mesh maps (about 19×), micromaps (4×) and sky exposure
+  (about 2×). `auto` takes the paths that give the same bytes (mips, sky exposure, micromaps);
+  `--gpu` takes the rest.
+- **Where it does not:** the navmesh's exact rasterization (7× slower than the pool on Vulkan, 2×
+  on D3D12, and no faster on a 4 km terrain) and single terrain dabs (a round trip each); both
+  stay on the CPU unless asked. The whole highlands build is mostly splines, rules and scatter,
+  which stay on the CPU, so the GPU takes 15% off it.
+- **The quiet machine changed the CPU columns most:** the busy runs' CPU figures were up to twice
+  these (the highlands' generator 7.6–15.0 s against 1.8 s), so the GPU's lead is smaller than the
+  2026-10-10 table showed for the terrain tasks and about the same for the rest.
+- D3D12 now has a figure for every task, the 16K HDRI, the highlands and the dabs included.
+- **Not measured:** an AMD and an Intel GPU (this machine has neither), and Downlevel-only
+  machines, where every task is the CPU's by construction (no device of the Full tier).
+
+## The harbour at 1080p and 4K (Phase 52)
+
+Target, as the roadmap writes it: "the harbour renders in budget at 1080p on the reference GPU",
+the budget being a 16.67 ms (60 fps) frame. Measured 2026-10-11 on the reference machine (Windows
+11, Ryzen 5 7600, RTX 4070 with driver 617.14, Vulkan, release build) **on a quiet machine**:
+nothing else running, no build in progress, and the GPU idle (`nvidia-smi`) before every run. Three
+runs of each line, 720 frames of the swim replay with the first 360 left out (the storm is in from
+frame 60, so the timed frames are the sea raised and the sailor swimming); each figure is the
+median of the three runs', with their range. The GPU passes are from one more run of each with
+`--profile`.
+
+```bash
+target/release/ackee_player --module target/release/harbour_rust.dll \
+    --scene samples/harbour_assets/level.ron --input samples/harbour_assets/input.ron \
+    --replay samples/harbour_assets/replays/swim.ron --mute --no-hot-reload \
+    --headless-size 1920x1080 --frames 720 --frame-times 360 --screenshot harbour.png
+```
+
+| Resolution | Mean | Median | 99th percentile | GPU total (median) | Forward / water / fog |
+|---|---|---|---|---|---|
+| 1920×1080 | 4.69 ms (213 fps; 4.60–4.71) | **3.58 ms (279 fps;** 3.50–3.58) | 8.88 ms (113 fps; 8.60–9.28) | 2.12 ms | 0.72 / 0.37 / 0.42 ms |
+| 3840×2160 | 8.65 ms (116 fps; 8.62–8.71) | **7.60 ms (132 fps;** 7.60–7.72) | 12.61 ms (79 fps; 12.45–12.63) | 6.08 ms | 2.65 / 1.30 / 0.42 ms |
+
+**In budget at 1080p, with a wide margin**: the median is a fifth of the 16.67 ms frame and the
+99th percentile half of it, and 4K is in budget too. The frame is the CPU's: the GPU's whole
+frame is 2.1 ms at 1080p, and the mean sits a millisecond above the median because a minority of
+frames are slower on the CPU (the 99th percentile; not profiled further here). The water
+pass (the ocean's displacement and shading, the river and the wake) is 0.37 ms at 1080p and
+1.30 ms at 4K.
+
+## The storm after sky events (Phase 53)
+
+Target, as the roadmap writes it: "a storm at 1080p stays inside the budget `docs/perf.md` sets for
+the current one", which is the Phase 21 budget above: the frame at most 16.6 ms, weather's share at
+most 5 ms (clouds 2 ms, precipitation 1 ms, surface state 0.5 ms). The run is the Phase 21 one
+unchanged (the settled storm, frame 660, timed over frames 511-660 with the profiler recording), on
+the seasons sample as Phase 53 left it: a second map region, the squall line crossing the island,
+storm cells and sky events. Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600,
+RTX 4070 with driver 617.14, Vulkan, release build) **on a quiet machine**: nothing else running,
+no build in progress, and the GPU idle (`nvidia-smi`) before every run. Three runs; each figure is
+the median of the three runs', with their range.
+
+| | Phase 21 (2026-09-22) | Phase 53 (2026-10-11) | Budget | Verdict |
+|---|---:|---:|---:|---|
+| frame, mean | 9.64 ms | **10.86 ms (92 fps;** 10.85–11.28) | 16.6 ms | met |
+| frame, median | 8.64 ms | 10.02 ms (100 fps; 9.91–10.32) | | |
+| frame, 99th percentile | 13.94 ms | **15.59 ms (64 fps;** 15.28–16.35) | 16.6 ms | met, by 0.25 ms in the worst run |
+| worst frame | 14.68 ms | 16.03 ms (15.86–21.86) | | one run's worst frame over |
+| GPU total (median) | 4.02 ms | 4.03 ms (4.03–4.06) | | |
+| clouds (march 0.734, shadow map 0.050) | 0.789 ms | **0.784 ms** | 2 ms | met |
+| precipitation (compute 0.018, draw 0.138) | 0.155 ms | **0.156 ms** | 1 ms | met |
+| rain occlusion | 0.000 ms | 0.001 ms | | |
+| surface state, inside the forward pass | at most 0.093 ms | at most 0.093 ms (the same bound) | 0.5 ms | met |
+| weather, all of it | at most 1.04 ms | **at most 1.03 ms** | 5 ms | met |
+
+- **Phase 53 costs the GPU nothing in this storm**: every weather pass is within a few hundredths
+  of a millisecond of Phase 21's, and the GPU's frame is the same 4.0 ms.
+- **The frame is 1.2 ms dearer on the CPU**, and it is mostly the surface state: its fixed-tick
+  system took 0.35 ms a frame in Phase 21 and takes **0.92 ms** (0.91–0.97) now; Phase 53's
+  sampling of the ground and the weather per cell (for the second region) is the likely change,
+  not profiled further here. (Profiled and made cheaper 2026-10-12: below.) Lightning's schedule is 0.022–0.027 ms,
+  the weather field (`weather_map`) 0.006 ms and the wind field 0.005 ms.
+- **The 99th percentile is close to the line**: 15.28–16.35 ms against 16.6 ms, where Phase 21
+  had 2.7 ms to spare. One run's single worst frame (21.86 ms) was over it. The budget holds;
+  another CPU millisecond in the storm's frames would break it at the tail.
+- The storm is the CPU's frame, as it was in Phase 21: the GPU's 4.0 ms against a 10.9 ms frame.
+
+### The surface state made cheaper (2026-10-12)
+
+The same run (the settled storm, frame 660, timed over frames 511-660 with the profiler
+recording), before and after the change below. Measured 2026-10-12 on the reference machine
+(Windows 11, Ryzen 5 7600, RTX 4070 with driver 617.14, Vulkan, release build) **on a quiet
+machine**: no build or benchmark running (checked before every run) and the GPU idle. Three runs
+of each; each figure is the median of the three runs', with their range. The scopes are the
+profiler's, per frame over the timed frames.
+
+| | Before (ecf0e8a2) | After | Budget |
+|---|---:|---:|---:|
+| frame, mean | 10.40 ms (96 fps; 10.40–10.66) | **9.19 ms (109 fps;** 9.14–9.24) | 16.6 ms |
+| frame, median | 9.47 ms (106 fps; 9.46–9.74) | 9.08 ms (110 fps; 9.03–9.14) | |
+| frame, 99th percentile | 15.40 ms (65 fps; 14.57–16.52) | **10.76 ms (93 fps;** 10.65–11.00) | 16.6 ms |
+| worst frame | 16.11 ms (62 fps; 15.76–16.71) | 11.23 ms (89 fps; 11.23–12.05) | |
+| the CPU's `frame` scope, mean | 6.11 ms (6.10–6.32) | 4.90 ms (4.86–4.95) | |
+| `surface state` (the fixed-tick system) | 0.918 ms (0.905–0.919) | **0.641 ms** (0.636–0.654) | |
+| `terrain foliage`, which packs the surface image every fourth frame | 1.025 ms (1.008–1.047) | **0.144 ms** (0.143–0.147) | |
+| ... on a frame that packs | 4.6 ms (4.6–6.1) | 0.58 ms (0.58–0.60) | |
+| GPU forward pass | 1.10 ms | 1.10 ms | |
+
+**Where the time was.** Profiled with scopes added for the purpose and not kept (one run each):
+
+- **The tick, 0.93 ms**: re-reading a band of the window (16 rows, 4,096 cells: the terrain, the
+  sky-exposure map and the water under each, then the weather field at the ground's height)
+  0.59 ms, and stepping all 65,536 cells 0.33 ms. Phase 21's 0.35 ms was the same two things
+  before the cells read their height and their water (Phase 52d), sampled the weather field (Phase
+  53, 0.14 ms of the band) and worked out their own rates from it every tick (Phase 53, about a
+  tenth of a millisecond of the step).
+- **The pack, about 4 ms every fourth frame** on the main thread, inside `terrain foliage`: the
+  256-square image 2.5 ms (six bilinear samples a texel, each finding its four cells again), the
+  exposure plane 0.65 ms (a seventh), and `SurfaceGrid::hash` 0.72 ms -- an FNV over a megabyte of
+  planes, asked for only as the version that tells the renderer whether to upload. That was most of the
+  99th percentile: a quarter of the frames carry it.
+
+**What changed**, none of it a change to a single bit of the state:
+
+- Each cell's rates are worked out when its weather is sampled (its band, or the window taking it
+  in) and kept beside it, rather than for all 65,536 cells every tick (step 0.33 → 0.22 ms).
+- The ground probe finds each terrain's stream once a tick rather than once a cell, reads the
+  height and the normal from one lookup of the terrain cell (`TerrainQuery::height_and_normal_at`)
+  rather than two, and `ground_water` walks a lake's or a river's edge once rather than twice
+  (`edge`, then `contains`, which walked it again) (band 0.59 → 0.44 ms).
+- The pack works out each texel's four cells and weights once and reads every plane through them,
+  makes the exposure plane in the same walk (`SurfaceGrid::pack_with_exposure`), and does its rows
+  in bands across the engine's threads. The version the renderer compares is no longer the hash
+  (which stays what the report carries) but the last pack's where the new image is byte for byte
+  the last one -- so a still scene in settled weather still uploads nothing -- and otherwise a
+  counter the grid draws afresh whenever a tick, a track or a rebase may have changed it
+  (`SurfaceGrid::version`) (pack frame 4.6 → 0.58 ms).
+- The window moves its planes in place when the camera crosses a cell, where it allocated ten new
+  ones (3.4 MB) each time. The settled storm's camera does not cross one in the timed frames, so
+  this is not in the numbers above; it is a hitch taken out of walking.
+
+**The same results:** the seasons report of a 1800- and a 2400-frame simulated run (`ackee_player
+--simulate --report`) is byte-identical before and after, the storm's screenshot at frame 660 is
+byte-identical in every run, and `the_pack_is_the_bytes_the_per_sample_pack_made` and
+`shifting_in_place_is_shifting_into_a_new_plane` (`surface.rs`) hold the new pack and the new
+shift to the code they replaced.
+
+**The 21.9 ms frame.** In all seven runs of the build before the change (the three above and four
+more, looking for it) **frame 569** is the worst CPU frame or, once, the second worst: 11.1-12.4
+ms of CPU, where the runs' worst frames end to end were 15.4-17.1 ms. It is the timed window's first lightning strike, whose bolt costs `lightning` 1.8-2.2
+ms -- nearly all of it the renderer's upload of the bolt's mesh (`upload_mesh`, which also grows
+the bolt pool on its first use) -- landing on a frame that packs the surface image (4 ms) and
+ticks the grid (1-1.4 ms). It is not a shader compile or a GPU hitch: the GPU's passes add up to
+4.0-4.7 ms on every timed frame, that one included. The 21.86 ms of 2026-10-11 did not come back
+in seven runs; it is most likely the same frame with a slower pack (one pack in these runs took
+6.1 ms) or the OS taking the main thread. After the change frame 569 is still each run's worst CPU frame,
+at 6.9-7.7 ms, and the worst frame end to end is 11.2-12.1 ms; and what is left of it is the bolt's upload: uploading the
+pool's meshes when the weather is inserted, rather than on the first strike, would take that
+off the frame too.
+
+## A 1,000 × 1,000 tilemap (Phase 58a)
+
+Target, as the roadmap writes it: "a 1,000 × 1,000 map draws in budget", the budget being a 16.67
+ms (60 fps) frame. Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070
+with driver 617.14, Vulkan, release build) **on a quiet machine**: nothing else running, no build
+in progress, and the GPU idle (`nvidia-smi`) before every run. `examples/tilemap_bench.rs` (new)
+spawns a scene of its own through the engine's loader: a 2D camera and a tilemap of the
+platformer's tile set, whose one layer it fills with a million seeded tiles (none animated) in 32 ×
+32 chunks; each frame pans the camera along the map's diagonal (a screen's width every hundred
+frames, so the chunks on screen change), runs `update_2d` and renders headless, waiting for the
+GPU. 600 frames after 60 of warm-up; three runs of each line, the median of the runs' figures and
+their range.
+
+```bash
+cargo run --release -p ackee_engine --example tilemap_bench
+cargo run --release -p ackee_engine --example tilemap_bench -- --width 3840 --height 2160
+cargo run --release -p ackee_engine --example tilemap_bench -- --pixels-per-tile 4
+cargo run --release -p ackee_engine --example tilemap_bench -- --downlevel
+```
+
+| View | Tiles on screen | Tier | Mean | Median | 99th percentile | GPU forward |
+|---|---:|---|---|---|---|---:|
+| 1080p, 16 px a tile (ADR 0093's screen) | 120 × 68 (about 8,200) | Full | 1.88 ms (531 fps; 1.81–1.94) | **1.82 ms (549 fps;** 1.77–1.87) | 2.71 ms (370 fps; 2.56–2.98) | 0.052 ms |
+| the same | | Downlevel | 1.82 ms (549 fps; 1.77–1.84) | **1.75 ms (571 fps;** 1.71–1.78) | 2.72 ms (368 fps; 2.58–2.76) | 0.052 ms |
+| 4K, 16 px a tile | 240 × 135 (about 32,400) | Full | 5.37 ms (186 fps; 5.25–5.51) | **5.32 ms (188 fps;** 5.19–5.43) | 6.38 ms (157 fps; 6.23–6.82) | 0.24 ms |
+| 1080p, 4 px a tile, zoomed out | 480 × 270 (about 130,000) | Full | 16.81 ms (59 fps; 16.45–17.12) | **16.72 ms (60 fps;** 16.29–17.05) | 19.01 ms (53 fps; 18.38–19.33) | 0.17 ms |
+| A one-tile map, for the frame without tiles | 1 | Full | 0.49 ms (2,037 fps) | 0.48 ms (2,092 fps) | 0.77 ms | 0.008 ms |
+
+| Building the map's drawing (`update_2d` with the map changed) | Median | Range |
+|---|---:|---:|
+| The whole million tiles, once | 30.4 ms | 30.0–37.0 ms |
+| Again, five times a run (the median of each run's median) | 32.9 ms | 32.0–40.9 ms |
+
+- **In budget at a game's zoom**: 1.8 ms (549 fps) at 1080p and 5.3 ms (188 fps) at 4K, on both
+  tiers. The GPU's part is a twentieth of a millisecond; the rest is the CPU turning the visible
+  chunks into sprites and batching them, 0.13–0.16 µs a visible tile.
+- **Not in budget zoomed out** (as first measured): at 4 px a tile, 130,000 tiles on screen, the
+  median is the 16.67 ms frame and the 99th percentile 2.3 ms over it, all of it the CPU's
+  sprite expansion. ADR 0093 named this as the point at which an instanced chunk pipeline
+  would pay. In budget since 2026-10-12 without one; see below.
+- **A changed map is drawn again whole** (as first measured): painting one tile, or an animated
+  tile turning a frame, makes `update_2d` rebuild the drawing of all million tiles, 30–33 ms, a
+  dropped frame each time. Fixed 2026-10-12; see below.
+
+### Drawing only what changed (2026-10-12)
+
+The drawing now keeps what each chunk was built from (`TilemapDrawCache`, a component beside
+the `TilemapRender`), and `Tilemap2d::redraw` brings it up to date:
+
+- a map marked `dirty` compares every chunk's cells with what it was drawn from and builds again
+  only the chunks that differ (new chunks built, erased ones dropped);
+- `Tilemap2d::touch(layer, from, to)` names the cells that changed, and only their chunks are
+  looked at; the script API's `tile_set` and `tile_paint_terrain` touch the cell (and its
+  neighbours, for the rule-aware eraser and terrain painting) instead of marking the map dirty;
+- an animated tile's turn rewrites only the regions of the quads that show it: each chunk keeps
+  its animated quads, and no chunk is built;
+- a whole build looks each tile's region up in a table by tile instead of in the tile set's map,
+  so it is 2.6 times faster too (31.3 ms to 11.9 ms).
+
+The collision outline is rebuilt when cells change, as before, so 2D physics and the parity
+reports see the same chains at the same times. For the zoomed-out view, three cheap changes in
+the per-frame expansion, none of them a new pipeline: the visible chunks are found first and the
+sprite list grows once for all their tiles; a tile's matrix is the model matrix's first three
+columns, worked out once, and the last column per tile (the same bits as the full product); and
+the sprite vertices are built into the last frame's memory, a sprite's four corners transformed
+once each rather than six times. The output is unchanged: the same sprites in the same order, the
+same vertices and batches (tests compare the redrawn drawing with one built from scratch after
+paints, erases, fills, new layers and animation turns, and the tile matrices bit for bit), and
+the `platformer` parity row's reports are byte-identical before and after.
+
+Measured on the reference machine as above (RTX 4070, Vulkan, Full tier, release), **on a quiet
+machine**: before every run no `cargo`, `rustc` or other benchmark was running and the GPU was
+idle (`nvidia-smi`). The old build's figures are from three runs alternated with an intermediate
+build's; the new build's from three runs of its own straight after, in the same conditions.
+The median of the runs' figures, and their range. `examples/tilemap_bench.rs` gained `--mode`:
+`paint` paints one tile near the screen's centre every frame and marks the map `dirty`,
+`paint-touch` touches the cell instead (as scripts paint), and `animated` makes one cell in
+sixteen the platformer's coin (about 62,500 animated tiles, 8 frames a second on a 60 Hz clock).
+
+| View | Mode | Before: median | Before: 99th | After: median | After: 99th |
+|---|---|---|---|---|---|
+| 1080p, 16 px a tile | still | 1.81 ms (552 fps; 1.79–1.84) | 2.67 ms (375 fps) | **1.53 ms (654 fps;** 1.51–1.55) | 2.03 ms (493 fps) |
+| 4K, 16 px a tile | still | 5.31 ms (188 fps; 5.28–5.99) | 6.29 ms (159 fps) | **3.89 ms (257 fps;** 3.87–3.92) | 4.91 ms (204 fps) |
+| 1080p, 4 px a tile (130,000 tiles) | still | 17.71 ms (56 fps; 17.53–18.19) | 21.97 ms (46 fps) | **10.34 ms (97 fps;** 10.29–10.45) | **11.74 ms (85 fps)** |
+| 1080p, 16 px a tile | paint, `dirty` | 29.97 ms (33 fps; 29.10–31.20) | 35.86 ms (28 fps) | **1.62 ms (617 fps;** 1.59–1.66) | 2.11 ms (474 fps) |
+| 4K, 16 px a tile | paint, `dirty` | 37.80 ms (26 fps; 34.32–38.43) | 45.15 ms (22 fps) | **4.20 ms (238 fps;** 4.15–4.25) | 5.25 ms (190 fps) |
+| 1080p, 16 px a tile | paint, touched | (as `dirty`) | | **1.51 ms (662 fps;** 1.49–1.51) | 2.03 ms (493 fps) |
+| 4K, 16 px a tile | paint, touched | (as `dirty`) | | **3.89 ms (257 fps;** 3.87–3.89) | 4.85 ms (206 fps) |
+| 1080p, 16 px a tile | animated | 2.03 ms (493 fps; 1.99–2.08) | 36.06 ms (28 fps) | **1.50 ms (667 fps;** 1.49–1.54) | 2.19 ms (457 fps) |
+| 4K, 16 px a tile | animated | 5.47 ms (183 fps; 5.46–5.52) | 39.98 ms (25 fps) | **3.96 ms (253 fps;** 3.95–4.01) | 5.16 ms (194 fps) |
+
+| Bringing the drawing up to date (`update_2d`, 1,000 × 1,000 map) | Before | After |
+|---|---:|---:|
+| The whole map, the first time | 31.3 ms | 11.9 ms |
+| The whole map again, the cache gone | 32.5 ms | 13.7 ms |
+| Marked `dirty` with nothing changed (every chunk compared) | 32.5 ms | 0.07–0.15 ms |
+| One tile painted and touched | 32.5 ms (as `dirty`) | 0.005 ms |
+
+- **A painted tile is no longer a dropped frame**: 99th percentiles of 2.1 ms (474 fps) at
+  1080p and 5.3 ms (190 fps) at 4K while a tile is painted every frame, against 36 ms and 45 ms.
+  Touching the cell saves the 0.07–0.15 ms of comparing every chunk.
+- **Animated tiles cost nothing measurable**: the old build's median hid a 30 ms rebuild 8
+  times a second (99th percentile 36 ms, 28 fps); now a turn rewrites about 62,500 quads' regions
+  and the 99th percentile is 2.2 ms (457 fps).
+- **In budget zoomed out**: 10.3 ms median (97 fps) and 11.7 ms at the 99th percentile (85 fps)
+  at 4 px a tile, 4.9 ms under the 16.67 ms frame at the tail. The CPU's `render extract` (the
+  culling and expansion) went from 7.7 ms to 2.7 ms and `render objects` (sorting the sprites,
+  building and uploading their vertices) from 7.9 ms to 6.5 ms. The old build measured 17.7 ms
+  here today against 16.7 ms on 2026-10-11, the same build on the same machine: the spread
+  between days on this view is about a millisecond.
+- **The ordinary view gained too**: 1.53 ms (654 fps) at 1080p and 3.89 ms (257 fps) at 4K,
+  against 1.81 ms and 5.31 ms.

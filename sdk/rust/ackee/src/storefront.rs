@@ -8,16 +8,17 @@
 //! A test component (`#[ackee::test]`) reports with [`Context::test_fail`], [`Context::check`]
 //! and [`Context::test_pass`].
 //!
-//! DLC (ABI 1.44, Phase 44f): [`Context::dlc_owned`], [`Context::open_store`] and
+//! DLC (ABI 1.50, Phase 44f): [`Context::dlc_owned`], [`Context::open_store`] and
 //! [`Context::take_dlc_installed`]. Without a store (`ackee run`, tests) nothing is owned,
 //! unless `ACKEE_FAKE_DLC=<id>,<id>` names it.
 //!
 //! On an engine older than 1.30 every call does nothing and answers `false` or `None`, and on
-//! one older than 1.44 the DLC calls do.
+//! one older than 1.50 the DLC calls do.
 
 use ackee_script_api::*;
 
 use crate::Context;
+use crate::text::read_text;
 
 impl Context<'_> {
     /// Whether the host has the ABI 1.30 calls.
@@ -155,7 +156,7 @@ impl Context<'_> {
         self.has_storefront() && unsafe { (self.api().net_join_relay)(self.raw.host) } == ACKEE_OK
     }
 
-    /// Whether the host has the ABI 1.44 DLC calls.
+    /// Whether the host has the ABI 1.50 DLC calls.
     pub fn has_dlc(&self) -> bool {
         self.api().abi_minor >= ACKEE_DLC_MINOR
     }
@@ -212,5 +213,44 @@ impl Context<'_> {
             // SAFETY: a plain call.
             unsafe { (self.api().test_pass)(self.raw.host) };
         }
+    }
+}
+
+impl Context<'_> {
+    /// Whether the engine says why the store is off (ABI 1.49).
+    pub fn has_services_reason(&self) -> bool {
+        self.api().abi_minor >= ACKEE_SERVICES_REASON_MINOR
+    }
+
+    /// Why the store's services (Steam, or any other) are off, for a menu to show; `None` when
+    /// they are on, and on an older engine.
+    pub fn platform_services_reason(&self) -> Option<String> {
+        if !self.has_services_reason() {
+            return None;
+        }
+        let reason = read_text(|buffer| {
+            // SAFETY: `buffer` is writable for its length.
+            unsafe {
+                (self.api().platform_services_reason)(
+                    self.raw.host,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            }
+        });
+        (!reason.is_empty()).then_some(reason)
+    }
+
+    /// Whether the engine deletes save slots (ABI 1.49).
+    pub fn has_save_delete(&self) -> bool {
+        self.api().abi_minor >= ACKEE_SAVE_DELETE_MINOR
+    }
+
+    /// Deletes a save slot, its backup and its copy in the store's cloud storage, at once.
+    /// Whether there was anything to delete; false on an older engine.
+    pub fn delete_save(&mut self, slot: &str) -> bool {
+        // SAFETY: `slot` is valid for its length.
+        self.has_save_delete()
+            && unsafe { (self.api().save_delete)(self.raw.host, slot.as_ptr().cast(), slot.len()) }
     }
 }

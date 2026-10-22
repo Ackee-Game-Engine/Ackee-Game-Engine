@@ -1,0 +1,16 @@
+[package]
+name = "ackee_crowd"
+description = "Crowds (Phase 67): agents as plain data with distance bands of detail, reciprocal velocity obstacles for local avoidance and flow fields for many agents sharing a goal, stepped in parallel to the same bits at any thread count."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true

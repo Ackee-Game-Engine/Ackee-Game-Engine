@@ -167,6 +167,17 @@ pub fn shift_world(world: &mut World, delta: Vec3) {
     if let Some(grid) = world.resource_mut::<crate::surface::SurfaceGrid>() {
         grid.shift_origin(delta);
     }
+    // The navigation meshes, and the paths agents are walking on them.
+    if let Some(nav) = world.resource_mut::<ackee_nav::NavWorld>() {
+        nav.shift_origin(delta);
+    }
+    ackee_script_host::shift_latent_moves(world, delta);
+    if let Some(debug) = world.resource_mut::<crate::navigation::NavDebugDraw>()
+        && let Some((from, to)) = &mut debug.path
+    {
+        *from -= delta;
+        *to -= delta;
+    }
     crate::terrain_foliage::regrow_everywhere(world);
     if let Some(origin) = world.resource_mut::<WorldOrigin>() {
         origin.offset[0] += f64::from(delta.x);

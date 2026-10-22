@@ -1,0 +1,13 @@
+// The sun's lens flare (Phase 63a): a soft glow, a faint halo and three ghosts.
+(
+    intensity: 0.6,
+    glow_size: 0.06,
+    halo_radius: 0.3,
+    halo_width: 0.015,
+    halo_color: (0.7, 0.8, 1.0),
+    ghosts: [
+        (offset: 0.7, size: 0.025, color: (0.9, 0.7, 0.4), softness: 0.5),
+        (offset: 1.4, size: 0.05, color: (0.4, 0.6, 0.9), softness: 0.8),
+        (offset: 1.9, size: 0.03, color: (0.6, 0.9, 0.6), softness: 0.4),
+    ],
+)

@@ -271,7 +271,7 @@ builds.
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
 | `ACKEE_LOG` | What the engine, the player, the editor and `ackee mcp` log, in `tracing`'s filter syntax: `debug`, or `warn,ackee_render=debug` for one crate in detail (default: `info`). `RUST_LOG` is read when `ACKEE_LOG` is not set; a filter that does not parse is reported and ignored |
 | `ACKEE_STEAM_DIR` | Where `ackee package` takes the Steam shim (`ackee_steam.dll`, `libackee_steam.so`) from for a game with a Steam app id (default: beside `ackee`) |
-| `STEAMWORKS_SDK` | Valve's Steamworks SDK (the folder with `public/steam/steam_api.h`): `cargo build -p ackee_steam` builds the shim against it, and `ackee package` takes Valve's library from its `redistributable_bin` |
+| `STEAMWORKS_SDK` | Valve's Steamworks SDK (the folder with `public/steam/steam_api.h`): `cargo build -p ackee_steam` builds the shim against it, and `ackee package` takes Valve's library from its `redistributable_bin` when it is not beside the shim |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
 | `ACKEE_THREADS` | Engine worker threads, overriding `[engine] threads` in `ackee.toml` (default: available parallelism minus one). `ACKEE_THREADS=1` runs the engine single-threaded, which is what parity and determinism compare against |

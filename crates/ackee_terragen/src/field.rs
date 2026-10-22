@@ -5,6 +5,83 @@
 //! of samples (`origin`), so a node that depends on position gives the same value at a sample
 //! however the terrain is cut into regions.
 
+/// A rectangle of a terrain's samples in its grid: `[x, x + width) × [z, z + height)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rect {
+    pub x: i64,
+    pub z: i64,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Rect {
+    pub fn new(x: i64, z: i64, width: usize, height: usize) -> Self {
+        Self {
+            x,
+            z,
+            width,
+            height,
+        }
+    }
+
+    /// Tile `(x, z)`'s 257 × 257 samples, its shared edges included.
+    pub fn tile(x: u32, z: u32) -> Self {
+        let cell = ackee_terrain::CELL_RESOLUTION;
+        let n = ackee_terrain::VERTEX_RESOLUTION as usize;
+        Self::new(i64::from(x * cell), i64::from(z * cell), n, n)
+    }
+
+    /// Every sample of a terrain of `tiles` tiles.
+    pub fn terrain(tiles: (u32, u32)) -> Self {
+        let cell = ackee_terrain::CELL_RESOLUTION;
+        Self::new(
+            0,
+            0,
+            (tiles.0 * cell) as usize + 1,
+            (tiles.1 * cell) as usize + 1,
+        )
+    }
+
+    /// Grown by `by` samples on every side.
+    pub fn grow(self, by: usize) -> Self {
+        let b = by as i64;
+        Self::new(
+            self.x - b,
+            self.z - b,
+            self.width + 2 * by,
+            self.height + 2 * by,
+        )
+    }
+
+    /// The part inside `other` (empty when they do not meet).
+    pub fn intersect(self, other: Rect) -> Self {
+        let x0 = self.x.max(other.x);
+        let z0 = self.z.max(other.z);
+        let x1 = self.end_x().min(other.end_x());
+        let z1 = self.end_z().min(other.end_z());
+        Self::new(x0, z0, (x1 - x0).max(0) as usize, (z1 - z0).max(0) as usize)
+    }
+
+    pub fn end_x(self) -> i64 {
+        self.x + self.width as i64
+    }
+
+    pub fn end_z(self) -> i64 {
+        self.z + self.height as i64
+    }
+
+    pub fn contains(self, other: Rect) -> bool {
+        other.x >= self.x
+            && other.z >= self.z
+            && other.end_x() <= self.end_x()
+            && other.end_z() <= self.end_z()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
 /// A grid of floats, row by row along +X, rows along +Z.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
@@ -45,6 +122,34 @@ impl Field {
             height,
             data,
         }
+    }
+
+    /// A field of `value` over a rectangle.
+    pub fn over(rect: Rect, value: f32) -> Self {
+        Self::new((rect.x, rect.z), rect.width, rect.height, value)
+    }
+
+    /// The samples it covers.
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.origin.0, self.origin.1, self.width, self.height)
+    }
+
+    /// The part over `rect` (in the terrain's grid), which it must cover.
+    pub fn window(&self, rect: Rect) -> Field {
+        assert!(
+            self.rect().contains(rect),
+            "a field over {:?} has no {rect:?}",
+            self.rect()
+        );
+        if rect == self.rect() {
+            return self.clone();
+        }
+        self.crop(
+            (rect.x - self.origin.0) as usize,
+            (rect.z - self.origin.1) as usize,
+            rect.width,
+            rect.height,
+        )
     }
 
     pub fn same_shape(&self, value: f32) -> Self {

@@ -90,7 +90,7 @@ impl ReverbSettings {
         let feedback = if decay_seconds <= 0.0 {
             0.0
         } else {
-            10f32.powf(-3.0 * mean_comb_seconds() / decay_seconds)
+            libm::powf(10.0, -3.0 * mean_comb_seconds() / decay_seconds)
         };
         Self {
             mix,
@@ -108,7 +108,7 @@ impl ReverbSettings {
         if feedback <= 0.0 {
             return 0.0;
         }
-        -3.0 * mean_comb_seconds() / feedback.log10()
+        -3.0 * mean_comb_seconds() / libm::log10f(feedback)
     }
 
     /// Every parameter in its range, and a number that is not one read as the [`OFF`] value.

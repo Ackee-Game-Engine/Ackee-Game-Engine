@@ -366,7 +366,7 @@ flickers.
 
 ### Two keyframes of baked light, mixed on the CPU
 
-`Renderer::set_light_probes_blend(a, b, t)` closes [ADR 0018](0018-baked-lighting.md)'s "several
+`Renderer::set_light_probes_blend(a, b, t)` closes [ADR 0018](0018-baked-gi-and-ibl.md)'s "several
 volumes with blending". The mix is per probe **on the CPU on the way into the one volume the GPU
 holds**, rather than two volumes bound and mixed in the shader, for the reason this whole record
 keeps coming back to: the Downlevel tier has no sampled texture to bind a second volume with. A

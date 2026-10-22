@@ -141,6 +141,7 @@ impl Physics {
             .user_data(u128::from(terrain.to_bits()));
         let handle = self.world.insert_collider(collider, None);
         self.entity_by_collider.insert(handle, terrain);
+        self.fresh.push(handle);
         self.terrain_tiles.insert(
             (terrain, tile),
             TerrainTileRecord {
@@ -210,6 +211,7 @@ impl Physics {
             .user_data(u128::from(terrain.to_bits()));
         let handle = self.world.insert_collider(collider, None);
         self.entity_by_collider.insert(handle, terrain);
+        self.fresh.push(handle);
         if let Some(record) = self.terrain_tiles.get_mut(&(terrain, tile)) {
             record.trees = Some(handle);
         }

@@ -73,6 +73,11 @@ pub struct RenderProfile {
     /// Multiplies the sky image, for the skybox and its lighting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_intensity: Option<f32>,
+    /// How much of the sky image shows over a computed sky (Phase 50d), blended by weight like
+    /// any number: a volume or a weather preset that sets it to 0 fades the image into the
+    /// computed sky.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_sky_weight: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
     /// The camera's settings or a meter instead of the multiplier. `Some(None)` is an
@@ -163,6 +168,7 @@ impl RenderProfile {
         Self {
             sky: other.sky.clone().or_else(|| self.sky.clone()),
             sky_intensity: other.sky_intensity.or(self.sky_intensity),
+            image_sky_weight: other.image_sky_weight.or(self.image_sky_weight),
             exposure: other.exposure.or(self.exposure),
             exposure_mode: other.exposure_mode.or(self.exposure_mode),
             bloom_threshold: other.bloom_threshold.or(self.bloom_threshold),
@@ -195,6 +201,7 @@ impl RenderProfile {
         Self {
             sky: environment.skybox.clone(),
             sky_intensity: Some(environment.sky_intensity),
+            image_sky_weight: Some(environment.image_sky_weight),
             exposure: Some(environment.exposure),
             exposure_mode: Some(environment.exposure_mode),
             bloom_threshold: Some(environment.bloom_threshold),
@@ -224,6 +231,8 @@ pub struct RenderSettings {
     /// The sky in force: the scene's `skybox`, or a profile's `sky`.
     pub sky: Option<String>,
     pub sky_intensity: f32,
+    /// How much of the sky image shows over a computed sky (Phase 50d).
+    pub image_sky_weight: f32,
     pub exposure: f32,
     pub exposure_mode: Option<ExposureModeDesc>,
     pub bloom_threshold: f32,
@@ -268,6 +277,7 @@ impl RenderSettings {
         Self {
             sky: environment.skybox.clone(),
             sky_intensity: environment.sky_intensity,
+            image_sky_weight: environment.image_sky_weight,
             exposure: environment.exposure,
             exposure_mode: environment.exposure_mode,
             bloom_threshold: environment.bloom_threshold,
@@ -406,6 +416,10 @@ pub fn blend(base: &RenderSettings, volumes: &[BlendedVolume]) -> (RenderSetting
         if let Some(value) = p.sky_intensity {
             settings.sky_intensity = lerp(settings.sky_intensity, value, t);
             from("sky_intensity");
+        }
+        if let Some(value) = p.image_sky_weight {
+            settings.image_sky_weight = lerp(settings.image_sky_weight, value, t);
+            from("image_sky_weight");
         }
         if let Some(value) = p.exposure {
             settings.exposure = lerp(settings.exposure, value, t);

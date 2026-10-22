@@ -55,7 +55,6 @@ use ackee_net::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
 };
 use ackee_net::{Predict, wire::OWNER};
-use ackee_physics::PhysicsSnapshot;
 use ackee_physics::{Physics, RigidBody};
 use ackee_platform::{Input, InputMap};
 use ackee_reflect::{FieldFlags, PropertyValue};
@@ -66,6 +65,7 @@ use ackee_scene::{PrefabSource, Transform};
 use ackee_script_host::{EntityInputSource, ScriptHost};
 
 use crate::game::{GameAssets, attach_entity_tree, despawn_entity, finish_entity_refs};
+use crate::rollback::SimulationSnapshot;
 
 /// An entity spawned after the level loaded, and what a joining client needs to make it.
 #[derive(Debug, Clone)]
@@ -94,7 +94,7 @@ mod rpc;
 mod scenes;
 mod weather;
 
-pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST};
+pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST, Successor};
 
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 
@@ -252,7 +252,10 @@ pub struct ServerSession {
     /// The added scenes the clients were last told of (see the `scenes` module).
     scenes: scenes::ScenesSync,
     /// The seats last sent to clients for host migration (Phase 61b).
-    migration_sent: Vec<(u64, u64)>,
+    migration_sent: Vec<migration::PlannedSeat>,
+    /// After a migration: the stand-in peers holding the other clients' seats, with the id
+    /// each client had under the old host, which is what gameplay hears it rejoin from.
+    adopted: HashMap<PeerId, PeerId>,
     /// How this host carries on as a client if it is ever one again; kept from a migration.
     pub migration: Option<HostMigration>,
 }
@@ -287,9 +290,11 @@ impl ServerSession {
         self.kicked.contains(&peer)
     }
 
-    /// Whether `id` is a level entity (present when the server started).
+    /// Whether `id` is a level entity: present when the server started, or authored in a scene
+    /// added since, whose ids are derived as the level's are (Phase 43e). Clients have these from
+    /// their own load; they are never sent as spawns.
     pub fn is_level_entity(&self, id: NetId) -> bool {
-        self.level.contains(&id)
+        self.level.contains(&id) || !id.is_allocated()
     }
 
     /// The ids of entities spawned after the level loaded.
@@ -373,8 +378,13 @@ pub struct ClientSession {
     pub reconnect: Option<Reconnect>,
     /// How to carry on when a listen server's host leaves (Phase 61b).
     pub migration: Option<HostMigration>,
-    /// The listen server's clients and their token hashes, as it last said.
-    migration_plan: Vec<(u64, u64)>,
+    /// The listen server's clients, their token hashes and addresses, as it last said.
+    migration_plan: Vec<migration::PlannedSeat>,
+    /// Every seat a plan has named, by token hash: the id it had last, to follow players who
+    /// come back under another id.
+    seat_ids: HashMap<u64, u64>,
+    /// The added scenes the server last listed (Phase 43e).
+    server_scenes: scenes::ServerScenes,
 }
 
 /// Makes a new connection to the same server, for a client to rejoin with.
@@ -474,9 +484,10 @@ pub struct InterpolationStats {
     pub teleports: u64,
 }
 
-/// Physics snapshots by tick, for `predict_world`.
+/// Simulation snapshots by tick, for `predict_world`: the physics, and the destruction and
+/// soft bodies beside it (Phase 62).
 #[derive(Default)]
-struct PhysicsHistory(Vec<(u64, PhysicsSnapshot)>);
+struct PhysicsHistory(Vec<(u64, SimulationSnapshot)>);
 
 impl std::fmt::Debug for PhysicsHistory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -487,7 +498,7 @@ impl std::fmt::Debug for PhysicsHistory {
 }
 
 impl PhysicsHistory {
-    fn record(&mut self, tick: u64, snapshot: PhysicsSnapshot) {
+    fn record(&mut self, tick: u64, snapshot: SimulationSnapshot) {
         self.0.retain(|(t, _)| *t != tick);
         self.0.push((tick, snapshot));
         while self.0.len() > ackee_net::prediction::HISTORY_TICKS {
@@ -495,7 +506,7 @@ impl PhysicsHistory {
         }
     }
 
-    fn at(&self, tick: u64) -> Option<&PhysicsSnapshot> {
+    fn at(&self, tick: u64) -> Option<&SimulationSnapshot> {
         self.0.iter().find(|(t, _)| *t == tick).map(|(_, s)| s)
     }
 }
@@ -663,6 +674,7 @@ pub fn start_server(
         weather: weather::WeatherSync::default(),
         scenes: scenes::ScenesSync::default(),
         migration_sent: Vec::new(),
+        adopted: HashMap::new(),
         migration: None,
     });
     world.insert_resource(role);
@@ -694,6 +706,8 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     let rpcs = rpc::rpc_schema(world);
     let terrain_hash = crate::terrain_streaming::terrain_hash(world);
     let hello_hash = schema_hash ^ schema.hash() ^ rpcs.hash();
+    // The tick effects predicted here are made at, which `net_input` moves on (Phase 54b).
+    world.insert_resource(crate::gameplay::PredictionTick(0));
     world.insert_resource(ClientSession {
         session: NetClient::new(transport, hello_hash).with_terrain_hash(terrain_hash),
         snapshots: SnapshotClient::new(),
@@ -720,6 +734,8 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         reconnect: None,
         migration: None,
         migration_plan: Vec::new(),
+        seat_ids: HashMap::new(),
+        server_scenes: Default::default(),
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -884,6 +900,10 @@ pub fn net_input(world: &mut impl WorldView) {
         {
             let tick = clock.advance();
             apply_tick_replay(world, tick);
+            // Effects gameplay predicts this tick are made at it (Phase 54b).
+            if let Some(at) = world.resource_mut::<crate::gameplay::PredictionTick>() {
+                at.0 = tick;
+            }
             let mut command = InputCommand::empty(tick, &session.schema);
             if let (Some(map), Some(input)) =
                 (world.resource::<InputMap>(), world.resource::<Input>())
@@ -922,6 +942,7 @@ pub fn net_input_access() -> SystemAccess {
         .resource_mut::<ClientSession>()
         .resource_mut::<TickInputReplay>()
         .resource_mut::<Input>()
+        .resource_mut::<crate::gameplay::PredictionTick>()
         .resource::<InputMap>()
         .resource::<LocalView>()
 }
@@ -1079,7 +1100,10 @@ fn server_receive(world: &mut World) {
                     }
                 }
                 resync.push(new);
-                events.rejoined.push((old.0 as u32, new.0 as u32));
+                // A seat adopted in a host migration came back from the id gameplay knew it
+                // by under the old host, not from the stand-in that held it.
+                let from = session.adopted.remove(&old).unwrap_or(old);
+                events.rejoined.push((from.0 as u32, new.0 as u32));
                 if let Some(voice) = world.resource_mut::<crate::voice_chat::VoiceChat>() {
                     voice.renumber(old.0 as u32, new.0 as u32);
                 }
@@ -1322,7 +1346,7 @@ fn server_send(world: &mut World) {
     // Entities that appeared since the level loaded, and ones that went away.
     let mut spawned = Vec::new();
     for (entity, id, replicated) in world.query_ref::<(Entity, &NetId, &Replicated)>() {
-        if session.level.contains(id) || session.dynamic.contains_key(id) {
+        if session.is_level_entity(*id) || session.dynamic.contains_key(id) {
             continue;
         }
         let Some(prefab) = world.get::<PrefabSource>(entity) else {
@@ -1572,6 +1596,11 @@ fn client_receive(world: &mut World) {
                     reconnect.rejoins += 1;
                     events.lost = false;
                     resync_client_world(world, &mut session);
+                    // The server may have lost this machine's mutes with the connection (a new
+                    // host has none of them): it is told them all again.
+                    if let Some(voice) = world.resource_mut::<crate::voice_chat::VoiceChat>() {
+                        voice.resend_mutes();
+                    }
                 }
                 if let Some(id) = session.session.client_id() {
                     world.insert_resource(ackee_net::LocalClient(id));
@@ -1605,11 +1634,14 @@ fn client_receive(world: &mut World) {
                 ackee_core::log::info!(%reason, "left the server");
                 world.remove_resource::<ackee_net::LocalClient>();
                 // A listen server's host that left: one client takes over, the others go to it.
+                // Only a host this client was in a game with: an attempt to reach the successor
+                // that ends is not another host leaving.
                 if reason == ackee_net::transport::DisconnectReason::Remote
                     && session.migration.is_some()
                     && !session.migration_plan.is_empty()
+                    && !session.reconnect.as_ref().is_some_and(Reconnect::trying)
                 {
-                    promote = migration::host_left(&mut session);
+                    promote = migration::host_left(world, &mut session);
                     events.host_left = !promote;
                     events.lost = !promote;
                     continue;
@@ -1631,7 +1663,16 @@ fn client_receive(world: &mut World) {
             }
             SessionEvent::Rejoined { old, new } => {
                 ackee_core::log::info!(%old, %new, "back in our seat");
-                events.rejoined.push((old.0 as u32, new.0 as u32));
+                // After a host migration the new host held the seat under a stand-in's id;
+                // gameplay hears the id this machine had under the old host.
+                let ticket = session.reconnect.as_ref().and_then(|r| r.ticket);
+                let from = match ticket {
+                    Some(ticket) if old == migration::adopted(ticket.client_id) => {
+                        PeerId(ticket.client_id)
+                    }
+                    _ => old,
+                };
+                events.rejoined.push((from.0 as u32, new.0 as u32));
             }
             SessionEvent::Away { .. } => {}
         }
@@ -1696,7 +1737,10 @@ fn client_receive(world: &mut World) {
             Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
             Some(wire::FRACTURE) => reliable.push(Reliable::Fracture(bytes)),
             Some(wire::MIGRATION) => match migration::decode_plan(&bytes) {
-                Some(plan) => session.migration_plan = plan,
+                Some(plan) => {
+                    migration::follow_renames(world, &mut session, &plan);
+                    session.migration_plan = plan;
+                }
                 None => ackee_core::log::warn!("bad migration message"),
             },
             _ => {}
@@ -1740,6 +1784,8 @@ fn client_receive(world: &mut World) {
             }
         }
     }
+    // Scenes this machine added itself go again: the server decides (Phase 43e).
+    scenes::hold_to_server(world, &session);
 
     // Unreliable: the server's word on our input timing, and unreliable RPCs.
     let mut unreliable_calls = Vec::new();
@@ -1864,6 +1910,7 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
         .into_iter()
         .partition(|c| Some(c.component) == transform_index && interpolated_ids.contains(&c.id));
     apply_changes(world, registry, &direct);
+    settle_superseded_effects(world, registry, &predicted_ids, tick);
     if let (Some(transform_index), Some(session)) =
         (transform_index, world.resource_mut::<ClientSession>())
     {
@@ -1927,7 +1974,26 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
         session.prediction_stats.checks += 1;
     }
     if !mismatch && !missing {
+        // The server's state agrees with what was predicted for `tick`: so do the effects
+        // predicted up to it (Phase 54b).
+        for (entity, _) in &predicted {
+            if let Some(state) = world.get_mut::<crate::gameplay::GameplayAttributes>(*entity) {
+                state.effects.confirm_through(tick);
+            }
+        }
         return;
+    }
+    // It does not: like the movement below, every effect predicted on these entities is taken
+    // away and undone, the server's state taken, and the ticks since played again, which
+    // predicts the later ones again.
+    for (entity, _) in &predicted {
+        if let Some(state) = world.get_mut::<crate::gameplay::GameplayAttributes>(*entity) {
+            let crate::gameplay::GameplayAttributes {
+                attributes,
+                effects,
+            } = state;
+            effects.reject_predictions(attributes);
+        }
     }
 
     // Remember what is on screen, then take the server's state at `tick`.
@@ -1954,7 +2020,7 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             .resource::<ClientSession>()
             .and_then(|s| s.physics_history.at(tick).cloned());
         if let Some(snapshot) = snapshot {
-            world.resource_scope::<Physics, _>(|world, physics| physics.restore(world, &snapshot));
+            crate::rollback::restore_simulation(world, &snapshot);
         }
     }
     let server_states: Vec<(Entity, EntityValues)> = {
@@ -2005,6 +2071,9 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             if let Some(session) = world.resource_mut::<ClientSession>() {
                 session.replaying = session.sender.command(t).cloned();
             }
+            if let Some(at) = world.resource_mut::<crate::gameplay::PredictionTick>() {
+                at.0 = t;
+            }
             world.resource_scope::<ScriptHost, _>(|world, host| {
                 host.fixed_update_entities(world, step, &entities);
             });
@@ -2050,6 +2119,58 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
     }
 }
 
+/// Entities the client does not predict that carry effects it predicted (Phase 54b): once the
+/// server's state for a tick at or after a prediction is in, that state answers it, whether
+/// the server applied the effect or not. The server's attributes as of `tick` are laid over
+/// the entity's (the snapshot holds them even when nothing changed, so a prediction the
+/// server never applied is answered too), the predictions up to `tick` go, and the instant
+/// ones predicted since are done again over it, so a predicted hit stays shown until the
+/// server's word on it arrives.
+fn settle_superseded_effects(
+    world: &mut World,
+    registry: &ReplicationRegistry,
+    predicted: &HashSet<NetId>,
+    tick: u64,
+) {
+    let Some(component) = registry.index_of("GameplayAttributes") else {
+        return;
+    };
+    let mut waiting: Vec<(Entity, NetId)> = world
+        .query_ref::<(Entity, &NetId, &crate::gameplay::GameplayAttributes)>()
+        .filter(|(_, id, state)| {
+            !predicted.contains(id)
+                && state
+                    .effects
+                    .predictions()
+                    .iter()
+                    .any(|(_, at)| *at <= tick)
+        })
+        .map(|(entity, id, _)| (entity, *id))
+        .collect();
+    waiting.sort_by_key(|(_, id)| *id);
+    for (entity, id) in waiting {
+        let fields: Option<Vec<PropertyValue>> = world
+            .resource::<ClientSession>()
+            .and_then(|session| session.snapshots.values(id))
+            .and_then(|values| values.iter().find(|(c, _)| *c == component))
+            .map(|(_, fields)| fields.clone());
+        let Some(fields) = fields else {
+            continue;
+        };
+        for (field, value) in fields.iter().enumerate() {
+            let _ = registry.write(world, entity, component, field, value);
+        }
+        if let Some(state) = world.get_mut::<crate::gameplay::GameplayAttributes>(entity) {
+            let crate::gameplay::GameplayAttributes {
+                attributes,
+                effects,
+            } = state;
+            effects.supersede_through(attributes, tick);
+            effects.replay_after(attributes, tick);
+        }
+    }
+}
+
 /// Records the predicted entities' values (and, with `predict_world`, the physics world)
 /// after `tick`.
 fn record_prediction(world: &mut World, registry: &ReplicationRegistry, tick: u64) {
@@ -2064,7 +2185,7 @@ fn record_prediction(world: &mut World, registry: &ReplicationRegistry, tick: u6
     let snapshot = world
         .resource::<ClientSession>()
         .is_some_and(|s| s.predict_world)
-        .then(|| world.resource::<Physics>().map(|p| p.snapshot(world)))
+        .then(|| crate::rollback::snapshot_simulation(world))
         .flatten();
     if let Some(session) = world.resource_mut::<ClientSession>() {
         session.prediction.record(tick, states);
@@ -2374,6 +2495,19 @@ fn spawn_dynamic(
         .expect("inserted above")
         .insert(spawn.id, entity);
     let _ = world.insert(entity, spawn.id);
+    // The prefab's other parts have ids on the server this client cannot know: they get ids of
+    // the client's own, so the ids the server allocates next stay free here for its spawns.
+    for part in descendants(world, entity) {
+        if world.has::<NetId>(part) {
+            continue;
+        }
+        let map = world
+            .resource_mut::<NetEntityMap>()
+            .expect("inserted above");
+        let id = map.allocate_local();
+        map.insert(id, part);
+        let _ = world.insert(part, id);
+    }
     let mut replicated = world.get::<Replicated>(entity).cloned().unwrap_or_default();
     replicated.owner = spawn.owner;
     let _ = world.insert(entity, replicated);
@@ -2382,6 +2516,25 @@ fn spawn_dynamic(
     update_prediction_role(world, entity, my_id);
     apply_changes(world, registry, changes);
     true
+}
+
+/// Every entity under `root`, children before grandchildren.
+fn descendants(world: &World, root: Entity) -> Vec<Entity> {
+    let mut found = vec![root];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        let mut children: Vec<Entity> = world
+            .query_ref::<(Entity, &Parent)>()
+            .filter(|(_, p)| p.0 == parent)
+            .map(|(e, _)| e)
+            .collect();
+        children.sort_by_key(|e| e.to_bits());
+        found.extend(children);
+        next += 1;
+    }
+    found.remove(0);
+    found
 }
 
 /// Removes an entity the server despawned.

@@ -57,7 +57,7 @@ pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
 pub use floating::{Floating, Swimmer, WaterQuery};
 pub use joints::{Joint, JointBroken};
-pub use queries::{Contact, ContactForceEvent, ContactPoint, PointHit, ShapeHit};
+pub use queries::{Contact, ContactForceEvent, ContactPoint, PendingColliders, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
@@ -394,6 +394,9 @@ pub struct Physics {
     /// Whether a step has run since the physics was made or last cleared: see
     /// [`Physics::has_stepped`].
     stepped: bool,
+    /// Colliders made since the last step, which are in rapier's sets but not yet in the
+    /// broad phase queries search (Phase 45): see [`Physics::pending_colliders`].
+    fresh: Vec<ColliderHandle>,
 }
 
 impl std::fmt::Debug for Physics {
@@ -443,6 +446,9 @@ pub struct PhysicsSnapshot {
     bone_by_collider: HashMap<ColliderHandle, u16>,
     terrain_tiles: HashMap<(Entity, (u32, u32)), terrain::TerrainTileRecord>,
     vehicles: HashMap<Entity, vehicle::VehicleRecord>,
+    /// The characters riding a kinematic body, and where that body was (Phase 39d): a
+    /// rewind on a lift must carry the character from where the lift was then.
+    platforms: HashMap<Entity, (Entity, Transform)>,
     water_time: f64,
 }
 
@@ -487,6 +493,7 @@ impl Physics {
             vehicles: HashMap::new(),
             water: floating::WaterState::default(),
             stepped: false,
+            fresh: Vec::new(),
         }
     }
 
@@ -663,6 +670,8 @@ impl Physics {
 
     fn simulate(&mut self) {
         self.stepped = true;
+        // The step puts every collider made since the last one into the broad phase.
+        self.fresh.clear();
         // Wheels push the chassis before the solver runs (Phase 46a), and the water pushes
         // what floats (Phase 52f).
         self.update_vehicles(self.world.integration_parameters.dt);
@@ -980,6 +989,7 @@ impl Physics {
                 .world
                 .insert_collider(collider_builder, Some(body_handle));
             self.entity_by_collider.insert(handle, entity);
+            self.fresh.push(handle);
             handle
         });
         self.records.insert(
@@ -1011,6 +1021,7 @@ impl Physics {
             .world
             .insert_collider(builder.position(offset), Some(body));
         self.entity_by_collider.insert(handle, entity);
+        self.fresh.push(handle);
         self.attached.insert(
             entity,
             AttachedRecord {
@@ -1176,6 +1187,7 @@ impl Physics {
             bone_by_collider: self.bone_by_collider.clone(),
             terrain_tiles: self.terrain_tiles.clone(),
             vehicles: self.vehicles.clone(),
+            platforms: self.platforms.clone(),
             water_time: self.water.time,
         }
     }
@@ -1210,8 +1222,13 @@ impl Physics {
         self.bone_by_collider = s.bone_by_collider;
         self.terrain_tiles = s.terrain_tiles;
         self.vehicles = s.vehicles;
+        // What each character stood on at the snapshot, not what it stands on now: riding
+        // carries it by how far the platform moved since then.
+        self.platforms = s.platforms;
         self.water.time = s.water_time;
         self.broken_joints.clear();
+        // The restored broad phase is the snapshot's, with every collider it had in it.
+        self.fresh.clear();
         self.fixed = s.fixed;
         self.events.clear();
         for (entity, transform) in s.transforms {
@@ -1265,8 +1282,13 @@ impl Physics {
         for terrain in self.terrain_entities() {
             self.remove_terrain(terrain);
         }
-        let entities: Vec<Entity> = self.records.keys().copied().collect();
-        let joints: Vec<Entity> = self.joints.keys().copied().collect();
+        // In entity order, not the maps': the order bodies, colliders and joints leave rapier's
+        // arenas decides the handles the next scene's get, and so the solver's order. In the
+        // maps' order a replay that loads a scene repeats only until it does.
+        let mut entities: Vec<Entity> = self.records.keys().copied().collect();
+        entities.sort_by_key(|e| e.to_bits());
+        let mut joints: Vec<Entity> = self.joints.keys().copied().collect();
+        joints.sort_by_key(|e| e.to_bits());
         for entity in joints {
             self.remove_joint(entity);
         }
@@ -1277,6 +1299,8 @@ impl Physics {
             self.remove_bones(entity);
         }
         self.vehicles.clear();
+        self.platforms.clear();
+        self.fresh.clear();
         self.events.clear();
         self.force_events.clear();
         self.broken_joints.clear();

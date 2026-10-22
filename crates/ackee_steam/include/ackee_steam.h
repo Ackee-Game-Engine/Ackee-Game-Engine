@@ -1,7 +1,5 @@
-/* ackee_steam: a C shim over Valve's Steamworks (Phase 44b, ADR 0082), interface 2.
- *
- * Interface 2 added the DLC functions (ADR 0098); an engine refuses a shim that speaks another
- * interface than its own, with the reason in the log, rather than calling what is not there.
+/* ackee_steam: a C shim over Valve's Steamworks (Phase 44b, ADR 0082), interface 3, built against
+ * Steamworks SDK 1.65.
  *
  * Loaded at run time by ackee_platform_services. Every function is called from the game's main
  * thread. Strings are NUL-terminated UTF-8. Functions that write a string into a buffer return
@@ -10,7 +8,15 @@
  * return 1 for success and 0 for failure.
  *
  * A build without the Steamworks SDK exports the same functions as stubs: ackee_steam_interface
- * returns 0 and ackee_steam_init fails with the reason. */
+ * returns 0 and ackee_steam_init fails with the reason.
+ *
+ * Interface 2 (Phase 61, 2026-10-10) added ackee_steam_cloud_delete and ackee_steam_lobby_set_owner;
+ * steam_api64.dll is delay-loaded on Windows, so init reports it missing; and the relay accepts
+ * sessions from players talked to earlier in the run as well as from lobby members.
+ *
+ * Interface 3 (Phase 44f, ADR 0103) added the DLC functions. An engine refuses a shim that
+ * speaks another interface than its own, with the reason in the log, rather than calling what
+ * is not there. */
 #ifndef ACKEE_STEAM_H
 #define ACKEE_STEAM_H
 
@@ -21,9 +27,10 @@
 extern "C" {
 #endif
 
-/* The interface this shim speaks: 2, or 0 for a stub built without the SDK. */
+/* The interface this shim speaks: 3, or 0 for a stub built without the SDK. */
 uint32_t ackee_steam_interface(void);
-/* Starts Steam for the game `app_id`; on failure writes why into `error`. */
+/* Starts Steam for the game `app_id`; on failure writes why into `error`: "Steam is not running",
+ * "steam_api64.dll is not beside ackee_steam.dll", ..., with Steamworks' own message after it. */
 int32_t ackee_steam_init(uint32_t app_id, char* error, size_t error_len);
 void ackee_steam_shutdown(void);
 /* Once a frame: Steam's callbacks. */
@@ -51,12 +58,13 @@ int64_t ackee_steam_cloud_size(const char* name);
 int32_t ackee_steam_cloud_read(const char* name, uint8_t* out, size_t len);
 uint32_t ackee_steam_cloud_count(void);
 size_t ackee_steam_cloud_name(uint32_t index, char* out, size_t len);
+int32_t ackee_steam_cloud_delete(const char* name);
 
 /* The overlay. */
 int32_t ackee_steam_overlay_active(void);
 int32_t ackee_steam_overlay_open(const char* page);
 
-/* DLC (interface 2). `dlc_installed` is SteamApps' BIsDlcInstalled: owned and installed.
+/* DLC (interface 3). `dlc_installed` is SteamApps' BIsDlcInstalled: owned and installed.
  * `store_open` opens the overlay on the DLC's store page (put in the cart and the cart shown
  * when `add_to_cart`), and returns 0 where the overlay is off. `dlc_take_installed` is a DLC
  * whose DlcInstalled_t callback came since the last call, oldest first; 0 for none. */
@@ -75,6 +83,8 @@ size_t ackee_steam_lobby_owner_name(char* out, size_t len);
 uint32_t ackee_steam_lobby_max_members(void);
 size_t ackee_steam_lobby_data_get(const char* key, char* out, size_t len);
 int32_t ackee_steam_lobby_data_set(const char* key, const char* value);
+/* Hands the lobby to another member, by Steam id; only its owner can (Phase 61). */
+int32_t ackee_steam_lobby_set_owner(uint64_t member);
 int32_t ackee_steam_invite_overlay(void);
 /* A lobby invite the player accepted in Steam since the last call; 0 for none. */
 uint64_t ackee_steam_take_invite(void);

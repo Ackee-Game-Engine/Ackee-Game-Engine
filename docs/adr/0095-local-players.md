@@ -38,7 +38,9 @@ Steam Input does not report buttons; it reports the game's actions by name. Each
 becomes a pad slot, from the last slot down, and its actions are stored with the slot. Action
 resolution ORs a platform action of the same name into every action, and adds its analog value
 into an axis or vector of that name. Gameplay keeps reading `Jump`, and a context is Steam's
-action set. While Steam Input has controllers, gilrs is not polled. Steam would otherwise also
+action set: the topmost context of the local player on that controller's pad, or of the game's
+own map for a pad nobody plays on (per player since 2026-10-10; at first every controller took
+the game's). While Steam Input has controllers, gilrs is not polled. Steam would otherwise also
 hand them over as XInput pads.
 
 The Steam Input calls are optional symbols in the Steamworks shim, so a shim built before them

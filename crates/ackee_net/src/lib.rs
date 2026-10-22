@@ -45,7 +45,9 @@ pub mod transport;
 pub mod wire;
 
 pub use config::NetConfig;
-pub use ids::{ALLOCATED_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids};
+pub use ids::{
+    ALLOCATED_IDS_START, LOCAL_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids,
+};
 pub use input::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
 };

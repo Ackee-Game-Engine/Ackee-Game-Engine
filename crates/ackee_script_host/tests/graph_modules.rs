@@ -1348,6 +1348,188 @@ fn a_graph_walks_round_a_wall_with_move_to() {
     );
 }
 
+/// A nav world with a wall down the middle, its colliders, and a walker to put graphs on.
+fn walking_world(world: &mut World) {
+    use ackee_core::math::Vec3;
+    use ackee_nav::{AgentType, NavInput, NavWorld, QueryFilter};
+    use ackee_physics::{Collider, ColliderDesc, Physics, ShapeDesc};
+
+    let mut input = NavInput::default();
+    input.add_box(Vec3::new(-15.0, -0.5, -15.0), Vec3::new(15.0, 0.0, 15.0));
+    input.add_box(Vec3::new(-0.25, 0.0, -15.0), Vec3::new(0.25, 3.0, 9.0));
+    let settings = ackee_nav::BakeSettings {
+        bounds_min: Vec3::new(-15.0, -1.0, -15.0),
+        bounds_max: Vec3::new(15.0, 8.0, 15.0),
+        tile_size: 32,
+        ..Default::default()
+    };
+    let data = ackee_nav::bake(&input, &settings, &[AgentType::human("human")]);
+    world.insert_resource(NavWorld::new(
+        data,
+        vec![QueryFilter::default()],
+        vec![String::new(); ackee_nav::MAX_AREAS],
+    ));
+    world.insert_resource(Physics::default());
+    let cuboid = |centre: Vec3, half: [f32; 3]| {
+        (
+            Transform::from_translation(centre),
+            Collider(ColliderDesc {
+                shape: ShapeDesc::Cuboid { half_extents: half },
+                ..Default::default()
+            }),
+        )
+    };
+    world.spawn_bundle(cuboid(Vec3::new(0.0, -0.25, 0.0), [15.0, 0.25, 15.0]));
+    world.spawn_bundle(cuboid(Vec3::new(0.0, 1.5, -3.0), [0.25, 1.5, 12.0]));
+}
+
+fn walker(world: &mut World, x: f32) -> ackee_ecs::Entity {
+    use ackee_core::math::Vec3;
+    use ackee_physics::{
+        CharacterController, CharacterControllerDesc, Collider, ColliderDesc, ShapeDesc,
+    };
+    world.spawn_bundle((
+        Transform::from_translation(Vec3::new(x, 0.9, -6.0)),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Capsule {
+                half_height: 0.5,
+                radius: 0.4,
+            },
+            ..Default::default()
+        }),
+        CharacterController {
+            desc: CharacterControllerDesc::default(),
+            grounded: false,
+        },
+    ))
+}
+
+fn step_walkers(world: &mut World, host: &mut ScriptHost, frames: usize) {
+    use ackee_physics::Physics;
+    for _ in 0..frames {
+        host.update(world, 1.0 / 60.0);
+        let mut physics = world.remove_resource::<Physics>().unwrap();
+        physics.step(world, std::time::Duration::from_secs_f32(1.0 / 60.0));
+        world.insert_resource(physics);
+    }
+}
+
+/// Phase 36c: a `move_to` whose graph goes mid-walk ends its walk. The VM's suspended latent
+/// calls are cancelled when an instance drops: despawned through the host (at once), despawned
+/// by the engine (at the host's next update), its component removed, and hot reloaded.
+/// Neither `Completed` nor `Failed` runs for a graph that went.
+#[test]
+fn a_walk_ends_with_the_graph_that_started_it() {
+    const WALKER: &str = "graphs.NavWalker";
+    let (mut world, mut host, _dir) = setup("walk_ends", &[("NavWalker", NAV_WALKER_GRAPH)]);
+    walking_world(&mut world);
+    let walkers: Vec<_> = [-5.0, -6.0, -7.0, -8.0]
+        .into_iter()
+        .map(|x| {
+            let entity = walker(&mut world, x);
+            host.add_script(&mut world, entity, WALKER).unwrap();
+            entity
+        })
+        .collect();
+    step_walkers(&mut world, &mut host, 10);
+    assert_eq!(
+        ScriptHost::graph_walks(&world),
+        4,
+        "every walker is under way"
+    );
+
+    // Despawned through the host: its walk ends at once.
+    assert!(host.despawn(&mut world, walkers[0]));
+    assert_eq!(ScriptHost::graph_walks(&world), 3);
+    // Despawned by the engine, which frees the component without the host: the walk ends at
+    // the host's next update.
+    assert!(world.despawn(walkers[1]));
+    assert_eq!(ScriptHost::graph_walks(&world), 3);
+    step_walkers(&mut world, &mut host, 1);
+    assert_eq!(ScriptHost::graph_walks(&world), 2);
+    // The component removed.
+    assert!(host.remove_script(&mut world, walkers[2], WALKER));
+    assert_eq!(ScriptHost::graph_walks(&world), 1);
+    // Hot reloaded: the new instance has not begun the walk again, and the old one's has ended.
+    let (graphs, _) = host.modules().find(|(_, i)| i.name == "graphs").unwrap();
+    host.reload_module(&mut world, graphs).unwrap();
+    assert_eq!(
+        ScriptHost::graph_walks(&world),
+        0,
+        "nothing is left walking"
+    );
+    step_walkers(&mut world, &mut host, 5);
+    assert_eq!(ScriptHost::graph_walks(&world), 0);
+    assert_eq!(
+        property(&host, &world, walkers[3], WALKER, "arrived"),
+        PropertyValue::Bool(false)
+    );
+    assert_eq!(
+        property(&host, &world, walkers[3], WALKER, "gave_up"),
+        PropertyValue::Bool(false),
+        "a cancelled walk neither completes nor fails"
+    );
+}
+
+/// Phase 36c: an entity despawned while its graph waits ends its waits without running them:
+/// a delay and a latent engine call alike.
+const WAITER_GRAPH: &str = r#"(
+    version: 1,
+    kind: Component,
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "latent.Delay", pins: {"Duration": 0.5}),
+                (id: 3, key: "native.set_global", pins: {"name": "after_delay", "value": 1.0}),
+                (id: 4, key: "event.Tick"),
+                (id: 5, key: "native.wait_for_animation_event", pins: {"name": "Step"}),
+                (id: 6, key: "native.set_global", pins: {"name": "heard", "value": 1.0}),
+                (id: 7, key: "native.set_global", pins: {"name": "not_heard", "value": 1.0}),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (2, "then"), to: (3, "exec")),
+                (from: (4, "then"), to: (5, "exec")),
+                (from: (5, "Completed"), to: (6, "exec")),
+                (from: (5, "Failed"), to: (7, "exec")),
+            ],
+        ),
+    ],
+)"#;
+
+#[test]
+fn a_despawned_entity_ends_its_waits_without_running_them() {
+    const WAITER: &str = "graphs.Waiter";
+    let (mut world, mut host, _dir) = setup("waiter", &[("Waiter", WAITER_GRAPH)]);
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, WAITER).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let suspended = host
+        .with_graph_instance(&mut world, entity, WAITER, |_, instance| {
+            instance.suspended()
+        })
+        .unwrap();
+    assert_eq!(suspended, 2, "the delay and the wait for the event");
+    assert!(host.despawn(&mut world, entity));
+    for _ in 0..20 {
+        host.update(&mut world, 0.1);
+    }
+    let globals = world
+        .resource::<Globals>()
+        .map(|g| g.0.clone())
+        .unwrap_or_default();
+    assert!(
+        !globals.contains_key("after_delay")
+            && !globals.contains_key("heard")
+            && !globals.contains_key("not_heard"),
+        "nothing after a wait ran: {globals:?}"
+    );
+}
+
 /// Phase 37b: a graph takes the Rust module's `Stats` apart and builds it again, changes one
 /// member and writes it back, and names `Mood` values.
 const STATS_GRAPH: &str = r#"(
@@ -1547,48 +1729,9 @@ fn graph_timers_run_on_frames_and_travel_in_a_hidden_saved_field() {
 /// Phase 37g: a module's `Types` asset declares a struct and an enum, and a component of the
 /// same module keeps one in a replicated, saved variable, which reflection reads and writes
 /// as it does a C++ or Rust module's.
-const LOOT_TYPES: &str = r#"(
-    version: 1,
-    kind: Types,
-    structs: [
-        (name: "Loot", fields: [(name: "count", type: "i32"), (name: "kind", type: "Rarity")]),
-    ],
-    enums: [
-        (name: "Rarity", values: [("Common", 0), ("Rare", 5)]),
-    ],
-)
-"#;
+const LOOT_TYPES: &str = include_str!("probe_graphs/Shared.graph.ron");
 
-const CHEST: &str = r#"(
-    version: 1,
-    kind: Component,
-    variables: [
-        (name: "prize", type: "Loot", flags: [replicated, save_game]),
-        (name: "label", type: "string"),
-    ],
-    event_graphs: [
-        (
-            name: "EventGraph",
-            nodes: [
-                (id: 1, key: "event.BeginPlay"),
-                (id: 2, key: "self.set.prize"),
-                (id: 3, key: "struct.Make.Loot", pins: {"count": 3.0, "kind": "Rare"}),
-                (id: 4, key: "event.Tick"),
-                (id: 5, key: "self.set.label"),
-                (id: 6, key: "enum.ToString.Rarity"),
-                (id: 7, key: "self.get.prize"),
-            ],
-            links: [
-                (from: (1, "then"), to: (2, "exec")),
-                (from: (3, "Result"), to: (2, "Value")),
-                (from: (4, "then"), to: (5, "exec")),
-                (from: (7, "Value.kind"), to: (6, "Value")),
-                (from: (6, "Result"), to: (5, "Value")),
-            ],
-        ),
-    ],
-)
-"#;
+const CHEST: &str = include_str!("probe_graphs/Chest.graph.ron");
 
 #[test]
 fn a_types_asset_gives_its_module_structs_and_enums_reflection_sees() {

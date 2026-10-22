@@ -659,3 +659,292 @@ fn coverage_names_every_abi_call_with_its_nodes_or_its_reason() {
             .is_some_and(|why| why.contains("memory"))
     );
 }
+
+/// Phase 38a's tools: a macro with pins of its own, a function's locals, and a selection
+/// collapsed into a macro, each read back as the graph has it and compiling.
+#[test]
+fn macros_locals_and_collapsing_into_a_macro_are_tools() {
+    let (_dir, _session, mut harness) = harness("graph_macros");
+    create(&mut harness, "graphs/Door.graph.ron");
+
+    let result = harness.call("graph.add_macro", json!({ "name": "Twice" }));
+    assert_eq!(ok(&result)["section"], "macro:Twice");
+    let message = failed(&harness.call("graph.add_macro", json!({ "name": "Twice" })));
+    assert!(message.contains("already"), "{message}");
+    let result = harness.call(
+        "graph.set_macro_signature",
+        json!({
+            "name": "Twice",
+            "inputs": [{ "name": "exec", "type": "exec" }, { "name": "value", "type": "wildcard" }],
+            "outputs": [{ "name": "then", "type": "exec" }, { "name": "again", "type": "exec" }],
+        }),
+    );
+    let pins = ok(&result);
+    assert_eq!(
+        pins["inputs"][1],
+        json!({ "name": "value", "type": "wildcard" })
+    );
+    assert_eq!(
+        pins["outputs"][1],
+        json!({ "name": "again", "type": "exec" })
+    );
+    // A type that does not parse is refused; a name that parses is a type the compiler looks
+    // up (a struct or enum of the project), so only it can say whether there is one.
+    let message = failed(&harness.call(
+        "graph.set_macro_signature",
+        json!({ "name": "Twice", "inputs": [{ "name": "x", "type": "array<" }] }),
+    ));
+    assert!(message.contains("array<"), "{message}");
+
+    harness.call("graph.add_function", json!({ "name": "Scaled" }));
+    let result = harness.call(
+        "graph.set_locals",
+        json!({
+            "name": "Scaled",
+            "locals": [{ "name": "factor", "type": "i32", "default": 3 }],
+        }),
+    );
+    assert_eq!(
+        ok(&result)["locals"],
+        json!([{ "name": "factor", "type": "i32" }])
+    );
+    let message =
+        failed(&harness.call("graph.set_locals", json!({ "name": "Nope", "locals": [] })));
+    assert!(message.contains("Nope"), "{message}");
+
+    // Collapse a delay and a log into a macro: it may wait, so it is a macro and not a
+    // function, and the event graph uses it in their place.
+    let begin = node_id(&harness.call("graph.add_node", json!({ "key": "event.BeginPlay" })));
+    let delay = node_id(&harness.call(
+        "graph.add_node",
+        json!({ "key": "latent.Delay", "pos": [200.0, 0.0] }),
+    ));
+    let log = node_id(&harness.call(
+        "graph.add_node",
+        json!({ "key": "native.log", "pos": [400.0, 0.0] }),
+    ));
+    for (a, b) in [
+        ((begin, "then"), (delay, "exec")),
+        ((delay, "then"), (log, "exec")),
+    ] {
+        ok(&harness.call(
+            "graph.connect",
+            json!({
+                "a": { "node": a.0, "pin": a.1 },
+                "b": { "node": b.0, "pin": b.1 },
+            }),
+        ));
+    }
+    let result = harness.call(
+        "graph.collapse_to_macro",
+        json!({ "nodes": [delay, log], "name": "WaitThenLog" }),
+    );
+    let collapsed = ok(&result);
+    assert_eq!(collapsed["section"], "macro:WaitThenLog");
+    assert!(collapsed["call"].as_u64().is_some(), "{collapsed}");
+    let result = harness.call("graph.describe", json!({ "section": "event:EventGraph" }));
+    let described = ok(&result);
+    assert_eq!(described["macros"], json!(["Twice", "WaitThenLog"]));
+    let keys: Vec<&str> = described["body"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .map(|n| n["key"].as_str().expect("key"))
+        .collect();
+    assert!(keys.contains(&"self.macro.WaitThenLog"), "{keys:?}");
+    assert!(!keys.contains(&"latent.Delay"), "{keys:?}");
+    let result = harness.call("graph.compile", json!({}));
+    assert_eq!(ok(&result)["ok"], true, "{}", ok(&result));
+    // One undo step: the collapse comes back out whole.
+    harness.call("graph.undo", json!({}));
+    let result = harness.call("graph.describe", json!({}));
+    assert_eq!(ok(&result)["macros"], json!(["Twice"]));
+}
+
+/// Phase 38c's tools: auto-arrange lands the same graph in the same place and undoes in one
+/// step, alignment lines nodes up, and find searches graphs that are not open.
+#[test]
+fn arrange_and_find_are_tools() {
+    let (dir, _session, mut harness) = harness("graph_arrange");
+    create(&mut harness, "graphs/Door.graph.ron");
+    let begin = node_id(&harness.call(
+        "graph.add_node",
+        json!({ "key": "event.BeginPlay", "pos": [500.0, 300.0] }),
+    ));
+    let log = node_id(&harness.call(
+        "graph.add_node",
+        json!({ "key": "native.log", "pos": [-200.0, 90.0] }),
+    ));
+    harness.call(
+        "graph.connect",
+        json!({
+            "a": { "node": begin, "pin": "then" },
+            "b": { "node": log, "pin": "exec" },
+        }),
+    );
+    let first = ok(&harness.call("graph.arrange", json!({ "how": "auto" })))["positions"].clone();
+    let at = |positions: &Value, node: u64| {
+        positions
+            .as_array()
+            .expect("positions")
+            .iter()
+            .find(|p| p["node"] == node)
+            .map(|p| p["pos"].clone())
+            .expect("a position")
+    };
+    // Wires run left to right: the event before what it runs.
+    assert!(at(&first, begin)[0].as_f64() < at(&first, log)[0].as_f64());
+    // Arranged again it stays put; undone, it is back where it was, in one step.
+    let again = ok(&harness.call("graph.arrange", json!({ "how": "auto" })))["positions"].clone();
+    assert_eq!(first, again);
+    harness.call("graph.undo", json!({}));
+    let result = harness.call("graph.describe", json!({}));
+    let nodes = ok(&result)["body"]["nodes"].clone();
+    let pos = |node: u64| {
+        nodes
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == node)
+            .map(|n| n["pos"].clone())
+            .expect("the node")
+    };
+    assert_eq!(pos(begin), json!([500.0, 300.0]));
+    let lined = ok(&harness.call(
+        "graph.arrange",
+        json!({ "how": "top", "nodes": [begin, log] }),
+    ))["positions"]
+        .clone();
+    assert_eq!(at(&lined, begin)[1], at(&lined, log)[1]);
+    let message = failed(&harness.call("graph.arrange", json!({ "how": "sideways" })));
+    assert!(message.contains("sideways"), "{message}");
+
+    // A graph on disk that is not open is found by its variable and its node's note.
+    harness.call("graph.save", json!({}));
+    std::fs::write(
+        dir.join("graphs/Lamp.graph.ron"),
+        r#"(
+    version: 1,
+    kind: Component,
+    variables: [(name: "brightness", type: "f32")],
+    event_graphs: [(
+        name: "EventGraph",
+        nodes: [(id: 1, key: "flow.Delay", comment: Some("Flicker before lighting"))],
+    )],
+)"#,
+    )
+    .unwrap();
+    let result = harness.call("graph.find", json!({ "query": "brightness" }));
+    let hits = ok(&result)["hits"].as_array().expect("hits").clone();
+    assert!(
+        hits.iter()
+            .any(|h| h["graph"] == "graphs/Lamp.graph.ron" && h["kind"] == "variable"),
+        "{hits:?}"
+    );
+    let result = harness.call("graph.find", json!({ "query": "flicker", "limit": 5 }));
+    let hits = ok(&result)["hits"].as_array().expect("hits").clone();
+    assert!(
+        hits.iter()
+            .any(|h| h["graph"] == "graphs/Lamp.graph.ron" && h["node"] == 1),
+        "{hits:?}"
+    );
+    let result = harness.call("graph.find", json!({ "query": "zzz-nothing" }));
+    assert_eq!(ok(&result)["total"], 0);
+}
+
+/// The declarations a designer edits in the graph panel (Phase 38's Done-when, for 37f and
+/// 37g) are tools too: the events a component raises, and a types asset's structs and enums;
+/// and a pin that is not a struct does not split.
+#[test]
+fn events_types_and_split_pins_are_tools() {
+    let (dir, _session, mut harness) = harness("graph_declarations");
+    create(&mut harness, "graphs/Bell.graph.ron");
+    let result = harness.call(
+        "graph.declare_event",
+        json!({ "name": "Rang", "params": [{ "name": "count", "type": "i32" }] }),
+    );
+    assert_eq!(
+        ok(&result)["events"],
+        json!([{ "name": "Rang", "params": [{ "name": "count", "type": "i32" }] }])
+    );
+    let message = failed(&harness.call(
+        "graph.declare_event",
+        json!({ "name": "Bad", "params": [{ "name": "m", "type": "map<string, i32>" }] }),
+    ));
+    assert!(message.contains("map or set"), "{message}");
+    let emit = node_id(&harness.call("graph.add_node", json!({ "key": "event.Emit.Rang" })));
+    let message = failed(&harness.call("graph.remove_event", json!({ "name": "Rang" })));
+    assert!(message.contains("raised by"), "{message}");
+    harness.call(
+        "graph.rename_event",
+        json!({ "name": "Rang", "to": "Tolled" }),
+    );
+    let result = harness.call("graph.describe", json!({}));
+    let described = ok(&result);
+    assert_eq!(described["events"][0]["name"], "Tolled");
+    assert!(
+        described["body"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .any(|n| n["id"] == emit && n["key"] == "event.Emit.Tolled")
+    );
+    harness.call("graph.remove", json!({ "nodes": [emit] }));
+    let result = harness.call("graph.remove_event", json!({ "name": "Tolled" }));
+    assert_eq!(ok(&result)["events"], json!([]));
+
+    let result = harness.call(
+        "graph.create",
+        json!({ "path": "graphs/Shared.graph.ron", "kind": "types" }),
+    );
+    assert_eq!(ok(&result)["kind"], "types");
+    harness.call(
+        "graph.declare_enum",
+        json!({
+            "name": "Rarity",
+            "values": [{ "name": "Common" }, { "name": "Rare", "number": 5 }],
+        }),
+    );
+    let result = harness.call(
+        "graph.declare_struct",
+        json!({
+            "name": "Loot",
+            "fields": [{ "name": "count", "type": "i32" }, { "name": "kind", "type": "Rarity" }],
+        }),
+    );
+    let types = ok(&result);
+    assert_eq!(
+        types["enums"],
+        json!([{
+            "name": "Rarity",
+            "values": [{ "name": "Common", "number": 0 }, { "name": "Rare", "number": 5 }],
+        }])
+    );
+    assert_eq!(types["structs"][0]["fields"][1]["type"], "Rarity");
+    let message = failed(&harness.call("graph.remove_type", json!({ "name": "Rarity" })));
+    assert!(message.contains("Loot.kind"), "{message}");
+    let result = harness.call(
+        "graph.rename_type",
+        json!({ "name": "Rarity", "to": "Grade" }),
+    );
+    assert_eq!(ok(&result)["structs"][0]["fields"][1]["type"], "Grade");
+    let result = harness.call("graph.compile", json!({}));
+    assert_eq!(ok(&result)["ok"], true, "{}", ok(&result));
+    harness.call("graph.save", json!({}));
+    let text = std::fs::read_to_string(dir.join("graphs/Shared.graph.ron")).unwrap();
+    assert!(text.contains("Grade") && text.contains("Loot"), "{text}");
+
+    // A pin that is not a struct does not split, and a direction has to be one.
+    harness.call("graph.open", json!({ "path": "graphs/Bell.graph.ron" }));
+    let make = node_id(&harness.call("graph.add_node", json!({ "key": "math.Make.vec3" })));
+    let message = failed(&harness.call(
+        "graph.split_pin",
+        json!({ "node": make, "pin": "X", "direction": "in" }),
+    ));
+    assert!(message.contains("not a struct"), "{message}");
+    let message = failed(&harness.call(
+        "graph.split_pin",
+        json!({ "node": make, "pin": "Result", "direction": "sideways" }),
+    ));
+    assert!(message.contains("direction"), "{message}");
+}

@@ -4,12 +4,18 @@
 
 mod characters;
 mod connection;
+mod crowd_agents;
 mod destruction;
+mod follow_ups;
 mod frameworks;
 mod front_of_house;
+mod full_body;
 mod inventory;
 mod pads;
 mod players;
+mod reactivity;
+mod render_extras;
+mod synth;
 mod timekeeper;
 mod two_d;
 mod ui;
@@ -21,11 +27,20 @@ pub use characters::{FeetRun, check_character, check_feet};
 #[allow(unused_imports)]
 pub use connection::check_connection;
 #[allow(unused_imports)]
+pub use crowd_agents::check_crowd_agents;
+#[allow(unused_imports)]
 pub use destruction::check_destruction;
+#[allow(unused_imports)]
+pub use follow_ups::{
+    FollowUpsWorld, check_declared_requirements, check_follow_ups, check_follow_ups_world,
+    follow_ups_world,
+};
 #[allow(unused_imports)]
 pub use frameworks::check_frameworks;
 #[allow(unused_imports)]
 pub use front_of_house::{FrontOfHouse, check_front_of_house};
+#[allow(unused_imports)]
+pub use full_body::check_full_body;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 #[allow(unused_imports)]
@@ -33,11 +48,17 @@ pub use pads::check_pads;
 #[allow(unused_imports)]
 pub use players::check_players;
 #[allow(unused_imports)]
+pub use reactivity::{check_reactivity, check_requirements_end_with_modules};
+#[allow(unused_imports)]
+pub use render_extras::check_render_extras;
+#[allow(unused_imports)]
+pub use synth::check_synth;
+#[allow(unused_imports)]
 pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]
 pub use two_d::check_two_d;
 #[allow(unused_imports)]
-pub use ui::{check_ui, check_widgets};
+pub use ui::{check_ui, check_widgets, draw_ui};
 #[allow(unused_imports)]
 pub use weather::{check_weather, check_weather_map};
 #[allow(unused_imports)]
@@ -174,6 +195,28 @@ pub fn probe_abi_1_23() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_23"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.24 probe module and returns its path.
+pub fn probe_abi_1_24() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_24");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_24", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_24 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_24"))
     })
     .clone()
 }
@@ -1838,6 +1881,138 @@ pub fn check_water(
     );
 }
 
+/// Builds the frozen ABI 1.49 probe module and returns its path.
+pub fn probe_abi_1_49() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_49");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_49", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_49 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_49"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.48 probe module and returns its path.
+pub fn probe_abi_1_48() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_48");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_48", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_48 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_48"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.47 probe module and returns its path.
+pub fn probe_abi_1_47() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_47");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_47", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_47 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_47"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.46 probe module and returns its path.
+pub fn probe_abi_1_46() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_46");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_46", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_46 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_46"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.45 probe module and returns its path.
+pub fn probe_abi_1_45() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_45");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_45", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_45 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_45"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.44 probe module and returns its path.
+pub fn probe_abi_1_44() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_44");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_44", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_44 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_44"))
+    })
+    .clone()
+}
+
 /// Builds the frozen ABI 1.43 probe module and returns its path.
 pub fn probe_abi_1_43() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -2135,7 +2310,7 @@ pub fn check_storefront(
     world.remove_resource::<Services>();
 }
 
-/// `type_name`'s `shop` makes every ABI 1.44 call (Phase 44f): against a recording store that
+/// `type_name`'s `shop` makes every ABI 1.50 call (Phase 44f): against a recording store that
 /// owns DLC 1001 and is installing 1002, and then under the `ACKEE_FAKE_DLC` fake naming 1002,
 /// where the store's page opens without the store.
 pub fn check_dlc(
@@ -2730,8 +2905,17 @@ pub fn check_shipshape(
         ))
     };
     solid(world, [0.0, -0.5, 0.0], [20.0, 0.5, 20.0]);
-    solid(world, [5.0, 0.5, 0.0], [0.5, 0.5, 0.5]);
-    solid(world, [6.2, 0.5, 0.0], [0.5, 0.5, 0.5]);
+    let near = solid(world, [5.0, 0.5, 0.0], [0.5, 0.5, 0.5]);
+    let far = solid(world, [6.2, 0.5, 0.0], [0.5, 0.5, 0.5]);
+    // A sensor the shape of the sphere query below, in the same place.
+    let sensor = world.spawn_bundle((
+        Transform::from_xyz(5.6, 0.6, 0.0),
+        Collider(ColliderDesc {
+            shape: ShapeDesc::Ball { radius: 0.3 },
+            sensor: true,
+            ..Default::default()
+        }),
+    ));
     // A ceiling 1.6 m up over the character.
     solid(world, [0.0, 1.85, 0.0], [1.0, 0.25, 1.0]);
     let character = world.spawn_bundle((
@@ -2748,10 +2932,21 @@ pub fn check_shipshape(
             grounded: false,
         },
     ));
-    // One whole step, so the colliders are in the broad phase the queries read (16 ms of
-    // `step` is less than the fixed step, and steps nothing).
-    world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+    // Whole steps, so the colliders are in the broad phase the queries read (16 ms of `step`
+    // is less than the fixed step, and steps nothing), and the sensor's overlaps are found: a
+    // collider made in a step is overlapped from the next one.
+    for _ in 0..2 {
+        world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
+    }
     host.add_script(world, character, type_name).unwrap();
+    host.set_property(
+        world,
+        character,
+        type_name,
+        "sensor",
+        PropertyValue::Entity(sensor.to_bits()),
+    )
+    .unwrap();
     let call = |host: &mut ackee_script_host::ScriptHost,
                 world: &mut ackee_ecs::World,
                 name: &str,
@@ -2808,6 +3003,27 @@ pub fn check_shipshape(
             "{type_name}: {shape}"
         );
     }
+    // The same two, in entity order, from each query and from the sensor: what a query
+    // answers is what a sensor of its shape reports after a step.
+    let found = |host: &ackee_script_host::ScriptHost, world: &ackee_ecs::World, name: &str| {
+        [
+            get(host, world, &format!("{name}_first")),
+            get(host, world, &format!("{name}_second")),
+        ]
+    };
+    let expected = [
+        Some(PropertyValue::Entity(near.to_bits())),
+        Some(PropertyValue::Entity(far.to_bits())),
+    ];
+    for name in ["sphere", "box", "capsule", "sensor"] {
+        assert_eq!(found(host, world, name), expected, "{type_name}: {name}");
+    }
+    let physics = world.resource::<Physics>().unwrap();
+    assert_eq!(
+        physics.overlapping(sensor),
+        vec![near, far],
+        "the engine's own sensor agrees"
+    );
 
     call(host, world, "resize", vec![F32(0.1)]);
     assert_eq!(

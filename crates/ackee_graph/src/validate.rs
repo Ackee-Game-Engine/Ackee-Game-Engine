@@ -185,6 +185,39 @@ impl GraphAsset {
                     out.push(Diagnostic::error(asset(), problem));
                 }
             }
+            GraphKind::Synth => {
+                if self.event_graphs.len() != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "a synth graph has one graph of signals, not {}",
+                            self.event_graphs.len()
+                        ),
+                    ));
+                }
+                if !self.variables.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a synth graph takes gameplay's values through Parameter nodes, and has \
+                         no variables, functions or macros",
+                    ));
+                }
+                let outputs = self
+                    .event_graphs
+                    .iter()
+                    .flat_map(|g| &g.nodes)
+                    .filter(|n| n.key == "synth.Output")
+                    .count();
+                if outputs != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!("a synth graph has one Output node, not {outputs}"),
+                    ));
+                }
+            }
             GraphKind::Animation => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(
@@ -239,6 +272,21 @@ impl GraphAsset {
                 asset(),
                 "only a component graph declares events",
             ));
+        }
+        if !self.requires.is_empty() && self.kind != GraphKind::Component {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a component graph declares the components it requires",
+            ));
+        }
+        let mut required = std::collections::BTreeSet::new();
+        for name in &self.requires {
+            if name.trim().is_empty() || !required.insert(name.as_str()) {
+                out.push(Diagnostic::error(
+                    asset(),
+                    format!("the required component `{name}` is empty or named twice"),
+                ));
+            }
         }
         let mut events = std::collections::BTreeSet::new();
         for event in &self.events {

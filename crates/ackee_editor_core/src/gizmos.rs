@@ -106,6 +106,13 @@ pub enum GizmoShape {
     StormCell,
     /// A `wind_motor`: its reach and the way it blows.
     WindMotor,
+    /// The rig debugger (Phase 65c): the skeleton before a rig node, and after it.
+    RigBefore,
+    RigAfter,
+    /// An effector's target, and the line from where its joint ended.
+    RigEffector,
+    /// What a constraint or an aim holds a joint to.
+    RigConstraint,
 }
 
 /// A world-space line.

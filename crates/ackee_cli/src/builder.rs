@@ -51,6 +51,7 @@ fn cargo() -> Command {
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
+    target_directory: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +59,38 @@ struct Package {
     name: String,
     edition: String,
     manifest_path: PathBuf,
+    #[serde(default)]
+    targets: Vec<PackageTarget>,
+}
+
+#[derive(Deserialize)]
+struct PackageTarget {
+    name: String,
+    #[serde(default)]
+    crate_types: Vec<String>,
+}
+
+/// Where Cargo builds a Rust project and what its module library is called.
+#[derive(Debug, Clone)]
+pub struct RustLayout {
+    /// Cargo's target directory, after `CARGO_TARGET_DIR`, `build.target-dir` and workspaces.
+    pub target_directory: PathBuf,
+    /// The name of the package's `cdylib` target, if it has one.
+    pub lib_name: Option<String>,
+}
+
+/// Asks Cargo where a Rust project builds to, without building it.
+pub fn rust_layout(project: &Project) -> Result<RustLayout, String> {
+    let (metadata, package) = rust_metadata(project)?;
+    let lib_name = package
+        .targets
+        .into_iter()
+        .find(|t| t.crate_types.iter().any(|c| c == "cdylib"))
+        .map(|t| t.name);
+    Ok(RustLayout {
+        target_directory: metadata.target_directory,
+        lib_name,
+    })
 }
 
 /// The Cargo package name of a Rust project.
@@ -82,6 +115,10 @@ pub fn check_rust_edition(project: &Project) -> Result<(), String> {
 }
 
 fn rust_package(project: &Project) -> Result<Package, String> {
+    rust_metadata(project).map(|(_, package)| package)
+}
+
+fn rust_metadata(project: &Project) -> Result<(Metadata, Package), String> {
     let manifest = project.dir.join("Cargo.toml");
     let output = cargo()
         .args([
@@ -100,13 +137,15 @@ fn rust_package(project: &Project) -> Result<Package, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let metadata: Metadata = serde_json::from_slice(&output.stdout)
+    let mut metadata: Metadata = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("unexpected cargo metadata output: {e}"))?;
-    metadata
+    let index = metadata
         .packages
-        .into_iter()
-        .find(|p| normalize(&p.manifest_path).ok().as_deref() == Some(manifest.as_path()))
-        .ok_or_else(|| format!("`{}` does not define a package", manifest.display()))
+        .iter()
+        .position(|p| normalize(&p.manifest_path).ok().as_deref() == Some(manifest.as_path()))
+        .ok_or_else(|| format!("`{}` does not define a package", manifest.display()))?;
+    let package = metadata.packages.swap_remove(index);
+    Ok((metadata, package))
 }
 
 #[derive(Deserialize)]

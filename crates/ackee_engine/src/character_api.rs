@@ -53,6 +53,16 @@ pub fn install(host: &mut ScriptHost) {
     crate::connection_api::install(host);
     // And destruction's and soft bodies' (ABI 1.43).
     crate::destruction_api::install(host);
+    // And crowds' and post effects' (ABI 1.44).
+    crate::render_extras_api::install(host);
+    // And synths' (ABI 1.45).
+    crate::synth_api::install(host);
+    // And full-body IK's (ABI 1.46).
+    crate::full_body_api::install(host);
+    // And reactivity's engine components (ABI 1.47).
+    crate::reactivity_api::install(host);
+    // And the agents of crowds that walk (ABI 1.48).
+    crate::crowd_agents_api::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

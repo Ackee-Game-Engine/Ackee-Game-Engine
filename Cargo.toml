@@ -5,6 +5,8 @@ members = [
     "crates/ackee_ecs",
     "crates/ackee_voice",
     "crates/ackee_destruction",
+    "crates/ackee_synth",
+    "crates/ackee_crowd",
     "crates/ackee_reflect",
     "crates/ackee_reflect_derive",
     "crates/ackee_platform",
@@ -79,6 +81,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
     "crates/ackee_script_host/test_modules/probe_abi_1_22",
     "crates/ackee_script_host/test_modules/probe_abi_1_23",
+    "crates/ackee_script_host/test_modules/probe_abi_1_24",
     "crates/ackee_script_host/test_modules/probe_abi_1_25",
     "crates/ackee_script_host/test_modules/probe_abi_1_26",
     "crates/ackee_script_host/test_modules/probe_abi_1_27",
@@ -98,6 +101,12 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_41",
     "crates/ackee_script_host/test_modules/probe_abi_1_42",
     "crates/ackee_script_host/test_modules/probe_abi_1_43",
+    "crates/ackee_script_host/test_modules/probe_abi_1_44",
+    "crates/ackee_script_host/test_modules/probe_abi_1_45",
+    "crates/ackee_script_host/test_modules/probe_abi_1_46",
+    "crates/ackee_script_host/test_modules/probe_abi_1_47",
+    "crates/ackee_script_host/test_modules/probe_abi_1_48",
+    "crates/ackee_script_host/test_modules/probe_abi_1_49",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -115,6 +124,8 @@ authors = ["Ackee Engine contributors"]
 ackee_core = { path = "crates/ackee_core" }
 ackee_voice = { path = "crates/ackee_voice" }
 ackee_destruction = { path = "crates/ackee_destruction" }
+ackee_synth = { path = "crates/ackee_synth" }
+ackee_crowd = { path = "crates/ackee_crowd" }
 ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
 ackee_reflect = { path = "crates/ackee_reflect" }
@@ -193,6 +204,9 @@ kira = { version = "0.12", default-features = false, features = [
     "mp3",
     "flac",
 ] }
+# A sound that streams decodes from the virtual file system a piece at a time (Phase 39b), which
+# kira takes as symphonia's `MediaSource`: the version kira's own symphonia depends on.
+symphonia-core = { version = "0.6", default-features = false }
 libloading = "0.8.9"
 # Voice chat (Phase 61c): libopus, BSD-3-Clause, built from source by opusic-sys with CMake.
 opus = "0.4.0"
@@ -218,6 +232,10 @@ image = { version = "0.25", default-features = false, features = [
     "dds",
 ] }
 libm = "0.2"
+# Heightmaps in and out as TIFF of any sample type (Phase 51f): Gaea, World Machine and World
+# Creator write 32-bit float greyscale, which the image crate cannot read. The version image
+# itself uses.
+tiff = "0.10"
 # MakeHuman ships its morph target library gzipped, and the character importer reads it.
 flate2 = "1.1"
 pollster = "1.0"
@@ -230,6 +248,10 @@ rapier2d = "0.35"
 # Networking channels (reliability, ordering, slicing) and netcode-style UDP connections.
 renet2 = "0.16"
 renet2_netcode = { version = "0.16", default-features = false, features = ["native_transport"] }
+# Rejoin tokens (Phase 61a): drawn from the operating system's random source and kept as a
+# SHA-256 hash. Both were already in the tree through renet2's netcode and rand_core.
+getrandom = "0.2"
+hmac-sha256 = "1.1"
 # Native crash reports (ackee_report, Phase 29b): the handler in the game, the minidump
 # writer in the monitor process, and a reader for the tests. Embark Studios', MIT or Apache-2.0
 # (minidump-writer MIT).

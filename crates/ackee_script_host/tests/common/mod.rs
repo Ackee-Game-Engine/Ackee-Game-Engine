@@ -1881,6 +1881,28 @@ pub fn check_water(
     );
 }
 
+/// Builds the frozen ABI 1.49 probe module and returns its path.
+pub fn probe_abi_1_49() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_49");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_49", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_49 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_49"))
+    })
+    .clone()
+}
+
 /// Builds the frozen ABI 1.48 probe module and returns its path.
 pub fn probe_abi_1_48() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -2285,6 +2307,79 @@ pub fn check_storefront(
     ] {
         assert!(calls.contains(call), "{type_name}: no `{call}` in {calls}");
     }
+    world.remove_resource::<Services>();
+}
+
+/// `type_name`'s `shop` makes every ABI 1.50 call (Phase 44f): against a recording store that
+/// owns DLC 1001 and is installing 1002, and then under the `ACKEE_FAKE_DLC` fake naming 1002,
+/// where the store's page opens without the store.
+pub fn check_dlc(
+    host: &mut ackee_script_host::ScriptHost,
+    world: &mut ackee_ecs::World,
+    type_name: &str,
+) {
+    use ackee_platform_services::{RecordingServices, Services};
+    use ackee_reflect::PropertyValue::{Bool, I32};
+    let mut store = RecordingServices::new(&[]);
+    store.dlc.insert(1001);
+    store.dlc_installs.push(1002);
+    world.insert_resource(Services::new(Box::new(store)).with_fake_dlc(None));
+    let entity = world.spawn_bundle((ackee_scene::Transform::default(),));
+    host.add_script(world, entity, type_name).unwrap();
+    let mut shop = |world: &mut ackee_ecs::World| {
+        host.call_function(world, entity, type_name, "shop", &[])
+            .unwrap_or_else(|error| panic!("{type_name}.shop: {error}"));
+        let get = |name: &str| host.get_property(world, entity, type_name, name);
+        [
+            "has",
+            "owned",
+            "not_owned",
+            "opened",
+            "installed",
+            "none_left",
+        ]
+        .map(get)
+    };
+    let want = [
+        Bool(true),
+        Bool(true),
+        Bool(true),
+        Bool(true),
+        I32(1002),
+        Bool(true),
+    ];
+    assert_eq!(shop(world), want.map(Some), "{type_name}");
+    let services = world.resource::<Services>().unwrap();
+    assert_eq!(
+        services.dlc,
+        std::collections::BTreeMap::from([(1001, true), (1002, true)]),
+        "asked about and installed"
+    );
+    assert_eq!(services.store_opens, [(1002, true)]);
+    let calls = format!("{:?}", services.backend);
+    assert!(
+        calls.contains("\"store 1002 cart\""),
+        "{type_name}: {calls}"
+    );
+
+    // The fake: 1002 owned on a store that owns nothing, and its page opens without the store.
+    let store = RecordingServices::new(&[]);
+    world.insert_resource(Services::new(Box::new(store)).with_fake_dlc(Some(&[1002])));
+    let want = [
+        Bool(true),
+        Bool(false),
+        Bool(false),
+        Bool(true),
+        I32(-1),
+        Bool(true),
+    ];
+    assert_eq!(shop(world), want.map(Some), "{type_name} under the fake");
+    let services = world.resource::<Services>().unwrap();
+    assert_eq!(services.store_opens, [(1002, true)]);
+    assert!(
+        !format!("{:?}", services.backend).contains("\"store 1002"),
+        "the fake reached the store"
+    );
     world.remove_resource::<Services>();
 }
 

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 49
+#define ACKEE_API_VERSION_MINOR 50
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -291,6 +291,10 @@
 // The first minor version whose component extension table says what a component requires
 // ([`AckeeComponentExt::requirements`], Phase 66a).
 #define ACKEE_REQUIREMENTS_MINOR 49
+
+// The first minor version with DLC, [`AckeeApi::dlc_owned`], [`AckeeApi::store_open`] and
+// [`AckeeApi::dlc_take_installed`] (Phase 44f).
+#define ACKEE_DLC_MINOR 50
 
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
@@ -1105,6 +1109,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.48 laid it out, which is where the 1.49 entries begin.
 #define ACKEE_API_1_48_SIZE 3272
+
+// The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
+#define ACKEE_API_1_49_SIZE 3432
 
 typedef int32_t AckeeStatus;
 
@@ -3817,6 +3824,13 @@ typedef struct {
     // stuck), as the game report hashes an emitter's; for comparing two runs. 0 for an entity
     // without an emitter.
     uint64_t (*particle_state_hash)(void *host, AckeeEntity entity);
+    // Whether the player owns DLC `app_id` and has it installed. False without a store.
+    bool (*dlc_owned)(void *host, uint32_t app_id);
+    // Opens the store's overlay on DLC `app_id`'s page, put in the cart when `add_to_cart`.
+    // False when it could not (no store, or the overlay is off).
+    bool (*store_open)(void *host, uint32_t app_id, bool add_to_cart);
+    // A DLC that finished installing since the last call, one at a time; 0 for none.
+    uint32_t (*dlc_take_installed)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

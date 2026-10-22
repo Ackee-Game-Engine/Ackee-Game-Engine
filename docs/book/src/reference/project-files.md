@@ -102,6 +102,23 @@ The **asset directory** is the scene's directory. Paths in scenes and prefabs, a
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
 input map must be inside it for the game to be packaged.
 
+### `[package]` and `[platform]`
+
+```toml
+[package]
+icon = "art/game.ico"        # written into the Windows executable by `ackee package`
+[[package.chunk]]            # `ackee package --chunk`: content split into packs of its own
+name = "music"
+files = ["music/**"]
+
+[platform]
+steam_app_id = 480           # Steam, where the shim and Steam are there (480: Valve's test app)
+```
+
+With a `steam_app_id`, `ackee package` also carries the Steam shim and Valve's library when
+this installation has them. See [Packaging](../packaging.md) and
+[Platform services](../platform-services.md#shipping-on-steam).
+
 ### `[tools]`
 
 `auto` puts a task on the GPU only where its GPU path gives the CPU's bytes, so a default cook

@@ -1,6 +1,7 @@
 //! Platform services (Phase 44b): what a store's client gives a game -- achievements, stats,
-//! leaderboards, rich presence, cloud saves and an overlay -- behind one trait, so gameplay and
-//! the engine call the same functions whichever store, if any, the game was started from.
+//! leaderboards, rich presence, cloud saves, an overlay and the DLC the player owns -- behind one
+//! trait, so gameplay and the engine call the same functions whichever store, if any, the game
+//! was started from.
 //!
 //! # Backends
 //!
@@ -17,6 +18,13 @@
 //!
 //! Every call is made on the main thread, once a frame or when gameplay asks; a backend that
 //! hears back later (Steam's callbacks) does so in [`PlatformServices::update`].
+//!
+//! # DLC without a store
+//!
+//! `ACKEE_FAKE_DLC=<id>,<id>,...` makes [`Services::dlc_owned`] true for those app ids whatever
+//! the backend, and [`Services::open_store`] answer that the store opened without reaching one,
+//! so a game's tests and screenshots can show what a player who bought the DLC sees. Every DLC
+//! asked about and every store page opened is in the run's record either way.
 
 pub mod controllers;
 pub mod steam;
@@ -132,6 +140,22 @@ pub trait PlatformServices: Send + Sync + Debug {
     /// Opens a page of the overlay. Whether there is an overlay to open.
     fn open_overlay(&mut self, _page: OverlayPage) -> bool {
         false
+    }
+
+    // ----- DLC ------------------------------------------------------------------------------
+    /// Whether the player owns DLC `app_id` and has it installed (Steam's `BIsDlcInstalled`).
+    fn dlc_owned(&self, _app_id: u32) -> bool {
+        false
+    }
+    /// Opens the store's overlay on DLC `app_id`'s page, with it put in the cart when
+    /// `add_to_cart`. Whether there was an overlay to open.
+    fn open_store(&mut self, _app_id: u32, _add_to_cart: bool) -> bool {
+        false
+    }
+    /// A DLC that finished installing since the last call (bought while the game runs), one at a
+    /// time.
+    fn take_dlc_installed(&mut self) -> Option<u32> {
+        None
     }
 
     // ----- Lobbies (Phase 44c) --------------------------------------------------------------
@@ -265,6 +289,11 @@ pub struct RecordingServices {
     pub in_lobby: Option<u64>,
     /// Invites waiting for [`PlatformServices::take_invite`] (a test pushes them).
     pub invites: Vec<u64>,
+    /// The DLC the player owns.
+    pub dlc: BTreeSet<u32>,
+    /// DLC finishing installing, for [`PlatformServices::take_dlc_installed`] (a test pushes
+    /// them); each is owned once taken.
+    pub dlc_installs: Vec<u32>,
     /// The player's name.
     pub user: String,
     /// A controller layer, when a test gives it one (Phase 60b).
@@ -454,6 +483,21 @@ impl PlatformServices for RecordingServices {
     fn take_invite(&mut self) -> Option<u64> {
         (!self.invites.is_empty()).then(|| self.invites.remove(0))
     }
+    fn dlc_owned(&self, app_id: u32) -> bool {
+        self.dlc.contains(&app_id)
+    }
+    fn open_store(&mut self, app_id: u32, add_to_cart: bool) -> bool {
+        self.calls.push(match add_to_cart {
+            true => format!("store {app_id} cart"),
+            false => format!("store {app_id}"),
+        });
+        true
+    }
+    fn take_dlc_installed(&mut self) -> Option<u32> {
+        let app_id = (!self.dlc_installs.is_empty()).then(|| self.dlc_installs.remove(0))?;
+        self.dlc.insert(app_id);
+        Some(app_id)
+    }
 }
 
 /// The backend a game runs on and the run's own record of what gameplay asked of it: a world
@@ -474,8 +518,41 @@ pub struct Services {
     pub scores: BTreeMap<String, i64>,
     /// The rich presence gameplay set.
     pub presence: BTreeMap<String, String>,
+    /// Each DLC gameplay asked about in this run, and the last answer: what `dlc_owned` said,
+    /// or true once it finished installing.
+    pub dlc: BTreeMap<u32, bool>,
+    /// The store pages gameplay opened in this run, in order: the DLC and whether it went into
+    /// the cart.
+    pub store_opens: Vec<(u32, bool)>,
+    /// The DLC `ACKEE_FAKE_DLC` names, owned whatever the backend says; `None` without it.
+    pub fake_dlc: Option<BTreeSet<u32>>,
     /// Achievements or stats changed since the last [`Services::take_dirty`].
     dirty: bool,
+}
+
+/// The environment variable that fakes owning DLC: app ids, separated by commas.
+pub const FAKE_DLC_VAR: &str = "ACKEE_FAKE_DLC";
+
+/// Reads `ACKEE_FAKE_DLC`'s value: the app ids it names, and the parts that are not app ids.
+pub fn parse_fake_dlc(text: &str) -> (BTreeSet<u32>, Vec<String>) {
+    let mut ids = BTreeSet::new();
+    let mut bad = Vec::new();
+    for part in text.split([',', ';', ' ']).map(str::trim) {
+        match part.parse::<u32>() {
+            _ if part.is_empty() => {}
+            Ok(id) if id != 0 => {
+                ids.insert(id);
+            }
+            _ => bad.push(part.to_owned()),
+        }
+    }
+    (ids, bad)
+}
+
+/// The DLC `ACKEE_FAKE_DLC` names in this process's environment; `None` when it is unset.
+pub fn fake_dlc_from_env() -> Option<BTreeSet<u32>> {
+    let text = std::env::var(FAKE_DLC_VAR).ok()?;
+    Some(parse_fake_dlc(&text).0)
 }
 
 impl Services {
@@ -486,8 +563,18 @@ impl Services {
             stats: BTreeMap::new(),
             scores: BTreeMap::new(),
             presence: BTreeMap::new(),
+            dlc: BTreeMap::new(),
+            store_opens: Vec::new(),
+            fake_dlc: fake_dlc_from_env(),
             dirty: false,
         }
+    }
+
+    /// Fakes owning `ids` as `ACKEE_FAKE_DLC` does (for tests, which cannot set the variable
+    /// for one world); `None` turns the fake off.
+    pub fn with_fake_dlc(mut self, ids: Option<&[u32]>) -> Self {
+        self.fake_dlc = ids.map(|ids| ids.iter().copied().collect());
+        self
     }
 
     /// The null backend, saying why.
@@ -544,6 +631,32 @@ impl Services {
         } else {
             self.presence.insert(key.to_owned(), value.to_owned());
         }
+    }
+
+    /// Whether the player owns DLC `app_id`: faked by `ACKEE_FAKE_DLC`, or by the store's
+    /// account. The question and its answer go into the record.
+    pub fn dlc_owned(&mut self, app_id: u32) -> bool {
+        let faked = self
+            .fake_dlc
+            .as_ref()
+            .is_some_and(|fake| fake.contains(&app_id));
+        let owned = faked || self.backend.dlc_owned(app_id);
+        self.dlc.insert(app_id, owned);
+        owned
+    }
+
+    /// Opens the store on DLC `app_id`'s page, in the cart when `add_to_cart`; recorded either
+    /// way. Under `ACKEE_FAKE_DLC` no store is reached and it says it opened. Whether it did.
+    pub fn open_store(&mut self, app_id: u32, add_to_cart: bool) -> bool {
+        self.store_opens.push((app_id, add_to_cart));
+        self.fake_dlc.is_some() || self.backend.open_store(app_id, add_to_cart)
+    }
+
+    /// A DLC that finished installing since the last call; owned from then on in the record.
+    pub fn take_dlc_installed(&mut self) -> Option<u32> {
+        let app_id = self.backend.take_dlc_installed()?;
+        self.dlc.insert(app_id, true);
+        Some(app_id)
     }
 
     /// Whether anything was unlocked or set since the last call.
@@ -635,6 +748,70 @@ mod tests {
                 "cloud write saves/one.ron 4",
             ]
         );
+    }
+
+    #[test]
+    fn the_null_backend_owns_no_dlc_and_opens_no_store() {
+        let mut null = NullServices::default();
+        assert!(!null.dlc_owned(1001));
+        assert!(!null.open_store(1001, true));
+        assert_eq!(null.take_dlc_installed(), None);
+        let mut services = Services::null("a test").with_fake_dlc(None);
+        assert!(!services.dlc_owned(1001));
+        assert!(!services.open_store(1001, false));
+        assert_eq!(services.take_dlc_installed(), None);
+        assert_eq!(services.dlc, BTreeMap::from([(1001, false)]));
+        assert_eq!(
+            services.store_opens,
+            [(1001, false)],
+            "recorded all the same"
+        );
+    }
+
+    #[test]
+    fn the_fake_owns_what_it_names_on_any_backend_and_opens_no_store() {
+        for backend in [
+            Box::new(NullServices::default()) as Box<dyn PlatformServices>,
+            Box::new(RecordingServices::new(&[])),
+        ] {
+            let mut services = Services::new(backend).with_fake_dlc(Some(&[1001, 1003]));
+            assert!(services.dlc_owned(1001) && services.dlc_owned(1003));
+            assert!(!services.dlc_owned(1002), "only what it names");
+            assert!(services.open_store(1002, true), "the fake store opens");
+            assert_eq!(
+                services.dlc,
+                BTreeMap::from([(1001, true), (1002, false), (1003, true)])
+            );
+            assert_eq!(services.store_opens, [(1002, true)]);
+            assert!(
+                !format!("{:?}", services.backend).contains("store 1002"),
+                "no store was reached: {:?}",
+                services.backend
+            );
+        }
+    }
+
+    #[test]
+    fn the_fake_reads_app_ids_and_says_what_it_could_not() {
+        let (ids, bad) = parse_fake_dlc("1001, 1003,,2460010;nope 0");
+        assert_eq!(ids, BTreeSet::from([1001, 1003, 2460010]));
+        assert_eq!(bad, ["nope", "0"]);
+        assert_eq!(parse_fake_dlc("").0, BTreeSet::new());
+    }
+
+    #[test]
+    fn the_recording_backend_owns_its_dlc_and_hears_installs() {
+        let mut rec = RecordingServices::new(&[]);
+        rec.dlc.insert(1001);
+        rec.dlc_installs.push(1002);
+        let mut services = Services::new(Box::new(rec)).with_fake_dlc(None);
+        assert!(services.dlc_owned(1001) && !services.dlc_owned(1002));
+        assert!(services.open_store(1002, true));
+        assert_eq!(services.take_dlc_installed(), Some(1002));
+        assert_eq!(services.take_dlc_installed(), None);
+        assert!(services.dlc_owned(1002), "owned once installed");
+        assert_eq!(services.dlc, BTreeMap::from([(1001, true), (1002, true)]));
+        assert!(format!("{:?}", services.backend).contains("\"store 1002 cart\""));
     }
 
     #[test]

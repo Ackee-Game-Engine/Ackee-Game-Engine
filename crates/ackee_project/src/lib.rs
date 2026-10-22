@@ -172,6 +172,9 @@ pub struct PackageSection {
     /// file goes to the first chunk with a pattern that matches it, and stays in the base
     /// when none does.
     pub chunk: Vec<ChunkRule>,
+    /// `icon = "art/game.ico"`: the `.ico` `ackee package` writes into the Windows executable,
+    /// relative to `ackee.toml`.
+    pub icon: Option<String>,
 }
 
 /// One chunk of a packaged game's content.

@@ -7143,6 +7143,11 @@ pub struct GameReport {
     pub achievements: Vec<String>,
     pub stats: std::collections::BTreeMap<String, f64>,
     pub leaderboards: std::collections::BTreeMap<String, i64>,
+    /// Each DLC gameplay asked about and the answer, and each store page it opened (the DLC,
+    /// and whether into the cart), in order (Phase 44f). Left out of the JSON when there are
+    /// none.
+    pub dlc: std::collections::BTreeMap<u32, bool>,
+    pub store_opens: Vec<(u32, bool)>,
     /// A hash of the final pose of every named entity driven by an animation graph or a rig
     /// (the exact bits of every joint, in skeleton order). A graph, a blend space, a
     /// retargeted clip, a foot on a ramp and a face all end up in this one number, which is
@@ -7310,6 +7315,14 @@ impl GameReport {
                 .resource::<crate::platform_services::Services>()
                 .map(|s| s.scores.clone())
                 .unwrap_or_default(),
+            dlc: world
+                .resource::<crate::platform_services::Services>()
+                .map(|s| s.dlc.clone())
+                .unwrap_or_default(),
+            store_opens: world
+                .resource::<crate::platform_services::Services>()
+                .map(|s| s.store_opens.clone())
+                .unwrap_or_default(),
             ragdolls: world
                 .query_ref::<(&Name, &Ragdoll)>()
                 .map(|(name, ragdoll)| (name.0.clone(), bone_pose_hash(ragdoll)))
@@ -7445,6 +7458,29 @@ impl GameReport {
                 .map(|(k, v)| format!("    {k:?}: {v}"))
                 .collect(),
         );
+        // And DLC (Phase 44f), on the same terms: `"dlc": { "1001": true }` and
+        // `"store": ["1002 cart"]`.
+        let dlc = numbers(
+            "dlc",
+            self.dlc
+                .iter()
+                .map(|(id, owned)| format!("    \"{id}\": {owned}"))
+                .collect(),
+        );
+        let store = match self.store_opens.is_empty() {
+            true => String::new(),
+            false => {
+                let opens: Vec<String> = self
+                    .store_opens
+                    .iter()
+                    .map(|(id, cart)| match cart {
+                        true => format!("\"{id} cart\""),
+                        false => format!("\"{id}\""),
+                    })
+                    .collect();
+                format!(",\n  \"store\": [{}]", opens.join(", "))
+            }
+        };
         // And where the origin had moved to (Phase 55c), on the same terms.
         let world_origin = self.world_origin.map_or_else(String::new, |[x, y, z]| {
             format!(",\n  \"world_origin\": [{x}, {y}, {z}]")
@@ -7497,7 +7533,7 @@ impl GameReport {
                 .collect(),
         );
         format!(
-            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
+            "{{\n  \"frames\": {},\n  \"globals\": {{\n{}\n  }},\n  \"positions\": {{\n{}\n  }},\n  \"sounds\": [{}]{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n}}\n",
             self.frames,
             globals.join(",\n"),
             positions.join(",\n"),
@@ -7511,6 +7547,8 @@ impl GameReport {
             achievements,
             stats,
             leaderboards,
+            dlc,
+            store,
             vehicles,
             world_origin,
             physics_2d,

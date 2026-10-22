@@ -644,3 +644,62 @@ fn follow_up_nodes_do_what_the_sdks_calls_do() {
     }
     common::check_follow_ups_world(&mut host, &mut world, entity, ty, &calls);
 }
+
+// ----- ABI 1.50: DLC ---------------------------------------------------------------------------
+
+/// Every ABI 1.50 node against the recording store `common::check_dlc` gives the Rust and C++
+/// probes: DLC 1001 owned and 1002 installing, the store's page for 1002 opened into the cart,
+/// and the install taken once. The same answers and the same record as `Stall` and `CppStall`.
+#[test]
+fn dlc_nodes_do_what_the_sdks_calls_do() {
+    use ackee_platform_services::{RecordingServices, Services};
+    let graph = probe_graph(
+        &[
+            ("owned", "bool"),
+            ("other", "bool"),
+            ("opened", "bool"),
+            ("installed", "u32"),
+            ("none_left", "u32"),
+        ],
+        &[
+            Step::Read("native.dlc_owned", r#""app_id": 1001"#, "Result", "owned"),
+            Step::Read("native.dlc_owned", r#""app_id": 1002"#, "Result", "other"),
+            Step::CallKeep(
+                "native.open_store",
+                r#""app_id": 1002, "add_to_cart": true"#,
+                "Result",
+                "opened",
+            ),
+            Step::CallKeep("native.take_dlc_installed", "", "Result", "installed"),
+            Step::CallKeep("native.take_dlc_installed", "", "Result", "none_left"),
+        ],
+    );
+    let (mut world, mut host) = setup("dlc", &[("Stall", graph)]);
+    let mut store = RecordingServices::new(&[]);
+    store.dlc.insert(1001);
+    store.dlc_installs.push(1002);
+    world.insert_resource(Services::new(Box::new(store)).with_fake_dlc(None));
+    let ty = "probes.Stall";
+    let entity = world.spawn_bundle(Transform::default());
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    let expected = [
+        ("owned", PropertyValue::Bool(true)),
+        ("other", PropertyValue::Bool(false)),
+        ("opened", PropertyValue::Bool(true)),
+        ("installed", PropertyValue::U32(1002)),
+        ("none_left", PropertyValue::U32(0)),
+    ];
+    for (name, value) in expected {
+        assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+    }
+    let services = world.resource::<Services>().unwrap();
+    assert_eq!(
+        services.dlc,
+        std::collections::BTreeMap::from([(1001, true), (1002, true)]),
+        "asked about and installed"
+    );
+    assert_eq!(services.store_opens, [(1002, true)]);
+    let calls = format!("{:?}", services.backend);
+    assert!(calls.contains("\"store 1002 cart\""), "{calls}");
+}

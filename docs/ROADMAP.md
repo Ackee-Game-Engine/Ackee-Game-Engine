@@ -3023,7 +3023,7 @@ Phase 27 left crowds as "its own milestone once a game has one".
 
   *As built (2026-10-10).* **ABI 1.48** (1.47 went to Phase 66): `crowd_agent_count`, `crowd_arrived_count`, `crowd_agent_add`, `crowd_agent_remove`, `crowd_agent_set_goal` and `crowd_agent`, in both SDKs and as graph nodes under Gameplay|Crowds; `Crowder`/`CppCrowder` through `common::check_crowd_agents`, and a frozen `probe_abi_1_47`. The night market (`samples/lights_*`) has a crowd of 5,000 shoppers, made by `lights_assets/tools/generate_market.py` and walked by `Shoppers` in both languages. Fixed after the audit (2026-10-10): a removed agent's member kept playing Walk on the spot; it now stands, the idle clip at its own pace, and the crowd's last member is freed with its agent (`a_removed_agents_member_stands_and_the_last_is_freed`). `step_crowds` and gameplay's calls took `CrowdSim` off the entity and put it back every tick, which told observers it was removed and added; they change it in place (`stepping_a_crowd_keeps_its_sim_in_place`). The agents' own hash (`crowd_sim_hashes`) was never reported; it is in the game report as `crowd_sims`, and [ADR 0102](adr/0102-crowds-step-as-data.md) no longer says the members' facing is hashed (it never was). The night market's crowd entity closed before its components, so the lights scene did not parse at all: the bug was in `lights_assets/tools/generate_market.py`, which is fixed and the scene regenerated from it, and `sample_scenes` (which passed over any `.ron` that did not load) now fails for a file that names `entities` and does not load. Its parity row had no replay, so its crowd and `Shoppers` were never compared headless; `lights_assets/replays/idle.ron` gives it one, and the engine's parity test now simulates the market in both languages for seven seconds. Agents walk on their crowd entity's plane: there is no ground following, which the book and the ADR say.
 
-## Phases 68–91, planned 2026-10-09
+## Phases 68–92, planned 2026-10-09
 *Not yet started.* These phases come from a feature-by-feature comparison of the engine with Unreal Engine 5.8 (June 2026), made against the code on `main` and on the unmerged branches `origin/phase-36` to `origin/phase-65`, Unreal 5.4's installed plugins and source, and the 5.5–5.8 release notes. The comparison found twenty gaps that matter most to a studio shipping on Ackee, and the goal they are measured against is parity with Unreal and Unity for the games Ackee targets, then going past them. Fourteen of the twenty-four phases are content tooling or content, because that is where the comparison found the widest gap: what technical artists, level designers, animators, VFX artists, sound designers and UI designers do every day. They are marked *content* in the table.
 
 Each phase keeps the rules for Phase 6 onward: both languages, an append-only ABI, both render tiers, byte-identical parity, and every editor capability reachable through MCP with the same undo history. ABI minors are taken in the order the phases merge, as the *Planned ABI minors* table says.
@@ -3087,6 +3087,7 @@ Content beyond those twenty: the four showcase samples remade with Blender art (
 | 89 | Open for Business | — | weeks | |
 | 90 | Linux and Deck | 68a | weeks | |
 | 91 | Starter Games | 74, 76, 82 soft | a phase | content |
+| 92 | Shader Modules (WESL) | 72 for 92f; 74a soft | a phase | |
 
 ## Phase 68: Verify and merge. Milestone: "Proven"
 `origin/phase-65` is 146 commits and about 163,000 lines ahead of `main`. All of it was built in a Linux container on a software renderer. Screenshot parity was never run on it, CI runs are recorded only for Phases 37–43, and the stack is not one clean chain. This phase comes before every other phase in this section, because most of them build on that work.
@@ -3394,7 +3395,7 @@ Ackee's samples are well engineered and tested on every run, but they are thin a
 
 **Done when:** someone new to Ackee can make a template game, change it, and package it by following the book alone.
 
-## Phase 68: WESL shaders. Milestone: "Shader Modules" *(planned 2026-10-09 at the owner's request)*
+## Phase 92: WESL shaders. Milestone: "Shader Modules" *(planned 2026-10-09 at the owner's request as Phase 68; renumbered on 2026-10-22, when the Phases 68–91 plan from the comparison with Unreal 5.8 took 68–91)*
 The engine's shaders are WGSL run through a preprocessor of its own (`crates/ackee_render/src/shader.rs`): 91 files in `ackee_render/src/shaders` and its `common/` library, plus the shaders of `ackee_bake`, `ackee_asset` and `ackee_gpu_jobs`. `#include` pastes a file once per shader, `#define`/`#ifdef` choose code on `TIER_FULL`, `TIER_DOWNLEVEL`, `DEPTH_PACKED` and `RAY_QUERY`, and `enable` lines are hoisted to the top. It works, but:
 - every included file shares one namespace, so a helper's name can collide with a shader's;
 - naga's errors point at lines of the pasted-together text rather than the file that holds the mistake;
@@ -3403,20 +3404,22 @@ The engine's shaders are WGSL run through a preprocessor of its own (`crates/ack
 
 [WESL](https://wesl-lang.dev) is the WebGPU community's extension of WGSL, with a specification and two implementations (Rust and JavaScript). It adds `import` of modules by path, with qualified names and visibility, and `@if` conditional translation on declarations, statements, members and blocks. It compiles to plain WGSL, so everything after the compiler is unchanged: wgpu and naga, both tiers, the GL backend and DXC on Direct3D 12 see what they see today. The Rust implementation is the `wesl` crate (repository `wesl-rs`, MIT OR Apache-2.0; 0.6.0 when this was planned). It compiles at run time through `Compiler` with `Features` for `@if`, a `Resolver` for where modules come from, and a `SourceMap`; its Naga extensions (`naga-ext`) are marked experimental.
 
-**The rule for the whole phase: the WGSL the GPU receives is the contract.** Every parity sample, screenshot and report stays byte-identical on Vulkan, Direct3D 12 and GL while the engine's shaders move over, and games see no change until 68e.
+**Where it sits.** It depends on none of 68–91 except as 92e and 92f say, and can run beside them. If it lands before Phase 74 (material graphs) and Phase 76 (effect graphs), the WGSL those phases generate is generated as WESL modules importing the engine's library, and 74b's custom node takes WESL.
 
-This phase reopens one item of *Reviewed against Bevy and not planned* in the form that section named: user-written materials as a surface function feeding the G-buffer, after the deferred pipeline (68f), and game post effects at the stages Phase 23's D1 names (68e, with Phase 63c). Per-material pipelines on the forward paths stay rejected, as ADR 0039 decided.
+**The rule for the whole phase: the WGSL the GPU receives is the contract.** Every parity sample, screenshot and report stays byte-identical on Vulkan, Direct3D 12 and GL while the engine's shaders move over, and games see no change until 92e.
 
-- [ ] **68a — WESL in the shader path.**
+This phase reopens one item of *Reviewed against Bevy and not planned* in the form that section named: user-written materials as a surface function feeding the G-buffer, into the surface interface Phase 74a defines (92f), and game post effects at the stages Phase 23's D1 names (92e), moving Phase 63c's WGSL effects over. Per-material pipelines on the forward paths stay rejected, as ADR 0039 decided.
+
+- [ ] **92a — WESL in the shader path.**
   - `wesl` in `ackee_render`, pinned to a release at least two weeks old when the milestone starts, with the third-party notices regenerated (`scripts/third_party_notices.py`). It is pure Rust, so `wasm-check` and the cook's pure-Rust rule hold.
   - `ShaderSources` reads `.wesl` beside `.wgsl`. A `Resolver` serves modules from the same places shaders come from today: the built-in table compiled into the binary (`BUILTIN_SHADERS`), and in development the `ACKEE_SHADER_DIR` directory, so hot reload keeps working.
   - The renderer's defines become WESL features of the same names, set from `RenderCaps`; a feature not set is false. `enable` directives follow the WESL rules, and the generated WGSL must carry them where naga wants them, as the hoisting does now.
-  - Compiled WGSL is cached by shader and feature set. Both paths work side by side while 68b moves the files.
+  - Compiled WGSL is cached by shader and feature set. Both paths work side by side while 92b moves the files.
   - Tests:
     - a `.wesl` shader and its `.wgsl` twin produce modules naga reads to the same IR, and on a GPU the same frame;
     - hot reloading an imported module rebuilds every shader that imports it, and only those;
     - a missing module or an import cycle is reported with the file and line that names it.
-- [ ] **68b — The engine's shaders moved over.**
+- [ ] **92b — The engine's shaders moved over.**
   - `common/` becomes modules imported by path (`import package::common::lighting::...`). `#include` becomes `import`, and `#ifdef`/`#ifndef`/`#else` become `@if`/`@else`.
   - The work goes one shader family at a time, in dependency order (the forward and shadow shaders, then the pre-pass, GI, post, terrain, foliage, water, weather, particles and the rest), with the parity frames compared after each.
   - `ackee_bake`'s path tracer, `ackee_asset`'s atmosphere tables and `ackee_gpu_jobs`' kernels move the same way, with their CPU-reference tests unchanged.
@@ -3425,12 +3428,12 @@ This phase reopens one item of *Reviewed against Bevy and not planned* in the fo
   - Tests:
     - every parity sample, screenshot and report byte-identical to the build before on Vulkan, Direct3D 12 (`d3d12`) and GL (`downlevel-gl`);
     - a test with no GPU compiles every shader under every feature set the renderer can ask for (tier × `DEPTH_PACKED` × `RAY_QUERY`) and validates the result with naga, so a container without a GPU catches a broken combination.
-- [ ] **68c — Errors where the mistake is, and tools.**
+- [ ] **92c — Errors where the mistake is, and tools.**
   - Errors from the WESL compiler, and from naga's validation of what it produced, are mapped back through the source map to the `.wesl` file, line and column (naga's spans point into the generated WGSL). They appear in the log, in the editor's Problems panel with a jump to the line, and from `ackee shaders check [--features ...]`.
   - Shaders are hot reloaded in the editor as they are in the player.
   - Tests: a type error in a module two imports deep is reported at that module's line, in the CLI and in the Problems panel.
-- [ ] **68d — The preprocessor retired.** Once 68b leaves no shader on the old path, `#include`, `#define`/`#ifdef` and the `enable` hoisting go, with their tests. Until then the preprocessor serves only the shaders 68b listed, and a test fails if any other file uses it.
-- [ ] **68e — Game post effects in WESL** *(with Phase 63c; whichever comes second adapts)*.
+- [ ] **92d — The preprocessor retired.** Once 92b leaves no shader on the old path, `#include`, `#define`/`#ifdef` and the `enable` hoisting go, with their tests. Until then the preprocessor serves only the shaders 92b listed, and a test fails if any other file uses it.
+- [ ] **92e — Game post effects in WESL** *(Phase 63c's post effects are built, in WGSL behind one interface; this moves them, and the samples' effects, to WESL)*.
   - 63c's post effects are written in WESL. An effect imports a stable engine package, `ackee::post`: its inputs (colour, depth, motion, exposure and the effect's own parameters) and helpers such as colour-space conversions. It can also import modules of its own from the game's assets.
   - The package is versioned and append-only, like the ABI. An effect names the version it was written against, and a module outside the package cannot be imported.
   - `ackee cook` compiles every effect for both tiers and every feature set, validates the result with naga and stores the WGSL in the pack, so a broken effect fails at cook time rather than on a player's machine. Packaged games load the stored WGSL; development builds compile and hot reload the source.
@@ -3440,24 +3443,24 @@ This phase reopens one item of *Reviewed against Bevy and not planned* in the fo
     - an effect importing `ackee::post` and a module of its own draws the same frame on both tiers;
     - importing an engine module outside the package is refused at cook time with the reason;
     - a cook writes the same bytes run to run.
-- [ ] **68f — Surface functions** *(after Phase 23's D2, the G-buffer)*.
-  - A game's material may name a WESL module implementing `surface(inputs) -> SurfaceOutputs`: base colour, normals, roughness, metallic, emissive, occlusion and alpha, from the stable package `ackee::surface` with its UVs, vertex colours, positions, time and the material's own parameters.
+- [ ] **92f — Surface functions** *(after Phase 72's G-buffer, Phase 23's D2; and with Phase 74a's surface interface, whichever of 74 and 92 comes first defining it)*.
+  - A game's material may name a WESL module implementing the surface function by hand, as a graph (Phase 74) does by nodes: `surface(inputs) -> SurfaceInputs`, Phase 74a's struct, with base colour, normals, roughness, metallic, emissive, occlusion and alpha, from the stable package `ackee::surface` with its UVs, vertex colours, positions, time and the material's own parameters.
   - The deferred pipeline's G-buffer pass calls it, with one pipeline per distinct surface module, not per material.
-  - The forward paths (vertex, meshlet and mesh-shader, virtual geometry's resolve, terrain, the ray scene's hit shading) keep the built-in surface and draw such a material with the fallback parameters it must declare. So does Downlevel, which has no deferred pipeline. ADR 0039's reasons still hold there.
+  - Until Phase 74a lands, the forward paths (vertex, meshlet and mesh-shader, virtual geometry's resolve, terrain, the ray scene's hit shading) keep the built-in surface and draw such a material with the fallback parameters it must declare, and so does Downlevel, which has no deferred pipeline. Once 74a lands, a WESL surface is drawn wherever a graph material is, under 74a's pipeline budget and its rule that every pipeline is built at start.
   - Tests:
     - a surface module returning the built-in material's inputs draws a byte-identical frame;
     - a material with a surface module draws its fallback in forward and on Downlevel;
     - the pipeline count grows by one per distinct module, not per material.
-- [ ] **68g — The decision record, the book and measurements.**
+- [ ] **92g — The decision record, the book and measurements.**
   - An ADR, numbered when written: WESL as the engine's shader language. It records:
     - why: imports with namespaces, conditional translation in the language rather than around it, a specification with two implementations and an editor story, and output that is plain WGSL, so nothing downstream changes;
     - the alternatives: keeping the preprocessor; naga_oil, Bevy's `#import`/`#ifdef` composer, which is tied to naga's internals and has no specification; and Slang, a C++ toolchain that would break the pure-Rust cook and the wasm check.
-  - A *Shaders* chapter in the book for engine contributors (modules, features, hot reload, errors) and, with 68e and 68f, one for games (the stable packages, cooking, fallbacks).
+  - A *Shaders* chapter in the book for engine contributors (modules, features, hot reload, errors) and, with 92e and 92f, one for games (the stable packages, cooking, fallbacks).
   - `docs/perf.md`: shader build time at start-up and the latency of a hot reload, before and after the move, in ms on the reference machine.
 
-**Done when:** every shader the WESL parser reads is WESL, and the rest are listed with their reason; the parity samples are byte-identical on Vulkan, Direct3D 12 and GL; the no-GPU validation test covers every feature set; a game can ship a post effect in WESL that cooks, validates and hot reloads; and, once Phase 23's D2 is built, a material can name a surface function.
+**Done when:** every shader the WESL parser reads is WESL, and the rest are listed with their reason; the parity samples are byte-identical on Vulkan, Direct3D 12 and GL; the no-GPU validation test covers every feature set; a game can ship a post effect in WESL that cooks, validates and hot reloads; and, once Phase 72's G-buffer is built, a material can name a surface function.
 
-**Not in this phase:** a node-based material editor or shader graph; per-material pipelines on the forward paths; WESL generics, `@const` evaluation and shader packages from crates.io (the `generics`, `eval` and `package` features, experimental when this was planned) until the specification settles them; and new ABI calls, since effects and surface functions are assets and their parameters go through 63d's calls.
+**Not in this phase:** a node-based material editor or shader graph (Phase 74); per-material pipelines on the forward paths; WESL generics, `@const` evaluation and shader packages from crates.io (the `generics`, `eval` and `package` features, experimental when this was planned) until the specification settles them; and new ABI calls, since effects and surface functions are assets and their parameters go through 63d's calls.
 
 ## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.

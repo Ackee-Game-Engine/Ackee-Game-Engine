@@ -1114,10 +1114,12 @@ ackee::module!(
         Driver,
         Streamer,
         Storefront,
+        Stall,
         FailsOnFrame,
         PassesQuietly,
         SavesFirst,
-        SavesSecond
+        SavesSecond,
+        OwnsTheFakedDlc
     ]
 );
 
@@ -1176,10 +1178,12 @@ ackee::module!(
         Driver,
         Streamer,
         Storefront,
+        Stall,
         FailsOnFrame,
         PassesQuietly,
         SavesFirst,
-        SavesSecond
+        SavesSecond,
+        OwnsTheFakedDlc
     ]
 );
 
@@ -2353,6 +2357,40 @@ impl Storefront {
 
 impl Behaviour for Storefront {}
 
+/// Every ABI 1.50 call from gameplay code (Phase 44f): DLC owned and not, the store's page for
+/// one in the cart, and one installed while the game runs, taken once. `CppStall` in the C++
+/// probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Stall {
+    #[property]
+    has: bool,
+    #[property]
+    owned: bool,
+    #[property]
+    not_owned: bool,
+    #[property]
+    opened: bool,
+    #[property]
+    installed: i32,
+    #[property]
+    none_left: bool,
+}
+
+#[ackee::functions]
+impl Stall {
+    #[function]
+    fn shop(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_dlc();
+        self.owned = ctx.dlc_owned(1001);
+        self.not_owned = !ctx.dlc_owned(1002);
+        self.opened = ctx.open_store(1002, true);
+        self.installed = ctx.take_dlc_installed().map_or(-1, |id| id as i32);
+        self.none_left = ctx.take_dlc_installed().is_none();
+    }
+}
+
+impl Behaviour for Stall {}
+
 /// Every ABI 1.31 call from gameplay code (Phase 45): blackboard keys of each type, read as
 /// the wrong type and missing; a tree started, its external task finished once; a noise, a
 /// hurt, what is perceived and forgetting it; a query and a missing one. `CppAgent` in the C++
@@ -2908,6 +2946,26 @@ impl Behaviour for SavesSecond {
     fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
         self.ticks += 1;
         save_and_check(ctx, self.ticks, 2.0);
+    }
+}
+
+/// Run with `ACKEE_FAKE_DLC=1001` (Phase 44f): the faked DLC is owned on the null backend a test
+/// runs on, nothing else is, and the store "opens" without one. `module_tests.rs` runs it in a
+/// process of its own with the variable set.
+#[ackee::test(scene = "level.ron", frames = 5)]
+#[derive(Component, Debug, Default)]
+pub struct OwnsTheFakedDlc;
+
+impl Behaviour for OwnsTheFakedDlc {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let (owned, other) = (ctx.dlc_owned(1001), ctx.dlc_owned(1002));
+        let opened = ctx.open_store(1002, false);
+        let installed = ctx.take_dlc_installed();
+        ctx.check(owned, "the faked DLC 1001 is not owned");
+        ctx.check(!other, "DLC 1002 is owned, though not faked");
+        ctx.check(opened, "the faked store did not open");
+        ctx.check(installed.is_none(), "a DLC installed from nowhere");
+        ctx.test_pass();
     }
 }
 

@@ -15,6 +15,11 @@
 //! **Cloud saves.** A save slot (39a) that is written is also written to the player's cloud
 //! storage as `saves/<slot file>`, and when the services are installed, each cloud save the save
 //! directory does not have is written there, so a save made on another machine is there to load.
+//!
+//! **DLC** (Phase 44f). What gameplay asked of the store about DLC -- each DLC it asked about
+//! and the answer, each store page it opened -- is in the record and the report too.
+//! `ACKEE_FAKE_DLC=<id>,<id>` owns those DLC on any backend and opens store pages without a
+//! store, for a game's tests and screenshots; [`install`] logs it.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,6 +44,13 @@ pub fn install(world: &mut World, backend: Box<dyn PlatformServices>, save_dir: 
     }
     if let Some(dir) = save_dir {
         fetch_cloud_saves(backend.as_ref(), dir);
+    }
+    if let Ok(text) = std::env::var(ackee_platform_services::FAKE_DLC_VAR) {
+        let (ids, bad) = ackee_platform_services::parse_fake_dlc(&text);
+        ackee_core::log::info!(dlc = ?ids, "ACKEE_FAKE_DLC: these DLC are owned, and store pages open without a store");
+        if !bad.is_empty() {
+            ackee_core::log::warn!(?bad, "ACKEE_FAKE_DLC names something that is not an app id");
+        }
     }
     world.insert_resource(Services::new(backend));
 }
@@ -102,6 +114,31 @@ pub fn overlay_active(world: &World) -> bool {
 /// Opens a page of the overlay. Whether there is one to open.
 pub fn open_overlay(world: &mut World, page: OverlayPage) -> bool {
     services(world).backend.open_overlay(page)
+}
+
+/// Whether the player owns DLC `app_id` (or `ACKEE_FAKE_DLC` names it); in the record.
+pub fn dlc_owned(world: &mut World, app_id: u32) -> bool {
+    services(world).dlc_owned(app_id)
+}
+
+/// Opens the store on DLC `app_id`'s page, in the cart when `add_to_cart`; in the record.
+/// Whether it opened.
+pub fn open_store(world: &mut World, app_id: u32, add_to_cart: bool) -> bool {
+    let services = services(world);
+    let opened = services.open_store(app_id, add_to_cart);
+    if !opened {
+        ackee_core::log::warn!(
+            dlc = app_id,
+            backend = services.backend.backend(),
+            "the store's page could not be opened"
+        );
+    }
+    opened
+}
+
+/// A DLC that finished installing since the last call.
+pub fn take_dlc_installed(world: &mut World) -> Option<u32> {
+    services(world).take_dlc_installed()
 }
 
 /// First in every frame: the backend hears back from its store, and what changed in the frame

@@ -23,6 +23,9 @@ samples/blaster_rust/dist/blaster_rust/
   nvngx_dlss.dll          Windows, with DLSS set up: NVIDIA DLSS (and nvngx_dlssd.dll,
                           nvngx_dlssg.dll when the SDK had them)
   DLSS-LICENSE.txt        Windows, with DLSS set up: the terms NVIDIA's libraries ship under
+  ackee_steam.dll         with a [platform] steam_app_id, when this installation has them: the
+  steam_api64.dll         Steam shim and Valve's library (libackee_steam.so, libsteam_api.so
+                          on Linux); see Platform services
 ```
 
 A project with graph modules (`[[graphs]]` in `ackee.toml`) also gets a `graphs/<name>/`
@@ -65,6 +68,19 @@ lists everything else.
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.
 
+**An icon.** Name a Windows icon file in `ackee.toml` and `ackee package` writes it into the
+executable, so Explorer, the taskbar and shortcuts show it instead of a blank program:
+
+```toml
+[package]
+icon = "art/game.ico"   # relative to ackee.toml
+```
+
+Every image in the `.ico` goes in (give it 16, 32, 48 and 256 pixel ones), with Windows' own
+resource updater, after the player is copied in; the player itself is the same build for every
+game. Packaging on Linux leaves the icon out (a Linux desktop takes its icon from a `.desktop`
+file), and Steam shows the icons uploaded to Steamworks, not this one.
+
 For a networked game, `ackee package --server` adds the dedicated server to the same folder:
 
 ```text
@@ -89,6 +105,14 @@ target/release/ackee package my_game
 
 C++ modules built with MSVC need the Microsoft Visual C++ Redistributable on players' machines,
 as with any MSVC program.
+
+**No console window.** On Windows a release build of the player -- and every `--static` player --
+is a windowed program, so the game opens its own window and nothing else. What it logs goes to
+its log file (`logs/` beside the save directory). Started by `ackee run`, a script or a test
+that hands it a console or a pipe, whatever it prints still arrives there; started from a
+terminal by hand, the terminal does not wait for it and shows nothing, so read the log file or
+redirect its output (`my_game.exe --report r.json > out.txt`). Debug builds stay console
+programs.
 
 ## Linking the module into the executable
 

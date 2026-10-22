@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 49;
+pub const ACKEE_API_VERSION_MINOR: u32 = 50;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -278,6 +278,9 @@ pub const ACKEE_PARTICLE_STATE_MINOR: u32 = 49;
 /// The first minor version whose component extension table says what a component requires
 /// ([`AckeeComponentExt::requirements`], Phase 66a).
 pub const ACKEE_REQUIREMENTS_MINOR: u32 = 49;
+/// The first minor version with DLC, [`AckeeApi::dlc_owned`], [`AckeeApi::store_open`] and
+/// [`AckeeApi::dlc_take_installed`] (Phase 44f).
+pub const ACKEE_DLC_MINOR: u32 = 50;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -4352,6 +4355,19 @@ pub struct AckeeApi {
     /// stuck), as the game report hashes an emitter's; for comparing two runs. 0 for an entity
     /// without an emitter.
     pub particle_state_hash: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+
+    // ----- ABI 1.50 -------------------------------------------------------------------------
+    // DLC (Phase 44f): what the player owns of the game's DLC, the store's page for one, and
+    // one bought while the game runs. `ACKEE_FAKE_DLC=<id>,<id>` makes `dlc_owned` true for
+    // those app ids on any backend and `store_open` succeed without a store. The DLC asked
+    // about and the pages opened are written into the game report.
+    /// Whether the player owns DLC `app_id` and has it installed. False without a store.
+    pub dlc_owned: unsafe extern "C" fn(host: *mut c_void, app_id: u32) -> bool,
+    /// Opens the store's overlay on DLC `app_id`'s page, put in the cart when `add_to_cart`.
+    /// False when it could not (no store, or the overlay is off).
+    pub store_open: unsafe extern "C" fn(host: *mut c_void, app_id: u32, add_to_cart: bool) -> bool,
+    /// A DLC that finished installing since the last call, one at a time; 0 for none.
+    pub dlc_take_installed: unsafe extern "C" fn(host: *mut c_void) -> u32,
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5048,7 +5064,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, crowd_agent_count) == ACKEE_API_1_47_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, net_set_host_migration) == ACKEE_API_1_47_SIZE + 6 * 8);
     assert!(std::mem::offset_of!(AckeeApi, net_set_host_migration) == ACKEE_API_1_48_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_48_SIZE + 20 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_48_SIZE + 20 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_49_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_49_SIZE + 3 * 8);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);
@@ -5202,6 +5220,10 @@ pub const ACKEE_API_1_47_SIZE: usize = 3224;
 /// The size of [`AckeeApi`] as ABI 1.48 laid it out, which is where the 1.49 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_48_SIZE: usize = 3272;
+
+/// The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_49_SIZE: usize = 3432;
 
 #[cfg(test)]
 mod tests {

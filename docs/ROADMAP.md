@@ -179,6 +179,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.47 | 66 (done) | Required components and observers (the extension table came with 1.49) |
 | 1.48 | 67 (done) | Crowd agents and their goals |
 | 1.49 | — (done) | The follow-ups of Phases 40a, 41, 44, 50, 51g, 53, 54, 59, 61 and 67c (host migration, the store's reason, deleting a save, the sky's image weight and night, equalisers, lens drops, an action's bindings, widgets for screen readers, a world canvas's depth test, crowd bands, impostors, an entity's particles), and Phase 66a's requirements declared in the component extension table |
+| 1.50 | 44f (done) | DLC: owned, the store's page for one, and one installed while the game runs (for Antwork's store, [ADR 0103](adr/0103-dlc.md)) |
 | next free | 26 | ECS scripting: data component and system extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout |
 | later | 11 (deferred) | Platform queries, save-store access |
 
@@ -2007,6 +2008,9 @@ Fogbound is heading for Steam, and the engine has no layer for platform services
 - [x] **44e — ABI 1.30 and both SDKs**, with probe modules, a frozen 1.29 probe, and Breachline's achievements as the sample.
 
   *As built.* **ABI 1.30** (Phase 43 took 1.29): sixteen calls for the services, lobbies, the relay and tests, and the tests table; graph nodes for all but `test_fail` and `test_pass` (graph modules declare no tests); both SDKs, `check` among them; `sdk_behavior.cpp` covers 1.30 and 1.29; `Storefront`/`CppStorefront` through `common::check_storefront` against a recording backend; `probe_abi_1_29`, frozen. Breachline unlocks `first_kill`, `breach`, `warden` and `escape`, keeps a `kills` stat, submits its score, sets its presence by sector, has its own suite (`starts_at_the_menu`, `clears_the_ring`), and puts its sounds in a chunk of their own.
+- [x] **44f — DLC** *(added 2026-10-13, for Antwork's cosmetics store)*. Which DLC the player owns, a DLC's store page, and one bought while the game runs.
+
+  *As built (2026-10-13, [ADR 0103](adr/0103-dlc.md); merged with main's Phases 36–67 as ABI 1.50).* `PlatformServices::dlc_owned`, `open_store` and `take_dlc_installed`; Steam through the shim's `BIsDlcInstalled`, `ActivateGameOverlayToStore` and a queued `DlcInstalled_t`, at shim interface 3. `Services` records the DLC asked about and the pages opened, and the report writes `dlc` and `store` when there are any. `ACKEE_FAKE_DLC=<id>,<id>` owns those ids on any backend and opens pages without a store. **ABI 1.50**: `dlc_owned`, `store_open`, `dlc_take_installed`; both SDKs with `has_dlc`; graph nodes under Game / Platform. Tests: the null, recording and faked backends (unit); `Stall`/`CppStall` through `common::check_dlc`, and the graph probe; `probe_abi_1_49`, frozen; `sdk_behavior.cpp` covers 1.50 and 1.49; the report's `dlc` and `store`; the probe's `owns_the_faked_dlc` under `ACKEE_FAKE_DLC` in a process of its own.
 
 **Done when:** each item's tests pass; Breachline ships as a base pack and a patch pack, unlocks its achievements against the recording backend, and has its own `ackee test` suite; the notices step (30d) passes with the Steamworks shim, which redistributes nothing of Valve's.
 

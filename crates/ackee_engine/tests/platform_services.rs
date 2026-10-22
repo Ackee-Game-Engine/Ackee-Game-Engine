@@ -319,3 +319,29 @@ fn a_game_without_steam_runs_on_the_null_backend_and_logs_why() {
         "{log}"
     );
 }
+
+/// Phase 44f: the DLC gameplay asked about and the store pages it opened are in the report;
+/// on the null backend nothing is owned or opened unless faked, and the fake owns what it names.
+#[test]
+fn dlc_asked_about_and_store_pages_opened_are_in_the_report() {
+    let dir = assets("dlc");
+    let mut sim = run(&dir, Box::new(NullServices::default()));
+    let world = sim.world_mut();
+    world.resource_mut::<Services>().unwrap().fake_dlc = None;
+    assert!(!platform_services::dlc_owned(world, 1001));
+    assert!(!platform_services::open_store(world, 1001, true));
+    assert_eq!(platform_services::take_dlc_installed(world), None);
+    world.resource_mut::<Services>().unwrap().fake_dlc = Some([1002].into());
+    assert!(platform_services::dlc_owned(world, 1002));
+    assert!(platform_services::open_store(world, 1003, false));
+    sim.step().unwrap();
+    let report = GameReport::capture(sim.world()).to_json();
+    assert!(
+        report.contains("\"dlc\": {\n    \"1001\": false,\n    \"1002\": true\n  }"),
+        "{report}"
+    );
+    assert!(
+        report.contains("\"store\": [\"1001 cart\", \"1003\"]"),
+        "{report}"
+    );
+}

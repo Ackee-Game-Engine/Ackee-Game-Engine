@@ -1,4 +1,5 @@
-//! ABI 1.30 engine functions (Phase 44): platform services, lobbies, the relay, and tests.
+//! ABI 1.30 engine functions (Phase 44): platform services, lobbies, the relay, and tests; and
+//! ABI 1.50's DLC (Phase 44f).
 //!
 //! The platform services' calls go to the world's [`Services`] (made with the null backend where
 //! the engine installed none), which keeps the run's record whatever the store says. A session
@@ -155,6 +156,28 @@ pub(crate) unsafe extern "C" fn presence_set(
 pub(crate) unsafe extern "C" fn overlay_active(host: *mut c_void) -> bool {
     with_host(host, false, |_, world| {
         services(world).backend.overlay_active()
+    })
+}
+
+pub(crate) unsafe extern "C" fn dlc_owned(host: *mut c_void, app_id: u32) -> bool {
+    with_host(host, false, |_, world| {
+        app_id != 0 && services(world).dlc_owned(app_id)
+    })
+}
+
+pub(crate) unsafe extern "C" fn store_open(
+    host: *mut c_void,
+    app_id: u32,
+    add_to_cart: bool,
+) -> bool {
+    with_host(host, false, |_, world| {
+        app_id != 0 && services(world).open_store(app_id, add_to_cart)
+    })
+}
+
+pub(crate) unsafe extern "C" fn dlc_take_installed(host: *mut c_void) -> u32 {
+    with_host(host, 0, |_, world| {
+        services(world).take_dlc_installed().unwrap_or(0)
     })
 }
 

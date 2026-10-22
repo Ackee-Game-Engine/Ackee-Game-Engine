@@ -1,7 +1,8 @@
 # Platform services
 
 A game sold on a store gets services from it: achievements, stats, leaderboards, what the
-player's friends see them doing, saves in the cloud, an overlay, and lobbies to play together.
+player's friends see them doing, saves in the cloud, an overlay, the DLC the player bought, and
+lobbies to play together.
 Ackee puts them behind one set of calls, the same in Rust, C++ and graphs, whichever store the
 game was started from -- or none.
 
@@ -30,6 +31,11 @@ the null backend, and the log says which of those it was:
 ```text
 INFO ackee_engine::platform_services: no platform services services=NullServices { reason: Some("Steam did not start: Steam is not running (Steamworks: ...)") }
 ```
+
+The shim and the engine speak an interface number (3 since DLC,
+[ADR 0103](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0103-dlc.md)):
+a shim built from an older engine is refused, with the reason, rather than called for what it
+lacks, so rebuild `ackee_steam` with the engine.
 
 ### Shipping on Steam
 
@@ -81,6 +87,68 @@ in a frame are sent to the store once, at the start of the next.
 | `ctx.overlay_active()` | `overlay_active()` | `overlay_active` |
 
 Pause the game while the overlay is up: the store draws over it and takes the input.
+
+## DLC
+
+| Rust | C++ | ABI 1.50 |
+|---|---|---|
+| `ctx.dlc_owned(app_id)` | `dlc_owned(app_id)` | `dlc_owned` |
+| `ctx.open_store(app_id, add_to_cart)` | `open_store(app_id, add_to_cart)` | `store_open` |
+| `ctx.take_dlc_installed()` | `take_dlc_installed()` | `dlc_take_installed` |
+| `ctx.has_dlc()` | `has_dlc()` | (the host is 1.50 or newer) |
+
+A DLC is named by its own app id, as the store knows it. `dlc_owned` is whether the player owns
+it and has it installed (Steam's `BIsDlcInstalled`); without a store -- `ackee run`, a headless
+run, a test -- it is false. `open_store` opens the store's overlay on the DLC's page
+(`ActivateGameOverlayToStore`), with it put in the cart and the cart shown when `add_to_cart`;
+it is false when there is no store or the overlay is off, so the game can say "open the Steam
+store" instead. A DLC bought while the game runs arrives through `take_dlc_installed` once it
+has installed (Steam's `DlcInstalled_t`), one at a time: unlock it then, without a restart.
+
+```rust
+const ALMANAC_SPRING: u32 = 2460010;
+
+if ctx.dlc_owned(ALMANAC_SPRING) {
+    // show the spring track
+} else if ui_buy_pressed && !ctx.open_store(ALMANAC_SPRING, true) {
+    // "Open the Steam store to buy the Spring Almanac"
+}
+while let Some(app_id) = ctx.take_dlc_installed() {
+    // unlock app_id's content now
+}
+```
+
+**Content.** A DLC that is more than a flag ships its files as a pack: every `*.ackpak` in the
+game's `dlc/` directory is mounted over the game's own when it starts (see
+[Packaging](packaging.md#layers-chunks-patches-dlc-and-mods)). Put the pack in the DLC's own
+Steam depot as `dlc/<name>.ackpak` and Steam installs it there for the players who own it; the
+game checks `dlc_owned` for what to offer and finds the files mounted. A pack installed while
+the game runs is mounted on the next start.
+
+**Without a store.** `ACKEE_FAKE_DLC=<id>,<id>,...` makes `dlc_owned` true for those app ids on
+any backend -- the null one of `ackee run`, a headless run and `ackee test` included -- and
+`open_store` succeed without reaching a store, so tests and screenshots show what a player who
+bought the DLC sees. `ACKEE_FAKE_DLC=` (empty) owns nothing but still opens the fake store. The
+log says when the fake is on.
+
+```sh
+ACKEE_FAKE_DLC=2460010 ackee test game/antwork_rust
+ACKEE_FAKE_DLC=2460010,2460011 ackee run game/antwork_rust --frames 300 --screenshot shop.png --report shop.json
+```
+
+**In the report.** Each DLC gameplay asked about, with the last answer, and each store page it
+opened are in the game report beside the achievements, only when there are any:
+
+```json
+  "dlc": {
+    "2460010": true,
+    "2460011": false
+  },
+  "store": ["2460011 cart"]
+```
+
+`dlc_owned` depends on the player's account, so a replay compares it only where the answer is
+the same: run replays under `ACKEE_FAKE_DLC` (or on the null backend), as tests are.
 
 ## Cloud saves
 

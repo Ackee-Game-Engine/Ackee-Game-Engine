@@ -62,6 +62,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Observer",
+            "probe_rust.OwnsTheFakedDlc",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Patient",
@@ -78,6 +79,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Screener",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
+            "probe_rust.Stall",
             "probe_rust.Steward",
             "probe_rust.Storefront",
             "probe_rust.Streamer",
@@ -910,6 +912,18 @@ fn storefront_from_gameplay_code() {
     host.unload_all(&mut world);
 }
 
+/// ABI 1.50: DLC from Rust gameplay code. The C++ half is `cpp_dlc_from_gameplay_code`; both
+/// go through `common::check_dlc`.
+#[test]
+fn dlc_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_dlc(&mut host, &mut world, "probe_rust.Stall");
+    host.unload_all(&mut world);
+}
+
 /// ABI 1.30: a module lists its tests, each run by one of its components.
 #[test]
 fn a_module_lists_its_tests() {
@@ -934,6 +948,12 @@ fn a_module_lists_its_tests() {
         tests,
         [
             ("fails_on_frame", "probe_rust.FailsOnFrame", "level.ron", 30),
+            (
+                "owns_the_faked_dlc",
+                "probe_rust.OwnsTheFakedDlc",
+                "level.ron",
+                5
+            ),
             (
                 "passes_quietly",
                 "probe_rust.PassesQuietly",
@@ -1258,6 +1278,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Observer",
+            "probe_rust.OwnsTheFakedDlc",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Patient",
@@ -1274,6 +1295,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Screener",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
+            "probe_rust.Stall",
             "probe_rust.Steward",
             "probe_rust.Storefront",
             "probe_rust.Streamer",
@@ -1590,6 +1612,36 @@ fn declared_requirements_from_a_rust_module() {
         "probe_rust",
         ["Patient", "Medic", "Waiter"],
     );
+}
+
+/// A module built against ABI 1.49 (the follow-ups of Phases 40a to 67c) loads on a newer host
+/// and finds `particle_count` where 1.49 put it (ABI 1.50).
+#[test]
+fn frozen_abi_1_49_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_49())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_49");
+    assert!(host.declared_requirements().is_empty());
+    let ty = "probe_abi_1_49.Keeper";
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_49"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("agents"),
+        Some(PropertyValue::I32(0)),
+        "not a walking crowd"
+    );
+    assert_eq!(get("particles"), Some(PropertyValue::I32(0)), "no emitter");
+    host.unload_all(&mut world);
 }
 
 /// A module built against ABI 1.48 (Phase 67's crowd agents) loads on a newer host, finds

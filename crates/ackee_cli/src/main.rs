@@ -23,6 +23,7 @@
 
 mod builder;
 mod face;
+mod icon;
 mod launch;
 mod mcp;
 mod nav;
@@ -1218,6 +1219,9 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         );
     }
     println!("run it:  {}", packaged.executable.display());
+    if let Some(icon) = &packaged.icon {
+        println!("  with the icon {}", icon.display());
+    }
     if let Some(symbols) = &packaged.symbols {
         println!(
             "  debug symbols kept in {} (not shipped; upload them for crash reports)",

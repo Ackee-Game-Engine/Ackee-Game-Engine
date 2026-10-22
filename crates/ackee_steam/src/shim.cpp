@@ -1,6 +1,6 @@
-// The Steamworks half of ackee_steam (Phase 44b and 44c, ADR 0082). Compiled by build.rs only
-// when STEAMWORKS_SDK names Valve's SDK; src/lib.rs re-exports each function under the name
-// include/ackee_steam.h documents. Every function runs on the game's main thread.
+// The Steamworks half of ackee_steam (Phase 44b and 44c, ADR 0082; DLC, ADR 0103). Compiled by
+// build.rs only when STEAMWORKS_SDK names Valve's SDK; src/lib.rs re-exports each function under
+// the name include/ackee_steam.h documents. Every function runs on the game's main thread.
 //
 // Built against Steamworks SDK 1.65. On Windows steam_api64.dll is delay-loaded (build.rs), so
 // this library loads without it and `ackee_steam_init` can say that it is missing rather than
@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -102,6 +103,10 @@ public:
     STEAM_CALLBACK(Callbacks, on_join_requested, GameLobbyJoinRequested_t) {
         invite = pParam->m_steamIDLobby.ConvertToUint64();
     }
+    // A DLC bought (or re-enabled) while the game runs finished installing: queued, oldest
+    // first, for ackee_steam_dlc_take_installed (interface 3).
+    std::deque<AppId_t> dlc_installed;
+    STEAM_CALLBACK(Callbacks, on_dlc_installed, DlcInstalled_t) { dlc_installed.push_back(pParam->m_nAppID); }
     STEAM_CALLBACK(Callbacks, on_session_request, SteamNetworkingMessagesSessionRequest_t) {
         // Lobby members and players already talked to in this run; anyone else's messages are
         // refused.
@@ -176,7 +181,7 @@ Callbacks* g_callbacks = nullptr;
 
 extern "C" {
 
-uint32_t ackee_steam_impl_interface(void) { return 2; }
+uint32_t ackee_steam_impl_interface(void) { return 3; }
 
 }  // extern "C"
 
@@ -400,6 +405,28 @@ int32_t ackee_steam_impl_overlay_open(const char* page) {
     }
     SteamFriends()->ActivateGameOverlay(page);
     return 1;
+}
+
+int32_t ackee_steam_impl_dlc_installed(uint32_t app_id) {
+    return SteamApps()->BIsDlcInstalled(AppId_t(app_id)) ? 1 : 0;
+}
+
+int32_t ackee_steam_impl_store_open(uint32_t app_id, int32_t add_to_cart) {
+    if (!SteamUtils()->IsOverlayEnabled()) {
+        return 0;
+    }
+    SteamFriends()->ActivateGameOverlayToStore(
+        AppId_t(app_id), add_to_cart != 0 ? k_EOverlayToStoreFlag_AddToCartAndShow : k_EOverlayToStoreFlag_None);
+    return 1;
+}
+
+uint32_t ackee_steam_impl_dlc_take_installed(void) {
+    if (g_callbacks == nullptr || g_callbacks->dlc_installed.empty()) {
+        return 0;
+    }
+    const AppId_t app_id = g_callbacks->dlc_installed.front();
+    g_callbacks->dlc_installed.pop_front();
+    return uint32_t(app_id);
 }
 
 uint64_t ackee_steam_impl_lobby_create(uint32_t max_members, int32_t is_public) {

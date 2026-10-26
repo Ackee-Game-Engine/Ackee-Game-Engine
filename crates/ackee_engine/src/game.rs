@@ -3690,6 +3690,13 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     // Its model as an impostor in the distance (Phase 51g), baked once the mesh is here.
     if let Some(impostor) = desc.impostor {
         let _ = world.insert(entity, crate::impostors::PendingImpostor(impostor));
+        // The model it is of, which a bake through the tool jobs reads (Phase 57f).
+        if let Some(model) = desc.mesh.as_ref().and_then(mesh_desc_path) {
+            let _ = world.insert(
+                entity,
+                crate::impostors::ImpostorModel(asset_root.join(model)),
+            );
+        }
     }
     if let Some(body) = desc.rigid_body.filter(|_| desc.soft_body.is_none()) {
         let _ = world.insert(entity, RigidBody(body));

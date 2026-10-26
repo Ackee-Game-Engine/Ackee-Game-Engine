@@ -659,3 +659,146 @@ fn an_impostor_casts_the_shadow_its_mesh_would() {
         renderer.destroy_impostor(impostor);
     }
 }
+
+/// Phase 57f: the tool job's impostor bake (`ackee_bake::impostor`) lays its atlas out as the
+/// renderer does -- the same direction for every frame and the same axes -- and an atlas it
+/// bakes of the tree is the one the renderer draws: the same silhouette in every frame to
+/// within a texel along its edge, and the same colour, normals and depth where both cover.
+/// Given to the renderer, it draws, and its top level reads back as it was written.
+#[test]
+fn a_job_baked_atlas_is_the_drawn_one() {
+    use ackee_bake::impostor::{ImpostorLayout, ImpostorMaterial, ImpostorMesh, ImpostorSource};
+    for hemisphere in [true, false] {
+        let job = ImpostorLayout {
+            frames: 5,
+            resolution: 16,
+            hemisphere,
+        };
+        let drawn = ImpostorSettings {
+            frames: 5,
+            resolution: 16,
+            hemisphere,
+            ..Default::default()
+        };
+        for j in 0..5 {
+            for i in 0..5 {
+                let (a, b) = (job.frame_direction(i, j), drawn.frame_direction(i, j));
+                assert_eq!(a, b, "frame ({i}, {j})");
+                assert_eq!(
+                    ackee_bake::impostor::view_axes(a),
+                    ackee_render::view_axes(b)
+                );
+            }
+        }
+    }
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    // The test tree, as a mesh the renderer draws and as the job's source.
+    let mut mesh = MeshData::cube(1.0);
+    for p in &mut mesh.positions {
+        *p = [p[0] * 0.5, (p[1] + 0.5) * 3.0, p[2] * 0.5];
+    }
+    let mut crown = MeshData::sphere(1.6, 16, 10);
+    for p in &mut crown.positions {
+        *p = [p[0] + 0.4, p[1] + 4.0, p[2]];
+    }
+    let base = mesh.positions.len() as u32;
+    mesh.positions.extend(crown.positions);
+    mesh.normals.extend(crown.normals);
+    mesh.uvs.extend(crown.uvs);
+    mesh.indices.extend(crown.indices.iter().map(|i| i + base));
+    mesh.tangents.clear();
+    let colour = [0.15, 0.55, 0.12];
+    let tree = (renderer.upload_mesh(&mesh), colored(&mut renderer, colour));
+    let source = ImpostorSource {
+        meshes: vec![ImpostorMesh {
+            positions: mesh.positions.iter().map(|&p| p.into()).collect(),
+            normals: mesh.normals.iter().map(|&n| n.into()).collect(),
+            uvs: mesh.uvs.iter().map(|&uv| uv.into()).collect(),
+            indices: mesh.indices.clone(),
+            material: 0,
+        }],
+        materials: vec![ImpostorMaterial {
+            base_color: [colour[0], colour[1], colour[2], 1.0],
+            ..Default::default()
+        }],
+    };
+    let settings = ImpostorSettings {
+        frames: 8,
+        resolution: 64,
+        ..Default::default()
+    };
+    let layout = ImpostorLayout {
+        frames: 8,
+        resolution: 64,
+        hemisphere: true,
+    };
+    let baked = ackee_bake::impostor::bake_impostor(&source, layout);
+    let drawn_handle = renderer.bake_impostor(&[tree], settings);
+    let (center, radius) = renderer.impostor(drawn_handle).unwrap().bounds();
+    assert!((center - baked.center).length() < 1e-5 && (radius - baked.radius).abs() < 1e-5);
+    let uploaded = renderer
+        .impostor_from_atlas(
+            settings,
+            (baked.center, baked.radius),
+            &baked.albedo,
+            &baked.normal_depth,
+        )
+        .unwrap();
+    assert!(
+        renderer
+            .impostor_from_atlas(settings, (center, radius), &[0; 16], &[0; 16])
+            .is_err(),
+        "an atlas of the wrong size is refused"
+    );
+    let foliage = layer(&mut renderer, tree, None);
+    let world = world_with(Transform::from_xyz(0.0, 3.0, 10.0), foliage);
+    renderer.render_world(&world).unwrap();
+    let [albedo, normal_depth] = renderer.read_impostor_atlas(drawn_handle).unwrap();
+    let (mut either, mut differ, mut both, mut far) = (0, 0, 0, 0);
+    for t in 0..albedo.rgba8.len() / 4 {
+        let (a, b) = (
+            &albedo.rgba8[4 * t..4 * t + 4],
+            &baked.albedo[4 * t..4 * t + 4],
+        );
+        let (n, m) = (
+            &normal_depth.rgba8[4 * t..4 * t + 4],
+            &baked.normal_depth[4 * t..4 * t + 4],
+        );
+        match (a[3] != 0, b[3] != 0) {
+            (false, false) => continue,
+            (true, true) => {}
+            _ => {
+                either += 1;
+                differ += 1;
+                continue;
+            }
+        }
+        either += 1;
+        both += 1;
+        let worst = (0..3)
+            .map(|k| a[k].abs_diff(b[k]))
+            .chain((0..4).map(|k| n[k].abs_diff(m[k])))
+            .max()
+            .unwrap();
+        if worst > 3 {
+            far += 1;
+        }
+    }
+    eprintln!(
+        "job-baked against drawn: {either} texels covered by either, {differ} by one only, \
+         {far} of {both} more than 3 steps apart"
+    );
+    assert!(
+        differ * 100 < either * 2,
+        "the silhouettes differ by {differ} of {either}"
+    );
+    assert!(far * 100 < both, "{far} of {both} texels are far apart");
+    // The uploaded atlas reads back as written, and draws.
+    let [up_albedo, up_normal] = renderer.read_impostor_atlas(uploaded).unwrap();
+    assert!(up_albedo.rgba8 == baked.albedo && up_normal.rgba8 == baked.normal_depth);
+    renderer.destroy_foliage(foliage);
+    renderer.destroy_impostor(drawn_handle);
+    renderer.destroy_impostor(uploaded);
+}

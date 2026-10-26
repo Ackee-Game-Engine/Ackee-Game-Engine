@@ -27,6 +27,7 @@
 
 pub mod bvh;
 pub mod gpu;
+pub mod impostor;
 pub mod mesh_maps;
 pub mod reference;
 pub mod scene;

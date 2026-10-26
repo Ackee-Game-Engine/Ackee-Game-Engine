@@ -33,7 +33,7 @@ impl Levels {
         })))
     }
 
-    fn get(&self, bus: u8) -> f32 {
+    pub(crate) fn get(&self, bus: u8) -> f32 {
         self.0.get(bus as usize).map_or(-200.0, |level| {
             f32::from_bits(level.load(Ordering::Relaxed))
         })
@@ -49,6 +49,8 @@ impl Levels {
 type FilterCommand = (FilterSettings, f32);
 type DuckCommand = (Option<u8>, DuckSettings);
 type DynamicsCommand = (Option<CompressorSettings>, Option<f32>);
+/// Where a binaural voice is heard from: azimuth and elevation in degrees (Phase 83c).
+type DirectionCommand = (f32, f32);
 
 /// Changes a track's effect from outside the renderer. The latest change before the renderer's
 /// next buffer wins.
@@ -56,6 +58,8 @@ pub(crate) struct FxControl {
     filter: CommandWriter<FilterCommand>,
     duck: CommandWriter<DuckCommand>,
     dynamics: CommandWriter<DynamicsCommand>,
+    direction: CommandWriter<DirectionCommand>,
+    binaural: bool,
 }
 
 impl FxControl {
@@ -75,12 +79,40 @@ impl FxControl {
     ) {
         self.dynamics.write((compressor, limiter));
     }
+
+    /// Whether the track convolves its sound for headphones (Phase 83c).
+    pub(crate) fn binaural(&self) -> bool {
+        self.binaural
+    }
+
+    /// Where a binaural track's sound is heard from.
+    pub(crate) fn set_direction(&mut self, direction: crate::hrtf::Direction) {
+        self.direction
+            .write((direction.azimuth, direction.elevation));
+    }
 }
 
 /// Builds the effect: `bus` is the index whose meter it writes (none for a voice's track).
 pub(crate) struct FxBuilder {
-    pub(crate) bus: Option<u8>,
-    pub(crate) levels: Arc<Levels>,
+    bus: Option<u8>,
+    levels: Arc<Levels>,
+    binaural: bool,
+}
+
+impl FxBuilder {
+    pub(crate) fn new(bus: Option<u8>, levels: Arc<Levels>) -> Self {
+        Self {
+            bus,
+            levels,
+            binaural: false,
+        }
+    }
+
+    /// A voice's track that convolves its sound with head-related responses (Phase 83c).
+    pub(crate) fn binaural(mut self) -> Self {
+        self.binaural = true;
+        self
+    }
 }
 
 impl EffectBuilder for FxBuilder {
@@ -90,6 +122,7 @@ impl EffectBuilder for FxBuilder {
         let (filter, filter_reader) = command_writer_and_reader();
         let (duck, duck_reader) = command_writer_and_reader();
         let (dynamics, dynamics_reader) = command_writer_and_reader();
+        let (direction, direction_reader) = command_writer_and_reader();
         (
             Box::new(FxEffect {
                 bus: self.bus,
@@ -103,11 +136,19 @@ impl EffectBuilder for FxBuilder {
                 filter_reader,
                 duck_reader,
                 dynamics_reader,
+                binaural: self
+                    .binaural
+                    .then(|| crate::hrtf::Binaural::new(crate::hrtf::Direction::AHEAD)),
+                direction_reader,
+                mono: Vec::new(),
+                stereo: Vec::new(),
             }),
             FxControl {
                 filter,
                 duck,
                 dynamics,
+                direction,
+                binaural: self.binaural,
             },
         )
     }
@@ -126,15 +167,25 @@ struct FxEffect {
     filter_reader: CommandReader<FilterCommand>,
     duck_reader: CommandReader<DuckCommand>,
     dynamics_reader: CommandReader<DynamicsCommand>,
+    /// A binaural voice's convolution and where it is heard from (Phase 83c), and room for a
+    /// buffer of its samples.
+    binaural: Option<crate::hrtf::Binaural>,
+    direction_reader: CommandReader<DirectionCommand>,
+    mono: Vec<f32>,
+    stereo: Vec<[f32; 2]>,
 }
 
 /// How fast the meter falls: about 60 dB in a third of a second at 48 kHz.
 const METER_RELEASE: f32 = 0.9995;
 
 impl Effect for FxEffect {
-    fn init(&mut self, sample_rate: u32, _internal_buffer_size: usize) {
+    fn init(&mut self, sample_rate: u32, internal_buffer_size: usize) {
         self.sample_rate = sample_rate;
         self.filters = Some(Filters::new(sample_rate));
+        if self.binaural.is_some() {
+            self.mono = Vec::with_capacity(internal_buffer_size);
+            self.stereo = Vec::with_capacity(internal_buffer_size);
+        }
     }
 
     fn on_change_sample_rate(&mut self, sample_rate: u32) {
@@ -171,6 +222,11 @@ impl Effect for FxEffect {
                 }
             }
         }
+        if let (Some((azimuth, elevation)), Some(binaural)) =
+            (self.direction_reader.read(), &mut self.binaural)
+        {
+            binaural.set_direction(crate::hrtf::Direction { azimuth, elevation });
+        }
         if let Some((compressor, limiter)) = self.dynamics_reader.read() {
             self.compressor = compressor.map(|c| Compressor::new(c, self.sample_rate));
             self.limiter = limiter.map(|db| Limiter::new(db, 0.1, self.sample_rate));
@@ -185,6 +241,19 @@ impl Effect for FxEffect {
                 let [l, r] = filters.frame([frame.left, frame.right]);
                 frame.left = l;
                 frame.right = r;
+            }
+        }
+        if let Some(binaural) = &mut self.binaural {
+            // The sound was mixed in the middle; both sides are the same, so one is the mono.
+            self.mono.clear();
+            self.mono
+                .extend(input.iter().map(|f| (f.left + f.right) * 0.5));
+            self.stereo.clear();
+            self.stereo.resize(input.len(), [0.0; 2]);
+            binaural.process(&self.mono, &mut self.stereo);
+            for (frame, [l, r]) in input.iter_mut().zip(&self.stereo) {
+                frame.left = *l;
+                frame.right = *r;
             }
         }
         if let Some((key, ducker)) = &mut self.duck {
@@ -255,16 +324,8 @@ mod tests {
     #[test]
     fn a_bus_effect_applies_its_eq_and_ducks_under_its_key() {
         let levels = Levels::new();
-        let (mut key, _) = FxBuilder {
-            bus: Some(2),
-            levels: levels.clone(),
-        }
-        .build();
-        let (mut bus, mut control) = FxBuilder {
-            bus: Some(1),
-            levels: levels.clone(),
-        }
-        .build();
+        let (mut key, _) = FxBuilder::new(Some(2), levels.clone()).build();
+        let (mut bus, mut control) = FxBuilder::new(Some(1), levels.clone()).build();
         key.init(RATE, BLOCK);
         bus.init(RATE, BLOCK);
         let mut peak = FilterSettings::OFF;

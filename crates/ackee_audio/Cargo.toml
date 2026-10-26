@@ -16,6 +16,8 @@ libm.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 symphonia-core.workspace = true
+zvidlib-vorbis-encoder.workspace = true
+zvidlib-core.workspace = true
 
 [lints]
 workspace = true

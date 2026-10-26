@@ -1,6 +1,8 @@
-//! Core types for Ackee Engine: math, logging, profiling, spatial splits, tasks, time and
-//! generational handles.
+//! Core types for Ackee Engine: math, logging, profiling and traces, console variables and the
+//! console, spatial splits, tasks, time and generational handles.
 
+pub mod console;
+pub mod cvar;
 pub mod ease;
 pub mod handle;
 pub mod log;
@@ -11,6 +13,7 @@ pub mod spatial;
 pub mod strings;
 pub mod tasks;
 pub mod time;
+pub mod trace;
 
 /// Math types (vectors, quaternions, matrices). Re-exported from `glam`.
 pub mod math {

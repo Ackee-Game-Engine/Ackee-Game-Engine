@@ -4271,3 +4271,23 @@ sixteen the platformer's coin (about 62,500 animated tiles, 8 frames a second on
   between days on this view is about a millisecond.
 - **The ordinary view gained too**: 1.53 ms (654 fps) at 1080p and 3.89 ms (257 fps) at 4K,
   against 1.81 ms and 5.31 ms.
+
+### After Phase 58c and 58d's draw-path changes (2026-10-26)
+
+68g changed the sprite path the tiles draw through: `build_sprites` became generic over the
+plain and the lit vertex, merges 2D skeletons' meshes in by layer and depth, and a scene with 2D
+lights draws with a lit pipeline (the bench's has none, so it takes the plain one, as a scene
+without lights does). Measured again, one run each, release, Vulkan, Full tier, 600 frames —
+**not on a quiet machine**: four other agents were compiling (eight `cargo`/`rustc` processes),
+though the GPU was idle (`nvidia-smi` 0 %) when each run started:
+
+| View | Mode | Median | 99th percentile |
+|---|---|---|---|
+| 1080p, 16 px a tile | still | 1.35 ms (743 fps) | 1.71 ms (583 fps) |
+| 1080p, 4 px a tile (130,000 tiles) | still | 9.28 ms (108 fps) | 11.26 ms (89 fps) |
+| 1080p, 16 px a tile | paint, `dirty` | 1.87 ms (535 fps) | 2.62 ms (382 fps) |
+
+No slower than the 2026-10-12 figures above (1.53 ms, 10.34 ms and 1.62 ms medians), within
+the day-to-day spread this bench has shown; the zoomed-out view stays in budget at the tail.
+Building the whole drawing took 11–15 ms, comparing a dirty map 0.07–0.09 ms and one touched
+tile 0.005–0.008 ms, as before.

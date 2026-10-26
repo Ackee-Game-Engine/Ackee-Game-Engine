@@ -20,6 +20,8 @@
 //! ackee token new-key <file>
 //! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
 //! ackee parity [name...] [--samples dir] [--out dir]
+//! ackee perf [project-dir] (--replay r.ron | --sequence s.ron) [--baseline b.json]
+//! ackee trace info|export|compare <file.ackt>...
 //! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
 //! ```
@@ -34,6 +36,7 @@ mod nav;
 mod package;
 mod parity;
 mod paths;
+mod perf;
 mod static_player;
 mod steampipe;
 mod strings;
@@ -207,6 +210,21 @@ USAGE:
         in C++): each loads its scene headless in a process of its own, plays it (with its
         input recording, if it names one) and reports. One line a test; a failure names
         its frame and message, with the test's log.
+    ackee perf [project-dir] (--replay input.ron | --sequence s.sequence.ron) [--frames N]
+               [--warmup N] [--size WxH] [--out report.json] [--cvar name=value]...
+               [--baseline base.json [--threshold PERCENT] [--floor-ms MS]] [--json]
+    ackee perf --compare base.json run.json [--threshold PERCENT] [--floor-ms MS] [--json]
+        Play a replay or a fly-through headless (1920x1080, 600 frames after 60 warm-up
+        unless told) and write frame-time percentiles as ms and fps (mean, median, 95th,
+        99th, worst) with every CPU scope's and GPU pass's time a frame, as JSON. With a
+        baseline, anything slower by more than the threshold (10% and 0.1 ms unless told)
+        is a regression, listed, and the exit status is 3.
+    ackee trace info <file.ackt> [--top N]
+    ackee trace export <file.ackt> [--out file.json]
+    ackee trace compare <a.ackt> <b.ackt> [--top N]
+        Read a trace (`--trace`, the console's trace.save, a hitch capture): describe it,
+        write it as Chrome trace JSON for chrome://tracing or Perfetto, or list how every
+        scope and GPU pass changed from one to the other.
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
@@ -258,6 +276,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "package" => cmd_package(rest),
         "token" => cmd_token(rest),
         "parity" => cmd_parity(rest),
+        "perf" => perf::cmd_perf(rest),
+        "trace" => perf::cmd_trace(rest),
         "test" => cmd_test(rest),
         "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {

@@ -51,7 +51,7 @@ pub fn install(world: &mut World, backend: Box<dyn PlatformServices>, save_dir: 
     if let Some(dir) = save_dir {
         fetch_cloud_saves(backend.as_ref(), dir);
     }
-    if let Ok(text) = std::env::var(ackee_platform_services::FAKE_DLC_VAR) {
+    if let Some(text) = ackee_core::cvar::text_given("platform.fake_dlc") {
         let (ids, bad) = ackee_platform_services::parse_fake_dlc(&text);
         ackee_core::log::info!(dlc = ?ids, "ACKEE_FAKE_DLC: these DLC are owned, and store pages open without a store");
         if !bad.is_empty() {

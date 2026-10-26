@@ -4540,3 +4540,47 @@ follow-up). A distance field is made the first time its glyph is drawn and kept:
 sixty new glyphs at once costs about 83 ms that frame (12 fps for one frame) at this
 optimization level, which is why the fields are a style and not the default; making them at
 cook time is what would remove it.
+
+## Traces at 1080p (Phase 85a)
+
+What recording a trace costs, measured 2026-10-26 on the reference machine (Ryzen 5 7600, RTX
+4070, driver 617.14), release build, Vulkan, Full tier — **not on a quiet machine**: four other
+build agents were compiling (fourteen `cargo`/`rustc` processes) while it ran, though the GPU
+was idle when it started.
+
+**In the frame, measured directly.** The profiler's scope costs about 85 ns (a frame of 500
+scopes: 0.0015 ms with the profiler off, 0.043 ms on, 0.050 ms with the trace recording as well;
+`ackee_core/tests/trace_recorder.rs`, which bounds what recording adds at 0.5 ms for that frame).
+On the demo's real frames (132 scopes a frame, on 12 threads), what the recorder does with each
+finished frame, a copy, takes 8.2 µs: **0.008 ms a frame, 0.05% of a 16.67 ms (60 fps) frame**.
+Writing a hitch's window encodes 900 frames in 6.95 ms on the writer's own thread, at 1,228 bytes
+a frame (1.1 MB for the 900); reading it back takes 15 ms.
+
+**Whole frames at 1080p.** The demo and the reach sample, as graphs, headless at 1920×1080, 900
+frames after 120 warm-up, three rounds alternating off, `--profile` (the profiler alone) and
+`--trace` (the profiler and the trace):
+
+| Sample | Off (mean, three rounds) | Profiler | Profiler and trace |
+|---|---|---|---|
+| demo | 17.62, 13.57, 15.65 ms (57, 74, 64 fps) | 11.91, 15.83, 9.98 ms (84, 63, 100 fps) | 24.01, 20.34, 3.51 ms (42, 49, 285 fps) |
+| reach | 13.19, 5.50, 15.80 ms (76, 182, 63 fps) | 19.35, 10.44, 6.06 ms (52, 96, 165 fps) | 23.63, 4.17, 2.26 ms (42, 240, 442 fps) |
+
+These say nothing about tracing: one configuration's runs span 2.3 to 24 ms, against a cost
+measured above at 0.008 ms. The machine was compiling; the earlier quiet figure for the demo at
+1080p is 2.35 ms median (426 fps) from 85d's test run. The whole-frame comparison waits for a
+quiet machine; the direct measurement is what the decision rests on, and it is far below the
+run-to-run spread. Recording stays off by default all the same (`trace.record`), because it
+turns on the profiler, and with it the GPU's timestamp queries, whose cost belongs to the
+profiler (Phase 47) and is not measured here.
+
+**D3D12 breadcrumbs** (`r.gpu_breadcrumbs`, 85e) are off by default; their cost (DRED's
+per-command-list bookkeeping) is not measured yet.
+
+## A performance run (Phase 85d)
+
+`ackee_player/tests/instruments.rs`'s run of the demo at 1920×1080, 150 frames after 30 warm-up,
+the test build (optimised, with debug information), on the RTX 4070 under Vulkan, on the same
+busy machine: mean 2.48 ms (403.6 fps), median 2.35 ms (426.0 fps), 99th percentile 3.96 ms
+(252.8 fps), worst 4.55 ms (219.9 fps). The longest CPU scopes a frame: `frame` 1.60 ms, `render`
+0.88 ms, `finish encoder` 0.75 ms, `scripts` 0.25 ms; GPU passes: forward 0.34 ms, meshlet cull
+0.12 ms, post-processing 0.11 ms, shadow cascades 0.05 ms.

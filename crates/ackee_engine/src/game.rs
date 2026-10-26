@@ -288,6 +288,8 @@ pub mod labels {
     pub const SPATIAL_AUDIO: &str = "spatial audio";
     /// The performance overlay (Phase 31e), after everything gameplay drew.
     pub const PERF_OVERLAY: &str = "performance overlay";
+    /// Pre-update, first: the drop-down console takes what is typed (Phase 85c).
+    pub const DEV_CONSOLE: &str = "dev console";
     /// Post-update: attaches their opacity micromaps to the masked meshes loaded so far, where
     /// the renderer traces with them (Phase 28h).
     pub const OPACITY_MICROMAPS: &str = "opacity micromaps";
@@ -371,6 +373,28 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .label(PERF_OVERLAY)
             .after(PRIVACY_PROMPT)
             .resource_mut::<Renderer>(),
+    );
+    // The drop-down console and its stats (Phase 85c): typed into before anything reads or
+    // records input, drawn over the overlay. Neither does anything without a `DevConsole`,
+    // which only a development build's window has.
+    schedule.add_system(
+        Stage::PreUpdate,
+        system(crate::dev_console::dev_console_input_system)
+            .label(DEV_CONSOLE)
+            .before(PLATFORM_SERVICES)
+            .before(NET_RECEIVE)
+            .before(INPUT_REPLAY),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::dev_console::dev_console_draw_system)
+            .after(PERF_OVERLAY)
+            .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        // The audio console variables, when one changes (Phase 85b).
+        system(crate::dev_console::apply_cvar_effects).before(SPATIAL_AUDIO),
     );
     schedule
         .add_system(

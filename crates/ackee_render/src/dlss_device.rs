@@ -54,8 +54,7 @@ pub(crate) fn dlss_asked_for() -> bool {
         return false;
     }
     ALLOWED.load(Ordering::Relaxed)
-        || std::env::var("ACKEE_DLSS")
-            .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "on" | "1" | "true"))
+        || ackee_core::cvar::switch("r.dlss") == ackee_core::cvar::Switch::On
 }
 
 /// A wgpu instance from `descriptor`, created with NGX's Vulkan extensions where DLSS was asked

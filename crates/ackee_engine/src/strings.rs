@@ -60,9 +60,7 @@ pub fn install(world: &mut World, asset_root: &Path) {
         return;
     }
     let args: Vec<String> = std::env::args().collect();
-    let asked = std::env::var("ACKEE_LOCALE")
-        .ok()
-        .filter(|l| !l.is_empty())
+    let asked = ackee_core::cvar::text_given("core.locale")
         .map(|l| ackee_scene::strings::normalize_locale(&l))
         .or_else(|| locale_from(&args, |name| std::env::var(name).ok()));
     let mut wanted = vec!["en".to_owned()];

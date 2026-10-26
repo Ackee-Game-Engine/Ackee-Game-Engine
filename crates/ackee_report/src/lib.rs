@@ -43,8 +43,8 @@ mod system;
 mod telemetry;
 
 pub use context::{
-    GpuInfo, reset_for_tests, set_abi_minor, set_build, set_frame, set_game, set_gpu, set_modules,
-    set_scene,
+    GpuInfo, reset_for_tests, set_abi_minor, set_build, set_frame, set_game, set_gpu,
+    set_gpu_breadcrumbs, set_modules, set_scene,
 };
 pub use crash_test::crash_for_test;
 pub use hook::{Crash, Settings, install, installed, run_guarded, write_report};
@@ -52,7 +52,8 @@ pub use native::MONITOR_FLAG;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{run_monitor, start_monitor};
 pub use report::{
-    EngineInfo, GameInfo, PanicInfo, REPORT_FILE, Report, ReportKind, RunInfo, SCHEMA,
+    CommandListBreadcrumbs, EngineInfo, GameInfo, GpuBreadcrumbs, PanicInfo, REPORT_FILE, Report,
+    ReportKind, RunInfo, SCHEMA,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use send::{

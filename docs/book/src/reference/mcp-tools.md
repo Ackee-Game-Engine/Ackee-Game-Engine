@@ -2580,6 +2580,52 @@ Takes no arguments.
 
 Returns: how many lines were dropped.
 
+## `console`
+
+### `console.cvars`
+
+The console variables whose names start with a prefix, with values and help.
+
+Every engine setting that can be changed while running (`r.` rendering, `a.` audio, `net.` networking, `trace.`, `console.`, `core.`, `platform.`, `tools.`): its value now and where the value came from (default, profile, environment, command line or console), its kind and range, its default, whether it is a development or a shipping variable, whether it is a cheat, and the old `ACKEE_*` environment variables it stands for.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `prefix` | string | optional | Only names starting with this, e.g. `r.` |
+
+Returns: cvars: [{name, value, source, kind, range, default, scope, cheat, environment, help, refused}], and whether this is a shipping build.
+
+### `console.set`
+
+Sets a console variable from the console's source, or resets it.
+
+The value is checked against the variable's kind and range; a shipping build refuses development variables. With `reset`, the console's value is forgotten and the next source down applies again (the command line, the environment, a profile or the default). Some variables are read only when something starts (a device, a session); their help says so.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The variable, e.g. r.ray_tracing |
+| `value` | string | optional | Its new value as text |
+| `reset` | bool | optional | Forget the console's value instead |
+
+Returns: the variable's value and source afterwards.
+
+### `console.run`
+
+Runs lines in the session's console and returns what each printed.
+
+A line is a variable's name (shows it), a name and a value (sets it), or a command: `help`, `find`, `reset`, `stat`, `exec`, `echo`, `history` and the engine's `trace.start`, `trace.stop`, `trace.save` and `trace.hitch`. Cheats are refused in a networked session whose host does not allow them.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `lines` | array<string> | required | The lines, run in order |
+
+Returns: lines: [{input, output, ok}], and the stats now shown.
+
 ## `editor`
 
 ### `editor.state`

@@ -235,14 +235,26 @@ pub fn read_packed(path: impl AsRef<Path>) -> Option<io::Result<Vec<u8>>> {
     Some(source.read(&name))
 }
 
-/// Reads a file from the mounted sources, falling back to the disk.
+/// Reads a file from the mounted sources, falling back to the disk. Recorded in a trace
+/// while one records (Phase 85a).
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let path = path.as_ref();
-    match read_packed(path) {
+    let start = ackee_core::trace::is_recording().then(ackee_core::trace::now);
+    let result = match read_packed(path) {
         Some(result) => result,
         None if removed(path) => Err(gone(path)),
         None => read_disk(path),
+    };
+    if let Some(start) = start {
+        traced(path, start, &result);
     }
+    result
+}
+
+/// Files a read in the trace.
+fn traced(path: &Path, start: std::time::Duration, result: &io::Result<Vec<u8>>) {
+    let bytes = result.as_ref().map_or(0, |data| data.len() as u64);
+    ackee_core::trace::asset_load(path, start, bytes, result.is_ok());
 }
 
 /// Opens a file from the mounted sources or the disk to be read a piece at a time (Phase 39b):
@@ -281,7 +293,14 @@ pub fn read_async(path: impl AsRef<Path>) -> Pending<io::Result<Vec<u8>>> {
         None if removed(path) => Pending::ready(Err(gone(path))),
         None if cfg!(feature = "disk") => {
             let path = path.to_owned();
-            spawn_blocking(move || read_disk(&path))
+            spawn_blocking(move || {
+                let start = ackee_core::trace::is_recording().then(ackee_core::trace::now);
+                let result = read_disk(&path);
+                if let Some(start) = start {
+                    traced(&path, start, &result);
+                }
+                result
+            })
         }
         None => Pending::ready(read_disk(path)),
     }

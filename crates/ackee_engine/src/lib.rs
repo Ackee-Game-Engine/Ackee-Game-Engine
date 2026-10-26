@@ -32,6 +32,7 @@ pub mod connection_api;
 pub mod cook;
 pub mod destruction;
 pub mod destruction_api;
+pub mod dev_console;
 mod display;
 #[cfg(windows)]
 mod display_windows;
@@ -64,6 +65,7 @@ pub mod navigation;
 pub mod netplay;
 pub mod perception;
 pub mod perf_overlay;
+pub mod perf_run;
 pub mod platform_services;
 pub mod preload;
 pub mod privacy_prompt;

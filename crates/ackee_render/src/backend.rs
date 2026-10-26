@@ -158,8 +158,7 @@ fn find_equipment() -> D3d12Equipment {
     let compiler_from_environment = std::env::var_os("WGPU_DX12_COMPILER").is_some();
     let agility_from_environment = std::env::var_os("WGPU_DX12_AGILITY_SDK_PATH").is_some();
     let exe = exe_dir();
-    let dxc_forced_off = std::env::var("ACKEE_DXC")
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"));
+    let dxc_forced_off = ackee_core::cvar::forced_off("r.dxc");
     let dxc = if cfg!(windows) && !dxc_forced_off {
         let program_files = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
         dxc_candidates(
@@ -361,8 +360,7 @@ pub fn reset_dxc_cache_directory() {
 
 /// Whether `ACKEE_DXC_CACHE=off` (or `0`, `false`) turns the DXC cache off.
 pub fn dxc_cache_forced_off() -> bool {
-    std::env::var("ACKEE_DXC_CACHE")
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+    ackee_core::cvar::forced_off("r.dxc_cache")
 }
 
 /// The directory D3D12 instances created now keep DXC's output in (see the module
@@ -379,7 +377,7 @@ pub fn dxc_cache_directory() -> Option<PathBuf> {
     {
         return choice;
     }
-    if let Some(dir) = std::env::var_os("ACKEE_DXC_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+    if let Some(dir) = ackee_core::cvar::text_given("r.dxc_cache_dir") {
         return Some(PathBuf::from(dir));
     }
     crate::pipeline_cache::directory().map(|dir| dir.join("dxc"))
@@ -437,6 +435,8 @@ pub fn equip_d3d12(descriptor: &mut wgpu::InstanceDescriptor) {
     if !cfg!(windows) || !descriptor.backends.contains(wgpu::Backends::DX12) {
         return;
     }
+    // DRED's breadcrumbs, before any device is made, where `r.gpu_breadcrumbs` asks (85e).
+    crate::gpu_breadcrumbs::enable_if_asked();
     #[cfg(windows)]
     wgpu::hal::dx12::set_dxc_cache_directory(dxc_cache_directory());
     let equipment = d3d12_equipment();
@@ -697,7 +697,7 @@ pub fn window_attempts(choice: BackendChoice) -> Vec<wgpu::Backends> {
 /// A backend `ACKEE_BACKEND_FAIL` (a comma-separated list: `vulkan`, `dx12`, `gl`) says to treat
 /// as if its device would not come up, for testing the fallback; `None` for the others.
 pub fn forced_failure(backends: wgpu::Backends) -> Option<String> {
-    let list = std::env::var("ACKEE_BACKEND_FAIL").ok()?;
+    let list = ackee_core::cvar::text_given("r.backend_fail")?;
     let failed = list.split(',').any(|name| {
         let named = match name.trim().to_ascii_lowercase().as_str() {
             "vulkan" => wgpu::Backends::VULKAN,

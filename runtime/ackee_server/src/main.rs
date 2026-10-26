@@ -34,7 +34,7 @@ use ackee_project::launcher::{LauncherConfig, SERVER_LAUNCHER_FILE};
 
 const USAGE: &str = "usage: ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron] [--pack game.ackpak] \
                      [--project ackee.toml] [--listen addr:port] [--frames N] [--report r.json] [--save-dir dir] [--threads N] [--quiet]
-                     [--token-key FILE]... [--audience HEX] | [--insecure]
+                     [--token-key FILE]... [--audience HEX] | [--insecure] [--cvar name=value]...
        ackee_server [--config server.toml]   (packaged server; default: server.toml next to the server)";
 
 /// How often the status line is printed while nothing changes.
@@ -74,6 +74,13 @@ struct Args {
     audience: Option<u64>,
     /// `--insecure`: anyone may join.
     insecure: bool,
+    /// `--cvar name=value`, in order (Phase 85b).
+    cvars: Vec<String>,
+    /// The project's `[cvars]`, from `--project` or `server.toml`.
+    cvars_section: Option<ackee_project::CvarsSection>,
+    /// `server.toml`'s `[debug]`: a packaged server is a shipping build unless it says
+    /// `development = true`.
+    shipped_debug: Option<ackee_project::DebugSection>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -130,6 +137,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--insecure" => args.insecure = true,
+            "--cvar" => args.cvars.push(value("--cvar")?),
             "--project" => {
                 let path = value("--project")?;
                 let text = std::fs::read_to_string(&path)
@@ -138,6 +146,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
                 args.net = Some(manifest.net);
+                args.cvars_section = Some(manifest.cvars);
                 if args.threads.is_none() {
                     args.threads = manifest.engine.threads;
                 }
@@ -147,6 +156,22 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(args)
+}
+
+/// The console variables (Phase 85b): a packaged server is a shipping build unless its
+/// `[debug]` says otherwise; then the project's `[cvars]` and `--cvar`.
+fn apply_cvars(args: &Args) -> Result<(), String> {
+    use ackee_engine::core::cvar;
+    cvar::set_shipping(args.shipped_debug.as_ref().is_some_and(|d| !d.development));
+    if let Some(section) = &args.cvars_section {
+        let pairs = section.assignments(None)?;
+        for error in
+            cvar::global_mut().apply_profile(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+        {
+            eprintln!("warning: [cvars]: {error}");
+        }
+    }
+    cvar::apply_command_line(args.cvars.iter().map(String::as_str))
 }
 
 /// `--config`, or `server.toml` beside the server when no modules or scene are given.
@@ -169,6 +194,10 @@ fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
     let base = path.parent().unwrap_or(Path::new("."));
     args.game_name = Some(config.game.name.clone());
     args.packaged = true;
+    args.shipped_debug = Some(config.debug.clone());
+    if args.cvars_section.is_none() {
+        args.cvars_section = Some(config.cvars.clone());
+    }
     args.crash_dsn.clone_from(&config.game.crash_dsn);
     if args.modules.is_empty() && args.graphs.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
@@ -270,6 +299,7 @@ fn run() -> Result<(), String> {
     if let Some(path) = config_path(&args) {
         apply_config(&mut args, &path)?;
     }
+    apply_cvars(&args)?;
     start_reporting(&args);
     ackee_engine::core::profile::name_thread("main");
     if let Some(threads) = args.threads {

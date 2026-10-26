@@ -358,6 +358,7 @@ pub fn package_layered(
         debug: project.manifest.debug.clone(),
         server: None,
         platform: project.manifest.platform.clone(),
+        cvars: project.manifest.cvars.clone(),
     };
     let config_path = out.join(LAUNCHER_FILE);
     std::fs::write(&config_path, config.to_toml())

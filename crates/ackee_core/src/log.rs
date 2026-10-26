@@ -18,7 +18,12 @@ const FILTER_VARIABLES: [&str; 2] = ["ACKEE_LOG", "RUST_LOG"];
 /// (`warn,ackee_render=debug`), else `info`. A filter that does not parse is reported on
 /// stderr and the next one is tried, so a typo never silences the log.
 fn filter() -> EnvFilter {
-    filter_from(|name| std::env::var(name).ok())
+    // `ACKEE_LOG` is `core.log`'s old name (Phase 85b): the console variable, so a value the
+    // command line gave it counts too.
+    filter_from(|name| match name {
+        "ACKEE_LOG" => crate::cvar::text_given("core.log"),
+        _ => std::env::var(name).ok(),
+    })
 }
 
 fn filter_from(var: impl Fn(&str) -> Option<String>) -> EnvFilter {

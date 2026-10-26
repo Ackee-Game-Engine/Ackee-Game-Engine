@@ -226,9 +226,7 @@ pub fn splicing() -> bool {
     match SPLICING.load(std::sync::atomic::Ordering::Relaxed) {
         1 => true,
         2 => false,
-        _ => !std::env::var("ACKEE_DLSS_SPLICE").is_ok_and(|value| {
-            matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false")
-        }),
+        _ => !ackee_core::cvar::forced_off("r.dlss_splice"),
     }
 }
 

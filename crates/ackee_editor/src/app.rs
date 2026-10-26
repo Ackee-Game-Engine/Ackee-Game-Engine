@@ -28,6 +28,8 @@ pub enum Tab {
     Profiler,
     /// The last frame's passes, and their textures as each pass left them (Phase 47c).
     FrameDebugger,
+    /// A trace's frames on a timeline, searched and compared (Phase 85a).
+    Timeline,
     /// Networked play settings and stats.
     Network,
     /// Terrain creation, brushes and heightmaps.
@@ -67,7 +69,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -82,6 +84,7 @@ impl Tab {
         Self::Scene,
         Self::Profiler,
         Self::FrameDebugger,
+        Self::Timeline,
         Self::Network,
         Self::Terrain,
         Self::Tiles,
@@ -102,6 +105,7 @@ impl Tab {
             Self::Scene => "Scene Settings",
             Self::Profiler => "Profiler",
             Self::FrameDebugger => "Frame Debugger",
+            Self::Timeline => "Timeline",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
             Self::Tiles => "Tiles",
@@ -3438,6 +3442,7 @@ impl TabViewer for Panels<'_> {
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
             Tab::Profiler => crate::profiler::show(ui, self.editor, self.ui),
             Tab::FrameDebugger => crate::frame_debugger::show(ui, self.editor, self.ui),
+            Tab::Timeline => crate::timeline::show(ui, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Tiles => crate::tiles::panel(ui, self.editor, self.ui),

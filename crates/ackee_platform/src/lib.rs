@@ -401,6 +401,16 @@ impl Input {
         self.text.clear();
         self.end_pad_frame();
     }
+
+    /// Takes the keyboard from everything that reads input after the caller this frame: the
+    /// keys held, pressed and released, and the text typed (the engine's console while it is
+    /// open, Phase 85c). A key still held reads as up until it is pressed again.
+    pub fn take_keyboard(&mut self) {
+        self.keys_down.clear();
+        self.keys_pressed.clear();
+        self.keys_released.clear();
+        self.text.clear();
+    }
 }
 
 #[cfg(test)]

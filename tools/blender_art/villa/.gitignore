@@ -1,0 +1,3 @@
+# The Blender build writes the import sources here; tools/blender_art/villa/build.py makes them
+# again in a few seconds, so only the imported models in samples/villa_assets are committed.
+export/

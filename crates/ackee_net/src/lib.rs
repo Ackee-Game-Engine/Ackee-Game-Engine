@@ -65,8 +65,8 @@ pub use session::{
     Rejoin, SessionEvent, token_hash,
 };
 pub use snapshot::{
-    Despawn, FieldChange, ReplicatedEntity, SnapshotClient, SnapshotError, SnapshotUpdate,
-    Snapshotter, Spawn,
+    Despawn, FieldChange, OriginStamp, ReplicatedEntity, SnapshotClient, SnapshotError,
+    SnapshotUpdate, Snapshotter, Spawn,
 };
 pub use transport::conditioned::{Conditioner, NetworkConditions, REORDER_DELAY};
 pub use transport::loopback::{LoopbackClient, LoopbackHub, LoopbackServer};

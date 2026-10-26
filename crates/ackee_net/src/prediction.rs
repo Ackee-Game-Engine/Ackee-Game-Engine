@@ -73,6 +73,20 @@ impl PredictionHistory {
         self.ticks.iter().any(|(t, _)| *t == tick)
     }
 
+    /// Moves every recorded world position by `-delta`: the world was rebased (Phase 55c),
+    /// and a prediction made before it is compared with the server's state after it.
+    pub fn shift_positions(
+        &mut self,
+        registry: &crate::registry::ReplicationRegistry,
+        delta: [f32; 3],
+    ) {
+        for (_, states) in &mut self.ticks {
+            for (_, values) in states {
+                registry.shift_positions(values, delta);
+            }
+        }
+    }
+
     /// Drops records older than `tick`.
     pub fn forget_before(&mut self, tick: u64) {
         self.ticks.retain(|(t, _)| *t >= tick);

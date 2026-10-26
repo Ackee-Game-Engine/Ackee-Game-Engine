@@ -46,7 +46,7 @@ use ackee_net::snapshot::{
     Despawn, FieldChange, ReplicatedEntity, SnapshotClient, Snapshotter, Spawn, decode_ack,
     encode_ack,
 };
-use ackee_net::snapshot::{EntityValues, SnapshotUpdate};
+use ackee_net::snapshot::{EntityValues, OriginStamp, SnapshotUpdate};
 use ackee_net::{
     Channel, NetClient, NetConfig, NetEntityMap, NetId, NetRole, NetServer, Owner, PeerId, Rejoin,
     Replicated, ReplicationRegistry, SessionEvent, Transport, wire,
@@ -166,6 +166,9 @@ pub struct SessionStats {
     pub offenses: u64,
     /// Clients a server disconnected for misbehaving.
     pub kicked: u64,
+    /// Times the world origin moved in networked play (Phase 55c): the server's rebases, or
+    /// the ones a client followed.
+    pub rebases: u64,
 }
 
 /// Something a client did that a correct client never does, and what it costs.
@@ -258,6 +261,9 @@ pub struct ServerSession {
     adopted: HashMap<PeerId, PeerId>,
     /// How this host carries on as a client if it is ever one again; kept from a migration.
     pub migration: Option<HostMigration>,
+    /// The first tick simulated at the world origin as it is now (Phase 55c), which a far
+    /// session's snapshots carry.
+    origin_since: u64,
 }
 
 impl ServerSession {
@@ -385,6 +391,9 @@ pub struct ClientSession {
     seat_ids: HashMap<u64, u64>,
     /// The added scenes the server last listed (Phase 43e).
     server_scenes: scenes::ServerScenes,
+    /// The server's world origin this client is following (Phase 55c), and the last few it
+    /// followed, newest last, to place a spawn made before the latest rebase.
+    origins: Vec<OriginStamp>,
 }
 
 /// Makes a new connection to the same server, for a client to rejoin with.
@@ -676,6 +685,7 @@ pub fn start_server(
         migration_sent: Vec::new(),
         adopted: HashMap::new(),
         migration: None,
+        origin_since: 0,
     });
     world.insert_resource(role);
     release_time(world);
@@ -736,6 +746,7 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         migration_plan: Vec::new(),
         seat_ids: HashMap::new(),
         server_scenes: Default::default(),
+        origins: vec![OriginStamp::START],
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -1429,11 +1440,20 @@ fn server_send(world: &mut World) {
     if due && !clients.is_empty() {
         let entities = gather_entities(world, registry);
         session.snapshots.begin(&entities);
+        // A session whose origin has moved says where it is (Phase 55c).
+        let origin = world
+            .resource::<crate::world_origin::WorldOrigin>()
+            .filter(|o| o.moved() || o.epoch > 0)
+            .map(|o| OriginStamp {
+                epoch: o.epoch,
+                offset: o.offset,
+                since: session.origin_since,
+            });
         for &peer in &clients {
             let view = view_of(peer, &entities);
             let built = session
                 .snapshots
-                .build(peer, tick, view, &entities, registry, world);
+                .build_with_origin(peer, tick, view, &entities, registry, world, origin);
             session.stats.snapshots += 1;
             session.stats.snapshot_bytes += built.bytes.len() as u64;
             send(
@@ -1689,7 +1709,7 @@ fn client_receive(world: &mut World) {
         world.insert_resource(session);
         return;
     }
-    let Some(registry) = world.remove_resource::<ReplicationRegistry>() else {
+    let Some(mut registry) = world.remove_resource::<ReplicationRegistry>() else {
         world.insert_resource(session);
         return;
     };
@@ -1749,7 +1769,11 @@ fn client_receive(world: &mut World) {
     let my_id = session.session.client_id();
     for message in reliable {
         match message {
-            Reliable::Spawn(spawn, changes) => {
+            Reliable::Spawn(spawn, mut changes) => {
+                // Made at an origin this client has since followed away from (Phase 55c).
+                if let Some(delta) = session.origin_shift_since(spawn.tick) {
+                    shift_changes(&registry, &mut changes, delta);
+                }
                 if spawn_dynamic(world, &registry, &spawn, &changes, my_id) {
                     session.dynamic.insert(spawn.id);
                     session.stats.spawns += 1;
@@ -1825,9 +1849,35 @@ fn client_receive(world: &mut World) {
         .transport_mut()
         .receive(PeerId::SERVER, Channel::UnreliableSequenced)
     {
-        if !server_message_fits(&mut session, &bytes) || wire::kind(&bytes) != Some(wire::SNAPSHOT)
+        if !server_message_fits(&mut session, &bytes)
+            || !matches!(
+                wire::kind(&bytes),
+                Some(wire::SNAPSHOT | wire::SNAPSHOT_FAR)
+            )
         {
             continue;
+        }
+        // A far session's snapshot says where the server's origin is (Phase 55c). When it
+        // has moved, what arrived before is applied where it was, then this client's world
+        // moves with the server's, and only then is the snapshot read against records that
+        // moved too.
+        if let Ok(Some(stamp)) = SnapshotClient::peek_origin(&bytes)
+            && session.follows(&stamp)
+        {
+            world.insert_resource(session);
+            for update in updates.drain(..) {
+                apply_snapshot(world, &registry, update);
+            }
+            world.insert_resource(registry);
+            follow_origin(world, stamp);
+            let (Some(back), Some(registry_back)) = (
+                world.remove_resource::<ClientSession>(),
+                world.remove_resource::<ReplicationRegistry>(),
+            ) else {
+                return;
+            };
+            session = back;
+            registry = registry_back;
         }
         match session.snapshots.decode(&bytes, &registry, world) {
             Ok(update) => {
@@ -1852,6 +1902,134 @@ fn client_receive(world: &mut World) {
         apply_snapshot(world, &registry, update);
     }
     world.insert_resource(registry);
+}
+
+impl ClientSession {
+    /// The server's world origin this client has followed to (Phase 55c).
+    pub fn world_origin(&self) -> OriginStamp {
+        self.origins.last().copied().unwrap_or(OriginStamp::START)
+    }
+
+    /// Whether a snapshot's origin is one to move to: a later one, or the first word of an
+    /// origin that moved before this client joined.
+    fn follows(&self, stamp: &OriginStamp) -> bool {
+        let now = self.world_origin();
+        stamp.epoch > now.epoch || (stamp.epoch == now.epoch && stamp.offset != now.offset)
+    }
+
+    /// How far the world moved since the origin a message of `tick` was made at, when it is
+    /// not the one followed now and is still remembered.
+    fn origin_shift_since(&self, tick: u64) -> Option<[f32; 3]> {
+        let now = self.world_origin();
+        let then = self.origins.iter().rev().find(|o| o.since <= tick)?;
+        (then.epoch != now.epoch).then(|| now.delta_from(then))
+    }
+}
+
+/// Moves the world positions among `changes` by `-delta` (Phase 55c).
+fn shift_changes(registry: &ReplicationRegistry, changes: &mut [FieldChange], delta: [f32; 3]) {
+    for change in changes {
+        if let PropertyValue::Vec3(v) = &mut change.value
+            && registry.is_position(change.component, change.field)
+        {
+            *v = [v[0] - delta[0], v[1] - delta[1], v[2] - delta[2]];
+        }
+    }
+}
+
+/// A client moves its world as its server's moved (Phase 55c): by the difference between the
+/// origin it followed last and `stamp`, through the same [`shift_world`] a standalone rebase
+/// takes, which moves this session's records, predictions and interpolation with everything
+/// else. The client's [`WorldOrigin`] is then the server's.
+///
+/// [`shift_world`]: crate::world_origin::shift_world
+/// [`WorldOrigin`]: crate::world_origin::WorldOrigin
+fn follow_origin(world: &mut World, stamp: OriginStamp) {
+    let Some(now) = world
+        .resource::<ClientSession>()
+        .map(ClientSession::world_origin)
+    else {
+        return;
+    };
+    let delta = stamp.delta_from(&now);
+    if world
+        .resource::<crate::world_origin::WorldOrigin>()
+        .is_none()
+    {
+        crate::world_origin::install(world, None, None);
+    }
+    crate::world_origin::shift_world(world, Vec3::from_array(delta));
+    if let Some(origin) = world.resource_mut::<crate::world_origin::WorldOrigin>() {
+        origin.offset = stamp.offset;
+        origin.epoch = stamp.epoch;
+    }
+    if let Some(session) = world.resource_mut::<ClientSession>() {
+        session.origins.push(stamp);
+        if session.origins.len() > ORIGINS_KEPT {
+            session.origins.remove(0);
+        }
+        session.stats.rebases += 1;
+    }
+}
+
+/// Origins a client remembers, to place spawns made before a rebase.
+const ORIGINS_KEPT: usize = 8;
+
+/// What a rebase of the world by `delta` does to networked play (Phase 55c), called by
+/// [`shift_world`](crate::world_origin::shift_world): a server's records of what each client
+/// holds, where its entities were last tick and its hitbox history move with the world, and
+/// the first tick at the new origin is noted for its snapshots; a client's records,
+/// predictions and interpolation buffers move, and its whole-world physics snapshots (taken
+/// for `predict_world`) are dropped, as they cannot be moved.
+pub(crate) fn shift_origin(world: &mut World, delta: Vec3) {
+    let Some(registry) = world.remove_resource::<ReplicationRegistry>() else {
+        return;
+    };
+    let d = delta.to_array();
+    if let Some(server) = world.resource_mut::<ServerSession>() {
+        server.snapshots.shift_positions(&registry, d);
+        for position in server.positions.values_mut() {
+            *position -= delta;
+        }
+        server.hitboxes.shift(delta);
+        server.origin_since = server.session.tick() + 1;
+        server.stats.rebases += 1;
+    }
+    if let Some(client) = world.resource_mut::<ClientSession>() {
+        client.snapshots.shift_positions(&registry, d);
+        client.prediction.shift_positions(&registry, d);
+        for buffer in client.interpolation.values_mut() {
+            buffer.shift(delta);
+        }
+        client.physics_history = PhysicsHistory::default();
+    }
+    world.insert_resource(registry);
+}
+
+/// Where a server keeps the world near (Phase 55c): what each client sees from (the first
+/// entity it owns) and, on a listen server, the host's camera, the middle of all of them. `None`
+/// with nobody to keep it near.
+pub(crate) fn server_focus(world: &World, camera: Option<Vec3>) -> Option<Vec3> {
+    let session = world.resource::<ServerSession>()?;
+    let mut points: Vec<Vec3> = Vec::new();
+    for peer in session.session.clients() {
+        let first = world
+            .query_ref::<(Entity, &NetId, &Replicated)>()
+            .filter(|(_, _, r)| r.owner == Owner::Client(peer))
+            .min_by_key(|(_, id, _)| **id)
+            .and_then(|(entity, _, _)| world_transform(world, entity))
+            .map(|t| t.translation);
+        points.extend(first);
+    }
+    let listen = world.resource::<NetRole>() == Some(&NetRole::ListenServer);
+    if listen || points.is_empty() {
+        points.extend(camera);
+    }
+    let first = *points.first()?;
+    let (min, max) = points
+        .iter()
+        .fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    Some((min + max) * 0.5)
 }
 
 /// Whether a message from the server is of a kind servers send and within its size limit;

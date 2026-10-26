@@ -3,7 +3,8 @@
 //! every gameplay component field flagged `replicated`.
 //!
 //! Each engine component is a [`ReplicationSource`] with a fixed set of fields and
-//! quantization: positions to a millimetre within [`WORLD_EXTENT`] of the origin, rotations
+//! quantization: positions to a millimetre within [`WORLD_EXTENT`] of the origin (and whole,
+//! as `f32`, past it: they are the registry's world positions, Phase 55c), rotations
 //! as smallest-three quaternions, velocities to a fraction of a millimetre per second. The
 //! game plugin builds the registry at startup and keeps it as a world resource; the join
 //! handshake compares its schema hash.
@@ -110,6 +111,9 @@ pub fn engine_registry() -> ReplicationRegistry {
         AttributesSource::fields(),
         AttributesSource,
     );
+    // World positions (Phase 55c): sent whole past `WORLD_EXTENT`, moved with a rebase.
+    registry.mark_position("Transform", "translation");
+    registry.mark_position("Ragdoll", "root");
     registry
 }
 

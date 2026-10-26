@@ -42,12 +42,13 @@ pub(crate) unsafe extern "C" fn world_origin_rebase(
         return false;
     }
     with_host(host, false, |_, world| {
-        // Networked play keeps the origin still (ADR 0092): refused here, as the engine would.
+        // In networked play the server moves the origin and clients follow it (ADR 0092,
+        // Phase 55c): refused on a client, as the engine would.
         let role = world
             .resource::<ackee_net::NetRole>()
             .copied()
             .unwrap_or_default();
-        if role != ackee_net::NetRole::Standalone {
+        if role == ackee_net::NetRole::Client {
             return false;
         }
         requests(world).world_origin = Some([x, y, z]);

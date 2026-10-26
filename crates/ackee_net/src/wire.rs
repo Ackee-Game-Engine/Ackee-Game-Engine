@@ -46,6 +46,11 @@ pub const MIGRATION: u8 = 18;
 pub const FRACTURE: u8 = 19;
 /// The most connections one fracture message names; more go in several.
 pub const MAX_FRACTURE_CONNECTIONS: usize = 512;
+/// Replicated state for one tick in a session whose world origin has moved (Phase 55c): a
+/// [`SNAPSHOT`] with the origin its positions are relative to before the rest (unreliable
+/// sequenced). A session whose origin never moves sends only [`SNAPSHOT`]s, byte for byte as
+/// before.
+pub const SNAPSHOT_FAR: u8 = 20;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
@@ -82,7 +87,7 @@ pub fn max_from_client(kind: u8) -> Option<usize> {
 pub fn max_from_server(kind: u8) -> Option<usize> {
     match kind {
         WELCOME | REFUSED => Some(64),
-        SPAWN | SNAPSHOT => Some(crate::MAX_MESSAGE_BYTES),
+        SPAWN | SNAPSHOT | SNAPSHOT_FAR => Some(crate::MAX_MESSAGE_BYTES),
         DESPAWN | OWNER | INPUT_ACK => Some(64),
         RPC => Some(crate::rpc::MAX_RPC_BYTES),
         RAGDOLL => Some(4096),
@@ -121,14 +126,40 @@ mod tests {
             assert!(max_from_client(kind).is_some(), "clients send {kind}");
         }
         for kind in [
-            WELCOME, REFUSED, SPAWN, DESPAWN, SNAPSHOT, INPUT_ACK, OWNER, RPC, RAGDOLL, WEATHER,
-            SCENES, VOICE_FROM, MIGRATION, FRACTURE,
+            WELCOME,
+            REFUSED,
+            SPAWN,
+            DESPAWN,
+            SNAPSHOT,
+            INPUT_ACK,
+            OWNER,
+            RPC,
+            RAGDOLL,
+            WEATHER,
+            SCENES,
+            VOICE_FROM,
+            MIGRATION,
+            FRACTURE,
+            SNAPSHOT_FAR,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
         for kind in [
-            0, 20, 200, 255, WELCOME, SPAWN, SNAPSHOT, OWNER, RAGDOLL, WEATHER, SCENES, VOICE_FROM,
-            MIGRATION, FRACTURE,
+            0,
+            21,
+            200,
+            255,
+            WELCOME,
+            SPAWN,
+            SNAPSHOT,
+            OWNER,
+            RAGDOLL,
+            WEATHER,
+            SCENES,
+            VOICE_FROM,
+            MIGRATION,
+            FRACTURE,
+            SNAPSHOT_FAR,
         ] {
             assert!(
                 max_from_client(kind).is_none(),

@@ -16,6 +16,7 @@
 //! app.run().unwrap();
 //! ```
 
+pub mod abilities;
 pub mod action_api;
 pub mod added_scenes;
 pub mod agent_api;
@@ -42,6 +43,8 @@ pub mod faces;
 pub mod frame_pacing;
 pub mod full_body_api;
 pub mod game;
+pub mod game_rules;
+pub mod gameplay_cameras;
 /// Gameplay frameworks (Phase 54): the components, libraries and systems live in `ackee_scene`,
 /// where the script host reaches them too.
 pub use ackee_scene::gameplay;
@@ -91,6 +94,7 @@ pub mod sky;
 pub mod soft_bodies;
 pub mod sound_containers;
 pub mod sound_occlusion;
+pub mod state_machines;
 pub mod strings;
 pub mod surface;
 pub mod surface_details;
@@ -102,6 +106,7 @@ pub mod terrain_streaming;
 pub mod testing;
 pub mod texture_settings;
 pub mod two_d;
+pub mod typed_saves;
 pub mod voice_chat;
 pub mod water;
 pub mod weather;

@@ -111,6 +111,11 @@ pub fn engine_registry() -> ReplicationRegistry {
         AttributesSource::fields(),
         AttributesSource,
     );
+    registry.register(
+        "GameplayAbilities",
+        AbilitiesSource::fields(),
+        AbilitiesSource,
+    );
     // World positions (Phase 55c): sent whole past `WORLD_EXTENT`, moved with a rebase.
     registry.mark_position("Transform", "translation");
     registry.mark_position("Ragdoll", "root");
@@ -487,6 +492,81 @@ impl ReplicationSource for AttributesSource {
             }
             _ => return Err("GameplayAttributes has two fields".into()),
         }
+        Ok(())
+    }
+}
+
+/// An entity's abilities (Phase 87b): one field, `activations`, each granted ability's
+/// activation count in grant order (both ends grant from the same scene section or the same
+/// gameplay). A client hears the server's activations through it: each new one plays its
+/// activation cues unless a prediction of the same activation already did, and a prediction
+/// is settled against it (`ackee_engine::abilities`).
+#[derive(Debug)]
+struct AbilitiesSource;
+
+impl AbilitiesSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![field(
+            "activations",
+            TypeDesc::Array(Box::new(TypeDesc::U32)),
+            None,
+        )]
+    }
+}
+
+/// The server's activation counts as a replicated field carries them, by ability.
+pub fn ability_counts(
+    abilities: &ackee_gameplay::abilities::Abilities,
+    value: &PropertyValue,
+) -> Vec<(String, u32)> {
+    let PropertyValue::Array(items) = value else {
+        return Vec::new();
+    };
+    abilities
+        .granted()
+        .iter()
+        .zip(items)
+        .map(|(granted, count)| {
+            let count = match count {
+                PropertyValue::U32(n) => *n,
+                _ => 0,
+            };
+            (granted.path.clone(), count)
+        })
+        .collect()
+}
+
+impl ReplicationSource for AbilitiesSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world
+            .get::<crate::abilities::GameplayAbilities>(entity)
+            .is_some()
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let abilities = world.get::<crate::abilities::GameplayAbilities>(entity)?;
+        Some(vec![PropertyValue::Array(
+            abilities
+                .0
+                .activation_counts()
+                .into_iter()
+                .map(|(_, n)| PropertyValue::U32(n))
+                .collect(),
+        )])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        _field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        let abilities = world
+            .get_mut::<crate::abilities::GameplayAbilities>(entity)
+            .ok_or("no GameplayAbilities")?;
+        let counts = ability_counts(&abilities.0, value);
+        abilities.0.receive_activations(&counts);
         Ok(())
     }
 }

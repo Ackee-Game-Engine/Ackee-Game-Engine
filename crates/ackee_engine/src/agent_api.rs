@@ -96,6 +96,10 @@ impl AgentApi for EngineAgents {
             Some(Sense::Hearing) => ACKEE_SENSE_HEARING,
             Some(Sense::Sight) => ACKEE_SENSE_SIGHT,
             Some(Sense::Damage) => ACKEE_SENSE_DAMAGE,
+            // Phase 87f's senses have no ABI numbers until the 1.51 step: a teammate's report
+            // is passed on as the sight it was, and a touch as something felt.
+            Some(Sense::Team) => ACKEE_SENSE_SIGHT,
+            Some(Sense::Touch) => ACKEE_SENSE_DAMAGE,
         }
     }
 

@@ -13,7 +13,13 @@
 //!   reaches it. A positional sound played through Phase 40's calls is a noise as loud as its
 //!   `max_distance × volume`, from no one; gameplay reports noises with an instigator and a
 //!   loudness of its own ([`report_noise`]);
-//! - **feels** damage reported against it ([`report_damage`]), which names who did it.
+//! - **feels** damage reported against it ([`report_damage`]), which names who did it;
+//! - **touches** (Phase 87f, `touch`) what its collider is in contact with after the last
+//!   physics step, and what gameplay reports touching it ([`report_touch`]), from teams it
+//!   perceives;
+//! - **knows from its team** (Phase 87f, `team_sense`) what teammates (perceivables of its own
+//!   team, within the radius) saw, felt or touched this step themselves: a weaker sense than
+//!   its own, and never passed on again in the same step.
 //!
 //! Each stimulus is remembered by its source for the perceiver's `memory` seconds after it was
 //! last sensed. The source it is most aware of -- sensed most recently, then by sense (damage,
@@ -39,8 +45,12 @@ use crate::blackboard::{Blackboard, BlackboardValue};
 /// A sense.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sense {
+    /// Told by a teammate (Phase 87f): the weakest.
+    Team,
     Hearing,
     Sight,
+    /// In contact (Phase 87f).
+    Touch,
     Damage,
 }
 
@@ -157,11 +167,14 @@ pub struct DamageEvent {
     pub amount: f32,
 }
 
-/// What perception has not yet taken: the noises and damage since the last fixed step.
+/// What perception has not yet taken: the noises, damage and touches since the last fixed
+/// step.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stimuli {
     pub noises: Vec<Noise>,
     pub damage: Vec<DamageEvent>,
+    /// (touched, toucher), as gameplay reported them.
+    pub touches: Vec<(Entity, Entity)>,
 }
 
 fn stimuli(world: &mut World) -> &mut Stimuli {
@@ -189,6 +202,14 @@ pub fn report_damage(world: &mut World, victim: Entity, instigator: Option<Entit
         instigator,
         amount,
     });
+}
+
+/// Tells `touched`'s perception `toucher` touched it (Phase 87f): a bump gameplay noticed that
+/// the physics contacts do not show (a trigger, a melee swing).
+pub fn report_touch(world: &mut World, touched: Entity, toucher: Entity) {
+    if touched != toucher {
+        stimuli(world).touches.push((touched, toucher));
+    }
 }
 
 /// How far up from its origin an agent's eye is when it has no sight.
@@ -275,9 +296,44 @@ pub fn update_perception(world: &mut World) {
         })
         .collect();
 
+    // Touch: each touching agent's contacts after the last physics step, and the touches
+    // gameplay reported, with targets on teams it perceives: (agent, target index), in entity
+    // order.
+    let physics = world.resource::<Physics>();
+    let mut touches: Vec<(Entity, usize)> = Vec::new();
+    for (agent, desc) in &agents {
+        if !desc.touch {
+            continue;
+        }
+        let mut touching: Vec<Entity> = physics
+            .map(|p| {
+                p.contacts(agent.entity)
+                    .into_iter()
+                    .map(|c| c.other)
+                    .collect()
+            })
+            .unwrap_or_default();
+        touching.extend(
+            taken
+                .touches
+                .iter()
+                .filter(|(touched, _)| *touched == agent.entity)
+                .map(|(_, toucher)| *toucher),
+        );
+        touching.sort_by_key(|e| e.to_bits());
+        touching.dedup();
+        for other in touching {
+            if let Some(t) = targets.iter().position(|t| t.entity == other)
+                && targets[t].entity != agent.entity
+                && perceives(desc, agent.team.as_deref(), &targets[t].team)
+            {
+                touches.push((agent.entity, t));
+            }
+        }
+    }
+
     // Sight: every (agent, target) pair in range and in the cone, in entity order, then one
     // ray each.
-    let physics = world.resource::<Physics>();
     let mut pairs: Vec<(usize, usize, LayerMask)> = Vec::new();
     for (a, (agent, desc)) in agents.iter().enumerate() {
         let Some(sight) = &desc.sight else {
@@ -420,10 +476,83 @@ pub fn update_perception(world: &mut World) {
                 sense(hit.instigator, Sense::Damage, location, distance);
             }
         }
+        if desc.touch {
+            for &(_, t) in touches.iter().filter(|(a, _)| *a == agent.entity) {
+                let target = &targets[t];
+                let distance = (target.origin - agent.eye).length();
+                sense(Some(target.entity), Sense::Touch, target.origin, distance);
+            }
+        }
         let memory = f64::from(desc.memory.max(0.0));
         perceiver
             .memory
             .retain(|_, s| now - s.sensed_at <= memory + 1e-9);
+    }
+
+    // The team sense, once everyone has sensed for themselves: what each teammate sensed this
+    // step by sight, touch or damage, as it stood before anyone was told, in entity order.
+    if agents.iter().any(|(_, desc)| desc.team_sense.is_some()) {
+        let fresh: Vec<Vec<Stimulus>> = agents
+            .iter()
+            .map(|(agent, _)| {
+                world
+                    .get::<Perceiver>(agent.entity)
+                    .map(|p| {
+                        p.memory
+                            .values()
+                            .filter(|s| {
+                                s.sensed_at == p.time
+                                    && s.source.is_some()
+                                    && matches!(
+                                        s.sense,
+                                        Sense::Sight | Sense::Touch | Sense::Damage
+                                    )
+                            })
+                            .copied()
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        for (a, (agent, desc)) in agents.iter().enumerate() {
+            let (Some(team_sense), Some(team)) = (&desc.team_sense, &agent.team) else {
+                continue;
+            };
+            let mut told: Vec<Stimulus> = Vec::new();
+            for (m, (mate, _)) in agents.iter().enumerate() {
+                if m == a
+                    || mate.team.as_ref() != Some(team)
+                    || (mate.eye - agent.eye).length() > team_sense.radius
+                {
+                    continue;
+                }
+                for stimulus in &fresh[m] {
+                    if stimulus.source == Some(agent.entity) {
+                        continue;
+                    }
+                    told.push(*stimulus);
+                }
+            }
+            let Some(perceiver) = world.get_mut::<Perceiver>(agent.entity) else {
+                continue;
+            };
+            let now = perceiver.time;
+            for stimulus in told {
+                let key = stimulus.source.map_or(0, Entity::to_bits);
+                let heard = Stimulus {
+                    sense: Sense::Team,
+                    distance: (stimulus.location - agent.eye).length(),
+                    sensed_at: now,
+                    ..stimulus
+                };
+                match perceiver.memory.get(&key) {
+                    Some(old) if old.sensed_at == now => {}
+                    _ => {
+                        perceiver.memory.insert(key, heard);
+                    }
+                }
+            }
+        }
     }
 
     // The blackboards, once everyone has perceived.

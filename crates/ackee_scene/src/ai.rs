@@ -1,5 +1,6 @@
 //! What a scene says about its agents (Phase 45): a `blackboard` of typed keys, a `behaviour`
-//! tree to run, `perception` of what is around, and `perceivable` for what can be seen. The
+//! tree to run, `perception` of what is around, and `perceivable` for what can be seen; and
+//! (Phase 87a) a `state_machine` graph to run. The
 //! engine's `ackee_engine::ai` runs them; this is only what a scene file says.
 
 use std::collections::BTreeMap;
@@ -61,6 +62,18 @@ pub struct BlackboardDesc {
 pub struct BehaviourDesc {
     /// The tree, relative to the asset directory.
     pub tree: String,
+    /// Whether it runs from the start; gameplay can start and stop it.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub running: bool,
+}
+
+/// A `state_machine` entity section (Phase 87a): the `*.states.ron` graph the entity runs on
+/// the fixed step.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct StateMachineDesc {
+    /// The graph, relative to the asset directory.
+    pub machine: String,
     /// Whether it runs from the start; gameplay can start and stop it.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub running: bool,
@@ -128,6 +141,14 @@ pub struct PerceptionDesc {
     pub hearing: Option<HearingDesc>,
     /// Damage events are felt (a `perception_damage` naming the agent).
     pub damage: bool,
+    /// Touch (Phase 87f): what the agent's collider is in contact with, on a team it
+    /// perceives, and touches gameplay reports, are felt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub touch: bool,
+    /// The team sense (Phase 87f): what teammates within a radius saw, felt or touched this
+    /// step is known to the agent too, as a weaker sense than its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_sense: Option<TeamSenseDesc>,
     /// Seconds a stimulus is remembered after it was last sensed.
     pub memory: f32,
     /// The teams it perceives; empty is every team but its own.
@@ -140,12 +161,29 @@ pub struct PerceptionDesc {
     pub location_key: Option<String>,
 }
 
+/// The team sense: how far a teammate's knowledge carries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct TeamSenseDesc {
+    /// Metres between the agents' eyes.
+    #[reflect(range(0.0, 1000.0), step = 0.5)]
+    pub radius: f32,
+}
+
+impl Default for TeamSenseDesc {
+    fn default() -> Self {
+        Self { radius: 20.0 }
+    }
+}
+
 impl Default for PerceptionDesc {
     fn default() -> Self {
         Self {
             sight: Some(SightDesc::default()),
             hearing: None,
             damage: true,
+            touch: false,
+            team_sense: None,
             memory: 5.0,
             teams: Vec::new(),
             target_key: None,

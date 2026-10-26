@@ -480,7 +480,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -1351,7 +1351,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour \| state_machine | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 

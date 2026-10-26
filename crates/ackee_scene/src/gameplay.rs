@@ -9,6 +9,13 @@
 //!   the slots of users that have gone.
 //! - `*.effect.ron` and `*.table.ron` assets load once into [`EffectLibrary`] and
 //!   [`TableLibrary`]; the project's `tags.ron` into [`Tags`].
+//!
+//! Phase 87 adds:
+//! - `abilities` sections become [`GameplayAbilities`] (`*.ability.ron` assets, loaded once
+//!   into [`AbilityLibrary`]); [`update_abilities`] runs their tasks on the fixed step, and an
+//!   entity's tags include those its running abilities give it.
+//! - `camera_rig` sections ([`CameraRigDesc`]) and `pawn` sections ([`PawnDesc`]), which the
+//!   engine's cameras and game rules run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +45,44 @@ pub struct GameplayAttributes {
 }
 
 impl Component for GameplayAttributes {}
+
+/// An entity's abilities (Phase 87b): what it was granted and what runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GameplayAbilities(pub ackee_gameplay::abilities::Abilities);
+
+impl Component for GameplayAbilities {}
+
+/// A `camera_rig` entity section (Phase 87c): a camera entity driven by a rig, following a
+/// target entity.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CameraRigDesc {
+    /// The rig written in the scene; or `asset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rig: Option<ackee_gameplay::cameras::RigDesc>,
+    /// A `*.camera.ron` under the asset root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// The scene id of the entity it follows; none follows the pawn player 0 possesses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<u64>,
+}
+
+/// A `pawn` entity section (Phase 87d): the player who possesses the entity once the scene
+/// is in.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PawnDesc {
+    pub player: u32,
+}
+
+/// Which player possesses an entity (Phase 87d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Possessed {
+    pub player: u32,
+}
+
+impl Component for Possessed {}
 
 /// An entity's smart object: its slots and who has them.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -75,6 +120,38 @@ impl EffectLibrary {
                 .and_then(|text| EffectDesc::parse(&text));
             if let Err(error) = &result {
                 ackee_core::log::warn!(%path, %error, "an effect did not load");
+            }
+            result
+        });
+        entry.as_ref().ok().cloned()
+    }
+}
+
+/// `*.ability.ron` files by path, loaded once (Phase 87b).
+#[derive(Debug, Clone, Default)]
+pub struct AbilityLibrary {
+    root: PathBuf,
+    loaded: BTreeMap<String, Result<ackee_gameplay::abilities::AbilityDesc, String>>,
+}
+
+impl AbilityLibrary {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            loaded: BTreeMap::new(),
+        }
+    }
+
+    /// The ability at `path` (under the asset root), loading it the first time. One that will
+    /// not load is remembered and logged once.
+    pub fn get(&mut self, path: &str) -> Option<ackee_gameplay::abilities::AbilityDesc> {
+        let root = self.root.clone();
+        let entry = self.loaded.entry(path.to_owned()).or_insert_with(|| {
+            let result = ackee_vfs::read_to_string(root.join(path))
+                .map_err(|e| e.to_string())
+                .and_then(|text| ackee_gameplay::abilities::AbilityDesc::parse(&text));
+            if let Err(error) = &result {
+                ackee_core::log::warn!(%path, %error, "an ability did not load");
             }
             result
         });
@@ -133,6 +210,7 @@ pub fn install(world: &mut World, root: &Path) {
     world.insert_resource(Tags(registry));
     world.insert_resource(EffectLibrary::new(root));
     world.insert_resource(TableLibrary::new(root));
+    world.insert_resource(AbilityLibrary::new(root));
 }
 
 /// Warns of tags the project does not declare.
@@ -174,6 +252,22 @@ pub fn spawn_sections(world: &mut World, entity: Entity, desc: &crate::format::E
             SmartObjectComponent(SmartObject::new(object.clone())),
         );
     }
+    if let Some(abilities) = &desc.abilities {
+        if world.get::<GameplayAbilities>(entity).is_none() {
+            let _ = world.insert(entity, GameplayAbilities::default());
+        }
+        for path in abilities {
+            grant_ability(world, entity, path);
+        }
+    }
+    if let Some(pawn) = &desc.pawn {
+        let _ = world.insert(
+            entity,
+            Possessed {
+                player: pawn.player,
+            },
+        );
+    }
 }
 
 /// What a save writes of an entity's gameplay state: its own tags and its attributes' bases.
@@ -203,6 +297,11 @@ pub fn tags_of(world: &World, entity: Entity) -> TagSet {
         .unwrap_or_default();
     if let Some(state) = world.get::<GameplayAttributes>(entity) {
         for tag in state.effects.granted_tags().iter() {
+            tags.add(tag);
+        }
+    }
+    if let Some(abilities) = world.get::<GameplayAbilities>(entity) {
+        for tag in abilities.0.active_tags().iter() {
             tags.add(tag);
         }
     }
@@ -341,12 +440,20 @@ pub fn update_effects(world: &mut World) {
     }
 }
 
-/// A hash of every entity's tags and attributes, in entity order: what the report carries.
+/// A hash of every entity's tags, attributes and abilities, in entity order: what the report
+/// carries.
 pub fn hash(world: &World) -> Option<u64> {
     let mut rows: Vec<(u64, u64)> = world
         .query_ref::<(Entity, &GameplayAttributes)>()
         .map(|(e, s)| (e.to_bits(), s.attributes.hash()))
         .collect();
+    // Abilities (Phase 87b) only where an entity has some, so a world without them hashes as
+    // it did before them.
+    rows.extend(
+        world
+            .query_ref::<(Entity, &GameplayAbilities)>()
+            .map(|(e, a)| (e.to_bits(), a.0.hash())),
+    );
     let mut tagged: Vec<(u64, String)> = world
         .query_ref::<(Entity, &GameplayTags)>()
         .map(|(e, t)| (e.to_bits(), t.0.iter().collect::<Vec<_>>().join(",")))
@@ -372,6 +479,174 @@ pub fn hash(world: &World) -> Option<u64> {
         eat(tags.as_bytes());
     }
     Some(hash)
+}
+
+// ----- Abilities (Phase 87b) -------------------------------------------------------------------
+
+/// Grants an entity the ability at `path`, giving it [`GameplayAbilities`] if it has none.
+/// Whether it was new; false too for an ability that does not load.
+pub fn grant_ability(world: &mut World, entity: Entity, path: &str) -> bool {
+    if !world.is_alive(entity) {
+        return false;
+    }
+    let Some(desc) = world
+        .resource_mut::<AbilityLibrary>()
+        .and_then(|l| l.get(path))
+    else {
+        return false;
+    };
+    check_tags(
+        world,
+        desc.tags
+            .iter()
+            .chain(&desc.active_tags)
+            .chain(&desc.blocked)
+            .map(String::as_str),
+        "an ability's tags",
+    );
+    if world.get::<GameplayAbilities>(entity).is_none() {
+        let _ = world.insert(entity, GameplayAbilities::default());
+    }
+    world
+        .get_mut::<GameplayAbilities>(entity)
+        .is_some_and(|a| a.0.grant(path, desc))
+}
+
+/// Takes an ability away, ending it if it runs. Whether it was granted.
+pub fn revoke_ability(world: &mut World, entity: Entity, path: &str) -> bool {
+    world
+        .get_mut::<GameplayAbilities>(entity)
+        .is_some_and(|a| a.0.revoke(path))
+}
+
+/// Runs `f` with an entity's abilities and what they reach of it: its attributes and effects
+/// (empty ones, for an entity without attributes), its own tags, the effect library and the
+/// tick a client is predicting. `None` for an entity without abilities.
+pub fn with_ability_owner<R>(
+    world: &mut World,
+    entity: Entity,
+    f: impl FnOnce(
+        &mut ackee_gameplay::abilities::Abilities,
+        &mut ackee_gameplay::abilities::Owner<'_>,
+    ) -> R,
+) -> Option<R> {
+    let mut abilities = std::mem::take(&mut world.get_mut::<GameplayAbilities>(entity)?.0);
+    let tags = world
+        .get::<GameplayTags>(entity)
+        .map(|t| t.0.clone())
+        .unwrap_or_default();
+    let tick = world.resource::<PredictionTick>().map(|t| t.0);
+    let mut library = world
+        .remove_resource::<EffectLibrary>()
+        .unwrap_or_else(|| EffectLibrary::new(Path::new("")));
+    let had_attributes = world.get::<GameplayAttributes>(entity).is_some();
+    let mut state = world
+        .get_mut::<GameplayAttributes>(entity)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let result = {
+        let mut load = |path: &str| library.get(path);
+        let mut owner = ackee_gameplay::abilities::Owner {
+            attributes: &mut state.attributes,
+            effects: &mut state.effects,
+            tags: &tags,
+            load_effect: &mut load,
+            prediction_tick: tick,
+        };
+        f(&mut abilities, &mut owner)
+    };
+    world.insert_resource(library);
+    if had_attributes && let Some(slot) = world.get_mut::<GameplayAttributes>(entity) {
+        *slot = state;
+    }
+    if let Some(slot) = world.get_mut::<GameplayAbilities>(entity) {
+        slot.0 = abilities;
+    }
+    Some(result)
+}
+
+/// Activates an entity's ability: its activation's id, or why not. `predicted` marks a
+/// client's guess, settled as predicted effects are.
+pub fn activate_ability(
+    world: &mut World,
+    entity: Entity,
+    path: &str,
+    predicted: bool,
+) -> Result<u64, ackee_gameplay::abilities::Blocked> {
+    with_ability_owner(world, entity, |abilities, owner| {
+        abilities.activate(path, owner, predicted)
+    })
+    .unwrap_or(Err(ackee_gameplay::abilities::Blocked::NotGranted))
+}
+
+/// Whether an ability could activate now, and if not why.
+pub fn can_activate_ability(
+    world: &mut World,
+    entity: Entity,
+    path: &str,
+) -> Result<(), ackee_gameplay::abilities::Blocked> {
+    with_ability_owner(world, entity, |abilities, owner| {
+        abilities.can_activate(path, owner)
+    })
+    .unwrap_or(Err(ackee_gameplay::abilities::Blocked::NotGranted))
+}
+
+/// Ends an entity's running ability, cancelled. Whether one ran.
+pub fn cancel_ability(world: &mut World, entity: Entity, path: &str) -> bool {
+    world
+        .get_mut::<GameplayAbilities>(entity)
+        .is_some_and(|a| a.0.cancel(path))
+}
+
+/// Whether an entity's ability is running.
+pub fn ability_active(world: &World, entity: Entity, path: &str) -> bool {
+    world
+        .get::<GameplayAbilities>(entity)
+        .is_some_and(|a| a.0.is_active(path))
+}
+
+/// Sends a gameplay event to an entity's abilities: those waiting for it go on at once.
+/// Whether the entity has abilities.
+pub fn send_ability_event(world: &mut World, entity: Entity, event: &str) -> bool {
+    with_ability_owner(world, entity, |abilities, owner| {
+        abilities.send_event(event, owner)
+    })
+    .is_some()
+}
+
+/// Finishes an external ability task by name. How many activations were on it.
+pub fn finish_ability_task(
+    world: &mut World,
+    entity: Entity,
+    name: &str,
+    succeeded: bool,
+) -> usize {
+    with_ability_owner(world, entity, |abilities, owner| {
+        abilities.finish_task(name, succeeded, owner)
+    })
+    .unwrap_or(0)
+}
+
+/// Runs every entity's abilities on by a fixed step, in entity order. A system, before the
+/// effects run down.
+pub fn update_abilities(world: &mut World) {
+    let Some(step) = world
+        .resource::<ackee_core::FixedTime>()
+        .map(ackee_core::FixedTime::step_secs)
+    else {
+        return;
+    };
+    let mut entities: Vec<Entity> = world
+        .query_ref::<(Entity, &GameplayAbilities)>()
+        .filter(|(_, a)| !a.0.active().is_empty())
+        .map(|(e, _)| e)
+        .collect();
+    entities.sort_by_key(|e| e.to_bits());
+    for entity in entities {
+        with_ability_owner(world, entity, |abilities, owner| {
+            abilities.advance(owner, step)
+        });
+    }
 }
 
 // ----- Tables ----------------------------------------------------------------------------------

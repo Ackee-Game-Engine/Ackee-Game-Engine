@@ -264,6 +264,12 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub post_effects: Vec<String>,
+    /// The match's rules (Phase 87d): a `*.rules.ron` relative to the asset directory, started
+    /// with the scene unless a match is already running (one carried over a scene change goes
+    /// on). Left out, there is no match.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -1117,6 +1123,7 @@ impl Default for EnvironmentDesc {
             physics_2d: None,
             ambient_2d: None,
             post_effects: Vec::new(),
+            rules: None,
             seed: 1,
         }
     }
@@ -1352,6 +1359,19 @@ pub struct EntityDesc {
     /// Interactions the entity offers agents and the player (Phase 54e).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smart_object: Option<ackee_gameplay::smart_objects::SmartObjectDesc>,
+    /// The state graph the entity runs (Phase 87a, see [`crate::ai::StateMachineDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_machine: Option<crate::ai::StateMachineDesc>,
+    /// The `*.ability.ron` files the entity is granted from the start (Phase 87b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<String>>,
+    /// A gameplay camera rig (Phase 87c, see [`crate::gameplay::CameraRigDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_rig: Option<crate::gameplay::CameraRigDesc>,
+    /// A pawn a player possesses as the scene starts (Phase 87d, see
+    /// [`crate::gameplay::PawnDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pawn: Option<crate::gameplay::PawnDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -6040,6 +6060,10 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         tags,
         attributes,
         smart_object,
+        state_machine,
+        abilities,
+        camera_rig,
+        pawn,
         room,
         portal,
         tilemap,
@@ -7508,6 +7532,10 @@ mod tests {
             tags: Some(vec!["Status.Burning".into()]),
             attributes: Some(Default::default()),
             smart_object: Some(Default::default()),
+            state_machine: Some(Default::default()),
+            abilities: Some(vec!["abilities/dash.ability.ron".into()]),
+            camera_rig: Some(Default::default()),
+            pawn: Some(Default::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             tilemap: Some(ackee_2d::tilemap::Tilemap::new("tiles.tileset.ron")),

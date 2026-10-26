@@ -98,6 +98,10 @@ pub const SECTIONS: &[&str] = &[
     "tags",
     "attributes",
     "smart_object",
+    "state_machine",
+    "abilities",
+    "camera_rig",
+    "pawn",
     "room",
     "portal",
     "tilemap",
@@ -1641,6 +1645,7 @@ fn environment_fields() -> Vec<String> {
         physics_2d: Some(Default::default()),
         ambient_2d: Some([0.2; 3]),
         post_effects: vec!["probe.post.ron".into()],
+        rules: Some("probe.rules.ron".into()),
         seed: 1,
     };
     serde_json::to_value(&probe)

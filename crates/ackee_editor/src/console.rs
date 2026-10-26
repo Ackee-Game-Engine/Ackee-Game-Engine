@@ -1,5 +1,7 @@
 //! The console: engine log messages and build output, filtered by severity and by text, with
-//! runs of the same line folded into one.
+//! runs of the same line folded into one; and a command line that runs console lines (Phase
+//! 85c): console variables shown and set, `stat`, `trace.*` and the rest, their output in the
+//! log.
 
 use egui::RichText;
 
@@ -48,6 +50,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut UiState) {
             widgets::filter_field(ui, &mut state.console_filter, "Filter", 200.0);
         });
     });
+    command_line(ui, state);
     ui.add_space(2.0);
 
     let filter = state.console_filter.to_lowercase();
@@ -160,5 +163,43 @@ fn level_toggle(ui: &mut egui::Ui, on: &mut bool, severity: Severity, count: usi
         "Showing these lines; click to hide them"
     } else {
         "Hiding these lines; click to show them"
+    });
+}
+
+thread_local! {
+    /// The editor's console and the line being typed (Phase 85c).
+    static COMMAND: std::cell::RefCell<(ackee_engine::core::console::Console, String)> =
+        std::cell::RefCell::new((editor_console(), String::new()));
+}
+
+fn editor_console() -> ackee_engine::core::console::Console {
+    let mut console = ackee_engine::core::console::Console::new();
+    for command in ackee_engine::dev_console::engine_commands() {
+        let _ = console.register(command);
+    }
+    console
+}
+
+/// A line to type console commands into; Enter runs it and puts what it printed in the log.
+fn command_line(ui: &mut egui::Ui, state: &mut UiState) {
+    COMMAND.with(|command| {
+        let (console, input) = &mut *command.borrow_mut();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("]").monospace());
+            let response = ui.add(
+                egui::TextEdit::singleline(input)
+                    .hint_text("A console variable, or a command: help, find, stat, trace.save")
+                    .desired_width(ui.available_width())
+                    .font(egui::TextStyle::Monospace),
+            );
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let line = std::mem::take(input);
+                state.log.push(format!("> {line}"));
+                for out in console.run(&line) {
+                    state.log.push(out);
+                }
+                response.request_focus();
+            }
+        });
     });
 }

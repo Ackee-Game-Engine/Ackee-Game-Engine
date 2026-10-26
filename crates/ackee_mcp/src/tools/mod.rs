@@ -6,6 +6,7 @@
 pub mod assets;
 pub mod characters;
 pub mod code;
+pub mod console;
 pub mod gameplay;
 pub mod graph;
 pub mod live;
@@ -51,6 +52,7 @@ pub fn add_all(
         .add(Box::new(
             run::RunTools::new(session.clone()).with_logs(logs),
         ))
+        .add(Box::new(console::ConsoleTools::new(session.clone())))
         .add(Box::new(live::LiveTools::new(session)));
 }
 
@@ -77,6 +79,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(graph::TOOLS)
         .chain(characters::TOOLS)
         .chain(run::TOOLS)
+        .chain(console::TOOLS)
         .chain(live::TOOLS)
         .collect()
 }

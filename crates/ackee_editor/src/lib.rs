@@ -44,6 +44,7 @@ mod terrain;
 pub mod theme;
 mod thumbnails;
 mod tiles;
+mod timeline;
 mod viewport;
 mod water;
 mod weather_map;

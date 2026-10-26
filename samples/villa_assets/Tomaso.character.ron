@@ -1,0 +1,45 @@
+(
+    model: "Tomaso.glb",
+    lods: [
+        (
+            model: "Tomaso_lod1.glb",
+            screen_height: 0.4,
+        ),
+        (
+            model: "Tomaso_lod2.glb",
+            screen_height: 0.15,
+        ),
+    ],
+    ragdoll: Some("Tomaso.ragdoll.ron"),
+    rig: Some("Tomaso.rig.ron"),
+    retarget: Some("Tomaso.retarget.ron"),
+    events: {
+        "Walk": [
+            (
+                time: 0.04,
+                name: "Footstep",
+            ),
+            (
+                time: 0.54,
+                name: "Footstep",
+            ),
+        ],
+    },
+    hair: [
+        (
+            groom: "Tomaso.short_crop.ackhair",
+            joint: "head",
+            simulate: Some(true),
+        ),
+    ],
+    materials: {
+        "Brows": "Tomaso.Brows.material.ron",
+        "Eyes": "Tomaso.Eyes.material.ron",
+        "Head": "Tomaso.Head.material.ron",
+        "Lashes": "Tomaso.Lashes.material.ron",
+        "Skin": "Tomaso.Skin.material.ron",
+        "Teeth": "Tomaso.Teeth.material.ron",
+        "Tongue": "Tomaso.Tongue.material.ron",
+    },
+    recipe: Some("Tomaso.creator.ron"),
+)

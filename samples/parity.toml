@@ -152,15 +152,17 @@ simulate_frames = 600
 package = true
 
 [[sample]]
-# The photorealistic villa. At frame 420 -- seven seconds in -- the camera is part way through
-# the focus pull, the robot is still on the terrace and the shafts are across it, which is the
-# frame where the sky, the fog, the soft shadows and the material extensions are all doing
-# something at once. The engine simulates 900 so the whole pull and the walk indoors, through
-# the volume that takes two stops off the exposure, are in the report.
+# The photorealistic villa: Palladio's La Rotonda, modelled in Blender (Phase 71). At frame 420
+# -- seven seconds in -- the camera is at the foot of the south steps part way through the
+# focus pull from the table to the portico, the visitor is crossing the portico towards the
+# door and the low sun is raking the front through the fog, which is the frame where the sky,
+# the fog, the soft shadows and the material extensions are all doing something at once. The
+# engine simulates 1200 so the camera's climb up the steps and through the door, the volume that
+# takes two stops off the exposure, and the visitor's walk into the hall are in the report.
 name = "villa"
 frames = 420
 replay = "villa_assets/replays/tour.ron"
-simulate_frames = 900
+simulate_frames = 1200
 package = true
 
 [[sample]]

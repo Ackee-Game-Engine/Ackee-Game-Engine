@@ -1,0 +1,28 @@
+(
+    name: "Tomaso",
+    sliders: {
+        "age": 0.1,
+        "browHeight": -0.1,
+        "gender": 0.9,
+        "height": 0.2,
+        "jawWidth": 0.2,
+        "muscle": 0.15,
+        "noseLength": 0.15,
+        "shoulderWidth": 0.1,
+    },
+    skin: (
+        preset: "tan",
+        roughness: Some(0.48),
+    ),
+    eyes: (
+        colour: "hazel",
+    ),
+    hair: Some((
+        groom: "short_crop",
+        root: Some((0.045, 0.03, 0.02)),
+        tip: Some((0.09, 0.062, 0.04)),
+    )),
+    outfits: [
+        "casual",
+    ],
+)

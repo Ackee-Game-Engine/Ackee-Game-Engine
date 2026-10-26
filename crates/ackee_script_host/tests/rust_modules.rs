@@ -88,6 +88,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Typist",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
@@ -1304,6 +1305,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Synthesist",
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
+            "probe_rust.Typist",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
@@ -1980,6 +1982,19 @@ fn widgets_run_a_script() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_widgets(&mut host, &mut world, "probe_rust.Menus");
+    host.unload_all(&mut world);
+}
+
+/// A text field's editing in the widget kit (Phase 70d): a scripted session types, selects,
+/// copies, pastes, undoes and composes through an IME, the same in Rust as in C++
+/// (`cpp_typing_runs_the_same`); both go through `common::check_typing`.
+#[test]
+fn typing_runs_a_script() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_typing(&mut host, &mut world, "probe_rust.Typist");
     host.unload_all(&mut world);
 }
 

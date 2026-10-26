@@ -142,7 +142,7 @@ pub const WIDGETS_LOG: &str = concat!(
 
 /// FNV-1a of the run's draws, as `Debug` prints them: the same rectangles and text from both
 /// languages.
-pub const WIDGETS_DRAWS: u64 = 0x08a2_2a16_ac3f_d959;
+pub const WIDGETS_DRAWS: u64 = 0x230e_0645_f11d_b256;
 /// How many widgets the scripted run describes to a screen reader, and the hash of them.
 const WIDGETS_ACCESSIBLE: (usize, u64) = (252, 0x3318_8c8a_a4cb_ec1f);
 
@@ -188,6 +188,64 @@ pub fn check_widgets(host: &mut ScriptHost, world: &mut World, type_name: &str) 
         "{type_name}: {} widgets described, hashing to {described:#x}; the first: {:?}",
         accessible.len(),
         accessible.first()
+    );
+}
+
+/// What the text field's scripted session logs (Phase 70d), frame by frame: the text, the
+/// caret and the selection's other end in bytes, the clipboard, whether it copied and whether
+/// the text changed, and the IME window's left edge in hundredths of a UI unit.
+pub const TYPING_LOG: &str = concat!(
+    "0:hello world|11|11||0|1|36058;",
+    "1:hello world|6|11||0|0|30941;",
+    "2:hello world|6|11|world|1|0|30941;",
+    "3:hello there|11|11|world|0|1|36058;",
+    "4:hello there|0|0|world|0|0|24800;",
+    "5:worldhello there|5|5|world|0|1|29917;",
+    "6:hello there|0|0|world|0|1|24800;",
+    "7:hello world|6|11|world|0|1|30941;",
+    "8:hello there|0|0|world|0|1|24800;",
+    "9:|0|0|hello there|1|1|24800;",
+    "10:hello there|11|11|hello there|0|1|36058;",
+    "11:hello there|11|11|hello there|0|0|38105;",
+    "12:hello there|11|11|hello there|0|0|37082;",
+    "13:hello there\u{65E5}\u{672C}|17|17|hello there|0|1|38105;",
+    "14:hello there\u{65E5}\u{672C}|14|14|hello there|0|0|37082;",
+    "15:hello there\u{65E5}|14|14|hello there|0|1|37082;",
+    "16:hello there|11|11|hello there|0|1|36058;",
+    "17:hello there|11|11|hello there|0|0|36058;",
+);
+
+/// FNV-1a of the session's draws: the same selection, composition and caret from both languages.
+pub const TYPING_DRAWS: u64 = 0x660b_9383_374f_2050;
+
+/// Runs `type_name`'s scripted typing session and checks its log and its draws.
+pub fn check_typing(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let entity = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, entity, type_name).unwrap();
+    host.call_function(world, entity, type_name, "play", &[])
+        .unwrap_or_else(|error| panic!("{type_name}.play: {error}"));
+    let log = match host.get_property(world, entity, type_name, "log") {
+        Some(PropertyValue::String(log)) => log,
+        other => panic!("{type_name}.log: {other:?}"),
+    };
+    let commands = &world.resource::<UiCanvas>().unwrap().commands;
+    let draws = format!("{commands:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let lines: Vec<&str> = log.split(';').collect();
+    assert_eq!(
+        log,
+        TYPING_LOG,
+        "{type_name}: the log, frame by frame:\n{}",
+        lines.join("\n")
+    );
+    assert_eq!(
+        draws,
+        TYPING_DRAWS,
+        "{type_name}: {} draws hash to {draws:#x}",
+        commands.len()
     );
 }
 

@@ -6,7 +6,11 @@
 //!
 //! - [`TextCapture`]: whether the IME is on. It is off unless a game's text field asks for it,
 //!   because an active Japanese or Chinese IME takes the keys a game moves with. The window
-//!   applies it at the end of the frame.
+//!   applies it at the end of the frame, and with it where the IME's candidate window goes:
+//!   under the focused field's caret (Phase 70d).
+//!
+//! What the IME is composing and has not committed ([`Composition`], Phase 70d) is part of the
+//! frame's input, like the text, recorded and replayed.
 //! - [`KeyboardLayout`]: what the player's keyboard prints on each key. Key codes name a key by
 //!   its place on a US keyboard, so the key a QWERTY player knows as W is `KeyW` everywhere,
 //!   and on an AZERTY keyboard it prints Z. A prompt asks the layout, not the code. The window
@@ -18,12 +22,17 @@ use std::collections::HashMap;
 use winit::keyboard::{Key, KeyCode};
 
 /// Whether gameplay wants the IME on: a text field has focus. Off by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextCapture {
     /// What gameplay last asked for.
     pub wanted: bool,
     /// What the window last applied; the runner sets it, and applies `wanted` when they differ.
     pub applied: bool,
+    /// Where the focused field's caret is, in UI units (x, y, width, height): the IME puts its
+    /// candidate window beside it (Phase 70d). `None` leaves it where the platform puts it.
+    pub area: Option<[f32; 4]>,
+    /// What the window last applied of `area`.
+    pub applied_area: Option<[f32; 4]>,
 }
 
 impl TextCapture {
@@ -34,6 +43,33 @@ impl TextCapture {
             self.wanted
         })
     }
+
+    /// Where the candidate window has to move, if it moved, marking it moved: only while the
+    /// IME is on.
+    pub fn take_area_change(&mut self) -> Option<[f32; 4]> {
+        let area = self.area.filter(|_| self.applied)?;
+        (Some(area) != self.applied_area).then(|| {
+            self.applied_area = Some(area);
+            area
+        })
+    }
+}
+
+/// What an IME is composing and has not committed (Phase 70d): the text, and its caret as a
+/// byte range of it (winit's), `None` when the IME hides it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Composition {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<(usize, usize)>,
+}
+
+/// A rectangle in UI units as the window's physical pixels: where `set_ime_cursor_area` wants
+/// it, for a window `height` pixels tall and a UI `scale` (the player's UI scale, 1 by
+/// default).
+pub fn ui_to_window(area: [f32; 4], height: f32, scale: f32) -> [f32; 4] {
+    let factor = height / crate::actions::UI_HEIGHT * if scale > 0.0 { scale } else { 1.0 };
+    area.map(|v| v * factor)
 }
 
 /// What the player's keyboard layout prints on its keys, by key code.
@@ -140,6 +176,26 @@ mod tests {
         assert_eq!(azerty.label(KeyCode::Enter), "Enter");
         assert_eq!(us_label(KeyCode::Digit7), "7");
         assert_eq!(us_label(KeyCode::F10), "F10");
+    }
+
+    #[test]
+    fn the_candidate_window_follows_the_caret_while_the_ime_is_on() {
+        let mut capture = TextCapture {
+            area: Some([10.0, 20.0, 2.0, 17.0]),
+            ..Default::default()
+        };
+        assert_eq!(capture.take_area_change(), None, "the IME is off");
+        capture.wanted = true;
+        assert_eq!(capture.take_change(), Some(true));
+        assert_eq!(capture.take_area_change(), Some([10.0, 20.0, 2.0, 17.0]));
+        assert_eq!(capture.take_area_change(), None, "once");
+        capture.area = Some([30.0, 20.0, 2.0, 17.0]);
+        assert_eq!(capture.take_area_change(), Some([30.0, 20.0, 2.0, 17.0]));
+        // UI units to a 1440-pixel window: twice as many.
+        assert_eq!(
+            ui_to_window([10.0, 20.0, 2.0, 17.0], 1440.0, 0.0),
+            [20.0, 40.0, 4.0, 34.0]
+        );
     }
 
     #[test]

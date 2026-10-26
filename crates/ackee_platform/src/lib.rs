@@ -33,7 +33,7 @@ pub use gamepad::{
     radial_deadzone, trigger_deadzone,
 };
 pub use players::{LocalPlayer, LocalPlayers, MAX_LOCAL_PLAYERS, PlayerDevice, PlayerEvent};
-pub use text_input::{KeyboardLayout, TextCapture};
+pub use text_input::{Composition, KeyboardLayout, TextCapture};
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
 pub use winit::keyboard::KeyCode;
@@ -147,6 +147,9 @@ pub struct Input {
     pads: gamepad::Pads,
     /// Text typed this frame, from key presses and the IME, without control characters.
     text: String,
+    /// What the IME is composing and has not committed (Phase 70d): held from frame to frame
+    /// until the IME changes it, commits it or is turned off.
+    composition: Option<Composition>,
 }
 
 impl Input {
@@ -255,6 +258,17 @@ impl Input {
         &self.text
     }
 
+    /// What the IME is composing and has not committed, with its caret (Phase 70d): what a
+    /// text field draws in place. `None` while nothing is being composed.
+    pub fn composition(&self) -> Option<&Composition> {
+        self.composition.as_ref()
+    }
+
+    /// Sets what the IME is composing (the window, a replay or a test); empty text is none.
+    pub fn set_composition(&mut self, composition: Option<Composition>) {
+        self.composition = composition.filter(|c| !c.text.is_empty());
+    }
+
     /// Adds typed text (the window, a replay or a test), leaving out control characters.
     pub fn add_text(&mut self, text: &str) {
         let before = self.text.len();
@@ -315,9 +329,19 @@ impl Input {
                     self.add_text(text);
                 }
             }
-            // What an IME composed, once the player commits it. Composition itself waits for a
-            // game that draws it.
-            WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.add_text(text),
+            // What an IME composed, once the player commits it; while it composes, what it has
+            // so far and its caret, for a text field to draw in place (Phase 70d).
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                self.set_composition(None);
+                self.add_text(text);
+            }
+            WindowEvent::Ime(winit::event::Ime::Preedit(text, cursor)) => {
+                self.set_composition(Some(Composition {
+                    text: text.clone(),
+                    cursor: *cursor,
+                }));
+            }
+            WindowEvent::Ime(winit::event::Ime::Disabled) => self.set_composition(None),
             WindowEvent::MouseInput { state, button, .. } => {
                 self.set_mouse_button(*button, *state == ElementState::Pressed);
             }

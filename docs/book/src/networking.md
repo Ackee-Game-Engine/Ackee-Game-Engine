@@ -546,6 +546,56 @@ A server starts at most ten handshakes a second, in bursts of up to 32
 (`NetServer::set_handshake_limit` changes that). Connections beyond it are dropped straight
 away and reported as `Refused` with `Refusal::Busy`.
 
+### Who may join
+
+A server others can reach from a network admits only clients whose hello carries a **connect
+token** (Phase 69c, `ackee_net::auth`): a short statement signed with HMAC-SHA-256 -- this
+player (`subject`) may join this server (`audience`) until this time -- with a nonce, so each
+token admits one connection. Tokens come from one of two places:
+
+- **A backend** -- a matchmaker or a game's own service -- holding a key the server shares.
+  `ackee token new-key backend.key` makes one; the backend signs a token per player (or
+  `ackee token issue --key backend.key --subject 42 --audience <server's>` does, for testing);
+  the server takes them with `--token-key backend.key`; the player joins with `--token <token>`.
+- **The host, for a store's auth ticket.** A client without a token sends its Steam session
+  ticket in its hello instead. The host has Steam check it, and only once Steam vouches for it
+  signs a token with its own key and sends it back; the client says hello again with it.
+
+A client with nothing is refused (`Refusal::Unauthenticated`), as is a token that is forged,
+altered, for another server, expired or already used (`Refusal::Token(why)`), and a ticket the
+store turns down (`Refusal::Ticket`). A client taking its own seat back (rejoining, or after a
+host migration) is admitted by its rejoin token, which only an admitted client was given.
+
+| Where | Who may join |
+|---|---|
+| `ackee_server`, the player's `--listen` (`host_udp`) | tokens; `--insecure` lets anyone in |
+| A lobby's host over the store's relay | tokens, for tickets Steam checks; a store that checks none (the stand-in in tests) is open, since its relay reaches only the lobby |
+| A host migration's successor | as the host it succeeds |
+| `start_server` over the loopback, play in the editor | anyone: nothing outside the process reaches it |
+
+`--insecure` is for development on a LAN, and the log says so every time such a server starts:
+
+```text
+WARN ackee_engine::netplay::security: insecure: anyone who can reach this server may join (--insecure is for development on a LAN; ...) server="UDP 0.0.0.0:7777"
+```
+
+```sh
+ackee token new-key backend.key
+ackee_server --module game.dll --scene level.ron --listen 0.0.0.0:7777 --token-key backend.key --audience ac0069
+ackee token issue --key backend.key --subject 42 --audience ac0069      # prints ackt1_...
+ackee_player --module game.dll --scene level.ron --connect server:7777 --token ackt1_...
+```
+
+In code, `NetServer::with_admission(Admission::Tokens(gate))` and
+`NetClient::with_credential(credential)`; in the engine, the `NetSecurity` and `NetCredential`
+world resources, and `netplay::issue_token` for a host that hands a player a token over another
+channel. The tokens decide who joins and nothing after: the net arena plays the same, value for
+value, with and without them (`connect_tokens_change_nothing_the_match_does`).
+
+The UDP traffic itself is not encrypted on this path: renet2's netcode transport runs in its
+insecure mode, and its own encrypted connect tokens would need a backend to issue netcode tokens
+as well, which is a later step.
+
 ## Staying connected
 
 ### Rejoining
@@ -707,8 +757,8 @@ burst of calls over the rate limit costs little, but a sustained flood ends the 
 Engine code can add its own offenses to the same count with `ServerSession::strike`.
 A client drops messages from the server that break the limits too.
 
-Every decoder those bytes reach (handshake, snapshots, acknowledgements, input, spawns,
-despawns, ownership, RPCs) is fuzzed. `crates/ackee_net/tests/fuzz.rs` runs a mutation
+Every decoder those bytes reach (handshake, connect tokens, snapshots, acknowledgements, input,
+spawns, despawns, ownership, RPCs) is fuzzed. `crates/ackee_net/tests/fuzz.rs` runs a mutation
 fuzzer on all of them with every test run, and `scripts/fuzz.sh` fuzzes for longer:
 
 ```sh
@@ -806,8 +856,9 @@ let mut client = UdpClient::connect(token, now)?;
 ```
 
 The token carries the session keys, so every packet after the handshake is encrypted and
-authenticated. A server built without a key is *insecure*: any client that knows the
-protocol id may connect with `UdpClient::connect_insecure`, which is fine on a LAN or while
-developing. Both ends time out after the token's timeout without packets.
+authenticated. A server built without a key is *insecure* at this layer: any client that knows
+the protocol id may connect with `UdpClient::connect_insecure`. The engine's servers use that
+mode and check who may join at the handshake instead, with connect tokens (see
+[Who may join](#who-may-join)). Both ends time out after the token's timeout without packets.
 
 Browser transports (WebTransport with a WebSocket fallback) are planned for the deferred macOS and Web phase.

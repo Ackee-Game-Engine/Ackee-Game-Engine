@@ -155,3 +155,45 @@ backup and any temporary file a crashed write left, and the slot's copy in the s
 storage (`cloud_delete`) at once: deleting only the local file would have the next start fetch
 it back from the cloud. The slot's file is named as a save names it (`save_slot::slot_path`), in
 the directory the engine gives the world (`SaveDir`).
+
+## Amendment (2026-10-26, Phase 69: proven and secure)
+
+- **Shim interface 4.** `ackee_steam_restart_app_if_necessary` (before init: Valve's library is
+  loaded from beside the shim first, as for init), leaderboard downloads by range
+  (`leaderboard_request`, `_count`, `_entry`; `FindLeaderboard`, so a download never makes a
+  board, where submitting a score finds or creates it), lobby search (text and number filters,
+  free places, distance, a result count; `lobby_search` waits for `LobbyMatchList_t` as creating
+  a lobby waits, and each result's data is read by index), and auth tickets
+  (`auth_ticket` waits for `GetAuthSessionTicketResponse_t`; `auth_begin`, `auth_poll` and
+  `auth_end` wrap `BeginAuthSession`, `ValidateAuthTicketResponse_t` and `EndAuthSession`;
+  tickets are cancelled and checks ended at shutdown). The engine takes only a shim that
+  speaks 4. Built against SDK 1.65 at `/W4` with no warnings.
+- **The trait** gains `request_scores` (with `scores` reading what arrived), `search_lobbies`,
+  `auth_ticket` and `ticket_checker` (`AuthTickets`, kept in this crate as `DatagramRelay` is,
+  so it need not know the network layer). The recording backend implements them, its tickets
+  off unless a test turns them on, so the sessions the existing tests make ask for none.
+  Downloads and searches are not in the run's record: what a store holds differs between
+  players and days.
+- **Restarting through Steam** is a release build's, with a window and an app id
+  (`steam::should_check_restart`); the player asks before it loads the services and quits when
+  Steam says it is starting the game again.
+- **Capture and replay (Phase 69a).** `capture::CapturingServices` wraps any backend and writes
+  every call, its arguments and the store's answer -- and the relay's datagrams and the ticket
+  checks, through wrappers it hands out -- as JSON Lines; `ReplayServices` answers from such a
+  transcript with no store and records where a run asked something else. A replay that asks
+  what the captured run asked writes the same transcript, byte for byte. Steam Input is not
+  captured. Considered: replaying the store at the shim's C boundary. The trait is where the
+  engine and gameplay meet the store, and a transcript of it reads as what the game asked.
+- **Live (2026-10-26, one machine, Spacewar 480, signed-in Steam).** A child test process with a
+  `steam_appid.txt` in its working directory was not restarted; the session captured
+  achievements and stats (`ACH_WIN_ONE_GAME` answered, a made-up one did not, `NumGames` stored
+  again), a Steam Cloud round trip, `Feet Traveled`'s top five, the rows around the player
+  (none: the player is not on it) and the friends' (none), a public lobby found again by a search
+  on its data on the second try and not by a number filter it fails, the player's own 234-byte
+  ticket validated by Steam, the overlay off in a test process with no window, and the relay
+  id. The transcript, with the player's name, Steam id, ticket and the leaderboard's names
+  replaced, is the replay fixture CI runs. The two-machine run (lobby join and invite, co-op
+  over the relay, the overlay over a game, Steam Input glyphs, rejoining and migration on
+  Steam) needs a second signed-in account on another network, and stays the book's checklist.
+- **Not done.** Steam UGC (69e, when a game asks), the Linux build of the shim, Steam's game
+  server API (a dedicated server takes backend tokens rather than checking tickets itself).

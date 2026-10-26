@@ -115,3 +115,19 @@ crash reports.
   not be set there.
 - **Logs and reports inside a packaged game's save directory.** Simpler, and synced to every
   machine the player owns.
+
+## Addendum: build ids and symbol upload (Phase 69d, 2026-10-26)
+
+`ackee package` stamps every package's `game.toml` with a `build_id` (`<game>-<time>`, or
+`--build-id`); the player sets it in the report's context (`set_build`), so it reaches the
+native monitor too, and the report writes it as `game.build` (a field added: schema 1 holds).
+The Sentry event carries it as `dist` and a `build` tag. `ackee package --upload-symbols` sends
+the build's PDBs with Sentry's chunked debug-file upload (chunk-upload settings, the missing
+chunks by SHA-1 as a multipart form, *assemble* until the server has the file), to `[crash]
+symbols_url`, `symbols_org` and `symbols_project` with `SENTRY_AUTH_TOKEN`. `symbols::Pdb` reads
+a PDB's debug id and its procedures and publics, enough to name a frame. Tested against a
+stand-in service (no real endpoint or credentials): the player's PDB goes up in chunks, a second
+upload sends none, a wrong token is refused, and a native crash of a build stamped with a build
+id carries it and symbolicates, through the minidump's module and debug id and the assembled
+PDB, to `ackee_report::crash_test::crash_for_test` (marked `#[inline(never)]` so the fault is in
+it).

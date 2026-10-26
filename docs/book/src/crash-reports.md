@@ -123,10 +123,26 @@ read by someone who gives it.
 
 ## Debug symbols
 A minidump names code by address. `ackee package` keeps each build's debug symbols (`.pdb`) and
-binaries in `target/symbols/<game>/<time>/` in the project, not in the package; upload that
-directory to the crash service so its stack traces have names, for example with Sentry's
-`sentry-cli debug-files upload --org <org> --project <project> target/symbols/<game>/<time>`.
+binaries in `target/symbols/<game>/<time>/` in the project, not in the package. Upload them to
+the crash service so its stack traces have names: `ackee package --upload-symbols` does it with
+Sentry's chunked debug-file upload, which sentry.io, a self-hosted Sentry and GlitchTip take,
+to the service `ackee.toml` names, with the token in `SENTRY_AUTH_TOKEN` (never in a file):
+
+```toml
+[crash]
+dsn = "https://<key>@o42.ingest.sentry.io/7"
+symbols_url = "https://sentry.io"
+symbols_org = "my-studio"
+symbols_project = "my-game"
+```
+
 Keep them for as long as that build is played: a later build's symbols do not match.
+
+**The build id.** Every package's `game.toml` is stamped with a `build_id` (`<game>-<time>`, or
+`--build-id`), which every crash report carries (`game.build`) and which Sentry shows as the
+event's *dist* and a `build` tag; `ackee package --steam` writes it into the Steam build's
+description too, so a crash names the Steam build it came from and the symbols uploaded with it.
+`ackee_player --build-id` sets it for a loose run.
 
 The engine does not run the game's shutdown systems after a panic: they write saves, and a save
 written from a half-updated world could be worse than the crash.

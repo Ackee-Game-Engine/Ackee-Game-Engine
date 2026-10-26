@@ -113,10 +113,14 @@ files = ["music/**"]
 
 [platform]
 steam_app_id = 480           # Steam, where the shim and Steam are there (480: Valve's test app)
+
+[steam]                      # `ackee package --steam`: SteamPipe's build scripts (Phase 69d)
+depot_id = 481               # default: the app id plus one
+branch = "beta"              # the beta branch a build is set live on; never "default"
 ```
 
 With a `steam_app_id`, `ackee package` also carries the Steam shim and Valve's library when
-this installation has them. See [Packaging](../packaging.md) and
+this installation has them. See [Packaging](../packaging.md#shipping-to-steam) and
 [Platform services](../platform-services.md#shipping-on-steam).
 
 ### `[tools]`
@@ -151,6 +155,9 @@ they stay on the player's disk. See [Logs and crash reports](../crash-reports.md
 ```toml
 [crash]
 dsn = "https://<public key>@o123456.ingest.sentry.io/7654321"
+symbols_url = "https://sentry.io"   # where `ackee package --upload-symbols` sends PDBs
+symbols_org = "my-studio"           # (Phase 69d; the token is SENTRY_AUTH_TOKEN, never a file)
+symbols_project = "my-game"
 ```
 
 ### `[telemetry]`

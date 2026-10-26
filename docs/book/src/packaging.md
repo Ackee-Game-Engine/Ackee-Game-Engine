@@ -305,3 +305,34 @@ data     file contents
 
 Every read checks the hash, so a damaged pack is reported instead of loading garbage. The
 format is implemented in the `ackee_vfs` crate.
+
+
+## Shipping to Steam
+
+`ackee package --steam` writes SteamPipe's build scripts beside the package (Phase 69d), for a
+game with `[platform] steam_app_id`:
+
+```toml
+[platform]
+steam_app_id = 2460010
+
+[steam]
+depot_id = 2460011      # default: the app id plus one, Steam's first depot
+branch = "beta"         # set live on this beta branch; left out, set it live on the partner site
+```
+
+```text
+dist/<game>/                    the package: the depot's content
+dist/<game>_steampipe/
+  app_build_2460010.vdf         the app, the build's description ("<game> <build id>"), the branch
+  depot_build_2460011.vdf       every file of the package, without *.pdb or a steam_appid.txt
+  output/                       SteamPipe's cache and logs, outside the content
+```
+
+Then `steamcmd +login <builder account> +run_app_build <dist>/<game>_steampipe/app_build_<app>.vdf
++quit` uploads it; `ackee` never signs in or uploads to Steam. `--steam-preview` writes a
+preview build, which steamcmd checks without uploading. SteamPipe will not set the default
+branch live from a script, so `branch = "default"` is refused. With `--upload-symbols` the same
+command sends the build's PDBs to the crash service ([Logs, crash reports and
+telemetry](crash-reports.md#debug-symbols)), and the build id stamped into `game.toml` ties the
+Steam build, its crash reports and its symbols together.

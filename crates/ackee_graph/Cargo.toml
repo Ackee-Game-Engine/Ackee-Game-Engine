@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 ackee_core.workspace = true
+ackee_gameplay.workspace = true
 ackee_reflect.workspace = true
 ackee_scene.workspace = true
 ackee_vfs.workspace = true

@@ -426,6 +426,8 @@ pub struct Weather {
     /// The sky's events and the storm's variety (Phase 53g).
     sky_events: Option<ackee_scene::weather_map::SkyEventsDesc>,
     surfaces: Option<ackee_scene::weather_map::SurfaceFeaturesDesc>,
+    /// Who presses tracks into the ground (Phase 54a): see [`Weather::tracks`].
+    tracks: ackee_scene::gameplay::rules::tags::TagQuery,
 }
 
 impl Default for Weather {
@@ -484,6 +486,7 @@ impl Weather {
             seasons: desc.seasons.clone(),
             sky_events: desc.sky_events.clone(),
             surfaces: desc.surfaces,
+            tracks: desc.tracks.clone(),
         };
         // A save writes down what it caught in flight, so a storm that was still rolling in
         // goes on rolling in rather than arriving on load.
@@ -539,7 +542,14 @@ impl Weather {
             surfaces: self.surfaces,
             // The grid's, which the save writes in beside this (`game::save_scene`).
             deep_snow_save: None,
+            tracks: self.tracks.clone(),
         }
+    }
+
+    /// Who presses tracks into snow, mud and puddles (Phase 54a): the weather section's
+    /// `tracks`, a gameplay tag query an entity's tags must match. Empty, everyone.
+    pub fn tracks(&self) -> &ackee_scene::gameplay::rules::tags::TagQuery {
+        &self.tracks
     }
 
     /// The fixed tick the state was last advanced on.

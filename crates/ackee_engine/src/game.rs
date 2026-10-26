@@ -3754,7 +3754,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let _ = world.insert(entity, crate::water::swimmer(swimmer));
     }
     if let Some(volume) = &desc.weather_volume {
-        let _ = world.insert(entity, crate::weather_map::WeatherVolume(*volume));
+        let _ = world.insert(entity, crate::weather_map::WeatherVolume(volume.clone()));
     }
     if let Some(motor) = &desc.wind_motor {
         let _ = world.insert(entity, crate::wind::WindMotor(*motor));

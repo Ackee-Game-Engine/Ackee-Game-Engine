@@ -44,10 +44,37 @@ add_tag(me, "Status.Burning");
 if (has_tag(target, "Status")) { /* ... */ }
 ```
 
-A **tag query** is the filter smart objects (and, in time, scatter, behaviour and weather
-filters) take. Written as text, as the SDKs pass it: tags separated by commas, each required, `?`
-before one of several, `!` before one that must be absent —
+A **tag query** is the filter smart objects, scatter layers, behaviour trees and weather take.
+Written as text, as the SDKs pass it and as files write it: tags separated by commas, each
+required, `?` before one of several, `!` before one that must be absent —
 `"Interaction.Sit, ?Furniture.Chair, ?Furniture.Bench, !Status.Broken"`.
+
+### Tags as filters
+
+- **Scatter layers** keep a point only where the tags of the areas it falls in match their
+  `tags`. A scatter file lists tagged `areas` (a `Circle(radius)` or a turned `Box`, in the
+  terrain's metres), and *Keep clear of the scene* (or `ackee terrain obstacles`) fills them
+  from the scene's tagged trigger volumes:
+
+  ```ron
+  layers: [
+      (name: "pines", place: Tree(0), radius: 4.0, tags: "!Area.Village"),
+      (name: "reeds", place: Prefab("prefabs/reed.prefab.ron"), radius: 1.5, tags: "Ground.Wet"),
+  ],
+  areas: [
+      (at: (48.0, 48.0), shape: Circle(20.0), tags: ["Area.Village"]),
+      (at: (130.0, 40.0), shape: Box(half_extents: (20.0, 10.0), yaw: 0.0), tags: ["Ground.Wet.Marsh"]),
+  ],
+  ```
+
+  Ground in no area has no tags, so a layer that asks for a tag grows only inside areas that
+  have it.
+- **Behaviour trees** gate a node on the agent's tags or its target's:
+  `tags(of: key("target"), query: "Prey, !Status.Dead", aborts: both)` (see
+  [behaviour trees](behaviour.md)).
+- **Weather volumes** can be felt only by some: `affects: "Faction.Undead"` (see
+  [weather over the world](weather-map.md)), and the weather's `tracks` says who leaves
+  footprints.
 
 ## Attributes
 

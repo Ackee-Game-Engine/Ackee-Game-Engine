@@ -1,6 +1,6 @@
 # ADR 0092: A floating origin, not `f64` world positions
 
-- **Status:** Accepted (Phase 55)
+- **Status:** Accepted (Phase 55; networking and larger tiles 2026-10-26)
 - **Date:** 2026-10-09
 
 ## Context
@@ -58,13 +58,59 @@ relative to the origin; ABI 1.38 adds `world_origin_get` (the origin in `f64` an
 a module that cached an absolute position can tell, and `world_origin_rebase` to move the world
 under gameplay's own choice (a teleport across the map).
 
-### Networking keeps the origin still
+### Networking follows the server's origin (amended 2026-10-26)
 
-A rebase moves one machine's world; the server and every client would have to move together,
-and players far apart want different origins. In networked play the origin stays where it is
-(`update_world_origin` does nothing while a session runs), and positions on the wire are as
-they were: within `±4096 m` at 1 mm. A networked world larger than that is future work: per-client
-origins with positions sent relative to a replicated one.
+At first networked play kept the origin still: a rebase moves one machine's world, and the
+server and every client would have to move together. Phase 55c makes them move together, with
+one origin a session, the server's:
+
+- **The server decides.** It keeps its world near its players — the middle of what each client
+  sees from (the first entity it owns) and, on a listen server, the host's camera — and rebases
+  exactly as a standalone game does, between ticks. A client never rebases on its own;
+  `rebase_to` is refused there and allowed on a server.
+- **Snapshots say where the origin is.** Once the server's origin has moved, its snapshots are
+  `SNAPSHOT_FAR` (wire kind 20): the epoch, the origin in `f64` and the first tick simulated
+  there, then an ordinary snapshot. A session whose origin never moves sends `SNAPSHOT`s, byte for
+  byte as before.
+- **A client follows at the snapshot that says so.** What arrived before it is applied where it
+  was; then the client's world moves by the difference, through the same `shift_world`, and only
+  then is the snapshot read. `shift_world` moves networked play's state with everything else
+  (`netplay::shift_origin`): on the server, each client's snapshot records (so deltas taken across
+  a rebase send only what really moved), where entities were last tick (so nothing reads as a
+  teleport) and the lag-compensation hitboxes; on a client, its records, its predictions (so a
+  prediction made before the rebase is compared with the server's state after it) and its
+  interpolation buffers. A spawn made before a rebase the client has since followed is moved by
+  it; one that crosses a rebase the other way is put right by the next snapshot, which carries a
+  new entity whole. `predict_world`'s whole-world physics snapshots cannot be moved and are
+  dropped at a rebase.
+- **The wire covers any distance.** The registry knows which fields are world positions
+  (`Transform.translation`, `Ragdoll.root`). Each axis is quantized as before while it lies within
+  `±4096 m` of the session's origin, and past it is the range's top step followed by the whole
+  `f32`. In range, the bits are exactly the old ones.
+
+`PROTOCOL_VERSION` is 7: the bytes of a session that never leaves the range are unchanged, but a
+build of 6 would misread a far one. Players far apart share one origin, so the one far from the
+middle plays with the `f32` precision of its distance from it, as a standalone game without a
+floating origin does; per-client origins are not built.
+
+### Larger terrain tiles (Phase 55b, 2026-10-26)
+
+A manifest may store its tiles at 512, 1024 or 2048 cells a side (`tile_cells`), in today's tile
+format with the header's resolution. Once loaded a terrain is counted in 256-cell pages, which
+is what streams, draws, collides and edits, so a terrain of larger tiles is exactly the terrain
+of 256-cell tiles it is cut into: fewer, larger files, and nothing else different. A page is read
+with its stored tile's file, and every page of the file arrives with it.
+
+Larger tiles make larger terrains, and the floating origin moves a terrain's entity as far as
+its camera goes, so a point near the camera can be thousands of kilometres from the terrain's
+corner and its entity's translation. Past `PRECISE_BEYOND` (4,096 m, from the world origin or
+across the terrain) the layout and the queries work in `f64` and round once: a world point's
+place in the terrain (`local_xz`), a tile's centre and corner in the world (the physics
+colliders, the ray scene's tiles), and the corner the terrain shader counts its nodes from,
+which for a far or large terrain is the lowest tile drawn this frame, so the shader adds a few
+tiles to a corner near the camera. Within it the `f32` arithmetic every terrain had is kept, bit
+for bit, so existing samples are unchanged. The voxel clipmap's terrain is still placed from the
+terrain's corner.
 
 ## Consequences
 

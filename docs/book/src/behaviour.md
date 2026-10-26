@@ -48,6 +48,7 @@ It has no event graphs and no variables; what an agent remembers is on its black
 | --- | --- |
 | `condition(function: "Name", invert: false)` | Enters the node only when the function answers true |
 | `observer(key: "target", condition: is_set, aborts: own \| lower \| both)` | Enters the node only while the key holds something; `own` aborts it when that stops, `lower` aborts the running lower-priority branch of its selector when that starts |
+| `tags(of: agent \| key("target"), query: "Prey, !Status.Dead", aborts: ...)` | Enters the node only while the [gameplay tags](gameplay-frameworks.md#gameplay-tags) of the agent (the default) or of the entity the key holds match the query; no entity, no match. `aborts` as an observer's |
 | `cooldown(seconds)` | Not entered again until that long after it last ended |
 | `loop(count)` | Runs again when it succeeds, `count` times in all (0 is for ever), from the next step |
 | `time_limit(seconds)` | Aborted, and failed, after running that long |

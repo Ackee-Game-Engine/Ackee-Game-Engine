@@ -49,6 +49,57 @@ pub const HYSTERESIS: f32 = 8.0;
 /// by component index.
 pub type EntityValues = Vec<(usize, Vec<PropertyValue>)>;
 
+/// The world origin a far session's positions are relative to (Phase 55c): how many times
+/// the server's world has moved, where its origin is in absolute metres, and the first tick
+/// simulated there. A snapshot of a session whose origin has moved carries it
+/// ([`wire::SNAPSHOT_FAR`]); one whose origin never moved carries none and is written as it
+/// always was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OriginStamp {
+    pub epoch: u64,
+    pub offset: [f64; 3],
+    pub since: u64,
+}
+
+impl OriginStamp {
+    /// The session's origin before it ever moved.
+    pub const START: Self = Self {
+        epoch: 0,
+        offset: [0.0; 3],
+        since: 0,
+    };
+
+    fn write(&self, writer: &mut BitWriter) {
+        writer.write_varint(self.epoch);
+        for axis in self.offset {
+            writer.write_f64(axis);
+        }
+        writer.write_varint(self.since);
+    }
+
+    fn read(reader: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let epoch = reader.read_varint()?;
+        let mut offset = [0.0; 3];
+        for axis in &mut offset {
+            *axis = reader.read_f64()?;
+            if !axis.is_finite() {
+                return Err(DecodeError::Invalid("an origin is not a number"));
+            }
+        }
+        let since = reader.read_varint()?;
+        Ok(Self {
+            epoch,
+            offset,
+            since,
+        })
+    }
+
+    /// The move from `from` to here, as the world sees it: what `shift_world` takes.
+    pub fn delta_from(&self, from: &OriginStamp) -> [f32; 3] {
+        std::array::from_fn(|i| (self.offset[i] - from.offset[i]) as f32)
+    }
+}
+
 /// Per component: its index and one flag per field that differs from the baseline.
 type DirtyFields = Vec<(usize, Vec<bool>)>;
 
@@ -268,6 +319,35 @@ impl Snapshotter {
         registry: &ReplicationRegistry,
         world: &World,
     ) -> BuiltSnapshot {
+        self.build_with_origin(peer, tick, view, entities, registry, world, None)
+    }
+
+    /// Moves the world positions of every record a delta may be taken against by `-delta`:
+    /// the server's world moved by `delta` (Phase 55c), and its clients' records move with
+    /// it, as theirs do when they follow.
+    pub fn shift_positions(&mut self, registry: &ReplicationRegistry, delta: [f32; 3]) {
+        for client in self.clients.values_mut() {
+            for record in &mut client.ring {
+                for (_, values) in &mut record.entities {
+                    registry.shift_positions(values, delta);
+                }
+            }
+        }
+    }
+
+    /// [`build`](Self::build), saying where the session's origin is when it has moved (Phase
+    /// 55c): the snapshot is then a [`wire::SNAPSHOT_FAR`] carrying `origin`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_origin(
+        &mut self,
+        peer: PeerId,
+        tick: u64,
+        view: Option<Vec3>,
+        entities: &[ReplicatedEntity],
+        registry: &ReplicationRegistry,
+        world: &World,
+        origin: Option<OriginStamp>,
+    ) -> BuiltSnapshot {
         let relevant = self.relevant(peer, view, entities);
         let client = self.clients.entry(peer).or_default();
         let baseline = client.baseline(tick).cloned();
@@ -321,7 +401,13 @@ impl Snapshotter {
         // Encode. New entities always go (a client must learn they exist); changed ones fill
         // what is left of the budget.
         let mut writer = BitWriter::new();
-        writer.write_bits(u64::from(wire::SNAPSHOT), 8);
+        match &origin {
+            None => writer.write_bits(u64::from(wire::SNAPSHOT), 8),
+            Some(origin) => {
+                writer.write_bits(u64::from(wire::SNAPSHOT_FAR), 8);
+                origin.write(&mut writer);
+            }
+        }
         writer.write_varint(tick);
         writer.write_varint(baseline.as_ref().map_or(0, |b| b.tick));
         let mut record = SnapshotRecord {
@@ -475,6 +561,8 @@ pub struct FieldChange {
 #[derive(Debug, Default)]
 pub struct SnapshotUpdate {
     pub tick: u64,
+    /// The server's origin, for a far session's snapshot (Phase 55c).
+    pub origin: Option<OriginStamp>,
     /// Entities listed for the first time, with every field.
     pub new: Vec<NetId>,
     pub changes: Vec<FieldChange>,
@@ -539,6 +627,30 @@ impl SnapshotClient {
             .map(|(_, v)| v)
     }
 
+    /// Moves the world positions of every record by `-delta`, as the world moved (Phase 55c):
+    /// what a client does when it follows its server's origin, before it decodes the snapshot
+    /// that said so.
+    pub fn shift_positions(&mut self, registry: &ReplicationRegistry, delta: [f32; 3]) {
+        for record in &mut self.ring {
+            for (_, values) in &mut record.entities {
+                registry.shift_positions(values, delta);
+            }
+        }
+    }
+
+    /// The origin a snapshot message says its positions are relative to (Phase 55c): `None`
+    /// for an ordinary one.
+    pub fn peek_origin(bytes: &[u8]) -> Result<Option<OriginStamp>, SnapshotError> {
+        let mut reader = BitReader::new(bytes);
+        match reader.read_bits(8)? {
+            kind if kind == u64::from(wire::SNAPSHOT) => Ok(None),
+            kind if kind == u64::from(wire::SNAPSHOT_FAR) => {
+                Ok(Some(OriginStamp::read(&mut reader)?))
+            }
+            _ => Err(SnapshotError::NotASnapshot),
+        }
+    }
+
     /// Decodes a snapshot message and records the state it leaves the client in.
     pub fn decode(
         &mut self,
@@ -547,9 +659,11 @@ impl SnapshotClient {
         world: &World,
     ) -> Result<SnapshotUpdate, SnapshotError> {
         let mut reader = BitReader::new(bytes);
-        if reader.read_bits(8)? != u64::from(wire::SNAPSHOT) {
-            return Err(SnapshotError::NotASnapshot);
-        }
+        let origin = match reader.read_bits(8)? {
+            kind if kind == u64::from(wire::SNAPSHOT) => None,
+            kind if kind == u64::from(wire::SNAPSHOT_FAR) => Some(OriginStamp::read(&mut reader)?),
+            _ => return Err(SnapshotError::NotASnapshot),
+        };
         let tick = reader.read_varint()?;
         if let Some(latest) = self.latest
             && tick <= latest
@@ -569,6 +683,7 @@ impl SnapshotClient {
 
         let mut update = SnapshotUpdate {
             tick,
+            origin,
             ..Default::default()
         };
         let mut record = SnapshotRecord {
@@ -993,6 +1108,89 @@ mod tests {
             client.values(NetId(2)).unwrap()[0].1[0],
             PropertyValue::I32(8)
         );
+    }
+
+    /// Phase 55c: a rebase on the server moves its records and the client's with it, so a
+    /// delta taken across the rebase sends only what really moved; the snapshot carries the
+    /// origin, and a session whose origin never moved sends the bytes it always did.
+    #[test]
+    fn a_rebase_keeps_deltas_small_and_the_snapshot_says_where_the_origin_is() {
+        let mut registry = registry();
+        let place = |name: &str| FieldDesc {
+            name: name.into(),
+            ty: TypeDesc::Vec3,
+            offset: 0,
+            meta: FieldMeta {
+                flags: FieldFlags::REPLICATED,
+                quantization: Some(Quantization {
+                    min: -4096.0,
+                    max: 4096.0,
+                    bits: 23,
+                }),
+                ..FieldMeta::default()
+            },
+        };
+        registry.register("Place", vec![place("at")], BlobSource);
+        registry.mark_position("Place", "at");
+        let place_index = registry.index_of("Place").unwrap();
+        let world = World::new();
+        let peer = PeerId(1);
+        let mut server = Snapshotter::new();
+        server.add_client(peer);
+        let mut client = SnapshotClient::new();
+        let thing = |id: u32, at: [f32; 3]| ReplicatedEntity {
+            id: NetId(id),
+            position: Vec3::from_array(at),
+            replicated: Replicated::default(),
+            values: vec![(place_index, vec![PropertyValue::Vec3(at)])],
+        };
+        let mut entities = vec![thing(1, [3000.0, 1.0, 5.0]), thing(2, [3100.0, 0.0, -7.25])];
+        server.begin(&entities);
+        let full = server.build(peer, 10, None, &entities, &registry, &world);
+        assert_eq!(full.bytes[0], wire::SNAPSHOT);
+        assert_eq!(
+            server
+                .build_with_origin(peer, 10, None, &entities, &registry, &world, None)
+                .bytes,
+            full.bytes,
+            "no origin, the same message"
+        );
+        assert_eq!(SnapshotClient::peek_origin(&full.bytes), Ok(None));
+        client.decode(&full.bytes, &registry, &world).unwrap();
+        server.ack(peer, 10);
+
+        // The server's world moves 2048 m back; one entity walks on a metre.
+        let delta = [2048.0, 0.0, 0.0];
+        server.shift_positions(&registry, delta);
+        for e in &mut entities {
+            registry.shift_positions(&mut e.values, delta);
+        }
+        entities[0].values[0].1[0] = PropertyValue::Vec3([953.0, 1.0, 5.0]);
+        let origin = OriginStamp {
+            epoch: 1,
+            offset: [2048.0, 0.0, 0.0],
+            since: 11,
+        };
+        let far =
+            server.build_with_origin(peer, 12, None, &entities, &registry, &world, Some(origin));
+        assert_eq!(far.bytes[0], wire::SNAPSHOT_FAR);
+        assert_eq!((far.new, far.changed), (0, 1), "only the walker changed");
+        // The client follows before it decodes.
+        let stamp = SnapshotClient::peek_origin(&far.bytes).unwrap().unwrap();
+        assert_eq!(stamp, origin);
+        assert_eq!(stamp.delta_from(&OriginStamp::START), delta);
+        client.shift_positions(&registry, stamp.delta_from(&OriginStamp::START));
+        let update = client.decode(&far.bytes, &registry, &world).unwrap();
+        assert_eq!(update.origin, Some(origin));
+        let at = |id: u32| {
+            let PropertyValue::Vec3(v) = client.values(NetId(id)).unwrap()[0].1[0] else {
+                panic!("a vec3");
+            };
+            v
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+        assert!(near(at(1), [953.0, 1.0, 5.0]), "{:?}", at(1));
+        assert!(near(at(2), [1052.0, 0.0, -7.25]), "{:?}", at(2));
     }
 
     #[test]

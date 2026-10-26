@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use ackee_gameplay::tags::TagQuery;
+
 use crate::asset::{GraphAsset, NodeId};
 use crate::types::PinType;
 
@@ -202,6 +204,36 @@ pub enum Decorator {
         #[serde(default, skip_serializing_if = "Aborts::is_none")]
         aborts: Aborts,
     },
+    /// Gameplay tags (Phase 54a): the node is entered only while the tags of the agent, or of
+    /// the entity a blackboard key holds, match `query`, written as the SDKs write a
+    /// [`TagQuery`]: `"Status.Burning, ?Team.Red, ?Team.Blue, !Status.Dead"` (each tag
+    /// required, `?` one of several, `!` absent; a parent matches what is under it). `aborts`
+    /// works as an observer's: `own` ends the node once the tags stop matching, `lower` ends a
+    /// lower branch under a selector once they match.
+    Tags {
+        #[serde(default, skip_serializing_if = "TagSubject::is_agent")]
+        of: TagSubject,
+        query: String,
+        #[serde(default, skip_serializing_if = "Aborts::is_none")]
+        aborts: Aborts,
+    },
+}
+
+/// Whose tags a [`Decorator::Tags`] reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TagSubject {
+    /// The agent running the tree.
+    #[default]
+    Agent,
+    /// The entity a blackboard key holds (a target). With no entity there, nothing matches.
+    Key(String),
+}
+
+impl TagSubject {
+    fn is_agent(&self) -> bool {
+        *self == Self::Agent
+    }
 }
 
 /// What an observer asks of its key. A key is set when it holds something other than its
@@ -270,6 +302,10 @@ pub trait TreeHost {
 
     /// Whether a blackboard key holds something other than its type's zero.
     fn key_set(&mut self, key: &str) -> bool;
+
+    /// Whether the gameplay tags of the agent, or of the entity a key holds, match a query
+    /// (Phase 54a). With no entity to read, false.
+    fn tags_match(&mut self, of: &TagSubject, query: &TagQuery) -> bool;
 
     /// Starts a task (never a [`Task::Wait`], which the runner counts itself).
     fn start(&mut self, node: NodeId, task: &Task) -> Status;
@@ -393,6 +429,9 @@ impl TreeRunner {
                         condition,
                         aborts,
                     } => aborts.own() && !observed(host, key, *condition),
+                    Decorator::Tags { of, query, aborts } => {
+                        aborts.own() && !tagged(host, of, query)
+                    }
                     Decorator::TimeLimit(limit) => {
                         let started = self.state(node.id).started;
                         self.time - started + CLOCK_SLACK >= f64::from(*limit)
@@ -461,14 +500,17 @@ impl TreeRunner {
         if !entering {
             // A higher-priority child whose observer now lets it in takes over.
             let running = self.state(node.id).child;
-            let preempting =
-                node.children[..running.min(node.children.len())]
-                    .iter()
-                    .position(|child| {
-                        child.decorators.iter().any(
-                            |d| matches!(d, Decorator::Observer { aborts, .. } if aborts.lower()),
-                        ) && self.gates_pass(child, host)
-                    });
+            let preempting = node.children[..running.min(node.children.len())]
+                .iter()
+                .position(|child| {
+                    child.decorators.iter().any(|d| {
+                        matches!(
+                            d,
+                            Decorator::Observer { aborts, .. } | Decorator::Tags { aborts, .. }
+                                if aborts.lower()
+                        )
+                    }) && self.gates_pass(child, host)
+                });
             if let Some(index) = preempting {
                 if let Some(child) = node.children.get(running) {
                     self.abort(child, host);
@@ -595,6 +637,7 @@ impl TreeRunner {
             let pass = match decorator {
                 Decorator::Condition { function, invert } => host.condition(function) != *invert,
                 Decorator::Observer { key, condition, .. } => observed(host, key, *condition),
+                Decorator::Tags { of, query, .. } => tagged(host, of, query),
                 Decorator::Cooldown(_) => {
                     let ready = self.states.get(&node.id).map_or(0.0, |s| s.ready_at);
                     self.time + CLOCK_SLACK >= ready
@@ -611,6 +654,10 @@ impl TreeRunner {
 
 fn observed(host: &mut dyn TreeHost, key: &str, condition: KeyCondition) -> bool {
     host.key_set(key) == (condition == KeyCondition::IsSet)
+}
+
+fn tagged(host: &mut dyn TreeHost, of: &TagSubject, query: &str) -> bool {
+    host.tags_match(of, &TagQuery::parse(query))
 }
 
 /// What is wrong with a behaviour asset's tree, as messages: duplicate ids, composites
@@ -679,6 +726,20 @@ pub fn check_tree(asset: &GraphAsset) -> Vec<String> {
                 Decorator::Observer { key, .. } if key.is_empty() => {
                     problems.push(format!("{at}: the observer names no key"));
                 }
+                Decorator::Tags { of, query, .. } => {
+                    let parsed = TagQuery::parse(query);
+                    if parsed.is_empty() {
+                        problems.push(format!("{at}: the tag condition asks for no tag"));
+                    }
+                    for tag in parsed.all.iter().chain(&parsed.any).chain(&parsed.none) {
+                        if !ackee_gameplay::tags::is_valid(tag) {
+                            problems.push(format!("{at}: `{tag}` is not a tag"));
+                        }
+                    }
+                    if matches!(of, TagSubject::Key(key) if key.is_empty()) {
+                        problems.push(format!("{at}: the tag condition names no key"));
+                    }
+                }
                 Decorator::Cooldown(s) | Decorator::TimeLimit(s) if s.is_nan() || *s < 0.0 => {
                     problems.push(format!("{at}: a time can't be negative"));
                 }
@@ -718,9 +779,19 @@ mod tests {
         lengths: BTreeMap<String, u32>,
         polls: BTreeMap<NodeId, u32>,
         log: Vec<String>,
+        /// Each subject's gameplay tags: the agent's under "", a key's entity under its key.
+        tags: BTreeMap<String, ackee_gameplay::tags::TagSet>,
     }
 
     impl TreeHost for Script {
+        fn tags_match(&mut self, of: &TagSubject, query: &TagQuery) -> bool {
+            let name = match of {
+                TagSubject::Agent => "",
+                TagSubject::Key(key) => key.as_str(),
+            };
+            self.tags.get(name).is_some_and(|tags| query.matches(tags))
+        }
+
         fn condition(&mut self, function: &str) -> bool {
             self.conditions.get(function).copied().unwrap_or(false)
         }
@@ -899,6 +970,141 @@ mod tests {
         assert_eq!(runner.tick(&tree, &mut host, 0.1), Status::Running);
         assert_eq!(runner.tick(&tree, &mut host, 0.1), Status::Succeeded);
         assert_eq!(host.log, vec!["start 2", "start 3", "abort 3"]);
+    }
+
+    fn tags(of: TagSubject, query: &str, aborts: Aborts) -> Decorator {
+        Decorator::Tags {
+            of,
+            query: query.into(),
+            aborts,
+        }
+    }
+
+    /// Phase 54a: a branch is entered on the agent's tags, a parent tag matching its children,
+    /// and a `!` keeping it out.
+    #[test]
+    fn a_tag_condition_gates_a_branch_on_the_agents_tags() {
+        let tree = TreeNode::new(1, TreeNodeKind::Selector).with_children(vec![
+            latent(2, "flee").with_decorator(tags(
+                TagSubject::Agent,
+                "Status, !Status.Dead",
+                Aborts::None,
+            )),
+            latent(3, "patrol"),
+        ]);
+        let run = |agent: &[&str]| {
+            let mut host = Script::default();
+            host.lengths.insert("flee".into(), 100);
+            host.lengths.insert("patrol".into(), 100);
+            host.tags.insert(
+                String::new(),
+                ackee_gameplay::tags::TagSet::of(agent.iter().copied()),
+            );
+            let mut runner = TreeRunner::new();
+            runner.tick(&tree, &mut host, 0.1);
+            runner.running_branch(&tree)
+        };
+        assert_eq!(run(&["Status.Burning"]), vec![NodeId(1), NodeId(2)]);
+        assert_eq!(
+            run(&["Status.Burning", "Status.Dead"]),
+            vec![NodeId(1), NodeId(3)]
+        );
+        assert_eq!(run(&["Team.Red"]), vec![NodeId(1), NodeId(3)]);
+        assert_eq!(run(&[]), vec![NodeId(1), NodeId(3)]);
+    }
+
+    /// Phase 54a: a condition on the target a key holds aborts a lower branch once the target
+    /// is tagged, and its own node once it no longer is, as an observer's aborts do.
+    #[test]
+    fn a_tag_condition_on_the_target_aborts_like_an_observer() {
+        let tree = TreeNode::new(1, TreeNodeKind::Selector).with_children(vec![
+            latent(2, "attack").with_decorator(tags(
+                TagSubject::Key("target".into()),
+                "?Team.Red, ?Team.Blue",
+                Aborts::Both,
+            )),
+            latent(3, "patrol"),
+        ]);
+        let mut host = Script::default();
+        host.lengths.insert("attack".into(), 100);
+        host.lengths.insert("patrol".into(), 100);
+        let mut runner = TreeRunner::new();
+        let mut branches = Vec::new();
+        for tick in 0..6 {
+            match tick {
+                2 => {
+                    host.tags.insert(
+                        "target".into(),
+                        ackee_gameplay::tags::TagSet::of(["Team.Blue.Scout"]),
+                    );
+                }
+                4 => {
+                    host.tags.insert(
+                        "target".into(),
+                        ackee_gameplay::tags::TagSet::of(["Team.Green"]),
+                    );
+                }
+                _ => {}
+            }
+            runner.tick(&tree, &mut host, 0.1);
+            branches.push(runner.running_branch(&tree).last().copied());
+        }
+        assert_eq!(
+            branches,
+            [3, 3, 2, 2, 3, 3].map(|id| Some(NodeId(id))).to_vec()
+        );
+        assert_eq!(
+            host.log,
+            vec!["start 3", "abort 3", "start 2", "abort 2", "start 3"]
+        );
+    }
+
+    #[test]
+    fn a_tag_condition_is_checked_and_round_trips() {
+        let text = r#"(id: 1, kind: task(external("bite")),
+            decorators: [tags(of: key("target"), query: "Prey, !Status.Dead", aborts: own)])"#;
+        let tree: TreeNode = ron::from_str(text).unwrap();
+        assert_eq!(
+            tree.decorators,
+            vec![tags(
+                TagSubject::Key("target".into()),
+                "Prey, !Status.Dead",
+                Aborts::Own
+            )]
+        );
+        let back: TreeNode = ron::from_str(&ron::to_string(&tree).unwrap()).unwrap();
+        assert_eq!(back, tree);
+        let agent: TreeNode =
+            ron::from_str(r#"(id: 1, kind: task(wait(1.0)), decorators: [tags(query: "A")])"#)
+                .unwrap();
+        assert_eq!(
+            agent.decorators,
+            vec![tags(TagSubject::Agent, "A", Aborts::None)]
+        );
+        let asset = GraphAsset {
+            tree: Some(
+                TreeNode::new(1, TreeNodeKind::Task(Task::Wait(1.0)))
+                    .with_decorator(tags(TagSubject::Agent, "Bad..Tag", Aborts::None))
+                    .with_decorator(tags(TagSubject::Key(String::new()), "A", Aborts::None))
+                    .with_decorator(tags(TagSubject::Agent, " , ", Aborts::None)),
+            ),
+            ..GraphAsset::default()
+        };
+        let problems = check_tree(&asset);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("`Bad..Tag` is not a tag")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("names no key")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("asks for no tag")),
+            "{problems:?}"
+        );
     }
 
     #[test]

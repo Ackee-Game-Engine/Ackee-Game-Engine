@@ -417,6 +417,7 @@ name = "ackee_graph"
 version = "0.1.0"
 dependencies = [
  "ackee_core",
+ "ackee_gameplay",
  "ackee_reflect",
  "ackee_scene",
  "ackee_vfs",
@@ -742,6 +743,7 @@ dependencies = [
  "ackee_asset",
  "ackee_core",
  "ackee_ecs",
+ "ackee_gameplay",
  "ackee_gpu_jobs",
  "ackee_scene",
  "ackee_terrain",

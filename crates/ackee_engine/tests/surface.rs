@@ -379,6 +379,79 @@ fn a_walked_character_leaves_a_line_of_prints_that_snowfall_fills_in() {
     }
 }
 
+/// Phase 54a: the weather's `tracks` filter is a gameplay tag query: a ghost tagged
+/// `Trait.Weightless` walks beside a living walker and leaves the snow untouched, until the
+/// tag goes (an effect could grant it too: [`tags_of`](ackee_engine::gameplay::tags_of)).
+#[test]
+fn only_the_tagged_press_tracks_when_the_weather_says_so() {
+    use ackee_engine::gameplay::rules::tags::{TagQuery, TagSet};
+    use ackee_engine::gameplay::{GameplayTags, remove_tag};
+    use ackee_engine::physics::{CharacterController, ShapeDesc};
+    use ackee_engine::scene::format::{CharacterControllerDesc, WeatherDesc};
+    use ackee_engine::weather::Weather;
+
+    let walk = |filter: &str| {
+        let mut world = track_world();
+        world.insert_resource(Weather::from_desc(
+            &WeatherDesc {
+                tracks: TagQuery::parse(filter),
+                ..Default::default()
+            },
+            1,
+        ));
+        let walker = |world: &mut World, z: f32| {
+            world.spawn_bundle((
+                Transform::from_xyz(-5.0, 1.0, z),
+                ackee_engine::physics::Collider(ackee_engine::physics::ColliderDesc {
+                    shape: ShapeDesc::Capsule {
+                        half_height: 0.5,
+                        radius: 0.4,
+                    },
+                    ..Default::default()
+                }),
+                CharacterController {
+                    desc: CharacterControllerDesc::default(),
+                    grounded: false,
+                },
+            ))
+        };
+        let living = walker(&mut world, -1.0);
+        let ghost = walker(&mut world, 5.0);
+        world
+            .insert(ghost, GameplayTags(TagSet::of(["Trait.Weightless"])))
+            .unwrap();
+        stamp_step(&mut world, |_, _| {});
+        let steps = |world: &mut World, n: usize| {
+            for _ in 0..n {
+                stamp_step(world, |world, physics| {
+                    for who in [living, ghost] {
+                        let step = Vec3::new(3.0 * STEP, -2.0 * STEP, 0.0);
+                        physics.move_character(world, who, step, STEP);
+                    }
+                });
+            }
+        };
+        steps(&mut world, 60);
+        let grid = world.resource::<SurfaceGrid>().unwrap();
+        let rows = (
+            grid.track_at(-3.0, -1.0) > 0.0,
+            grid.track_at(-3.0, 5.0) > 0.0,
+        );
+        // Without the tag, the ghost presses like anyone from the next stride on.
+        remove_tag(&mut world, ghost, "Trait.Weightless");
+        steps(&mut world, 60);
+        let later = world.resource::<SurfaceGrid>().unwrap().track_at(-1.0, 5.0) > 0.0;
+        (rows, later, world.resource::<SurfaceGrid>().unwrap().hash())
+    };
+    let (rows, later, hash) = walk("!Trait.Weightless");
+    assert_eq!(rows, (true, false), "the living walker's prints only");
+    assert!(later, "the ghost leaves prints once it has weight");
+    assert_eq!(walk("!Trait.Weightless").2, hash, "the same every run");
+    // Without a filter both press, as before.
+    let (rows, _, _) = walk("");
+    assert_eq!(rows, (true, true));
+}
+
 /// (e) A heavy body presses deeper than a light one: the depth is its mass through the
 /// documented curve.
 #[test]

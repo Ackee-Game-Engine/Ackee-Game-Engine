@@ -559,7 +559,7 @@ fn assert_maps_agree(server: &Simulation, client: &Simulation, when: &str) {
         "{when}: the volumes"
     );
     for (a, b) in theirs.volumes.iter().zip(&ours.volumes) {
-        assert_eq!((a.desc, a.center), (b.desc, b.center), "{when}: a volume");
+        assert_eq!((&a.desc, a.center), (&b.desc, b.center), "{when}: a volume");
     }
     let (a, b) = (
         theirs.forecast.as_ref().expect("the server's forecast"),

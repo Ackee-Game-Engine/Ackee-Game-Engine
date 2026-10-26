@@ -45,6 +45,13 @@ ones. A desert that stays dry is a volume with `precipitation: Some(0.0)`; a sum
 the one above, which in the seasons sample is everything eighteen metres up and more: the hill
 in the island's middle gathers snow while the beach under the camera is rained on.
 
+A volume can be felt by some and not others: `affects` is a
+[gameplay tag](gameplay-frameworks.md#gameplay-tags) query. `affects: "Faction.Undead"` is a
+grave chill only the undead feel; `affects: "!Status.Sheltered"` is felt by everyone but the
+sheltered. `weather_for(world, entity)` answers with the volumes an entity's tags match, where
+it stands. A place has no tags, so `weather_at`, the camera's weather, the ground and the wind
+leave out a volume that asks for a tag and keep one that only excludes.
+
 ## Storms
 
 A `storm_cell` section, or a storm a forecast or gameplay spawns, is a moving disc of cloud,
@@ -144,6 +151,10 @@ of walls and thinner in front of them. Deep snow is a heightfield round the came
 and bodies plough a trench with a berm beside it, the terrain is raised by what lies there, the
 trench is kept in a save, and `SurfaceGrid::deep_snow_resistance_at` says how hard the snow
 holds back whatever wades through it. A scene without the section has the surface state it had.
+
+`tracks` in the weather section is a tag query for who presses footprints into snow:
+`tracks: "!Trait.Weightless"` keeps a ghost's feet off it. Left out, every character and resting
+body does.
 
 ## The sky
 

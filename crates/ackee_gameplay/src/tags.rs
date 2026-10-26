@@ -200,6 +200,55 @@ impl TagQuery {
     }
 }
 
+impl std::fmt::Display for TagQuery {
+    /// The text [`TagQuery::parse`] reads: required tags, then `?` ones, then `!` ones.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let terms = self
+            .all
+            .iter()
+            .cloned()
+            .chain(self.any.iter().map(|t| format!("?{t}")))
+            .chain(self.none.iter().map(|t| format!("!{t}")));
+        for (i, term) in terms.enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            f.write_str(&term)?;
+        }
+        Ok(())
+    }
+}
+
+/// A [`TagQuery`] written as its text in a file (`tags: "Biome.Forest, !Area.Village"`):
+/// `#[serde(with = "ackee_gameplay::tags::query_text")]`. Scatter layers and weather volumes
+/// write their filters this way (Phase 54a).
+pub mod query_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::TagQuery;
+
+    pub fn serialize<S: Serializer>(query: &TagQuery, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&query.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TagQuery, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let query = TagQuery::parse(&text);
+        if let Some(bad) = query
+            .all
+            .iter()
+            .chain(&query.any)
+            .chain(&query.none)
+            .find(|t| !super::is_valid(t))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "`{bad}` is not a tag: dotted names of letters, digits and _"
+            )));
+        }
+        Ok(query)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +304,30 @@ mod tests {
         assert!(!query.matches(&TagSet::of(["Status.Burning"])));
         assert!(!query.matches(&TagSet::of(["Status.Dead", "Team.Blue"])));
         assert!(TagQuery::default().matches(&TagSet::new()));
+    }
+
+    #[test]
+    fn a_query_reads_and_writes_as_text() {
+        let query = TagQuery::parse(" Status , ?Team.Red,?Team.Blue, ! Status.Dead ");
+        assert_eq!(
+            query.to_string(),
+            "Status, ?Team.Red, ?Team.Blue, !Status.Dead"
+        );
+        assert_eq!(TagQuery::parse(&query.to_string()), query);
+        assert_eq!(TagQuery::default().to_string(), "");
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Filter {
+            #[serde(with = "query_text")]
+            tags: TagQuery,
+        }
+        let filter: Filter = ron::from_str(r#"(tags: "Prey, !Status.Dead")"#).unwrap();
+        assert_eq!(filter.tags, TagQuery::parse("Prey, !Status.Dead"));
+        assert_eq!(
+            ron::to_string(&filter).unwrap(),
+            r#"(tags:"Prey, !Status.Dead")"#
+        );
+        assert!(ron::from_str::<Filter>(r#"(tags: "Bad..Tag")"#).is_err());
     }
 
     #[test]

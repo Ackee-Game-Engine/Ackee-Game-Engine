@@ -100,6 +100,38 @@ fn a_volume_makes_its_part_of_the_map_cold_and_snowy_and_is_one_undo_step() {
     assert_eq!(cell(map, 1, 3)["temperature"], 12.0);
 }
 
+/// Phase 54a: a volume only the undead feel leaves the map (a place, untagged) alone, is
+/// listed with its filter, and a malformed tag is refused.
+#[test]
+fn a_volume_for_tagged_entities_leaves_the_map_alone() {
+    let (_dir, _session, mut harness) = weathered("weather_volume_affects");
+    let result = harness.call(
+        "weather.volume",
+        json!({
+            "name": "Grave chill",
+            "at": [150.0, 0.0, 0.0],
+            "size": [50.0, 100.0, 300.0],
+            "falloff": 0.0,
+            "temperature": -20.0,
+            "affects": "Faction.Undead",
+        }),
+    );
+    assert!(ok(&result)["id"].is_i64(), "{result}");
+    let result = harness.call(
+        "weather.map",
+        json!({ "center": [0.0, 0.0], "extent": 400.0, "cells": 4 }),
+    );
+    let map = ok(&result);
+    assert_eq!(cell(map, 1, 3)["temperature"], 12.0, "a place has no tags");
+    assert_eq!(map["volumes"][0]["affects"], "Faction.Undead");
+
+    let result = harness.call(
+        "weather.volume",
+        json!({ "name": "Bad", "affects": "Faction..Undead" }),
+    );
+    assert!(result.to_string().contains("is not a tag"), "{result}");
+}
+
 #[test]
 fn a_storm_is_listed_and_rains_at_its_heart_at_full_strength() {
     let (_dir, _session, mut harness) = weathered("weather_storm");

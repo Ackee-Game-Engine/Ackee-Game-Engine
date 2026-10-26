@@ -67,7 +67,8 @@ impl Context<'_> {
     }
 
     /// Moves the world at the end of the frame so its origin is at this absolute position
-    /// (rounded to whole 4 m). False in networked play and on an older host.
+    /// (rounded to whole 4 m). False on a networked client, whose world follows the server's,
+    /// and on an older host.
     pub fn rebase_world_origin(&mut self, at: [f64; 3]) -> bool {
         // SAFETY: plain values.
         self.has_world_origin()

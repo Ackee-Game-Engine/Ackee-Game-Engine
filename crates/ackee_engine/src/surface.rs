@@ -1502,9 +1502,8 @@ pub fn update_surface(view: &mut (impl WorldView + Hierarchy)) {
                 }
             }
             for (query, origin) in &queries {
-                if let Some((height, normal)) =
-                    query.height_and_normal_at(x - origin.x, z - origin.z)
-                {
+                let (lx, lz) = ackee_terrain::local_xz(x, z, *origin);
+                if let Some((height, normal)) = query.height_and_normal_at_local(lx, lz) {
                     ground.up = normal.y;
                     let height = origin.y + height;
                     ground.height = Some(height);
@@ -1635,6 +1634,24 @@ pub const TRACK_STRIDE: f32 = 0.5;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackStamps(pub std::collections::BTreeMap<u64, Vec3>);
 
+/// An entity's gameplay tags through a view: what [`ackee_scene::gameplay::tags_of`] answers
+/// for a world.
+fn tags_in_view(
+    view: &impl WorldView,
+    entity: Entity,
+) -> ackee_scene::gameplay::rules::tags::TagSet {
+    let mut tags = view
+        .get::<ackee_scene::gameplay::GameplayTags>(entity)
+        .map(|t| t.0.clone())
+        .unwrap_or_default();
+    if let Some(state) = view.get::<ackee_scene::gameplay::GameplayAttributes>(entity) {
+        for tag in state.effects.granted_tags().iter() {
+            tags.add(tag);
+        }
+    }
+    tags
+}
+
 /// What the fixed-step track system touches.
 pub fn surface_tracks_access() -> SystemAccess {
     SystemAccess::new()
@@ -1643,7 +1660,10 @@ pub fn surface_tracks_access() -> SystemAccess {
         .reads::<ackee_physics::CharacterController>()
         .reads::<ackee_physics::Collider>()
         .reads::<ackee_physics::RigidBody>()
+        .reads::<ackee_scene::gameplay::GameplayTags>()
+        .reads::<ackee_scene::gameplay::GameplayAttributes>()
         .resource::<ackee_physics::Physics>()
+        .resource::<Weather>()
         .resource_mut::<SurfaceGrid>()
         .resource_mut::<TrackStamps>()
 }
@@ -1661,6 +1681,9 @@ pub fn surface_tracks_access() -> SystemAccess {
 /// **Where.** The entity's world XZ, and only into cells that have snow in them --
 /// [`SurfaceGrid::stamp_track`] scales each cell by its own cover, so this is a walk of a dozen
 /// cells and no writes at all on ground with no snow on it.
+///
+/// **Whose.** Every candidate whose gameplay tags match the weather's `tracks` query (Phase
+/// 54a; [`Weather::tracks`]): all of them when it is empty, as before.
 ///
 /// **How often.** Once per [`TRACK_STRIDE`] metres travelled, remembered per entity in
 /// [`TrackStamps`], so a walk is a line of prints rather than a smear and a thing standing still
@@ -1684,6 +1707,14 @@ pub fn update_surface_tracks(view: &mut (impl WorldView + Hierarchy)) {
     candidates.extend(view.query_filtered::<Entity, ackee_ecs::With<ackee_physics::RigidBody>>());
     candidates.sort_unstable_by_key(|entity| entity.to_bits());
     candidates.dedup();
+    // Only those whose tags the weather's `tracks` lets press (Phase 54a).
+    if let Some(filter) = view
+        .resource::<Weather>()
+        .map(|w| w.tracks().clone())
+        .filter(|q| !q.is_empty())
+    {
+        candidates.retain(|&entity| filter.matches(&tags_in_view(view, entity)));
+    }
     if candidates.is_empty() {
         if let Some(stamps) = view.resource_mut::<TrackStamps>() {
             stamps.0.clear();

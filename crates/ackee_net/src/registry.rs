@@ -15,7 +15,7 @@ use std::fmt;
 
 use ackee_ecs::{Entity, World};
 use ackee_reflect::binary::{self, BitReader, BitWriter, DecodeError};
-use ackee_reflect::{FieldDesc, PropertyValue};
+use ackee_reflect::{FieldDesc, PropertyValue, TypeDesc};
 
 use crate::ids::{NetEntityMap, NetId};
 
@@ -72,6 +72,8 @@ pub struct ReplicationRegistry {
     components: Vec<ReplicatedComponent>,
     by_name: HashMap<String, usize>,
     schema_hash: u64,
+    /// The fields that are world positions (Phase 55c), by component and field name.
+    positions: Vec<(String, String)>,
 }
 
 impl ReplicationRegistry {
@@ -103,6 +105,45 @@ impl ReplicationRegistry {
             .map(|(i, c)| (c.name.clone(), i))
             .collect();
         self.schema_hash = self.compute_hash();
+    }
+
+    /// Marks a quantized `Vec3` field as a world position (Phase 55c). Its axes are written
+    /// with their quantization while inside its range, as every field is, and past it as the
+    /// range's top step followed by the whole `f32`, so the wire carries a position however
+    /// far out it is; and [`shift_positions`](Self::shift_positions) moves it when the world
+    /// origin is rebased.
+    pub fn mark_position(&mut self, component: &str, field: &str) {
+        let entry = (component.to_owned(), field.to_owned());
+        if !self.positions.contains(&entry) {
+            self.positions.push(entry);
+        }
+    }
+
+    /// Whether field `field` of component `component` is a world position.
+    pub fn is_position(&self, component: usize, field: usize) -> bool {
+        let Some(entry) = self.components.get(component) else {
+            return false;
+        };
+        let Some(desc) = entry.fields.get(field) else {
+            return false;
+        };
+        self.positions
+            .iter()
+            .any(|(c, f)| *c == entry.name && *f == desc.name)
+    }
+
+    /// Moves every world position among `values` by `-delta`: what a rebase of the world by
+    /// `delta` does to the positions a snapshot record or a prediction holds (Phase 55c).
+    pub fn shift_positions(&self, values: &mut [(usize, Vec<PropertyValue>)], delta: [f32; 3]) {
+        for (component, fields) in values.iter_mut() {
+            for (field, value) in fields.iter_mut().enumerate() {
+                if let PropertyValue::Vec3(v) = value
+                    && self.is_position(*component, field)
+                {
+                    *v = [v[0] - delta[0], v[1] - delta[1], v[2] - delta[2]];
+                }
+            }
+        }
     }
 
     /// A fingerprint of every component and field name, type and quantization. Two builds
@@ -223,6 +264,12 @@ impl ReplicationRegistry {
             .fields
             .get(field)
             .ok_or_else(|| format!("`{}` has no field {field}", entry.name))?;
+        if let (PropertyValue::Vec3(v), Some(q)) = (value, desc.meta.quantization.as_ref())
+            && self.is_position(component, field)
+        {
+            write_position(writer, v, q);
+            return Ok(());
+        }
         let mapped = map_entities(value, &|bits| entity_to_net(world, bits));
         binary::write_value(writer, &desc.ty, &mapped, desc.meta.quantization.as_ref())
             .map_err(|e| format!("`{}.{}`: {e}", entry.name, desc.name))
@@ -245,9 +292,53 @@ impl ReplicationRegistry {
             .fields
             .get(field)
             .ok_or(DecodeError::Invalid("unknown replicated field"))?;
+        if let (TypeDesc::Vec3, Some(q)) = (&desc.ty, desc.meta.quantization.as_ref())
+            && self.is_position(component, field)
+        {
+            return Ok(PropertyValue::Vec3(read_position(reader, q)?));
+        }
         let value = binary::read_value(reader, &desc.ty, desc.meta.quantization.as_ref())?;
         Ok(map_entities(&value, &|id| net_to_entity(world, id)))
     }
+}
+
+/// A world position's axes (Phase 55c): each one quantized as the field asks while it lies
+/// inside the range and below its top step, which is exactly what any quantized `Vec3` writes;
+/// otherwise the top step, then the whole `f32`.
+fn write_position(writer: &mut BitWriter, v: &[f32; 3], q: &ackee_reflect::Quantization) {
+    let top = (1u64 << q.bits) - 1;
+    for &axis in v {
+        let code = binary::quantize_float(f64::from(axis), q.min, q.max, q.bits);
+        let inside = axis.is_finite() && f64::from(axis) >= q.min && f64::from(axis) <= q.max;
+        if inside && code != top {
+            writer.write_bits(code, q.bits);
+        } else {
+            writer.write_bits(top, q.bits);
+            writer.write_f32(axis);
+        }
+    }
+}
+
+/// What [`write_position`] wrote.
+fn read_position(
+    reader: &mut BitReader<'_>,
+    q: &ackee_reflect::Quantization,
+) -> Result<[f32; 3], DecodeError> {
+    let top = (1u64 << q.bits) - 1;
+    let mut out = [0.0f32; 3];
+    for axis in &mut out {
+        let code = reader.read_bits(q.bits)?;
+        *axis = if code == top {
+            let whole = reader.read_f32()?;
+            if !whole.is_finite() {
+                return Err(DecodeError::Invalid("a position is not a number"));
+            }
+            whole
+        } else {
+            binary::dequantize_float(code, q.min, q.max, q.bits) as f32
+        };
+    }
+    Ok(out)
 }
 
 /// A value with every entity reference (at any depth) passed through `f`.
@@ -578,5 +669,88 @@ mod tests {
                 ),
             ])
         );
+    }
+    /// Phase 55c: a world position is written as any quantized `Vec3` is while it lies in
+    /// the range, so a session that never leaves it sends the same bits; past it, whole.
+    #[test]
+    fn a_position_past_the_range_is_sent_whole_and_one_inside_as_before() {
+        let quantization = Quantization {
+            min: -4096.0,
+            max: 4096.0,
+            bits: 23,
+        };
+        let mut plain = ReplicationRegistry::new();
+        plain.register(
+            "Place",
+            vec![field("at", TypeDesc::Vec3, Some(quantization))],
+            Nothing,
+        );
+        let mut marked = ReplicationRegistry::new();
+        marked.register(
+            "Place",
+            vec![field("at", TypeDesc::Vec3, Some(quantization))],
+            Nothing,
+        );
+        marked.mark_position("Place", "at");
+        assert!(marked.is_position(0, 0) && !plain.is_position(0, 0));
+        let world = World::new();
+        let encode = |registry: &ReplicationRegistry, v: [f32; 3]| {
+            let mut writer = BitWriter::new();
+            registry
+                .encode_field(&world, &mut writer, 0, 0, &PropertyValue::Vec3(v))
+                .unwrap();
+            (writer.bit_len(), writer.finish())
+        };
+        let decode = |registry: &ReplicationRegistry, bytes: &[u8]| {
+            let mut reader = BitReader::new(bytes);
+            registry.decode_field(&world, &mut reader, 0, 0).unwrap()
+        };
+        for inside in [
+            [0.0, 1.5, -2.25],
+            [4095.0, -4095.9, 12.345],
+            [-4096.0, 0.0, 3000.5],
+        ] {
+            assert_eq!(
+                encode(&marked, inside),
+                encode(&plain, inside),
+                "{inside:?}"
+            );
+            assert_eq!(
+                decode(&marked, &encode(&marked, inside).1),
+                decode(&plain, &encode(&plain, inside).1)
+            );
+        }
+        // 30 km out, the far side and a height past the range: those axes whole and back
+        // exactly, the rest to the millimetre as always.
+        for far in [
+            [30_720.0, 1.0, -3.5],
+            [-1_000_000.25, 4096.0, 7.0],
+            [5.0, 9000.5, -4100.0],
+        ] {
+            let (bits, bytes) = encode(&marked, far);
+            assert!(bits > 3 * 23, "{bits}");
+            let PropertyValue::Vec3(back) = decode(&marked, &bytes) else {
+                panic!("a vec3");
+            };
+            for (got, sent) in back.iter().zip(far) {
+                if sent.abs() >= 4096.0 {
+                    assert_eq!(*got, sent);
+                } else {
+                    assert!((got - sent).abs() < 1e-3, "{got} for {sent}");
+                }
+            }
+        }
+        // The plain field clamps, as it always did.
+        assert_ne!(
+            decode(&plain, &encode(&plain, [30_720.0, 0.0, 0.0]).1),
+            PropertyValue::Vec3([30_720.0, 0.0, 0.0])
+        );
+        // A rebase moves marked positions and nothing else.
+        let mut values = vec![(0usize, vec![PropertyValue::Vec3([3000.0, 1.0, -2.0])])];
+        marked.shift_positions(&mut values, [2048.0, 0.0, -1024.0]);
+        assert_eq!(values[0].1[0], PropertyValue::Vec3([952.0, 1.0, 1022.0]));
+        let mut values = vec![(0usize, vec![PropertyValue::Vec3([3000.0, 1.0, -2.0])])];
+        plain.shift_positions(&mut values, [2048.0, 0.0, -1024.0]);
+        assert_eq!(values[0].1[0], PropertyValue::Vec3([3000.0, 1.0, -2.0]));
     }
 }

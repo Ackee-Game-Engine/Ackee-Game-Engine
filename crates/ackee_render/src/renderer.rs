@@ -17879,8 +17879,8 @@ impl RenderFrame {
                 // half-diagonal is near enough for a ray to reach some corner of it.
                 let reach = ray_distance + size * std::f32::consts::SQRT_2 * 0.5;
                 for ((x, z), slot) in terrain.tile_slots() {
-                    let [min_x, min_z] = layout.tile_min(x, z);
-                    let corner = Vec3::new(origin.x + min_x, origin.y, origin.z + min_z);
+                    // In `f64` for a far or a large terrain (Phase 55b).
+                    let corner = layout.tile_corner_in(origin, x, z);
                     let centre = corner + Vec3::new(size * 0.5, 0.0, size * 0.5);
                     let flat = Vec3::new(
                         centre.x - camera.position.x,

@@ -64,6 +64,16 @@ impl PoseHistory {
         });
     }
 
+    /// Moves every recorded pose by `-delta`: the server's world was rebased (Phase 55c), and
+    /// a shot rewound past the rebase meets the hitboxes where they are in its coordinates.
+    pub fn shift(&mut self, delta: ackee_core::math::Vec3) {
+        for samples in self.entities.values_mut() {
+            for (_, pose) in samples.iter_mut() {
+                pose.translation -= delta;
+            }
+        }
+    }
+
     /// Forgets an entity (despawned).
     pub fn remove(&mut self, entity: Entity) {
         self.entities.remove(&entity);

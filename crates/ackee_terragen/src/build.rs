@@ -53,7 +53,8 @@ pub fn dimensions_from_stack(
 pub fn tiles_present(manifest_path: &Path, manifest: &TerrainManifest) -> bool {
     manifest.hashes.iter().all(|&h| h != 0)
         && manifest
-            .tile_coords()
+            .stored_coords()
+            .into_iter()
             .all(|(x, z)| ackee_vfs::is_file(tile_path(manifest_path, x, z)))
 }
 

@@ -1024,6 +1024,16 @@ pub struct WeatherDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deep_snow_save: Option<crate::weather_map::DeepSnowSaveDesc>,
+    /// Who presses tracks into snow, mud and puddles (Phase 54a), as a gameplay tag query's
+    /// text: `"!Trait.Weightless"` leaves ghosts' feet off the snow, `"Trait.Heavy"` lets only
+    /// the heavy leave a mark. Empty (the default), every character and resting body, as
+    /// before.
+    #[reflect(skip)]
+    #[serde(
+        with = "ackee_gameplay::tags::query_text",
+        skip_serializing_if = "ackee_gameplay::tags::TagQuery::is_empty"
+    )]
+    pub tracks: ackee_gameplay::tags::TagQuery,
 }
 
 impl Default for WeatherDesc {
@@ -1058,6 +1068,7 @@ impl Default for WeatherDesc {
             sky_events: None,
             surfaces: None,
             deep_snow_save: None,
+            tracks: Default::default(),
         }
     }
 }

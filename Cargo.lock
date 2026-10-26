@@ -211,6 +211,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_audio_middleware"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "libloading",
+]
+
+[[package]]
+name = "ackee_audio_shim"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "ackee_bake"
 version = "0.1.0"
 dependencies = [

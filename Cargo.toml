@@ -13,6 +13,8 @@ members = [
     "crates/ackee_render",
     "crates/ackee_upscale",
     "crates/ackee_ngx",
+    "crates/ackee_audio_shim",
+    "crates/ackee_audio_middleware",
     "crates/ackee_platform_services",
     "crates/ackee_steam",
     "crates/ackee_asset",
@@ -153,6 +155,7 @@ ackee_nav = { path = "crates/ackee_nav" }
 ackee_net = { path = "crates/ackee_net" }
 ackee_graph = { path = "crates/ackee_graph" }
 ackee_audio = { path = "crates/ackee_audio" }
+ackee_audio_middleware = { path = "crates/ackee_audio_middleware" }
 ackee_vfs = { path = "crates/ackee_vfs" }
 ackee_assetdb = { path = "crates/ackee_assetdb" }
 ackee_report = { path = "crates/ackee_report" }

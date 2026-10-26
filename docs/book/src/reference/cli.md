@@ -243,6 +243,21 @@ ackee cook [project-dir] [--out game.ackpak]
 
 Cooks the asset directory into a content pack. Default output: `<project>/dist/<name>.ackpak`.
 
+## `ackee strings`
+
+```text
+ackee strings extract [project-dir]
+ackee strings export --locale <tag> [--format po|xliff] [--out <file>] [project-dir]
+ackee strings import --file <file.po|file.xlf> [project-dir]
+```
+
+`extract` adds the string keys the project's code, graphs and scenes ask for to the default
+locale's table. `export` writes a locale's strings for translators as gettext PO (the default)
+or XLIFF 2.0, every key of the default locale with its text as the source and the locale's as
+the target where it has one (default output `<project>/translations/<locale>.po` or `.xlf`);
+`import` reads a translated file back into `strings/<locale>.ron`. See
+[Strings, captions and accessibility](../accessibility.md#translators-po-and-xliff).
+
 ## `ackee package`
 
 ```text

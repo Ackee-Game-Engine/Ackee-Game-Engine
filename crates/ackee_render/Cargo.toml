@@ -26,6 +26,11 @@ fontdue = "0.9"
 # (MIT) and the Unicode Bidirectional Algorithm (MIT or Apache-2.0).
 rustybuzz = { version = "0.20", default-features = false, features = ["std"] }
 unicode-bidi = "0.3"
+# Line breaking for the in-game UI (Phase 70a): the Unicode Line Breaking Algorithm (UAX #14,
+# Apache-2.0), and ICU4X's segmenter (Unicode-3.0) for the runs UAX #14 leaves to a dictionary
+# (Thai, Lao, Khmer, Myanmar). Pinned to the ICU4X 2.3 line the rest of the build uses.
+unicode-linebreak = "0.1.5"
+icu_segmenter = { version = "~2.3.0", default-features = false, features = ["compiled_data"] }
 pollster.workspace = true
 tracing.workspace = true
 wgpu.workspace = true

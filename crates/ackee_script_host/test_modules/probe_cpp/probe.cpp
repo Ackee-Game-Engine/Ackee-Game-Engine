@@ -1541,6 +1541,59 @@ public:
 };
 ACKEE_REGISTER(CppMenus);
 
+// A text field's editing (Phase 70d) through a scripted session, like `Typist` in the Rust
+// probe: the logs and the draws must match.
+class CppTypist : public ackee::Component {
+    ACKEE_COMPONENT(CppTypist)
+public:
+    ACKEE_PROPERTY(ackee::String, log);
+
+    void play() {
+        using ackee::Composition;
+        using ackee::Rect;
+        using ackee::Vec2;
+        using ackee::WidgetInput;
+        ackee::Widgets ui;
+        std::string text;
+        const std::optional<Vec2> field = Vec2{300.0f, 38.0f};
+        std::vector<WidgetInput> script(18);
+        for (auto& input : script) {
+            input.mouse = field;
+        }
+        script[0].click = script[0].held = true;
+        script[0].typed = "hello world";
+        script[1].left = script[1].word = script[1].select = true;
+        script[2].copy = true;
+        script[3].typed = "there";
+        script[4].home = true;
+        script[5].paste = true;
+        script[6].undo = true;
+        script[7].undo = true;
+        script[8].redo = true;
+        script[9].select_all = script[9].cut = true;
+        script[10].paste = true;
+        script[11].composing = Composition{"\xE3\x81\xAB\xE3\x81\xBB", 6};
+        script[12].composing = Composition{"\xE6\x97\xA5\xE6\x9C\xAC", 3};
+        script[13].typed = "\xE6\x97\xA5\xE6\x9C\xAC";
+        script[14].left = true;
+        script[15].delete_ = true;
+        script[16].erase = true;
+        script[17].right = script[17].select = true;
+        std::string out;
+        for (std::size_t number = 0; number < script.size(); ++number) {
+            ui.begin_with(script[number], false);
+            const bool changed = ui.text_field(*this, Rect{40.0f, 20.0f, 400.0f, 36.0f}, "Name", text, 24);
+            const int ime = ui.ime_area ? static_cast<int>(std::round(ui.ime_area->x * 100.0f)) : -1;
+            out += std::format("{}:{}|{}|{}|{}|{}|{}|{};", number, text, ui.edit.caret, ui.edit.anchor, ui.clipboard,
+                               ui.copied ? 1 : 0, changed ? 1 : 0, ime);
+        }
+        log = out;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppTypist);
+
 // Every ABI 1.40 call from gameplay code, like `Placard` in the Rust probe.
 class CppPlacard : public ackee::Component {
     ACKEE_COMPONENT(CppPlacard)

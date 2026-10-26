@@ -142,7 +142,9 @@ fn role(role: u32) -> Role {
 /// its images read as their labels; nothing for shapes and images.
 fn spoken(command: &UiCommand) -> Option<String> {
     let text = match command {
-        UiCommand::Text { text, .. } | UiCommand::TextBox { text, .. } => text.clone(),
+        UiCommand::Text { text, .. }
+        | UiCommand::TextBox { text, .. }
+        | UiCommand::StyledText { text, .. } => text.clone(),
         UiCommand::RichText { text, .. } => rich_text::parse(text)
             .into_iter()
             .map(|span| match span.image {

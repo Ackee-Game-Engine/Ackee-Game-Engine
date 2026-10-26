@@ -1233,12 +1233,14 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // The project's fallback fonts, relative to the asset directory (or names in the
             // pack), and whether gameplay's debug lines are drawn (Phase 31).
             let ui = args.ui.clone().unwrap_or_default();
-            if !ui.fonts.is_empty()
+            if !ui.is_empty()
                 && let Some(fonts) = app
                     .world_mut()
                     .resource_mut::<ackee_engine::render::text::UiFonts>()
             {
                 fonts.set_fallbacks(&ui.fonts);
+                // Fonts by locale (Phase 70b); the strings set the locale when they load.
+                fonts.set_locale_fonts(&ui.locale_fonts);
             }
             let debug = args.debug.clone().unwrap_or_default();
             app.world_mut()

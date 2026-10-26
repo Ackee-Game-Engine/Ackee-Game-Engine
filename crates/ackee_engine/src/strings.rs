@@ -79,10 +79,92 @@ pub fn install(world: &mut World, asset_root: &Path) {
     };
     let default_locale = default_locale(&tables);
     let locale = asked.unwrap_or_else(|| default_locale.clone());
+    // The UI's fonts by locale follow the run's locale (Phase 70b).
+    if let Some(fonts) = world.resource_mut::<ackee_render::text::UiFonts>() {
+        fonts.set_locale(&locale);
+    }
     world.insert_resource(Strings {
         tables,
         locale,
         default_locale,
         missing: Default::default(),
     });
+}
+
+/// Switches the running game to `locale` (Phase 70f): its tables (and its language's) are
+/// loaded if they were not, every string from the next lookup on is in it, and the UI's fonts
+/// by locale follow it. The pseudo-locale (`qps-ploc`) needs no table. A locale with no table
+/// of its own falls back as a lookup does, through its language to the project's default.
+pub fn set_locale(world: &mut World, locale: &str) {
+    let root = world
+        .resource::<crate::game::GameAssets>()
+        .map(|assets| assets.root.clone());
+    let Some(strings) = world.resource_mut::<Strings>() else {
+        return;
+    };
+    strings.set_locale(locale);
+    let locale = strings.locale.clone();
+    if locale != ackee_scene::strings::PSEUDO_LOCALE
+        && let Some(root) = root
+    {
+        let wanted = [locale.clone(), ackee_scene::strings::language_of(&locale)];
+        let missing: Vec<String> = wanted
+            .into_iter()
+            .filter(|l| !strings.tables.contains_key(l))
+            .collect();
+        if !missing.is_empty() {
+            match load_tables(&root, &missing) {
+                Ok(tables) => {
+                    for (name, table) in tables {
+                        strings.tables.entry(name).or_insert(table);
+                    }
+                }
+                Err(error) => ackee_core::log::error!(%error, "string table not loaded"),
+            }
+        }
+    }
+    if let Some(fonts) = world.resource_mut::<ackee_render::text::UiFonts>() {
+        fonts.set_locale(&locale);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_language_while_running_loads_its_table_and_moves_the_fonts() {
+        let dir = std::env::temp_dir().join(format!("ackee-strings-switch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(STRINGS_DIR)).unwrap();
+        std::fs::write(dir.join("strings/en.ron"), "{ \"go\": \"Go\" }").unwrap();
+        let mut world = World::new();
+        world.insert_resource(crate::game::GameAssets {
+            root: dir.clone(),
+            scene: dir.join("level.ron"),
+            save_dir: dir.join("saves"),
+        });
+        world.insert_resource(ackee_render::text::UiFonts::default());
+        install(&mut world, &dir);
+        // A table written after the run started is found when the run switches to it.
+        std::fs::write(
+            dir.join("strings/ja.ron"),
+            "{ \"go\": \"\u{884C}\u{3051}\" }",
+        )
+        .unwrap();
+        set_locale(&mut world, "ja-JP");
+        let strings = world.resource_mut::<Strings>().unwrap();
+        assert_eq!(strings.locale, "ja-JP");
+        assert_eq!(strings.get("go", &[]), "\u{884C}\u{3051}");
+        assert_eq!(
+            world
+                .resource::<ackee_render::text::UiFonts>()
+                .unwrap()
+                .locale(),
+            "ja-JP"
+        );
+        set_locale(&mut world, "qps-ploc");
+        let strings = world.resource_mut::<Strings>().unwrap();
+        assert_eq!(strings.get("go", &[]), "[\u{11C}\u{F6}]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

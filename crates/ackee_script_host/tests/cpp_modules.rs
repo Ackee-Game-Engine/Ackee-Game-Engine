@@ -85,6 +85,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppSynthesist",
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppTimekeeper",
+            "probe_cpp20.CppTypist",
             "probe_cpp20.CppWaiter",
             "probe_cpp20.CppWayfarer",
             "probe_cpp20.CppWeather",
@@ -136,6 +137,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppSynthesist",
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppTimekeeper",
+            "probe_cpp23.CppTypist",
             "probe_cpp23.CppWaiter",
             "probe_cpp23.CppWayfarer",
             "probe_cpp23.CppWeather"
@@ -1020,6 +1022,21 @@ fn cpp_widgets_run_the_same() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_widgets(&mut host, &mut world, &format!("{target}.CppMenus"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// A text field's editing from C++ (Phase 70d): the log and the draws the Rust session makes
+/// (`typing_runs_a_script`).
+#[test]
+fn cpp_typing_runs_the_same() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_typing(&mut host, &mut world, &format!("{target}.CppTypist"));
         host.unload_all(&mut world);
     }
 }

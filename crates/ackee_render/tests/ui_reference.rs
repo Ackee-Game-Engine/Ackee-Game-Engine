@@ -90,3 +90,52 @@ fn right_to_left_text_is_reordered_and_shaped() {
     let latin = &layout(&fonts, 0, 100.0, "AB 123", 0.0)[0];
     assert!(latin.glyphs.iter().all(|g| g.shaped.is_none()));
 }
+
+/// Phase 70b: every character of the five menus and the script samples is drawn from its
+/// locale's font, which has it, and the shaper finds a glyph for each; Devanagari and Bengali
+/// make conjuncts (fewer glyphs than characters), and Thai wraps between dictionary words.
+#[test]
+fn every_script_is_drawn_from_its_locales_font_and_shaped() {
+    use ackee_render::testing::{every_script, script_fonts};
+    use ackee_render::text::{break_opportunities, layout};
+    for locale in ["ja", "zh-Hans", "ko", "ar", "hi"] {
+        let fonts = script_fonts(locale).unwrap();
+        for part in ["title", "items", "hint"] {
+            let text = every_script(&format!("menu.{locale}.{part}")).unwrap();
+            for line in layout(&fonts, 0, 44.0, &text.replace('|', " "), 920.0) {
+                for glyph in &line.glyphs {
+                    if let Some(shaped) = glyph.shaped {
+                        assert_ne!(shaped.glyph, 0, "{locale} {part}: {glyph:?}");
+                    } else {
+                        let face = fonts.face(glyph.face).unwrap();
+                        assert!(face.has(glyph.character), "{locale} {part}: {glyph:?}");
+                    }
+                }
+            }
+        }
+    }
+    for (locale, sample) in [("hi", "devanagari"), ("bn", "bengali")] {
+        let fonts = script_fonts(locale).unwrap();
+        let text = every_script(&format!("sample.{sample}")).unwrap();
+        let line = &layout(&fonts, 0, 100.0, &text, 0.0)[0];
+        assert!(
+            line.glyphs.len() < text.chars().count(),
+            "{sample}: {} glyphs for {} characters",
+            line.glyphs.len(),
+            text.chars().count()
+        );
+    }
+    let fonts = script_fonts("th").unwrap();
+    let thai = every_script("sample.thai").unwrap();
+    let lines = layout(&fonts, 0, 110.0, &thai, 900.0);
+    assert!(lines.len() > 1, "the Thai paragraph wraps");
+    // Each line after the first starts where the dictionary found a word's end.
+    let breaks: Vec<usize> = break_opportunities(&thai).iter().map(|b| b.0).collect();
+    for line in &lines[1..] {
+        let at = line.source.start;
+        assert!(
+            breaks.contains(&at),
+            "a line starts at byte {at}, not a word's start"
+        );
+    }
+}

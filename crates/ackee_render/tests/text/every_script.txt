@@ -1,0 +1,30 @@
+# The text Phase 70's reference images draw (`ackee_render::testing::every_script`), one
+# `key = text` a line, and so the characters the font subsets in `../fonts` hold
+# (`make_script_subsets.py` keeps every character of this file that each font has).
+#
+# A game's main menu in each of the languages of Phase 70's *Done when*: a title, four buttons
+# and a hint wrapped to the panel.
+menu.ja.title = メインメニュー
+menu.ja.items = 続ける|ニューゲーム|設定|終了
+menu.ja.hint = Enterキーで選択します。霧は夜明けに晴れます。
+menu.zh-Hans.title = 主菜单
+menu.zh-Hans.items = 继续|新游戏|设置|退出
+menu.zh-Hans.hint = 按回车键选择。雾会在黎明时散去，小心前进。
+menu.ko.title = 메인 메뉴
+menu.ko.items = 계속하기|새 게임|설정|종료
+menu.ko.hint = Enter 키를 눌러 선택하세요. 안개는 새벽에 걷힙니다.
+menu.ar.title = القائمة الرئيسية
+menu.ar.items = متابعة|لعبة جديدة|الإعدادات|خروج
+menu.ar.hint = اضغط Enter للاختيار. ينقشع الضباب عند الفجر.
+menu.hi.title = मुख्य मेनू
+menu.hi.items = जारी रखें|नया खेल|सेटिंग्स|बाहर निकलें
+menu.hi.hint = चुनने के लिए Enter दबाएँ। कोहरा भोर में छँटता है।
+#
+# One line or paragraph per script: conjuncts and reordered vowel signs in Devanagari and
+# Bengali, stacked marks and dictionary line breaks in Thai.
+sample.devanagari = हिन्दी: क्षत्रिय, श्री, कि, द्वार
+sample.bengali = বাংলা: ক্ষমা, কি, কৌতুক, শ্রী
+sample.thai = ภาษาไทยเขียนติดกันโดยไม่เว้นวรรคระหว่างคำ
+# Characters whose shapes differ by locale: Japanese, Simplified and Traditional Chinese and
+# Korean fonts each draw them their own way.
+sample.han = 直骨角次

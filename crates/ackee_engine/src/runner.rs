@@ -444,6 +444,28 @@ impl ApplicationHandler for Runner {
                 {
                     window.set_ime_allowed(on);
                 }
+                // The IME's candidate window beside the focused field's caret (Phase 70d), in
+                // the window's pixels at the player's UI scale.
+                if let Some(area) = self
+                    .app
+                    .world
+                    .resource_mut::<ackee_platform::TextCapture>()
+                    .and_then(ackee_platform::TextCapture::take_area_change)
+                    && let Some(window) = &self.window
+                {
+                    let scale = self
+                        .app
+                        .world
+                        .resource::<ackee_scene::ui::UiCanvas>()
+                        .map_or(1.0, ackee_scene::ui::UiCanvas::scale);
+                    let height = window.inner_size().height as f32;
+                    let [x, y, w, h] =
+                        ackee_platform::text_input::ui_to_window(area, height, scale);
+                    window.set_ime_cursor_area(
+                        winit::dpi::PhysicalPosition::new(x, y),
+                        winit::dpi::PhysicalSize::new(w, h),
+                    );
+                }
                 let limit_reached = self
                     .app
                     .frame_limit

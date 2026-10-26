@@ -13,6 +13,15 @@
 //! cycler, a slider or a toggle; Q and E or the bumpers switch tabs. While a text field has
 //! the focus, letters are text and only the arrows, Tab and Enter move.
 //!
+//! A focused text field edits as a desktop one does (Phase 70d): Left and Right move the caret
+//! (a word at a time with Ctrl), Shift selects, Ctrl+A selects everything, Ctrl+C, Ctrl+X and
+//! Ctrl+V copy, cut and paste through the kit's clipboard ([`Widgets::clipboard`]), Ctrl+Z and
+//! Ctrl+Y undo and redo inside the field, typing replaces the selection, and what an IME is
+//! composing is drawn in place, underlined, with [`Widgets::ime_area`] saying where its
+//! candidate window goes. Home, End and Delete, the system clipboard and the IME's
+//! composition reach a module through calls the ABI does not have yet; until it does,
+//! [`Widgets::begin_with`] takes them from the caller.
+//!
 //! Each widget also tells a screen reader what it is (ABI 1.49's `ui_accessible`): its role,
 //! its label with its value (`Volume: 80%`, `Invert Y: on`) and whether it has the focus, so
 //! a player who cannot see the menu hears it as they move.
@@ -34,9 +43,7 @@
 //! [`Widgets::begin_with`] takes the input from the caller instead of the engine: for a
 //! scripted run, a replay, or a menu driven by something else.
 
-use crate::{
-    AccessRole, Align, Color, Context, Key, MouseButton, Pad, PadButton, Rect, Vec2, text_width,
-};
+use crate::{AccessRole, Align, Color, Context, Key, MouseButton, Pad, PadButton, Rect, Vec2};
 
 /// The kit's colours and sizes; [`Theme::default`] is Breachline's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,6 +109,32 @@ pub struct WidgetInput {
     pub typed: String,
     /// Backspace, for a focused text field.
     pub erase: bool,
+    /// Delete: the character after the caret, or the selection (Phase 70d).
+    pub delete: bool,
+    /// Home and End: the caret to the start or the end of the text.
+    pub home: bool,
+    pub end: bool,
+    /// Ctrl held: Left and Right move a word at a time.
+    pub word: bool,
+    /// Shift held: the caret's moves select.
+    pub select: bool,
+    /// Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z and Ctrl+Y.
+    pub select_all: bool,
+    pub copy: bool,
+    pub cut: bool,
+    pub paste: bool,
+    pub undo: bool,
+    pub redo: bool,
+    /// What the IME is composing and has not committed, drawn in place at the caret.
+    pub composing: Option<Composition>,
+}
+
+/// What an IME is composing in a text field, not yet committed (Phase 70d): the text and the
+/// IME's caret in it, in bytes. What it commits arrives as typed text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Composition {
+    pub text: String,
+    pub caret: usize,
 }
 
 impl WidgetInput {
@@ -111,6 +144,9 @@ impl WidgetInput {
         let key = |k| ctx.key_pressed(k);
         let pad = |b| ctx.pad_pressed(Pad::PLAYER, b);
         let letters = !typing;
+        let control = typing && (ctx.key_down(Key::ControlLeft) || ctx.key_down(Key::ControlRight));
+        let shift = typing && (ctx.key_down(Key::ShiftLeft) || ctx.key_down(Key::ShiftRight));
+        let chord = |k| control && key(k);
         Self {
             mouse: ctx.mouse_position(),
             click: ctx.mouse_pressed(MouseButton::Left),
@@ -133,7 +169,200 @@ impl WidgetInput {
                 String::new()
             },
             erase: typing && key(Key::Backspace),
+            word: control,
+            select: shift,
+            select_all: chord(Key::A),
+            copy: chord(Key::C),
+            cut: chord(Key::X),
+            paste: chord(Key::V),
+            undo: chord(Key::Z),
+            redo: chord(Key::Y),
+            // Home, End, Delete and the IME's composition wait for the ABI (Phase 70d).
+            ..Default::default()
         }
+    }
+}
+
+/// The focused text field's editing state (Phase 70d): which field, the caret and the other
+/// end of the selection in bytes into its text, and what undo and redo restore.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TextEdit {
+    /// The field's widget index, while one has the focus.
+    pub field: Option<usize>,
+    pub caret: usize,
+    /// The selection runs from here to the caret; no selection where they meet.
+    pub anchor: usize,
+    undo: Vec<(String, usize, usize)>,
+    redo: Vec<(String, usize, usize)>,
+}
+
+/// How many edits a field can undo.
+const UNDO_DEPTH: usize = 100;
+
+/// The byte offset of the character before `at` (`at` itself at the start).
+fn previous_char(text: &str, at: usize) -> usize {
+    text[..at]
+        .chars()
+        .next_back()
+        .map_or(at, |c| at - c.len_utf8())
+}
+
+/// The byte offset of the character after `at` (`at` itself at the end).
+fn next_char(text: &str, at: usize) -> usize {
+    text[at..].chars().next().map_or(at, |c| at + c.len_utf8())
+}
+
+/// Ctrl+Left: back over spaces, then over the word before them.
+fn previous_word(text: &str, at: usize) -> usize {
+    let mut at = at;
+    while at > 0 && text[..at].ends_with(' ') {
+        at -= 1;
+    }
+    while at > 0 && !text[..at].ends_with(' ') {
+        at = previous_char(text, at);
+    }
+    at
+}
+
+/// Ctrl+Right: over the word, then over the spaces after it.
+fn next_word(text: &str, at: usize) -> usize {
+    let mut at = at;
+    while at < text.len() && !text[at..].starts_with(' ') {
+        at = next_char(text, at);
+    }
+    while at < text.len() && text[at..].starts_with(' ') {
+        at += 1;
+    }
+    at
+}
+
+impl TextEdit {
+    /// The selection, start before end.
+    fn selection(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+
+    /// Replaces the selection with `insert` (as much of it as `max_chars` leaves room for).
+    fn replace(&mut self, text: &mut String, insert: &str, max_chars: usize) {
+        let (start, end) = self.selection();
+        let kept = text.chars().count() - text[start..end].chars().count();
+        let room = max_chars.saturating_sub(kept);
+        let insert: String = insert
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(room)
+            .collect();
+        text.replace_range(start..end, &insert);
+        self.caret = start + insert.len();
+        self.anchor = self.caret;
+    }
+
+    /// One frame of `input` on the field's `text`; true when the text changed.
+    fn apply(
+        &mut self,
+        text: &mut String,
+        input: &WidgetInput,
+        clipboard: &mut String,
+        copied: &mut bool,
+        max_chars: usize,
+    ) -> bool {
+        // The game may have changed the text since: the caret stays inside it.
+        let fit = |at: usize| {
+            let mut at = at.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        self.caret = fit(self.caret);
+        self.anchor = fit(self.anchor);
+        let before = (text.clone(), self.caret, self.anchor);
+        if input.undo || input.redo {
+            let (from, to) = if input.undo {
+                (&mut self.undo, &mut self.redo)
+            } else {
+                (&mut self.redo, &mut self.undo)
+            };
+            if let Some((restored, caret, anchor)) = from.pop() {
+                to.push(before);
+                *text = restored;
+                self.caret = caret;
+                self.anchor = anchor;
+                return true;
+            }
+            return false;
+        }
+        if input.select_all {
+            self.anchor = 0;
+            self.caret = text.len();
+        }
+        let (start, end) = self.selection();
+        if (input.copy || input.cut) && start < end {
+            *clipboard = text[start..end].to_owned();
+            *copied = true;
+            if input.cut {
+                self.replace(text, "", max_chars);
+            }
+        }
+        let mut insert = input.typed.clone();
+        if input.paste {
+            insert.push_str(clipboard);
+        }
+        if !insert.is_empty() {
+            self.replace(text, &insert, max_chars);
+        }
+        if input.erase || input.delete {
+            let (start, end) = self.selection();
+            if start == end {
+                if input.erase {
+                    self.anchor = previous_char(text, self.caret);
+                } else {
+                    self.anchor = next_char(text, self.caret);
+                }
+            }
+            self.replace(text, "", max_chars);
+        }
+        // The caret: a step, a word or to an end, selecting with Shift; without it, a step
+        // from a selection lands at that side of it.
+        let (start, end) = self.selection();
+        let moved = if input.home {
+            Some(0)
+        } else if input.end {
+            Some(text.len())
+        } else if input.left {
+            Some(if input.word {
+                previous_word(text, self.caret)
+            } else if start < end && !input.select {
+                start
+            } else {
+                previous_char(text, self.caret)
+            })
+        } else if input.right {
+            Some(if input.word {
+                next_word(text, self.caret)
+            } else if start < end && !input.select {
+                end
+            } else {
+                next_char(text, self.caret)
+            })
+        } else {
+            None
+        };
+        if let Some(at) = moved {
+            self.caret = at;
+            if !input.select {
+                self.anchor = at;
+            }
+        }
+        if *text != before.0 {
+            self.undo.push(before);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+            return true;
+        }
+        false
     }
 }
 
@@ -162,6 +391,16 @@ pub struct Widgets {
     /// The slider being dragged, so a drag that leaves its track keeps hold of it.
     dragging: Option<usize>,
     hovered_last: Option<usize>,
+    /// The focused text field's caret, selection and undo (Phase 70d).
+    pub edit: TextEdit,
+    /// What Ctrl+C and Ctrl+X last copied and Ctrl+V pastes. A game hands it to the system's
+    /// clipboard when [`Widgets::copied`] says, and fills it from there before a paste.
+    pub clipboard: String,
+    /// Something was copied or cut into [`Widgets::clipboard`] this frame.
+    pub copied: bool,
+    /// Where the focused text field's caret is, in UI units: where an IME's candidate window
+    /// goes, under the text being composed. `None` while no field has the focus.
+    pub ime_area: Option<Rect>,
 }
 
 impl Widgets {
@@ -195,6 +434,8 @@ impl Widgets {
         self.last_text_fields = std::mem::take(&mut self.text_fields);
         self.clicked = false;
         self.hovered = false;
+        self.copied = false;
+        self.ime_area = None;
         self.mouse_moved = match (input.mouse, self.last_mouse) {
             (Some(now), Some(before)) => now.distance_squared(before) > 0.25,
             (Some(_), None) => true,
@@ -692,8 +933,9 @@ impl Widgets {
     }
 
     /// A labelled text field holding `text`, up to `max_chars` characters. With the focus it
-    /// takes typed text and Backspace (and [`Widgets::begin`] turns the IME on). True on a
-    /// frame the text changed.
+    /// takes typed text and Backspace (and [`Widgets::begin`] turns the IME on), and edits as
+    /// the module's documentation says: the caret, selection, clipboard, undo and the IME's
+    /// composition drawn in place (Phase 70d). True on a frame the text changed.
     pub fn text_field(
         &mut self,
         ctx: &mut Context<'_>,
@@ -717,29 +959,72 @@ impl Widgets {
         ctx.ui_rect(well, self.theme.well);
         let mut changed = false;
         if lit {
-            for c in self.input.typed.chars().filter(|c| !c.is_control()) {
-                if text.chars().count() < max_chars {
-                    text.push(c);
-                    changed = true;
-                }
+            if self.edit.field != Some(index) {
+                // The focus came to this field: the caret at the end, nothing to undo.
+                self.edit = TextEdit {
+                    field: Some(index),
+                    caret: text.len(),
+                    anchor: text.len(),
+                    ..Default::default()
+                };
             }
-            if self.input.erase && text.pop().is_some() {
-                changed = true;
-            }
+            changed = self.edit.apply(
+                text,
+                &self.input,
+                &mut self.clipboard,
+                &mut self.copied,
+                max_chars,
+            );
             self.input.typed.clear();
             self.input.erase = false;
+        } else if self.edit.field == Some(index) {
+            self.edit = TextEdit::default();
         }
         let size = self.theme.text_size;
+        // What the IME is composing goes in at the caret, drawn as part of the text.
+        let composing = self.input.composing.clone().filter(|_| lit);
+        let caret = self.edit.caret.min(text.len());
+        let shown = match &composing {
+            Some(composition) => {
+                format!("{}{}{}", &text[..caret], composition.text, &text[caret..])
+            }
+            None => text.clone(),
+        };
+        let left = well.x + 8.0;
+        let x = |ctx: &Context<'_>, at: usize| {
+            left + ctx
+                .ui_measure_text(crate::Font::DEFAULT, size, &shown[..at], 0.0)
+                .x
+        };
+        if lit && composing.is_none() && self.edit.caret != self.edit.anchor {
+            let (start, end) = self.edit.selection();
+            let (x0, x1) = (x(ctx, start), x(ctx, end));
+            let accent = self.theme.accent;
+            ctx.ui_rect(
+                Rect::new(x0, y, x1 - x0, size),
+                Color::rgba(accent.r, accent.g, accent.b, 0.35),
+            );
+        }
         ctx.ui_text(
-            Vec2::new(well.x + 8.0, y),
+            Vec2::new(left, y),
             size,
-            text,
+            &shown,
             self.theme.text,
             Align::Left,
         );
         if lit {
-            let caret = well.x + 8.0 + text_width(text, size);
-            ctx.ui_rect(Rect::new(caret, y, 2.0, size), self.theme.accent);
+            let at = match &composing {
+                Some(composition) => {
+                    // Underlined, the caret where the IME has its own.
+                    let (x0, x1) = (x(ctx, caret), x(ctx, caret + composition.text.len()));
+                    ctx.ui_rect(Rect::new(x0, y + size, x1 - x0, 2.0), self.theme.accent);
+                    caret + composition.caret.min(composition.text.len())
+                }
+                None => caret,
+            };
+            let caret_x = x(ctx, at);
+            ctx.ui_rect(Rect::new(caret_x, y, 2.0, size), self.theme.accent);
+            self.ime_area = Some(Rect::new(caret_x, y, 2.0, size));
         }
         changed
     }

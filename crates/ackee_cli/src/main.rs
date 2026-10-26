@@ -152,6 +152,13 @@ USAGE:
         Gather the string keys the project's code, graphs and scenes ask for (text_get) and
         add the ones its default locale lacks to strings/<locale>.ron, each with its key
         as its text, for translators.
+    ackee strings export --locale <tag> [--format po|xliff] [--out <file>] [project-dir]
+        Write a locale's strings for translators as gettext PO (the default) or XLIFF 2.0:
+        every key of the default locale, its text as the source and the locale's where it
+        has one. Default output: <project>/translations/<locale>.po (or .xlf)
+    ackee strings import --file <file.po|file.xlf> [project-dir]
+        Read a translator's PO or XLIFF file into strings/<locale>.ron, the locale its
+        header names: each translation in it replaces the table's.
     ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
@@ -1198,11 +1205,44 @@ fn apply_tool_flags(parsed: &Parsed, project: &mut Project) -> Result<(), String
 fn cmd_strings(args: &[String]) -> Result<(), String> {
     let (action, rest) = args
         .split_first()
-        .ok_or("usage: ackee strings extract [project-dir]")?;
-    if action != "extract" {
-        return Err(format!(
-            "`ackee strings {action}` is not a command; try `ackee strings extract`"
-        ));
+        .ok_or("usage: ackee strings extract|export|import [project-dir]")?;
+    match action.as_str() {
+        "extract" => {}
+        "export" => {
+            let parsed = parse(rest, &[], &["--locale", "--format", "--out"])?;
+            let project = Project::load(&parsed.project_dir()?)?;
+            let locale = parsed
+                .value("--locale")
+                .ok_or("usage: ackee strings export --locale <tag> [--format po|xliff]")?;
+            let format = strings::Exchange::parse(parsed.value("--format").unwrap_or("po"))?;
+            let out = parsed.value("--out").map(PathBuf::from);
+            let (path, untranslated) = strings::export(&project, locale, format, out)?;
+            println!(
+                "wrote {} ({untranslated} key{} to translate)",
+                path.display(),
+                if untranslated == 1 { "" } else { "s" }
+            );
+            return Ok(());
+        }
+        "import" => {
+            let parsed = parse(rest, &[], &["--file"])?;
+            let project = Project::load(&parsed.project_dir()?)?;
+            let file = parsed
+                .value("--file")
+                .ok_or("usage: ackee strings import --file <translations.po|.xlf>")?;
+            let (path, count) = strings::import(&project, Path::new(file))?;
+            println!(
+                "{count} translation{} into {}",
+                if count == 1 { "" } else { "s" },
+                path.display()
+            );
+            return Ok(());
+        }
+        _ => {
+            return Err(format!(
+                "`ackee strings {action}` is not a command; try extract, export or import"
+            ));
+        }
     }
     let parsed = parse(rest, &[], &[])?;
     let project = Project::load(&parsed.project_dir()?)?;

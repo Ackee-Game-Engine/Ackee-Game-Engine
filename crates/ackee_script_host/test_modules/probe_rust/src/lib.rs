@@ -1095,6 +1095,7 @@ ackee::module!(
         Plateau,
         Placard,
         Menus,
+        Typist,
         Couch,
         Lifeline,
         Rubble,
@@ -1159,6 +1160,7 @@ ackee::module!(
         Plateau,
         Placard,
         Menus,
+        Typist,
         Couch,
         Lifeline,
         Rubble,
@@ -3501,6 +3503,107 @@ impl Rubble {
 }
 
 impl Behaviour for Rubble {}
+
+/// A text field's editing (Phase 70d) through a scripted session: typing, a word selected
+/// and copied, typing over it, pasting, undo and redo, cutting everything and pasting it back,
+/// and an IME composing Japanese in place before it commits, then Delete and Backspace. Each
+/// frame logs the text, the caret and the selection's other end, the clipboard, whether it
+/// copied and changed, and where the IME's window goes. `CppTypist` in the C++ probe runs the
+/// same session; the logs and the draws must match.
+#[derive(Component, Debug, Default)]
+pub struct Typist {
+    #[property]
+    log: AString,
+}
+
+#[ackee::functions]
+impl Typist {
+    #[function]
+    fn play(&mut self, ctx: &mut Context<'_>) {
+        use ackee::widgets::{Composition, WidgetInput, Widgets};
+        use ackee::{Rect, Vec2};
+        let mut ui = Widgets::default();
+        let mut text = String::new();
+        let field = Some(Vec2::new(300.0, 38.0));
+        let frame = |edit: fn(&mut WidgetInput)| {
+            let mut input = WidgetInput {
+                mouse: field,
+                ..Default::default()
+            };
+            edit(&mut input);
+            input
+        };
+        let script = [
+            frame(|i| {
+                i.click = true;
+                i.held = true;
+                i.typed = "hello world".into();
+            }),
+            frame(|i| {
+                i.left = true;
+                i.word = true;
+                i.select = true;
+            }),
+            frame(|i| i.copy = true),
+            frame(|i| i.typed = "there".into()),
+            frame(|i| i.home = true),
+            frame(|i| i.paste = true),
+            frame(|i| i.undo = true),
+            frame(|i| i.undo = true),
+            frame(|i| i.redo = true),
+            frame(|i| {
+                i.select_all = true;
+                i.cut = true;
+            }),
+            frame(|i| i.paste = true),
+            frame(|i| {
+                i.composing = Some(Composition {
+                    text: "\u{306B}\u{307B}".into(),
+                    caret: 6,
+                });
+            }),
+            frame(|i| {
+                i.composing = Some(Composition {
+                    text: "\u{65E5}\u{672C}".into(),
+                    caret: 3,
+                });
+            }),
+            frame(|i| i.typed = "\u{65E5}\u{672C}".into()),
+            frame(|i| i.left = true),
+            frame(|i| i.delete = true),
+            frame(|i| i.erase = true),
+            frame(|i| {
+                i.right = true;
+                i.select = true;
+            }),
+        ];
+        let mut log = String::new();
+        for (number, input) in script.into_iter().enumerate() {
+            ui.begin_with(input, false);
+            let changed = ui.text_field(
+                ctx,
+                Rect::new(40.0, 20.0, 400.0, 36.0),
+                "Name",
+                &mut text,
+                24,
+            );
+            let ime = ui
+                .ime_area
+                .map_or(-1, |area| (area.x * 100.0).round() as i32);
+            log += &format!(
+                "{number}:{text}|{}|{}|{}|{}|{}|{ime};",
+                ui.edit.caret,
+                ui.edit.anchor,
+                ui.clipboard,
+                i32::from(ui.copied),
+                i32::from(changed),
+            );
+        }
+        self.log = AString::from(log.as_str());
+    }
+}
+
+impl Behaviour for Typist {}
 
 /// The widget kit (Phase 59f) through a scripted run: every widget, driven by the same 18
 /// frames of input, logging what each did. `CppMenus` in the C++ probe runs the same script;

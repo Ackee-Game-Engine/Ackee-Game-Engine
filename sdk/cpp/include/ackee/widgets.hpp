@@ -11,6 +11,15 @@
 // Left and Right step a cycler, a slider or a toggle; Q and E or the bumpers switch tabs. While
 // a text field has the focus, letters are text and only the arrows, Tab and Enter move.
 //
+// A focused text field edits as a desktop one does (Phase 70d): Left and Right move the caret (a
+// word at a time with Ctrl), Shift selects, Ctrl+A selects everything, Ctrl+C, Ctrl+X and Ctrl+V
+// copy, cut and paste through the kit's clipboard (`Widgets::clipboard`), Ctrl+Z and Ctrl+Y undo
+// and redo inside the field, typing replaces the selection, and what an IME is composing is
+// drawn in place, underlined, with `Widgets::ime_area` saying where its candidate window goes.
+// Home, End and Delete, the system clipboard and the IME's composition reach a module through
+// calls the ABI does not have yet; until it does, `Widgets::begin_with` takes them from the
+// caller.
+//
 // Each widget also tells a screen reader what it is (ABI 1.49's `ui_accessible`): its role, its
 // label with its value (`Volume: 80%`, `Invert Y: on`) and whether it has the focus.
 //
@@ -51,6 +60,13 @@ struct Theme {
     float row = 36.0f;
 };
 
+/// What an IME is composing in a text field, not yet committed (Phase 70d): the text and the
+/// IME's caret in it, in bytes. What it commits arrives as typed text.
+struct Composition {
+    std::string text;
+    std::size_t caret = 0;
+};
+
 /// One frame's input to the kit: what `WidgetInput::read` gathers from the engine, or what a
 /// scripted run supplies to `Widgets::begin_with`.
 struct WidgetInput {
@@ -68,6 +84,24 @@ struct WidgetInput {
     bool next_tab = false;
     std::string typed;
     bool erase = false;
+    /// Delete: the character after the caret, or the selection (Phase 70d).
+    bool delete_ = false;
+    /// Home and End: the caret to the start or the end of the text.
+    bool home = false;
+    bool end = false;
+    /// Ctrl held: Left and Right move a word at a time.
+    bool word = false;
+    /// Shift held: the caret's moves select.
+    bool select = false;
+    /// Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z and Ctrl+Y.
+    bool select_all = false;
+    bool copy = false;
+    bool cut = false;
+    bool paste = false;
+    bool undo = false;
+    bool redo = false;
+    /// What the IME is composing and has not committed, drawn in place at the caret.
+    std::optional<Composition> composing;
 
     /// This frame's mouse, keyboard and the player's pad. With `typing` letters and Space are
     /// text, not movement, and the typed text is read.
@@ -94,7 +128,199 @@ inline std::vector<std::pair<char32_t, std::string_view>> scalars(std::string_vi
 }
 /// Rust's `char::is_control`: the C0 and C1 controls and DEL.
 constexpr bool is_control(char32_t c) { return c < 0x20 || (c >= 0x7F && c <= 0x9F); }
+
+/// Whether byte `at` of UTF-8 text continues a character rather than starting one.
+inline bool continues(std::string_view text, std::size_t at) {
+    return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80;
+}
+
+/// The byte offset of the character before `at` (`at` itself at the start).
+inline std::size_t previous_char(std::string_view text, std::size_t at) {
+    if (at == 0) {
+        return 0;
+    }
+    --at;
+    while (at > 0 && continues(text, at)) {
+        --at;
+    }
+    return at;
+}
+
+/// The byte offset of the character after `at` (`at` itself at the end).
+inline std::size_t next_char(std::string_view text, std::size_t at) {
+    if (at >= text.size()) {
+        return at;
+    }
+    ++at;
+    while (at < text.size() && continues(text, at)) {
+        ++at;
+    }
+    return at;
+}
+
+/// Ctrl+Left: back over spaces, then over the word before them.
+inline std::size_t previous_word(std::string_view text, std::size_t at) {
+    while (at > 0 && text[at - 1] == ' ') {
+        --at;
+    }
+    while (at > 0 && text[at - 1] != ' ') {
+        at = previous_char(text, at);
+    }
+    return at;
+}
+
+/// Ctrl+Right: over the word, then over the spaces after it.
+inline std::size_t next_word(std::string_view text, std::size_t at) {
+    while (at < text.size() && text[at] != ' ') {
+        at = next_char(text, at);
+    }
+    while (at < text.size() && text[at] == ' ') {
+        ++at;
+    }
+    return at;
+}
 } // namespace detail
+
+/// The focused text field's editing state (Phase 70d): which field, the caret and the other end
+/// of the selection in bytes into its text, and what undo and redo restore. The Rust SDK's
+/// `TextEdit`, line for line.
+class TextEdit {
+public:
+    /// The field's widget index, while one has the focus.
+    std::optional<std::size_t> field;
+    std::size_t caret = 0;
+    /// The selection runs from here to the caret; no selection where they meet.
+    std::size_t anchor = 0;
+
+    /// The selection, start before end.
+    [[nodiscard]] std::pair<std::size_t, std::size_t> selection() const {
+        return {std::min(caret, anchor), std::max(caret, anchor)};
+    }
+
+    /// One frame of `input` on the field's `text`; true when the text changed.
+    bool apply(std::string& text, const WidgetInput& input, std::string& clipboard, bool& copied,
+               std::size_t max_chars) {
+        // The game may have changed the text since: the caret stays inside it.
+        const auto fit = [&](std::size_t at) {
+            at = std::min(at, text.size());
+            while (detail::continues(text, at)) {
+                --at;
+            }
+            return at;
+        };
+        caret = fit(caret);
+        anchor = fit(anchor);
+        State before{text, caret, anchor};
+        if (input.undo || input.redo) {
+            auto& from = input.undo ? undo_ : redo_;
+            auto& to = input.undo ? redo_ : undo_;
+            if (from.empty()) {
+                return false;
+            }
+            State restored = std::move(from.back());
+            from.pop_back();
+            to.push_back(std::move(before));
+            text = std::move(restored.text);
+            caret = restored.caret;
+            anchor = restored.anchor;
+            return true;
+        }
+        if (input.select_all) {
+            anchor = 0;
+            caret = text.size();
+        }
+        {
+            const auto [start, end] = selection();
+            if ((input.copy || input.cut) && start < end) {
+                clipboard = text.substr(start, end - start);
+                copied = true;
+                if (input.cut) {
+                    replace(text, "", max_chars);
+                }
+            }
+        }
+        std::string insert = input.typed;
+        if (input.paste) {
+            insert += clipboard;
+        }
+        if (!insert.empty()) {
+            replace(text, insert, max_chars);
+        }
+        if (input.erase || input.delete_) {
+            const auto [start, end] = selection();
+            if (start == end) {
+                anchor = input.erase ? detail::previous_char(text, caret) : detail::next_char(text, caret);
+            }
+            replace(text, "", max_chars);
+        }
+        // The caret: a step, a word or to an end, selecting with Shift; without it, a step from a
+        // selection lands at that side of it.
+        const auto [start, end] = selection();
+        std::optional<std::size_t> moved;
+        if (input.home) {
+            moved = 0;
+        } else if (input.end) {
+            moved = text.size();
+        } else if (input.left) {
+            moved = input.word                     ? detail::previous_word(text, caret)
+                    : start < end && !input.select ? start
+                                                   : detail::previous_char(text, caret);
+        } else if (input.right) {
+            moved = input.word                     ? detail::next_word(text, caret)
+                    : start < end && !input.select ? end
+                                                   : detail::next_char(text, caret);
+        }
+        if (moved) {
+            caret = *moved;
+            if (!input.select) {
+                anchor = *moved;
+            }
+        }
+        if (text != before.text) {
+            undo_.push_back(std::move(before));
+            if (undo_.size() > undo_depth) {
+                undo_.erase(undo_.begin());
+            }
+            redo_.clear();
+            return true;
+        }
+        return false;
+    }
+
+private:
+    struct State {
+        std::string text;
+        std::size_t caret;
+        std::size_t anchor;
+    };
+    /// How many edits a field can undo.
+    static constexpr std::size_t undo_depth = 100;
+    std::vector<State> undo_;
+    std::vector<State> redo_;
+
+    /// Replaces the selection with `insert` (as much of it as `max_chars` leaves room for).
+    void replace(std::string& text, std::string_view insert, std::size_t max_chars) {
+        const auto [start, end] = selection();
+        const std::size_t kept =
+            detail::scalars(text).size() - detail::scalars(std::string_view(text).substr(start, end - start)).size();
+        const std::size_t room = max_chars > kept ? max_chars - kept : 0;
+        std::string kept_insert;
+        std::size_t taken = 0;
+        for (const auto& [scalar, bytes] : detail::scalars(insert)) {
+            if (detail::is_control(scalar)) {
+                continue;
+            }
+            if (taken == room) {
+                break;
+            }
+            kept_insert.append(bytes);
+            ++taken;
+        }
+        text.replace(start, end - start, kept_insert);
+        caret = start + kept_insert.size();
+        anchor = caret;
+    }
+};
 
 /// The kit's state between frames: which widget has the focus, and what the last frame drew.
 class Widgets {
@@ -105,6 +331,16 @@ public:
     /// A widget was used this frame (play a click), or the focus moved onto one (a hover).
     bool clicked = false;
     bool hovered = false;
+    /// The focused text field's caret, selection and undo (Phase 70d).
+    TextEdit edit;
+    /// What Ctrl+C and Ctrl+X last copied and Ctrl+V pastes. A game hands it to the system's
+    /// clipboard when `copied` says, and fills it from there before a paste.
+    std::string clipboard;
+    /// Something was copied or cut into `clipboard` this frame.
+    bool copied = false;
+    /// Where the focused text field's caret is, in UI units: where an IME's candidate window goes,
+    /// under the text being composed. Empty while no field has the focus.
+    std::optional<Rect> ime_area;
 
     Widgets() = default;
     explicit Widgets(Theme t) : theme(t) {}
@@ -130,6 +366,8 @@ public:
         last_text_fields_ = std::exchange(text_fields_, {});
         clicked = false;
         hovered = false;
+        copied = false;
+        ime_area.reset();
         if (input.mouse && last_mouse_) {
             const float dx = input.mouse->x - last_mouse_->x;
             const float dy = input.mouse->y - last_mouse_->y;
@@ -377,8 +615,9 @@ public:
         return chosen;
     }
 
-    /// A labelled text field holding `text`, up to `max_chars` characters. True on a frame the
-    /// text changed.
+    /// A labelled text field holding `text`, up to `max_chars` characters. With the focus it
+    /// edits as the header's comment says: the caret, selection, clipboard, undo and the IME's
+    /// composition drawn in place (Phase 70d). True on a frame the text changed.
     bool text_field(Component& c, Rect rect, std::string_view label, std::string& text, std::size_t max_chars) {
         const auto [index, lit, over] = next(rect, true);
         (void)over;
@@ -391,27 +630,48 @@ public:
         c.ui_rect(well, theme.well);
         bool changed = false;
         if (lit) {
-            std::size_t length = detail::scalars(text).size();
-            for (const auto& [scalar, bytes] : detail::scalars(input_.typed)) {
-                if (!detail::is_control(scalar) && length < max_chars) {
-                    text.append(bytes);
-                    ++length;
-                    changed = true;
-                }
+            if (edit.field != index) {
+                // The focus came to this field: the caret at the end, nothing to undo.
+                edit = TextEdit{};
+                edit.field = index;
+                edit.caret = text.size();
+                edit.anchor = text.size();
             }
-            if (input_.erase && !text.empty()) {
-                const auto all = detail::scalars(text);
-                text.resize(text.size() - all.back().second.size());
-                changed = true;
-            }
+            changed = edit.apply(text, input_, clipboard, copied, max_chars);
             input_.typed.clear();
             input_.erase = false;
+        } else if (edit.field == index) {
+            edit = TextEdit{};
         }
         const float size = theme.text_size;
-        c.ui_text(Vec2{well.x + 8.0f, y}, size, text, theme.text, Align::Left);
+        // What the IME is composing goes in at the caret, drawn as part of the text.
+        const std::optional<Composition> composing = lit ? input_.composing : std::nullopt;
+        const std::size_t caret = std::min(edit.caret, text.size());
+        const std::string shown =
+            composing ? text.substr(0, caret) + composing->text + text.substr(caret) : text;
+        const float left = well.x + 8.0f;
+        const auto x = [&](std::size_t at) {
+            return left + c.ui_measure_text(Font::default_font(), size, std::string_view(shown).substr(0, at), 0.0f).x;
+        };
+        if (lit && !composing && edit.caret != edit.anchor) {
+            const auto [start, end] = edit.selection();
+            const float x0 = x(start);
+            const float x1 = x(end);
+            c.ui_rect(Rect{x0, y, x1 - x0, size}, Color::rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35f));
+        }
+        c.ui_text(Vec2{left, y}, size, shown, theme.text, Align::Left);
         if (lit) {
-            const float caret = well.x + 8.0f + text_width(text, size);
-            c.ui_rect(Rect{caret, y, 2.0f, size}, theme.accent);
+            std::size_t at = caret;
+            if (composing) {
+                // Underlined, the caret where the IME has its own.
+                const float x0 = x(caret);
+                const float x1 = x(caret + composing->text.size());
+                c.ui_rect(Rect{x0, y + size, x1 - x0, 2.0f}, theme.accent);
+                at = caret + std::min(composing->caret, composing->text.size());
+            }
+            const float caret_x = x(at);
+            c.ui_rect(Rect{caret_x, y, 2.0f, size}, theme.accent);
+            ime_area = Rect{caret_x, y, 2.0f, size};
         }
         return changed;
     }
@@ -536,6 +796,18 @@ inline WidgetInput WidgetInput::read(const Component& c, bool typing) {
         in.typed = c.input_text();
     }
     in.erase = typing && key(Key::Backspace);
+    const bool control = typing && (c.key_down(Key::ControlLeft) || c.key_down(Key::ControlRight));
+    const bool shift = typing && (c.key_down(Key::ShiftLeft) || c.key_down(Key::ShiftRight));
+    const auto chord = [&](Key k) { return control && key(k); };
+    in.word = control;
+    in.select = shift;
+    in.select_all = chord(Key::A);
+    in.copy = chord(Key::C);
+    in.cut = chord(Key::X);
+    in.paste = chord(Key::V);
+    in.undo = chord(Key::Z);
+    in.redo = chord(Key::Y);
+    // Home, End, Delete and the IME's composition wait for the ABI (Phase 70d).
     return in;
 }
 

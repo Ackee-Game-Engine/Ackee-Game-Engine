@@ -60,6 +60,8 @@ glam.workspace = true
 # shaders on D3D12 without a GPU (or Windows) to hand; and the SPIR-V one, so it can check that
 # a device made with opacity micromaps is given ray-query modules of its own.
 naga = { workspace = true, features = ["hlsl-out", "spv-out"] }
+# `tests/gpu_breadcrumbs.rs` reads the crash report a lost device leaves (Phase 85e).
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -5958,10 +5958,7 @@ impl Renderer {
                 morph_weight_capacity: 1,
                 // Off draws every skinned mesh through the vertex shader, which is what the
                 // Downlevel tier does and what the two paths are compared against.
-                gpu_skinning: !matches!(
-                    std::env::var("ACKEE_GPU_SKINNING").as_deref(),
-                    Ok("off" | "0")
-                ),
+                gpu_skinning: !ackee_core::cvar::forced_off("r.gpu_skinning"),
                 ray_scene,
                 meshlets,
                 virtual_geometry,
@@ -9245,6 +9242,16 @@ impl Renderer {
 
     pub fn device(&self) -> &wgpu::Device {
         &self.assets.device
+    }
+
+    /// Tells the renderer its device was lost, as wgpu's device-lost callback does (Phase 85e's
+    /// test of the crash report a removed D3D12 device leaves, where wgpu does not call back
+    /// in time).
+    #[doc(hidden)]
+    pub fn report_device_lost_for_test(&self, message: &str) {
+        self.assets
+            .health
+            .device_lost(wgpu::DeviceLostReason::Unknown, message);
     }
 
     pub fn queue(&self) -> &wgpu::Queue {
@@ -23109,7 +23116,7 @@ pub(crate) fn parallel_pipelines() -> bool {
     match PARALLEL_PIPELINES.load(std::sync::atomic::Ordering::Relaxed) {
         1 => false,
         2 => true,
-        _ => !std::env::var("ACKEE_PARALLEL_PIPELINES").is_ok_and(|value| value == "off"),
+        _ => !ackee_core::cvar::forced_off("r.parallel_pipelines"),
     }
 }
 

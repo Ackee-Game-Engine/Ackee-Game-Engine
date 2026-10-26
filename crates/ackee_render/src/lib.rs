@@ -42,6 +42,7 @@ pub mod foliage;
 mod frame_generation;
 mod frame_meshes;
 mod geometry;
+pub mod gpu_breadcrumbs;
 mod gpu_scene;
 mod gpu_timing;
 pub mod grading;

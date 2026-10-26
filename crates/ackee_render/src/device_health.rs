@@ -34,13 +34,18 @@ pub(crate) struct DeviceHealth {
     /// The error messages a release build has logged already, so one that recurs every frame
     /// is reported once.
     reported: Mutex<HashSet<String>>,
+    /// The GPU's breadcrumbs, read into the crash report when the device is lost (Phase 85e).
+    breadcrumbs: crate::gpu_breadcrumbs::Reader,
 }
 
 impl DeviceHealth {
     /// Installs the device's lost and uncaptured-error callbacks and returns what they report
     /// into. Called once per device; renderers that share a device share its health.
     pub(crate) fn watch(device: &wgpu::Device) -> Arc<Self> {
-        let health = Arc::new(Self::default());
+        let health = Arc::new(Self {
+            breadcrumbs: crate::gpu_breadcrumbs::Reader::of(device),
+            ..Self::default()
+        });
         let on_lost = Arc::clone(&health);
         device.set_device_lost_callback(move |reason, message| {
             on_lost.device_lost(reason, &message);
@@ -58,7 +63,7 @@ impl DeviceHealth {
         }
     }
 
-    fn device_lost(&self, reason: wgpu::DeviceLostReason, message: &str) {
+    pub(crate) fn device_lost(&self, reason: wgpu::DeviceLostReason, message: &str) {
         // A device dropped on purpose (a renderer shutting down) is not a failure.
         if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
             tracing::debug!(message, "the GPU device was destroyed");
@@ -98,7 +103,10 @@ impl DeviceHealth {
         let mut lost = lock(&self.lost);
         if lost.is_none() {
             // A report on disk where the game set crash reports up (Phase 29); nothing
-            // otherwise.
+            // otherwise. With the GPU's breadcrumbs in it where DRED recorded them (85e).
+            if let Some(breadcrumbs) = self.breadcrumbs.read() {
+                ackee_report::set_gpu_breadcrumbs(Some(breadcrumbs));
+            }
             ackee_report::write_report(ackee_report::ReportKind::DeviceLost, Some(&why));
             *lost = Some(why);
         }

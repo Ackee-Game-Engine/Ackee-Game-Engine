@@ -6,7 +6,7 @@
 #   bash tools/blender_art/market/import.sh [path/to/ackee]
 #
 # Run from the repository root after `build.py` has written tools/blender_art/market/export.
-# The props there are hundreds of (the lanterns, the crates and the produce) take the sample's
+# The props the square has hundreds of (the lanterns, the crates and the produce) take the sample's
 # own `market_prop` preset (samples/lights_assets/import_presets), which adds two generated
 # levels of detail; the rest take Blender's glTF as it comes (`blender_gltf`).
 set -euo pipefail

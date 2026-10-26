@@ -6,6 +6,7 @@
     unsafe_code,
     reason = "the native crash test writes through a null pointer on purpose"
 )]
+#[inline(never)]
 pub fn crash_for_test(kind: &str) -> Result<std::convert::Infallible, String> {
     match kind {
         "panic" => panic!("a crash test asked for with --crash-test panic"),

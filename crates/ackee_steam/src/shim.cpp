@@ -1,4 +1,5 @@
-// The Steamworks half of ackee_steam (Phase 44b and 44c, ADR 0082; DLC, ADR 0103). Compiled by
+// The Steamworks half of ackee_steam (Phase 44b and 44c, ADR 0082; DLC, ADR 0103; interface 4,
+// Phase 69: restarting through Steam, leaderboard downloads, lobby search and auth tickets). Compiled by
 // build.rs only when STEAMWORKS_SDK names Valve's SDK; src/lib.rs re-exports each function under
 // the name include/ackee_steam.h documents. Every function runs on the game's main thread.
 //
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <vector>
 #include <set>
 #include <string>
 #include <thread>
@@ -149,6 +151,11 @@ public:
             upload(found->m_hSteamLeaderboard, score->second);
             pending_scores.erase(score);
         }
+        auto request = pending_downloads.find(name);
+        if (request != pending_downloads.end()) {
+            download(found->m_hSteamLeaderboard, name, request->second);
+            pending_downloads.erase(request);
+        }
     }
 
     static void upload(SteamLeaderboard_t board, int64_t score) {
@@ -171,8 +178,78 @@ public:
     CCallResult<Callbacks, LobbyCreated_t> lobby_created;
     CCallResult<Callbacks, LobbyEnter_t> lobby_entered;
 
+    // ----- Interface 4 (Phase 69b) -----------------------------------------------------------
+
+    // Leaderboard rows as last downloaded, by board; a board asked for again is absent until its
+    // new rows arrive.
+    struct Row {
+        int32 rank;
+        int64_t score;
+        std::string name;
+    };
+    std::map<std::string, std::vector<Row>> downloads;
+    struct Request {
+        ELeaderboardDataRequest kind;
+        int start;
+        int end;
+    };
+    std::map<std::string, Request> pending_downloads;
+
+    // Looks a board up without making it: a download never creates a board.
+    void find_board_only(const std::string& name) {
+        const SteamAPICall_t call = SteamUserStats()->FindLeaderboard(name.c_str());
+        board_calls[name].Set(call, this, &Callbacks::on_board_found);
+    }
+
+    void download(SteamLeaderboard_t board, const std::string& name, const Request& request) {
+        const SteamAPICall_t call =
+            SteamUserStats()->DownloadLeaderboardEntries(board, request.kind, request.start, request.end);
+        download_calls[name].Set(call, this, &Callbacks::on_scores_downloaded);
+    }
+
+    void on_scores_downloaded(LeaderboardScoresDownloaded_t* done, bool failure) {
+        if (failure) {
+            return;
+        }
+        const std::string name = SteamUserStats()->GetLeaderboardName(done->m_hSteamLeaderboard);
+        std::vector<Row> rows;
+        for (int i = 0; i < done->m_cEntryCount; ++i) {
+            LeaderboardEntry_t entry{};
+            if (SteamUserStats()->GetDownloadedLeaderboardEntry(done->m_hSteamLeaderboardEntries, i, &entry, nullptr, 0)) {
+                rows.push_back(Row{entry.m_nGlobalRank, entry.m_nScore,
+                                   SteamFriends()->GetFriendPersonaName(entry.m_steamIDUser)});
+            }
+        }
+        downloads[name] = std::move(rows);
+    }
+
+    // The last lobby search's answer.
+    bool search_answered = false;
+    int32_t search_found = -1;
+    void on_lobby_list(LobbyMatchList_t* list, bool failure) {
+        search_answered = true;
+        search_found = failure ? -1 : int32_t(list->m_nLobbiesMatching);
+    }
+    CCallResult<Callbacks, LobbyMatchList_t> lobby_list;
+
+    // Auth tickets (Phase 69c): this player's, once Steam has them ready, and the checks of other
+    // players' tickets this game asked for (-1 while Steam has not answered).
+    std::map<HAuthTicket, EResult> ticket_ready;
+    std::vector<HAuthTicket> tickets;
+    std::map<uint64, int32_t> auth_results;
+    STEAM_CALLBACK(Callbacks, on_ticket_ready, GetAuthSessionTicketResponse_t) {
+        ticket_ready[pParam->m_hAuthTicket] = pParam->m_eResult;
+    }
+    STEAM_CALLBACK(Callbacks, on_ticket_checked, ValidateAuthTicketResponse_t) {
+        const uint64 user = pParam->m_SteamID.ConvertToUint64();
+        if (auth_results.count(user) != 0) {
+            auth_results[user] = int32_t(pParam->m_eAuthSessionResponse);
+        }
+    }
+
 private:
     std::map<std::string, CCallResult<Callbacks, LeaderboardFindResult_t>> board_calls;
+    std::map<std::string, CCallResult<Callbacks, LeaderboardScoresDownloaded_t>> download_calls;
 };
 
 Callbacks* g_callbacks = nullptr;
@@ -181,7 +258,7 @@ Callbacks* g_callbacks = nullptr;
 
 extern "C" {
 
-uint32_t ackee_steam_impl_interface(void) { return 3; }
+uint32_t ackee_steam_impl_interface(void) { return 4; }
 
 }  // extern "C"
 
@@ -221,6 +298,17 @@ bool load_steam_api(std::string& why) {
 }  // namespace
 
 extern "C" {
+
+int32_t ackee_steam_impl_restart_app_if_necessary(uint32_t app_id) {
+#ifdef _WIN32
+    std::string missing;
+    if (!load_steam_api(missing)) {
+        // Without Valve's library there is no Steam to restart through; init says why.
+        return 0;
+    }
+#endif
+    return SteamAPI_RestartAppIfNecessary(app_id) ? 1 : 0;
+}
 
 int32_t ackee_steam_impl_init(uint32_t app_id, char* error, size_t error_len) {
     // A game started outside Steam (a developer's run, a test) names its app here rather than in
@@ -264,6 +352,16 @@ int32_t ackee_steam_impl_init(uint32_t app_id, char* error, size_t error_len) {
 }
 
 void ackee_steam_impl_shutdown(void) {
+    if (g_callbacks != nullptr) {
+        // Tickets this player handed out stop working, and the checks of others end.
+        for (const HAuthTicket ticket : g_callbacks->tickets) {
+            SteamUser()->CancelAuthTicket(ticket);
+        }
+        for (const auto& [user, result] : g_callbacks->auth_results) {
+            (void)result;
+            SteamUser()->EndAuthSession(CSteamID(user));
+        }
+    }
     delete g_callbacks;
     g_callbacks = nullptr;
     SteamAPI_Shutdown();
@@ -555,6 +653,202 @@ uint64_t ackee_steam_impl_self_id(void) { return SteamUser()->GetSteamID().Conve
 uint64_t ackee_steam_impl_lobby_owner_id(void) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
     return lobby == 0 ? 0 : SteamMatchmaking()->GetLobbyOwner(CSteamID(lobby)).ConvertToUint64();
+}
+
+}  // extern "C"
+
+// ----- Interface 4 (Phase 69b and 69c) ---------------------------------------------------
+
+namespace {
+
+ELeaderboardDataRequest request_kind(int32_t range) {
+    switch (range) {
+    case 1:
+        return k_ELeaderboardDataRequestGlobalAroundUser;
+    case 2:
+        return k_ELeaderboardDataRequestFriends;
+    default:
+        return k_ELeaderboardDataRequestGlobal;
+    }
+}
+
+const std::vector<Callbacks::Row>* downloaded(const char* board) {
+    if (g_callbacks == nullptr) {
+        return nullptr;
+    }
+    const auto found = g_callbacks->downloads.find(board);
+    return found == g_callbacks->downloads.end() ? nullptr : &found->second;
+}
+
+ELobbyComparison comparison(int32_t code) {
+    switch (code) {
+    case -2:
+        return k_ELobbyComparisonEqualToOrLessThan;
+    case -1:
+        return k_ELobbyComparisonLessThan;
+    case 1:
+        return k_ELobbyComparisonGreaterThan;
+    case 2:
+        return k_ELobbyComparisonEqualToOrGreaterThan;
+    case 3:
+        return k_ELobbyComparisonNotEqual;
+    default:
+        return k_ELobbyComparisonEqual;
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t ackee_steam_impl_leaderboard_request(const char* board, int32_t range, int32_t start, int32_t end) {
+    if (g_callbacks == nullptr) {
+        return 0;
+    }
+    const std::string name(board);
+    const Callbacks::Request request{request_kind(range), int(start), int(end)};
+    g_callbacks->downloads.erase(name);
+    auto found = g_callbacks->boards.find(name);
+    if (found != g_callbacks->boards.end()) {
+        g_callbacks->download(found->second, name, request);
+        return 1;
+    }
+    const bool asking = g_callbacks->pending_downloads.count(name) != 0;
+    g_callbacks->pending_downloads[name] = request;
+    if (!asking) {
+        g_callbacks->find_board_only(name);
+    }
+    return 1;
+}
+
+int32_t ackee_steam_impl_leaderboard_count(const char* board) {
+    const auto* rows = downloaded(board);
+    return rows == nullptr ? -1 : int32_t(rows->size());
+}
+
+size_t ackee_steam_impl_leaderboard_entry(const char* board, uint32_t index, int32_t* rank, int64_t* score, char* name,
+                                          size_t len) {
+    const auto* rows = downloaded(board);
+    if (rows == nullptr || index >= rows->size()) {
+        return copy_out("", name, len);
+    }
+    const Callbacks::Row& row = (*rows)[index];
+    *rank = row.rank;
+    *score = row.score;
+    return copy_out(row.name, name, len);
+}
+
+void ackee_steam_impl_lobby_filter_text(const char* key, const char* value, int32_t comparison_code) {
+    SteamMatchmaking()->AddRequestLobbyListStringFilter(key, value, comparison(comparison_code));
+}
+
+void ackee_steam_impl_lobby_filter_number(const char* key, int64_t value, int32_t comparison_code) {
+    const int clamped = value > INT32_MAX ? INT32_MAX : (value < INT32_MIN ? INT32_MIN : int(value));
+    SteamMatchmaking()->AddRequestLobbyListNumericalFilter(key, clamped, comparison(comparison_code));
+}
+
+void ackee_steam_impl_lobby_filter_slots(uint32_t slots) {
+    SteamMatchmaking()->AddRequestLobbyListFilterSlotsAvailable(int(slots));
+}
+
+void ackee_steam_impl_lobby_filter_distance(int32_t distance) {
+    const ELobbyDistanceFilter filter = distance <= 0   ? k_ELobbyDistanceFilterClose
+                                        : distance == 1 ? k_ELobbyDistanceFilterDefault
+                                        : distance == 2 ? k_ELobbyDistanceFilterFar
+                                                        : k_ELobbyDistanceFilterWorldwide;
+    SteamMatchmaking()->AddRequestLobbyListDistanceFilter(filter);
+}
+
+void ackee_steam_impl_lobby_filter_count(uint32_t count) {
+    SteamMatchmaking()->AddRequestLobbyListResultCountFilter(int(count));
+}
+
+int32_t ackee_steam_impl_lobby_search(void) {
+    if (g_callbacks == nullptr) {
+        return -1;
+    }
+    g_callbacks->search_answered = false;
+    g_callbacks->search_found = -1;
+    const SteamAPICall_t call = SteamMatchmaking()->RequestLobbyList();
+    g_callbacks->lobby_list.Set(call, g_callbacks, &Callbacks::on_lobby_list);
+    if (!wait_for([] { return g_callbacks->search_answered; })) {
+        return -1;
+    }
+    return g_callbacks->search_found;
+}
+
+uint64_t ackee_steam_impl_lobby_result(uint32_t index) {
+    return SteamMatchmaking()->GetLobbyByIndex(int(index)).ConvertToUint64();
+}
+
+uint32_t ackee_steam_impl_lobby_result_members(uint64_t lobby) {
+    return uint32_t(SteamMatchmaking()->GetNumLobbyMembers(CSteamID(lobby)));
+}
+
+uint32_t ackee_steam_impl_lobby_result_max(uint64_t lobby) {
+    return uint32_t(SteamMatchmaking()->GetLobbyMemberLimit(CSteamID(lobby)));
+}
+
+uint32_t ackee_steam_impl_lobby_result_data_count(uint64_t lobby) {
+    const int count = SteamMatchmaking()->GetLobbyDataCount(CSteamID(lobby));
+    return count < 0 ? 0 : uint32_t(count);
+}
+
+int32_t ackee_steam_impl_lobby_result_data(uint64_t lobby, uint32_t index, char* key, size_t key_len, char* value,
+                                           size_t value_len) {
+    // Steam's own limits on a key and a value.
+    char k[k_nMaxLobbyKeyLength] = {};
+    char v[k_cubChatMetadataMax] = {};
+    if (!SteamMatchmaking()->GetLobbyDataByIndex(CSteamID(lobby), int(index), k, int(sizeof k), v, int(sizeof v))) {
+        return 0;
+    }
+    copy_out(k, key, key_len);
+    copy_out(v, value, value_len);
+    return 1;
+}
+
+size_t ackee_steam_impl_auth_ticket(uint8_t* out, size_t len) {
+    if (g_callbacks == nullptr || len > size_t(INT32_MAX)) {
+        return 0;
+    }
+    uint32 size = 0;
+    const HAuthTicket ticket = SteamUser()->GetAuthSessionTicket(out, int(len), &size, nullptr);
+    if (ticket == k_HAuthTicketInvalid) {
+        return 0;
+    }
+    g_callbacks->tickets.push_back(ticket);
+    // A ticket is good once Steam says it is ready.
+    if (!wait_for([ticket] { return g_callbacks->ticket_ready.count(ticket) != 0; }) ||
+        g_callbacks->ticket_ready[ticket] != k_EResultOK) {
+        return 0;
+    }
+    return size_t(size);
+}
+
+int32_t ackee_steam_impl_auth_begin(uint64_t user, const uint8_t* ticket, size_t len) {
+    if (g_callbacks == nullptr || len > size_t(INT32_MAX)) {
+        return int32_t(k_EBeginAuthSessionResultInvalidTicket);
+    }
+    const EBeginAuthSessionResult result = SteamUser()->BeginAuthSession(ticket, int(len), CSteamID(user));
+    if (result == k_EBeginAuthSessionResultOK) {
+        g_callbacks->auth_results[user] = -1;
+    }
+    return int32_t(result);
+}
+
+int32_t ackee_steam_impl_auth_poll(uint64_t user) {
+    if (g_callbacks == nullptr) {
+        return int32_t(k_EAuthSessionResponseAuthTicketInvalid);
+    }
+    const auto found = g_callbacks->auth_results.find(user);
+    return found == g_callbacks->auth_results.end() ? int32_t(k_EAuthSessionResponseAuthTicketInvalid)
+                                                    : found->second;
+}
+
+void ackee_steam_impl_auth_end(uint64_t user) {
+    if (g_callbacks != nullptr && g_callbacks->auth_results.erase(user) != 0) {
+        SteamUser()->EndAuthSession(CSteamID(user));
+    }
 }
 
 }  // extern "C"

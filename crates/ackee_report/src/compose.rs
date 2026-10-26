@@ -44,6 +44,7 @@ pub(crate) fn compose(
                 run.game
             },
             version: run.game_version,
+            build: run.build,
         },
         engine: EngineInfo {
             version: crate::ENGINE_VERSION.to_owned(),

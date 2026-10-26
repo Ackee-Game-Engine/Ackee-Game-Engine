@@ -44,6 +44,10 @@ pub const MIGRATION: u8 = 18;
 /// Connections of a destructible the server broke: its network id, then their indices
 /// (reliable ordered, Phase 62b).
 pub const FRACTURE: u8 = 19;
+/// A connect token the host signed for a client's checked auth ticket, which the client says
+/// hello again with (reliable ordered, Phase 69c). 21: Phase 55c's [`SNAPSHOT_FAR`] took 20
+/// first.
+pub const ISSUED: u8 = 21;
 /// The most connections one fracture message names; more go in several.
 pub const MAX_FRACTURE_CONNECTIONS: usize = 512;
 /// Replicated state for one tick in a session whose world origin has moved (Phase 55c): a
@@ -61,11 +65,11 @@ pub fn kind(bytes: &[u8]) -> Option<u8> {
 /// never send. A server treats anything else as misbehavior.
 ///
 /// Every limit sits well above the largest message a correct client makes: a hello is
-/// 21 bytes, an acknowledgement at most 11, an input message with the most actions and axes
+/// at most 1,073 bytes (with a store's auth ticket of [`crate::auth::MAX_TICKET_BYTES`]), an acknowledgement at most 11, an input message with the most actions and axes
 /// an input map may have under 800, and an RPC at most [`crate::rpc::MAX_RPC_BYTES`].
 pub fn max_from_client(kind: u8) -> Option<usize> {
     match kind {
-        HELLO => Some(64),
+        HELLO => Some(1200),
         ACK => Some(32),
         INPUT => Some(1024),
         RPC => Some(crate::rpc::MAX_RPC_BYTES),
@@ -87,6 +91,7 @@ pub fn max_from_client(kind: u8) -> Option<usize> {
 pub fn max_from_server(kind: u8) -> Option<usize> {
     match kind {
         WELCOME | REFUSED => Some(64),
+        ISSUED => Some(1 + crate::auth::TOKEN_BYTES),
         SPAWN | SNAPSHOT | SNAPSHOT_FAR => Some(crate::MAX_MESSAGE_BYTES),
         DESPAWN | OWNER | INPUT_ACK => Some(64),
         RPC => Some(crate::rpc::MAX_RPC_BYTES),
@@ -141,6 +146,7 @@ mod tests {
             MIGRATION,
             FRACTURE,
             SNAPSHOT_FAR,
+            ISSUED,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }

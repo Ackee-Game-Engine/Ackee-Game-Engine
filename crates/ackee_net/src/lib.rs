@@ -25,9 +25,12 @@
 //!   limit a server holds clients to.
 //! - [`fuzzing`]: every decoder a peer's bytes reach, as fuzz targets with valid seeds and a
 //!   mutation engine.
+//! - [`auth`]: connect tokens, which a server reachable from a network asks for before it
+//!   admits a client (Phase 69c).
 //! - [`interpolation`]: per-entity pose buffers and the remote clock a client shows other
 //!   entities from, a little in the past, smoothly; [`Teleported`] marks a snap.
 
+pub mod auth;
 pub mod config;
 pub mod fuzzing;
 pub mod ids;
@@ -44,6 +47,7 @@ pub mod snapshot;
 pub mod transport;
 pub mod wire;
 
+pub use auth::{Credential, JoinToken, TicketCheck, TicketState, TokenError, TokenGate, TokenKey};
 pub use config::NetConfig;
 pub use ids::{
     ALLOCATED_IDS_START, LOCAL_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids,
@@ -61,8 +65,8 @@ pub use replicated::{Owner, Predict, Relevancy, Replicated, SpawnOwner};
 pub use role::{LocalClient, NetRole};
 pub use rpc::{RateLimiter, RpcCall, RpcDesc, RpcError, RpcKind, RpcSchema, RpcStats};
 pub use session::{
-    ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION, Refusal,
-    Rejoin, SessionEvent, token_hash,
+    Admission, ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION,
+    Refusal, Rejoin, SessionEvent, TICKET_TIMEOUT, token_hash,
 };
 pub use snapshot::{
     Despawn, FieldChange, OriginStamp, ReplicatedEntity, SnapshotClient, SnapshotError,

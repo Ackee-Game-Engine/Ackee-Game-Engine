@@ -24,6 +24,11 @@
 //!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
 //!              [--connect host:port]   (join a server started with ackee_server or --listen)
 //!              [--listen addr:port]    (host the game: a listen server with a local player)
+//!              [--token TOKEN]         (with --connect: the connect token a backend or the
+//!                                       host gave; otherwise Steam's auth ticket, if any)
+//!              [--token-key FILE]...   (with --listen: also take tokens signed with this key)
+//!              [--audience N]          (with --listen: the server's name in tokens, in hex)
+//!              [--insecure]            (with --listen: let anyone join, for a LAN; logged)
 //!              [--locale TAG | -language STEAM_NAME]   (the string tables' locale; Steam
 //!                                       passes `-language <name>` when the player chose one)
 //!
@@ -67,7 +72,7 @@ const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]..
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
-                     [--connect host:port | --listen addr:port]
+                     [--connect host:port [--token TOKEN] | --listen addr:port [--token-key FILE]... [--audience HEX] [--insecure]]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
@@ -78,6 +83,8 @@ struct Args {
     packaged: bool,
     /// `--crash-dsn`: where crash reports are sent, with the player's consent (Phase 29c).
     crash_dsn: Option<String>,
+    /// `--build-id`, or `game.toml`'s `build_id`: stamped into crash reports (Phase 69d).
+    build_id: Option<String>,
     /// `--telemetry-endpoint`: where opt-in telemetry is sent (Phase 29d).
     telemetry_endpoint: Option<String>,
     /// `--game-asks-consent`: the game asks for consent in its own screens, so the engine's
@@ -177,6 +184,14 @@ struct Args {
     connect: Option<String>,
     /// Host a listen server here.
     listen: Option<std::net::SocketAddr>,
+    /// `--token`: the connect token to join with (Phase 69c).
+    token: Option<String>,
+    /// `--token-key`: backends' keys whose tokens a listen server takes.
+    token_keys: Vec<PathBuf>,
+    /// `--audience`: what a listen server is called in tokens.
+    audience: Option<u64>,
+    /// `--insecure`: a listen server that lets anyone in.
+    insecure: bool,
     /// The project's `[ui]` (from `--project`, or `game.toml`'s): its fallback fonts.
     ui: Option<ackee_project::UiSection>,
     /// The project's `[debug]` (from `--project`, or `game.toml`'s): gameplay's debug lines and
@@ -235,6 +250,7 @@ fn parse_args() -> Result<Args, String> {
             "--simulate" => args.simulate = true,
             "--crash-test" => args.crash_test = Some(value("--crash-test")?),
             "--crash-dsn" => args.crash_dsn = Some(value("--crash-dsn")?),
+            "--build-id" => args.build_id = Some(value("--build-id")?),
             "--game-asks-consent" => args.game_asks_consent = true,
             "--telemetry-endpoint" => {
                 args.telemetry_endpoint = Some(value("--telemetry-endpoint")?);
@@ -351,6 +367,22 @@ fn parse_args() -> Result<Args, String> {
                     format!("--listen expects an address like 0.0.0.0:7777, got `{text}`")
                 })?);
             }
+            "--token" => args.token = Some(value("--token")?),
+            "--token-key" => args.token_keys.push(PathBuf::from(value("--token-key")?)),
+            "--audience" => {
+                let text = value("--audience")?;
+                args.audience = Some(
+                    u64::from_str_radix(text.trim_start_matches("0x"), 16)
+                        .ok()
+                        .filter(|&n| n != 0)
+                        .ok_or_else(|| {
+                            format!(
+                                "--audience expects a non-zero hexadecimal number, got `{text}`"
+                            )
+                        })?,
+                );
+            }
+            "--insecure" => args.insecure = true,
             "--require-deterministic" => args.require_deterministic = true,
             "--build-features" => args.build_features = true,
             // The locale the string tables use: a tag, or the language name Steam passes
@@ -428,6 +460,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.packaged = true;
     if args.crash_dsn.is_none() {
         args.crash_dsn.clone_from(&config.game.crash_dsn);
+    }
+    if args.build_id.is_none() {
+        args.build_id.clone_from(&config.game.build_id);
     }
     if args.telemetry_endpoint.is_none() {
         args.telemetry_endpoint
@@ -935,6 +970,55 @@ fn close_on_escape(world: &mut World) {
     }
 }
 
+/// What `--token`, `--token-key`, `--audience` and `--insecure` make (Phase 69c): the
+/// credential a client joins with and whom a listen server lets in.
+fn net_security(
+    args: &Args,
+) -> Result<
+    (
+        Option<ackee_engine::netplay::NetCredential>,
+        Option<ackee_engine::netplay::NetSecurity>,
+    ),
+    String,
+> {
+    use ackee_engine::net::{Credential, JoinToken, TokenKey};
+    use ackee_engine::netplay::{NetCredential, NetSecurity};
+    let listening = args.listen.is_some();
+    if !listening && (args.insecure || !args.token_keys.is_empty() || args.audience.is_some()) {
+        return Err("--insecure, --token-key and --audience are for --listen".into());
+    }
+    if args.token.is_some() && args.connect.is_none() {
+        return Err("--token is for --connect".into());
+    }
+    if args.insecure && (!args.token_keys.is_empty() || args.audience.is_some()) {
+        return Err(
+            "an --insecure server takes no tokens: leave out --token-key and --audience".into(),
+        );
+    }
+    let credential = args
+        .token
+        .as_deref()
+        .map(|text| {
+            JoinToken::from_text(text)
+                .map(|token| NetCredential(Credential::Token(token)))
+                .map_err(|e| format!("--token: {e}"))
+        })
+        .transpose()?;
+    let security = match (listening, args.insecure) {
+        (false, _) => None,
+        (true, true) => Some(NetSecurity::Insecure),
+        (true, false) => Some(NetSecurity::Tokens {
+            keys: args
+                .token_keys
+                .iter()
+                .map(|path| TokenKey::read_file(path))
+                .collect::<Result<_, _>>()?,
+            audience: args.audience,
+        }),
+    };
+    Ok((credential, security))
+}
+
 fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     let mut args = parse_args()?;
     ackee_engine::core::profile::name_thread("main");
@@ -965,6 +1049,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if args.connect.is_some() && args.listen.is_some() {
         return Err("--connect and --listen can't be used together".into());
     }
+    let (credential, security) = net_security(&args)?;
     // Both only mean anything for an offscreen render. A screenshot is one; so is a capture,
     // which is the same loop keeping every frame -- and `ackee render` passes `--headless-size`
     // with `--capture` and nothing else, so leaving a capture out here made that command
@@ -1093,6 +1178,32 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // The store's services (Phase 44b): Steam for a game with an app id, where the shim
             // and Steam are there, and never in a headless run, whose report must not depend on
             // whose machine it ran on.
+            // A release build started outside Steam asks Steam to start it (Phase 69b).
+            let shim_dir = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf));
+            if let Some(app_id) = args.steam_app_id.filter(|_| {
+                ackee_engine::platform_services::steam_should_check_restart(
+                    !cfg!(debug_assertions),
+                    headless,
+                    args.steam_app_id,
+                )
+            }) {
+                match ackee_engine::platform_services::steam_restart_if_necessary(
+                    app_id,
+                    shim_dir.as_deref(),
+                ) {
+                    Ok(true) => {
+                        ackee_engine::core::log::info!(
+                            app_id,
+                            "started outside Steam; Steam is starting the game again"
+                        );
+                        return Ok(());
+                    }
+                    Ok(false) => {}
+                    Err(reason) => ackee_engine::core::log::debug!(%reason, "no restart check"),
+                }
+            }
             let services = match (headless, args.steam_app_id) {
                 (false, Some(app_id)) => ackee_engine::platform_services::load_backend(
                     &ackee_engine::platform_services::ServicesConfig {
@@ -1203,6 +1314,13 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                         .into(),
                 );
             }
+            // Who a listen server lets in and what a client brings (Phase 69c).
+            if let Some(security) = security {
+                app.world_mut().insert_resource(security);
+            }
+            if let Some(credential) = credential {
+                app.world_mut().insert_resource(credential);
+            }
             // Networked play starts once the level has loaded (both sides need its ids).
             if let Some(server) = connect {
                 app.add_startup_system(move |world| {
@@ -1219,7 +1337,12 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                         listen,
                         ackee_engine::net::NetRole::ListenServer,
                     ) {
-                        Ok(address) => println!("hosting on {address}"),
+                        Ok(address) => match ackee_engine::netplay::server_audience(world) {
+                            Some(audience) => println!(
+                                "hosting on {address} (connect tokens only; audience {audience:016x})"
+                            ),
+                            None => println!("hosting on {address} (insecure: anyone may join)"),
+                        },
                         Err(error) => eprintln!("error: {error}"),
                     }
                 });
@@ -1520,6 +1643,7 @@ fn start_reporting(args: &Args) {
         })
         .unwrap_or_else(|| "ackee game".to_owned());
     ackee_engine::report::set_game(&name, None);
+    ackee_engine::report::set_build(args.build_id.as_deref());
     if let Some(dsn) = &args.crash_dsn
         && let Err(error) = ackee_engine::report::configure_sending(dsn)
     {

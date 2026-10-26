@@ -88,7 +88,7 @@ one origin a session, the server's:
   `±4096 m` of the session's origin, and past it is the range's top step followed by the whole
   `f32`. In range, the bits are exactly the old ones.
 
-`PROTOCOL_VERSION` is 7: the bytes of a session that never leaves the range are unchanged, but a
+`PROTOCOL_VERSION` is 8 (7 for this alone; Phase 69c's credentials share the bump): the bytes of a session that never leaves the range are unchanged, but a
 build of 6 would misread a far one. Players far apart share one origin, so the one far from the
 middle plays with the `f32` precision of its distance from it, as a standalone game without a
 floating origin does; per-client origins are not built.

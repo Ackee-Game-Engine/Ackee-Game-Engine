@@ -22,6 +22,10 @@
 //! [`STRIKE_DECAY`] a second; a client over [`ServerSession::strike_limit`] is disconnected.
 //! A client drops messages from the server over their limits.
 //!
+//! **Who may join (Phase 69c).** A server reachable from a network ([`host_udp`], a store's
+//! relay) takes only clients with a connect token, unless [`NetSecurity::Insecure`] says
+//! otherwise (`--insecure`); see the `security` module. In-process sessions are open.
+//!
 //! Level entities need no spawn message: both sides derive their network ids from the
 //! scene. A dynamic entity must come from a prefab ([`PrefabSource`]), so a client can
 //! instantiate the same thing.
@@ -48,8 +52,8 @@ use ackee_net::snapshot::{
 };
 use ackee_net::snapshot::{EntityValues, OriginStamp, SnapshotUpdate};
 use ackee_net::{
-    Channel, NetClient, NetConfig, NetEntityMap, NetId, NetRole, NetServer, Owner, PeerId, Rejoin,
-    Replicated, ReplicationRegistry, SessionEvent, Transport, wire,
+    Admission, Channel, Credential, NetClient, NetConfig, NetEntityMap, NetId, NetRole, NetServer,
+    Owner, PeerId, Rejoin, Replicated, ReplicationRegistry, SessionEvent, Transport, wire,
 };
 use ackee_net::{
     ClientClock, InputAck, InputBuffer, InputCommand, InputSchema, InputSender, LocalView,
@@ -92,9 +96,11 @@ mod migration;
 mod ragdoll;
 mod rpc;
 mod scenes;
+pub(crate) mod security;
 mod weather;
 
 pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST, Successor};
+pub use security::{NetCredential, NetSecurity, issue_token, server_audience};
 
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 
@@ -394,6 +400,8 @@ pub struct ClientSession {
     /// The server's world origin this client is following (Phase 55c), and the last few it
     /// followed, newest last, to place a spawn made before the latest rebase.
     origins: Vec<OriginStamp>,
+    /// What this client says hello with, kept to say it again when reconnecting (Phase 69c).
+    credential: Credential,
 }
 
 /// Makes a new connection to the same server, for a client to rejoin with.
@@ -630,10 +638,23 @@ impl EntityInputSource for NetInputSource {
 /// level's entities must already be loaded: everything with a network id now counts as
 /// part of the level, and the terrain it holds is the terrain clients must bring
 /// ([`terrain_hash`](crate::terrain_streaming::terrain_hash)).
+///
+/// The server is open: in-process transports (the loopback, play in the editor) need no tokens.
+/// A server opened to a network goes through [`start_server_with`] with its admission.
 pub fn start_server(
     world: &mut World,
     transport: impl Transport + 'static,
     role: NetRole,
+) -> Result<(), String> {
+    start_server_with(world, transport, role, Admission::Open)
+}
+
+/// As [`start_server`], letting in only whom `admission` says (Phase 69c).
+pub fn start_server_with(
+    world: &mut World,
+    transport: impl Transport + 'static,
+    role: NetRole,
+    admission: Admission,
 ) -> Result<(), String> {
     if !role.is_server() {
         return Err(format!("{role} is not a server role"));
@@ -658,7 +679,8 @@ pub fn start_server(
     let terrain_hash = crate::terrain_streaming::terrain_hash(world);
     world.insert_resource(ServerSession {
         session: NetServer::new(transport, config, schema_hash ^ schema.hash() ^ rpcs.hash())
-            .with_terrain_hash(terrain_hash),
+            .with_terrain_hash(terrain_hash)
+            .with_admission(admission),
         snapshots: Snapshotter::new(),
         level,
         dynamic: HashMap::new(),
@@ -716,10 +738,16 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     let rpcs = rpc::rpc_schema(world);
     let terrain_hash = crate::terrain_streaming::terrain_hash(world);
     let hello_hash = schema_hash ^ schema.hash() ^ rpcs.hash();
+    let credential = world
+        .resource::<NetCredential>()
+        .map(|credential| credential.0.clone())
+        .unwrap_or_default();
     // The tick effects predicted here are made at, which `net_input` moves on (Phase 54b).
     world.insert_resource(crate::gameplay::PredictionTick(0));
     world.insert_resource(ClientSession {
-        session: NetClient::new(transport, hello_hash).with_terrain_hash(terrain_hash),
+        session: NetClient::new(transport, hello_hash)
+            .with_terrain_hash(terrain_hash)
+            .with_credential(credential.clone()),
         snapshots: SnapshotClient::new(),
         server_tick: None,
         dynamic: HashSet::new(),
@@ -747,6 +775,7 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         seat_ids: HashMap::new(),
         server_scenes: Default::default(),
         origins: vec![OriginStamp::START],
+        credential,
     });
     world.insert_resource(NetRole::Client);
     release_time(world);
@@ -814,8 +843,9 @@ fn set_weather_authority(world: &mut World, authority: bool) {
 }
 
 /// Serves the current world over UDP at `bind` (port 0 picks a free one) as `role`, with the
-/// `[net]` settings' client limit. The server is insecure: anyone who can reach the port may
-/// connect, and the handshake admits only builds of the same game. Returns the address it
+/// `[net]` settings' client limit. The handshake admits only builds of the same game, and only
+/// clients with a connect token unless the world's [`NetSecurity`] is
+/// [`Insecure`](NetSecurity::Insecure) (Phase 69c), which the log says. Returns the address it
 /// is bound to.
 pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<SocketAddr, String> {
     use ackee_net::transport::udp::{PROTOCOL_ID, UdpServer, UdpServerConfig, unix_now};
@@ -829,14 +859,18 @@ pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<So
     let address = server
         .public_addr()
         .ok_or_else(|| format!("the server bound to {bind} has no address"))?;
-    start_server(world, server, role)?;
+    let admission = security::network_admission(world, &format!("UDP {address}"));
+    start_server_with(world, server, role, admission)?;
     Ok(address)
 }
 
 /// Connects the current world to a server started with [`host_udp`], under a random client
-/// id, which it returns.
+/// id, which it returns. It says hello with the world's [`NetCredential`] (`--token`), or the
+/// store's auth ticket where the platform services have one (Phase 69c).
 pub fn join_udp(world: &mut World, server: SocketAddr) -> Result<u64, String> {
     use ackee_net::transport::udp::{PROTOCOL_ID, UdpClient, random_client_id, unix_now};
+    let credential = security::network_credential(world);
+    world.insert_resource(NetCredential(credential));
     let id = random_client_id();
     let client = UdpClient::connect_insecure(server, PROTOCOL_ID, id, unix_now())
         .map_err(|e| format!("cannot connect to {server}: {e}"))?;
@@ -1559,7 +1593,8 @@ fn try_reconnect(session: &mut ClientSession, delta: Duration) {
     match attempt {
         Ok(transport) => {
             let mut client = NetClient::new_boxed(transport, session.schema_hash)
-                .with_terrain_hash(session.terrain_hash);
+                .with_terrain_hash(session.terrain_hash)
+                .with_credential(session.credential.clone());
             if let Some(ticket) = reconnect.ticket {
                 client = client.with_rejoin(ticket);
             }

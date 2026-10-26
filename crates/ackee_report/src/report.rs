@@ -28,6 +28,10 @@ pub enum ReportKind {
 pub struct GameInfo {
     pub name: String,
     pub version: Option<String>,
+    /// The build id `ackee package` stamped into the game (Phase 69d); `None` for a loose run.
+    /// A field added: the schema stays 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,26 +1,36 @@
 // The villa, shared by samples/villa_rust and samples/villa_cpp.
 //
-// A terrace at golden hour and the room behind it, built to show Phase 19 doing all of its
-// work at once rather than one feature at a time:
+// Andrea Palladio's Villa Almerico Capra, "La Rotonda", outside Vicenza, as he printed it in
+// I quattro libri (1570) and as Scamozzi finished its dome: a square block on a podium, a
+// hexastyle Ionic portico on each face reached by a full-width flight of steps, and a round
+// hall thirty Vicentine feet across rising through the house to a dome with an oculus. Every
+// model here was made in Blender by the scripts in tools/blender_art/villa and brought in
+// with `ackee import`; samples/villa_assets/reference/README.md says what was taken from
+// where, and samples/villa_assets/LICENSES.md where every file came from.
 //
-//   * The sky is computed, not photographed: `sky_atmosphere` puts the sun four degrees up,
-//     which is why everything here is orange and why the shadows run the length of the floor.
-//     Move the sun and the sky, the ambient light, the haze and the colour of the shadows all
-//     follow, because all four are read from the same tables.
-//   * A colonnade stands between the sun and the terrace, and the terrace is full of fog. The
-//     gaps between the columns are where the light gets through, so the shafts are what the
-//     froxel volume works out rather than anything anyone placed.
-//   * The props are the material extensions, one each: a clearcoat car panel, chrome, green
-//     glass that tints what is behind it and the floor under it, a sheen sofa, a wax candle
-//     that scatters light through itself, and an iridescent bowl.
-//   * Indoors there is a rect panel over the sofa and an IES downlight by the door, and a
-//     render volume across the doorway that drops the exposure two stops and thins the fog on
-//     the way in -- which is what walking indoors looks like to an eye and to a camera.
-//   * The robot walks the terrace while the camera pulls focus from the colonnade to it.
+// It is still Phase 19's benchmark, built to show the renderer doing all of its work at once
+// rather than one feature at a time:
 //
-// Everything in it is a primitive with a material on it, except the robot. Nothing here needs
-// an artist, which is the point: a sample that needs a content pipeline is a sample nobody
-// runs.
+//   * The sky is computed, not photographed: `sky_atmosphere` puts the sun four degrees up in
+//     the east, which is why everything here is orange and why the shadows run the length of
+//     the portico. Move the sun and the sky, the ambient light, the haze and the colour of the
+//     shadows all follow, because all four are read from the same tables.
+//   * The south portico stands across the sun, and the terrace and the portico are full of
+//     fog. The gaps between its columns are where the light gets through, so the shafts are
+//     what the froxel volume works out rather than anything anyone placed.
+//   * The props are the material extensions, one each: a lacquered cabinet under a clear
+//     coat, a chrome armillary sphere, a green glass decanter that tints what is behind it and
+//     the table under it, a velvet settee, wax candles that scatter light through themselves,
+//     and an iridescent bowl.
+//   * Indoors there is a rect light in the oculus, an IES downlight by the door, and a render
+//     volume across the doorway that drops the exposure two stops and thins the fog on the way
+//     in -- which is what walking indoors looks like to an eye and to a camera.
+//   * The columns, the statues and the props have levels of detail made by the import.
+//   * A visitor baked in the character creator walks in ahead of the camera while it pulls
+//     focus from the table to the portico, then follows him up the steps and in.
+//
+// The piano nobile's floor is y = 0, the garden is ten feet below it, the south front is the
+// plane z = 0 and the hall's centre is (0, 0, -11.78).
 (
     environment: (
         // The camera is physical, so the exposure is metered rather than dialled: see the
@@ -32,7 +42,7 @@
         bloom_intensity: 0.22,
         ambient_occlusion: Some((radius: 0.5, intensity: 0.9)),
         // Soft shadows and the contact march: at four degrees the sun throws shadows the
-        // length of the terrace, and a hard edge on a shadow that long is the one thing that
+        // length of the portico, and a hard edge on a shadow that long is the one thing that
         // would give the whole picture away.
         shadows: (distance: 90.0, soft: true, contact: true),
         // Golden hour light is warm and the grade leans into it, a little: the tonemapper is
@@ -45,11 +55,12 @@
         ),
         depth_of_field: Some((max_radius: 18.0)),
         motion_blur: Some((shutter: 0.6)),
-        // The terrace is in fog; the volume by the door thins it indoors.
-        fog: (density: 0.045, height: 1.2, falloff: 0.22, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),
+        // The terrace and the portico are in fog; the volume by the door thins it indoors. The
+        // fog is densest on the garden, ten feet below the floor, and thins up the house.
+        fog: (density: 0.035, height: 0.5, falloff: 0.25, albedo: (1.0, 0.94, 0.86), anisotropy: 0.55),
         seed: 19,
     ),
-    globals: { "focus": 0.0, "fan": 0.0 },
+    globals: { "focus": 0.0, "fan": 0.0, "dolly": 0.0 },
     entities: [
         // ----- Sky and sun -------------------------------------------------------------------
         (
@@ -66,8 +77,9 @@
         ),
         (
             name: Some("Sun"),
-            // Four degrees up and across the colonnade, so the shadows run the length of the
-            // terrace and the light comes through the gaps rather than over the top.
+            // Four degrees up in the east-south-east, raking across the south front, so the
+            // columns' shadows run the length of the portico and the light comes through the
+            // gaps rather than over the top.
             transform: (rotation: (-4.0, 74.0, 0.0)),
             directional_light: Some((
                 color: (1.0, 1.0, 1.0),
@@ -86,204 +98,926 @@
         // ----- The camera --------------------------------------------------------------------
         (
             name: Some("Camera"),
-            transform: (translation: (7.0, 1.75, 9.0), look_at: Some((0.0, 1.4, -2.0))),
+            // At the foot of the south steps, looking up the flight at the door.
+            transform: (translation: (2.0, -1.95, 22.0), look_at: Some((0.0, 1.2, 0.0))),
             camera: Some((
-                fov_degrees: 42.0,
+                fov_degrees: 46.4,
                 near: 0.1,
-                far: 240.0,
+                far: 400.0,
                 clear_color: (0.0, 0.0, 0.0, 1.0),
-                // A 35 mm lens wide open on a full frame: shallow enough that a focus pull is
-                // something you can see, and slow enough that the whole terrace is not mush.
-                // f/2 at a thousandth, ISO 100: EV100 12, which is what a terrace lit by a
-                // four-degree sun actually meters at once the atmosphere has taken its share
-                // of the light. It shipped at 1/125 and ISO 200 -- an indoor exposure, seven
-                // stops open -- and the sample was a white rectangle until `docs/perf.md`
-                // needed a frame of it.
+                // A 28 mm lens wide open on a full frame: shallow enough that a focus pull is
+                // something you can see, and slow enough that the whole portico is not mush.
+                // f/2 at a thousandth, ISO 100: EV100 12, which is what a front lit by a
+                // four-degree sun meters at once the atmosphere has taken its share of the
+                // light.
                 physical: Some((
                     aperture: 2.0,
                     shutter: 0.001,
                     iso: 100.0,
-                    focal_length: 35.0,
+                    focal_length: 28.0,
                     sensor_height: 24.0,
-                    focus_distance: 14.0,
+                    focus_distance: 4.0,
                     exposure_compensation: 0.0,
                 )),
             )),
             components: [(type: "Photographer", properties: {
-                // A slow dolly along the terrace, then the focus pull: the camera starts
-                // focused on the colonnade and ends on the robot.
-                "seconds": 20.0,
-                "from_focus": 16.0,
-                "to_focus": 5.0,
-                "pull_start": 6.0,
+                // The pull, from the table at the foot of the steps to the portico; then, from
+                // eight seconds in, up the steps on a curve over the top step, between the
+                // middle columns and through the door to the end of the passage.
+                "from_focus": 4.0,
+                "to_focus": 17.0,
+                "pull_start": 5.0,
                 "pull_seconds": 6.0,
-                "dolly": 5.0,
+                "dolly_start": 8.0,
+                "seconds": 10.0,
+                "via_x": 0.6, "via_y": 2.6, "via_z": 7.0,
+                "to_x": 0.3, "to_y": 1.65, "to_z": -5.5,
+                "look_x": 0.0, "look_y": 1.2, "look_z": 0.0,
+                "look_to_x": 0.0, "look_to_y": 2.2, "look_to_z": -16.0,
             })],
         ),
 
-        // ----- The terrace and the room ------------------------------------------------------
+        // ----- The house --------------------------------------------------------------------
+        //
+        // One model per material, each wearing the material file that names its maps: the
+        // build in tools/blender_art/villa writes the plaster, the stone, the roof and the
+        // rest as separate models so that every model has one slot and its textures are the
+        // shared ones in textures/.
         (
-            name: Some("Terrace"),
-            transform: (translation: (0.0, 0.0, 0.0), scale: (40.0, 1.0, 40.0)),
-            mesh: Some(Plane(uv_repeat: 8.0)),
-            // Worn limestone: bright, rough, and light enough that the sun's colour is what
-            // the floor's colour looks like.
-            material: Some((base_color: (0.62, 0.58, 0.52, 1.0), roughness: 0.82, metallic: 0.0)),
+            // The walls inside and out, the drum and the vaults: lime render over brick.
+            name: Some("Villa plaster"),
+            mesh: Some(Gltf("models/villa_plaster.glb")),
+            material: Some((asset: Some("materials/plaster.material.ron"))),
         ),
         (
-            name: Some("Back wall"),
-            transform: (translation: (0.0, 2.6, -8.0), scale: (24.0, 5.2, 0.4)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.58, 0.55, 0.5, 1.0), roughness: 0.85)),
+            // Cornices, string courses, window and door surrounds, the steps and their walls, the balcony.
+            name: Some("Villa stone"),
+            mesh: Some(Gltf("models/villa_stone.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Room ceiling"),
-            transform: (translation: (0.0, 5.0, -11.0), scale: (24.0, 0.4, 6.4)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.48, 0.45, 1.0), roughness: 0.9)),
+            // The hipped roof, the portico gables and Scamozzi's low dome, in coppi.
+            name: Some("Villa roof"),
+            mesh: Some(Gltf("models/villa_roof.glb")),
+            material: Some((asset: Some("materials/roof.material.ron"))),
         ),
         (
-            name: Some("Room back"),
-            transform: (translation: (0.0, 2.6, -14.0), scale: (24.0, 5.2, 0.4)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.5, 0.48, 0.45, 1.0), roughness: 0.9)),
+            // The porticos' floors and the terrace.
+            name: Some("Villa paving"),
+            mesh: Some(Gltf("models/villa_paving.glb")),
+            material: Some((asset: Some("materials/paving.material.ron"))),
         ),
         (
-            name: Some("Doorway left"),
-            transform: (translation: (-5.0, 2.6, -8.0), scale: (14.0, 5.2, 0.5)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.58, 0.55, 0.5, 1.0), roughness: 0.85)),
+            // The hall's and the passage's floors.
+            name: Some("Villa terrazzo"),
+            mesh: Some(Gltf("models/villa_terrazzo.glb")),
+            material: Some((asset: Some("materials/terrazzo.material.ron"))),
         ),
         (
-            name: Some("Doorway right"),
-            transform: (translation: (5.0, 2.6, -8.0), scale: (14.0, 5.2, 0.5)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.58, 0.55, 0.5, 1.0), roughness: 0.85)),
+            // The hall's painted walls.
+            name: Some("Villa fresco wall"),
+            mesh: Some(Gltf("models/villa_fresco_wall.glb")),
+            material: Some((asset: Some("materials/fresco_wall.material.ron"))),
+        ),
+        (
+            // The dome's painted inside.
+            name: Some("Villa fresco dome"),
+            mesh: Some(Gltf("models/villa_fresco_dome.glb")),
+            material: Some((asset: Some("materials/fresco_dome.material.ron"))),
+        ),
+        (
+            // The doors: the south pair open, the rest shut.
+            name: Some("Villa doors"),
+            mesh: Some(Gltf("models/villa_doors.glb")),
+            material: Some((asset: Some("materials/doors.material.ron"))),
+        ),
+        (
+            // Every window's shutters, closed.
+            name: Some("Villa shutters"),
+            mesh: Some(Gltf("models/villa_shutters.glb")),
+            material: Some((asset: Some("materials/shutters.material.ron"))),
+        ),
+        (
+            // The lawn.
+            name: Some("Villa lawn"),
+            mesh: Some(Gltf("models/villa_lawn.glb")),
+            material: Some((asset: Some("materials/lawn.material.ron"))),
+        ),
+        (
+            // The gravel walks.
+            name: Some("Villa gravel"),
+            mesh: Some(Gltf("models/villa_gravel.glb")),
+            material: Some((asset: Some("materials/gravel.material.ron"))),
+        ),
+        (
+            // The sky through the oculus, as a disc of light at the top of the lantern.
+            name: Some("Villa oculus"),
+            mesh: Some(Gltf("models/villa_oculus.glb")),
+            material: Some((asset: Some("materials/oculus.material.ron"))),
         ),
 
-        // ----- The colonnade -----------------------------------------------------------------
+        // ----- The porticos' columns ----------------------------------------------------------
         //
-        // Seven columns between the sun and the terrace. The gaps are the shafts, and the
-        // shafts are the fog's doing: nothing here is a light.
+        // Thirty-two of one Ionic column, six across each front and one on each side, with the
+        // two coarser levels the import made (models/column.glb.model.ron). The south ones are
+        // what the sun comes through.
         (
-            name: Some("Column 1"),
-            transform: (translation: (-9.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 1"),
+            transform: (translation: (-7.7, 0.0, 6.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Column 2"),
-            transform: (translation: (-6.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 2"),
+            transform: (translation: (-4.8, 0.0, 6.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Column 3"),
-            transform: (translation: (-3.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 3"),
+            transform: (translation: (-1.9, 0.0, 6.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Column 4"),
-            transform: (translation: (0.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 4"),
+            transform: (translation: (1.9, 0.0, 6.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Column 5"),
-            transform: (translation: (3.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 5"),
+            transform: (translation: (4.8, 0.0, 6.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Column 6"),
-            transform: (translation: (6.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 6"),
+            transform: (translation: (7.7, 0.0, 6.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Column 7"),
-            transform: (translation: (9.0, 2.4, 3.0), scale: (0.8, 4.8, 0.8)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 7"),
+            transform: (translation: (-7.7, 0.0, 3.5), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
         ),
         (
-            name: Some("Architrave"),
-            transform: (translation: (0.0, 5.0, 3.0), scale: (20.0, 0.5, 1.2)),
-            mesh: Some(Cube),
-            material: Some((base_color: (0.66, 0.62, 0.56, 1.0), roughness: 0.75)),
+            name: Some("Column south 8"),
+            transform: (translation: (7.7, 0.0, 3.5), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 1"),
+            transform: (translation: (18.181, 0.0, -4.081), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 2"),
+            transform: (translation: (18.181, 0.0, -6.981), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 3"),
+            transform: (translation: (18.181, 0.0, -9.881), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 4"),
+            transform: (translation: (18.181, 0.0, -13.681), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 5"),
+            transform: (translation: (18.181, 0.0, -16.581), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 6"),
+            transform: (translation: (18.181, 0.0, -19.481), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 7"),
+            transform: (translation: (15.281, 0.0, -4.081), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column east 8"),
+            transform: (translation: (15.281, 0.0, -19.481), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 1"),
+            transform: (translation: (7.7, 0.0, -29.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 2"),
+            transform: (translation: (4.8, 0.0, -29.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 3"),
+            transform: (translation: (1.9, 0.0, -29.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 4"),
+            transform: (translation: (-1.9, 0.0, -29.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 5"),
+            transform: (translation: (-4.8, 0.0, -29.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 6"),
+            transform: (translation: (-7.7, 0.0, -29.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 7"),
+            transform: (translation: (7.7, 0.0, -27.062), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column north 8"),
+            transform: (translation: (-7.7, 0.0, -27.062), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 1"),
+            transform: (translation: (-18.181, 0.0, -19.481), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 2"),
+            transform: (translation: (-18.181, 0.0, -16.581), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 3"),
+            transform: (translation: (-18.181, 0.0, -13.681), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 4"),
+            transform: (translation: (-18.181, 0.0, -9.881), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 5"),
+            transform: (translation: (-18.181, 0.0, -6.981), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 6"),
+            transform: (translation: (-18.181, 0.0, -4.081), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 7"),
+            transform: (translation: (-15.281, 0.0, -19.481), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Column west 8"),
+            transform: (translation: (-15.281, 0.0, -4.081), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/column.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+
+        // ----- The statues ----------------------------------------------------------------------
+        //
+        // Three figures, used in turn: one at each pediment's apex and corners, one on each of
+        // the pedestals at the foot of the steps, each with two coarser levels.
+        (
+            name: Some("Statue south 1"),
+            transform: (translation: (-6.65, -1.52, 14.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/statue_a.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue south 2"),
+            transform: (translation: (6.65, -1.52, 14.4), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/statue_b.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue south 3"),
+            transform: (translation: (0.0, 13.633, 6.72), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/statue_c.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue south 4"),
+            transform: (translation: (-8.35, 10.732, 6.72), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/statue_a.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue south 5"),
+            transform: (translation: (8.35, 10.732, 6.72), rotation: (0.0, 0.0, 0.0)),
+            mesh: Some(Gltf("models/statue_b.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue east 1"),
+            transform: (translation: (26.181, -1.52, -5.131), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/statue_c.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue east 2"),
+            transform: (translation: (26.181, -1.52, -18.431), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/statue_a.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue east 3"),
+            transform: (translation: (18.501, 13.633, -11.781), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/statue_b.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue east 4"),
+            transform: (translation: (18.501, 10.732, -3.431), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/statue_c.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue east 5"),
+            transform: (translation: (18.501, 10.732, -20.131), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/statue_a.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue north 1"),
+            transform: (translation: (6.65, -1.52, -37.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/statue_b.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue north 2"),
+            transform: (translation: (-6.65, -1.52, -37.962), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/statue_c.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue north 3"),
+            transform: (translation: (0.0, 13.633, -30.282), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/statue_a.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue north 4"),
+            transform: (translation: (8.35, 10.732, -30.282), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/statue_b.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue north 5"),
+            transform: (translation: (-8.35, 10.732, -30.282), rotation: (0.0, 180.0, 0.0)),
+            mesh: Some(Gltf("models/statue_c.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue west 1"),
+            transform: (translation: (-26.181, -1.52, -18.431), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/statue_a.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue west 2"),
+            transform: (translation: (-26.181, -1.52, -5.131), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/statue_b.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue west 3"),
+            transform: (translation: (-18.501, 13.633, -11.781), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/statue_c.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue west 4"),
+            transform: (translation: (-18.501, 10.732, -20.131), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/statue_a.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+        (
+            name: Some("Statue west 5"),
+            transform: (translation: (-18.501, 10.732, -3.431), rotation: (0.0, 270.0, 0.0)),
+            mesh: Some(Gltf("models/statue_b.glb")),
+            material: Some((asset: Some("materials/stone.material.ron"))),
+        ),
+
+        // ----- The garden ------------------------------------------------------------------------
+        //
+        // Cypresses along the four walks, each a little taller or shorter than the next.
+        (
+            name: Some("Cypress 1"),
+            transform: (translation: (-5.5, -3.57, 24.219), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 2"),
+            transform: (translation: (5.5, -3.57, 24.219), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 3"),
+            transform: (translation: (-5.5, -3.57, 33.219), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 4"),
+            transform: (translation: (5.5, -3.57, 33.219), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 5"),
+            transform: (translation: (-5.5, -3.57, 42.219), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 6"),
+            transform: (translation: (5.5, -3.57, 42.219), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 7"),
+            transform: (translation: (-5.5, -3.57, 51.219), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 8"),
+            transform: (translation: (5.5, -3.57, 51.219), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 9"),
+            transform: (translation: (-5.5, -3.57, 60.219), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 10"),
+            transform: (translation: (5.5, -3.57, 60.219), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 11"),
+            transform: (translation: (-5.5, -3.57, 69.219), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 12"),
+            transform: (translation: (5.5, -3.57, 69.219), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 13"),
+            transform: (translation: (-5.5, -3.57, 78.219), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 14"),
+            transform: (translation: (5.5, -3.57, 78.219), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 15"),
+            transform: (translation: (-5.5, -3.57, 87.219), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 16"),
+            transform: (translation: (5.5, -3.57, 87.219), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 17"),
+            transform: (translation: (-5.5, -3.57, 96.219), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 18"),
+            transform: (translation: (5.5, -3.57, 96.219), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 19"),
+            transform: (translation: (36.0, -3.57, -6.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 20"),
+            transform: (translation: (36.0, -3.57, -17.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 21"),
+            transform: (translation: (45.0, -3.57, -6.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 22"),
+            transform: (translation: (45.0, -3.57, -17.281), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 23"),
+            transform: (translation: (54.0, -3.57, -6.281), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 24"),
+            transform: (translation: (54.0, -3.57, -17.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 25"),
+            transform: (translation: (63.0, -3.57, -6.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 26"),
+            transform: (translation: (63.0, -3.57, -17.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 27"),
+            transform: (translation: (72.0, -3.57, -6.281), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 28"),
+            transform: (translation: (72.0, -3.57, -17.281), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 29"),
+            transform: (translation: (81.0, -3.57, -6.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 30"),
+            transform: (translation: (81.0, -3.57, -17.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 31"),
+            transform: (translation: (90.0, -3.57, -6.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 32"),
+            transform: (translation: (90.0, -3.57, -17.281), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 33"),
+            transform: (translation: (99.0, -3.57, -6.281), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 34"),
+            transform: (translation: (99.0, -3.57, -17.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 35"),
+            transform: (translation: (108.0, -3.57, -6.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 36"),
+            transform: (translation: (108.0, -3.57, -17.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 37"),
+            transform: (translation: (5.5, -3.57, -47.781), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 38"),
+            transform: (translation: (-5.5, -3.57, -47.781), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 39"),
+            transform: (translation: (5.5, -3.57, -56.781), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 40"),
+            transform: (translation: (-5.5, -3.57, -56.781), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 41"),
+            transform: (translation: (5.5, -3.57, -65.781), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 42"),
+            transform: (translation: (-5.5, -3.57, -65.781), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 43"),
+            transform: (translation: (5.5, -3.57, -74.781), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 44"),
+            transform: (translation: (-5.5, -3.57, -74.781), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 45"),
+            transform: (translation: (5.5, -3.57, -83.781), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 46"),
+            transform: (translation: (-5.5, -3.57, -83.781), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 47"),
+            transform: (translation: (5.5, -3.57, -92.781), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 48"),
+            transform: (translation: (-5.5, -3.57, -92.781), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 49"),
+            transform: (translation: (5.5, -3.57, -101.781), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 50"),
+            transform: (translation: (-5.5, -3.57, -101.781), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 51"),
+            transform: (translation: (5.5, -3.57, -110.781), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 52"),
+            transform: (translation: (-5.5, -3.57, -110.781), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 53"),
+            transform: (translation: (5.5, -3.57, -119.781), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 54"),
+            transform: (translation: (-5.5, -3.57, -119.781), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 55"),
+            transform: (translation: (-36.0, -3.57, -17.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 56"),
+            transform: (translation: (-36.0, -3.57, -6.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 57"),
+            transform: (translation: (-45.0, -3.57, -17.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 58"),
+            transform: (translation: (-45.0, -3.57, -6.281), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 59"),
+            transform: (translation: (-54.0, -3.57, -17.281), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 60"),
+            transform: (translation: (-54.0, -3.57, -6.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 61"),
+            transform: (translation: (-63.0, -3.57, -17.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 62"),
+            transform: (translation: (-63.0, -3.57, -6.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 63"),
+            transform: (translation: (-72.0, -3.57, -17.281), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 64"),
+            transform: (translation: (-72.0, -3.57, -6.281), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 65"),
+            transform: (translation: (-81.0, -3.57, -17.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 66"),
+            transform: (translation: (-81.0, -3.57, -6.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 67"),
+            transform: (translation: (-90.0, -3.57, -17.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 68"),
+            transform: (translation: (-90.0, -3.57, -6.281), scale: (1.075, 1.075, 1.075)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 69"),
+            transform: (translation: (-99.0, -3.57, -17.281), scale: (1.15, 1.15, 1.15)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 70"),
+            transform: (translation: (-99.0, -3.57, -6.281), scale: (0.85, 0.85, 0.85)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 71"),
+            transform: (translation: (-108.0, -3.57, -17.281), scale: (0.925, 0.925, 0.925)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
+        ),
+        (
+            name: Some("Cypress 72"),
+            transform: (translation: (-108.0, -3.57, -6.281), scale: (1.0, 1.0, 1.0)),
+            mesh: Some(Gltf("models/cypress.glb")),
+            material: Some((asset: Some("materials/foliage.material.ron"))),
         ),
 
         // ----- The props, one material extension each -----------------------------------------
         (
-            name: Some("Car panel"),
-            // A lacquered panel: a deep red under a clear coat, which is why it has two
-            // highlights -- one the colour of the paint and one the colour of the sun.
-            transform: (translation: (-6.5, 0.9, -1.5), rotation: (0.0, 18.0, 0.0), scale: (3.2, 1.8, 0.3)),
-            mesh: Some(Cube),
+            name: Some("Table"),
+            // Marble, at the foot of the steps where the tour starts: it carries the glass, the
+            // bowl and the armillary, so the focus pull starts on them.
+            transform: (translation: (0.0, -3.57, 16.4)),
+            mesh: Some(Gltf("models/table.glb")),
             material: Some((
-                base_color: (0.42, 0.03, 0.05, 1.0),
-                roughness: 0.34,
+                base_color: (0.86, 0.84, 0.8, 1.0),
+                texture: Some("textures/stone_albedo.png"),
+                normal_map: Some("textures/stone_normal.png"),
+                normal_scale: 0.3,
+                roughness: 0.2,
                 metallic: 0.0,
-                layers: (clearcoat: 1.0, clearcoat_roughness: 0.04, ior: 1.5),
             )),
         ),
         (
-            name: Some("Chrome ball"),
-            transform: (translation: (-3.6, 0.8, -2.2), scale: (1.6, 1.6, 1.6)),
-            mesh: Some(Sphere),
-            material: Some((base_color: (0.95, 0.95, 0.96, 1.0), roughness: 0.04, metallic: 1.0)),
-        ),
-        (
-            name: Some("Green glass"),
+            name: Some("Decanter"),
             // Transmission with a volume: what is behind it comes through green, and the
-            // shadow it throws is green as well, because a transparent caster paints the
-            // coloured shadow layer rather than only punching a hole in the depth map.
-            transform: (translation: (-1.0, 1.2, -1.0), scale: (1.4, 2.4, 0.16)),
-            mesh: Some(Cube),
+            // shadow it throws on the table is green as well, because a transparent caster
+            // paints the coloured shadow layer rather than only punching a hole in the depth
+            // map.
+            transform: (translation: (-0.45, -2.69, 16.45)),
+            mesh: Some(Gltf("models/decanter.glb")),
             material: Some((
                 template: Transparent,
                 base_color: (0.25, 0.85, 0.42, 0.35),
                 roughness: 0.03,
                 layers: (
                     transmission: 0.95,
-                    thickness: 0.16,
+                    thickness: 0.08,
                     ior: 1.52,
-                    attenuation_distance: Some(0.6),
+                    attenuation_distance: Some(0.25),
                     attenuation_color: (0.3, 0.9, 0.45),
                 ),
             )),
         ),
         (
-            name: Some("Sofa"),
-            // Velvet: a sheen layer over a dull base, so it is brightest where the surface
-            // turns away and dullest where it faces you. It is indoors, under the panel.
-            transform: (translation: (1.5, 0.45, -11.0), scale: (3.6, 0.9, 1.4)),
-            mesh: Some(Cube),
-            material: Some((
-                base_color: (0.11, 0.07, 0.16, 1.0),
-                roughness: 0.9,
-                layers: (sheen_color: (0.62, 0.42, 0.75), sheen_roughness: 0.3),
-            )),
-        ),
-        (
-            name: Some("Candle"),
-            // Wax: light goes in and comes out a centimetre away, so the lit side bleeds into
-            // the shadow side instead of stopping at the terminator.
-            transform: (translation: (-1.6, 0.9, -11.2), scale: (0.34, 0.9, 0.34)),
-            mesh: Some(Capsule(radius: 0.5, half_height: 0.5)),
-            material: Some((
-                base_color: (0.95, 0.9, 0.78, 1.0),
-                roughness: 0.55,
-                diffusion: Some("wax.diffusion.ron"),
-            )),
-        ),
-        (
             name: Some("Bowl"),
             // A thin film over metal: the colour depends on the angle, so it is blue at the
-            // rim and gold at the top, and it changes as the camera moves.
-            transform: (translation: (3.4, 0.5, -1.6), scale: (1.1, 0.5, 1.1)),
-            mesh: Some(Sphere),
+            // rim and gold in the hollow, and it changes as the camera moves.
+            transform: (translation: (0.2, -2.69, 16.25)),
+            mesh: Some(Gltf("models/bowl.glb")),
             material: Some((
                 base_color: (0.72, 0.73, 0.74, 1.0),
                 roughness: 0.14,
@@ -296,26 +1030,83 @@
                 ),
             )),
         ),
+        (
+            name: Some("Armillary stand"),
+            transform: (translation: (0.55, -2.69, 16.6)),
+            mesh: Some(Gltf("models/armillary_stand.glb")),
+        ),
+        (
+            name: Some("Armillary"),
+            // Polished chrome: a mirror with the sky and the sun in every ring. It turns about
+            // its axis, slowly, so the highlights travel round the rings.
+            transform: (translation: (0.55, -2.0, 16.6)),
+            mesh: Some(Gltf("models/armillary.glb")),
+            material: Some((base_color: (0.95, 0.95, 0.96, 1.0), roughness: 0.04, metallic: 1.0)),
+            components: [(type: "FanSpin", properties: { "turns_per_second": 0.04 })],
+        ),
+        (
+            name: Some("Cabinet"),
+            // Lacquer: a deep red under a clear coat, which is why it has two highlights -- one
+            // the colour of the paint and one the colour of the light. In the passage, under
+            // the downlight, against the west wall.
+            transform: (translation: (-1.26, 0.0, -3.1), rotation: (0.0, 90.0, 0.0)),
+            mesh: Some(Gltf("models/cabinet.glb")),
+            material: Some((
+                base_color: (0.42, 0.03, 0.05, 1.0),
+                roughness: 0.34,
+                metallic: 0.0,
+                weather: false,
+                layers: (clearcoat: 1.0, clearcoat_roughness: 0.04, ior: 1.5),
+            )),
+        ),
+        (
+            name: Some("Settee"),
+            // Velvet: a sheen layer over a dull base, so it is brightest where the surface
+            // turns away and dullest where it faces you. In the hall, under the oculus.
+            transform: (translation: (1.72, 0.0, -15.94), rotation: (0.0, -22.5, 0.0)),
+            mesh: Some(Gltf("models/sofa.glb")),
+            material: Some((
+                base_color: (0.11, 0.07, 0.16, 1.0),
+                roughness: 0.9,
+                weather: false,
+                layers: (sheen_color: (0.62, 0.42, 0.75), sheen_roughness: 0.3),
+            )),
+        ),
+        (
+            name: Some("Candelabrum"),
+            // Wax: light goes in and comes out a centimetre away, so the lit side bleeds into
+            // the shadow side instead of stopping at the terminator.
+            transform: (translation: (-1.72, 0.0, -15.94), rotation: (0.0, 22.5, 0.0)),
+            mesh: Some(Gltf("models/candelabrum.glb")),
+            material: Some((
+                base_color: (0.95, 0.9, 0.78, 1.0),
+                roughness: 0.55,
+                weather: false,
+                diffusion: Some("wax.diffusion.ron"),
+            )),
+        ),
 
         // ----- The lights indoors --------------------------------------------------------------
         (
-            name: Some("Panel"),
-            // A softbox over the sofa: an area light, so what it throws has a penumbra that
-            // grows with the distance to what casts it.
-            transform: (translation: (1.5, 4.4, -11.0), rotation: (-90.0, 0.0, 0.0)),
+            name: Some("Oculus"),
+            // Daylight through the oculus, as a rect light at the top of the dome pointing
+            // down: an area light, so what it throws has a penumbra that grows with the
+            // distance to what casts it, and it is sixteen metres up.
+            transform: (translation: (0.0, 16.2, -11.781), rotation: (-90.0, 0.0, 0.0)),
             rect_light: Some((
                 color: (1.0, 0.97, 0.94),
-                intensity: 5200.0,
-                size: (2.4, 1.2),
-                range: 14.0,
-                temperature: 4200.0,
+                intensity: 60000.0,
+                size: (1.6, 1.6),
+                range: 24.0,
+                temperature: 6000.0,
             )),
         ),
         (
             name: Some("Downlight"),
             // A real luminaire's beam: the profile is a ring, so the floor under it is darker
-            // than the ring around it, which a cone with a soft edge cannot do.
-            transform: (translation: (-4.5, 4.6, -10.0), rotation: (-90.0, 0.0, 0.0)),
+            // than the ring around it, which a cone with a soft edge cannot do. Just inside the
+            // door, over the cabinet.
+            transform: (translation: (-0.7, 4.5, -2.8), rotation: (-90.0, 0.0, 0.0)),
             spot_light: Some((
                 color: (1.0, 0.93, 0.84),
                 intensity: 9000.0,
@@ -332,12 +1123,12 @@
         // ----- Indoors: a volume that changes the look ------------------------------------------
         (
             name: Some("Indoors"),
-            // Two stops down and almost no fog: walking in from a terrace at golden hour is
-            // exactly this, and the blend distance is what makes it happen over a stride
-            // rather than at a line on the floor.
-            transform: (translation: (0.0, 2.5, -11.0)),
+            // Two stops down and almost no fog, from the door inward: the passage and the
+            // whole hall. The blend distance is what makes it happen over a stride rather than
+            // at a line on the floor.
+            transform: (translation: (0.0, 8.0, -11.781)),
             render_volume: Some((
-                shape: Box(size: (22.0, 5.0, 6.0)),
+                shape: Box(size: (13.0, 17.0, 23.56)),
                 blend: 1.5,
                 priority: 10,
                 overrides: (
@@ -347,33 +1138,18 @@
             )),
         ),
 
-        // ----- The fan and the robot -------------------------------------------------------------
+        // ----- The visitor ---------------------------------------------------------------------
         (
-            name: Some("Fan"),
-            transform: (translation: (1.5, 4.6, -11.0)),
-            components: [(type: "FanSpin", properties: { "turns_per_second": 0.45 })],
-            children: [
-                (
-                    name: Some("Fan blade A"),
-                    transform: (scale: (2.2, 0.06, 0.34)),
-                    mesh: Some(Cube),
-                    material: Some((base_color: (0.24, 0.2, 0.17, 1.0), roughness: 0.7)),
-                ),
-                (
-                    name: Some("Fan blade B"),
-                    transform: (rotation: (0.0, 90.0, 0.0), scale: (2.2, 0.06, 0.34)),
-                    mesh: Some(Cube),
-                    material: Some((base_color: (0.24, 0.2, 0.17, 1.0), roughness: 0.7)),
-                ),
-            ],
-        ),
-        (
-            name: Some("Robot"),
-            transform: (translation: (4.5, 0.0, 5.5), rotation: (0.0, 180.0, 0.0), scale: (0.6, 0.6, 0.6)),
-            mesh: Some(Gltf("models/robot.gltf")),
-            animator: Some((clip: Some("Walk"))),
+            name: Some("Visitor"),
+            // Baked in the character creator (crates/ackee_engine/examples/make_villa_character):
+            // he walks in from the portico, down the passage and into the hall, and back. A
+            // glTF character faces +Z, so his walk turns half a turn more than the robot's did.
+            transform: (translation: (-0.45, 0.0, 7.0), rotation: (0.0, 180.0, 0.0)),
+            character: Some((asset: "Tomaso.character.ron")),
+            animator: Some((clip: Some("Walk"), speed: 0.85)),
             components: [(type: "Stroll", properties: {
-                "from": 5.5, "to": -5.5, "speed": 1.1, "heading": -1.0, "at": 5.5,
+                "from": 7.0, "to": -13.0, "speed": 0.9, "heading": -1.0, "at": 7.0,
+                "turn": 3.1415927,
             })],
         ),
     ],

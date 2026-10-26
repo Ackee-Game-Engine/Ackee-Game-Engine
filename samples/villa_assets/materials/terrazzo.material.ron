@@ -1,0 +1,11 @@
+// Terrazzo veneziano, polished: the hall and the passage.
+// Written by hand for the villa (Phase 71); the maps are made by tools/blender_art/villa/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/terrazzo_albedo.png"),
+    metallic: 0.0,
+    roughness: 1.0,
+    metallic_roughness_map: Some("textures/terrazzo_orm.png"),
+    occlusion_map: Some("textures/terrazzo_orm.png"),
+    weather: false,
+)

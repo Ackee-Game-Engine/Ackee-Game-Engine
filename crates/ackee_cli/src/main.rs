@@ -91,8 +91,10 @@ USAGE:
     ackee import <model.glb | character.character.ron> [--json]
     ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--scale S]
                  [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
-    ackee import --reimport <model>
-    ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
+                 [--preset P] [--asset-root <dir>]
+    ackee import --reimport <model> [--asset-root <dir>]
+    ackee import --batch <dir> --into <dir> [--preset P] [--asset-root <dir>] [--overwrite]
+                 [--json]
         With --into, bring a model in from another tool: read the source, write the plain
         glTF the engine loads into <dir> (a glTF with nothing to decode and settings that
         change nothing is copied with its buffers and images), and record the source and
@@ -100,7 +102,10 @@ USAGE:
         records. Both print the model's report. --preset starts from a named import preset
         (maya_fbx, max_fbx, blender_fbx, blender_gltf, houdini, zbrush, substance_gltf,
         substance_unreal, marmoset, cmu_bvh, or the project's own in import_presets/), and the
-        other flags apply on top. --batch imports every model under <dir> into --into,
+        other flags apply on top. A project's presets are looked for beside its ackee.toml
+        and in the asset root, which is also what the settings' paths (levels of detail,
+        collision meshes) are relative to: the startup scene's folder inside a project, and
+        --into outside one, unless --asset-root names the folder the game's assets start from. --batch imports every model under <dir> into --into,
         keeping its folders, for a build machine: a file that fails does not stop the
         rest, and the command exits non-zero if any did.
         Without --into:
@@ -811,7 +816,14 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
             "--reimport",
             "--batch",
         ],
-        &["--into", "--name", "--scale", "--up", "--preset"],
+        &[
+            "--into",
+            "--name",
+            "--scale",
+            "--up",
+            "--preset",
+            "--asset-root",
+        ],
     )?;
     let [file] = parsed.positional.as_slice() else {
         return Err(format!(
@@ -843,17 +855,26 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
 }
 
 /// The settings `ackee import` imports with: the `--preset` named, or the defaults, with the
-/// flags given on top. Presets are looked up in the project that `into` belongs to, then among
-/// the engine's own.
+/// flags given on top. Presets are looked up in the project that `into` belongs to, in the
+/// asset root (`--asset-root`, or `into` itself), then among the engine's own.
+///
+/// The asset root is asked for rather than guessed because a sample's asset folder is shared
+/// by two projects and inside neither: the villa's models go into `samples/villa_assets/models`
+/// and its presets live in `samples/villa_assets/import_presets`, where both projects' scenes
+/// can see them.
 fn import_settings(parsed: &Parsed, into: &Path) -> Result<ackee_import::ImportSettings, String> {
     use ackee_import::{ImportSettings, TangentImport, UpAxis};
+    let asset_root = parsed
+        .value("--asset-root")
+        .map_or_else(|| into.to_owned(), PathBuf::from);
     let mut settings = match parsed.value("--preset") {
         None => ImportSettings::default(),
         Some(key) => {
             let project = project_root(&into.join("x"));
-            let found = ackee_import::presets::find(key, project.as_deref(), Some(into))
+            let found = ackee_import::presets::find(key, project.as_deref(), Some(&asset_root))
                 .ok_or_else(|| {
-                    let (all, _) = ackee_import::presets::list(project.as_deref(), Some(into));
+                    let (all, _) =
+                        ackee_import::presets::list(project.as_deref(), Some(&asset_root));
                     let keys: Vec<String> = all.into_iter().map(|p| p.key).collect();
                     format!("no import preset `{key}`; there are: {}", keys.join(", "))
                 })?;
@@ -915,6 +936,7 @@ fn cmd_import_batch(parsed: &Parsed, dir: &Path) -> Result<(), String> {
         let relative = source.strip_prefix(dir).unwrap_or(source);
         let target = into.join(relative.parent().unwrap_or(Path::new("")));
         let mut request = ackee_import::ImportRequest::new(source, target);
+        request.asset_root = parsed.value("--asset-root").map(PathBuf::from);
         request.settings = settings.clone();
         request.overwrite = parsed.has("--overwrite");
         let result = match ackee_import::import(&request) {
@@ -956,11 +978,13 @@ fn cmd_import_batch(parsed: &Parsed, dir: &Path) -> Result<(), String> {
 /// `ackee import --into` and `--reimport`: bring a model in from another tool.
 fn cmd_import_into(parsed: &Parsed, file: &Path) -> Result<(), String> {
     use ackee_import::ImportRequest;
+    let asset_root = parsed.value("--asset-root").map(PathBuf::from);
     let imported = if parsed.has("--reimport") {
-        ackee_import::reimport(file).map_err(|e| e.to_string())?
+        ackee_import::reimport_with_root(file, asset_root).map_err(|e| e.to_string())?
     } else {
         let into = PathBuf::from(parsed.value("--into").expect("checked by the caller"));
         let mut request = ImportRequest::new(file, &into);
+        request.asset_root = asset_root;
         request.settings = import_settings(parsed, &into)?;
         request.name = parsed.value("--name").map(str::to_owned);
         request.overwrite = parsed.has("--overwrite");

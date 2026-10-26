@@ -822,6 +822,98 @@ camera is physical; and a scene with enough area lights for the linearly-transfo
 path to be the cost rather than a rounding error. The renderer's own tests cover each of those
 directly.
 
+### Again, with Blender art (Phase 71)
+
+Phase 71 rebuilt the scene as Palladio's La Rotonda (`samples/villa_assets/reference/README.md`):
+twelve architectural models, thirty-two Ionic columns, twenty statues, nine props and seventy-two
+cypresses, each of the columns, statues and props with two generated levels of detail, and a
+visitor from the character creator in place of the robot. `ackee cook` reports 54 models, 36
+textures and one character: 4,923 meshlets and 261 k triangles. The villa's `[cook]` now ships
+its textures uncompressed and its character unquantized, as the portrait does, because parity
+compares a packaged run with the loose files byte for byte; the pack is 64.4 MB. The commands are
+the ones above; the frame timed is the camera at the foot of the south steps, before its move
+starts, with the portico, the steps, the table of props, a statue and the visitor in view.
+
+Measured 2026-10-26 on Windows 11 with the NVIDIA GeForce RTX 4070, Vulkan and a release build,
+timing 200 frames after 200 of warm-up, **on a loaded machine**: four other agents were building
+the engine at the same time, and Windows reported the processor 56–80 % busy across the runs
+(the GPU was idle before each).
+
+| Tier | Frame (mean) | Median | 99th percentile | GPU total |
+|---|---|---|---|---|
+| Full, three runs | 9.69–10.08 ms (99–103 fps) | 9.53–9.74 ms | 12.84–16.59 ms (60–78 fps) | 5.97–6.00 ms (167 fps) |
+| Downlevel (`ACKEE_RENDER_TIER=downlevel`) | 7.70 ms (130 fps) | 7.69 ms | 8.40 ms (119 fps) | 3.07 ms (326 fps) |
+
+**The 6 ms budget is met by the GPU, with nothing to spare, and missed by the frame.** The GPU's
+work is 5.97–6.00 ms against 3.36 ms for the primitives it replaced. The frame is not: `--frame-times` waits for the GPU after every headless frame, so its mean is the
+main thread's 3.0 ms (2.4 ms of it rendering: extracting and recording about 150 entities) plus
+the GPU's, end to end, and both halves were taken with the CPU shared with four builds -- which is
+what the 99th percentile shows most. A windowed run, where the CPU records the next frame while
+the GPU draws this one, on a quiet machine, is what would say whether the frame fits; it was not
+taken here, the 68d lab cards were not available, and the miss is recorded as it was measured.
+
+The GPU passes, per frame, against the primitives' villa:
+
+| Pass | Phase 71 | Phase 19 |
+|---|---|---|
+| forward pass | 3.155 ms | 1.444 ms |
+| depth and motion | 0.435 ms | 0.089 ms |
+| camera effects (depth of field, motion blur) | 0.390 ms | 0.410 ms |
+| volumetric fog | 0.340 ms | 0.347 ms |
+| atmosphere | 0.279 ms | 0.277 ms |
+| shadow cascades | 0.274 ms | 0.041 ms |
+| ambient occlusion | 0.244 ms | 0.285 ms |
+| meshlet cull | 0.223 ms | 0.043 ms |
+| contact shadows | 0.211 ms | 0.133 ms |
+| post-processing | 0.118 ms | 0.127 ms |
+| fog beams | 0.083 ms | — |
+| subsurface scattering | 0.059 ms | 0.065 ms |
+| everything else (pyramid, skinning, hair, lights, culls) | 0.186 ms | 0.099 ms |
+| **GPU total** | **5.997 ms** | **3.360 ms** |
+
+The growth is geometry and texture, as it should be: the pre-pass, the meshlet cull and the
+cascades pay for a hundred times the triangles, and the forward pass for a real house's overdraw
+with every surface sampling three maps. The columns and statues were first built as virtual
+geometry (the statues at 60 k triangles each), and on that path the forward pass was 2.06 ms with
+a 0.65 ms resolve beside it and the whole GPU frame 5.48 ms. They are drawn on the meshlet path
+with levels of detail because virtual geometry broke parity (below), the statues cut to 20 k to
+keep the folder inside its size budget; putting them back on the cluster path is the first thing
+to try for headroom once that is fixed.
+
+**Downlevel stays within SSIM 0.9 of Full: 0.9161** at the parity frame at 1920×1080 and 0.9044 at
+the parity run's own 1280×720, over 8×8 luminance windows. It took a thinner fog to get there: at
+the density first chosen (0.06) the Full tier's sun-side haze, which the Downlevel tier's analytic
+fog does not have, put the two at 0.893. The scene ships at 0.035.
+
+**Texture memory.** The house's 36 maps come to 83.0 MiB as loose RGBA8 with mips, inside the
+96 MiB the phase set for them (20.8 MiB if cooked to BC7 and BC5, which the villa does not do, for
+parity); the visitor's own maps are 24.3 MiB loose beside them.
+
+**`ackee render` reproduces the player's screenshot byte for byte.** `ackee render
+samples/villa_rust --replay samples/villa_assets/replays/tour.ron --frames 420 --size 960x540
+--samples 1` writes frames 120 and 420 identical to the player's `--screenshot` of the same
+replay. With the statues and columns on the virtual-geometry path it did not: 2–6 pixels a frame
+were one level off, at a statue on the frame's edge.
+
+What taking these numbers found:
+
+- **Virtual geometry could not hold parity, three ways.** A virtual column crossing the top of the
+  frame drew its clusters differently from run to run (eleven pixels at the top of the frame, up
+  to 141 levels apart, between two runs of one replay); on the Downlevel tier a loose run draws a
+  virtual model's source mesh while a packaged run draws the proxy the cook made, so the statues
+  differed packaged against loose; and the traversal culled models at the frame's edges -- its
+  frustum test compares unnormalized planes with a bare radius, and its occlusion test maps a
+  rectangle onto a pyramid level as the screen's size over a power of two, so at the right or
+  bottom edge it reads no texels and counts the rectangle hidden. A fix for the last two, with a
+  test, is on the local branch `p71-vg-cull-fix`; it is not merged here, at the owner's request to
+  keep renderer changes out of this phase. All three are Phase 86's.
+- **A model's settings file does not make it virtual at run time.** `virtual: true` in a
+  `*.model.ron` makes `ackee cook` build the cluster hierarchy, but a scene that names the model
+  as `Gltf(...)` still draws the source mesh, loose or packaged; only `Virtual(...)` puts it on the
+  cluster path.
+- **A textured scene needs `compress_textures = false` for packaged parity**, which the old,
+  untextured villa never did: block compression moved every textured pixel by up to 26 levels.
+
 ## The portrait at 1080p (Phase 20)
 
 > **The portrait is work in progress.** The numbers and the fidelity review below were taken

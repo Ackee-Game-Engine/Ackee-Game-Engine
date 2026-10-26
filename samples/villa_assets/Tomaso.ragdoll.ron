@@ -1,0 +1,269 @@
+(
+    total_mass: 70.0,
+    bones: [
+        (
+            bone: "root",
+            shape: Box(
+                half_extents: (0.1593374, 0.07762245, 0.10560398),
+            ),
+            offset: (0.0000014942628, 0.06738764, -0.03852468),
+            rotation: (-29.756067, 0.00029302394, -0.0011029664),
+            mass_share: 0.15789476,
+            joint: None,
+            drive: 1.0,
+        ),
+        (
+            bone: "spine05",
+            shape: Box(
+                half_extents: (0.15529391, 0.08092914, 0.15270431),
+            ),
+            offset: (-0.0000013865568, 0.07980335, 0.013451789),
+            rotation: (9.567933, 0.00008215458, 0.000981647),
+            mass_share: 0.10526317,
+            joint: Some((
+                swing1: 25.0,
+                swing2: 25.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "upperleg01.L",
+            shape: Capsule(
+                half_height: 0.12796949,
+                radius: 0.1078141,
+            ),
+            offset: (-0.01280719, -0.23446931, -0.029966515),
+            rotation: (-6.780236, -56.90556, 167.5227),
+            mass_share: 0.10526317,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 60.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "upperleg01.R",
+            shape: Capsule(
+                half_height: 0.12805352,
+                radius: 0.107812546,
+            ),
+            offset: (0.01272993, -0.23455575, -0.030026933),
+            rotation: (-6.7863307, 56.95302, -167.52379),
+            mass_share: 0.10526317,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 60.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "spine03",
+            shape: Box(
+                half_extents: (0.1834086, 0.21604326, 0.15942052),
+            ),
+            offset: (-0.00000025887385, 0.2158025, -0.010196871),
+            rotation: (-2.7052677, -0.0000016210945, 0.00006865466),
+            mass_share: 0.15789476,
+            joint: Some((
+                swing1: 20.0,
+                swing2: 20.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "lowerleg01.L",
+            shape: Capsule(
+                half_height: 0.16002665,
+                radius: 0.067858934,
+            ),
+            offset: (-0.02787626, -0.22570142, 0.02757434),
+            rotation: (1.4199915, 26.266758, 173.91942),
+            mass_share: 0.052631587,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-10.0, 10.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "lowerleg01.R",
+            shape: Capsule(
+                half_height: 0.15991257,
+                radius: 0.06787065,
+            ),
+            offset: (0.027863309, -0.2256086, 0.027482567),
+            rotation: (1.3962593, -25.912828, -173.93643),
+            mass_share: 0.052631587,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-10.0, 10.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "foot.L",
+            shape: Capsule(
+                half_height: 0.0,
+                radius: 0.13976216,
+            ),
+            offset: (-0.010758836, -0.0374633, -0.06933706),
+            rotation: (0.7877782, 15.969271, 174.38815),
+            mass_share: 0.021052634,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-15.0, 15.0),
+            )),
+            drive: 0.5,
+        ),
+        (
+            bone: "foot.R",
+            shape: Capsule(
+                half_height: 0.0,
+                radius: 0.13975912,
+            ),
+            offset: (0.01073914, -0.037379026, -0.06924527),
+            rotation: (0.76983637, -15.617984, -174.39102),
+            mass_share: 0.021052634,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-15.0, 15.0),
+            )),
+            drive: 0.5,
+        ),
+        (
+            bone: "neck01",
+            shape: Capsule(
+                half_height: 0.0,
+                radius: 0.07845114,
+            ),
+            offset: (0.0000005433491, 0.048210427, -0.03670769),
+            rotation: (-25.45659, 0.000053024392, -0.00023474719),
+            mass_share: 0.021052634,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-40.0, 40.0),
+            )),
+            drive: 0.7,
+        ),
+        (
+            bone: "upperarm01.L",
+            shape: Capsule(
+                half_height: 0.05294817,
+                radius: 0.09123465,
+            ),
+            offset: (-0.07544013, -0.124916606, -0.02454149),
+            rotation: (-3.7588315, -9.415795, 136.55048),
+            mass_share: 0.03157895,
+            joint: Some((
+                swing1: 90.0,
+                swing2: 80.0,
+                twist: (-70.0, 70.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "upperarm01.R",
+            shape: Capsule(
+                half_height: 0.0529607,
+                radius: 0.09123594,
+            ),
+            offset: (0.0754553, -0.12491811, -0.024566878),
+            rotation: (-3.7693317, 9.440328, -136.54347),
+            mass_share: 0.03157895,
+            joint: Some((
+                swing1: 90.0,
+                swing2: 80.0,
+                twist: (-70.0, 70.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "head",
+            shape: Sphere(
+                radius: 0.14084733,
+            ),
+            offset: (-0.00000018626451, 0.035244167, -0.006184753),
+            rotation: (-41.34531, 0.28206015, -0.74752015),
+            mass_share: 0.07368422,
+            joint: Some((
+                swing1: 40.0,
+                swing2: 40.0,
+                twist: (-50.0, 50.0),
+            )),
+            drive: 0.7,
+        ),
+        (
+            bone: "lowerarm01.L",
+            shape: Capsule(
+                half_height: 0.08765727,
+                radius: 0.044595897,
+            ),
+            offset: (-0.0654076, -0.06397314, -0.09559671),
+            rotation: (-88.64493, -45.58079, 46.556744),
+            mass_share: 0.021052634,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "lowerarm01.R",
+            shape: Capsule(
+                half_height: 0.08763626,
+                radius: 0.04459341,
+            ),
+            offset: (0.06539572, -0.063991494, -0.095558986),
+            rotation: (-88.64654, 45.584297, -46.55913),
+            mass_share: 0.021052634,
+            joint: Some((
+                swing1: 80.0,
+                swing2: 80.0,
+                twist: (-20.0, 20.0),
+            )),
+            drive: 1.0,
+        ),
+        (
+            bone: "wrist.L",
+            shape: Capsule(
+                half_height: 0.032031067,
+                radius: 0.071128465,
+            ),
+            offset: (-0.0099601075, -0.07423789, -0.08681382),
+            rotation: (-89.07076, -45.187283, 45.85029),
+            mass_share: 0.010526317,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 0.5,
+        ),
+        (
+            bone: "wrist.R",
+            shape: Capsule(
+                half_height: 0.032031983,
+                radius: 0.071127325,
+            ),
+            offset: (0.009962391, -0.074241035, -0.086807646),
+            rotation: (-89.07629, 45.18394, -45.842945),
+            mass_share: 0.010526317,
+            joint: Some((
+                swing1: 30.0,
+                swing2: 30.0,
+                twist: (-30.0, 30.0),
+            )),
+            drive: 0.5,
+        ),
+    ],
+)

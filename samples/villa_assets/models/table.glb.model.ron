@@ -1,0 +1,29 @@
+(
+    virtual: false,
+    lods: [
+        (
+            screen_size: 0.5,
+            imported: true,
+        ),
+        (
+            model: Some("models/table_LOD1.glb"),
+            screen_size: 0.35355338,
+            imported: true,
+        ),
+        (
+            model: Some("models/table_LOD2.glb"),
+            screen_size: 0.25,
+            imported: true,
+        ),
+    ],
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/table.glb",
+        source_hash: "6f9dbf146ec06dbf",
+        preset: Some("villa_prop"),
+        scale: 1.0,
+        lods: Some((
+            count: 2,
+            ratio: 0.5,
+        )),
+    )),
+)

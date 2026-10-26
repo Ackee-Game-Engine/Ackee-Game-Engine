@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_oculus.glb",
+        source_hash: "e3cd58b269939d3b",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

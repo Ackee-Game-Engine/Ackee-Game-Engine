@@ -1,0 +1,11 @@
+// The sky through the oculus: a disc of light at the top of the lantern, so the eye finds
+// where the rect light comes from. It is a light, so it casts no shadow.
+// Written by hand for the villa (Phase 71).
+(
+    base_color: (0.0, 0.0, 0.0, 1.0),
+    metallic: 0.0,
+    roughness: 1.0,
+    emissive: (9.0, 8.6, 7.8),
+    weather: false,
+    cast_shadows: Some(false),
+)

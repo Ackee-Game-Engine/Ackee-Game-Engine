@@ -1922,6 +1922,30 @@ fn import_into_a_project_with_presets_batches_and_reimport() {
     assert!(!out.status.success());
     assert!(text(&out).contains("maya_fbx"), "{}", text(&out));
 
+    // A preset kept in the asset root above the folder the model goes into: not found from
+    // `--into` alone, found once `--asset-root` names the folder it is in.
+    std::fs::create_dir_all(dir.join("assets/import_presets")).unwrap();
+    std::fs::write(
+        dir.join("assets/import_presets/props.importpreset.ron"),
+        "(name: \"props\", settings: (scale: 2.0))",
+    )
+    .unwrap();
+    let args = [
+        "import",
+        "art/hero.glb",
+        "--into",
+        "assets/props",
+        "--preset",
+        "props",
+    ];
+    let out = ackee(&args, &dir);
+    assert!(!out.status.success(), "{}", text(&out));
+    let out = ackee(&[&args[..], &["--asset-root", "assets"]].concat(), &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let settings = std::fs::read_to_string(dir.join("assets/props/hero.glb.model.ron")).unwrap();
+    assert!(settings.contains("preset: Some(\"props\")"), "{settings}");
+    assert!(settings.contains("scale: 2.0"), "{settings}");
+
     // A folder: every model, in its own subfolder, and nothing else.
     let out = ackee(
         &[

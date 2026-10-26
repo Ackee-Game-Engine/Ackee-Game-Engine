@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_fresco_wall.glb",
+        source_hash: "cf04c72b3c2d4175",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

@@ -1,0 +1,9 @@
+// The hall's painted walls: a quarter of the round, four times.
+// Written by hand for the villa (Phase 71); the maps are made by tools/blender_art/villa/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/fresco_wall_albedo.png"),
+    metallic: 0.0,
+    roughness: 0.88,
+    weather: false,
+)

@@ -1,0 +1,10 @@
+(
+    template: Masked,
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("Tomaso_brows.png"),
+    metallic: 0.0,
+    roughness: 0.45,
+    emissive: (0.0, 0.0, 0.0),
+    alpha_cutoff: 0.06,
+    double_sided: true,
+)

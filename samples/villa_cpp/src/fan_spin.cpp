@@ -1,5 +1,6 @@
-// The ceiling fan, turning at a fixed rate. Its blades are its children, so turning the hinge
-// turns both of them. Same behaviour as FanSpin in samples/villa_rust/src/lib.rs.
+// The armillary sphere on the terrace, turning at a fixed rate about its polar axis. (It was the
+// ceiling fan of the villa's first version and keeps the name.) Same behaviour as FanSpin in
+// samples/villa_rust/src/lib.rs.
 #include <ackee/ackee.hpp>
 
 #include <cmath>

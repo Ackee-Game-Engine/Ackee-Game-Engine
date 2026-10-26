@@ -112,9 +112,9 @@ the command still succeeds:
 
 ```text
 ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--preset P] [--scale S]
-             [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
-ackee import --reimport <model> [--json]
-ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
+             [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--asset-root <dir>] [--json]
+ackee import --reimport <model> [--asset-root <dir>] [--json]
+ackee import --batch <dir> --into <dir> [--preset P] [--asset-root <dir>] [--overwrite] [--json]
 ```
 
 With `--into`, the command reads a model another tool wrote — FBX, OBJ, a BVH motion-capture
@@ -127,6 +127,7 @@ the settings in `<model>.model.ron`, and prints the model's report. See
 |---|---|
 | `--name N` | The model's file name without its extension (default: the source's) |
 | `--preset P` | Start from an import preset: the engine's (`maya_fbx`, `max_fbx`, `blender_fbx`, `blender_gltf`, `houdini`, `zbrush`, `substance_gltf`, `substance_unreal`, `marmoset`, `cmu_bvh`) or the project's own in `import_presets/`. The other options apply on top. |
+| `--asset-root <dir>` | The folder the game's assets start from: its `import_presets/` is searched beside the project's, and the paths the settings write (levels of detail, collision meshes) are relative to it, as a scene's are. Inside a project it is found from the startup scene; outside one it is `--into` itself, which is wrong for a folder below the assets' root -- `samples/villa_assets/models` takes `--asset-root samples/villa_assets`, or its levels would be named as if they sat beside the scene. Give it to `--reimport` too. |
 | `--scale S` | A multiplier on the file's own units |
 | `--up y\|z` | Which way is up in a file that says the wrong thing, or nothing |
 | `--merge` | Merge rigid primitives that share a material |

@@ -4019,6 +4019,52 @@ cargo test --release -p ackee_nav --test gpu -- --include-ignored --nocapture --
 - **Not measured:** an AMD and an Intel GPU (this machine has neither), and Downlevel-only
   machines, where every task is the CPU's by construction (no device of the Full tier).
 
+### Added 2026-10-26 (Phase 68g: 57b, 57e, 57f and 57h finished)
+
+The paths built to finish 57b, 57e, 57f and 57h, measured on the same machine (Ryzen 5 7600,
+RTX 4070, Vulkan and Direct3D 12 with DXC 1.9) **while four other build agents shared it**, so
+the CPU columns are the range over the runs made and are wider than the quiet table above. One
+run each on Vulkan and D3D12; GPU times include uploads and read-backs and exclude building a
+kernel the first time in a process.
+
+```bash
+cargo test --release -p ackee_import --test channel_pack_gpu -- --nocapture --test-threads=1
+cargo test --release -p ackee_asset --test gpu_tools -- --include-ignored --nocapture --test-threads=1
+cargo test --release -p ackee_nav --test gpu -- --include-ignored --nocapture --test-threads=1
+cargo test --release -p ackee_bake --test impostor -- --nocapture --test-threads=1
+cargo test --release -p ackee_engine --test skies -- prefilters_on_the_gpu --nocapture
+ackee nav bake samples/hound_rust --cpu    # and --gpu, --gpu --verify; likewise nav_tower
+```
+
+| Task (test) | Input | CPU | GPU, Vulkan | GPU, D3D12 (DXC) | Promise |
+|---|---|---:|---:|---:|---|
+| Channel packing (`channel_pack_gpu`) | a 4096² ORM from three 4096² maps | 413–450 ms | 134 ms | 226 ms | same bytes |
+| Writing that ORM's PNG (CPU either way) | 64 MB of texels | 199–207 ms | — | — | — |
+| Texture preview to 256 texels (`gpu_tools`) | 8192² | 1,181–1,209 ms | 104 ms | 95 ms | same bytes |
+| The same (ignored test) | 16384² | 5,069–5,963 ms | 329 ms | 464 ms | same bytes |
+| Navmesh filters (`ackee_nav` `gpu`) | 384 m terrain, 729 tiles | 9.4–60 ms | 34 ms | 73 ms | same bytes |
+| Navmesh rasterization, again | 384 m terrain, 729 tiles | 97–187 ms | 521 ms | 447 ms | same bytes |
+| Navmesh bake, rasterizing and filtering on the GPU | 4 × 4 km, 4,096 tiles | 9,043 ms | 10,487 ms | — | same bytes |
+| The samples' navmeshes (`ackee nav bake`) | hound; nav tower | 3.2 ms; 4.4 ms | 2.3–2.6 s in a fresh process | same | same bytes |
+| Impostor bake (`impostor`) | a textured sphere, 8 × 8 frames of 128 (a 1024² atlas) | 42–45 ms | 10 ms | 10 ms | 3/3/1 steps, 0.5% |
+| The same | a 67,000-triangle tree, a 2048² atlas | 204–212 ms | 176 ms | 366 ms | 3/3/1 steps, 0.5% |
+| A captured probe's prefilter (`skies`) | 128 a face, 5 mips | 217–235 ms | 12 ms | 18 ms | 1e-4; seams 2% on 3% of a mip |
+
+- **A 4 × 4 km navmesh bake, stage by stage** (`a_4km_terrain_bake_by_stage`): listing 41 ms,
+  rasterizing 577 ms, filters 126 ms, and the compact heightfield, regions, contours, polygons
+  and detail 8,502 ms, 9,247 ms in all; on the GPU, rasterizing 1,174 ms and filters 412 ms. The
+  two stages the GPU takes are 7.6% of the CPU's bake (10.7% on a busier run), so the bake
+  cannot be more than 1.08× (1.12×) faster with them free: Phase 57e's 5× needs regions,
+  contours and polygons off the CPU, which the milestone keeps there.
+- **The samples' navmeshes** are milliseconds on the CPU; a GPU bake in a fresh process is the
+  device and the exact-arithmetic kernel (24.9 s the first time the driver ever built it, 2.3 s
+  with its cache warm). `auto` keeps the CPU.
+- **Where the new paths win:** previews (12–15×), probe prefilters (12–20×), packing (2–3×) and
+  impostors at the sizes a game uses (4×; a 2048² atlas only 1.2× on Vulkan, as the BVH is built
+  on the CPU and 32 MB come back). **Where they do not:** the navmesh's filters, a few list walks
+  a column that the pool finishes before their spans reach the GPU.
+- **Not measured:** an AMD and an Intel GPU, and Downlevel-only machines, as above.
+
 ## The harbour at 1080p and 4K (Phase 52)
 
 Target, as the roadmap writes it: "the harbour renders in budget at 1080p on the reference GPU",

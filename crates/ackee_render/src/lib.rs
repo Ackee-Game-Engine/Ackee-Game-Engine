@@ -154,7 +154,7 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
-pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor};
+pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor, view_axes};
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};

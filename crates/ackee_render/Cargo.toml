@@ -49,6 +49,8 @@ windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Grap
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Dxgi_Common"] }
 
 [dev-dependencies]
+# Phase 57f: an impostor baked as a tool job is held to the one the renderer draws.
+ackee_bake.workspace = true
 # The hair tests compare the compute simulation against the CPU one. The renderer itself does
 # not depend on `ackee_anim`: the deterministic path is the engine's, and the engine is what
 # hands guide positions in and hashes them into a report.

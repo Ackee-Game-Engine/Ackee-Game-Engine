@@ -16,7 +16,12 @@ publish = false
 # Which joints of a BVH are its legs, by the humanoid names a retarget reads them by.
 ackee_anim.workspace = true
 ackee_asset.workspace = true
+# Maps baked from a high-poly mesh at import (Phase 57h).
+ackee_bake.workspace = true
 ackee_geometry.workspace = true
+# Channel packing on the GPU (Phase 57b), held to the CPU's bytes.
+ackee_gpu_jobs.workspace = true
+bytemuck.workspace = true
 ackee_scene.workspace = true
 glam.workspace = true
 # The same features the asset crate enables, so the list of extensions it accepts is the same.

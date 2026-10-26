@@ -292,11 +292,28 @@ pub struct SourcePreview {
     /// Whether a glTF would be copied as it is.
     pub copy_as_is: bool,
     pub warnings: Vec<String>,
+    /// An image's picture, at most [`PREVIEW_SIZE`] texels a side: the mips' box filter on
+    /// the tool device (Phase 57b), so a 16K texture previews as soon as it is decoded.
+    pub thumbnail: Option<ackee_engine::asset::ImageData>,
 }
 
+/// The largest side of an image's preview in the import dialog.
+pub const PREVIEW_SIZE: u32 = 256;
+
 /// Reads a source with `settings` applied, without writing anything: the import dialog runs
-/// this on a worker thread for each file in the batch.
+/// this on a worker thread for each file in the batch. An image's preview is reduced on the
+/// tool device `auto` picks.
 pub fn preview_source(path: &Path, settings: &ImportSettings) -> Result<SourcePreview, String> {
+    preview_source_on(path, settings, ackee_gpu_jobs::ToolDevice::Auto)
+}
+
+/// [`preview_source`] with an image's preview reduced on `device`: the GPU's box filter is the
+/// CPU's to the byte, so `auto` takes it where there is a GPU.
+pub fn preview_source_on(
+    path: &Path,
+    settings: &ImportSettings,
+    device: ackee_gpu_jobs::ToolDevice,
+) -> Result<SourcePreview, String> {
     let kind = SourceKind::of(path).ok_or_else(|| {
         format!(
             "`{}` is neither a model nor an image this can import",
@@ -327,19 +344,44 @@ pub fn preview_source(path: &Path, settings: &ImportSettings) -> Result<SourcePr
                 size: None,
                 copy_as_is: source.copy_as_is,
                 warnings: source.warnings,
+                thumbnail: None,
             })
         }
         SourceKind::Image => {
             let (width, height) =
                 image::image_dimensions(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+            let mut warnings = crate::asset_inspector::texture_warnings(width, height);
+            let thumbnail = match image_thumbnail(path, device) {
+                Ok(thumbnail) => Some(thumbnail),
+                Err(error) => {
+                    warnings.push(format!("no preview: {error}"));
+                    None
+                }
+            };
             Ok(SourcePreview {
                 kind: Some(kind),
                 size: Some([width, height]),
-                warnings: crate::asset_inspector::texture_warnings(width, height),
+                warnings,
+                thumbnail,
                 ..Default::default()
             })
         }
     }
+}
+
+/// An image decoded and reduced by the mips' box filter (in sRGB, as it is shown) until it is at
+/// most [`PREVIEW_SIZE`] a side, on `device`.
+fn image_thumbnail(
+    path: &Path,
+    device: ackee_gpu_jobs::ToolDevice,
+) -> Result<ackee_engine::asset::ImageData, String> {
+    use ackee_engine::asset::{ColorSpace, SourceImage, gpu_tools};
+    let bytes = std::fs::read(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+    let image = SourceImage::decode(path, &bytes)
+        .map_err(|e| e.to_string())?
+        .into_rgba8(ColorSpace::Srgb);
+    gpu_tools::preview_on(&image, ColorSpace::Srgb, PREVIEW_SIZE, device, false)
+        .map(|(preview, _)| preview)
 }
 
 /// What a batch did to the disk, kept in the history so it can be taken back and done again.
@@ -366,6 +408,8 @@ pub(crate) enum Step {
         overwrite: bool,
         /// What the paths in the model's settings are relative to: the editor's asset root.
         asset_root: PathBuf,
+        /// Where its mesh maps are baked (Phase 57h): the editor's tool device.
+        tool_device: ackee_gpu_jobs::ToolDevice,
     },
     Copy {
         from: PathBuf,
@@ -501,6 +545,7 @@ pub(crate) fn run_step(step: &Step) -> Result<(Run, Output), String> {
             settings,
             overwrite,
             asset_root,
+            tool_device,
         } => ackee_import::import(&ackee_import::ImportRequest {
             source: source.clone(),
             into: into.clone(),
@@ -508,6 +553,7 @@ pub(crate) fn run_step(step: &Step) -> Result<(Run, Output), String> {
             settings: settings.clone(),
             overwrite: *overwrite,
             asset_root: Some(asset_root.clone()),
+            tool_device: *tool_device,
         })
         .map(|imported| {
             replaced = imported
@@ -528,10 +574,11 @@ pub(crate) fn run_step(step: &Step) -> Result<(Run, Output), String> {
         } => ackee_import::texture_set::write_material(
             set,
             &ackee_import::texture_set::MaterialRequest {
-                into: into.clone(),
                 name: name.clone(),
                 asset_root: Some(asset_root.clone()),
                 overwrite: *overwrite,
+                // Channel packing on the GPU is the CPU's to the byte (Phase 57b), so `auto`.
+                ..ackee_import::texture_set::MaterialRequest::new(into.clone())
             },
         )
         .map(|written| (written.written.clone(), Output::Material(Box::new(written))))
@@ -1253,6 +1300,7 @@ impl Editor {
                 settings: item.settings.clone(),
                 overwrite: item.overwrite,
                 asset_root: self.asset_root().to_path_buf(),
+                tool_device: self.tool_device,
             },
             SourceKind::Image => {
                 let name = match &item.name {
@@ -1365,6 +1413,7 @@ impl Editor {
             settings,
             overwrite: true,
             asset_root: self.asset_root().to_path_buf(),
+            tool_device: self.tool_device,
         };
         let (run, output) = run_step(&step)?;
         let Output::Model(imported) = output else {

@@ -8247,9 +8247,59 @@ impl Renderer {
                 crate::impostor::ImpostorBake {
                     impostor: handle,
                     parts: parts.to_vec(),
+                    uploaded: false,
                 },
             ));
         handle
+    }
+
+    /// An impostor from an atlas baked elsewhere (Phase 57f: `ackee_bake::impostor`, a tool
+    /// job on the CPU or the GPU) rather than drawn by [`Self::bake_impostor`]: its top level
+    /// is written at once and its mips made with the next frame, as a drawn bake's are.
+    /// `albedo` and `normal_depth` are `atlas_size²` texels of four bytes, laid out as
+    /// [`Self::read_impostor_atlas`] gives them; `(center, radius)` is the sphere it was baked
+    /// in. Atlases of the wrong size are refused.
+    pub fn impostor_from_atlas(
+        &mut self,
+        settings: crate::ImpostorSettings,
+        (center, radius): (Vec3, f32),
+        albedo: &[u8],
+        normal_depth: &[u8],
+    ) -> Result<Handle<crate::GpuImpostor>, RenderError> {
+        let impostor = crate::impostor::ImpostorGpu::create(
+            &self.assets.device,
+            &self.assets.queue,
+            (&self.assets.impostor_layout, &self.assets.impostor_sampler),
+            settings,
+            (center, radius),
+        );
+        let size = impostor.settings().atlas_size() as usize;
+        if albedo.len() != size * size * 4 || normal_depth.len() != size * size * 4 {
+            return Err(RenderError::Readback(format!(
+                "an impostor atlas of {size}² texels is {} bytes, not {} and {}",
+                size * size * 4,
+                albedo.len(),
+                normal_depth.len()
+            )));
+        }
+        crate::impostor::ImpostorGpu::write_atlas(
+            &self.assets.queue,
+            &impostor,
+            albedo,
+            normal_depth,
+        );
+        let handle = self.assets.impostors.insert(impostor);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::ImpostorBake(
+                crate::impostor::ImpostorBake {
+                    impostor: handle,
+                    parts: Vec::new(),
+                    uploaded: true,
+                },
+            ));
+        Ok(handle)
     }
 
     pub fn impostor(&self, impostor: Handle<crate::GpuImpostor>) -> Option<&crate::GpuImpostor> {

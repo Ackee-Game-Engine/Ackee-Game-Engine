@@ -182,6 +182,8 @@ fn step_for(download: &Downloaded, into: &Path, asset_root: &Path) -> Result<Ste
                 settings: Default::default(),
                 overwrite: true,
                 asset_root: asset_root.to_path_buf(),
+                // A library model has no mesh maps to bake.
+                tool_device: ackee_gpu_jobs::ToolDevice::Auto,
             }
         }
         LibraryKind::Texture => {

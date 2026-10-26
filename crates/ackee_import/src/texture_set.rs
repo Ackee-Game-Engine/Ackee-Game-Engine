@@ -23,7 +23,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ackee_asset::{SourceImage, SourceTexels, TEXTURE_EXTENSIONS};
+use ackee_asset::{SourceImage, TEXTURE_EXTENSIONS};
+use ackee_gpu_jobs::ToolDevice;
 use ackee_scene::format::{MaterialDesc, MaterialTemplate};
 use ackee_scene::texture_settings::TextureSettings;
 
@@ -363,6 +364,11 @@ pub struct MaterialRequest {
     /// before anything is written; a file that already holds exactly what would be written is
     /// never in the way, so writing the same set twice is harmless.
     pub overwrite: bool,
+    /// Where channel packing runs (Phase 57b): the GPU's pack is the CPU's to the byte, so
+    /// `auto` takes it where there is one.
+    pub device: ToolDevice,
+    /// Pack on both and fail on any byte of difference.
+    pub verify: bool,
 }
 
 impl MaterialRequest {
@@ -372,6 +378,8 @@ impl MaterialRequest {
             name: None,
             asset_root: None,
             overwrite: false,
+            device: ToolDevice::Auto,
+            verify: false,
         }
     }
 }
@@ -434,7 +442,8 @@ pub fn write_material(
             let packed = pack(
                 &[colour(0), colour(1), colour(2), Some((&opacity, 0, false))],
                 [1.0; 4],
-            );
+                request,
+            )?;
             let file = format!("{name}_color.png");
             desc.texture = Some(plan.add(&file, packed));
             desc.template = MaterialTemplate::Masked;
@@ -485,7 +494,8 @@ pub fn write_material(
             // No occlusion map is no occlusion, no roughness map leaves the factor to say
             // it, and no metallic map is no metal.
             [1.0, 1.0, 0.0, 1.0],
-        );
+            request,
+        )?;
         let file = format!("{name}_orm.png");
         let reference = plan.add(&file, packed);
         desc.metallic_roughness_map = Some(reference.clone());
@@ -636,81 +646,18 @@ fn read_image(path: &Path) -> Result<SourceImage, ImportError> {
     SourceImage::decode(path, &bytes).map_err(|e| ImportError::source(path, e.to_string()))
 }
 
-/// One channel of a texel as its file stores it, 0 to 1: colour sRGB-encoded (a
-/// floating-point file's linear light encoded on the way), anything else as it is.
-fn stored(image: &SourceImage, x: u32, y: u32, channel: usize, colour: bool) -> f64 {
-    let at = (y * image.width + x) as usize * 4 + channel;
-    match &image.texels {
-        SourceTexels::Rgba8(t) => f64::from(t[at]) / 255.0,
-        SourceTexels::Rgba16(t) => f64::from(t[at]) / 65535.0,
-        SourceTexels::Rgba32F(t) => {
-            let value = f64::from(t[at]);
-            match colour && channel < 3 {
-                true => {
-                    let v = value.clamp(0.0, 1.0);
-                    if v <= 0.0031308 {
-                        v * 12.92
-                    } else {
-                        1.055 * v.powf(1.0 / 2.4) - 0.055
-                    }
-                }
-                false => value.clamp(0.0, 1.0),
-            }
-        }
-    }
-}
-
-/// A PNG whose channels come from other images — `(image, its channel, whether that is
-/// colour)` — or are `fill` where there is none. It is the size of the largest source, a
-/// smaller one sampled at the nearest texel, and 16 bits a channel when any source has more
-/// than eight.
-fn pack(channels: &[Option<(&SourceImage, usize, bool)>; 4], fill: [f64; 4]) -> Vec<u8> {
-    let sources = channels.iter().flatten();
-    let width = sources.clone().map(|(i, _, _)| i.width).max().unwrap_or(1);
-    let height = sources.clone().map(|(i, _, _)| i.height).max().unwrap_or(1);
-    let wide = sources.clone().any(|(i, _, _)| i.is_high_precision());
-    let mut values = Vec::with_capacity(width as usize * height as usize * 4);
-    for y in 0..height {
-        for x in 0..width {
-            for (channel, source) in channels.iter().enumerate() {
-                values.push(match source {
-                    Some((image, from, colour)) => {
-                        let sx = (u64::from(x) * u64::from(image.width) / u64::from(width)) as u32;
-                        let sy =
-                            (u64::from(y) * u64::from(image.height) / u64::from(height)) as u32;
-                        stored(image, sx, sy, *from, *colour)
-                    }
-                    None => fill[channel],
-                });
-            }
-        }
-    }
-    let mut png = std::io::Cursor::new(Vec::new());
-    let image = match wide {
-        true => image::DynamicImage::ImageRgba16(
-            image::ImageBuffer::from_raw(
-                width,
-                height,
-                values
-                    .iter()
-                    .map(|v| (v * 65535.0).round() as u16)
-                    .collect(),
-            )
-            .expect("sized above"),
-        ),
-        false => image::DynamicImage::ImageRgba8(
-            image::ImageBuffer::from_raw(
-                width,
-                height,
-                values.iter().map(|v| (v * 255.0).round() as u8).collect(),
-            )
-            .expect("sized above"),
-        ),
-    };
-    image
-        .write_to(&mut png, image::ImageFormat::Png)
-        .expect("writing a PNG into memory cannot fail");
-    png.into_inner()
+/// A PNG whose channels come from other images -- `(image, its channel, whether that is
+/// colour)` -- or are `fill` where there is none ([`crate::channel_pack::pack_texels`]), packed
+/// on the device the request asks for: the GPU's pack is the CPU's to the byte (Phase 57b).
+fn pack(
+    channels: &[Option<(&SourceImage, usize, bool)>; 4],
+    fill: [f64; 4],
+    request: &MaterialRequest,
+) -> Result<Vec<u8>, ImportError> {
+    let (texels, _) =
+        crate::channel_pack::pack_texels_on(channels, fill, request.device, request.verify)
+            .map_err(|e| ImportError::unsupported(&request.into, e))?;
+    Ok(texels.to_png())
 }
 
 #[cfg(test)]

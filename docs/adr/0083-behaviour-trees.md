@@ -81,3 +81,24 @@ stretched into a ranking. Equal scores keep the order the generator made them in
   whose work outlives its polls should add one.
 - Not in this phase: crowds and reciprocal avoidance (Phase 27's "its own milestone"); a canvas
   for trees (the panel edits and lights them as a list).
+
+## Addendum: deeper trees and state graphs (Phase 87, 2026-10-26)
+
+[ADR 0107](0107-game-rules.md) records the decisions; for this ADR's parts:
+
+- **Services.** A `service(function, every)` decorator runs the function as its node is
+  entered and then on its schedule (in seconds of fixed steps, counted by the runner's clock)
+  while the node runs, before the node's own work, in decorator order; it stops with the node.
+  `TreeHost` gained `service`.
+- **Abilities as tasks.** `task(ability(path))` activates one of the agent's abilities and runs
+  until that activation ends; an abort cancels it.
+- **The canvas** this ADR left out is built: `behaviour_tree::tree_layout` lays a tree out
+  (leaves in file order, a parent centred over its children, a row a level) and the panel draws
+  it with the running branch lit and selects a node by clicking it.
+- **Perception** gained the touch sense (contacts after the last physics step and reported
+  touches) and the team sense (what teammates within a radius sensed themselves this step).
+  `Sense` is ordered `Team < Hearing < Sight < Touch < Damage`; the old three keep their order.
+- **Environment queries** gained `donut`, `cone`, `line` and `path` generators, at most 4,096
+  points each.
+- **State graphs** are a second interpreted graph kind beside trees, on the same VM, script host
+  and debugger reads: `GraphKind::StateMachine`, `ackee_graph::state_graph::StateRunner`.

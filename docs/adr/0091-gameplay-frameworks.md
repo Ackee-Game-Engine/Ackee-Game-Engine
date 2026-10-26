@@ -141,3 +141,14 @@ asking nothing — and so changing nothing — when it is left out:
 
 `weather_for` is reachable from gameplay only through the engine until a later ABI step adds a
 call for it.
+
+## Addendum: abilities, cameras, rules and records (Phase 87, 2026-10-26)
+
+This ADR said abilities, costs and cooldowns stay in game code. Phase 87 builds them from this
+ADR's parts, as [ADR 0107](0107-game-rules.md) records: an ability's cost and cooldown are
+effects, its gates are tag queries, its running tags are part of `tags_of`, and a predicted
+activation is settled where predicted effects are, its cost and cooldown being predicted effects
+themselves. `GameplayAbilities` replicates each granted ability's activation count, which is
+what the client settles against and what de-duplicates a predicted cue. `ackee_gameplay` also
+gained `cameras` (rigs, shakes, modifiers, blends) and `rules` (a thin match), and the gameplay
+hash gained a row for each entity with abilities (none without, so no report changed).

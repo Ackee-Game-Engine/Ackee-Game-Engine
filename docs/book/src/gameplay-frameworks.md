@@ -2,8 +2,12 @@
 
 Phase 54 gives a game the pieces both of the engine's games had written for themselves: gameplay
 tags, attributes and the effects that change them, data tables, input contexts, and smart
-objects that tell AI how they are used. They are building blocks, not a whole ability system:
-abilities, costs and cooldowns stay in game code, and read these.
+objects that tell AI how they are used. Phase 87 builds the rest of a game's rules from them:
+[abilities](#abilities) whose costs and cooldowns are effects, [gameplay
+cameras](#gameplay-cameras), a thin [match with players and possession](#game-rules-and-players)
+that survives scene changes, and [typed saves](#typed-saves) with versions and migrations.
+State graphs, the other half of Phase 87, are in [Behaviour trees and
+perception](behaviour.md#state-graphs).
 
 The rules live in one place (the `ackee_gameplay` crate) and every language reaches them through
 the scripting API (ABI 1.37), so a Rust module, a C++ module and a graph read the same numbers.
@@ -296,7 +300,131 @@ if let Some(slot) = ctx.find_smart_slots("Interaction.Sit, !Status.Broken", here
 }
 ```
 
+## Abilities
+
+An ability (`*.ability.ron`, Phase 87b) is what an entity *does* — a dash, a heal, a grenade —
+built from effects, tags and tasks:
+
+```ron
+(
+    tags: ["Ability.Dash"],
+    cost: Some("effects/dash_cost.effect.ron"),          // instant: stamina -30
+    cooldown: Some("effects/dash_cooldown.effect.ron"),  // timed, grants Cooldown.Dash
+    required: "Status.Grounded, !Status.Rooted",
+    blocked: ["Status.Stunned"],
+    active_tags: ["State.Dashing"],
+    cancels: ["Ability.Reload"],
+    tasks: [ApplyEffect("effects/haste.effect.ron"), Cue("Cue.Dash.Trail"), Wait(0.25)],
+    cues: [(cue: "Cue.Dash.Start", sound: Some("sounds/dash.ogg")), (cue: "Cue.Dash.End", on: End)],
+)
+```
+
+An entity is granted abilities by its scene (`abilities: Some(["abilities/dash.ability.ron"])`)
+or by gameplay, and activates one by name. Activation is refused while it runs, while the owner's
+tags do not match `required` or carry a `blocked` tag, while its cooldown effect is in force (or
+its tags are on the owner), and when the cost would take a base below zero. Activating it ends
+running abilities carrying a tag in its `cancels`, fires its activation cues, pays the cost and
+starts the cooldown (or does so at a `Commit` task), and runs its tasks in order: `Wait`,
+`WaitEvent(event, timeout)` (a gameplay event sent to the owner; the timeout fails it),
+`ApplyEffect`, `Cue`, `Commit` and `External(name)` (gameplay finishes it). It ends after the
+last, firing its end cues; `active_tags` are the owner's while it runs.
+
+**Prediction.** A client may activate an ability as a prediction. Its cost and cooldown are
+predicted effects, settled as [effects are](#prediction); the activation is settled with them:
+kept when the server's state agrees, rolled back when it does not — no activation, its serial
+given back, no end cues. Cues carry the ability, the activation's serial and the cue, and the
+server's activation counts replicate, so the copy of a cue a client predicted and the server's
+announcement of the same activation play once.
+
+A behaviour tree runs an ability as a task: `task(ability("abilities/dash.ability.ron"))`.
+
+Until ABI 1.51, abilities are reached from C++, Rust and component graphs through behaviour
+trees and the engine (`ackee_engine::abilities`); the calls are listed in [ADR
+0107](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0107-game-rules.md).
+
+## Gameplay cameras
+
+A `camera_rig` section (Phase 87c) on a camera entity drives it from the fixed step, after the
+physics, following its `target` (a scene id; left out, the pawn player 0 possesses):
+
+```ron
+camera_rig: Some((rig: Some((
+    mode: SpringArm(length: 5.0, pivot: 1.6, shoulder: 0.5, radius: 0.2, lag: 0.3),
+    fov: 70.0,
+    look_axes: Some(("LookX", "LookY")),
+    turn_speed: 120.0,
+    pitch_limits: (-70.0, 60.0),
+)))),
+```
+
+| Mode | Places the camera |
+| --- | --- |
+| `FirstPerson(eye)` | At the target's eye, turned by the look axes |
+| `Follow(offset, look_height, lag)` | At an offset in the target's frame, looking at a point above it, catching up with lag |
+| `Orbit(distance, height, speed)` | Round the target, turning `speed` degrees a second |
+| `SpringArm(length, pivot, shoulder, radius, lag, min_length)` | Back along the view from a pivot; a sphere cast shortens the arm at once against what it meets, and it grows back with lag |
+
+A rig can also be a file (`asset: Some("cameras/third_person.camera.ron")`). With a director
+(`set_view_target(camera, rig, seconds, curve)`), a camera shows another rig's view, blended
+from what it showed (`Linear`, `EaseInOut`, `EaseOut`), with **shakes** (offsets from seeded
+noise, faded out at the end) and **modifiers** (a field-of-view kick and an offset, blended in
+and out) laid over it. Nothing reads a clock or a random number, so a replay moves the camera the
+same, bit for bit.
+
+## Game rules and players
+
+A scene's environment names a match (`rules: Some("arena.rules.ron")`, Phase 87d):
+
+```ron
+(min_players: 2, warmup: 5.0, time_limit: Some(600.0), score_limit: Some(25),
+ respawn_delay: 3.0, kill_score: 1, teams: ["Red", "Blue"], pawn: Some("prefabs/soldier.ron"))
+```
+
+Players join (onto the team with fewest players), score, are killed (a point to the killer unless
+a teammate, the victim's pawn let go) and respawn after the delay — with `pawn`, the engine
+spawns the prefab at the next player start (an entity tagged `Rules.PlayerStart`) and the player
+possesses it. The match waits for enough players, warms up, plays to its limits and ends with a
+winner or a draw, raising events gameplay reads. A `pawn: Some((player: 0))` section is the pawn
+a player possesses when the scene comes in.
+
+**Across scene changes** the match, its players and gameplay's persistent values
+(`persist(world, "keys_found", PersistentValue::Int(2))`) go on: a scene change clears the
+scene's entities and globals, not these, and the new scene's pawn sections give the players their
+pawns again. This is the engine's own state, reached by name; Phase 26's module resources will
+let a game keep typed state of its own.
+
+## Typed saves
+
+A scene save (`save_slot`) writes the whole world. A **record** (Phase 87e) is a typed structure
+with a kind and a version — a campaign's progress, unlocks, a profile:
+
+```rust
+#[derive(Serialize, Deserialize)]
+struct Progress { coins: i32, visited: Vec<String>, level: u32 }
+
+impl SaveRecord for Progress {
+    const KIND: &'static str = "progress";
+    const VERSION: u32 = 2;
+    fn migrate(from: u32, value: ron::Value) -> Result<ron::Value, String> {
+        // 1 -> 2: `gold` became `coins`, and `level` is new.
+    }
+}
+
+typed_saves::save_record(world, "campaign", &progress)?;   // written on the save worker
+let (progress, written_at) = typed_saves::load_record::<Progress>(world, "campaign")?;
+```
+
+A record is written as a save slot is — beside itself, renamed over the old one, which becomes
+`.bak`, and read back — with a header naming its kind, version and checksum. Reading one runs the
+migrations from its version up to the code's, one version at a time; one written by a newer game
+is refused. The record is copied as it is on the calling thread and written on a worker, byte for
+byte what an inline write writes, and once written it goes to the store's cloud storage like a
+scene save, and comes back on a machine that lacks it. A `*.schema.ron` (typed fields, defaults,
+and `Rename`, `Add`, `Remove` and `Scale` migration steps) describes a record as data, for the
+languages that will reach records through ABI 1.51.
+
 ## Graph nodes
 
 Every call is a graph node: `Gameplay|Tags`, `Gameplay|Attributes`, `Gameplay|Effects`,
-`Gameplay|Tables`, `Gameplay|Smart Objects` and `Input|Contexts`.
+`Gameplay|Tables`, `Gameplay|Smart Objects` and `Input|Contexts`. Phase 87's abilities,
+cameras, rules and records get theirs with ABI 1.51.

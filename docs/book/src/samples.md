@@ -220,6 +220,21 @@ none, the player starts again at the gate. Components: `Player`, `Hound`. Assets
 and the tests replay; the report has the hound's place, whether it hunts or is curious, the
 bites and the player's health.
 
+## Sentry
+
+```bash
+target/debug/ackee run samples/sentry_graph
+```
+
+P (or the pad's south button) pings the sentry. The sentry is a **state graph**
+(`sentry_assets/ai/sentry.states.ron`, [State graphs](behaviour.md#state-graphs)) in
+`sentry_graph`, and the same machine written by hand in `sentry_rust` and `sentry_cpp`, its twins:
+it idles for half a second, patrols (a step every quarter second costs stamina), rests when
+resting scores better by the utility's margin (it gives stamina back), and a ping alerts it from
+any state; alert, it rests if tired or patrols again after a second. Component (Rust, C++):
+`Sentry`. Assets: `samples/sentry_assets`. `replays/patrol.ron` is what `ackee parity` and the
+tests replay, and the three report the same state, changes, stamina, patrols, alerts and rests.
+
 ## Buggy
 
 ```bash

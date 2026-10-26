@@ -108,13 +108,12 @@ fn vg_model_scale(model: mat4x4<f32>) -> f32 {
     ));
 }
 
-// Whether a world-space sphere is inside, or crossing, all six planes. The planes are not
-// normalized (`Frustum::planes`), so the radius is scaled by each normal's length.
+// Whether a world-space sphere is inside, or crossing, all six planes.
 fn vg_in_frustum(planes: array<vec4<f32>, 6>, sphere: vec4<f32>) -> bool {
     var inside = true;
     for (var p = 0u; p < 6u; p++) {
         let plane = planes[p];
-        inside = inside && dot(plane.xyz, sphere.xyz) + plane.w >= -sphere.w * length(plane.xyz);
+        inside = inside && dot(plane.xyz, sphere.xyz) + plane.w >= -sphere.w;
     }
     return inside;
 }

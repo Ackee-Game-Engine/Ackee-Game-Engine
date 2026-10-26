@@ -2326,7 +2326,7 @@ Unreal (Landscape edit layers, spline brushes, Landmass, the PCG framework), Uni
 
 **Not in this phase:** caves and overhangs (heightfields cannot hold them, and a voxel or mesh terrain is its own decision); virtual texturing of the splat layers; terrain larger than 64 × 64 tiles (Phase 55).
 
-## Phase 52: Water. Milestone: "High Water" ← *partial* (built 2026-10-09; 52b's FFT cascades and 52h's viewport handles are not built; the harbour measured in budget 2026-10-11)
+## Phase 52: Water. Milestone: "High Water" ← *every milestone built* (2026-10-09; 52b's FFT cascades and painted flow and 52h's viewport handles finished in 68g, 2026-10-26; the harbour measured in budget 2026-10-11; the *Done when* waits on blessing the regression baseline)
 The engine has puddles and wet surfaces (ADR 0046), and nothing else. The island and seasons samples fake their sea with a plane and a transparent material. There are:
 - no water bodies, waves, rivers or shorelines;
 - no refraction or depth colour, foam, caustics or underwater;
@@ -2351,7 +2351,7 @@ Two rules from the engine shape it:
 
   *As built (2026-10-09, [ADR 0089](adr/0089-water.md)).* `ackee_water`: `*.water.ron` bodies (`Ocean`, `Lake(shore)`, `River(points, width)` with the level carried by its points, `Custom(min, max)`), placed by a `water_body` section, with depth, shore, flow speed, absorption, scattering and an ambience loop. A terrain stack's `Water { body, offset }` layer carves the bed with a shore profile; a body exposes depth and flow to the physics and queries, and paints the scene's `water` nav area (when it has one) from its bed to half a metre under its surface in runs of one-metre boxes. Tested: a lake's carve meets its level all round its shore (in `ackee_water` and through a stack); a river's flow follows its spline; the nav area covers the bed and not wading depth or the bank. **Deviations:** a custom body is a rectangle, not a mesh; a body is not a physics sensor volume (`in_water` and the depth queries answer instead).
 
-- [ ] **52b — Waves.**
+- [x] **52b — Waves.**
   - The authoritative surface is a sum of Gerstner waves drawn from a JONSWAP spectrum. The spectrum is set by wind speed, fetch and direction (taken from the weather's wind by default) and seeded per body. It is evaluated in closed form on both CPU and GPU from the same constants, as rain is.
   - On Full, FFT cascades (Tessendorf) at three patch sizes add choppiness, normals and foam detail on top. They are visual only and never queried.
   - Downlevel draws the Gerstner surface alone.
@@ -2359,7 +2359,36 @@ Two rules from the engine shape it:
 
   Tests: a CPU height query matches the GPU surface's Gerstner part within tolerance; the surface at a tick is byte-identical across runs; FFT detail never changes a report.
 
-  *As built (2026-10-09).* Up to 32 Gerstner waves from a JONSWAP spectrum (wind speed, fetch, direction, spread, choppiness, count, seed), closed form with `libm`, each phase reduced in f64 on the CPU; the GPU evaluates the same constants. `follow_weather` scales heights by the square of the weather's steady wind over the designed wind (quantised to 0.1 m/s, up to 4×) without regenerating the sea. Tested: the GPU surface matches the CPU's within a centimetre (compute check); a surface hashes the same every run and differs by seed; scaling swells the same sea and keeps the crests from looping. **Not ticked:** there are no FFT cascades: on Full, three bands of fixed short waves (6, 1.7 and 0.45 m) perturb the normal only, and a river carries them along its flow by two-phase advection from a per-vertex flow; painted flow corrections are not built either.
+  *As built (2026-10-09).* Up to 32 Gerstner waves from a JONSWAP spectrum (wind speed, fetch, direction, spread, choppiness, count, seed), closed form with `libm`, each phase reduced in f64 on the CPU; the GPU evaluates the same constants. `follow_weather` scales heights by the square of the weather's steady wind over the designed wind (quantised to 0.1 m/s, up to 4×) without regenerating the sea. Tested: the GPU surface matches the CPU's within a centimetre (compute check); a surface hashes the same every run and differs by seed; scaling swells the same sea and keeps the crests from looping. **Not ticked then:** there were no FFT cascades (three bands of fixed short waves perturbed the normal) and no painted flow corrections.
+
+  *As built (2026-10-26, 68g, [ADR 0089](adr/0089-water.md)).*
+  - **FFT cascades.** On Full an ocean wears the FFT ocean: the JONSWAP spectrum's tail above the Gerstner band (from four times the peak frequency up), so the two never count a wave twice.
+    - It is drawn by Tessendorf's method in three cascades of 128² points. The first tile is twelve of the band's longest waves across, each next one 4.7 times smaller, and each holds its own band of wavenumbers.
+    - `h0(k)` is drawn on the CPU from the body's seed (`ackee_water::spectrum`). Frequencies are rounded so the sea repeats every 256 s and the GPU's f32 time stays small.
+    - A `water spectrum` render-graph pass evolves it, transforms rows then columns a workgroup per line, and packs displacement, slopes and the displacement's derivatives into two `Rgba16Float` array textures.
+    - The surface takes the first cascade's displacement within 60 m, every cascade's slopes (fading between 20 and 40 tiles away) and their derivatives in the Jacobian for foam. It is scaled by the weather with the swell.
+    - It is visual only: the drawn surface stands off the queried one by the tail alone (a significant height of 14.5 cm at 12 m/s).
+  - **Painted flow corrections.** A body's `flow_map` holds painted cells blended over the spline's flow, bilinearly between cell centres.
+    - The editor paints it with a brush (52h), and the cook parses it with the body and packs it in the same file.
+    - It is the body's flow everywhere (buoyancy, swimmers, the advected ripples), since it is authored and deterministic. Without a map the flow is the same bit for bit.
+  - Tests:
+    - the realised variance matches the spectrum's within 10% over eight seas, and the grid holds the band's integral within 15%;
+    - the dominant wavelength is the spectrum's peak within 15%;
+    - on the GPU, each tile is the f64 CPU reference within 1% of its largest height, holds its band's variance within 15% and its energy at the band's longest waves;
+    - the cascades tile without seams through the surface's own sampling (a tile over is the same water, and no step at an edge is larger than inside);
+    - an ocean on Full draws byte-identically twice on one renderer and on a second, with bit-identical tiles;
+    - a lake and Downlevel never run it;
+    - a river's painted flow turns it where painted and leaves it bit for bit elsewhere, and survives the file and the cook.
+    - no report reads it: the harbour's replay test (`ackee_engine`'s `harbour`) passes unchanged.
+  - **Buoyancy is bit-identical**: a hash of three boxes floating 600 steps on an ocean with a flowing river over it was `a14031f284d99d37` with the original `ackee_water` and with this one. The physics determinism hash `0x11cf10ecc8fda705` is unchanged (`deterministic_hash_matches_the_reference`).
+  - **Frames:** hashes of a lake, an ocean and a river on both tiers before and after changed only for the Full ocean.
+    - So the Full screenshots of every sample with an ocean in view change: harbour, island, buggy and seasons. C++ and Rust change alike, so their parity holds; the regression baseline needs blessing for them.
+    - Downlevel, lakes, rivers and scenes without an ocean are unchanged.
+  - **Cost** (RTX 4070, release, the harbour's swim replay, [perf.md](perf.md#the-fft-ocean-phase-52b)): the `water spectrum` pass takes 0.029 ms at 1080p and 0.030 ms at 4K. Sampling the tiles adds 0.105 and 0.257 ms to the `water` pass. The ocean's GPU cost goes from 0.349 to 0.483 ms at 1080p and from 1.240 to 1.527 ms at 4K, and the GPU's frame from 2.12 ms (472 fps) to 2.25 ms (445 fps) at 1080p and from 5.93 ms (169 fps) to 6.18 ms (162 fps) at 4K. This is an A/B against the build before, on a machine busy with builds, so the CPU frame times are noisy (frame median 4.87 ms, 205 fps, at 1080p).
+  - **Deviations:**
+    - only the first ocean in a scene wears it; lakes, rivers and pools keep the fixed ripple bands, advected along a river's flow as before;
+    - the tiles fade with distance instead of being mipmapped;
+    - the FFT tail does not regenerate with the wind, it scales with the swell, as ADR 0089 decided for the Gerstner waves.
 
 - [x] **52c — The water mesh and shading.**
   - A camera-centred clipmap of the surface, culled by bodies, with a far skirt.
@@ -2404,9 +2433,20 @@ Two rules from the engine shape it:
 
   *As built (2026-10-09).* Wind drives the spectrum through `follow_weather` (above); rain draws rings on every body (Full and Downlevel); snow does not settle under water. A body's `ambience` loop plays on the ambience bus, at its waves' height or its flow times the listener's nearness to its water, through the request queue. **Deviation:** the waves follow the weather's wind as the camera has it (since Phase 53, the field's sample at the camera where the map varies), not the wind over each body's own region.
 
-- [ ] **52h — Tools.** Water bodies are placed and edited in the editor, with spline handles, a wave preview and a preset library (calm lake, harbour, open ocean, mountain stream). MCP has `water.create` and `water.set`.
+- [x] **52h — Tools.** Water bodies are placed and edited in the editor, with spline handles, a wave preview and a preset library (calm lake, harbour, open ocean, mountain stream). MCP has `water.create` and `water.set`.
 
-  *As built (2026-10-09).* The inspector's Water section edits a body's file as one undo step per drag (the history merges file edits): the preset library, level, depth, shore, flow, colours, ambience, the outline's points and the waves with a live preview of the CPU surface; the viewport draws the outline and a cross at each point. `Editor::create_water`/`set_water`; MCP `water.create` and `water.set`. **Not ticked:** the outline's points are edited in the inspector, not dragged as handles in the viewport, and the MCP tools `water.create` and `water.set` have no behaviour test.
+  *As built (2026-10-09).* The inspector's Water section edits a body's file as one undo step per drag (the history merges file edits): the preset library, level, depth, shore, flow, colours, ambience, the outline's points and the waves with a live preview of the CPU surface; the viewport draws the outline and a cross at each point. `Editor::create_water`/`set_water`; MCP `water.create` and `water.set`. **Not ticked then:** the outline's points were edited in the inspector only, and the MCP tools had no behaviour test.
+
+  *As built (2026-10-26, 68g).*
+  - **Handles.** With a body selected, its outline's points are handles in the viewport.
+    - Press on one and drag it over the level it stands at: a river's point keeps its level, and a pool's corners stay its least and greatest.
+    - Each drag is one undo step (`Editor::drag_water_handle`, the drag's merge key sealed when the pointer lets go), the file and the world following.
+  - **Flow brush.** The inspector's Paint flow brush paints 52b's flow corrections the same way, one step a stroke (`Editor::paint_water_flow`); Shift erases.
+  - **A fix the tests found:** `create_water` and `set_water` wrote whatever body they were given, so `water.create` made a lake of two points that no game could load. Bodies are now checked as their files will be read.
+  - Tests:
+    - `ackee_editor_core`'s `water` (a shore handle dragged over several frames is one undo step, undone and redone; every shape's handles; a flow stroke is one step, erased and undone);
+    - `ackee_mcp`'s `water`: `water.create` from each preset and shape, at a place and from a whole file, as undo steps, with its refusals; `water.set` value by value and by file, one undo step each, the world following, with its refusals. There are no other `water.*` tools.
+  - **Deviation:** points are added and removed in the inspector, not in the viewport.
 
 - [x] **52i — ABI 1.35 and both SDKs:** `water_height_at`, `water_depth_at`, `water_flow_at`, buoyancy settings and `in_water`. With probe modules, a frozen 1.34 probe and graph nodes.
 
@@ -3115,8 +3155,8 @@ Content beyond those twenty: the four showcase samples remade with Blender art (
 - [ ] **68e — Measure what was never measured.** Hot reload from save to running code in C++ and Rust; the editor's cold and warm start; the player's and editor's binary and install sizes; the Veilwood under Proton on a Steam Deck. Each becomes a row in `docs/perf.md` with its budget.
 - [ ] **68f — Stop the unsafe code growing with the API.** The host side of every ABI call is generated from one table, as 36a's node table and MCP's schema table are, so a new call adds a row and no new `unsafe` block. On the branches the C ABI took `unsafe` blocks from 1,080 to 1,957. Miri or AddressSanitizer runs over `ackee_script_host`'s tests. Tests: the generated shims match the hand-written ones' behaviour on every probe; the count of `unsafe` blocks is reported by CI and must not rise without a reason in the pull request.
 - [ ] **68g — Finish what 36–67 left.** The parts their as-built notes list as unbuilt that can be built on the reference machine, each ticked in its own phase:
-  - 52b: FFT ocean cascades, and painted flow corrections for rivers;
-  - 52h: dragging a water outline's handles in the viewport, and tests for the MCP tools `water.create` and `water.set`;
+  - 52b: FFT ocean cascades, and painted flow corrections for rivers (built 2026-10-26, ticked under 52b);
+  - 52h: dragging a water outline's handles in the viewport, and tests for the MCP tools `water.create` and `water.set` (built 2026-10-26, ticked under 52h);
   - 53b: a client joining a session mid-storm; 53c: sleet, hail, dust and ash with particles, sounds and bounce of their own; 53d: a 3D wind texture round the camera; 53f: mud tracks, snow on meshes' upward faces, drifts in the lee of walls and a ploughable deep snow; 53h: the weather map over the viewport and a forecast that scrubs;
   - 54a: tags as scatter, behaviour-condition and weather filters;
   - 55b: larger terrain tiles; 55c: the networking half, so networked play can move its origin;

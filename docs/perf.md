@@ -4049,6 +4049,44 @@ frames are slower on the CPU (the 99th percentile; not profiled further here). T
 pass (the ocean's displacement and shading, the river and the wake) is 0.37 ms at 1080p and
 1.30 ms at 4K.
 
+## The FFT ocean (Phase 52b)
+
+What the FFT ocean costs on the GPU (68g, [ADR 0089](adr/0089-water.md)): the `water spectrum`
+pass (three 128² cascades evolved, transformed and packed) and what sampling its tiles adds to
+the `water` pass, on the harbour, whose sea is an ocean that follows the storm.
+
+Measured 2026-10-26 on the reference machine: Windows 11, Ryzen 5 7600, RTX 4070 with driver
+617.14, Vulkan, release build. **It was not a quiet machine**: other build agents were compiling
+on the CPU throughout, though the GPU was idle (`nvidia-smi`) before each run.
+
+- The run is the harbour's, as above: the swim replay, 720 frames with the first 360 left out.
+- It is an A/B. A player built from the commit before 52b's renderer (`13a86f3b`) and one built
+  with it ran in turn, three runs each at each resolution, the same module and assets.
+- Each figure is the median of the three runs', with their range. The pass times are the median
+  over the timed frames of the profiler's GPU scopes (`--profile`).
+
+| | 1920×1080 before | 1920×1080 with the FFT ocean | 3840×2160 before | 3840×2160 with the FFT ocean |
+|---|---:|---:|---:|---:|
+| `water spectrum` | — | **0.029 ms** (0.029–0.030) | — | **0.030 ms** (0.030–0.031) |
+| `water` | 0.349 ms (0.349–0.366) | 0.454 ms (0.441–0.455) | 1.240 ms (1.239–1.247) | 1.497 ms (1.494–1.502) |
+| the ocean's GPU cost, both passes | 0.349 ms | **0.483 ms** | 1.240 ms | **1.527 ms** |
+| GPU total (sum of pass medians) | 2.118 ms (472 fps) | 2.247 ms (445 fps) | 5.928 ms (169 fps) | 6.178 ms (162 fps) |
+| frame, median | 4.47 ms (224 fps; 4.00–5.08) | 4.87 ms (205 fps; 4.11–5.02) | 8.85 ms (113 fps; 8.56–9.20) | 9.19 ms (109 fps; 9.10–10.21) |
+
+**The FFT ocean adds 0.13 ms at 1080p and 0.29 ms at 4K to the GPU's frame.**
+
+- The transform is the smaller part, 0.03 ms at either resolution, since its work does not
+  depend on the screen.
+- The rest is the surface sampling six more texels a pixel (and two a vertex near the camera),
+  so it grows with the pixels: +0.105 ms at 1080p, +0.257 ms at 4K.
+- At 1080p the GPU's whole frame goes from 2.12 ms (472 fps) to 2.25 ms (445 fps); at 4K from
+  5.93 ms (169 fps) to 6.18 ms (162 fps).
+
+The harbour stays far inside its 16.67 ms (60 fps) budget at both resolutions. Its frame is the
+CPU's, as above, and the CPU frame times here are the busy machine's: they moved by more between
+runs of the same build than between the builds. The before column's GPU figures match the quiet
+measurement above (water 0.37 ms and 1.30 ms then).
+
 ## The storm after sky events (Phase 53)
 
 Target, as the roadmap writes it: "a storm at 1080p stays inside the budget `docs/perf.md` sets for

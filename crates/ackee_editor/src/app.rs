@@ -374,6 +374,8 @@ pub struct UiState {
     pub ragdoll_panel: Option<(Entity, PathBuf, ackee_engine::ragdoll::RagdollAsset)>,
     /// The terrain panel's brush and forms; brushes paint in the viewport while it's on.
     pub terrain: crate::terrain::TerrainPanel,
+    /// The water tools in the viewport: dragging an outline's handles, painting flow.
+    pub water: crate::water::WaterTool,
     /// The Character tab's creator session and its fields.
     pub character: crate::character::CharacterPanel,
     /// The inspector's Model section: the inspection it is showing and the preview's forms.
@@ -651,6 +653,7 @@ impl EditorApp {
                 ragdoll_preview: None,
                 ragdoll_panel: None,
                 terrain: Default::default(),
+                water: Default::default(),
                 character: Default::default(),
                 model: Default::default(),
                 weather_transition: crate::settings::DEFAULT_TRANSITION,

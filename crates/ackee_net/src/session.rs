@@ -15,17 +15,32 @@
 //!
 //! The handshake travels on [`Channel::ReliableOrdered`] and is the first message each way;
 //! after it, the channels belong to the layers above (snapshots, input, RPCs).
+//!
+//! **Who may join (Phase 69c).** A server's [`Admission`] says whom it lets in. One reachable
+//! from a network takes only clients whose hello carries a connect token ([`crate::auth`]): a
+//! backend's, or one the host signed after the store checked the client's auth ticket (the
+//! hello with the ticket is answered with the token, and the client says hello again with it).
+//! A client without one is refused ([`Refusal::Unauthenticated`]), as is a forged, altered,
+//! expired, misdirected or spent token ([`Refusal::Token`]) and a ticket the store turns down
+//! ([`Refusal::Ticket`]). [`Admission::Open`] admits anyone: in-process transports, and
+//! `--insecure` for development on a LAN. A client taking its own seat back is admitted by its
+//! rejoin token whatever the admission.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::time::Duration;
 
+use crate::auth::{Credential, ISSUED_LIFETIME, JoinToken, TicketState, TokenError, TokenGate};
 use crate::config::NetConfig;
 use crate::rpc::RateLimiter;
 use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEvent};
 
-/// The version of everything on the wire. Bumped when a message changes shape.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// The version of everything on the wire. Bumped when a message changes shape. 7 since
+/// Phase 69c: a hello carries a credential, and a server may answer one with a token.
+pub const PROTOCOL_VERSION: u32 = 7;
+
+/// How long a server waits for the store to check a client's auth ticket.
+pub const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a server waits for a client's hello.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -57,6 +72,13 @@ pub enum Refusal {
     NoHello,
     /// Too many connections arrived too quickly; the server dropped this one unanswered.
     Busy,
+    /// The server admits only clients with a connect token, and the hello had none
+    /// (Phase 69c).
+    Unauthenticated,
+    /// The hello's connect token was not accepted, and why.
+    Token(TokenError),
+    /// The store did not vouch for the hello's auth ticket (or the server checks none).
+    Ticket,
 }
 
 impl fmt::Display for Refusal {
@@ -78,6 +100,13 @@ impl fmt::Display for Refusal {
             Refusal::BadHello => f.write_str("the first message was not a hello"),
             Refusal::NoHello => f.write_str("no hello arrived in time"),
             Refusal::Busy => f.write_str("too many connections at once"),
+            Refusal::Unauthenticated => f.write_str(
+                "the server admits only players with a connect token (from the game's backend, or from the host for a store's auth ticket)",
+            ),
+            Refusal::Token(error) => write!(f, "{error}"),
+            Refusal::Ticket => {
+                f.write_str("the store did not vouch for this player's auth ticket")
+            }
         }
     }
 }
@@ -123,7 +152,12 @@ enum Handshake {
         schema_hash: u64,
         terrain_hash: u64,
         rejoin: Option<Rejoin>,
+        /// Who the client is (Phase 69c).
+        credential: Credential,
     },
+    /// A connect token the host signed for the client's checked auth ticket: the client says
+    /// hello again with it.
+    Issued(JoinToken),
     Welcome {
         client_id: u64,
         tick: u64,
@@ -137,7 +171,7 @@ enum Handshake {
     Refused(Refusal),
 }
 
-use crate::wire::{HELLO, REFUSED, WELCOME};
+use crate::wire::{HELLO, ISSUED, REFUSED, WELCOME};
 
 impl Handshake {
     fn encode(&self) -> Vec<u8> {
@@ -148,6 +182,7 @@ impl Handshake {
                 schema_hash,
                 terrain_hash,
                 rejoin,
+                credential,
             } => {
                 bytes.push(HELLO);
                 bytes.extend_from_slice(&protocol.to_le_bytes());
@@ -161,6 +196,11 @@ impl Handshake {
                     }
                     None => bytes.push(0),
                 }
+                credential.encode_into(&mut bytes);
+            }
+            Handshake::Issued(token) => {
+                bytes.push(ISSUED);
+                bytes.extend_from_slice(&token.encode());
             }
             Handshake::Welcome {
                 client_id,
@@ -190,6 +230,9 @@ impl Handshake {
                     Refusal::NoHello => (4, 0, 0),
                     Refusal::Busy => (5, 0, 0),
                     Refusal::Terrain { server, client } => (6, server, client),
+                    Refusal::Unauthenticated => (7, 0, 0),
+                    Refusal::Token(error) => (8, u64::from(error.code()), 0),
+                    Refusal::Ticket => (9, 0, 0),
                 };
                 bytes.push(code);
                 bytes.extend_from_slice(&a.to_le_bytes());
@@ -214,7 +257,10 @@ impl Handshake {
                     }),
                     _ => return None,
                 },
+                // The credential is the rest of the message.
+                credential: Credential::decode(std::mem::take(&mut reader.0))?,
             },
+            ISSUED => Handshake::Issued(JoinToken::decode(std::mem::take(&mut reader.0))?),
             WELCOME => Handshake::Welcome {
                 client_id: reader.u64()?,
                 tick: reader.u64()?,
@@ -247,12 +293,23 @@ impl Handshake {
                         server: a,
                         client: b,
                     },
+                    7 if a == 0 && b == 0 => Refusal::Unauthenticated,
+                    8 if b == 0 => Refusal::Token(TokenError::from_code(u8::try_from(a).ok()?)?),
+                    9 if a == 0 && b == 0 => Refusal::Ticket,
                     _ => return None,
                 })
             }
             _ => return None,
         };
         reader.0.is_empty().then_some(message)
+    }
+
+    /// The protocol version a hello claims, read from one this build cannot otherwise decode:
+    /// a build of another protocol is told so rather than that its hello was malformed.
+    fn hello_protocol(bytes: &[u8]) -> Option<u32> {
+        let mut reader = Reader(bytes);
+        (reader.u8()? == HELLO).then_some(())?;
+        reader.u32()
     }
 }
 
@@ -264,6 +321,7 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             schema_hash: 0x0123_4567_89ab_cdef,
             terrain_hash: 0xfedc_ba98_7654_3210,
             rejoin: None,
+            credential: Credential::None,
         },
         Handshake::Hello {
             protocol: PROTOCOL_VERSION,
@@ -273,7 +331,28 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
                 client_id: 3,
                 token: 0xdead_beef,
             }),
+            credential: Credential::None,
         },
+        Handshake::Hello {
+            protocol: PROTOCOL_VERSION,
+            schema_hash: 1,
+            terrain_hash: 2,
+            rejoin: None,
+            credential: Credential::Token(
+                JoinToken::decode(&crate::auth::token_seeds()[0]).expect("a seed token"),
+            ),
+        },
+        Handshake::Hello {
+            protocol: PROTOCOL_VERSION,
+            schema_hash: 1,
+            terrain_hash: 2,
+            rejoin: None,
+            credential: Credential::Ticket {
+                user: 76_561_198_000_000_001,
+                ticket: vec![0x14, 0, 0, 0, 0xAB, 0xCD],
+            },
+        },
+        Handshake::Issued(JoinToken::decode(&crate::auth::token_seeds()[1]).expect("a seed")),
         Handshake::Welcome {
             client_id: 7,
             tick: 1234,
@@ -291,6 +370,9 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             server: 3,
             client: 4,
         }),
+        Handshake::Refused(Refusal::Unauthenticated),
+        Handshake::Refused(Refusal::Token(TokenError::Expired)),
+        Handshake::Refused(Refusal::Ticket),
     ]
     .iter()
     .map(Handshake::encode)
@@ -332,6 +414,8 @@ impl Reader<'_> {
 enum PeerState {
     /// Connected, waiting for its hello.
     Handshaking { waited: Duration },
+    /// The store is checking the auth ticket its hello brought, which says it is `user`'s.
+    Verifying { waited: Duration, user: u64 },
     /// Part of the game.
     Joined,
     /// Told why it may not join; dropped once `left` runs out.
@@ -356,6 +440,35 @@ pub struct NetServer {
     dropped: std::collections::HashSet<PeerId>,
     /// Where rejoin tokens come from.
     tokens: TokenSource,
+    /// Whom the server lets in (Phase 69c).
+    admission: Admission,
+    /// Peers whose auth ticket the store checked, by the store's id for them: the store is
+    /// told when they go.
+    ticket_users: HashMap<PeerId, u64>,
+}
+
+/// Whom a server lets in (Phase 69c): see the module's documentation.
+#[derive(Debug, Default)]
+pub enum Admission {
+    /// Anyone who completes the handshake: in-process transports (the loopback, play in the
+    /// editor), and a networked server started with `--insecure` for development on a LAN.
+    #[default]
+    Open,
+    /// Only clients with a connect token this gate accepts, or an auth ticket its store vouches
+    /// for.
+    Tokens(TokenGate),
+}
+
+impl Admission {
+    /// Tokens only, from a gate with a fresh key of its own (see [`TokenGate::new`]).
+    pub fn tokens() -> Self {
+        Self::Tokens(TokenGate::new())
+    }
+
+    /// Whether clients need a credential.
+    pub fn is_secure(&self) -> bool {
+        matches!(self, Self::Tokens(_))
+    }
 }
 
 /// Where a server's rejoin tokens come from: a secret key drawn once from the operating
@@ -387,30 +500,10 @@ impl TokenSource {
         }
     }
 
-    /// The operating system's random source.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The operating system's random source (on the web player, the standard library's hasher
+    /// keys: see [`crate::auth`]).
     fn secret_key() -> [u8; 32] {
-        let mut key = [0; 32];
-        if let Err(error) = getrandom::getrandom(&mut key) {
-            // Every desktop system has one; a server without it must not hand out tokens
-            // anyone could guess.
-            panic!("no random source for rejoin tokens: {error}");
-        }
-        key
-    }
-
-    /// The web player has no random source without a JavaScript backend (Phase 11): the
-    /// standard library's hasher keys, which its runtime seeds, are the best it has.
-    #[cfg(target_arch = "wasm32")]
-    fn secret_key() -> [u8; 32] {
-        use std::hash::{BuildHasher, Hasher};
-        let mut key = [0; 32];
-        for (i, chunk) in key.chunks_mut(8).enumerate() {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_usize(i);
-            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
-        }
-        key
+        crate::auth::random_bytes()
     }
 
     fn next(&mut self) -> u64 {
@@ -460,6 +553,58 @@ impl NetServer {
             seats: HashMap::new(),
             dropped: Default::default(),
             tokens: TokenSource::new(),
+            admission: Admission::Open,
+            ticket_users: HashMap::new(),
+        }
+    }
+
+    /// Lets in only whom `admission` says (Phase 69c). A server is [`Admission::Open`] until
+    /// told otherwise, which suits in-process transports; the engine's networked servers take
+    /// tokens unless started `--insecure`.
+    #[must_use]
+    pub fn with_admission(mut self, admission: Admission) -> Self {
+        self.admission = admission;
+        self
+    }
+
+    /// Whom the server lets in.
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    /// The token gate, for a server that takes tokens: to sign tokens for players
+    /// ([`TokenGate::issue`]) or read its audience.
+    pub fn token_gate(&self) -> Option<&TokenGate> {
+        match &self.admission {
+            Admission::Tokens(gate) => Some(gate),
+            Admission::Open => None,
+        }
+    }
+
+    /// Forgets a peer's checked ticket, telling the store.
+    fn end_ticket(&mut self, peer: PeerId) {
+        if let Some(user) = self.ticket_users.remove(&peer)
+            && let Admission::Tokens(gate) = &mut self.admission
+        {
+            gate.end_ticket(user);
+        }
+    }
+
+    /// Turns a peer away during the handshake: tells it why and drops it once that has had time
+    /// to arrive.
+    fn refuse(&mut self, peer: PeerId, refusal: Refusal) -> PeerState {
+        let message = Handshake::Refused(refusal.clone());
+        if let Err(error) = self
+            .transport
+            .send(peer, Channel::ReliableOrdered, &message.encode())
+        {
+            tracing::debug!(%peer, %error, "could not send the refusal");
+        }
+        self.end_ticket(peer);
+        self.events
+            .push_back(SessionEvent::Refused { peer, refusal });
+        PeerState::Refusing {
+            left: REFUSAL_GRACE,
         }
     }
 
@@ -595,6 +740,7 @@ impl NetServer {
                     );
                 }
                 TransportEvent::Disconnected { peer, reason } => {
+                    self.end_ticket(peer);
                     if self.peers.remove(&peer) == Some(PeerState::Joined) {
                         // A connection that went quiet keeps its seat; a client that left, or
                         // that this side dropped, does not.
@@ -660,6 +806,9 @@ impl NetServer {
                         },
                     }
                 }
+                PeerState::Verifying { waited, user } => {
+                    self.verify_ticket(peer, user, waited + delta)
+                }
                 PeerState::Refusing { left } => {
                     let left = left.saturating_sub(delta);
                     if left.is_zero() {
@@ -672,6 +821,70 @@ impl NetServer {
         }
     }
 
+    /// A peer whose ticket the store is checking: on to the token once it vouches for it,
+    /// refused when it does not or takes too long.
+    fn verify_ticket(&mut self, peer: PeerId, user: u64, waited: Duration) -> PeerState {
+        let Admission::Tokens(gate) = &mut self.admission else {
+            return self.refuse(peer, Refusal::Ticket);
+        };
+        match gate.poll_ticket(user) {
+            TicketState::Valid => {
+                let token = gate.issue(user, ISSUED_LIFETIME);
+                if let Err(error) = self.transport.send(
+                    peer,
+                    Channel::ReliableOrdered,
+                    &Handshake::Issued(token).encode(),
+                ) {
+                    tracing::warn!(%peer, %error, "could not send the connect token");
+                }
+                // The second hello counts against the same handshake time.
+                PeerState::Handshaking { waited }
+            }
+            TicketState::Invalid(reason) => {
+                tracing::info!(%peer, user, %reason, "the store did not vouch for a ticket");
+                self.refuse(peer, Refusal::Ticket)
+            }
+            TicketState::Pending if waited >= TICKET_TIMEOUT => {
+                tracing::info!(%peer, user, "the store did not answer for a ticket in time");
+                self.refuse(peer, Refusal::Ticket)
+            }
+            TicketState::Pending => PeerState::Verifying { waited, user },
+        }
+    }
+
+    /// Whether a hello's credential lets it in: `Ok(None)` to go on with the handshake,
+    /// `Ok(Some(state))` when the store must check a ticket first.
+    fn admit(
+        &mut self,
+        peer: PeerId,
+        credential: &Credential,
+    ) -> Result<Option<PeerState>, Refusal> {
+        let Admission::Tokens(gate) = &mut self.admission else {
+            return Ok(None);
+        };
+        match credential {
+            Credential::None => Err(Refusal::Unauthenticated),
+            Credential::Token(token) => {
+                let subject = gate.verify(token).map_err(Refusal::Token)?;
+                tracing::debug!(%peer, subject, "a connect token admitted a client");
+                Ok(None)
+            }
+            Credential::Ticket { user, ticket } => match gate.begin_ticket(*user, ticket) {
+                Ok(()) => {
+                    self.ticket_users.insert(peer, *user);
+                    Ok(Some(PeerState::Verifying {
+                        waited: Duration::ZERO,
+                        user: *user,
+                    }))
+                }
+                Err(reason) => {
+                    tracing::info!(%peer, user, %reason, "a ticket could not be checked");
+                    Err(Refusal::Ticket)
+                }
+            },
+        }
+    }
+
     fn answer_hello(&mut self, peer: PeerId, bytes: &[u8]) -> PeerState {
         let (outcome, rejoin) = match Handshake::decode(bytes) {
             Some(Handshake::Hello {
@@ -679,6 +892,7 @@ impl NetServer {
                 schema_hash,
                 terrain_hash,
                 rejoin,
+                credential,
             }) => {
                 // A seat kept for the client that held it, with the token it was given.
                 let seat = rejoin.and_then(|rejoin| {
@@ -688,12 +902,30 @@ impl NetServer {
                         .filter(|seat| seat.claim == rejoin.client_id && seat.away.is_some())
                         .map(|_| (hash, rejoin.token))
                 });
+                // Who it is, unless it takes its own seat back: a rejoin token is given only
+                // to a client that was admitted.
+                if protocol == PROTOCOL_VERSION && seat.is_none() {
+                    match self.admit(peer, &credential) {
+                        Ok(None) => {}
+                        Ok(Some(verifying)) => return verifying,
+                        Err(refusal) => return self.refuse(peer, refusal),
+                    }
+                }
                 (
                     self.check(protocol, schema_hash, terrain_hash, seat.is_some()),
                     seat,
                 )
             }
-            _ => (Err(Refusal::BadHello), None),
+            _ => match Handshake::hello_protocol(bytes) {
+                Some(client) if client != PROTOCOL_VERSION => (
+                    Err(Refusal::Protocol {
+                        server: PROTOCOL_VERSION,
+                        client,
+                    }),
+                    None,
+                ),
+                _ => (Err(Refusal::BadHello), None),
+            },
         };
         match outcome {
             Ok(()) => {
@@ -739,20 +971,7 @@ impl NetServer {
                 });
                 PeerState::Joined
             }
-            Err(refusal) => {
-                let message = Handshake::Refused(refusal.clone());
-                if let Err(error) =
-                    self.transport
-                        .send(peer, Channel::ReliableOrdered, &message.encode())
-                {
-                    tracing::debug!(%peer, %error, "could not send the refusal");
-                }
-                self.events
-                    .push_back(SessionEvent::Refused { peer, refusal });
-                PeerState::Refusing {
-                    left: REFUSAL_GRACE,
-                }
-            }
+            Err(refusal) => self.refuse(peer, refusal),
         }
     }
 
@@ -860,6 +1079,8 @@ pub struct NetClient {
     /// What this client brings to rejoin the seat the server gave it, kept after the session
     /// ends.
     ticket: Option<Rejoin>,
+    /// Who this client is, for a server that asks (Phase 69c).
+    credential: Credential,
 }
 
 impl NetClient {
@@ -879,6 +1100,37 @@ impl NetClient {
             events: VecDeque::new(),
             rejoin: None,
             ticket: None,
+            credential: Credential::None,
+        }
+    }
+
+    /// Says hello with `credential` (Phase 69c): a connect token, or a store's auth ticket that
+    /// the host answers with one.
+    #[must_use]
+    pub fn with_credential(mut self, credential: Credential) -> Self {
+        self.credential = credential;
+        self
+    }
+
+    /// What this client says hello with: a ticket is replaced by the token the host signed for
+    /// it once it arrives.
+    pub fn credential(&self) -> &Credential {
+        &self.credential
+    }
+
+    fn send_hello(&mut self) {
+        let hello = Handshake::Hello {
+            protocol: self.protocol,
+            schema_hash: self.schema_hash,
+            terrain_hash: self.terrain_hash,
+            rejoin: self.rejoin,
+            credential: self.credential.clone(),
+        };
+        if let Err(error) =
+            self.transport
+                .send(PeerId::SERVER, Channel::ReliableOrdered, &hello.encode())
+        {
+            tracing::warn!(%error, "could not send the hello");
         }
     }
 
@@ -898,6 +1150,7 @@ impl NetClient {
             events: VecDeque::new(),
             rejoin: None,
             ticket: None,
+            credential: Credential::None,
         }
     }
 
@@ -959,19 +1212,7 @@ impl NetClient {
             match event {
                 TransportEvent::Connected(_) => {
                     if self.state == ClientState::Connecting {
-                        let hello = Handshake::Hello {
-                            protocol: self.protocol,
-                            schema_hash: self.schema_hash,
-                            terrain_hash: self.terrain_hash,
-                            rejoin: self.rejoin,
-                        };
-                        if let Err(error) = self.transport.send(
-                            PeerId::SERVER,
-                            Channel::ReliableOrdered,
-                            &hello.encode(),
-                        ) {
-                            tracing::warn!(%error, "could not send the hello");
-                        }
+                        self.send_hello();
                         self.state = ClientState::Handshaking;
                     }
                 }
@@ -997,6 +1238,13 @@ impl NetClient {
             return;
         };
         match Handshake::decode(&bytes) {
+            // The host checked our ticket and signed a token for it: hello again, with it.
+            Some(Handshake::Issued(token))
+                if matches!(self.credential, Credential::Ticket { .. }) =>
+            {
+                self.credential = Credential::Token(token);
+                self.send_hello();
+            }
             Some(Handshake::Welcome {
                 client_id,
                 tick,
@@ -1070,6 +1318,7 @@ mod tests {
                 schema_hash: 0xDEAD_BEEF_0000_0001,
                 terrain_hash: 0x0000_0002_FEED_FACE,
                 rejoin: None,
+                credential: Credential::None,
             },
             Handshake::Hello {
                 protocol: 1,
@@ -1079,7 +1328,27 @@ mod tests {
                     client_id: 4,
                     token: 5,
                 }),
+                credential: Credential::Ticket {
+                    user: 9,
+                    ticket: vec![1, 2, 3],
+                },
             },
+            Handshake::Hello {
+                protocol: 1,
+                schema_hash: 2,
+                terrain_hash: 3,
+                rejoin: None,
+                credential: Credential::Token(crate::auth::TokenKey::generate().issue(
+                    1,
+                    2,
+                    3,
+                    ISSUED_LIFETIME,
+                )),
+            },
+            Handshake::Issued(crate::auth::TokenKey::generate().issue(1, 2, 3, ISSUED_LIFETIME)),
+            Handshake::Refused(Refusal::Unauthenticated),
+            Handshake::Refused(Refusal::Token(TokenError::BadSignature)),
+            Handshake::Refused(Refusal::Ticket),
             Handshake::Welcome {
                 client_id: 7,
                 tick: 12_345,
@@ -1124,9 +1393,24 @@ mod tests {
         assert_eq!(Handshake::decode(&[]), None);
         assert_eq!(Handshake::decode(&[9, 0, 0, 0]), None, "unknown kind");
         assert_eq!(
-            Handshake::decode(&[REFUSED, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-            None
+            Handshake::decode(&[REFUSED, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            None,
+            "an unknown refusal"
         );
+        let mut unknown_token_error = vec![REFUSED, 8, 99];
+        unknown_token_error.extend_from_slice(&[0; 15]);
+        assert_eq!(Handshake::decode(&unknown_token_error), None);
+    }
+
+    #[test]
+    fn a_hello_of_another_protocol_names_its_version() {
+        // A protocol 6 hello: no credential after the rejoin flag.
+        let mut old = vec![HELLO];
+        old.extend_from_slice(&6u32.to_le_bytes());
+        old.extend_from_slice(&[0; 17]);
+        assert_eq!(Handshake::decode(&old), None);
+        assert_eq!(Handshake::hello_protocol(&old), Some(6));
+        assert_eq!(Handshake::hello_protocol(&[WELCOME, 6, 0, 0, 0]), None);
     }
 
     #[test]

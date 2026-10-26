@@ -11,7 +11,7 @@
 # target/ackee-fuzz/<target>/.
 #
 # Usage: scripts/fuzz.sh [seconds per target, default 600] [target...]
-#   Network targets: handshake snapshot ack input input_ack spawn despawn ownership rpc
+#   Network targets: handshake snapshot ack input input_ack spawn despawn ownership rpc token
 #   Graph targets:   graph_load graph_build
 #   MCP targets:     mcp_decode mcp_call
 #   ACKEE_FUZZ_ENGINE=builtin   use the built-in fuzzers even where cargo-fuzz is installed
@@ -22,7 +22,7 @@ seconds="${1:-600}"
 shift || true
 targets=("$@")
 if [[ ${#targets[@]} -eq 0 ]]; then
-    targets=(handshake snapshot ack input input_ack spawn despawn ownership rpc)
+    targets=(handshake snapshot ack input input_ack spawn despawn ownership rpc token)
     targets+=(graph_load graph_build mcp_decode mcp_call)
 fi
 

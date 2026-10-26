@@ -20,6 +20,8 @@
         (
             name: Some("Background"),
             transform: (translation: (0.0, 0.0, -5.0)),
+            // A nebula rendered in Blender (tools/blender_art/blaster): volumes of glowing gas and
+            // dust in front of a field of stars.
             sprite: Some((texture: Some("textures/nebula.png"), size: (32.0, 18.0), layer: -10)),
         ),
         (
@@ -45,12 +47,15 @@
         (
             name: Some("Ship"),
             transform: (translation: (0.0, -6.0, 0.0)),
+            // Rendered in Blender (tools/blender_art/blaster): idle, then three frames of thrust,
+            // with a normal map for Phase 58c's 2D lights.
             sprite: Some((
                 texture: Some("textures/ship.png"),
+                normal_map: Some("textures/ship_normal.png"),
                 size: (1.6, 1.6),
                 layer: 5,
-                sheet: (2, 1),
-                animations: [(name: "Thrust", first: 0, last: 1, fps: 14.0)],
+                sheet: (4, 1),
+                animations: [(name: "Thrust", first: 1, last: 3, fps: 14.0)],
             )),
             rigid_body: Some((kind: Kinematic)),
             collider: Some((shape: Ball(radius: 0.55), sensor: true)),

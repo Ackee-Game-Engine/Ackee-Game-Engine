@@ -1,12 +1,19 @@
-// A tumbling rock. The Asteroid component picks its own speed and drift when it spawns.
+// A tumbling rock. The Asteroid component picks its own speed and drift when it spawns, and
+// which of the sheet's three rocks it is. Rendered in Blender (tools/blender_art/blaster): a row
+// of eight frames of each rock's tumble, with a normal map for Phase 58c's 2D lights.
 (
     name: Some("Asteroid"),
     sprite: Some((
         texture: Some("textures/asteroid.png"),
+        normal_map: Some("textures/asteroid_normal.png"),
         size: (2.0, 2.0),
         layer: 2,
-        sheet: (4, 1),
-        animations: [(name: "Spin", first: 0, last: 3, fps: 6.0)],
+        sheet: (8, 3),
+        animations: [
+            (name: "Spin", first: 0, last: 7, fps: 12.0),
+            (name: "SpinB", first: 8, last: 15, fps: 12.0),
+            (name: "SpinC", first: 16, last: 23, fps: 12.0),
+        ],
         play: Some("Spin"),
     )),
     rigid_body: Some((kind: Kinematic)),

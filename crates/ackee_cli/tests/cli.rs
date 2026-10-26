@@ -633,8 +633,10 @@ fn cook_packs_a_games_assets() {
         &repo(),
     );
     assert!(out.status.success(), "{}", text(&out));
+    // Blaster's Blender sheets (Phase 71): the ship, the asteroids, the pickup and their normal
+    // maps, the icon, the laser, the explosion, the smoke and the nebula.
     assert!(
-        text(&out).contains("6 textures, 4 sounds"),
+        text(&out).contains("11 textures, 4 sounds"),
         "{}",
         text(&out)
     );

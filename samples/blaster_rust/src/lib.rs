@@ -105,7 +105,8 @@ impl Behaviour for Ship {
 }
 
 /// A falling rock. Its speed and drift come from where it spawned, so all randomness
-/// stays in the Spawner.
+/// stays in the Spawner, and so does which of the sprite sheet's three rocks it is (a look
+/// only: the collider is the same).
 #[derive(Component, Debug, Default)]
 pub struct Asteroid {
     #[property]
@@ -122,6 +123,9 @@ impl Behaviour for Asteroid {
             let speed = 2.5 + 3.0 * (x * 0.37).fract();
             let drift = ((x * 1.7).fract() - 0.5) * 3.0;
             self.velocity = Vec3::new(drift, -speed, 0.0);
+            let rock = ["Spin", "SpinB", "SpinC"][((x * 2.3).fract() * 3.0) as usize % 3];
+            let me = ctx.entity();
+            ctx.play_sprite(me, rock);
             self.initialized = true;
         }
         transform.translation += self.velocity * dt;

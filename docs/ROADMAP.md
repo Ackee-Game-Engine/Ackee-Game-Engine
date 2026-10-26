@@ -3239,6 +3239,7 @@ Phase 44 wrote the Steam shim and Phase 61 rejoining, host migration and voice, 
 **Done when:** Fogbound's co-op, achievements and cloud saves work through Steam on two machines; unauthenticated joins are refused; a build uploads to a Steam branch from `ackee package`.
 
   *Status (2026-10-26).* Unauthenticated joins are refused. Achievements, stats and cloud saves work through Steam on one machine (Spacewar); co-op on two machines and an upload to a Steam branch wait for a second account and the game's own app id and builder account. No frame cost changed: tokens are checked at the handshake only, so no frame time was measured.
+
 ## Phase 70: Text for every language. Milestone: "Every Script" ← *done with deviations* (built 2026-10-26 in 68g; the ABI calls the widget kits and gameplay need wait for ABI 1.51, and the *Done when* is met by an engine test scene, Fogbound being in its own repository)
 Text wraps only at an ASCII space (`ackee_render/src/text.rs`), so Chinese and Japanese paragraphs never wrap. Phase 59d built string tables and plural rules, and on 2026-10-10 shaping (`rustybuzz`) and bidirectional text (`unicode-bidi`) for the lines that need them, tested on Hebrew and Arabic; 59e's screen reader came with ABI 1.49. Steam's store reviews and Fogbound's translations need all of this.
 

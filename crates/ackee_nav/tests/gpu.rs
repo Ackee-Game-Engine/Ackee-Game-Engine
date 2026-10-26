@@ -1,6 +1,7 @@
-//! Phase 57e: the navmesh's rasterization on the GPU gives the CPU's bake to the byte, on the
-//! fixtures, on triangles placed exactly on cell boundaries, on a rolling terrain with
-//! buildings, and through `bake_on` with `--verify`. Skipped with a message where there is no
+//! Phase 57e: the navmesh's rasterization and filters on the GPU give the CPU's bake to the
+//! byte, on the fixtures, on triangles placed exactly on cell boundaries, on a rolling terrain
+//! with buildings, on heightfields of random stacked spans, and through `bake_on` with
+//! `--verify`. Skipped with a message where there is no
 //! device, unless `ACKEE_REQUIRE_GPU=1`. `--nocapture` prints the timings.
 
 mod common;
@@ -8,8 +9,11 @@ mod common;
 use std::time::Instant;
 
 use ackee_gpu_jobs::{GpuJobs, ToolDevice};
-use ackee_nav::gpu::{TileJob, bake_gpu, bake_on, rasterize_tiles_gpu};
-use ackee_nav::tile::{rasterize_tile, tile_counts, tile_triangles};
+use ackee_nav::gpu::{TileJob, bake_gpu, bake_on, filter_heightfields_gpu, rasterize_tiles_gpu};
+use ackee_nav::heightfield::Heightfield;
+use ackee_nav::tile::{
+    AgentCells, filter_tile, finish_filtered_tile, rasterize_tile, tile_counts, tile_triangles,
+};
 use ackee_nav::{AgentType, BakeSettings, NavInput, bake, format};
 use glam::Vec3;
 
@@ -310,4 +314,229 @@ fn a_4km_terrain_bakes_on_both() {
         cpu_ms / gpu_ms
     );
     assert!(format::write(&cpu) == format::write(&gpu));
+}
+
+/// Every column of two heightfields, span for span.
+fn same_spans(name: &str, a: &Heightfield, b: &Heightfield) {
+    for z in 0..a.depth {
+        for x in 0..a.width {
+            assert!(
+                a.column(x, z).eq(b.column(x, z)),
+                "{name}: column ({x}, {z}) differs: {:?} against {:?}",
+                a.column(x, z).collect::<Vec<_>>(),
+                b.column(x, z).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// Heightfields of random stacked spans -- curbs on walkable ground, unwalkable tops, ceilings
+/// at every clearance, drops at every depth, the map's edge, empty columns -- filtered on the
+/// GPU give the CPU's areas span for span, for agents of several heights and steps, in one
+/// batch and split into dispatches of 97 columns.
+#[test]
+fn the_filters_on_the_gpu_give_the_cpu_areas() {
+    let Some(mut jobs) = device() else {
+        return;
+    };
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |n: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % u64::from(n)) as u32
+    };
+    let mut fields = Vec::new();
+    let mut cells = Vec::new();
+    for (k, &(height, climb)) in [(10u32, 4u32), (1, 0), (6, 2), (24, 9), (3, 3)]
+        .iter()
+        .enumerate()
+    {
+        for size in [1, 7, 33] {
+            let mut hf = Heightfield::new(
+                size,
+                size + k as i32,
+                Vec3::ZERO,
+                Vec3::splat(10.0),
+                0.3,
+                0.2,
+            );
+            for z in 0..hf.depth {
+                for x in 0..hf.width {
+                    let mut floor = next(6);
+                    for _ in 0..next(5) {
+                        let bottom = floor + next(3);
+                        let top = bottom + next(climb + 3);
+                        // Walkable mostly, unwalkable sometimes, a painted area now and then.
+                        let area = match next(6) {
+                            0 | 1 => 0,
+                            2 => 7,
+                            _ => 1,
+                        };
+                        hf.add_span(x, z, bottom, top, area as u8, climb);
+                        floor = top + 1 + next(height + 3);
+                    }
+                }
+            }
+            fields.push(hf);
+            cells.push((height, climb));
+        }
+    }
+    let mut cpu = fields.clone();
+    for (hf, &(height, climb)) in cpu.iter_mut().zip(&cells) {
+        hf.filter(height, climb);
+    }
+    let mut gpu = fields.clone();
+    filter_heightfields_gpu(&mut jobs, &mut gpu, &cells).unwrap();
+    for (t, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
+        same_spans(&format!("field {t}"), a, b);
+    }
+    // The filters changed something: the test is not comparing untouched areas.
+    let changed = fields.iter().zip(&cpu).any(|(before, after)| {
+        (0..before.depth)
+            .any(|z| (0..before.width).any(|x| !before.column(x, z).eq(after.column(x, z))))
+    });
+    assert!(changed, "the filters changed no area");
+    jobs.split_finely(97);
+    let mut split = fields.clone();
+    filter_heightfields_gpu(&mut jobs, &mut split, &cells).unwrap();
+    for (t, (a, b)) in cpu.iter().zip(&split).enumerate() {
+        same_spans(&format!("field {t}, split"), a, b);
+    }
+}
+
+/// The filters alone, on the CPU's pool and on the GPU, over every tile of a 384 m terrain's
+/// rasterized heightfields: the same areas. Prints the times.
+#[test]
+fn filtering_a_terrain_on_the_gpu_is_measured() {
+    let Some(mut jobs) = device() else {
+        return;
+    };
+    let size = 384.0;
+    let input = terrain(size, 1.0, 120);
+    let settings = settings_for(size);
+    let agent = AgentType::human("human");
+    let lists = tile_triangles(&input, &settings, 12);
+    let (tw, td) = tile_counts(&settings);
+    let fields: Vec<Heightfield> = ackee_core::tasks::par_map((0..tw * td).collect(), |t| {
+        rasterize_tile(
+            &input,
+            &lists[t as usize],
+            &agent,
+            &settings,
+            t % tw,
+            t / tw,
+        )
+    });
+    let cells = AgentCells::of(&agent, &settings);
+    let cells = vec![(cells.height as u32, cells.climb as u32); fields.len()];
+    // The kernel built once before timing.
+    filter_heightfields_gpu(&mut jobs, &mut fields[..1].to_vec(), &cells[..1]).unwrap();
+    let mut cpu = fields.clone();
+    let started = Instant::now();
+    ackee_core::tasks::par_chunks_mut(&mut cpu, 1, |_, chunk| {
+        for hf in chunk {
+            filter_tile(hf, &agent, &settings);
+        }
+    });
+    let cpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let mut gpu = fields.clone();
+    let started = Instant::now();
+    filter_heightfields_gpu(&mut jobs, &mut gpu, &cells).unwrap();
+    let gpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "{} tiles on {}: filtering on the CPU's pool {cpu_ms:.1} ms, on the GPU {gpu_ms:.1} ms",
+        fields.len(),
+        jobs.adapter_name()
+    );
+    for (t, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
+        same_spans(&format!("tile {t}"), a, b);
+    }
+}
+
+/// Where a 4 × 4 km terrain's bake spends its time, stage by stage on the CPU's pool, and the
+/// stages the GPU takes (rasterizing and filtering) on the GPU: what bounds the speed-up 57e
+/// can give while regions, contours and polygons stay on the CPU.
+/// `cargo test --release -p ackee_nav --test gpu -- --ignored --nocapture`.
+#[test]
+#[ignore = "bakes a 4 x 4 km terrain stage by stage: a minute or so, run by hand"]
+fn a_4km_terrain_bake_by_stage() {
+    let Some(mut jobs) = device() else {
+        return;
+    };
+    let size = 4096.0;
+    let input = terrain(size, 4.0, 2000);
+    let settings = BakeSettings {
+        cell_size: 1.0,
+        tile_size: 64,
+        ..settings_for(size)
+    };
+    let agent = AgentType::human("human");
+    let agents = [agent.clone()];
+    bake_gpu(
+        &mut jobs,
+        &common::two_storey(),
+        &common::two_storey_settings(32),
+        &agents,
+    )
+    .unwrap();
+    let margin = AgentCells::of(&agent, &settings).border;
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    let lists = tile_triangles(&input, &settings, margin);
+    let lists_ms = ms(started);
+    let (tw, td) = tile_counts(&settings);
+    let tiles: Vec<TileJob> = (0..tw * td)
+        .map(|t| TileJob {
+            agent: 0,
+            tx: t % tw,
+            tz: t / tw,
+        })
+        .collect();
+    let started = Instant::now();
+    let mut cpu: Vec<Heightfield> = ackee_core::tasks::par_map(tiles.clone(), |tile| {
+        let t = (tile.tx + tile.tz * tw) as usize;
+        rasterize_tile(&input, &lists[t], &agent, &settings, tile.tx, tile.tz)
+    });
+    let raster_ms = ms(started);
+    let started = Instant::now();
+    ackee_core::tasks::par_chunks_mut(&mut cpu, 1, |_, chunk| {
+        for hf in chunk {
+            filter_tile(hf, &agent, &settings);
+        }
+    });
+    let filter_ms = ms(started);
+    let started = Instant::now();
+    let work: Vec<(TileJob, Heightfield)> =
+        tiles.iter().copied().zip(cpu.iter().cloned()).collect();
+    let finished = ackee_core::tasks::par_map(work, |(tile, hf)| {
+        let t = (tile.tx + tile.tz * tw) as usize;
+        finish_filtered_tile(hf, &input, &lists[t], &agent, &settings, tile.tx, tile.tz)
+    });
+    let rest_ms = ms(started);
+    let started = Instant::now();
+    let mut gpu =
+        rasterize_tiles_gpu(&mut jobs, &input, &lists, &agents, &settings, &tiles).unwrap();
+    let gpu_raster_ms = ms(started);
+    let cells = AgentCells::of(&agent, &settings);
+    let cells = vec![(cells.height as u32, cells.climb as u32); gpu.len()];
+    let started = Instant::now();
+    filter_heightfields_gpu(&mut jobs, &mut gpu, &cells).unwrap();
+    let gpu_filter_ms = ms(started);
+    let total = lists_ms + raster_ms + filter_ms + rest_ms;
+    eprintln!(
+        "4 x 4 km, {} triangles, {} tiles, {} polygons. CPU pool: listing {lists_ms:.0} ms, \
+         rasterizing {raster_ms:.0} ms, filters {filter_ms:.0} ms, the rest (compact, regions, \
+         contours, polygons, detail) {rest_ms:.0} ms, {total:.0} ms in all. GPU: rasterizing \
+         {gpu_raster_ms:.0} ms, filters {gpu_filter_ms:.0} ms. The stages the GPU may take are \
+         {:.1}% of the CPU's bake, so the bake can be at most {:.2}x faster with them free.",
+        input.triangles.len(),
+        tiles.len(),
+        finished.iter().map(|t| t.polys.len()).sum::<usize>(),
+        100.0 * (raster_ms + filter_ms) / total,
+        total / (total - raster_ms - filter_ms)
+    );
+    for (t, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
+        same_spans(&format!("tile {t}"), a, b);
+    }
 }

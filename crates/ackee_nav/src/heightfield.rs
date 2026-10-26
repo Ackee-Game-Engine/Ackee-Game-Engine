@@ -362,6 +362,42 @@ impl Heightfield {
             }
         });
     }
+
+    /// The three filters in the bake's order: low obstacles stepped onto, ledges, then low
+    /// ceilings. What the GPU's filter kernel does (`crate::gpu`), to the same areas.
+    pub fn filter(&mut self, height: u32, climb: u32) {
+        self.filter_low_hanging_obstacles(climb);
+        self.filter_ledge_spans(height, climb);
+        self.filter_walkable_low_height(height);
+    }
+
+    /// Every column's spans bottom to top, appended to `spans` as `[smin | smax << 16, area]`
+    /// (the filters' input on the GPU), with each column's first span's index appended to
+    /// `starts` (the caller adds the end).
+    pub(crate) fn flatten_into(&self, spans: &mut Vec<[u32; 2]>, starts: &mut Vec<u32>) {
+        for &head in &self.heads {
+            starts.push(spans.len() as u32);
+            let mut at = head;
+            while at != NONE {
+                let s = self.spans[at as usize];
+                spans.push([s.smin | (s.smax << 16), u32::from(s.area)]);
+                at = s.next;
+            }
+        }
+    }
+
+    /// Sets every span's area, in the order [`Self::flatten_into`] lists them.
+    pub(crate) fn set_areas(&mut self, areas: &[u32]) {
+        let mut k = 0;
+        for column in 0..self.heads.len() {
+            let mut at = self.heads[column];
+            while at != NONE {
+                self.spans[at as usize].area = areas[k] as u8;
+                k += 1;
+                at = self.spans[at as usize].next;
+            }
+        }
+    }
 }
 
 /// The spans of one column.

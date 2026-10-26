@@ -1,11 +1,14 @@
-//! The navmesh bake's rasterization on the GPU (Phase 57e), held to the CPU's to the byte.
+//! The navmesh bake's rasterization and filters on the GPU (Phase 57e), held to the CPU's to
+//! the byte.
 //!
 //! Each walking agent's tiles are rasterized by one GPU job (cut into batches that fit the
 //! device): one invocation per triangle of a tile's list clips it to the tile's columns, as
 //! [`Heightfield::rasterize_triangle`] does, and writes the span each column gets into slots
 //! laid out row by row, so the spans come back in exactly the order the CPU would add them.
 //! The CPU then adds them to the tile's heightfield in that order -- merging is the same
-//! arithmetic on integers -- and finishes the tile (filters, regions, contours, polygons) as it
+//! arithmetic on integers. The merged heightfields go back to the GPU for the three filters
+//! ([`filter_heightfields_gpu`]: low obstacles, ledges, low ceilings), one invocation a column
+//! in integers, and the CPU finishes each tile (regions, contours, polygons, detail) as it
 //! always does.
 //!
 //! Spans are integers, and the bake is hashed and committed, so the GPU's spans must be the
@@ -26,8 +29,8 @@ use crate::fly::FlyGrid;
 use crate::heightfield::Heightfield;
 use crate::navmesh::NavMesh;
 use crate::tile::{
-    AgentCells, NavTile, finish_tile, rasterize_tile, tile_bounds, tile_counts, tile_triangles,
-    triangle_area,
+    AgentCells, NavTile, finish_filtered_tile, rasterize_tile, tile_bounds, tile_counts,
+    tile_triangles, triangle_area,
 };
 
 /// The most slots (eight bytes each) one GPU batch writes: a quarter of a gigabyte.
@@ -190,6 +193,207 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 "#;
+
+/// The three heightfield filters (`Heightfield::filter`) over every column of a batch of
+/// tiles, one invocation a column. Spans' heights do not change in the filters, only their
+/// areas, and each filter reads only its own column's areas (and the neighbours' heights), so a
+/// column can run all three in order on its own and give the CPU's areas. Integer arithmetic
+/// only: `i32` where the CPU takes `i64`, its "no ceiling" `BIG` (2^29) rather than
+/// `i64::MAX / 4`, which decides the same way while a span's heights stay under 2^16 and the
+/// agent's height and step under 2^20 (the CPU checks before it sends a batch).
+const FILTER_WGSL: &str = r#"
+struct Tile { columns: u32, width: i32, depth: i32, height: i32, climb: i32, p0: u32, p1: u32, p2: u32 }
+struct Params { tiles: u32, p0: u32, p1: u32, p2: u32 }
+
+@group(0) @binding(1) var<uniform> params: Params;
+@group(0) @binding(2) var<storage, read> tiles: array<Tile>;
+// Per column of the batch, its first span; one more at the end.
+@group(0) @binding(3) var<storage, read> starts: array<u32>;
+// Per span, bottom to top in each column: smin | smax << 16, and its area.
+@group(0) @binding(4) var<storage, read> spans: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read_write> areas: array<u32>;
+
+const BIG: i32 = 536870912;
+
+fn smin(i: u32) -> i32 { return i32(spans[i].x & 0xffffu); }
+fn smax(i: u32) -> i32 { return i32(spans[i].x >> 16u); }
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = slice.offset + id.x;
+    if (c >= slice.count) { return; }
+    // The tile: the last whose first column is at or before this one.
+    var lo = 0u;
+    var hi = params.tiles;
+    while (hi - lo > 1u) {
+        let mid = (lo + hi) / 2u;
+        if (tiles[mid].columns <= c) { lo = mid; } else { hi = mid; }
+    }
+    let tile = tiles[lo];
+    let local = i32(c - tile.columns);
+    let x = local % tile.width;
+    let z = local / tile.width;
+    let first = starts[c];
+    let end = starts[c + 1u];
+    let climb = tile.climb;
+    let height = tile.height;
+    // `filter_low_hanging_obstacles`: from each span's original area and the one below's.
+    var prev_walkable = false;
+    var prev_area = 0u;
+    var prev_max = 0;
+    for (var i = first; i < end; i++) {
+        let original = spans[i].y;
+        let top_here = smax(i);
+        let walkable = original != 0u;
+        var area = original;
+        if (!walkable && prev_walkable && max(top_here - prev_max, 0) <= climb) {
+            area = prev_area;
+        }
+        prev_walkable = walkable;
+        prev_area = original;
+        prev_max = top_here;
+        // `filter_ledge_spans`: a walkable span beside a drop deeper than the step.
+        if (area != 0u) {
+            let bot = top_here;
+            var top = BIG;
+            if (i + 1u < end) { top = smin(i + 1u); }
+            var min_h = BIG;
+            for (var d = 0; d < 4; d++) {
+                var nx = x;
+                var nz = z;
+                if (d == 0) { nx = x - 1; } else if (d == 1) { nz = z + 1; }
+                else if (d == 2) { nx = x + 1; } else { nz = z - 1; }
+                if (nx < 0 || nz < 0 || nx >= tile.width || nz >= tile.depth) {
+                    min_h = min(min_h, -climb - bot - 1);
+                    continue;
+                }
+                let nc = tile.columns + u32(nx + nz * tile.width);
+                let nfirst = starts[nc];
+                let nend = starts[nc + 1u];
+                var ntop = BIG;
+                if (nfirst < nend) { ntop = smin(nfirst); }
+                let under = -climb - 1;
+                if (min(top, ntop) - max(bot, under) > height) {
+                    min_h = min(min_h, under - bot);
+                }
+                for (var k = nfirst; k < nend; k++) {
+                    let nbot = smax(k);
+                    var nt = BIG;
+                    if (k + 1u < nend) { nt = smin(k + 1u); }
+                    if (min(top, nt) - max(bot, nbot) > height) {
+                        min_h = min(min_h, nbot - bot);
+                    }
+                }
+            }
+            if (min_h < -climb) { area = 0u; }
+        }
+        // `filter_walkable_low_height`: clearance to the next span up.
+        var clear_top = 0xffffffffu;
+        if (i + 1u < end) { clear_top = u32(smin(i + 1u)); }
+        if (clear_top - min(clear_top, u32(top_here)) < u32(height)) { area = 0u; }
+        areas[i] = area;
+    }
+}
+"#;
+
+/// The most columns or spans one batch of the filters takes.
+const MAX_FILTER_BATCH: usize = 8 << 20;
+
+/// The largest agent height or step in cells the filter kernel's `i32` arithmetic decides as
+/// the CPU's `i64` does.
+const MAX_FILTER_CELLS: u32 = 1 << 20;
+
+/// Filters heightfields on the GPU (Phase 57e), each with its agent's `(height, climb)` in
+/// cells: the walkable, ledge and low-height filters of [`Heightfield::filter`], to the same
+/// areas. The heightfields' spans are flattened and their areas written back on the worker
+/// pool, a tile a task; the columns go to the GPU in batches.
+pub fn filter_heightfields_gpu(
+    jobs_device: &mut GpuJobs,
+    fields: &mut [Heightfield],
+    cells: &[(u32, u32)],
+) -> Result<(), String> {
+    if let Some(&(height, climb)) = cells
+        .iter()
+        .find(|(h, c)| *h >= MAX_FILTER_CELLS || *c >= MAX_FILTER_CELLS)
+    {
+        return Err(format!(
+            "an agent {height} cells tall stepping {climb} is past what the filter kernel holds"
+        ));
+    }
+    let shared: &[Heightfield] = fields;
+    let flat = ackee_core::tasks::par_map((0..shared.len()).collect(), |t| {
+        let mut spans = Vec::new();
+        let mut starts = Vec::new();
+        shared[t].flatten_into(&mut spans, &mut starts);
+        (spans, starts)
+    });
+    let mut start = 0;
+    let mut areas_out: Vec<Vec<u32>> = Vec::with_capacity(fields.len());
+    while start < fields.len() {
+        let (mut columns, mut spans) = (0usize, 0usize);
+        let mut end = start;
+        while end < fields.len() {
+            let (s, c) = &flat[end];
+            if end > start
+                && (columns + c.len() > MAX_FILTER_BATCH || spans + s.len() > MAX_FILTER_BATCH)
+            {
+                break;
+            }
+            columns += c.len();
+            spans += s.len();
+            end += 1;
+        }
+        let mut tile_table = Vec::with_capacity(end - start);
+        let mut all_starts = Vec::with_capacity(columns + 1);
+        let mut all_spans = Vec::with_capacity(spans);
+        for t in start..end {
+            let (s, c) = &flat[t];
+            let (height, climb) = cells[t];
+            tile_table.push([
+                all_starts.len() as u32,
+                fields[t].width as u32,
+                fields[t].depth as u32,
+                height,
+                climb,
+                0,
+                0,
+                0,
+            ]);
+            let base = all_spans.len() as u32;
+            all_starts.extend(c.iter().map(|&k| k + base));
+            all_spans.extend_from_slice(s);
+        }
+        all_starts.push(all_spans.len() as u32);
+        let params: [u32; 4] = [tile_table.len() as u32, 0, 0, 0];
+        let column_count = columns as u32;
+        let out = jobs_device.run_kernel(
+            "navmesh filters",
+            &format!("{KERNEL_PRELUDE}{FILTER_WGSL}"),
+            column_count,
+            &[
+                Binding::Uniform(bytemuck::cast_slice(&params)),
+                Binding::Read(bytemuck::cast_slice(&tile_table)),
+                Binding::Read(bytemuck::cast_slice(&all_starts)),
+                Binding::Read(bytemuck::cast_slice(&all_spans)),
+                Binding::Output(spans.max(1) as u64 * 4),
+            ],
+        )?;
+        let areas: &[u32] = bytemuck::cast_slice(&out[0]);
+        let mut at = 0;
+        for (s, _) in &flat[start..end] {
+            areas_out.push(areas[at..at + s.len()].to_vec());
+            at += s.len();
+        }
+        start = end;
+    }
+    let mut work: Vec<(&mut Heightfield, Vec<u32>)> = fields.iter_mut().zip(areas_out).collect();
+    ackee_core::tasks::par_chunks_mut(&mut work, 1, |_, chunk| {
+        for (hf, areas) in chunk {
+            hf.set_areas(areas);
+        }
+    });
+    Ok(())
+}
 
 /// One triangle of one tile, as the kernel reads it.
 #[repr(C)]
@@ -458,9 +662,10 @@ pub fn rasterize_tiles_gpu(
         .collect())
 }
 
-/// [`crate::bake()`] with the walking agents' tiles rasterized on a GPU the caller holds: the
-/// same [`NavData`] to the byte. Everything after the rasterization -- the filters, regions,
-/// contours, polygons and detail, and a flyer's grid -- is the CPU's, on the worker pool.
+/// [`crate::bake()`] with the walking agents' tiles rasterized and filtered on a GPU the caller
+/// holds: the same [`NavData`] to the byte. Everything after the filters -- the compact
+/// heightfield, regions, contours, polygons and detail, and a flyer's grid -- is the CPU's, on
+/// the worker pool.
 pub fn bake_gpu(
     jobs: &mut GpuJobs,
     input: &NavInput,
@@ -487,10 +692,21 @@ pub fn bake_gpu(
             }
         }
     }
-    let heightfields = {
+    let mut heightfields = {
         let _scope = ackee_core::profile::scope("nav rasterize (GPU)");
         rasterize_tiles_gpu(jobs, input, &lists, agents, settings, &tiles)?
     };
+    {
+        let _scope = ackee_core::profile::scope("nav filters (GPU)");
+        let cells: Vec<(u32, u32)> = tiles
+            .iter()
+            .map(|tile| {
+                let cells = AgentCells::of(&agents[tile.agent], settings);
+                (cells.height as u32, cells.climb as u32)
+            })
+            .collect();
+        filter_heightfields_gpu(jobs, &mut heightfields, &cells)?;
+    }
     enum Out {
         Tile(NavTile),
         Fly(FlyGrid),
@@ -508,7 +724,7 @@ pub fn bake_gpu(
     }
     let results = ackee_core::tasks::par_map(work, |(a, tile)| match tile {
         None => Out::Fly(FlyGrid::build(input, settings, &agents[a])),
-        Some((tile, hf)) => Out::Tile(finish_tile(
+        Some((tile, hf)) => Out::Tile(finish_filtered_tile(
             hf,
             input,
             &lists[(tile.tx + tile.tz * tw) as usize],
@@ -552,8 +768,9 @@ pub fn bake_gpu(
 ///
 /// `auto` keeps the CPU all the same: measured on an RTX 4070 against a Ryzen 5 7600's worker
 /// pool, the exact arithmetic makes the GPU's rasterization no faster than the pool's (and
-/// its kernel takes the driver seconds to build the first time in a process), and the rest
-/// of the bake is the CPU's either way. `--gpu` takes it.
+/// its kernel takes the driver seconds to build the first time in a process), the filters are
+/// a few list walks a column that the pool finishes before their spans reach the GPU, and the
+/// rest of the bake is the CPU's either way. `--gpu` takes it.
 pub fn bake_on(
     input: &NavInput,
     settings: &BakeSettings,

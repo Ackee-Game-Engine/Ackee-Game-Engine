@@ -289,6 +289,28 @@ pub fn finish_tile(
     tx: i32,
     tz: i32,
 ) -> NavTile {
+    filter_tile(&mut hf, agent, settings);
+    finish_filtered_tile(hf, input, triangles, agent, settings, tx, tz)
+}
+
+/// The second stage of a tile's bake: the walkable, ledge and low-height filters over its
+/// heightfield. The GPU does this stage too (`crate::gpu`), to the same areas.
+pub fn filter_tile(hf: &mut Heightfield, agent: &AgentType, settings: &BakeSettings) {
+    let cells = AgentCells::of(agent, settings);
+    hf.filter(cells.height as u32, cells.climb as u32);
+}
+
+/// The rest of a tile's bake from its filtered heightfield: the compact heightfield, regions,
+/// contours, polygons, their detail and the ledges. All on the CPU.
+pub fn finish_filtered_tile(
+    hf: Heightfield,
+    input: &NavInput,
+    triangles: &[u32],
+    agent: &AgentType,
+    settings: &BakeSettings,
+    tx: i32,
+    tz: i32,
+) -> NavTile {
     let cells = AgentCells::of(agent, settings);
     let cs = settings.cell_size;
     let ch = settings.cell_height;
@@ -297,9 +319,6 @@ pub fn finish_tile(
     let gx0 = tx * ts;
     let gz0 = tz * ts;
     let width = ts + 2 * border;
-    hf.filter_low_hanging_obstacles(cells.climb as u32);
-    hf.filter_ledge_spans(cells.height as u32, cells.climb as u32);
-    hf.filter_walkable_low_height(cells.height as u32);
 
     let mut chf = CompactHeightfield::build(&hf, cells.height, cells.climb, border);
     chf.erode(cells.radius);

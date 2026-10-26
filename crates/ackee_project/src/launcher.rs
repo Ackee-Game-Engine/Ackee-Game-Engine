@@ -69,6 +69,9 @@ pub struct LauncherConfig {
     /// The project's `[platform]` (Phase 44b); left out without a store.
     #[serde(default, skip_serializing_if = "crate::PlatformSection::is_default")]
     pub platform: crate::PlatformSection,
+    /// The project's `[cvars]` (Phase 85b); left out without any.
+    #[serde(default, skip_serializing_if = "crate::CvarsSection::is_empty")]
+    pub cvars: crate::CvarsSection,
 }
 
 fn is_default_net(net: &crate::NetSection) -> bool {
@@ -352,6 +355,7 @@ mod tests {
             debug: crate::DebugSection::default(),
             server: None,
             platform: Default::default(),
+            cvars: Default::default(),
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));
@@ -364,6 +368,33 @@ mod tests {
             "empty sections are left out: {text}"
         );
         assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
+        assert!(!text.contains("[cvars]"), "no cvars, no section");
+
+        // The project's console variables and profiles travel with the game (Phase 85b).
+        let mut tuned = config.clone();
+        tuned.cvars = crate::Manifest::parse(
+            "[project]
+name = \"blaster\"
+language = \"rust\"
+[cvars]
+profile = \"low\"
+r.ray_tracing = \"off\"
+             [cvars.profiles.low]
+\"a.max_voices\" = 32
+",
+        )
+        .unwrap()
+        .cvars;
+        let text = tuned.to_toml();
+        let back = LauncherConfig::parse(&text).unwrap();
+        assert_eq!(back, tuned, "{text}");
+        assert_eq!(
+            back.cvars.assignments(None).unwrap(),
+            [
+                ("a.max_voices".to_owned(), "32".to_owned()),
+                ("r.ray_tracing".to_owned(), "off".to_owned())
+            ]
+        );
 
         // A packaged game with its debug lines switched off and fallback fonts says so.
         let mut shipped = config.clone();

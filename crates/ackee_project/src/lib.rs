@@ -112,6 +112,9 @@ pub struct Manifest {
     /// `[editor]`: the editor extensions the project loads (Phase 47e).
     #[serde(default)]
     pub editor: EditorSection,
+    /// `[cvars]`: console variables and their profiles (Phase 85b).
+    #[serde(default)]
+    pub cvars: CvarsSection,
 }
 
 /// `[editor]` in `ackee.toml` (Phase 47e): editor-only libraries, never packaged.
@@ -507,6 +510,8 @@ impl UiSection {
 /// [debug]
 /// lines = false          # gameplay's debug lines dropped (they are drawn by default)
 /// overlay_key = "F10"    # the performance overlay's key, or "none"
+/// console_key = "Backquote"  # the drop-down console's key, or "none" (Phase 85c)
+/// development = false    # a packaged test build: the console and development cvars work
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -520,6 +525,13 @@ pub struct DebugSection {
     /// `--profile-port` (Phase 47d). Off, a packaged game refuses the connection: the switch
     /// is for a test build, not the one players get. A run from `ackee run` always may.
     pub profile_stream: bool,
+    /// The key that opens the drop-down console in a development build (Phase 85c): a key
+    /// code's name, or `none`.
+    pub console_key: String,
+    /// Whether a packaged build is a test build (Phase 85b): its console opens and it takes
+    /// development console variables. Off, a packaged game is a shipping build and refuses
+    /// them. A run from `ackee run` is always a development build.
+    pub development: bool,
 }
 
 impl Default for DebugSection {
@@ -528,8 +540,99 @@ impl Default for DebugSection {
             lines: true,
             overlay_key: "F10".to_owned(),
             profile_stream: false,
+            console_key: "Backquote".to_owned(),
+            development: false,
         }
     }
+}
+
+/// `[cvars]` (Phase 85b, ADR 0106): console variables set by the project, and named profiles
+/// of them.
+///
+/// ```toml
+/// [cvars]
+/// profile = "low"            # the profile applied unless `--cvar-profile` names another
+/// r.ray_tracing = "off"      # applied always; a dotted name is the variable's name
+///
+/// [cvars.profiles.low]
+/// r.voxel_settle = "off"
+/// a.max_voices = 32
+/// ```
+///
+/// Values are a variable's text, a number or a flag. The profile's values are applied over the
+/// section's own; the environment, the command line and the console all beat both.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CvarsSection {
+    /// The profile applied unless the command line names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Named sets of values.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub profiles: std::collections::BTreeMap<String, toml::Table>,
+    /// Values applied whichever profile is chosen.
+    #[serde(flatten)]
+    pub values: toml::Table,
+}
+
+impl CvarsSection {
+    pub fn is_empty(&self) -> bool {
+        self.profile.is_none() && self.profiles.is_empty() && self.values.is_empty()
+    }
+
+    /// The `(name, value)` pairs to apply: the section's own, then `profile`'s (or the
+    /// section's `profile` when `None`) over them. An unknown profile is an error.
+    pub fn assignments(&self, profile: Option<&str>) -> Result<Vec<(String, String)>, String> {
+        let mut values = std::collections::BTreeMap::new();
+        flatten("", &self.values, &mut values)?;
+        if let Some(name) = profile.or(self.profile.as_deref()) {
+            let table = self.profiles.get(name).ok_or_else(|| {
+                format!(
+                    "[cvars] has no profile `{name}` (it has {})",
+                    if self.profiles.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        self.profiles.keys().cloned().collect::<Vec<_>>().join(", ")
+                    }
+                )
+            })?;
+            flatten("", table, &mut values)?;
+        }
+        Ok(values.into_iter().collect())
+    }
+}
+
+/// `r.ray_tracing = "off"` and `"r.ray_tracing" = "off"` both name `r.ray_tracing`.
+fn flatten(
+    prefix: &str,
+    table: &toml::Table,
+    out: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (key, value) in table {
+        let name = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let text = match value {
+            toml::Value::Table(inner) => {
+                flatten(&name, inner, out)?;
+                continue;
+            }
+            toml::Value::String(text) => text.clone(),
+            toml::Value::Integer(n) => n.to_string(),
+            toml::Value::Float(x) => x.to_string(),
+            toml::Value::Boolean(b) => b.to_string(),
+            other => {
+                return Err(format!(
+                    "[cvars] `{name}` is {}, not text, a number or a flag",
+                    other.type_str()
+                ));
+            }
+        };
+        out.insert(name, text);
+    }
+    Ok(())
 }
 
 impl DebugSection {
@@ -1396,6 +1499,65 @@ pub fn relative_to(path: &Path, base: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[cvars]` (Phase 85b): dotted names quoted or not, a profile over the section's own
+    /// values, and an unknown profile named.
+    #[test]
+    fn cvars_and_their_profiles_read_from_the_manifest() {
+        let manifest = Manifest::parse(
+            "[project]
+name = \"x\"
+language = \"rust\"
+[cvars]
+profile = \"high\"
+r.ray_tracing = \"off\"
+             \"a.master_volume\" = 0.5
+trace.record = true
+             [cvars.profiles.high]
+r.ray_tracing = \"on\"
+[cvars.profiles.low]
+a.max_voices = 16
+",
+        )
+        .unwrap();
+        let pairs = |profile| manifest.cvars.assignments(profile).unwrap();
+        assert_eq!(
+            pairs(None),
+            [
+                ("a.master_volume".to_owned(), "0.5".to_owned()),
+                ("r.ray_tracing".to_owned(), "on".to_owned()),
+                ("trace.record".to_owned(), "true".to_owned()),
+            ],
+            "the section's own profile over its values"
+        );
+        assert!(pairs(Some("low")).contains(&("a.max_voices".to_owned(), "16".to_owned())));
+        assert!(pairs(Some("low")).contains(&("r.ray_tracing".to_owned(), "off".to_owned())));
+        let error = manifest.cvars.assignments(Some("ultra")).unwrap_err();
+        assert!(error.contains("high, low"), "{error}");
+        assert!(
+            Manifest::parse(
+                "[project]
+name = \"x\"
+language = \"rust\"
+"
+            )
+            .unwrap()
+            .cvars
+            .is_empty()
+        );
+        let debug = Manifest::parse(
+            "[project]
+name = \"x\"
+language = \"rust\"
+[debug]
+development = true
+",
+        )
+        .unwrap()
+        .debug;
+        assert!(debug.development);
+        assert_eq!(debug.console_key, "Backquote");
+    }
 
     #[test]
     fn the_tool_device_is_auto_unless_a_project_says() {

@@ -70,8 +70,8 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
-                     [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
+                     [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
                      [--connect host:port [--token TOKEN] | --listen addr:port [--token-key FILE]... [--audience HEX] [--insecure]]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
@@ -201,6 +201,20 @@ struct Args {
     /// the player. `--project` can't change it, so its `profile_stream` switch is the only one
     /// a shipped build obeys (Phase 47d).
     shipped_debug: Option<ackee_project::DebugSection>,
+    /// `--cvar name=value`, in order (Phase 85b).
+    cvars: Vec<String>,
+    /// `--cvar-profile`: the `[cvars]` profile to apply.
+    cvar_profile: Option<String>,
+    /// The project's `[cvars]` (from `--project`, or `game.toml`'s).
+    cvars_section: Option<ackee_project::CvarsSection>,
+    /// `--trace`: record a trace for the whole run and save it here (Phase 85a).
+    trace: Option<PathBuf>,
+    /// `--perf-report`: a performance run's report (Phase 85d), with `--screenshot`.
+    perf_report: Option<PathBuf>,
+    /// `--console-replay`: console lines to run on their frames (Phase 85c).
+    console_replay: Option<PathBuf>,
+    /// `--console-record`: where the console's lines are written at the end.
+    console_record: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -331,6 +345,12 @@ fn parse_args() -> Result<Args, String> {
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
+            "--cvar" => args.cvars.push(value("--cvar")?),
+            "--cvar-profile" => args.cvar_profile = Some(value("--cvar-profile")?),
+            "--trace" => args.trace = Some(value("--trace")?.into()),
+            "--perf-report" => args.perf_report = Some(value("--perf-report")?.into()),
+            "--console-replay" => args.console_replay = Some(value("--console-replay")?.into()),
+            "--console-record" => args.console_record = Some(value("--console-record")?.into()),
             "--profile-wait" => args.profile_wait = true,
             "--profile-port" => {
                 let port = value("--profile-port")?;
@@ -359,6 +379,7 @@ fn parse_args() -> Result<Args, String> {
                 args.save_version = manifest.game.as_ref().map_or(0, |g| g.save_version);
                 args.stream_over_kb = manifest.audio.stream_over_kb;
                 args.audio_mix = manifest.audio.clone();
+                args.cvars_section = Some(manifest.cvars);
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -479,6 +500,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         args.debug = Some(config.debug.clone());
     }
     args.shipped_debug = Some(config.debug.clone());
+    if args.cvars_section.is_none() {
+        args.cvars_section = Some(config.cvars.clone());
+    }
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -588,7 +612,7 @@ fn mount_pack(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn assets_dir() -> PathBuf {
-    std::env::var_os("ACKEE_ASSETS")
+    ackee_engine::core::cvar::text_given("core.assets")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/assets"))
 }
@@ -672,6 +696,138 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
     text.split_once('x')
         .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
         .filter(|&(w, h): &(u32, u32)| w > 0 && h > 0)
+}
+
+/// Warm-up frames a `--perf-report` run leaves out unless `--frame-times` says otherwise.
+const DEFAULT_PERF_WARMUP: u64 = 60;
+
+/// Applies the console variables (Phase 85b): whether this is a shipping build, the project's
+/// `[cvars]` and profile, `--cvar`, and the `trace.*` variables. A shipping build refuses
+/// development variables; each one refused is a warning, not a failure.
+fn apply_cvars(args: &Args) -> Result<(), String> {
+    use ackee_engine::core::cvar;
+    let shipping = args
+        .shipped_debug
+        .as_ref()
+        .is_some_and(|debug| !debug.development);
+    cvar::set_shipping(shipping);
+    match &args.cvars_section {
+        Some(section) => {
+            let pairs = section.assignments(args.cvar_profile.as_deref())?;
+            let refused = cvar::global_mut()
+                .apply_profile(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+            for error in refused {
+                eprintln!("warning: [cvars]: {error}");
+            }
+        }
+        None if args.cvar_profile.is_some() => {
+            return Err(
+                "--cvar-profile needs a project with [cvars] (--project or game.toml)".into(),
+            );
+        }
+        None => {}
+    }
+    for assignment in &args.cvars {
+        if let Err(error) = cvar::apply_command_line([assignment.as_str()]) {
+            match cvar::parse_assignment(assignment).map(|(name, _)| cvar::global().def(name)) {
+                Ok(Some(def)) if shipping && def.scope == cvar::Scope::Development => {
+                    eprintln!("warning: {error}");
+                }
+                _ => return Err(error),
+            }
+        }
+    }
+    let unregistered = cvar::global().unregistered();
+    if !unregistered.is_empty() {
+        eprintln!(
+            "warning: no console variable is named {} (yet: a module may register it)",
+            unregistered.join(", ")
+        );
+    }
+    ackee_engine::dev_console::apply_trace_cvars();
+    Ok(())
+}
+
+/// Inserts the drop-down console where it belongs: a development build's window (its key from
+/// `console.key`, else `[debug] console_key`), or any run given `--console-replay` or
+/// `--console-record`.
+fn install_console(
+    app: &mut ackee_engine::App,
+    args: &Args,
+    debug: &ackee_project::DebugSection,
+    headless: bool,
+) -> Result<(), String> {
+    use ackee_engine::dev_console::DevConsole;
+    let scripted = args.console_replay.is_some() || args.console_record.is_some();
+    let shipping = ackee_engine::core::cvar::is_shipping();
+    if shipping || (headless && !scripted) {
+        if shipping && scripted {
+            eprintln!("warning: a shipping build has no console; --console-* ignored");
+        }
+        return Ok(());
+    }
+    let name = match ackee_engine::core::cvar::get("console.key") {
+        Some((value, source)) if source != ackee_engine::core::cvar::Source::Default => {
+            value.to_string()
+        }
+        _ => debug.console_key.clone(),
+    };
+    let key = match headless {
+        true => None,
+        false => ackee_engine::perf_overlay::parse_key(&name)
+            .map_err(|e| format!("the console's key: {e}"))?,
+    };
+    let mut console = DevConsole::new(key);
+    if let Some(path) = &args.console_replay {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        console.replay(ackee_engine::core::console::Recording::parse(&text)?);
+    }
+    console.record_to.clone_from(&args.console_record);
+    app.world_mut().insert_resource(console);
+    app.add_shutdown_system(ackee_engine::dev_console::save_recording);
+    Ok(())
+}
+
+/// What a performance run played: the scene, and the replay or sequence.
+fn perf_name(args: &Args) -> String {
+    let stem = |p: &Option<PathBuf>| {
+        p.as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+    };
+    [stem(&args.scene), stem(&args.replay), args.sequence.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Writes a `--perf-report` from the run's frame times and the profiler's frames (Phase 85d).
+fn write_perf_report(
+    (path, name): &(PathBuf, String),
+    adapter: Option<String>,
+    size: (u32, u32),
+    times: &[std::time::Duration],
+    warmup: u64,
+) -> Result<(), String> {
+    let frames = ackee_engine::core::profile::frames();
+    let mut report = ackee_engine::perf_run::PerfReport::new(
+        if name.is_empty() { "demo" } else { name },
+        size,
+        times,
+        warmup,
+        &frames,
+    )
+    .ok_or("--perf-report: every frame was a warm-up frame; raise --frames")?;
+    report.adapter = adapter;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, report.to_json())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("wrote performance report {}", path.display());
+    Ok(())
 }
 
 /// Prints what `--frame-times` measured: how long each headless frame took with the GPU
@@ -1039,6 +1195,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if args.shipped_debug.is_none() {
         args.shipped_debug = shipped_beside()?;
     }
+    apply_cvars(&args)?;
     start_reporting(&args);
     if let Some(kind) = args.crash_test.as_deref() {
         ackee_engine::report::crash_for_test(kind)?;
@@ -1060,6 +1217,9 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     // Frame times are the screenshot run's alone: a capture is not timing anything.
     if args.screenshot.is_none() && args.frame_times.is_some() {
         return Err("--frame-times needs --screenshot".into());
+    }
+    if args.screenshot.is_none() && args.perf_report.is_some() {
+        return Err("--perf-report needs --screenshot".into());
     }
     // Resolve the server's address now, so a bad name fails before a window opens.
     let connect = args
@@ -1252,6 +1412,16 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     .map_err(|e| format!("[debug] overlay_key: {e}"))?;
                 app.world_mut()
                     .insert_resource(ackee_engine::perf_overlay::PerfOverlay::new(key));
+            }
+            // The drop-down console (Phase 85c): a development build's window, or any run
+            // replaying or recording console lines. Never in a shipping build.
+            install_console(&mut app, &args, &debug, headless)?;
+            if let Some(path) = args.trace.clone() {
+                ackee_engine::core::trace::set_recording(true);
+                app.add_shutdown_system(move |_| match ackee_engine::core::trace::save(&path) {
+                    Ok(()) => println!("wrote trace {}", path.display()),
+                    Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+                });
             }
             // The engine asks for consent on first launch, in a player's window, unless the game
             // asks itself (Phase 29e).
@@ -1458,17 +1628,44 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         );
         return Ok(());
     }
+    let perf_report = args
+        .perf_report
+        .clone()
+        .map(|path| (path, perf_name(&args)));
     match args.screenshot {
         Some(path) => {
             let (width, height) = args.headless_size.unwrap_or((1280, 720));
             let frames = args.frames.unwrap_or(60);
-            let image = match args.frame_times {
+            let timed = args
+                .frame_times
+                .or(args.perf_report.is_some().then_some(DEFAULT_PERF_WARMUP));
+            let image = match timed {
                 Some(warmup) => {
                     let mut times = Vec::with_capacity(frames as usize);
+                    // A performance run times every scope and pass as well (Phase 85d), and asks
+                    // the renderer which GPU it ran on as the run ends.
+                    let adapter = std::sync::Arc::new(std::sync::Mutex::new(None));
+                    if args.perf_report.is_some() {
+                        ackee_engine::core::profile::set_capacity(frames as usize + 16);
+                        ackee_engine::core::profile::set_enabled(true);
+                        ackee_engine::core::profile::clear();
+                        let adapter = adapter.clone();
+                        app.add_shutdown_system(move |world| {
+                            *adapter.lock().unwrap_or_else(|e| e.into_inner()) =
+                                world.resource::<Renderer>().map(|renderer| {
+                                    let info = renderer.adapter().get_info();
+                                    format!("{} ({:?})", info.name, info.backend)
+                                });
+                        });
+                    }
                     let image = app
                         .run_headless_timed(width, height, frames, &mut times)
                         .map_err(|e| e.to_string())?;
                     report_frame_times(&times, warmup, width, height);
+                    if let Some(report) = &perf_report {
+                        let adapter = adapter.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        write_perf_report(report, adapter, (width, height), &times, warmup)?;
+                    }
                     image
                 }
                 None => app

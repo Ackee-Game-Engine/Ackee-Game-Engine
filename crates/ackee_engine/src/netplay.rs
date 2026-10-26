@@ -842,6 +842,18 @@ fn set_weather_authority(world: &mut World, authority: bool) {
     }
 }
 
+/// The conditions `net.lag_ms`, `net.jitter_ms` and `net.loss` ask for on packets received
+/// (Phase 85b): perfect, as before, unless a development build sets them.
+pub fn simulated_conditions() -> ackee_net::NetworkConditions {
+    let ms = |name| std::time::Duration::from_secs_f64(ackee_core::cvar::float(name) / 1000.0);
+    ackee_net::NetworkConditions {
+        latency: ms("net.lag_ms"),
+        jitter: ms("net.jitter_ms"),
+        loss: ackee_core::cvar::float("net.loss") as f32,
+        ..ackee_net::NetworkConditions::PERFECT
+    }
+}
+
 /// Serves the current world over UDP at `bind` (port 0 picks a free one) as `role`, with the
 /// `[net]` settings' client limit. The handshake admits only builds of the same game, and only
 /// clients with a connect token unless the world's [`NetSecurity`] is
@@ -853,6 +865,7 @@ pub fn host_udp(world: &mut World, bind: SocketAddr, role: NetRole) -> Result<So
     let server = UdpServer::bind(UdpServerConfig {
         max_clients: config.max_clients as usize,
         now: unix_now(),
+        conditions: simulated_conditions(),
         ..UdpServerConfig::new(bind, PROTOCOL_ID)
     })
     .map_err(|e| format!("cannot listen on {bind}: {e}"))?;
@@ -872,11 +885,20 @@ pub fn join_udp(world: &mut World, server: SocketAddr) -> Result<u64, String> {
     let credential = security::network_credential(world);
     world.insert_resource(NetCredential(credential));
     let id = random_client_id();
-    let client = UdpClient::connect_insecure(server, PROTOCOL_ID, id, unix_now())
-        .map_err(|e| format!("cannot connect to {server}: {e}"))?;
+    let conditions = simulated_conditions();
+    let client = UdpClient::connect_insecure_conditioned(
+        server,
+        PROTOCOL_ID,
+        id,
+        unix_now(),
+        conditions,
+        id,
+    )
+    .map_err(|e| format!("cannot connect to {server}: {e}"))?;
     // Lost, it dials the same server again under a new id, and asks for its seat back.
     let connect: ConnectAgain = Box::new(move || {
-        UdpClient::connect_insecure(server, PROTOCOL_ID, random_client_id(), unix_now())
+        let id = random_client_id();
+        UdpClient::connect_insecure_conditioned(server, PROTOCOL_ID, id, unix_now(), conditions, id)
             .map(|client| Box::new(client) as Box<dyn Transport>)
             .map_err(|e| format!("cannot connect to {server}: {e}"))
     });

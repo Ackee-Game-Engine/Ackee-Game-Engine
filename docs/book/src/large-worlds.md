@@ -61,8 +61,18 @@ origin back first. The game report adds `world_origin` once the origin has moved
 
 ## Networked play
 
-The origin stays still in networked play: the server and every client would have to move
-together. Positions on the wire cover ±4 km at 1 mm, as before.
+The server decides where the origin is. It keeps its world near its players (the middle of what
+each client sees from, and a listen server's own camera) and rebases as a standalone game does;
+from then on its snapshots say where its origin is, and each client moves its world with the
+server's at the snapshot that says so, its predictions and interpolated players with it, so
+nothing jumps and nothing is predicted wrong. A client never moves the origin on its own, and
+`rebase_world_origin` works on the server only.
+
+Positions on the wire are a millimetre within ±4 km of the session's origin, as before, and sent
+whole past it, so a player 20 km from the others is still where the server says. A session
+whose origin never moves sends exactly the bytes it always did; the protocol is version 7, so
+older builds cannot join a newer server. Players far apart share one origin: the farthest from
+the middle of the group plays with the precision of its distance from it.
 
 ## Larger terrains
 
@@ -82,3 +92,28 @@ kilometres across at 250 m tiles — like Godot's Terrain3D's region map:
 
 Only tiles near the camera are looked at each frame, and only the ones the terrain has are
 read. The GPU holds up to 128 tiles at once.
+
+### Larger tiles
+
+`tile_cells` stores a terrain in tiles of 512, 1024 or 2048 cells a side rather than 256:
+
+```ron
+(
+    version: 1,
+    tiles: (2048, 2048),
+    tile_cells: 1024,
+    sparse: [(1024, 1024)],
+    layers: [(name: "ground")],
+    hashes: [...],
+)
+```
+
+`tiles`, `sparse` and `hashes` count the stored tiles. Once loaded, the terrain is counted in
+256-cell pages (here 8192 × 8192 of them, sixteen present), which is what streams, draws,
+collides and is painted, so it behaves exactly as the same ground in 256-cell tiles; it is just
+fewer, larger files. A page is read with its file, and the file's other pages come with it.
+
+A terrain this large, moved by the floating origin, may be thousands of kilometres from its
+own corner while the camera stands near `(0, 0, 0)`. Past 4 km the engine places its tiles and
+answers its heights in `f64`, so the ground under the camera is where it should be to the
+millimetre; nearer, nothing changes.

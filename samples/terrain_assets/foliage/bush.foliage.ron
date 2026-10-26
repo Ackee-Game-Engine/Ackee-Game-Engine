@@ -1,0 +1,20 @@
+// Sea-grape bushes among the grass: scattered from the same density map, far more thinly, and
+// drawn further out. Made in Blender (tools/blender_art/island/plants.py) with a coarser level of
+// its own.
+(
+    version: 1,
+    lods: [
+        (mesh: "models/bush.glb", distance: 35.0),
+        (mesh: "models/bush_far.glb", distance: 90.0),
+    ],
+    density: 0.035,
+    scale: (0.7, 1.4),
+    random_yaw: true,
+    max_tilt: 6.0,
+    align_to_ground: 0.4,
+    slope: (0.0, 30.0),
+    height: Some((14.0, 80.0)),
+    cull_distance: 140.0,
+    wind: (strength: 0.05, frequency: 0.7),
+    shadows: true,
+)

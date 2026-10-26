@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/palm_far.glb",
+        source_hash: "8a66cbca8e12f35c",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

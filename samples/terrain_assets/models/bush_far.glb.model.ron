@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/bush_far.glb",
+        source_hash: "81283b2ff7992dcf",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

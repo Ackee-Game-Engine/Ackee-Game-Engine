@@ -66,6 +66,8 @@ struct SimUniform {
     offsets2: [u32; 4],
     hash: [u32; 4],
     capsules: [[f32; 4]; MAX_CLOTH_CAPSULES * 2],
+    /// The wind volume's window (Phase 53d): zero for none.
+    wind_volume: [f32; 4],
 }
 
 impl Default for SimUniform {
@@ -83,6 +85,7 @@ impl Default for SimUniform {
             offsets: [0; 4],
             offsets2: [0; 4],
             hash: [1, 0, 0, 0],
+            wind_volume: [0.0; 4],
             capsules: [[0.0; 4]; MAX_CLOTH_CAPSULES * 2],
         }
     }
@@ -226,6 +229,8 @@ struct ClothDispatch {
 pub(crate) struct ClothGpu {
     pipeline: Option<wgpu::ComputePipeline>,
     layout: wgpu::BindGroupLayout,
+    /// The wind volume and its window this frame (Phase 53d).
+    wind_volume: (wgpu::TextureView, [f32; 4]),
     live: HashMap<(Entity, u32), ClothInstance>,
     dispatches: Vec<ClothDispatch>,
     stats: ClothStats,
@@ -262,6 +267,11 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl ClothGpu {
+    /// The wind volume's view and this frame's window (Phase 53d).
+    pub(crate) fn set_wind_volume(&mut self, view: &wgpu::TextureView, window: [f32; 4]) {
+        self.wind_volume = (view.clone(), window);
+    }
+
     pub fn new(
         device: &wgpu::Device,
         source: &str,
@@ -289,6 +299,17 @@ impl ClothGpu {
                 storage_entry(6, false),
                 storage_entry(7, false),
                 storage_entry(8, false),
+                // The wind round the camera (Phase 53d).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline = compute.then(|| {
@@ -313,6 +334,7 @@ impl ClothGpu {
         Self {
             pipeline,
             layout,
+            wind_volume: (crate::wind_volume::still_air(device), [0.0; 4]),
             live: HashMap::new(),
             dispatches: Vec::new(),
             stats: ClothStats::default(),
@@ -471,6 +493,7 @@ impl ClothGpu {
                     entry.posed.current,
                 ],
                 hash: [instance.buckets, entry.posed.current, 0, 0],
+                wind_volume: self.wind_volume.1,
                 ..Default::default()
             };
             for (slot, capsule) in entry.capsules.iter().take(MAX_CLOTH_CAPSULES).enumerate() {
@@ -519,6 +542,10 @@ impl ClothGpu {
                     wgpu::BindGroupEntry {
                         binding: 8,
                         resource: instance.grid.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(&self.wind_volume.0),
                     },
                 ],
             });
@@ -862,10 +889,11 @@ mod tests {
 
     #[test]
     fn the_uniform_is_the_size_the_shader_declares() {
-        // Sixteen floats of matrices twice, ten vec4s of numbers, and the capsules.
+        // Sixteen floats of matrices twice, ten vec4s of numbers, the capsules, and the wind
+        // volume's window (Phase 53d).
         assert_eq!(
             size_of::<SimUniform>(),
-            2 * 64 + 10 * 16 + MAX_CLOTH_CAPSULES * 2 * 16
+            2 * 64 + 10 * 16 + MAX_CLOTH_CAPSULES * 2 * 16 + 16
         );
         assert!(size_of::<SimUniform>() <= 16 * 1024, "a uniform block");
     }

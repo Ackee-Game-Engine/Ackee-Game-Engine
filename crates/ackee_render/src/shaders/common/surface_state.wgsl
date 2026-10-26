@@ -23,6 +23,19 @@
 
 const SURFACE_LAYER_STATE: i32 = 0;
 const SURFACE_LAYER_EXPOSURE: i32 = 1;
+// Phase 53f: R the open-sky snow over MAX_SNOW_DEPTH, G the mud's rut, B and A the top of the
+// static world over the cell (surface_top below). Zero where the scene's surfaces do none of
+// it, which is every scene without a `surfaces` section.
+const SURFACE_LAYER_DETAIL: i32 = 2;
+// Phase 53f: R the deep snow's surface over the ground, over DEEP_SNOW_PACK_MAX, a quarter of a
+// metre a texel round the window's centre.
+const SURFACE_LAYER_DEEP: i32 = 3;
+// MUD_DEPTH and DEEP_PACK_MAX in ackee_engine::surface_details.
+const MUD_DEPTH: f32 = 0.08;
+const DEEP_SNOW_PACK_MAX: f32 = 2.0;
+// How far below the top of the world a face may be and still be the top: half a metre takes
+// the slope of a roof across a two-metre cell.
+const SURFACE_TOP_TOLERANCE: f32 = 0.5;
 
 // The deepest snow the grid records, in metres (MAX_SNOW_DEPTH in ackee_engine::surface). The
 // G channel is a fraction of it.
@@ -106,6 +119,33 @@ fn surface_at(world_xz: vec2<f32>) -> SurfaceState {
     s.puddle = sample.a;
     s.inside = 1.0;
     return s;
+}
+
+// Phase 53f's detail under a world position: the open-sky snow and the rut, filtered, and the
+// top of the static world over its cell, unfiltered (a height is not blended) -- `w` is a
+// height in metres, or -1e30 where nothing is known, which is every texel of a scene without
+// `surfaces`.
+fn surface_detail_at(world_xz: vec2<f32>) -> vec4<f32> {
+    if !surface_state_present() {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0e30);
+    }
+    let across = frame.surface.w;
+    let texel = clamp(surface_texel(world_xz), vec2<f32>(0.5), vec2<f32>(across - 0.5));
+    let filtered = textureSampleLevel(
+        surface_state,
+        environment_sampler,
+        texel / across,
+        SURFACE_LAYER_DETAIL,
+        0.0,
+    );
+    let cell = vec2<i32>(floor(texel));
+    let raw = textureLoad(surface_state, cell, SURFACE_LAYER_DETAIL, 0);
+    let steps = round(raw.b * 255.0) * 256.0 + round(raw.a * 255.0);
+    var top = -1.0e30;
+    if steps > 0.5 {
+        top = steps / 32.0 - 1024.0;
+    }
+    return vec4<f32>(filtered.r, filtered.g, 0.0, top);
 }
 
 // The baked sky exposure under a world position, 1 outside the window (open sky is what a
@@ -315,11 +355,32 @@ fn weather_surface(
     if porosity < 0.0 || !surface_state_present() {
         return out;
     }
-    let s = surface_at(world.xz);
+    var s = surface_at(world.xz);
     if s.inside <= 0.0 {
         return out;
     }
     let noise = surface_noise(world);
+    // Phase 53f. A face at the top of the static world over its cell is under the open sky
+    // whatever the ground beneath it can see, so it takes the snow open sky gathered there:
+    // a roof over a dry barn floor is white. And a rut in the mud holds water and is darker.
+    let detail = surface_detail_at(world.xz);
+    if detail.w > -1.0e29 && world.y >= detail.w - SURFACE_TOP_TOLERANCE {
+        s.snow = max(s.snow, detail.r);
+    }
+    let mud = detail.g * clamp(geometry_normal.y * 2.0 - 1.0, 0.0, 1.0);
+    if mud > 0.0 {
+        let rut = surface_shape(mud, noise);
+        s.wetness = max(s.wetness, rut * 0.9);
+        out.albedo *= 1.0 - 0.35 * rut;
+        // The rut's edge, as the track's is: the gradient of its depth, as a tilt.
+        let step_m = frame.surface.z;
+        let mx0 = surface_detail_at(world.xz - vec2<f32>(step_m, 0.0)).g;
+        let mx1 = surface_detail_at(world.xz + vec2<f32>(step_m, 0.0)).g;
+        let mz0 = surface_detail_at(world.xz - vec2<f32>(0.0, step_m)).g;
+        let mz1 = surface_detail_at(world.xz + vec2<f32>(0.0, step_m)).g;
+        let slope = vec2<f32>(mx0 - mx1, mz0 - mz1) * MUD_DEPTH / (2.0 * step_m);
+        out.normal = normalize(out.normal + vec3<f32>(slope.x, 0.0, slope.y) * 8.0 * rut);
+    }
 
     // Wet. A film of water fills the pores, so less light comes back out of them (the
     // darkening every wet pavement has), polishes the surface toward the water's own

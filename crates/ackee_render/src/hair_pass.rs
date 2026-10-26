@@ -116,6 +116,8 @@ struct SimUniform {
     solve: [f32; 4],
     gust: [f32; 4],
     capsules: [[f32; 4]; MAX_HAIR_CAPSULES * 2],
+    /// The wind volume's window (Phase 53d): zero for none.
+    wind_volume: [f32; 4],
 }
 
 impl Default for SimUniform {
@@ -128,6 +130,7 @@ impl Default for SimUniform {
             solve: [0.0; 4],
             gust: [0.0; 4],
             capsules: [[0.0; 4]; MAX_HAIR_CAPSULES * 2],
+            wind_volume: [0.0; 4],
         }
     }
 }
@@ -214,6 +217,8 @@ pub(crate) struct HairFrameInputs {
     pub settings: HairSettings,
     /// The step the simulation advances by, in seconds.
     pub delta: f32,
+    /// The wind volume's window (Phase 53d): zero for none.
+    pub wind_volume: [f32; 4],
 }
 
 /// Everything the renderer hands one groom over as.
@@ -236,6 +241,8 @@ pub(crate) struct HairGpu {
     points_layout: Option<wgpu::BindGroupLayout>,
     expand_layout: Option<wgpu::BindGroupLayout>,
     sim_layout: Option<wgpu::BindGroupLayout>,
+    /// The wind volume and its window this frame (Phase 53d).
+    wind_volume: (wgpu::TextureView, [f32; 4]),
     resolve_layout: wgpu::BindGroupLayout,
 
     strand_oit: Option<wgpu::RenderPipeline>,
@@ -368,6 +375,11 @@ fn card_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 impl HairGpu {
+    /// The wind volume's view and this frame's window (Phase 53d).
+    pub(crate) fn set_wind_volume(&mut self, view: &wgpu::TextureView, window: [f32; 4]) {
+        self.wind_volume = (view.clone(), window);
+    }
+
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -461,6 +473,17 @@ impl HairGpu {
                     storage_entry(1, true),
                     storage_entry(2, false),
                     storage_entry(3, false),
+                    // The wind round the camera (Phase 53d).
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D3,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             })
         });
@@ -793,6 +816,7 @@ impl HairGpu {
             points_layout,
             expand_layout,
             sim_layout,
+            wind_volume: (crate::wind_volume::still_air(device), [0.0; 4]),
             resolve_layout,
             strand_oit,
             strand_front,
@@ -1254,6 +1278,10 @@ impl HairGpu {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: solver_previous.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&self.wind_volume.0),
                     },
                 ],
             })
@@ -1938,6 +1966,7 @@ fn write_guides(
             }
             instance.time += inputs.delta;
             let mut uniform = SimUniform {
+                wind_volume: inputs.wind_volume,
                 root: entry.root.to_cols_array_2d(),
                 gravity: [
                     physics.gravity.x,

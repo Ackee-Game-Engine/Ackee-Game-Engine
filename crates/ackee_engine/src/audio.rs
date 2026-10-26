@@ -1018,13 +1018,22 @@ pub enum AmbienceLayer {
     Wind,
     Rain,
     Snow,
+    /// Sleet, hail, dust and ash each have a bed of their own (Phase 53c).
+    Sleet,
+    Hail,
+    Dust,
+    Ash,
 }
 
 impl AmbienceLayer {
-    pub const ALL: [AmbienceLayer; 3] = [
+    pub const ALL: [AmbienceLayer; 7] = [
         AmbienceLayer::Wind,
         AmbienceLayer::Rain,
         AmbienceLayer::Snow,
+        AmbienceLayer::Sleet,
+        AmbienceLayer::Hail,
+        AmbienceLayer::Dust,
+        AmbienceLayer::Ash,
     ];
 
     fn index(self) -> usize {
@@ -1032,6 +1041,10 @@ impl AmbienceLayer {
             AmbienceLayer::Wind => 0,
             AmbienceLayer::Rain => 1,
             AmbienceLayer::Snow => 2,
+            AmbienceLayer::Sleet => 3,
+            AmbienceLayer::Hail => 4,
+            AmbienceLayer::Dust => 5,
+            AmbienceLayer::Ash => 6,
         }
     }
 }
@@ -1044,6 +1057,10 @@ pub struct AmbienceInputs {
     pub wind: f32,
     pub rain: f32,
     pub snow: f32,
+    pub sleet: f32,
+    pub hail: f32,
+    pub dust: f32,
+    pub ash: f32,
 }
 
 impl AmbienceInputs {
@@ -1053,6 +1070,10 @@ impl AmbienceInputs {
             AmbienceLayer::Wind => self.wind,
             AmbienceLayer::Rain => self.rain,
             AmbienceLayer::Snow => self.snow,
+            AmbienceLayer::Sleet => self.sleet,
+            AmbienceLayer::Hail => self.hail,
+            AmbienceLayer::Dust => self.dust,
+            AmbienceLayer::Ash => self.ash,
         }
         .clamp(0.0, 1.0)
     }
@@ -1065,6 +1086,10 @@ pub struct AmbienceLoops {
     pub wind: Option<String>,
     pub rain: Option<String>,
     pub snow: Option<String>,
+    pub sleet: Option<String>,
+    pub hail: Option<String>,
+    pub dust: Option<String>,
+    pub ash: Option<String>,
 }
 
 impl AmbienceLoops {
@@ -1073,7 +1098,23 @@ impl AmbienceLoops {
             AmbienceLayer::Wind => self.wind.as_deref(),
             AmbienceLayer::Rain => self.rain.as_deref(),
             AmbienceLayer::Snow => self.snow.as_deref(),
+            AmbienceLayer::Sleet => self.sleet.as_deref(),
+            AmbienceLayer::Hail => self.hail.as_deref(),
+            AmbienceLayer::Dust => self.dust.as_deref(),
+            AmbienceLayer::Ash => self.ash.as_deref(),
         }
+    }
+
+    /// These loops with the engine's own sleet, hail, dust and ash beds in the slots that have
+    /// none (Phase 53c): the synth renders `content/weather/sounds/` ships, under a game's
+    /// asset root. A game that has its own keeps them.
+    pub fn with_weather_beds(mut self) -> Self {
+        use crate::weather_sounds::bed_path;
+        self.sleet.get_or_insert_with(|| bed_path("sleet_bed"));
+        self.hail.get_or_insert_with(|| bed_path("hail_bed"));
+        self.dust.get_or_insert_with(|| bed_path("dust_bed"));
+        self.ash.get_or_insert_with(|| bed_path("ash_bed"));
+        self
     }
 }
 
@@ -1092,7 +1133,7 @@ pub struct Ambience {
     /// What each bed plays.
     pub loops: AmbienceLoops,
     /// What is playing, by [`AmbienceLayer::index`].
-    playing: [Option<Bed>; 3],
+    playing: [Option<Bed>; 7],
 }
 
 impl Ambience {

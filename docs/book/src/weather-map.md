@@ -82,6 +82,12 @@ sleet to 0 °C and snow below; a storm tower raining hard above freezing hails. 
 settles a little; hail settles and melts; dust and ash settle nothing and the fog says how far
 one sees.
 
+Each kind falls as itself on both tiers: sleet in short icy streaks, hail as stones that bounce
+off what they hit, dust and ash as motes and flakes the wind carries. Each has an ambience bed
+of its own (`AmbienceLayer::Sleet`, `Hail`, `Dust`, `Ash`); `AmbienceLoops::with_weather_beds`
+points them at the engine's, which are made with the engine's synth from the graphs in
+`content/weather/sounds` and are free to ship.
+
 ## The wind field
 
 The wind is the field's wind at each point, then the scene's wind zones, then **motors**
@@ -89,6 +95,13 @@ The wind is the field's wind at each point, then the scene's wind zones, then **
 axis with a pull towards it. Under a climate, gusts travel downwind as fronts at the wind's
 speed instead of gusting everywhere at once. A scene without any of these has exactly the wind
 it had.
+
+On the Full tier the field is also baked, once a tick, into a **wind volume** round the camera
+(128 m across, 32 m tall, four metres a cell), which grass and trees, GPU particles,
+precipitation, cloth and hair read where each of them is: grass bends round a vortex, smoke
+turns in a gust front after it has left the chimney, and rain leans in the draught of a fan. The
+Downlevel tier keeps one wind per object. Gameplay and the CPU simulations still sample the
+field itself (`wind::wind_at`).
 
 ## Seasons
 
@@ -112,6 +125,26 @@ exactly as before.
 Under a climate, puddles fill from the rain to the edge of their hollow and evaporate with the
 warmth, the wind and the sun, rather than following the wetness.
 
+A `surfaces` section in the weather section turns on surfaces that change:
+
+```ron
+surfaces: Some((
+    mud: true,                  // ruts in wet ground; rain smooths them, drying does not
+    mud_smoothing_seconds: 120.0,
+    mesh_snow: true,            // snow on the up-facing faces of the topmost static surface
+    drifts: true,               // snow carried into the lee of walls by the wind
+    drift_reach: 6.0,           // how far downwind, in heights of the wall
+    deep_snow: Some((max_depth: 1.5, packed: 0.15, berm: 0.5, resistance: 0.6)),
+)),
+```
+
+Footprints and wheels leave ruts in wet ground. Snow lies on roofs, wall tops and crates as it
+does on the open ground, while the floor under a roof stays dry. Snow drifts deeper in the lee
+of walls and thinner in front of them. Deep snow is a heightfield round the camera: characters
+and bodies plough a trench with a berm beside it, the terrain is raised by what lies there, the
+trench is kept in a save, and `SurfaceGrid::deep_snow_resistance_at` says how hard the snow
+holds back whatever wades through it. A scene without the section has the surface state it had.
+
 ## The sky
 
 `sky_events` in the weather section adds rainbows (40.6–42.3° from the point opposite the sun,
@@ -127,8 +160,13 @@ cloud type the deck follows it: stratus a low smooth third, cumulonimbus towerin
 ## Tools
 
 The inspector edits volumes (with a picture of their reach), storm cells (with their life as a
-curve) and motors, and the viewport draws them. MCP has `weather.map` (the field sampled over a
-square), `weather.volume` and `weather.storm`.
+curve) and motors, and the viewport draws them. **Show > Weather Map** paints the field over the
+ground round the camera's focus -- what falls where and how hard -- with every volume, every
+storm cell, the track each storm will drift along and its leading front. When the scene has a
+forecast, Scene Settings has a **Forecast** card: the presets and storms of the hours ahead as a
+timeline, which scrubs. Scrubbing puts the viewport's weather where the forecast would have it
+at that hour without changing the scene, and *Back to now* puts it back. MCP has `weather.map`
+(the field sampled over a square), `weather.volume` and `weather.storm`.
 
 ## From gameplay (ABI 1.36)
 
@@ -140,11 +178,8 @@ The drops on the camera's lens are switched with `set_lens_drops` and read with 
 
 ## What is not here yet
 
-- The wind is sampled on the CPU per object on both tiers; the camera-centred 3D wind texture
-  for the Full tier is not built.
-- Mud tracks, snow settling on meshes, drifts in the lee of walls and a ploughable deep-snow
-  heightfield.
-- A forecast timeline that scrubs in the editor, and the weather map drawn over the viewport.
-- Sleet, hail, dust and ash fall as the rain or snow particles; what falls round the camera is
-  the camera's own region's kind.
+- Clouds and swaying materials read the frame's one wind, not the wind volume.
+- What falls round the camera is the camera's own region's kind.
+- Volumes and storm cells are placed with the ordinary move gizmo, not handles of their own.
+- Characters are not slowed by deep snow on their own; gameplay reads the resistance.
 - Lens drops are switched off from gameplay only through the engine until ABI 1.49.

@@ -1842,6 +1842,8 @@ pub(crate) struct FrameSettings {
     grading: std::sync::Arc<crate::grading::ColorGrading>,
     /// The surface-state image, likewise shared.
     surface: Option<std::sync::Arc<crate::surface_state::SurfaceStateImage>>,
+    /// The wind round the camera (Phase 53d), likewise.
+    wind_volume: Option<std::sync::Arc<crate::wind_volume::WindVolumeImage>>,
     /// Whether a material or texture changed since the last frame took the flag, so the ray
     /// scene's material table is rebuilt from this frame's pools.
     material_table_stale: bool,
@@ -4432,6 +4434,9 @@ pub(crate) struct RenderFrame {
     /// it and what has walked through it. Allocated with the renderer and zero until a scene
     /// feeds it ([`Renderer::set_surface_state`]).
     surface_state: crate::surface_state::SurfaceStateGpu,
+    /// The wind round the camera as a 3D texture (Phase 53d): still air until a scene feeds it
+    /// ([`Renderer::set_wind_volume`]), and never fed on the Downlevel tier.
+    wind_volume: crate::wind_volume::WindVolumeGpu,
     /// The grade the frame last drew with, by identity, so an unchanged one costs no
     /// comparison of its lookup table.
     drawn_grading: std::sync::Arc<crate::grading::ColorGrading>,
@@ -5389,6 +5394,7 @@ impl Renderer {
             cache,
         );
         let surface_state = crate::surface_state::SurfaceStateGpu::new(&device, &queue);
+        let wind_volume = crate::wind_volume::WindVolumeGpu::new(&device, &queue);
         let mut terrain = crate::terrain::TerrainGpu::new(
             &device,
             mesh_storage,
@@ -5675,6 +5681,7 @@ impl Renderer {
             clouds: clouds.frame(),
             grading: Default::default(),
             surface: None,
+            wind_volume: None,
             material_table_stale: false,
             capture_jitter: None,
             hair: HairSettings::default(),
@@ -5933,6 +5940,7 @@ impl Renderer {
                 soft_dot: Handle::from_raw_parts(u32::MAX, 0),
                 terrain,
                 surface_state,
+                wind_volume,
                 drawn_grading: Default::default(),
                 foliage,
                 foliage_layers: Default::default(),
@@ -10200,6 +10208,28 @@ impl Renderer {
     pub fn surface_state(&self) -> bool {
         self.assets.settings.surface.is_some()
     }
+
+    /// Sets the wind round the camera (Phase 53d): the engine's wind field on a lattice of
+    /// [`WIND_VOLUME_CELLS`](crate::WIND_VOLUME_CELLS) points, which grass and trees, cloth,
+    /// hair, GPU particles and precipitation read where each of them is on the Full tier.
+    /// `None` puts them back on the frame's one wind, which is all the Downlevel tier ever
+    /// reads. Uploaded with the frame, once a version.
+    pub fn set_wind_volume(&mut self, volume: Option<crate::WindVolumeFrame<'_>>) {
+        let same = match (&self.assets.settings.wind_volume, &volume) {
+            (Some(held), Some(new)) => held.version() == new.version,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.assets.settings.wind_volume =
+            volume.and_then(crate::wind_volume::WindVolumeImage::accept);
+    }
+
+    /// Whether a wind volume is set.
+    pub fn has_wind_volume(&self) -> bool {
+        self.assets.settings.wind_volume.is_some()
+    }
 }
 
 impl RenderFrame {
@@ -13123,6 +13153,7 @@ impl RenderFrame {
             clouds,
             grading,
             surface,
+            wind_volume,
             material_table_stale,
             capture_jitter,
             hair,
@@ -13194,6 +13225,17 @@ impl RenderFrame {
         }
         self.surface_state
             .set(&self.queue, surface.as_deref().map(|image| image.frame()));
+        // The wind volume (Phase 53d), and its window to everything on the Full tier that
+        // reads it.
+        self.wind_volume.set(&self.queue, wind_volume.as_deref());
+        let (view, window) = (self.wind_volume.view().clone(), self.wind_volume.window());
+        self.foliage.set_wind_volume(&view, window);
+        self.precipitation.set_wind_volume(&view, window);
+        self.cloth.set_wind_volume(&view, window);
+        self.hair.set_wind_volume(&view, window);
+        if let Some(compute) = self.particle_compute.as_mut() {
+            compute.set_wind_volume(&view, window);
+        }
         // The terrain's own passes bind a light's or a view's uniform at group 0, so the
         // window has to reach them through the terrain uniform as well, or the shadow of a
         // footprint would be cast by ground that had not been pressed down.
@@ -17303,6 +17345,7 @@ impl RenderFrame {
             frame: u64::from(self.screen_space.frame_counter()),
             settings: self.hair_settings,
             delta: self.hair_step.take().unwrap_or(self.frame_delta),
+            wind_volume: self.wind_volume.window(),
         };
         self.hair.prepare(
             &self.device,
@@ -17437,8 +17480,12 @@ impl RenderFrame {
                 view_proj: draw_view_proj.to_cols_array_2d(),
                 inverse_view_proj: draw_view_proj.inverse().to_cols_array_2d(),
                 depth: [self.width as f32, self.height as f32, 1.0, 0.0],
+                wind_volume: self.wind_volume.window(),
             },
-            false => crate::particles::ParticleCamera::NONE,
+            false => crate::particles::ParticleCamera {
+                wind_volume: self.wind_volume.window(),
+                ..crate::particles::ParticleCamera::NONE
+            },
         };
         let particle_batches = if simulate_particles {
             // Last frames' depth hits that have come back go to the game first (Phase 41c).

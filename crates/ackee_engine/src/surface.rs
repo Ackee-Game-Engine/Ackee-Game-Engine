@@ -154,6 +154,9 @@ pub struct Precipitation {
     pub dynamic: bool,
     /// How high the sun is, 0 (set) to 1 (overhead): what evaporates a puddle.
     pub sun: f32,
+    /// Which way the wind blows over the ground, unit length in X and Z (zero in still air):
+    /// what decides the lee a drift gathers in (Phase 53f).
+    pub wind_direction: [f32; 2],
 }
 
 impl Precipitation {
@@ -172,6 +175,11 @@ impl Precipitation {
             global_snow: weather.snow_cover().clamp(0.0, 1.0),
             dynamic: weather.has_climate(),
             sun: weather.sun_direction().y.max(0.0),
+            wind_direction: {
+                let wind = weather.wind_vector();
+                let flat = ackee_core::math::Vec2::new(wind.x, wind.z).normalize_or_zero();
+                [flat.x, flat.y]
+            },
         }
     }
 }
@@ -308,6 +316,25 @@ pub struct SurfaceImage {
     pub resolution: u32,
     /// `resolution²` RGBA texels, row by row from −Z.
     pub rgba: Vec<u8>,
+    /// Phase 53f's layer, where a scene has `surfaces`: R the open-sky snow over
+    /// [`MAX_SNOW_DEPTH`], G the mud's rut, B and A the height of the topmost static surface
+    /// over the cell as sixteen bits ([`encode_top`]; 0 where nothing is known). Empty without.
+    pub detail: Vec<u8>,
+    /// The deep snow's layer (Phase 53f): R the snow's surface above the ground over
+    /// [`crate::surface_details::DEEP_PACK_MAX`], at
+    /// [`crate::surface_details::DEEP_CELL_SIZE`] a texel over the square of that many texels
+    /// centred where the image is. Empty without deep snow.
+    pub deep: Vec<u8>,
+}
+
+/// The height of the topmost surface as the detail layer's two bytes: 1/32 m steps from
+/// −1024 m, so 0 is "nothing known" and anything from −1024 m to +1024 m packs to within 3 cm.
+pub fn encode_top(top: f32) -> [u8; 2] {
+    if !top.is_finite() {
+        return [0, 0];
+    }
+    let steps = ((top + 1024.0) * 32.0).round().clamp(1.0, 65535.0) as u16;
+    steps.to_be_bytes()
 }
 
 /// Rows of the surface image one thread packs at a time: sixteen bands of the 256-texel image.
@@ -357,6 +384,8 @@ pub struct SurfaceGrid {
     /// plane may have changed.
     version: u64,
     settings: SurfaceSettings,
+    /// Mud, snow on meshes, drifts and deep snow (Phase 53f), where the scene asks for them.
+    details: Option<crate::surface_details::Details>,
     /// The baked maps, by the file they came from. `None` records a file that is not there, so
     /// a missing map is looked for once rather than every tick.
     maps: Vec<(PathBuf, Option<SkyExposure>)>,
@@ -407,8 +436,32 @@ impl SurfaceGrid {
             warmed: false,
             version: NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             settings,
+            details: None,
             maps: Vec::new(),
         }
+    }
+
+    /// Turns on what a scene's `surfaces` section asks for (Phase 53f), or off with `None`.
+    /// The planes it adds start at the global state, as the grid's own do.
+    pub fn set_features(
+        &mut self,
+        features: Option<ackee_scene::weather_map::SurfaceFeaturesDesc>,
+    ) {
+        self.touch();
+        self.details = features.map(|features| {
+            let seed = self.snow.first().copied().unwrap_or(0.0);
+            crate::surface_details::Details::new(features, self.cells, seed)
+        });
+    }
+
+    /// What the grid does beyond wetting and snowing, if anything.
+    pub fn features(&self) -> Option<ackee_scene::weather_map::SurfaceFeaturesDesc> {
+        self.details.as_ref().map(|d| d.features)
+    }
+
+    /// The extra planes, for tests and tools.
+    pub fn details(&self) -> Option<&crate::surface_details::Details> {
+        self.details.as_ref()
     }
 
     pub fn settings(&self) -> &SurfaceSettings {
@@ -594,6 +647,9 @@ impl SurfaceGrid {
         shift_plane(&mut self.water, cells, shift, 0.0);
         shift_plane(&mut self.fill, cells, shift, 0.0);
         shift_plane(&mut self.height, cells, shift, f32::NAN);
+        if let Some(details) = self.details.as_mut() {
+            details.shift(cells, shift, snow_seed);
+        }
         let regional = !self.regional.is_empty();
         if regional {
             let calm = CellWeather::default();
@@ -729,6 +785,176 @@ impl SurfaceGrid {
                 self.wetness[index] = self.wetness[index].max(water);
             }
         }
+        // Phase 53f's planes, a pass of their own so the loop above is the one it was.
+        if self.details.is_some() {
+            self.integrate_details(weather, step, global, regional, steep, gentle);
+        }
+    }
+
+    /// The details' half of [`SurfaceGrid::integrate`]: out of line, so the grid's own loop is
+    /// compiled as it was before there were any.
+    #[inline(never)]
+    fn integrate_details(
+        &mut self,
+        weather: &Precipitation,
+        step: f32,
+        global: Rates,
+        regional: bool,
+        steep: f32,
+        gentle: f32,
+    ) {
+        let s = self.settings;
+        let Some(details) = self.details.as_mut() else {
+            return;
+        };
+        let rates = &self.rates;
+        let wetting = s.wetting_rate.max(1e-6);
+        let of = |index: usize| {
+            let r = if regional { rates[index] } else { global };
+            (r.wetting / wetting, r.snowfall, r.melt)
+        };
+        let settle: Vec<f32> = if details.lee.is_empty() {
+            Vec::new()
+        } else {
+            self.up
+                .iter()
+                .map(|up| ((up - steep) / (gentle - steep).max(1e-4)).clamp(0.0, 1.0))
+                .collect()
+        };
+        details.integrate(
+            step,
+            weather.wind,
+            &of,
+            &settle,
+            &self.sky,
+            &self.water,
+            &mut self.snow,
+        );
+    }
+
+    /// Phase 53f's half of a fixed step, after [`SurfaceGrid::advance`]: casts the tops of the
+    /// world that are due, works out a band of the drifts' lee, and moves the deep snow onto
+    /// the camera and fills its trenches with what is falling. `top(x, z, from_y)` is the
+    /// height of the topmost static surface over a point, cast down from above `from_y`.
+    pub fn advance_details(
+        &mut self,
+        weather: &Precipitation,
+        step: f32,
+        camera: Vec3,
+        top: &dyn Fn(f32, f32, f32) -> Option<f32>,
+    ) {
+        let Some(mut details) = self.details.take() else {
+            return;
+        };
+        self.touch();
+        let cells = self.cells;
+        let cell = self.cell_size;
+        let origin = self.origin();
+        let centre = move |index: u32| {
+            (
+                origin[0] + ((index % cells) as f32 + 0.5) * cell,
+                origin[1] + ((index / cells) as f32 + 0.5) * cell,
+            )
+        };
+        details.cast_tops(cells, &centre, &self.height, camera.y, top);
+        let rows = cells.div_ceil(REFRESH_BANDS).max(1);
+        // The band the grid's own refresh read last.
+        let band = (self.band + REFRESH_BANDS - 1) % REFRESH_BANDS;
+        details.lee_rows(
+            cells,
+            band * rows,
+            rows,
+            cell,
+            &self.height,
+            weather.wind_direction,
+        );
+        if let Some(deep) = details.deep.as_mut() {
+            deep.follow(camera);
+            let snowfall = self.settings.snowfall_rate * weather.snow.clamp(0.0, 1.0);
+            deep.refill(snowfall, step.max(0.0));
+        }
+        self.details = Some(details);
+    }
+
+    /// Ploughs the deep snow from `from` to `to`, `radius` metres either side (Phase 53f):
+    /// nothing without deep snow, or where the snow is shallower than a plough cuts.
+    pub fn plough(&mut self, from: Vec3, to: Vec3, radius: f32) {
+        let Some(mut details) = self.details.take() else {
+            return;
+        };
+        if let Some(deep) = details.deep.as_mut() {
+            self.touch();
+            let coarse = |x: f32, z: f32| (self.snow_depth_at(x, z), None);
+            deep.plough(from, to, radius, &coarse);
+        }
+        self.details = Some(details);
+    }
+
+    /// The deep snow's surface above the ground at a point, metres (Phase 53f): the plain
+    /// cover where there is no deep snow.
+    pub fn deep_snow_at(&self, x: f32, z: f32) -> f32 {
+        let coarse = |x: f32, z: f32| (self.snow_depth_at(x, z), None);
+        match self.details.as_ref().and_then(|d| d.deep.as_ref()) {
+            Some(deep) => deep.surface_at(x, z, &coarse),
+            None => self.snow_depth_at(x, z),
+        }
+    }
+
+    /// How hard the snow at a point holds back something wading through it, 0 to 1 (Phase
+    /// 53f): 0 without deep snow. What gameplay scales a character's or a vehicle's speed by.
+    pub fn deep_snow_resistance_at(&self, x: f32, z: f32) -> f32 {
+        let coarse = |x: f32, z: f32| (self.snow_depth_at(x, z), None);
+        self.details
+            .as_ref()
+            .and_then(|d| d.deep.as_ref())
+            .map_or(0.0, |deep| deep.resistance_at(x, z, &coarse))
+    }
+
+    /// The mud's rut at a point, 0 to 1 (Phase 53f).
+    pub fn mud_at(&self, x: f32, z: f32) -> f32 {
+        match self.details.as_ref().filter(|d| !d.mud.is_empty()) {
+            Some(d) => self.sample(&d.mud, x, z),
+            None => 0.0,
+        }
+    }
+
+    /// The snow on open-sky faces at a point, metres (Phase 53f): the ground's where meshes do
+    /// not take snow of their own.
+    pub fn open_snow_at(&self, x: f32, z: f32) -> f32 {
+        match self.details.as_ref().filter(|d| !d.open.is_empty()) {
+            Some(d) => self.sample(&d.open, x, z),
+            None => self.snow_depth_at(x, z),
+        }
+    }
+
+    /// The topmost static surface over the cell at a point (Phase 53f): `None` where it has not
+    /// been cast or nothing is there.
+    pub fn top_at(&self, x: f32, z: f32) -> Option<f32> {
+        let d = self.details.as_ref().filter(|d| !d.top.is_empty())?;
+        let index = self.bilinear(x, z).corners[0];
+        let top = d.top[index];
+        top.is_finite().then_some(top)
+    }
+
+    /// How far into an obstacle's lee the cell at a point is, 0 to 1 (Phase 53f).
+    pub fn lee_at(&self, x: f32, z: f32) -> f32 {
+        match self.details.as_ref().filter(|d| !d.lee.is_empty()) {
+            Some(d) => self.sample(&d.lee, x, z),
+            None => 0.0,
+        }
+    }
+
+    /// The deep snow's trenches for a save, where there is deep snow (Phase 53f).
+    pub fn deep_snow_save(&self) -> Option<ackee_scene::weather_map::DeepSnowSaveDesc> {
+        Some(self.details.as_ref()?.deep.as_ref()?.to_save())
+    }
+
+    /// Puts back the trenches a save kept.
+    pub fn restore_deep_snow(&mut self, save: &ackee_scene::weather_map::DeepSnowSaveDesc) {
+        if let Some(deep) = self.details.as_mut().and_then(|d| d.deep.as_mut()) {
+            deep.restore(save);
+            self.touch();
+        }
     }
 
     /// Presses a track into the grid: every cell within `radius` metres of `position` takes at
@@ -758,6 +984,29 @@ impl SurfaceGrid {
         let cell = |p: f32, origin: f32| ((p - origin) / self.cell_size).floor() as i32;
         let reach = (radius / self.cell_size).ceil() as i32;
         let (cx, cz) = (cell(position.x, origin_x), cell(position.z, origin_z));
+        // Wet ground takes a rut where it has no snow to take a track (Phase 53f).
+        if let Some(details) = self.details.as_mut().filter(|d| !d.mud.is_empty()) {
+            let [origin_x, origin_z] = [
+                self.base[0] as f32 * self.cell_size,
+                self.base[1] as f32 * self.cell_size,
+            ];
+            for z in (cz - reach)..=(cz + reach) {
+                for x in (cx - reach)..=(cx + reach) {
+                    if x < 0 || z < 0 || x >= self.cells as i32 || z >= self.cells as i32 {
+                        continue;
+                    }
+                    let index = (z * self.cells as i32 + x) as usize;
+                    let px = origin_x + (x as f32 + 0.5) * self.cell_size;
+                    let pz = origin_z + (z as f32 + 0.5) * self.cell_size;
+                    let distance = ((px - position.x).powi(2) + (pz - position.z).powi(2)).sqrt();
+                    if distance > radius {
+                        continue;
+                    }
+                    let pressed = depth * (1.0 - distance / radius);
+                    details.press_mud(index, pressed, self.wetness[index], self.snow[index]);
+                }
+            }
+        }
         for z in (cz - reach)..=(cz + reach) {
             for x in (cx - reach)..=(cx + reach) {
                 if x < 0 || z < 0 || x >= self.cells as i32 || z >= self.cells as i32 {
@@ -903,13 +1152,84 @@ impl SurfaceGrid {
             rgba.extend_from_slice(&band);
             sky.extend_from_slice(&band_sky);
         }
+        let (detail, deep) = self.pack_details(center, origin, texel, resolution);
         let image = SurfaceImage {
             origin,
             cell_size: texel,
             resolution,
             rgba,
+            detail,
+            deep,
         };
         (image, sky)
+    }
+
+    /// Phase 53f's two layers over the same square the image covers (the deep one over the
+    /// square of its own cell size centred where the image is), or nothing where the scene has
+    /// no `surfaces`. Bands of rows across the threads, as the image's own are.
+    fn pack_details(
+        &self,
+        center: Vec3,
+        origin: [f32; 2],
+        texel: f32,
+        resolution: u32,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let Some(details) = &self.details else {
+            return (Vec::new(), Vec::new());
+        };
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let rows: Vec<u32> = (0..resolution).collect();
+        let bands = ackee_core::tasks::par_chunks(&rows, PACK_BAND_ROWS, |_, rows| {
+            let mut rgba = Vec::with_capacity(rows.len() * resolution as usize * 4);
+            for &z in rows {
+                for x in 0..resolution {
+                    let px = origin[0] + (x as f32 + 0.5) * texel;
+                    let pz = origin[1] + (z as f32 + 0.5) * texel;
+                    let at = self.bilinear(px, pz);
+                    let open = if details.open.is_empty() {
+                        0.0
+                    } else {
+                        at.of(&details.open)
+                    };
+                    rgba.push(byte(open / MAX_SNOW_DEPTH));
+                    let mud = if details.mud.is_empty() {
+                        0.0
+                    } else {
+                        at.of(&details.mud)
+                    };
+                    rgba.push(byte(mud));
+                    // The cell the texel's centre is in, unfiltered: a height is not blended.
+                    let top = if details.top.is_empty() || details.open.is_empty() {
+                        f32::NAN
+                    } else {
+                        self.cell_value(&details.top, px, pz)
+                    };
+                    rgba.extend_from_slice(&encode_top(top));
+                }
+            }
+            rgba
+        });
+        let detail = bands.concat();
+        let deep = match &details.deep {
+            Some(deep) => {
+                let half = crate::surface_details::DEEP_CELLS as f32
+                    * crate::surface_details::DEEP_CELL_SIZE
+                    / 2.0;
+                let coarse = |x: f32, z: f32| (self.snow_depth_at(x, z), None);
+                deep.pack([center.x - half, center.z - half], resolution, &coarse)
+            }
+            None => Vec::new(),
+        };
+        (detail, deep)
+    }
+
+    /// The value of the cell a world point is in, unfiltered; the nearest edge cell outside.
+    fn cell_value(&self, plane: &[f32], x: f32, z: f32) -> f32 {
+        let [origin_x, origin_z] = self.origin();
+        let last = self.cells as i32 - 1;
+        let cx = (((x - origin_x) / self.cell_size).floor() as i32).clamp(0, last);
+        let cz = (((z - origin_z) / self.cell_size).floor() as i32).clamp(0, last);
+        plane[(cz * self.cells as i32 + cx) as usize]
     }
 
     /// The baked sky exposure over the same square an image covers, one byte a texel.
@@ -953,6 +1273,9 @@ impl SurfaceGrid {
             for value in &self.fill {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
+        }
+        if let Some(details) = &self.details {
+            details.hash_into(&mut bytes);
         }
         ackee_vfs::content_hash(&bytes)
     }
@@ -1050,7 +1373,7 @@ impl Bilinear {
 /// In place, a row at a time, in the order that reads every source row before it is written:
 /// rows whose source lies further on are done first when the window moves on, last when it moves
 /// back. Within a row the copy is a `memmove`, so a shift along X alone overlaps safely.
-fn shift_plane<T: Copy>(plane: &mut [T], cells: i32, shift: [i32; 2], fill: T) {
+pub(crate) fn shift_plane<T: Copy>(plane: &mut [T], cells: i32, shift: [i32; 2], fill: T) {
     let [sx, sz] = shift;
     if sx.abs() >= cells || sz.abs() >= cells {
         plane.fill(fill);
@@ -1108,6 +1431,9 @@ pub fn surface_access() -> SystemAccess {
         .resource::<Weather>()
         .resource::<crate::weather_map::WeatherMap>()
         .resource::<ackee_physics::Physics>()
+        // What is not a roof, for the tops Phase 53f casts.
+        .reads::<ackee_physics::CharacterController>()
+        .reads::<ackee_physics::RigidBody>()
         .resource_mut::<SurfaceGrid>()
 }
 
@@ -1205,6 +1531,37 @@ pub fn update_surface(view: &mut (impl WorldView + Hierarchy)) {
             None => grid.advance(&weather, step, camera, &probe),
         }
         grid.maps = maps;
+        // Phase 53f: the tops of the static world, cast down through the physics world. A
+        // body that moves or a character is not a roof: the ray goes on through it.
+        if grid.details.is_some() {
+            let physics = view.resource::<ackee_physics::Physics>();
+            let solid = |entity: Entity| {
+                view.get::<ackee_physics::CharacterController>(entity)
+                    .is_none()
+                    && view
+                        .get::<ackee_physics::RigidBody>(entity)
+                        .is_none_or(|body| body.0.kind != ackee_scene::format::BodyKind::Dynamic)
+            };
+            let top = |x: f32, z: f32, from: f32| -> Option<f32> {
+                let physics = physics?;
+                let mut origin = Vec3::new(x, from + crate::surface_details::TOP_PROBE_ABOVE, z);
+                let mut reach = crate::surface_details::TOP_PROBE_REACH;
+                for _ in 0..4 {
+                    let hit = physics.raycast(origin, Vec3::NEG_Y, reach, None)?;
+                    if solid(hit.entity) {
+                        return Some(hit.point.y);
+                    }
+                    let below = hit.point.y - 0.05;
+                    reach -= origin.y - below;
+                    origin.y = below;
+                    if reach <= 0.0 {
+                        return None;
+                    }
+                }
+                None
+            };
+            grid.advance_details(&weather, step, camera, &top);
+        }
     });
 }
 
@@ -1408,6 +1765,9 @@ pub fn update_surface_tracks(view: &mut (impl WorldView + Hierarchy)) {
             });
             if moved {
                 grid.stamp_track(position, radius, depth);
+                // And through deep snow, a trench from the last print to this one (Phase 53f).
+                let from = previous.get(&bits).copied().unwrap_or(position);
+                grid.plough(from, position, radius);
                 stamped.insert(bits, position);
             } else if let Some(last) = previous.get(&bits) {
                 stamped.insert(bits, *last);
@@ -1446,7 +1806,20 @@ pub fn insert_surface_grid(world: &mut ackee_ecs::World) {
         .resource::<Weather>()
         .map(Precipitation::from_weather)
         .unwrap_or_default();
-    world.insert_resource(SurfaceGrid::new(&weather, SurfaceSettings::default()));
+    let mut grid = SurfaceGrid::new(&weather, SurfaceSettings::default());
+    let features = world.resource::<Weather>().and_then(Weather::surfaces);
+    if features.is_some() {
+        grid.set_features(features);
+        // A save's trenches (Phase 53f), from the scene it was written as.
+        let save = world
+            .resource::<crate::game::SceneEnvironment>()
+            .and_then(|e| e.0.weather.as_ref())
+            .and_then(|w| w.deep_snow_save.clone());
+        if let Some(save) = save {
+            grid.restore_deep_snow(&save);
+        }
+    }
+    world.insert_resource(grid);
     world.insert_resource(TrackStamps::default());
 }
 

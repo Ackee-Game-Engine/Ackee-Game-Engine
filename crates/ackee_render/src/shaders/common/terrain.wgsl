@@ -98,7 +98,40 @@ fn terrain_track_depth(world_xz: vec2<f32>) -> f32 {
     let s11 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 1), 0, 0);
     let s = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
     // B is how far down it has been pressed, G how much snow there was to press.
-    return s.b * s.g * TERRAIN_MAX_SNOW_DEPTH;
+    var depth = s.b * s.g * TERRAIN_MAX_SNOW_DEPTH;
+    // Phase 53f: a rut in the mud goes down too (layer 2's G), and deep snow comes up
+    // (layer 3, its own finer window) -- both zero in a scene without `surfaces`.
+    let d00 = textureLoad(terrain_surface_state, c, 2, 0).g;
+    let d10 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 0), 2, 0).g;
+    let d01 = textureLoad(terrain_surface_state, c + vec2<i32>(0, 1), 2, 0).g;
+    let d11 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 1), 2, 0).g;
+    depth += mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y) * TERRAIN_MUD_DEPTH;
+    depth -= terrain_deep_snow(world_xz, across);
+    return depth;
+}
+
+// MUD_DEPTH and DEEP_PACK_MAX in ackee_engine::surface_details; DEEP_CELL_SIZE is a texel of
+// the deep layer, whose window of `across` texels is centred where the surface window is.
+const TERRAIN_MUD_DEPTH: f32 = 0.08;
+const TERRAIN_DEEP_PACK_MAX: f32 = 2.0;
+const TERRAIN_DEEP_CELL: f32 = 0.25;
+
+// How far deep snow raises the ground at a world position, metres (Phase 53f).
+fn terrain_deep_snow(world_xz: vec2<f32>, across: f32) -> f32 {
+    let centre = terrain.surface.xy + vec2<f32>(terrain.surface.z * across * 0.5);
+    let corner = centre - vec2<f32>(TERRAIN_DEEP_CELL * across * 0.5);
+    let at = (world_xz - corner) / TERRAIN_DEEP_CELL - 0.5;
+    if at.x < 0.0 || at.y < 0.0 || at.x > across - 1.0 || at.y > across - 1.0 {
+        return 0.0;
+    }
+    let base = floor(at);
+    let f = at - base;
+    let c = vec2<i32>(base);
+    let s00 = textureLoad(terrain_surface_state, c, 3, 0).r;
+    let s10 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 0), 3, 0).r;
+    let s01 = textureLoad(terrain_surface_state, c + vec2<i32>(0, 1), 3, 0).r;
+    let s11 = textureLoad(terrain_surface_state, c + vec2<i32>(1, 1), 3, 0).r;
+    return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y) * TERRAIN_DEEP_PACK_MAX;
 }
 
 struct TerrainVertex {

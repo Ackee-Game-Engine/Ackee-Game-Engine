@@ -366,6 +366,12 @@ pub struct UiState {
     pub nav_agent: usize,
     /// Draw the rooms and portals, and which rooms the last frame reached (Show > Rooms).
     pub rooms_overlay: bool,
+    /// Draw the weather map over the ground: what falls where, the volumes, the storm cells and
+    /// their tracks (Show > Weather Map, Phase 53h).
+    pub weather_overlay: bool,
+    /// How many hours ahead the forecast timeline lays out, and where its scrubber is.
+    pub forecast_span: f64,
+    pub forecast_hours: f64,
     /// Whether the scene view culls by rooms and portals, as the game does (Show > Room
     /// Culling). On by default, so what the view draws is what the game draws.
     pub room_culling: bool,
@@ -653,6 +659,9 @@ impl EditorApp {
                 nav_overlay: false,
                 nav_agent: 0,
                 rooms_overlay: false,
+                weather_overlay: false,
+                forecast_span: 48.0,
+                forecast_hours: 0.0,
                 room_culling: true,
                 nav_bake: None,
                 collider_handles: false,

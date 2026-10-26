@@ -93,6 +93,7 @@ pub mod sound_containers;
 pub mod sound_occlusion;
 pub mod strings;
 pub mod surface;
+pub mod surface_details;
 pub mod synth_api;
 pub mod synths;
 pub mod terrain_foliage;
@@ -105,7 +106,9 @@ pub mod voice_chat;
 pub mod water;
 pub mod weather;
 pub mod weather_map;
+pub mod weather_sounds;
 pub mod wind;
+pub mod wind_volume;
 pub mod world_origin;
 
 pub use app::{App, AppExit, Plugin, Simulation};

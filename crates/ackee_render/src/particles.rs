@@ -843,7 +843,8 @@ impl ParticleEmitter {
             gravity_drag: Vec3::from(self.desc.gravity)
                 .extend(self.desc.drag.max(0.0))
                 .to_array(),
-            size: [size_start, size_end, 0.0, 0.0],
+            // z: how much its particles follow the wind (Phase 53d's volume reads it).
+            size: [size_start, size_end, self.desc.wind, 0.0],
             color_start: self.desc.color_start,
             color_end: self.desc.color_end,
             curves: [curves.unwrap_or(NO_CURVES), 0, 0, 0],
@@ -990,6 +991,8 @@ pub(crate) struct ParticleCamera {
     pub inverse_view_proj: [[f32; 4]; 4],
     /// x, y: the scene depth's size in texels; z: 1 when it is bound this frame.
     pub depth: [f32; 4],
+    /// The wind volume's window (Phase 53d): zero for none.
+    pub wind_volume: [f32; 4],
 }
 
 impl ParticleCamera {
@@ -998,6 +1001,7 @@ impl ParticleCamera {
         view_proj: [[0.0; 4]; 4],
         inverse_view_proj: [[0.0; 4]; 4],
         depth: [0.0; 4],
+        wind_volume: [0.0; 4],
     };
 }
 
@@ -1043,6 +1047,8 @@ pub(crate) struct ParticleCompute {
     camera: wgpu::Buffer,
     /// Stands in for the scene depth in a frame without one.
     no_depth: wgpu::TextureView,
+    /// The wind volume (Phase 53d).
+    wind_volume: wgpu::TextureView,
     /// This frame's bind group, made again each frame since the depth it reads may change.
     bind_group: Option<wgpu::BindGroup>,
     particles: u32,
@@ -1058,6 +1064,11 @@ pub(crate) struct ParticleCompute {
 }
 
 impl ParticleCompute {
+    /// The wind volume's view (Phase 53d): what the particles drift in, where they are.
+    pub(crate) fn set_wind_volume(&mut self, view: &wgpu::TextureView, _window: [f32; 4]) {
+        self.wind_volume = view.clone();
+    }
+
     pub fn new(
         device: &wgpu::Device,
         shader: &str,
@@ -1112,6 +1123,17 @@ impl ParticleCompute {
                     count: None,
                 },
                 storage(7, false),
+                // The wind round the camera (Phase 53d).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline = Self::pipeline(device, &layout, shader, cache);
@@ -1145,6 +1167,7 @@ impl ParticleCompute {
                     view_formats: &[],
                 })
                 .create_view(&Default::default()),
+            wind_volume: crate::wind_volume::still_air(device),
             counts: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee particle counts"),
                 size: 16,
@@ -1273,6 +1296,10 @@ impl ParticleCompute {
                     },
                     entry(6, &self.camera),
                     entry(7, &self.hits),
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(&self.wind_volume),
+                    },
                 ],
             });
             self.bind_group = Some(group);

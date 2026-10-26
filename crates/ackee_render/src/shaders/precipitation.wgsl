@@ -47,6 +47,30 @@ const SPLASH_OPACITY: f32 = 0.5;
 // depth.
 const SPLASH_LIFT: f32 = 0.01;
 
+// Sleet: water and ice, between a drop and a flake. Hail: clear ice gone white with trapped
+// air. Dust: the colour of the sand it was lifted from, thin. Ash: grey, and nearly opaque.
+const SLEET_ALBEDO: vec3<f32> = vec3<f32>(0.80, 0.84, 0.90);
+const SLEET_OPACITY: f32 = 0.55;
+const HAIL_ALBEDO: vec3<f32> = vec3<f32>(0.92, 0.94, 0.97);
+const HAIL_OPACITY: f32 = 0.95;
+const DUST_ALBEDO: vec3<f32> = vec3<f32>(0.66, 0.53, 0.37);
+const DUST_OPACITY: f32 = 0.30;
+const ASH_ALBEDO: vec3<f32> = vec3<f32>(0.30, 0.29, 0.28);
+const ASH_OPACITY: f32 = 0.80;
+
+// What one of the kind looks like, before light: rgb its albedo, a its opacity at its middle.
+// `PrecipitationKind::look` is the Downlevel tier's copy.
+fn precipitation_look(kind: u32) -> vec4<f32> {
+    switch kind {
+        case 0u: { return vec4<f32>(DROP_ALBEDO, DROP_OPACITY); }
+        case 2u: { return vec4<f32>(SLEET_ALBEDO, SLEET_OPACITY); }
+        case 3u: { return vec4<f32>(HAIL_ALBEDO, HAIL_OPACITY); }
+        case 4u: { return vec4<f32>(DUST_ALBEDO, DUST_OPACITY); }
+        case 5u: { return vec4<f32>(ASH_ALBEDO, ASH_OPACITY); }
+        default: { return vec4<f32>(FLAKE_ALBEDO, FLAKE_OPACITY); }
+    }
+}
+
 // The two triangles of a quad, as the corner a vertex index stands for.
 fn quad_corner(index: u32) -> vec2<f32> {
     var corners = array<vec2<f32>, 6>(
@@ -118,7 +142,8 @@ fn vs_drop(
     // screen. The second is the one that matters near the lens, where a drop that is short in
     // metres still crosses the frame.
     var half_length = radius;
-    if field.counts.z == PRECIPITATION_RAIN {
+    // Rain and sleet streak (`fall.z` is their shutter); snow, hail, dust and ash are round.
+    if field.fall.z > 0.0 {
         half_length = clamp(speed * field.fall.z * 0.5, radius, field.streak.x);
         let middle = field.view_proj * vec4<f32>(centre, 1.0);
         let end = field.view_proj * vec4<f32>(centre + along * half_length, 1.0);
@@ -138,7 +163,7 @@ fn vs_drop(
     let distance_to_camera = length(frame.camera_position.xyz - centre);
     let far_fade = 1.0 - smoothstep(field.streak.z, field.streak.w, distance_to_camera);
     let speed_fade = clamp(field.fall.x / speed, SPEED_FADE_FLOOR, 1.0);
-    out.fade = select(far_fade, far_fade * speed_fade, field.counts.z == PRECIPITATION_RAIN);
+    out.fade = select(far_fade, far_fade * speed_fade, field.fall.z > 0.0);
     let corner = quad_corner(corner_index);
     let world = centre + along * (corner.y * half_length) + across * (corner.x * radius);
     out.clip_position = field.view_proj * vec4<f32>(world, 1.0);
@@ -166,17 +191,21 @@ fn fs_drop(in: DropOut) -> @location(0) vec4<f32> {
     // Soft across the drop, and, for a flake, soft along it too: a streak wants hard ends so
     // it reads as a streak, a flake wants a disc.
     var falloff = 1.0 - abs(in.corner.x);
-    if field.counts.z == PRECIPITATION_SNOW {
+    if field.fall.z <= 0.0 {
         falloff = clamp(1.0 - length(in.corner), 0.0, 1.0);
+    }
+    if field.counts.z == PRECIPITATION_HAIL {
+        // A stone has an edge: harder than a flake's, softer than a disc's.
+        falloff = sqrt(falloff);
     }
     // The vertex stage's own fade is kept out of the squaring below, which shapes the drop
     // across its width and has nothing to do with how far away or how fast it is.
     if falloff * in.fade <= 0.001 {
         discard;
     }
-    let rain = field.counts.z == PRECIPITATION_RAIN;
-    let albedo = select(FLAKE_ALBEDO, DROP_ALBEDO, rain);
-    let opacity = select(FLAKE_OPACITY, DROP_OPACITY, rain);
+    let look = precipitation_look(field.counts.z);
+    let albedo = look.rgb;
+    let opacity = look.a;
     let n = normalize(in.normal);
     let l = normalize(-frame.light_direction.xyz);
     // Half the light a drop shows is the sun going through it rather than off it, so the
@@ -204,14 +233,19 @@ fn vs_splash(
     let hit = hits[slot];
     let age = field.origin.w - hit.position_time.w;
     let lifetime = field.camera.w;
-    // Rain splashes. A flake landing makes a hit for the surface state and nothing to look at.
-    if hit.normal_kind.w < 0.5 || hit.normal_kind.w > 1.5 || age < 0.0 || age >= lifetime {
+    // Rain and sleet splash (kinds 1 and 3 in the slot). A flake, a stone, a mote or a flake of
+    // ash landing makes a hit for the surface state and nothing to look at: hail's mark is its
+    // bounce.
+    let splashes = abs(hit.normal_kind.w - 1.0) < 0.5 || abs(hit.normal_kind.w - 3.0) < 0.5;
+    if !splashes || age < 0.0 || age >= lifetime {
         out.clip_position = nowhere();
         return out;
     }
     let t = age / lifetime;
-    // The ring widens quickly and then slows, the way a ring on water does.
-    let radius = field.fall.y * 2.0 + sqrt(t) * field.fall.y * 14.0;
+    // The ring widens quickly and then slows, the way a ring on water does. A sleet pellet's
+    // is smaller for its size: it is half ice and throws less water.
+    let spread = select(14.0, 5.0, hit.normal_kind.w > 2.0);
+    let radius = field.fall.y * 2.0 + sqrt(t) * field.fall.y * spread;
     let up = normalize(hit.normal_kind.xyz);
     var helper = vec3<f32>(0.0, 1.0, 0.0);
     if abs(up.y) > 0.9 {

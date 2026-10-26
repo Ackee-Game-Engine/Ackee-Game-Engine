@@ -1,4 +1,5 @@
 #include "common/depth.wgsl"
+#include "common/wind_volume.wgsl"
 
 // Particle simulation (Full tier): places, sizes and fades every live particle into the
 // instance buffer the billboard pipeline draws. A particle's position follows from its birth
@@ -92,10 +93,17 @@ struct Camera {
     inverse_view_proj: mat4x4<f32>,
     // x, y: the depth's size in texels; z: 1 when it is bound this frame
     depth: vec4<f32>,
+    // The wind volume's window (common/wind_volume.wgsl, Phase 53d): zero for none.
+    wind_volume: vec4<f32>,
 };
 @group(0) @binding(6) var<uniform> camera: Camera;
 // The frame's depth hits (Phase 41c), read back by the CPU.
 @group(0) @binding(7) var<storage, read_write> hits: DepthHits;
+// The wind round the camera (Phase 53d).
+@group(0) @binding(8) var wind_volume: texture_3d<f32>;
+// How long a particle takes to answer a change in the wind, seconds: what bounds how far a
+// change since its birth moves it.
+const WIND_RESPONSE_SECONDS: f32 = 1.5;
 
 // The world point at the centre of texel `pixel` of the scene depth, which holds `depth`.
 fn world_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
@@ -233,6 +241,16 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {
             state.wind.xyz,
             age,
         );
+        // The wind where it is now rather than only where it was born (Phase 53d): what the
+        // air there does that the air at its birth did not, for as long as it takes a
+        // particle to answer, times how much this emitter's particles follow the wind.
+        if wind_volume_present(camera.wind_volume) && emitter.size.z > 0.0 {
+            let here = wind_volume_sample(wind_volume, camera.wind_volume, position).xyz;
+            let born = wind_volume_sample(wind_volume, camera.wind_volume, state.position_age.xyz).xyz;
+            let change = (here - born) * emitter.size.z;
+            position += change * min(age, WIND_RESPONSE_SECONDS);
+            velocity += change;
+        }
     }
     let collision = collide_with_depth(position, emitter.look.y, emitter.look.z);
     let collided = collision.drawn;

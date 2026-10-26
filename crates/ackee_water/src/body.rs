@@ -69,6 +69,190 @@ pub struct WaterBody {
     pub absorption: [f32; 3],
     #[serde(default = "scattering")]
     pub scattering: [f32; 3],
+    /// Flow painted over the body (Phase 52b): corrections to a river's flow along its spline,
+    /// or currents in still water. Gameplay's flow and what the surface carries both read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_map: Option<FlowMap>,
+}
+
+/// Flow an artist painted over a body (Phase 52b): cells of a grid in the body's space, each
+/// the flow painted there and how much of the spline's flow it replaces. Between cell centres
+/// the painting blends bilinearly, so a stroke has soft edges. Only painted cells are stored, so
+/// the map lives in the body's file and is cooked with it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowMap {
+    /// Metres a cell spans: cell `(i, j)` covers `i·cell..(i + 1)·cell` in X and the same in Z.
+    pub cell: f32,
+    /// The painted cells, in rows of Z then X.
+    #[serde(default)]
+    pub cells: Vec<FlowCell>,
+}
+
+/// One painted cell of a [`FlowMap`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowCell {
+    /// The cell, `[i, j]` along X and Z.
+    pub at: [i32; 2],
+    /// The painted flow, m/s in XZ.
+    pub flow: [f32; 2],
+    /// 0 (the spline's flow) to 1 (the painted flow alone).
+    pub weight: f32,
+}
+
+/// Painted weight under which a cell is let go.
+const FORGOTTEN: f32 = 0.01;
+
+impl FlowMap {
+    /// A map of `cell`-metre cells with nothing painted.
+    pub fn new(cell: f32) -> Self {
+        Self {
+            cell,
+            cells: Vec::new(),
+        }
+    }
+
+    fn key(cell: &FlowCell) -> (i32, i32) {
+        (cell.at[1], cell.at[0])
+    }
+
+    /// Checks the map and puts its cells in order, the last of any repeated cell kept.
+    pub fn normalised(mut self) -> Result<Self, String> {
+        if !(self.cell.is_finite() && self.cell > 0.0) {
+            return Err(format!("a flow map's cells are {} m across", self.cell));
+        }
+        if self
+            .cells
+            .iter()
+            .any(|c| !(c.flow[0].is_finite() && c.flow[1].is_finite() && c.weight.is_finite()))
+        {
+            return Err("a flow map's cell is not a number".into());
+        }
+        // Stable, so of repeated cells the last stays last; then keep it alone.
+        self.cells.sort_by_key(Self::key);
+        let mut cells: Vec<FlowCell> = Vec::with_capacity(self.cells.len());
+        for mut cell in self.cells {
+            cell.weight = cell.weight.clamp(0.0, 1.0);
+            match cells.last_mut() {
+                Some(last) if last.at == cell.at => *last = cell,
+                _ => cells.push(cell),
+            }
+        }
+        cells.retain(|c| c.weight >= FORGOTTEN);
+        self.cells = cells;
+        Ok(self)
+    }
+
+    /// The painted cell `[i, j]`, if painted.
+    pub fn get(&self, i: i32, j: i32) -> Option<&FlowCell> {
+        self.cells
+            .binary_search_by_key(&(j, i), Self::key)
+            .ok()
+            .map(|index| &self.cells[index])
+    }
+
+    /// The painted flow over a point and how much of the spline's it replaces, 0 to 1, blended
+    /// between the four nearest cell centres; `None` where nothing is painted.
+    pub fn sample(&self, x: f32, z: f32) -> Option<([f32; 2], f32)> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        let (u, v) = (x / self.cell - 0.5, z / self.cell - 0.5);
+        let (i0, j0) = (libm::floorf(u), libm::floorf(v));
+        let (fx, fz) = (u - i0, v - j0);
+        let (i0, j0) = (i0 as i32, j0 as i32);
+        let mut weight = 0.0f32;
+        let mut flow = [0.0f32; 2];
+        for (di, dj, b) in [
+            (0, 0, (1.0 - fx) * (1.0 - fz)),
+            (1, 0, fx * (1.0 - fz)),
+            (0, 1, (1.0 - fx) * fz),
+            (1, 1, fx * fz),
+        ] {
+            if let Some(cell) = self.get(i0 + di, j0 + dj) {
+                let w = b * cell.weight;
+                weight += w;
+                flow[0] += w * cell.flow[0];
+                flow[1] += w * cell.flow[1];
+            }
+        }
+        (weight > 0.0).then(|| ([flow[0] / weight, flow[1] / weight], weight.min(1.0)))
+    }
+
+    /// The cells whose centres lie within `radius` of `(x, z)`, with how near each is: 1 at the
+    /// centre falling smoothly to 0 at the edge.
+    fn under(&self, x: f32, z: f32, radius: f32) -> Vec<([i32; 2], f32)> {
+        let radius = radius.max(1e-3);
+        let lo = [
+            libm::floorf((x - radius) / self.cell) as i32,
+            libm::floorf((z - radius) / self.cell) as i32,
+        ];
+        let hi = [
+            libm::floorf((x + radius) / self.cell) as i32,
+            libm::floorf((z + radius) / self.cell) as i32,
+        ];
+        let mut out = Vec::new();
+        for j in lo[1]..=hi[1] {
+            for i in lo[0]..=hi[0] {
+                let (cx, cz) = ((i as f32 + 0.5) * self.cell, (j as f32 + 0.5) * self.cell);
+                let d = libm::sqrtf((cx - x) * (cx - x) + (cz - z) * (cz - z)) / radius;
+                if d < 1.0 {
+                    let near = 1.0 - d;
+                    out.push(([i, j], near * near * (3.0 - 2.0 * near)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Paints `flow` (m/s in XZ) into the cells within `radius` of `(x, z)`, `strength` 0 to 1 of
+    /// the way at the brush's centre.
+    pub fn paint(&mut self, x: f32, z: f32, radius: f32, flow: [f32; 2], strength: f32) {
+        let strength = strength.clamp(0.0, 1.0);
+        for (at, near) in self.under(x, z, radius) {
+            let a = strength * near;
+            let current = self.get(at[0], at[1]).copied().unwrap_or(FlowCell {
+                at,
+                flow,
+                weight: 0.0,
+            });
+            let cell = FlowCell {
+                at,
+                flow: [
+                    current.flow[0] + (flow[0] - current.flow[0]) * a,
+                    current.flow[1] + (flow[1] - current.flow[1]) * a,
+                ],
+                weight: current.weight + (1.0 - current.weight) * a,
+            };
+            self.put(cell);
+        }
+    }
+
+    /// Wipes the painting within `radius` of `(x, z)` back towards the spline's flow.
+    pub fn erase(&mut self, x: f32, z: f32, radius: f32, strength: f32) {
+        let strength = strength.clamp(0.0, 1.0);
+        for (at, near) in self.under(x, z, radius) {
+            if let Some(mut cell) = self.get(at[0], at[1]).copied() {
+                cell.weight *= 1.0 - strength * near;
+                self.put(cell);
+            }
+        }
+    }
+
+    fn put(&mut self, cell: FlowCell) {
+        match self
+            .cells
+            .binary_search_by_key(&Self::key(&cell), Self::key)
+        {
+            Ok(index) if cell.weight < FORGOTTEN => {
+                self.cells.remove(index);
+            }
+            Ok(index) => self.cells[index] = cell,
+            Err(_) if cell.weight < FORGOTTEN => {}
+            Err(index) => self.cells.insert(index, cell),
+        }
+    }
 }
 
 /// How much higher waves made for `designed` m/s of wind are under `wind`: the square of the
@@ -142,7 +326,10 @@ pub fn edge_distance(outline: &[[f32; 2]], x: f32, z: f32) -> f32 {
 
 impl WaterBody {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let body: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        let mut body: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        if let Some(map) = body.flow_map.take() {
+            body.flow_map = Some(map.normalised()?);
+        }
         match &body.shape {
             Shape::Lake { shore } if shore.len() < 3 => {
                 Err("a lake's shore needs three points or more".into())
@@ -303,9 +490,22 @@ impl WaterBody {
         })
     }
 
-    /// The flow at a point: a river's along its spline, fastest in the middle; still water
-    /// elsewhere.
+    /// The flow at a point: a river's along its spline, fastest in the middle, still water
+    /// elsewhere, and where flow is painted ([`WaterBody::flow_map`]) blended toward the
+    /// painting.
     pub fn flow(&self, x: f32, z: f32) -> [f32; 2] {
+        let spline = self.spline_flow(x, z);
+        match self.flow_map.as_ref().and_then(|map| map.sample(x, z)) {
+            Some((painted, weight)) => [
+                spline[0] + (painted[0] - spline[0]) * weight,
+                spline[1] + (painted[1] - spline[1]) * weight,
+            ],
+            None => spline,
+        }
+    }
+
+    /// The flow a river's spline gives a point, before any painting.
+    pub fn spline_flow(&self, x: f32, z: f32) -> [f32; 2] {
         let Shape::River { points, width } = &self.shape else {
             return [0.0, 0.0];
         };
@@ -403,5 +603,57 @@ mod tests {
         assert!(river.flow(50.0, 5.0)[0] < 1.0);
         assert!(!river.contains(50.0, 20.0));
         assert!((river.rest_level(50.0, 0.0) - 9.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn painted_flow_turns_a_river_where_it_is_painted_and_nowhere_else() {
+        let mut river = WaterBody::parse(
+            "(shape: River(points: [(0.0, 10.0, 0.0), (100.0, 8.0, 0.0)], width: 12.0), flow_speed: 2.0)",
+        )
+        .unwrap();
+        let before = river.clone();
+        let mut map = FlowMap::new(1.0);
+        // An eddy at x = 50: the water turned back upstream and across.
+        for _ in 0..8 {
+            map.paint(50.0, 0.0, 3.0, [-1.0, 0.5], 0.6);
+        }
+        river.flow_map = Some(map);
+        let turned = river.flow(50.0, 0.0);
+        assert!(turned[0] < -0.8 && turned[1] > 0.4, "{turned:?}");
+        // Far from the painting the spline's flow is untouched, bit for bit.
+        for (x, z) in [(20.0, 0.0), (80.0, 2.0), (50.0, 5.5)] {
+            assert_eq!(
+                river.flow(x, z).map(f32::to_bits),
+                before.flow(x, z).map(f32::to_bits)
+            );
+        }
+        // At the brush's edge it blends.
+        let edge = river.flow(52.5, 0.0);
+        assert!(edge[0] > turned[0] && edge[0] < 2.0, "{edge:?}");
+        // It is saved in the body's file and read back the same.
+        let again = WaterBody::parse(&river.to_ron()).unwrap();
+        assert_eq!(again, river);
+        assert_eq!(again.flow(50.0, 0.0), turned);
+        // The surface mesh carries it.
+        let mesh = crate::mesh::surface_mesh(&river, 1.0);
+        let at = mesh
+            .positions
+            .iter()
+            .position(|p| (p[0] - 50.0).abs() < 0.6 && p[2].abs() < 0.6)
+            .unwrap();
+        assert!(mesh.flow[at][0] < 0.0, "{:?}", mesh.flow[at]);
+        // Erased, the spline's flow comes back.
+        let mut wiped = river.clone();
+        for _ in 0..40 {
+            wiped.flow_map.as_mut().unwrap().erase(50.0, 0.0, 4.0, 1.0);
+        }
+        assert!(wiped.flow_map.as_ref().unwrap().cells.is_empty());
+        assert_eq!(wiped.flow(50.0, 0.0), before.flow(50.0, 0.0));
+        // A broken map is refused.
+        assert!(
+            WaterBody::parse("(shape: Ocean, flow_map: Some((cell: 0.0, cells: [])))").is_err()
+        );
+        // A body without a map writes no `flow_map`.
+        assert!(!before.to_ron().contains("flow_map"));
     }
 }

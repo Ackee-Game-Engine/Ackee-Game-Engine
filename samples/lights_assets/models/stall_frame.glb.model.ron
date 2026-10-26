@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/market/export/stall_frame.glb",
+        source_hash: "b2b12831f23d5b09",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

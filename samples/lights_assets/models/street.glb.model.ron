@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/market/export/street.glb",
+        source_hash: "e91f19a92a309f09",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

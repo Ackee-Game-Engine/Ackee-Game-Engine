@@ -1,9 +1,8 @@
 // A teal paper lantern (see lantern_warm.ron).
 (
     name: Some("Lantern"),
-    mesh: Some(Sphere),
-    transform: (scale: (0.26, 0.3, 0.26)),
-    material: Some((template: Unlit, base_color: (0.0, 0.0, 0.0, 1.0), emissive: (0.3, 1.6, 1.5))),
+    mesh: Some(Gltf("models/lantern.glb")),
+    material: Some((asset: Some("materials/lantern_teal.material.ron"))),
     point_light: Some((color: (0.25, 0.9, 0.85), intensity: 2200.0, range: 7.0)),
     components: [(type: "Flicker", properties: { "amount": 0.25 })],
 )

@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/market/export/festoon.glb",
+        source_hash: "c2dc25e2328ff872",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

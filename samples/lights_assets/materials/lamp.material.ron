@@ -1,0 +1,11 @@
+// The stall lamps and the grills: enamelled iron, a bulb that glows and coals that smoulder.
+// Written by hand for the night market (Phase 71); the maps are made by tools/blender_art/market/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/lamp_albedo.png"),
+    metallic: 0.0,
+    roughness: 1.0,
+    metallic_roughness_map: Some("textures/lamp_orm.png"),
+    emissive: (5.0, 4.2, 3.0),
+    emissive_map: Some("textures/lamp_emissive.png"),
+)

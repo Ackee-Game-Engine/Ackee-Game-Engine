@@ -1,0 +1,8 @@
+// A signboard painted for the sample: noodles.
+// Written by hand for the night market (Phase 71); the maps are made by tools/blender_art/market/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/sign_noodles_albedo.png"),
+    metallic: 0.0,
+    roughness: 0.45,
+)

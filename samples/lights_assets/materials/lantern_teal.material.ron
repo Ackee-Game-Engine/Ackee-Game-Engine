@@ -1,0 +1,10 @@
+// A paper lantern, teal. The paper glows (the emissive map is the paper, thinner between the ribs); the caps do not.
+// Written by hand for the night market (Phase 71); the maps are made by tools/blender_art/market/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/lantern_albedo.png"),
+    metallic: 0.0,
+    roughness: 0.8,
+    emissive: (0.3, 1.6, 1.5),
+    emissive_map: Some("textures/lantern_emissive.png"),
+)

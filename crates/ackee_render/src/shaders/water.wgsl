@@ -9,7 +9,11 @@
 //     water it crossed and filled in by what the water scatters;
 //   - without the copy (Downlevel) the water is blended over the scene instead, as opaque as the
 //     body's depth seen at that angle makes it;
-//   - foam where the crests fold (the surface's Jacobian) and, with the depth, along the shore.
+//   - foam where the crests fold (the surface's Jacobian) and, with the depth, along the shore;
+//   - on an ocean on the Full tier, the FFT ocean's short waves (water_fft.wgsl, Phase 52b)
+//     over the Gerstner swell: their displacement near the camera, their slopes in the normal
+//     and their derivatives in the Jacobian. Visual only, as everything here is: the CPU's water
+//     is the Gerstner surface alone.
 //
 // A wave's phase at the frame's time is reduced on the CPU in f64 (`b.z`), so the GPU's f32 has
 // only the position's share of it to carry.
@@ -46,6 +50,9 @@ struct WaterUniform {
     detail: vec4<f32>,
     // The ripple field (Full): xy, its corner's world XZ; z, how wide it is; w, 1 when it runs
     ripple: vec4<f32>,
+    // The FFT ocean (Full): xyz, one over each cascade's tile, metres; w, 1 when this body
+    // wears it
+    fft: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     waves: array<WaterWave, 32>,
 }
@@ -56,6 +63,9 @@ struct WaterUniform {
 @group(1) @binding(2) var water_depth: texture_depth_2d;
 @group(1) @binding(3) var water_sampler: sampler;
 @group(1) @binding(4) var water_ripples: texture_2d<f32>;
+@group(1) @binding(5) var water_fft_displacement: texture_2d_array<f32>;
+@group(1) @binding(6) var water_fft_slopes: texture_2d_array<f32>;
+@group(1) @binding(7) var water_fft_sampler: sampler;
 #endif
 
 struct WaterSurface {
@@ -64,6 +74,8 @@ struct WaterSurface {
     normal: vec3<f32>,
     // The horizontal Jacobian: 1 for a flat sea, falling where crests fold
     jacobian: f32,
+    // What it is made of: the displaced x along rest x, z along rest z, and x along rest z
+    derivatives: vec3<f32>,
 }
 
 // The surface point that starts at rest position `p` (relative to the origin): its place, its
@@ -93,6 +105,7 @@ fn water_surface(p: vec2<f32>) -> WaterSurface {
     surface.displaced = vec3<f32>(p.x, 0.0, p.y) + d;
     surface.normal = normalize(cross(dz, dx));
     surface.jacobian = dx.x * dz.z - dz.x * dx.z;
+    surface.derivatives = vec3<f32>(dx.x, dz.z, dx.z);
     return surface;
 }
 
@@ -199,6 +212,46 @@ fn ripple_uv(world_xz: vec2<f32>) -> vec2<f32> {
 fn ripple_inside(uv: vec2<f32>) -> bool {
     return all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
 }
+
+// The FFT ocean's short waves at rest position `p` (Phase 52b), each cascade weighted.
+struct FftDetail {
+    displacement: vec3<f32>,
+    // dh/dx, dh/dz
+    slope: vec2<f32>,
+    // dDx/dx, dDz/dz, dDx/dz
+    derivatives: vec3<f32>,
+}
+
+// Texels of a cascade's tile along each side (FFT_SIZE in ackee_water::spectrum).
+const WATER_FFT_SIZE: f32 = 128.0;
+
+fn fft_detail(p: vec2<f32>, weights: vec3<f32>) -> FftDetail {
+    var out: FftDetail;
+    out.displacement = vec3<f32>(0.0);
+    out.slope = vec2<f32>(0.0);
+    out.derivatives = vec3<f32>(0.0);
+    for (var c = 0; c < 3; c++) {
+        let w = weights[c];
+        if w <= 0.0 {
+            continue;
+        }
+        // Tile point i sits at i / N of the way across, at its texel's centre; the sampler
+        // repeats, so the tiles join without a seam.
+        let uv = p * water.fft[c] + vec2<f32>(0.5 / WATER_FFT_SIZE);
+        let d = textureSampleLevel(water_fft_displacement, water_fft_sampler, uv, c, 0.0);
+        let s = textureSampleLevel(water_fft_slopes, water_fft_sampler, uv, c, 0.0);
+        out.displacement += d.xyz * w;
+        out.slope += s.xy * w;
+        out.derivatives += vec3<f32>(s.z, s.w, d.w) * w;
+    }
+    return out;
+}
+
+// How much of each cascade a point `range` metres away shows: all of it out to twenty of its
+// tiles, none past forty, before its waves are finer than the pixels and only shimmer.
+fn fft_weights(range: f32) -> vec3<f32> {
+    return clamp(vec3<f32>(2.0) - range * water.fft.xyz / 20.0, vec3<f32>(0.0), vec3<f32>(1.0));
+}
 #endif
 
 struct VertexOut {
@@ -220,6 +273,14 @@ fn vs_water(@location(0) position: vec3<f32>, @location(1) flow: vec2<f32>) -> V
     let surface = water_surface(rest);
     var world = water.origin.xyz + vec3<f32>(surface.displaced.x, position.y + surface.displaced.y, surface.displaced.z);
 #ifdef WATER_REFRACTION
+    // The FFT ocean's longest short waves lift the surface near the camera, where the mesh is
+    // fine enough to carry them; farther out they are in the normal alone.
+    if water.fft.w > 0.5 {
+        let near = clamp(1.0 - distance(frame.camera_position.xyz, world) / 60.0, 0.0, 1.0);
+        if near > 0.0 {
+            world += fft_detail(rest, vec3<f32>(near, 0.0, 0.0)).displacement;
+        }
+    }
     // The ripples and wakes lift the surface too (visual only: the CPU never sees them).
     let ripple = ripple_uv(world.xz);
     if ripple_inside(ripple) {
@@ -269,12 +330,25 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let t = water.rain.y;
     let range = distance(frame.camera_position.xyz, in.world);
 #ifdef WATER_REFRACTION
-    // The ripples, fading over the distance they would only shimmer at.
-    let fine = clamp(1.0 - range / 300.0, 0.0, 1.0);
-    if fine > 0.0 {
-        let ripple = flowing_slope(in.rest, in.flow, t) * fine;
-        n = normalize(n - vec3<f32>(ripple.x, 0.0, ripple.y));
+    var jacobian = surface.jacobian;
+    if water.fft.w > 0.5 {
+        // The FFT ocean's short waves (Phase 52b): their slope bends the normal, and their
+        // displacement's derivatives fold the surface along with the swell's.
+        let detail = fft_detail(in.rest, fft_weights(range));
+        n = normalize(n - vec3<f32>(detail.slope.x, 0.0, detail.slope.y));
+        let g = surface.derivatives;
+        let xz = g.z + detail.derivatives.z;
+        jacobian = (g.x + detail.derivatives.x) * (g.y + detail.derivatives.y) - xz * xz;
+    } else {
+        // The ripples, fading over the distance they would only shimmer at.
+        let fine = clamp(1.0 - range / 300.0, 0.0, 1.0);
+        if fine > 0.0 {
+            let ripple = flowing_slope(in.rest, in.flow, t) * fine;
+            n = normalize(n - vec3<f32>(ripple.x, 0.0, ripple.y));
+        }
     }
+#else
+    let jacobian = surface.jacobian;
 #endif
 #ifdef WATER_REFRACTION
     // Ripples and wakes: their slope bends the normal, and where they stand tall they foam.
@@ -310,7 +384,7 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let l = -frame.light_direction.xyz;
     let glint = light_contribution(n, v, l, frame.light_color.rgb, vec3<f32>(0.0), 0.0, WATER_ROUGHNESS, vec3<f32>(WATER_F0));
     // Crest foam where the surface folds over.
-    let fold = clamp((0.75 - surface.jacobian) * 2.5, 0.0, 1.0) * water.scattering.w;
+    let fold = clamp((0.75 - jacobian) * 2.5, 0.0, 1.0) * water.scattering.w;
 
 #ifdef WATER_REFRACTION
     let uv = frag.xy * frame.screen.xy;
@@ -463,3 +537,21 @@ fn cs_heights(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     probe_heights[id.x] = water_height_at(probe_points[id.x]);
 }
+
+#ifdef WATER_REFRACTION
+// The FFT check (water.rs's tests): the FFT ocean's height over each point through the same
+// sampling the surface is drawn with, each cascade's in x, y and z and their sum in w.
+@group(2) @binding(2) var<storage, read_write> probe_fft: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn cs_fft_probe(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= arrayLength(&probe_points) {
+        return;
+    }
+    let p = probe_points[id.x];
+    let a = fft_detail(p, vec3<f32>(1.0, 0.0, 0.0)).displacement.y;
+    let b = fft_detail(p, vec3<f32>(0.0, 1.0, 0.0)).displacement.y;
+    let c = fft_detail(p, vec3<f32>(0.0, 0.0, 1.0)).displacement.y;
+    probe_fft[id.x] = vec4<f32>(a, b, c, fft_detail(p, vec3<f32>(1.0)).displacement.y);
+}
+#endif

@@ -1,6 +1,7 @@
 //! Water surfaces (Phase 52c): the GPU lifts the surface by the same waves the CPU evaluates,
 //! and a lake, a choppy ocean and a river draw on both tiers; a scene without water draws as
-//! it did. Skips (passes with a message) when no GPU adapter is available, unless
+//! it did. The FFT ocean (Phase 52b) holds its spectrum, tiles without seams and draws the same
+//! every run. Skips (passes with a message) when no GPU adapter is available, unless
 //! `ACKEE_REQUIRE_GPU=1` is set.
 
 use ackee_asset::{ImageData, MeshData};
@@ -14,7 +15,8 @@ use ackee_render::{
     Renderer, Tier,
 };
 use ackee_scene::Transform;
-use ackee_water::WaterBody;
+use ackee_water::spectrum::{FFT_SIZE, Spectrum, dominant_wavelength, variance};
+use ackee_water::{WaterBody, WaveSettings};
 
 fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -289,4 +291,174 @@ fn a_boat_leaves_a_wake_and_still_water_has_no_ripples() {
     assert!(wake > 1e-3, "the boat left a wake: {wake}");
     // Thirty metres off, where no ripple could have run in two seconds, the water is still.
     assert_eq!(at(25.0, 30.0), 0.0, "the ripples stay near the boat");
+}
+
+/// An ocean with waves at time `t` over the pond, on a Full renderer.
+fn ocean_frame(renderer: &mut Renderer, settings: &str, t: f64) -> (World, ImageData) {
+    let mut world = pond(renderer);
+    let ocean = add(
+        &mut world,
+        &format!("(shape: Ocean, depth: 3.0, waves: Some({settings}))"),
+    );
+    world.get_mut::<WaterSurface>(ocean).unwrap().time = t;
+    let image = render(renderer, &world);
+    (world, image)
+}
+
+const STORM: &str = "(wind_speed: 12.0, choppiness: 0.8, seed: 3)";
+
+fn storm_settings() -> WaveSettings {
+    WaveSettings {
+        wind_speed: 12.0,
+        choppiness: 0.8,
+        seed: 3,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_fft_oceans_tiles_hold_its_spectrum() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let t = 3_600.0 + 41.5;
+    ocean_frame(&mut renderer, STORM, t);
+    let tiles = renderer
+        .water_fft()
+        .expect("an ocean on Full wears the FFT ocean");
+    let settings = storm_settings();
+    let spectrum = Spectrum::for_waves(&settings);
+    assert_eq!(tiles.len(), spectrum.cascades.len());
+    for (c, (tile, cascade)) in tiles.iter().zip(&spectrum.cascades).enumerate() {
+        assert_eq!(tile.size, cascade.size);
+        // The GPU's transform is the CPU's reference, to the half float it is stored in.
+        let cpu = cascade.heights(t);
+        let gpu: Vec<f32> = tile.displacement.iter().map(|d| d[1]).collect();
+        let largest = cpu.iter().fold(0.0f32, |m, h| m.max(h.abs()));
+        let worst = cpu
+            .iter()
+            .zip(&gpu)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(
+            worst <= 0.01 * largest + 1e-5,
+            "cascade {c}: the GPU is {worst} m from the CPU (largest {largest} m)"
+        );
+        // Its variance is the spectrum's over the tile's band ...
+        let realised = variance(&gpu);
+        let expected = cascade.expected_variance(&settings);
+        assert!(
+            (realised / expected - 1.0).abs() < 0.15,
+            "cascade {c}: variance {realised} against the spectrum's {expected}"
+        );
+        // ... and its energy is at the band's longest waves, where the spectrum's tail is
+        // highest.
+        let found = dominant_wavelength(&gpu, tile.size);
+        let longest = std::f32::consts::TAU / cascade.low;
+        assert!(
+            (found / longest - 1.0).abs() < 0.15,
+            "cascade {c}: dominant wavelength {found} m, the band's longest {longest} m"
+        );
+    }
+}
+
+#[test]
+fn the_fft_cascades_tile_without_seams() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    ocean_frame(&mut renderer, STORM, 12.25);
+    let spectrum = Spectrum::for_waves(&storm_settings());
+    for (c, cascade) in spectrum.cascades.iter().enumerate() {
+        let size = cascade.size;
+        // A line across two of the tile's edges, a quarter of a texel a step.
+        let step = size / (4.0 * FFT_SIZE as f32);
+        let points: Vec<[f32; 2]> = (0..(12 * FFT_SIZE))
+            .map(|i| [size * 0.5 + i as f32 * step, 0.37 * size])
+            .collect();
+        let values: Vec<f32> = renderer
+            .water_fft_probe(&points)
+            .expect("the probe runs")
+            .iter()
+            .map(|v| v[c])
+            .collect();
+        let largest = values.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(largest > 0.0, "cascade {c} has waves");
+        // The tile repeats: a tile over, in x and in z, is the same water.
+        let shifted: Vec<[f32; 2]> = points
+            .iter()
+            .flat_map(|p| [[p[0] + size, p[1]], [p[0], p[1] - size]])
+            .collect();
+        let again = renderer.water_fft_probe(&shifted).unwrap();
+        for (i, v) in values.iter().enumerate() {
+            for other in [again[2 * i][c], again[2 * i + 1][c]] {
+                assert!(
+                    (v - other).abs() <= 1e-3 * largest,
+                    "cascade {c}: {v} and {other} a tile apart"
+                );
+            }
+        }
+        // And it runs on over its edges as anywhere else: no step at x = size or 2·size is
+        // bigger than the biggest step between its edges.
+        let steps: Vec<(f32, f32)> = points
+            .windows(2)
+            .zip(values.windows(2))
+            .map(|(p, v)| (p[0][0], (v[1] - v[0]).abs()))
+            .collect();
+        let at_edge = |x: f32| (x / size - (x / size).round()).abs() * size < 1.5 * step;
+        let edge = steps
+            .iter()
+            .filter(|(x, _)| at_edge(*x))
+            .fold(0.0f32, |m, (_, d)| m.max(*d));
+        let inside = steps
+            .iter()
+            .filter(|(x, _)| !at_edge(*x))
+            .fold(0.0f32, |m, (_, d)| m.max(*d));
+        assert!(
+            edge <= inside,
+            "cascade {c}: a step of {edge} m at the tile's edge, at most {inside} m inside it"
+        );
+    }
+}
+
+#[test]
+fn an_ocean_on_full_draws_the_same_every_run_and_only_an_ocean_wears_the_fft() {
+    let _guard = gpu_lock();
+    let Some(mut first) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let (_, a) = ocean_frame(&mut first, STORM, 95.5);
+    let a_tiles = first.water_fft().unwrap();
+    // A frame at another time between, then the same time again.
+    ocean_frame(&mut first, STORM, 20.0);
+    let (_, b) = ocean_frame(&mut first, STORM, 95.5);
+    assert_eq!(a.rgba8, b.rgba8, "the same frame twice on one renderer");
+    let mut second = headless_renderer(Tier::Full).unwrap();
+    let (_, c) = ocean_frame(&mut second, STORM, 95.5);
+    assert_eq!(a.rgba8, c.rgba8, "the same frame on a second renderer");
+    assert_eq!(
+        second.water_fft().unwrap(),
+        a_tiles,
+        "the same tiles bit for bit"
+    );
+
+    // A lake on Full keeps its ripple bands, and the Downlevel tier never runs the FFT.
+    let mut world = pond(&mut first);
+    add(
+        &mut world,
+        "(shape: Lake(shore: [(-60.0, -80.0), (60.0, -80.0), (60.0, 30.0), (-60.0, 30.0)]), waves: Some((wind_speed: 5.0)))",
+    );
+    render(&mut first, &world);
+    assert!(
+        first.water_fft().is_none(),
+        "a lake does not wear the FFT ocean"
+    );
+    if let Some(mut downlevel) = headless_renderer(Tier::Downlevel) {
+        ocean_frame(&mut downlevel, STORM, 95.5);
+        assert!(
+            downlevel.water_fft().is_none(),
+            "Downlevel draws the Gerstner surface alone"
+        );
+    }
 }

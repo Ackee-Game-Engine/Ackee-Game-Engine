@@ -307,6 +307,7 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/precipitation.wgsl"),
     ),
     ("water.wgsl", include_str!("shaders/water.wgsl")),
+    ("water_fft.wgsl", include_str!("shaders/water_fft.wgsl")),
     ("sky_events.wgsl", include_str!("shaders/sky_events.wgsl")),
     (
         "precipitation_debug.wgsl",

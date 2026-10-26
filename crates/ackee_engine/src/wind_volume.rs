@@ -45,6 +45,20 @@ pub struct WindVolume {
     pub tick: u64,
 }
 
+/// Lattice points between the columns [`WindVolume::refresh`] samples the weather map's wind
+/// at: 32 m.
+pub const BASE_STRIDE: u32 = 8;
+
+impl Default for WindVolume {
+    fn default() -> Self {
+        Self {
+            origin: Vec3::NAN,
+            texels: Vec::new(),
+            tick: 0,
+        }
+    }
+}
+
 impl WindVolume {
     /// The lattice's corner for a camera: whole cells, the camera `BELOW` cells from the bottom
     /// and in the middle across.
@@ -91,6 +105,88 @@ impl WindVolume {
         }
     }
 
+    /// Samples `field` on the lattice round `camera`, the cheap way: what [`WindVolume::sample`]
+    /// does, with the weather map's part of the wind -- the expensive part, its volumes, storms
+    /// and gust fronts -- sampled only on a coarse grid of columns [`BASE_STRIDE`] lattice points
+    /// apart, at the bottom and the top of each, and blended between; the zones and the motors,
+    /// where there are any, are added at every point. The map's wind changes over hundreds of
+    /// metres, not the thirty-two its coarse grid is apart, so the blend is the field to within
+    /// what a gust front does across one cell of it. A tick costs fifty samples of the map
+    /// rather than eight thousand.
+    pub fn refresh(&mut self, field: &WindField, camera: Vec3, gust: f32, tick: u64) {
+        let origin = Self::origin_for(camera);
+        let [nx, ny, nz] = VOLUME_CELLS;
+        let count = (nx * ny * nz) as usize;
+        self.origin = origin;
+        self.tick = tick;
+        if field.is_uniform() {
+            let wind = field.global();
+            self.texels.clear();
+            self.texels.resize(count, [wind.x, wind.y, wind.z, gust]);
+            return;
+        }
+        // The coarse grid: columns every BASE_STRIDE points along X and Z, the last at the far
+        // edge, at the lattice's bottom and top.
+        let (gx, gz) = ((nx - 1) / BASE_STRIDE + 1, (nz - 1) / BASE_STRIDE + 1);
+        let point = |x: u32, y: u32, z: u32| {
+            origin + Vec3::new(x as f32, y as f32, z as f32) * VOLUME_SPACING
+        };
+        let mut base = Vec::with_capacity((gx * gz * 2) as usize);
+        for level in [0, ny - 1] {
+            for j in 0..gz {
+                for i in 0..gx {
+                    base.push(field.base_at(point(i * BASE_STRIDE, level, j * BASE_STRIDE)));
+                }
+            }
+        }
+        let coarse = |level: usize, x: u32, z: u32| {
+            let (u, v) = (x as f32 / BASE_STRIDE as f32, z as f32 / BASE_STRIDE as f32);
+            let (i0, j0) = (
+                (u.floor() as u32).min(gx - 2),
+                (v.floor() as u32).min(gz - 2),
+            );
+            let (fu, fv) = (u - i0 as f32, v - j0 as f32);
+            let at = |i: u32, j: u32| base[level * (gx * gz) as usize + (j * gx + i) as usize];
+            let near = at(i0, j0).lerp(at(i0 + 1, j0), fu);
+            let far = at(i0, j0 + 1).lerp(at(i0 + 1, j0 + 1), fu);
+            near.lerp(far, fv)
+        };
+        // Zones and motors only where one reaches: everywhere else the point is its base. A
+        // column is tested against them once, top to bottom, before any of its points is.
+        let bounds = field.local_bounds();
+        self.texels.clear();
+        self.texels.resize(count, [0.0, 0.0, 0.0, gust]);
+        let (bottom, top) = (point(0, 0, 0).y, point(0, ny - 1, 0).y);
+        for z in 0..nz {
+            for x in 0..nx {
+                let (low, high) = (coarse(0, x, z), coarse(1, x, z));
+                let column = point(x, 0, z);
+                let touched: Vec<&(Vec3, Vec3)> = bounds
+                    .iter()
+                    .filter(|(lo, hi)| {
+                        column.x >= lo.x
+                            && column.x <= hi.x
+                            && column.z >= lo.z
+                            && column.z <= hi.z
+                            && top >= lo.y
+                            && bottom <= hi.y
+                    })
+                    .collect();
+                for y in 0..ny {
+                    let under = low.lerp(high, y as f32 / (ny - 1) as f32);
+                    let at = point(x, y, z);
+                    let reached = touched.iter().any(|(lo, hi)| at.y >= lo.y && at.y <= hi.y);
+                    let wind = if reached {
+                        field.at_over(at, under)
+                    } else {
+                        under
+                    };
+                    self.texels[((y * nz + z) * nx + x) as usize] = [wind.x, wind.y, wind.z, gust];
+                }
+            }
+        }
+    }
+
     /// The wind at a world point, trilinear between lattice points and the nearest edge outside.
     pub fn at(&self, point: Vec3) -> Vec3 {
         let [nx, ny, nz] = VOLUME_CELLS.map(|n| n as i32);
@@ -132,6 +228,7 @@ pub fn feed_wind_volume(world: &mut World) {
     if !full {
         return;
     }
+    ackee_core::profile_scope!("wind volume");
     let tick = world
         .resource::<ackee_core::FixedTime>()
         .map_or(0, ackee_core::FixedTime::tick);
@@ -145,7 +242,6 @@ pub fn feed_wind_volume(world: &mut World) {
         .query_ref::<(&ackee_scene::Transform, &ackee_render::Camera)>()
         .find(|(_, camera)| camera.active)
         .map_or(Vec3::ZERO, |(t, _)| t.translation);
-    let field = crate::wind::field(world);
     let gust = world
         .resource::<crate::weather::Weather>()
         .map_or(0.0, |weather| {
@@ -156,7 +252,11 @@ pub fn feed_wind_volume(world: &mut World) {
                 0.0
             }
         });
-    let volume = WindVolume::sample(&field, camera, gust, tick);
+    let mut volume = world.remove_resource::<WindVolume>().unwrap_or_default();
+    match world.resource::<WindField>() {
+        Some(field) => volume.refresh(field, camera, gust, tick),
+        None => volume.refresh(&crate::wind::field(world), camera, gust, tick),
+    }
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         renderer.set_wind_volume(Some(ackee_render::WindVolumeFrame {
             origin: volume.origin,

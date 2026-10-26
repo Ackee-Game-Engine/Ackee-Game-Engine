@@ -334,7 +334,50 @@ impl WindField {
 
     /// The wind at a world point, in metres a second. See the module docs for the blend.
     pub fn at(&self, position: Vec3) -> Vec3 {
-        let global = self.base(position);
+        self.at_over(position, self.base(position))
+    }
+
+    /// The wind before zones and motors at a point: the weather map's where it varies, the one
+    /// global wind otherwise. What the wind volume (Phase 53d) samples once a column.
+    pub fn base_at(&self, position: Vec3) -> Vec3 {
+        self.base(position)
+    }
+
+    /// Whether any zone or motor stands in the field: without them [`WindField::at`] is
+    /// [`WindField::base_at`].
+    pub fn has_local(&self) -> bool {
+        !self.zones.is_empty() || !self.motors.is_empty()
+    }
+
+    /// World-space boxes outside which no zone or motor changes the wind, one for each: what
+    /// lets the wind volume (Phase 53d) add them only where they reach.
+    pub fn local_bounds(&self) -> Vec<(Vec3, Vec3)> {
+        let mut bounds = Vec::with_capacity(self.zones.len() + self.motors.len());
+        for instance in &self.zones {
+            let half = match instance.zone.shape {
+                WindZoneShapeDesc::Box => instance.zone.size.abs(),
+                WindZoneShapeDesc::Sphere => Vec3::splat(instance.zone.radius.abs()),
+            };
+            let to_world = instance.to_local.inverse();
+            let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+            for corner in 0..8u32 {
+                let sign = |bit: u32| if corner & bit == 0 { -1.0 } else { 1.0 };
+                let local = half * Vec3::new(sign(1), sign(2), sign(4));
+                let world = to_world.transform_point3(local);
+                lo = lo.min(world);
+                hi = hi.max(world);
+            }
+            bounds.push((lo, hi));
+        }
+        for motor in &self.motors {
+            let reach = Vec3::splat(motor.desc.radius.max(0.0));
+            bounds.push((motor.center - reach, motor.center + reach));
+        }
+        bounds
+    }
+
+    /// [`WindField::at`] over a base wind already worked out for the point.
+    pub fn at_over(&self, position: Vec3, global: Vec3) -> Vec3 {
         let motors: Vec3 = self.motors.iter().map(|m| m.at(position)).sum();
         if self.zones.is_empty() {
             return global + motors;

@@ -78,3 +78,19 @@ fn nothing_is_fed_without_a_full_tier_renderer() {
     ackee_engine::wind_volume::feed_wind_volume(&mut world);
     assert!(world.resource::<WindVolume>().is_none());
 }
+
+/// The cheap refresh is the full sample where the weather map does not vary: the zones and
+/// the motors are still sampled at every point, round the camera wherever it moves.
+#[test]
+fn the_refresh_is_the_sample_where_the_map_is_still() {
+    let world = vortex_world();
+    let field = WindField::from_world(&world);
+    let camera = Vec3::new(2.5, 1.7, -1.0);
+    let mut volume = WindVolume::default();
+    volume.refresh(&field, camera, 0.5, 1);
+    assert_eq!(volume, WindVolume::sample(&field, camera, 0.5, 1));
+    // Into the next cell: round the new place.
+    let moved = camera + Vec3::new(VOLUME_SPACING, 0.0, 0.0);
+    volume.refresh(&field, moved, 0.25, 2);
+    assert_eq!(volume, WindVolume::sample(&field, moved, 0.25, 2));
+}

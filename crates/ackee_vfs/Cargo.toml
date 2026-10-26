@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_core.workspace = true
 lz4_flex = { version = "0.14", default-features = false, features = ["std"] }
 
 [features]

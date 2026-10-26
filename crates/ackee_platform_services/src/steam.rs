@@ -20,14 +20,16 @@ use std::path::{Path, PathBuf};
 use libloading::Library;
 
 use crate::{
-    Controller, ControllerInput, ControllerKind, LeaderboardEntry, Lobby, OverlayPage,
-    PlatformServices, TriggerFeel,
+    AuthState, AuthTickets, Controller, ControllerInput, ControllerKind, LeaderboardEntry, Lobby,
+    LobbyDistance, LobbyListing, LobbyQuery, LobbyValue, OverlayPage, PlatformServices, ScoreRange,
+    TriggerFeel,
 };
 
 /// The shim interface this engine speaks; a shim reporting another is not used. 2 since
 /// 2026-10-10 (Phase 61): `cloud_delete`, `lobby_set_owner`, and Steamworks SDK 1.65; 3 since
-/// Phase 44f: the DLC functions (ADR 0103).
-pub const INTERFACE: u32 = 3;
+/// Phase 44f: the DLC functions (ADR 0103); 4 since Phase 69: restarting through Steam,
+/// leaderboard downloads, lobby search and auth tickets.
+pub const INTERFACE: u32 = 4;
 
 /// The shim's file name on this platform.
 pub fn library_name() -> String {
@@ -104,6 +106,27 @@ struct Api {
     relay_receive: unsafe extern "C" fn(*mut u64, *mut u8, usize) -> usize,
     self_id: unsafe extern "C" fn() -> u64,
     lobby_owner_id: unsafe extern "C" fn() -> u64,
+    // Interface 4 (Phase 69b and 69c).
+    leaderboard_request: unsafe extern "C" fn(Text, i32, i32, i32) -> i32,
+    leaderboard_count: unsafe extern "C" fn(Text) -> i32,
+    leaderboard_entry:
+        unsafe extern "C" fn(Text, u32, *mut i32, *mut i64, *mut c_char, usize) -> usize,
+    lobby_filter_text: unsafe extern "C" fn(Text, Text, i32),
+    lobby_filter_number: unsafe extern "C" fn(Text, i64, i32),
+    lobby_filter_slots: unsafe extern "C" fn(u32),
+    lobby_filter_distance: unsafe extern "C" fn(i32),
+    lobby_filter_count: unsafe extern "C" fn(u32),
+    lobby_search: unsafe extern "C" fn() -> i32,
+    lobby_result: unsafe extern "C" fn(u32) -> u64,
+    lobby_result_members: unsafe extern "C" fn(u64) -> u32,
+    lobby_result_max: unsafe extern "C" fn(u64) -> u32,
+    lobby_result_data_count: unsafe extern "C" fn(u64) -> u32,
+    lobby_result_data:
+        unsafe extern "C" fn(u64, u32, *mut c_char, usize, *mut c_char, usize) -> i32,
+    auth_ticket: unsafe extern "C" fn(*mut u8, usize) -> usize,
+    auth_begin: unsafe extern "C" fn(u64, *const u8, usize) -> i32,
+    auth_poll: unsafe extern "C" fn(u64) -> i32,
+    auth_end: unsafe extern "C" fn(u64),
 }
 
 /// Steam Input's entry points (Phase 60b): optional, since a shim built before them lacks them.
@@ -151,7 +174,7 @@ fn c(text: &str) -> CString {
 }
 
 /// Calls a shim function that writes a string into a buffer and returns its full length.
-fn text(read: impl Fn(*mut c_char, usize) -> usize) -> String {
+fn text(mut read: impl FnMut(*mut c_char, usize) -> usize) -> String {
     let mut buffer = vec![0u8; 256];
     let length = read(buffer.as_mut_ptr().cast(), buffer.len());
     if length >= buffer.len() {
@@ -160,6 +183,45 @@ fn text(read: impl Fn(*mut c_char, usize) -> usize) -> String {
     }
     buffer.truncate(length.min(buffer.len()));
     String::from_utf8_lossy(&buffer).into_owned()
+}
+
+/// Whether a game should ask Steam to restart it (Phase 69b): a release build of a game with a
+/// Steam app id, run with a window. Debug builds, headless runs and tests never are, so a
+/// developer's run is not taken over by Steam.
+pub fn should_check_restart(release: bool, headless: bool, app_id: Option<u32>) -> bool {
+    release && !headless && app_id.is_some()
+}
+
+/// `SteamAPI_RestartAppIfNecessary` through the shim, before Steam is started: `Ok(true)` when
+/// the game was started outside Steam and Steam is starting it again, so this copy must quit;
+/// `Ok(false)` to carry on (started by Steam, a `steam_appid.txt` beside it, or no Valve library
+/// to ask). An error when there is no usable shim, which the game carries on without (it will
+/// be on the null backend, saying why).
+pub fn restart_if_necessary(app_id: u32, dir: Option<&Path>) -> Result<bool, String> {
+    let candidates = candidates(dir);
+    let path = candidates
+        .iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("no {} beside the game", library_name()))?;
+    // SAFETY: loading the shim runs its initializers, which do nothing but set statics.
+    let library = unsafe { Library::new(path) }
+        .map_err(|e| format!("cannot load `{}`: {e}", path.display()))?;
+    // SAFETY: the shim exports these with the types `ackee_steam.h` gives them.
+    let interface: libloading::Symbol<unsafe extern "C" fn() -> u32> =
+        unsafe { library.get(b"ackee_steam_interface\0") }.map_err(|e| e.to_string())?;
+    // SAFETY: a plain call.
+    if unsafe { interface() } != INTERFACE {
+        return Err(format!(
+            "`{}` does not speak shim interface {INTERFACE}",
+            path.display()
+        ));
+    }
+    // SAFETY: as above.
+    let restart: libloading::Symbol<unsafe extern "C" fn(u32) -> i32> =
+        unsafe { library.get(b"ackee_steam_restart_app_if_necessary\0") }
+            .map_err(|e| e.to_string())?;
+    // SAFETY: a plain call, before Steam is started.
+    Ok(unsafe { restart(app_id) } == 1)
 }
 
 impl SteamServices {
@@ -249,6 +311,24 @@ impl SteamServices {
             relay_receive: symbol!("relay_receive"),
             self_id: symbol!("self_id"),
             lobby_owner_id: symbol!("lobby_owner_id"),
+            leaderboard_request: symbol!("leaderboard_request"),
+            leaderboard_count: symbol!("leaderboard_count"),
+            leaderboard_entry: symbol!("leaderboard_entry"),
+            lobby_filter_text: symbol!("lobby_filter_text"),
+            lobby_filter_number: symbol!("lobby_filter_number"),
+            lobby_filter_slots: symbol!("lobby_filter_slots"),
+            lobby_filter_distance: symbol!("lobby_filter_distance"),
+            lobby_filter_count: symbol!("lobby_filter_count"),
+            lobby_search: symbol!("lobby_search"),
+            lobby_result: symbol!("lobby_result"),
+            lobby_result_members: symbol!("lobby_result_members"),
+            lobby_result_max: symbol!("lobby_result_max"),
+            lobby_result_data_count: symbol!("lobby_result_data_count"),
+            lobby_result_data: symbol!("lobby_result_data"),
+            auth_ticket: symbol!("auth_ticket"),
+            auth_begin: symbol!("auth_begin"),
+            auth_poll: symbol!("auth_poll"),
+            auth_end: symbol!("auth_end"),
         };
         let mut error = vec![0u8; 512];
         // SAFETY: the buffer is writable for its length.
@@ -547,9 +627,47 @@ impl PlatformServices for SteamServices {
         // SAFETY: as above.
         unsafe { (self.shim.api.leaderboard_submit)(c(board).as_ptr(), score) == 1 }
     }
-    fn scores(&self, _board: &str) -> Option<Vec<LeaderboardEntry>> {
-        // Downloading entries is the next interface's (ADR 0082).
-        None
+    fn scores(&self, board: &str) -> Option<Vec<LeaderboardEntry>> {
+        let name = c(board);
+        // SAFETY: a NUL-terminated name.
+        let count = unsafe { (self.shim.api.leaderboard_count)(name.as_ptr()) };
+        let count = u32::try_from(count).ok()?;
+        Some(
+            (0..count)
+                .map(|index| {
+                    let (mut rank, mut score) = (0i32, 0i64);
+                    let user = text(|out, len| {
+                        // SAFETY: the name is NUL-terminated, the outputs writable, the buffer
+                        // writable for `len`.
+                        unsafe {
+                            (self.shim.api.leaderboard_entry)(
+                                name.as_ptr(),
+                                index,
+                                &mut rank,
+                                &mut score,
+                                out,
+                                len,
+                            )
+                        }
+                    });
+                    LeaderboardEntry {
+                        rank: u32::try_from(rank).unwrap_or(0),
+                        user,
+                        score,
+                    }
+                })
+                .collect(),
+        )
+    }
+    fn request_scores(&mut self, board: &str, range: ScoreRange) -> bool {
+        let clamp = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        let (kind, start, end) = match range {
+            ScoreRange::Top { first, last } => (0, clamp(first.max(1)), clamp(last)),
+            ScoreRange::AroundPlayer { before, after } => (1, -clamp(before), clamp(after)),
+            ScoreRange::Friends => (2, 0, 0),
+        };
+        // SAFETY: a NUL-terminated name.
+        unsafe { (self.shim.api.leaderboard_request)(c(board).as_ptr(), kind, start, end) == 1 }
     }
     fn set_presence(&mut self, key: &str, value: &str) -> bool {
         // SAFETY: as above.
@@ -677,5 +795,157 @@ impl PlatformServices for SteamServices {
         // SAFETY: a plain call.
         let id = unsafe { (self.shim.api.lobby_owner_id)() };
         (id != 0).then_some(id)
+    }
+    fn search_lobbies(&mut self, query: &LobbyQuery) -> Option<Vec<LobbyListing>> {
+        let api = &self.shim.api;
+        // SAFETY: NUL-terminated strings for the filters, which apply to the search that follows.
+        unsafe {
+            for filter in &query.filters {
+                let key = c(&filter.key);
+                match &filter.value {
+                    LobbyValue::Text(value) => (api.lobby_filter_text)(
+                        key.as_ptr(),
+                        c(value).as_ptr(),
+                        filter.comparison.steam_code(),
+                    ),
+                    LobbyValue::Number(value) => (api.lobby_filter_number)(
+                        key.as_ptr(),
+                        *value,
+                        filter.comparison.steam_code(),
+                    ),
+                }
+            }
+            if let Some(slots) = query.open_slots {
+                (api.lobby_filter_slots)(slots);
+            }
+            if let Some(distance) = query.distance {
+                (api.lobby_filter_distance)(match distance {
+                    LobbyDistance::Close => 0,
+                    LobbyDistance::Default => 1,
+                    LobbyDistance::Far => 2,
+                    LobbyDistance::Worldwide => 3,
+                });
+            }
+            if let Some(count) = query.max_results {
+                (api.lobby_filter_count)(count);
+            }
+        }
+        // SAFETY: a plain call; the shim waits for Steam's answer.
+        let found = u32::try_from(unsafe { (api.lobby_search)() }).ok()?;
+        Some(
+            (0..found)
+                .map(|index| {
+                    // SAFETY: plain calls into buffers writable for their lengths.
+                    unsafe {
+                        let id = (api.lobby_result)(index);
+                        let data = (0..(api.lobby_result_data_count)(id))
+                            .filter_map(|i| {
+                                let mut key = vec![0u8; 256];
+                                let mut value = vec![0u8; 8192];
+                                ((api.lobby_result_data)(
+                                    id,
+                                    i,
+                                    key.as_mut_ptr().cast(),
+                                    key.len(),
+                                    value.as_mut_ptr().cast(),
+                                    value.len(),
+                                ) == 1)
+                                    .then(|| (until_nul(&key), until_nul(&value)))
+                            })
+                            .collect();
+                        LobbyListing {
+                            id,
+                            members: (api.lobby_result_members)(id),
+                            max_members: (api.lobby_result_max)(id),
+                            data,
+                        }
+                    }
+                })
+                .collect(),
+        )
+    }
+    fn auth_ticket(&mut self) -> Option<(u64, Vec<u8>)> {
+        let mut ticket = vec![0u8; 1024];
+        // SAFETY: the buffer is writable for its length; the shim waits for Steam.
+        let length = unsafe { (self.shim.api.auth_ticket)(ticket.as_mut_ptr(), ticket.len()) };
+        if length == 0 || length > ticket.len() {
+            return None;
+        }
+        ticket.truncate(length);
+        // SAFETY: a plain call.
+        Some((unsafe { (self.shim.api.self_id)() }, ticket))
+    }
+    fn ticket_checker(&self) -> Option<Box<dyn AuthTickets>> {
+        Some(Box::new(SteamTickets {
+            shim: std::sync::Arc::clone(&self.shim),
+        }))
+    }
+}
+
+/// The text up to the first NUL of a buffer the shim wrote.
+fn until_nul(buffer: &[u8]) -> String {
+    let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
+    String::from_utf8_lossy(&buffer[..end]).into_owned()
+}
+
+/// Steam's check of other players' auth tickets (`BeginAuthSession`), for a host (Phase 69c).
+pub struct SteamTickets {
+    shim: std::sync::Arc<Shim>,
+}
+
+impl std::fmt::Debug for SteamTickets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SteamTickets").finish_non_exhaustive()
+    }
+}
+
+/// Steam's `EBeginAuthSessionResult`, in words.
+fn begin_failure(code: i32) -> String {
+    match code {
+        1 => "the ticket is invalid".into(),
+        2 => "a ticket for this player is already being checked".into(),
+        3 => "the ticket is from an incompatible interface version".into(),
+        4 => "the ticket is not for this game".into(),
+        5 => "the ticket has expired".into(),
+        other => format!("Steam would not check the ticket ({other})"),
+    }
+}
+
+/// Steam's `EAuthSessionResponse`, in words.
+fn response_failure(code: i32) -> String {
+    match code {
+        1 => "the player is not connected to Steam".into(),
+        2 => "the player's licence is missing or expired".into(),
+        3 => "the player is VAC-banned from this game".into(),
+        4 => "the player logged in elsewhere".into(),
+        5 => "VAC could not check the player".into(),
+        6 => "the ticket was cancelled".into(),
+        7 => "the ticket was already used".into(),
+        8 => "the ticket is invalid".into(),
+        9 => "the player is publisher-banned from this game".into(),
+        10 => "the ticket was for another identity".into(),
+        other => format!("Steam turned the ticket down ({other})"),
+    }
+}
+
+impl AuthTickets for SteamTickets {
+    fn begin(&mut self, user: u64, ticket: &[u8]) -> Result<(), String> {
+        // SAFETY: the ticket is readable for its length.
+        match unsafe { (self.shim.api.auth_begin)(user, ticket.as_ptr(), ticket.len()) } {
+            0 => Ok(()),
+            code => Err(begin_failure(code)),
+        }
+    }
+    fn poll(&mut self, user: u64) -> AuthState {
+        // SAFETY: a plain call.
+        match unsafe { (self.shim.api.auth_poll)(user) } {
+            -1 => AuthState::Pending,
+            0 => AuthState::Valid,
+            code => AuthState::Invalid(response_failure(code)),
+        }
+    }
+    fn end(&mut self, user: u64) {
+        // SAFETY: a plain call.
+        unsafe { (self.shim.api.auth_end)(user) };
     }
 }

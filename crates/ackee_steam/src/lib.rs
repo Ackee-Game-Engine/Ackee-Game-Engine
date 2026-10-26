@@ -1,5 +1,5 @@
-//! A C shim over Valve's Steamworks (Phase 44b and 44c, and DLC in interface 3), loaded at run
-//! time by `ackee_platform_services::steam` (ADR 0082, ADR 0103).
+//! A C shim over Valve's Steamworks (Phase 44b and 44c, DLC in interface 3, Phase 69 in
+//! interface 4), loaded at run time by `ackee_platform_services::steam` (ADR 0082, ADR 0103).
 //!
 //! The work is in `src/shim.cpp`, which `build.rs` compiles against the Steamworks SDK when
 //! `STEAMWORKS_SDK` names it. Its functions are called `ackee_steam_impl_*`; this file re-exports
@@ -73,6 +73,7 @@ shim! {
         );
         0
     };
+    fn ackee_steam_restart_app_if_necessary => ackee_steam_impl_restart_app_if_necessary(app_id: u32) -> i32 = 0;
     fn ackee_steam_shutdown => ackee_steam_impl_shutdown() = ();
     fn ackee_steam_run_callbacks => ackee_steam_impl_run_callbacks() = ();
     fn ackee_steam_user_name => ackee_steam_impl_user_name(out: *mut c_char, len: usize) -> usize = 0;
@@ -83,6 +84,9 @@ shim! {
     fn ackee_steam_stat_get => ackee_steam_impl_stat_get(name: *const c_char, value: *mut f64) -> i32 = 0;
     fn ackee_steam_stats_store => ackee_steam_impl_stats_store() -> i32 = 0;
     fn ackee_steam_leaderboard_submit => ackee_steam_impl_leaderboard_submit(board: *const c_char, score: i64) -> i32 = 0;
+    fn ackee_steam_leaderboard_request => ackee_steam_impl_leaderboard_request(board: *const c_char, range: i32, start: i32, end: i32) -> i32 = 0;
+    fn ackee_steam_leaderboard_count => ackee_steam_impl_leaderboard_count(board: *const c_char) -> i32 = -1;
+    fn ackee_steam_leaderboard_entry => ackee_steam_impl_leaderboard_entry(board: *const c_char, index: u32, rank: *mut i32, score: *mut i64, name: *mut c_char, len: usize) -> usize = 0;
     fn ackee_steam_presence_set => ackee_steam_impl_presence_set(key: *const c_char, value: *const c_char) -> i32 = 0;
     fn ackee_steam_presence_clear => ackee_steam_impl_presence_clear() = ();
     fn ackee_steam_cloud_write => ackee_steam_impl_cloud_write(name: *const c_char, data: *const u8, len: usize) -> i32 = 0;
@@ -113,6 +117,21 @@ shim! {
     fn ackee_steam_relay_receive => ackee_steam_impl_relay_receive(from: *mut u64, out: *mut u8, len: usize) -> usize = 0;
     fn ackee_steam_self_id => ackee_steam_impl_self_id() -> u64 = 0;
     fn ackee_steam_lobby_owner_id => ackee_steam_impl_lobby_owner_id() -> u64 = 0;
+    fn ackee_steam_lobby_filter_text => ackee_steam_impl_lobby_filter_text(key: *const c_char, value: *const c_char, comparison: i32) = ();
+    fn ackee_steam_lobby_filter_number => ackee_steam_impl_lobby_filter_number(key: *const c_char, value: i64, comparison: i32) = ();
+    fn ackee_steam_lobby_filter_slots => ackee_steam_impl_lobby_filter_slots(slots: u32) = ();
+    fn ackee_steam_lobby_filter_distance => ackee_steam_impl_lobby_filter_distance(distance: i32) = ();
+    fn ackee_steam_lobby_filter_count => ackee_steam_impl_lobby_filter_count(count: u32) = ();
+    fn ackee_steam_lobby_search => ackee_steam_impl_lobby_search() -> i32 = -1;
+    fn ackee_steam_lobby_result => ackee_steam_impl_lobby_result(index: u32) -> u64 = 0;
+    fn ackee_steam_lobby_result_members => ackee_steam_impl_lobby_result_members(lobby: u64) -> u32 = 0;
+    fn ackee_steam_lobby_result_max => ackee_steam_impl_lobby_result_max(lobby: u64) -> u32 = 0;
+    fn ackee_steam_lobby_result_data_count => ackee_steam_impl_lobby_result_data_count(lobby: u64) -> u32 = 0;
+    fn ackee_steam_lobby_result_data => ackee_steam_impl_lobby_result_data(lobby: u64, index: u32, key: *mut c_char, key_len: usize, value: *mut c_char, value_len: usize) -> i32 = 0;
+    fn ackee_steam_auth_ticket => ackee_steam_impl_auth_ticket(out: *mut u8, len: usize) -> usize = 0;
+    fn ackee_steam_auth_begin => ackee_steam_impl_auth_begin(user: u64, ticket: *const u8, len: usize) -> i32 = 5;
+    fn ackee_steam_auth_poll => ackee_steam_impl_auth_poll(user: u64) -> i32 = 5;
+    fn ackee_steam_auth_end => ackee_steam_impl_auth_end(user: u64) = ();
     fn ackee_steam_input_init => ackee_steam_impl_input_init() -> i32 = 0;
     fn ackee_steam_input_run_frame => ackee_steam_impl_input_run_frame() = ();
     fn ackee_steam_input_controllers => ackee_steam_impl_input_controllers(out: *mut u64, capacity: u32) -> u32 = 0;
@@ -150,6 +169,16 @@ mod tests {
             assert_eq!(ackee_steam_dlc_installed(480), 0);
             assert_eq!(ackee_steam_store_open(480, 1), 0);
             assert_eq!(ackee_steam_dlc_take_installed(), 0);
+            // Interface 4: nothing to restart through, no rows, no lobbies, no tickets.
+            assert_eq!(ackee_steam_restart_app_if_necessary(480), 0);
+            assert_eq!(ackee_steam_leaderboard_count(c"x".as_ptr()), -1);
+            assert_eq!(ackee_steam_lobby_search(), -1);
+            let mut ticket = [0u8; 16];
+            assert_eq!(
+                ackee_steam_auth_ticket(ticket.as_mut_ptr(), ticket.len()),
+                0
+            );
+            assert_ne!(ackee_steam_auth_begin(1, ticket.as_ptr(), 0), 0);
         }
     }
 }

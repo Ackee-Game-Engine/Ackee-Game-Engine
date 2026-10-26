@@ -786,31 +786,50 @@ impl SurfaceGrid {
             }
         }
         // Phase 53f's planes, a pass of their own so the loop above is the one it was.
-        if let Some(details) = self.details.as_mut() {
-            let rates = &self.rates;
-            let wetting = s.wetting_rate.max(1e-6);
-            let of = |index: usize| {
-                let r = if regional { rates[index] } else { global };
-                (r.wetting / wetting, r.snowfall, r.melt)
-            };
-            let settle: Vec<f32> = if details.lee.is_empty() {
-                Vec::new()
-            } else {
-                self.up
-                    .iter()
-                    .map(|up| ((up - steep) / (gentle - steep).max(1e-4)).clamp(0.0, 1.0))
-                    .collect()
-            };
-            details.integrate(
-                step,
-                weather.wind,
-                &of,
-                &settle,
-                &self.sky,
-                &self.water,
-                &mut self.snow,
-            );
+        if self.details.is_some() {
+            self.integrate_details(weather, step, global, regional, steep, gentle);
         }
+    }
+
+    /// The details' half of [`SurfaceGrid::integrate`]: out of line, so the grid's own loop is
+    /// compiled as it was before there were any.
+    #[inline(never)]
+    fn integrate_details(
+        &mut self,
+        weather: &Precipitation,
+        step: f32,
+        global: Rates,
+        regional: bool,
+        steep: f32,
+        gentle: f32,
+    ) {
+        let s = self.settings;
+        let Some(details) = self.details.as_mut() else {
+            return;
+        };
+        let rates = &self.rates;
+        let wetting = s.wetting_rate.max(1e-6);
+        let of = |index: usize| {
+            let r = if regional { rates[index] } else { global };
+            (r.wetting / wetting, r.snowfall, r.melt)
+        };
+        let settle: Vec<f32> = if details.lee.is_empty() {
+            Vec::new()
+        } else {
+            self.up
+                .iter()
+                .map(|up| ((up - steep) / (gentle - steep).max(1e-4)).clamp(0.0, 1.0))
+                .collect()
+        };
+        details.integrate(
+            step,
+            weather.wind,
+            &of,
+            &settle,
+            &self.sky,
+            &self.water,
+            &mut self.snow,
+        );
     }
 
     /// Phase 53f's half of a fixed step, after [`SurfaceGrid::advance`]: casts the tops of the

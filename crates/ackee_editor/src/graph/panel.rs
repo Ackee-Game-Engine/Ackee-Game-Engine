@@ -61,6 +61,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab, registry
         signature(ui, tab);
         state_machines(ui, tab);
         behaviour_tree(ui, editor, tab);
+        state_graph(ui, editor, tab);
         variables(ui, editor, tab, registry);
         details(ui, editor, tab, registry);
         problems(ui, tab);
@@ -724,9 +725,206 @@ fn behaviour_tree(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab) {
                 .get(TREE_SELECTION)
                 .and_then(|s| s.parse::<u32>().ok())
                 .map(NodeId);
-            tree_rows(ui, tab, &tree, 0, &branch, selected);
+            // Phase 87f: the tree on a canvas, or as rows.
+            let mut canvas = tab.buffers.get(TREE_VIEW).is_none_or(|v| v == "canvas");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut canvas, true, "Canvas");
+                ui.selectable_value(&mut canvas, false, "List");
+            });
+            tab.buffers.insert(
+                TREE_VIEW.to_owned(),
+                if canvas { "canvas" } else { "list" }.to_owned(),
+            );
+            if canvas {
+                tree_canvas(ui, tab, &tree, &branch, selected);
+            } else {
+                tree_rows(ui, tab, &tree, 0, &branch, selected);
+            }
             if let Some(node) = selected.and_then(|id| tree.find(id)) {
                 tree_node_editor(ui, tab, node);
+            }
+        });
+}
+
+/// Where the tree panel keeps whether it shows the canvas or the list.
+const TREE_VIEW: &str = "tree view";
+
+/// The tree drawn as a tree (Phase 87f): a box a node, laid out by
+/// [`ackee_editor_core::behaviour_tree::tree_layout`], joined to its parent, the running branch
+/// lit and the selected node outlined. A click selects the node under it.
+fn tree_canvas(
+    ui: &mut egui::Ui,
+    tab: &mut GraphTab,
+    tree: &ackee_engine::graph::behaviour::TreeNode,
+    branch: &[NodeId],
+    selected: Option<NodeId>,
+) {
+    use ackee_editor_core::behaviour_tree::{TREE_BOX, node_at, tree_layout};
+    const SCALE: f32 = 0.75;
+    let layout = tree_layout(tree);
+    let width = layout.iter().map(|b| b.x + TREE_BOX.0).fold(0.0, f32::max) * SCALE;
+    let height = layout.iter().map(|b| b.y + TREE_BOX.1).fold(0.0, f32::max) * SCALE;
+    egui::ScrollArea::horizontal()
+        .id_salt("tree canvas")
+        .show(ui, |ui| {
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(width.max(1.0) + 8.0, height.max(1.0) + 8.0),
+                egui::Sense::click(),
+            );
+            let origin = rect.min + egui::vec2(4.0, 4.0);
+            let to_screen = |x: f32, y: f32| origin + egui::vec2(x * SCALE, y * SCALE);
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 4.0, theme::INSET);
+            for b in &layout {
+                if let Some(parent) = b.parent.and_then(|p| layout.iter().find(|x| x.id == p)) {
+                    let from = to_screen(parent.x + TREE_BOX.0 * 0.5, parent.y + TREE_BOX.1);
+                    let to = to_screen(b.x + TREE_BOX.0 * 0.5, b.y);
+                    let lit = branch.contains(&b.id);
+                    painter.line_segment(
+                        [from, to],
+                        egui::Stroke::new(
+                            if lit { 2.0 } else { 1.0 },
+                            if lit { theme::OK } else { theme::LINE },
+                        ),
+                    );
+                }
+            }
+            for b in &layout {
+                let Some(node) = tree.find(b.id) else {
+                    continue;
+                };
+                let lit = branch.contains(&b.id);
+                let r = egui::Rect::from_min_size(
+                    to_screen(b.x, b.y),
+                    egui::vec2(TREE_BOX.0 * SCALE, TREE_BOX.1 * SCALE),
+                );
+                painter.rect_filled(r, 4.0, if lit { theme::PLAY } else { theme::RAISED });
+                if selected == Some(b.id) {
+                    painter.rect_stroke(
+                        r,
+                        4.0,
+                        egui::Stroke::new(2.0, theme::ACCENT),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                let kind = match &node.kind {
+                    ackee_engine::graph::behaviour::TreeNodeKind::Selector => "?",
+                    ackee_engine::graph::behaviour::TreeNodeKind::Sequence => "->",
+                    ackee_engine::graph::behaviour::TreeNodeKind::Parallel(_) => "||",
+                    ackee_engine::graph::behaviour::TreeNodeKind::Task(_) => "task",
+                };
+                painter.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}\n{kind}  {}", node.label(), node.decorators.len()),
+                    egui::FontId::proportional(11.0),
+                    if lit { theme::ON_PLAY } else { theme::TEXT },
+                );
+            }
+            if response.clicked()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let local = (pointer - origin) / SCALE;
+                if let Some(id) = node_at(&layout, local.x, local.y) {
+                    tab.buffers
+                        .insert(TREE_SELECTION.to_owned(), id.0.to_string());
+                }
+            }
+        });
+}
+
+/// Where the state graph panel keeps the machine's text being edited.
+const MACHINE_TEXT: &str = "machine text";
+
+/// A state graph's machine (Phase 87a): its states and transitions, the state the first entity
+/// in play running it is in lit, its last changes, and the machine edited as text.
+fn state_graph(ui: &mut egui::Ui, editor: &mut Editor, tab: &mut GraphTab) {
+    if !tab.doc.is_state_machine() {
+        return;
+    }
+    let agents = editor.state_machine_agents(tab.doc.path());
+    let current = agents.first().and_then(|agent| editor.state_of(*agent));
+    let changes = agents
+        .first()
+        .map(|agent| editor.state_changes(*agent))
+        .unwrap_or_default();
+    egui::CollapsingHeader::new("Machine")
+        .default_open(true)
+        .show(ui, |ui| {
+            let Some(machine) = tab.doc.machine().cloned() else {
+                ui.weak("The graph has no machine.");
+                return;
+            };
+            if !agents.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} running it in play; the first one's state is lit",
+                        agents.len()
+                    ))
+                    .color(theme::TEXT_TERTIARY),
+                );
+            }
+            for state in &machine.states {
+                let lit = current.as_deref() == Some(state.name.as_str());
+                let mut line = state.name.clone();
+                if state.name == machine.entry {
+                    line.push_str("  (entry)");
+                }
+                if !state.score.is_empty() {
+                    line.push_str(&format!("  score {}", state.score));
+                }
+                ui.label(egui::RichText::new(line).color(if lit {
+                    theme::OK
+                } else {
+                    theme::TEXT
+                }));
+            }
+            ui.separator();
+            for t in &machine.transitions {
+                let mut line = format!("{} -> {}", t.from, t.to);
+                if !t.on.is_empty() {
+                    line.push_str(&format!("  on {}", t.on));
+                }
+                if !t.condition.is_empty() {
+                    line.push_str(&format!("  if {}", t.condition));
+                }
+                if let Some(after) = t.after {
+                    line.push_str(&format!("  after {after}s"));
+                }
+                ui.weak(line);
+            }
+            if !changes.is_empty() {
+                ui.separator();
+                for change in changes.iter().rev().take(8) {
+                    ui.weak(format!(
+                        "tick {}: {} -> {} ({:?})",
+                        change.tick,
+                        change.from.as_deref().unwrap_or("-"),
+                        change.to,
+                        change.reason
+                    ));
+                }
+            }
+            ui.separator();
+            let pretty = ron::ser::PrettyConfig::new().struct_names(false);
+            let text = tab
+                .buffers
+                .entry(MACHINE_TEXT.to_owned())
+                .or_insert_with(|| {
+                    ron::ser::to_string_pretty(&machine, pretty).unwrap_or_default()
+                });
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .code_editor()
+                    .desired_rows(8)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Apply").clicked() {
+                let text = tab.buffers.get(MACHINE_TEXT).cloned().unwrap_or_default();
+                let result = ron::from_str::<ackee_engine::graph::state_graph::StateGraph>(&text)
+                    .map_err(|e| e.to_string())
+                    .and_then(|machine| tab.doc.set_machine(machine));
+                tab.report(result, "Changed the machine");
             }
         });
 }

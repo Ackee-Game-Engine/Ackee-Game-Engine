@@ -185,6 +185,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_assetdb"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "ackee_project",
+ "hmac-sha256",
+ "image",
+ "ron",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ackee_audio"
 version = "0.1.0"
 dependencies = [
@@ -343,6 +356,7 @@ dependencies = [
  "ackee_2d",
  "ackee_anim",
  "ackee_asset",
+ "ackee_assetdb",
  "ackee_audio",
  "ackee_bake",
  "ackee_character",

@@ -8,12 +8,21 @@
 //! - [`tables`]: typed data tables, with a lossless CSV round trip and validation by line.
 //! - [`smart_objects`]: objects that advertise interactions in slots agents claim.
 //!
+//! Phase 87 completes them:
+//! - [`abilities`]: abilities granted and activated, their costs and cooldowns as effects, their
+//!   latent tasks and their cues, predicted and rolled back as effects are.
+//! - [`cameras`]: gameplay camera rigs as data, shakes, modifiers and blends between targets.
+//! - [`rules`]: a thin reference match: players, teams, scores, respawns and phases.
+//!
 //! This crate is data and rules only: no world, no clock, no network. The engine holds the
 //! components, steps them on the fixed tick, saves and replicates them; every language reads
 //! what the engine computed, so the arithmetic happens in one place.
 
+pub mod abilities;
 pub mod attributes;
+pub mod cameras;
 pub mod effects;
+pub mod rules;
 pub mod smart_objects;
 pub mod tables;
 pub mod tags;

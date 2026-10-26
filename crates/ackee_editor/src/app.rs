@@ -330,6 +330,12 @@ pub struct UiState {
     pub recent_presets: Vec<ackee_editor_core::Preset>,
     /// What the scene view draws over the scene.
     pub show: crate::viewport::ShowFlags,
+    /// The language the game plays in from the Show menu (Phase 70f): a locale of the
+    /// project's, or the pseudo-locale to find text that is cut short; `None` plays in the
+    /// game's own.
+    pub language_preview: Option<String>,
+    /// The locale the played game chose, put back when the preview is turned off.
+    pub language_before: Option<String>,
     /// The project's editor preferences (`.ackee/editor.ron`), and whether their window
     /// shows the keyboard page.
     pub prefs: crate::prefs::Preferences,
@@ -633,6 +639,8 @@ impl EditorApp {
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
+                language_preview: None,
+                language_before: None,
                 prefs: Default::default(),
                 prefs_keyboard: false,
                 last_autosave: Instant::now(),
@@ -1477,6 +1485,31 @@ impl EditorApp {
                 ackee_engine::render::color_vision::ColorVision::from_setting(f64::from(value)),
             ),
         };
+        // The Show menu's language (Phase 70f): the played game switches to it, and back to
+        // its own when it is turned off.
+        if !editing {
+            let preview = self.ui.language_preview.clone();
+            let world = self.editor.world_mut();
+            let current = world
+                .resource::<ackee_engine::strings::Strings>()
+                .map(|s| s.locale.clone());
+            match (preview, current) {
+                (Some(wanted), Some(current)) if wanted != current => {
+                    self.ui.language_before.get_or_insert(current);
+                    ackee_engine::strings::set_locale(world, &wanted);
+                }
+                (None, Some(current)) => {
+                    if let Some(before) = self.ui.language_before.take()
+                        && before != current
+                    {
+                        ackee_engine::strings::set_locale(world, &before);
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            self.ui.language_before = None;
+        }
         let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {

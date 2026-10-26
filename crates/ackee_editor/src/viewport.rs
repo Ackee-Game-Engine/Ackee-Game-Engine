@@ -385,6 +385,30 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             "See the scene and its UI as a player with a colour-vision deficiency does, by the \
              same filter the game's accessibility settings use",
         );
+        // The language the game plays in (Phase 70f), switched while it runs.
+        let locales = editor
+            .world()
+            .resource::<ackee_engine::strings::Strings>()
+            .map(ackee_engine::strings::Strings::locales)
+            .unwrap_or_else(|| vec![ackee_engine::scene::strings::PSEUDO_LOCALE.to_owned()]);
+        ui.menu_button("Language", |ui| {
+            ui.radio_value(&mut state.language_preview, None, "As the Game Chooses");
+            for locale in locales {
+                let label = if locale == ackee_engine::scene::strings::PSEUDO_LOCALE {
+                    "Pseudo (accented, 40% longer)".to_owned()
+                } else {
+                    locale.clone()
+                };
+                ui.radio_value(&mut state.language_preview, Some(locale), label);
+            }
+        })
+        .response
+        .on_hover_text(
+            "Play in another of the project's languages, switched while the game runs, or in \
+             the pseudo-locale: every string accented, bracketed and 40% longer, so text a \
+             layout cuts short loses its closing bracket and text that never went through a \
+             string table stands out",
+        );
         ui.separator();
         ui.add_enabled_ui(!show.game_view, |ui| {
             ui.checkbox(&mut show.grid, "Grid");

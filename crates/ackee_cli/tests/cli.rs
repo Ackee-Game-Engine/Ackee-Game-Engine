@@ -2565,3 +2565,68 @@ fn breachline_ships_as_a_base_pack_and_a_patch_pack() {
         "the mod's level: {report}"
     );
 }
+
+/// `ackee strings export` and `import` (Phase 70f): a locale's strings go out to translators
+/// as PO and as XLIFF, and what they translated comes back into its table.
+#[test]
+fn strings_go_to_translators_and_come_back() {
+    let dir = scratch("strings_exchange");
+    std::fs::create_dir_all(dir.join("assets/strings")).unwrap();
+    std::fs::write(
+        dir.join("ackee.toml"),
+        "[project]\nname = \"words\"\nlanguage = \"rust\"\n\n[game]\nscene = \"assets/level.ron\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("assets/strings/en.ron"),
+        "{ \"menu.start\": \"Start\", \"coins\": (one: \"{count} coin\", other: \"{count} coins\") }",
+    )
+    .unwrap();
+    let out = ackee(&["strings", "export", "--locale", "pl"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("2 keys to translate"), "{}", text(&out));
+    let po = dir.join("translations/pl.po");
+    let exported = std::fs::read_to_string(&po).unwrap();
+    assert!(
+        exported.contains("msgstr[3] \"\""),
+        "Polish has four forms: {exported}"
+    );
+    // A translator fills it in.
+    let translated = exported
+        .replace(
+            "msgid \"Start\"\nmsgstr \"\"",
+            "msgid \"Start\"\nmsgstr \"Rozpocznij\"",
+        )
+        .replace(
+            "msgstr[0] \"\"\nmsgstr[1] \"\"\nmsgstr[2] \"\"\nmsgstr[3] \"\"",
+            "msgstr[0] \"{count} moneta\"\nmsgstr[1] \"{count} monety\"\nmsgstr[2] \"{count} monet\"\nmsgstr[3] \"{count} monety\"",
+        );
+    std::fs::write(&po, translated).unwrap();
+    let out = ackee(&["strings", "import", "--file", "translations/pl.po"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("2 translations"), "{}", text(&out));
+    let table = std::fs::read_to_string(dir.join("assets/strings/pl.ron")).unwrap();
+    assert!(
+        table.contains("Rozpocznij") && table.contains("{count} monet"),
+        "{table}"
+    );
+    // XLIFF the same way: Polish is now fully translated.
+    let out = ackee(
+        &["strings", "export", "--locale", "pl", "--format", "xliff"],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("0 keys to translate"), "{}", text(&out));
+    let xliff = std::fs::read_to_string(dir.join("translations/pl.xlf")).unwrap();
+    assert!(xliff.contains("<target>Rozpocznij</target>"), "{xliff}");
+    let out = ackee(
+        &["strings", "import", "--file", "translations/pl.xlf"],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("assets/strings/pl.ron")).unwrap(),
+        table,
+        "importing what was exported changes nothing"
+    );
+}

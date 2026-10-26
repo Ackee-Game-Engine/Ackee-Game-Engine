@@ -837,8 +837,11 @@ impl NetServer {
                 ) {
                     tracing::warn!(%peer, %error, "could not send the connect token");
                 }
-                // The second hello counts against the same handshake time.
-                PeerState::Handshaking { waited }
+                // The second hello has a handshake's time of its own: the store may have
+                // taken most of the first.
+                PeerState::Handshaking {
+                    waited: Duration::ZERO,
+                }
             }
             TicketState::Invalid(reason) => {
                 tracing::info!(%peer, user, %reason, "the store did not vouch for a ticket");

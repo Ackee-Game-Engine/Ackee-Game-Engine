@@ -7,18 +7,21 @@ use std::path::Path;
 use ackee_engine::Simulation;
 use ackee_engine::game::{GameAssets, GamePlugin};
 use ackee_engine::net::ReplicationRegistry;
+use ackee_engine::net::auth::unix_seconds;
 use ackee_engine::net::snapshot::EntityValues;
+use ackee_engine::net::{Admission, Credential, TokenGate, TokenKey};
 use ackee_engine::net::{
     LoopbackHub, NetConfig, NetEntityMap, NetId, NetRole, NetworkConditions, Owner, PeerId,
     Replicated,
 };
 use ackee_engine::netplay::TickInputReplay;
-use ackee_engine::netplay::{ClientSession, start_client, start_server};
+use ackee_engine::netplay::{ClientSession, NetCredential, start_client, start_server_with};
 use ackee_engine::physics::CollisionLayers;
 use ackee_engine::platform::{InputRecording, KeyCode, KeyEvent};
 use ackee_engine::prelude::*;
 use ackee_engine::scene::Name;
 use ackee_project::Project;
+use std::time::Duration;
 
 use super::{root, scratch};
 
@@ -190,14 +193,48 @@ impl Match {
         seed: u64,
         label: &str,
     ) -> Match {
+        Self::start_with(
+            server_module,
+            client_module,
+            net,
+            conditions,
+            seed,
+            label,
+            None,
+        )
+    }
+
+    /// As [`start`](Self::start), with a server that takes only connect tokens signed by
+    /// `backend` when it is given, and clients that bring them (Phase 69c).
+    pub fn start_with(
+        server_module: &Path,
+        client_module: &Path,
+        net: NetConfig,
+        conditions: NetworkConditions,
+        seed: u64,
+        label: &str,
+        backend: Option<&TokenKey>,
+    ) -> Match {
         let hub = LoopbackHub::with_seed(seed);
         let mut server = game(server_module, &format!("{label}_server"), net.clone());
         let mut a = game(client_module, &format!("{label}_a"), net.clone());
         let mut b = game(client_module, &format!("{label}_b"), net);
-        start_server(
+        let admission = match backend {
+            Some(key) => Admission::Tokens(TokenGate::new().with_backend_key(key.clone())),
+            None => Admission::Open,
+        };
+        if let Some(key) = backend {
+            for (game, subject) in [(&mut a, 1), (&mut b, 2)] {
+                let token = key.issue(0, subject, unix_seconds(), Duration::from_secs(60));
+                game.world_mut()
+                    .insert_resource(NetCredential(Credential::Token(token)));
+            }
+        }
+        start_server_with(
             server.world_mut(),
             hub.server().unwrap(),
             NetRole::DedicatedServer,
+            admission,
         )
         .unwrap();
         // A joins first, so it takes the first spawn point on every run.

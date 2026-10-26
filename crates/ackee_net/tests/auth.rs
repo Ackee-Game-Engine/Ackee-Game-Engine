@@ -252,6 +252,23 @@ fn a_checked_ticket_becomes_a_token_and_the_client_joins() {
     assert_eq!(store.state.lock().unwrap().1, [user]);
 }
 
+/// A store that takes longer than a handshake's five seconds (but less than the ticket's ten)
+/// still lets the client in: its second hello has a handshake's time of its own.
+#[test]
+fn a_slow_store_still_lets_the_client_say_hello_again() {
+    let hub = LoopbackHub::new();
+    let store = Store {
+        delay: 400, // 6.4 s of 16 ms frames
+        ..Default::default()
+    };
+    let mut server = secure_server(&hub, gate().with_tickets(Box::new(store)));
+    let user = 5;
+    let mut clients =
+        vec![NetClient::new(hub.client(), SCHEMA).with_credential(ticket(user, "ticket for 5"))];
+    steps(&mut server, &mut clients, 410);
+    assert!(clients[0].is_joined(), "{:?}", clients[0].state());
+}
+
 #[test]
 fn a_ticket_the_store_does_not_vouch_for_is_refused() {
     let hub = LoopbackHub::new();

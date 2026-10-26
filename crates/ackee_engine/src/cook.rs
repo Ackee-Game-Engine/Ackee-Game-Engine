@@ -30,6 +30,7 @@
 //!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored. The
 //!   foliage files the manifest names must exist.
 //! - Foliage layers (`*.foliage.ron`) are parsed, and the meshes they name must exist.
+//! - Water bodies (`*.water.ron`) are parsed with the flow painted over them.
 //! - Every terrain the startup scene places gets its **sky-exposure map** baked (`<terrain>.expo`,
 //!   `ACKEXPO`): sky visibility and a puddle mask per metre of ground, traced with
 //!   `ackee_bake`'s BVH against the scene's static meshes and the terrain itself. The map goes
@@ -1060,6 +1061,13 @@ fn cook_one(
             )?;
             check_inline_materials(name, &resolved.entities)?;
             (CookKind::Prefab, bytes, true)
+        }
+        "ron" if name.ends_with(".water.ron") => {
+            // A body of water (Phase 52) and the flow painted over it (52b), which lives in
+            // the same file: checked as the game will read it, and stored as it is.
+            ackee_water::WaterBody::parse(utf8(name, &bytes)?)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Data, bytes, true)
         }
         _ => {
             utf8(name, &bytes)?;

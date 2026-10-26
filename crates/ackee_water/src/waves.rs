@@ -97,7 +97,7 @@ pub struct Waves {
     pub waves: Vec<Wave>,
 }
 
-fn hash(a: u32, b: u32) -> u32 {
+pub(crate) fn hash(a: u32, b: u32) -> u32 {
     let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);

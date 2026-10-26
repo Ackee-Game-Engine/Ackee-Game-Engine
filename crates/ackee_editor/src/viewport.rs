@@ -721,7 +721,10 @@ fn scene_pane(
     }
     let brushing = measuring
         || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered)
-        || crate::tiles::viewport(ui, editor, state, &painter, rect, hovered);
+        || crate::tiles::viewport(ui, editor, state, &painter, rect, hovered)
+        || (overlays
+            && show.gizmos
+            && crate::water::viewport(ui, editor, state, &painter, rect, hovered));
     let over_gizmo = state.gizmo.is_focused() && editor.selection().is_some();
     let gizmo_used = !brushing && gizmo(ui, editor, state, rect);
 
@@ -1015,7 +1018,7 @@ fn measure(
 }
 
 /// Where a point of the scene is in the view, if it is in front of the camera.
-fn to_screen(camera: &EditorCamera, rect: Rect, point: Vec3) -> Option<Pos2> {
+pub(crate) fn to_screen(camera: &EditorCamera, rect: Rect, point: Vec3) -> Option<Pos2> {
     let uv = camera.project(point, rect.width() / rect.height().max(1.0))?;
     Some(Pos2::new(
         rect.left() + uv.x * rect.width(),

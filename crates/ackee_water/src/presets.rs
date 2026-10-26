@@ -55,6 +55,7 @@ pub fn preset(name: &str, shape: Shape) -> Option<WaterBody> {
         ambience: None,
         absorption,
         scattering,
+        flow_map: None,
     })
 }
 

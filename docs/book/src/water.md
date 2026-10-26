@@ -6,8 +6,8 @@ float boats, let characters swim and are drawn with refraction, absorption, refl
 The rule the whole feature follows is the one rain follows: **gameplay's water is computed on
 the CPU in closed form**. A body's surface is a function of position, time and seed, so a boat
 in waves replays to the same physics hash on every machine, and a query from gameplay reads the
-same water the physics floats things on. Everything the GPU adds on top (ripples, rain rings,
-caustics, crest light) is visual only and never queried.
+same water the physics floats things on. Everything the GPU adds on top (the FFT ocean's short
+waves, ripples, rain rings, caustics, crest light) is visual only and never queried.
 
 ## A body of water
 
@@ -42,10 +42,39 @@ A body is a `*.water.ron` file placed by an entity's `water_body` section:
 | `waves` | The waves on it (below), or none for still water |
 | `ambience` | A loop played on the ambience bus near it: surf for a shore, a babble for a river |
 | `absorption`, `scattering` | Per-metre absorption and scattering of red, green and blue light: the water's colour, clarity and depth |
+| `flow_map` | Flow painted over the body (below), or none |
 
 Points are in the entity's space. The editor's Water section (select the entity) edits all of
-this, with a preset library — `calm_lake`, `harbour`, `open_ocean`, `mountain_stream` — a wave
-preview and the outline drawn in the viewport; MCP has `water.create` and `water.set`.
+this, with a preset library — `calm_lake`, `harbour`, `open_ocean`, `mountain_stream` — and a
+wave preview; MCP has `water.create` and `water.set`. In the viewport the outline's points are
+handles: press on one and drag it, and it moves over the level it stands at (a river's point
+keeps its level, a pool's two corners stay its least and greatest). Each drag is one undo step.
+
+### Painted flow
+
+A river flows along its spline, fastest in the middle. Where that is not what the water should
+do — an eddy behind a rock, a current across a bend, a lake with a drift — paint it: in the Water
+section pick **Paint flow** and drag over the water. Each stroke paints the way it goes, at the
+brush's flow speed, into the body's flow map; Shift (or **Erase**) wipes it back toward the
+spline's flow. A stroke is one undo step.
+
+The map lives in the body's file, only the painted cells of a grid in the body's space:
+
+```ron
+flow_map: Some((
+    cell: 1.0,
+    cells: [
+        (at: (49, 0), flow: (-1.0, 0.5), weight: 0.95),
+        (at: (50, 0), flow: (-0.9, 0.6), weight: 0.80),
+    ],
+)),
+```
+
+Each cell's `weight` (0 to 1) is how much of the spline's flow its painted `flow` replaces, and
+the cells blend between their centres, so a stroke has soft edges. The painted flow is the
+body's flow everywhere: the surface carries its ripples along it, buoyancy pushes boats with it
+and swimmers drift with it, on every machine alike. The cook checks the map with the body and
+packs it with it.
 
 A body carves the terrain through a `Water` layer in the terrain's [layer stack](terrain-generation.md):
 the bed at `level − depth` under the water, rising over `shore` metres to meet the ground. A
@@ -69,6 +98,33 @@ A body's waves are a sum of Gerstner waves drawn from a JONSWAP spectrum:
 The CPU and the GPU evaluate the same waves from the same constants; each wave's phase at the
 frame's time is reduced on the CPU in f64, so a sea hours into a session is as sharp as at its
 start. `ackee_render`'s tests hold the GPU surface to the CPU's within a centimetre.
+
+The waves hold the spectrum from half its peak frequency to four times it: the swell a boat
+rides.
+
+### The FFT ocean
+
+Above that band the spectrum goes on: waves from a few metres down to centimetres, centimetres
+high, that give an ocean its texture, its glitter and its foam. On the **Full** tier an ocean
+draws them by Tessendorf's method on the GPU, in three tiles (cascades) of 128 × 128 points.
+The first tile is twelve of the band's longest waves across and each next one 4.7 times
+smaller; each tile holds its own band of wavenumbers, so no wave is counted twice. The
+spectrum's starting amplitudes are drawn on the CPU from the body's seed. Each frame the GPU
+moves them to the frame's time, transforms them, and writes each tile's displacement, slopes
+and folding, which the surface samples, the tiles repeating without a seam:
+
+- near the camera (60 m), where the mesh is fine enough, the longest tile lifts and shifts the
+  surface;
+- every tile bends the normal, each fading out between twenty and forty of its tiles away,
+  before its waves are finer than a pixel;
+- their folding adds to the swell's, so foam gathers on the short crests too.
+
+The FFT ocean follows the weather as the swell does: it scales by the same factor. It is visual
+only. No query, no buoyancy and no report reads it, and the drawn surface stands off the
+queried one by no more than the tail's height (about 14 cm significant height in a 12 m/s
+wind). The first ocean with waves in a scene wears it; lakes, rivers and pools keep three bands
+of fixed short ripples, which a river carries along its flow. **Downlevel** draws the Gerstner
+surface alone.
 
 ### Waves that follow the weather
 
@@ -119,7 +175,8 @@ waves. On the **Full** tier the water pass refracts a copy of the lit scene thro
 dims what it sees through by Beer–Lambert absorption over the water it crosses and fills it in
 with what the water scatters, lights the ground under the water with caustics, reflects the
 surroundings by Fresnel, lets the sun shine through high crests, adds foam where crests fold and
-along the shore, and lays three bands of ripples over the waves, carried along a river's flow.
+along the shore, and lays the FFT ocean's short waves over an ocean, and three bands of ripples
+over a lake, a pool or a river (carried along a river's flow).
 Around the camera (64 m) on Full, a ripple field run on the GPU carries the wakes of floating
 bodies and swimmers: the surface rises and falls with it and foams where it stands tall. It is
 visual only, like the ripples over the waves.
@@ -136,8 +193,9 @@ up to half a metre under the surface: wading depth stays ground.
 
 ## What is not here yet
 
-- FFT cascades: the visual detail over the waves is three bands of fixed short waves rather than
-  Tessendorf FFT patches.
-- Spline handles dragged in the viewport: the outline is drawn there and edited in the
-  inspector.
+- The FFT ocean on lakes and rivers, and on more than one ocean a scene: they keep the fixed
+  ripple bands.
+- Mipmapped FFT tiles: the tiles fade out with distance instead.
+- Points added to or taken from the outline in the viewport: the inspector adds and removes
+  them, and the viewport moves them.
 - Physics sensor events on entering and leaving water: `in_water` answers the question instead.

@@ -6,13 +6,20 @@
 //! over the depth it crosses (read from the depth buffer, bound read-only) and adds foam along
 //! the shore; the Downlevel tier blends the water over the scene, as opaque as the body's depth
 //! makes it. A scene without water records no pass at all.
+//!
+//! On the Full tier an ocean also wears the FFT ocean (Phase 52b, `shaders/water_fft.wgsl`): its
+//! spectrum's short waves above the Gerstner band, three tiles evolved and transformed on the
+//! GPU each frame in a pass of their own, sampled by the surface for displacement near the
+//! camera, slopes and folding. Visual only: no query reads them.
 
 use std::sync::Arc;
 
 use ackee_core::math::{Mat4, Vec3};
 use ackee_ecs::Component;
+use ackee_water::body::weather_scale;
 use ackee_water::mesh::SurfaceMesh;
-use ackee_water::{WaterBody, Waves};
+use ackee_water::spectrum::{CASCADES, FFT_SIZE, REPEAT, Spectrum};
+use ackee_water::{Shape, WaterBody, WaveSettings, Waves};
 use bytemuck::{Pod, Zeroable};
 
 /// Waves the shader evaluates at most (`MAX_WAVES` in `water.wgsl`).
@@ -69,19 +76,22 @@ pub(crate) struct WaterUniform {
     rain: [f32; 4],
     detail: [f32; 4],
     ripple: [f32; 4],
+    fft: [f32; 4],
     inv_view_proj: [[f32; 4]; 4],
     waves: [WaveGpu; MAX_WAVES],
 }
 
 impl WaterUniform {
     /// A body's constants at a moment, its origin at `origin`, seen by a camera at `camera`
-    /// whose inverse view-projection is `inv_view_proj`.
+    /// whose inverse view-projection is `inv_view_proj`; `fft` is the FFT ocean's tiles when
+    /// it wears them (zero otherwise).
     pub(crate) fn new(
         surface: &WaterSurface,
         origin: Vec3,
         camera: Vec3,
         inv_view_proj: Mat4,
         ripple: [f32; 4],
+        fft: [f32; 4],
     ) -> Self {
         let mut waves = [WaveGpu::default(); MAX_WAVES];
         for (gpu, wave) in waves.iter_mut().zip(&surface.waves.waves) {
@@ -139,6 +149,7 @@ impl WaterUniform {
             ],
             detail: detail_constants(&surface.waves),
             ripple,
+            fft,
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             waves,
         }
@@ -397,6 +408,353 @@ fn half_to_f32(bits: u16) -> f32 {
     }
 }
 
+/// `FftParams` in `water_fft.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
+struct FftParams {
+    // x: seconds into the sea's repeat; y: how high (the weather's scale); z: the choppiness
+    time: [f32; 4],
+    // xyz: each cascade's tile, metres
+    sizes: [f32; 4],
+}
+
+/// The complex spectra the transform works on: four packed fields per cascade.
+const FFT_FIELDS: usize = 4;
+
+/// One cascade's tile of the FFT ocean as read back (for tests and tools), row by row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FftTile {
+    /// Metres the tile spans.
+    pub size: f32,
+    /// x, y and z displacement, and dDx/dz.
+    pub displacement: Vec<[f32; 4]>,
+    /// dh/dx, dh/dz, dDx/dx and dDz/dz.
+    pub slopes: Vec<[f32; 4]>,
+}
+
+/// A frame's FFT ocean work (Phase 52b), recorded in a pass of its own: the spectrum moved to
+/// the frame's time, transformed along rows and columns, and packed into the textures the
+/// surface samples.
+#[derive(Debug, Clone)]
+pub struct SpectrumWork {
+    pipelines: [wgpu::ComputePipeline; 4],
+    group: wgpu::BindGroup,
+}
+
+impl SpectrumWork {
+    pub fn record(&self, encoder: &mut wgpu::CommandEncoder) {
+        let n = FFT_SIZE as u32;
+        let layers = (CASCADES * FFT_FIELDS) as u32;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ackee water spectrum"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &self.group, &[]);
+        // Each dispatch sees the last one's writes: they are separate usage scopes.
+        pass.set_pipeline(&self.pipelines[0]);
+        pass.dispatch_workgroups(n / 8, n / 8, CASCADES as u32);
+        pass.set_pipeline(&self.pipelines[1]);
+        pass.dispatch_workgroups(n, layers, 1);
+        pass.set_pipeline(&self.pipelines[2]);
+        pass.dispatch_workgroups(n, layers, 1);
+        pass.set_pipeline(&self.pipelines[3]);
+        pass.dispatch_workgroups(n / 8, n / 8, CASCADES as u32);
+    }
+}
+
+/// The FFT ocean (Phase 52b, Full): the spectrum's buffers, the transform's pipelines and the
+/// two textures of tiles the surface samples, one layer a cascade.
+struct FftOcean {
+    work: SpectrumWork,
+    params: wgpu::Buffer,
+    h0: wgpu::Buffer,
+    omega: wgpu::Buffer,
+    displacement: (wgpu::Texture, wgpu::TextureView),
+    slopes: (wgpu::Texture, wgpu::TextureView),
+    /// The waves the spectrum was drawn from, its tiles' sizes and its choppiness.
+    drawn: Option<(WaveSettings, [f32; CASCADES], f32)>,
+    /// Whether this frame asked for the work.
+    pending: bool,
+}
+
+fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn tile_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: wgpu::TextureFormat::Rgba16Float,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+        },
+        count: None,
+    }
+}
+
+impl FftOcean {
+    fn new(device: &wgpu::Device, shader: &str) -> Self {
+        let n = FFT_SIZE as u64;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ackee water spectrum shader"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(shader)),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee water spectrum layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                storage_entry(1, true),
+                storage_entry(2, true),
+                storage_entry(3, false),
+                tile_texture_entry(4),
+                tile_texture_entry(5),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee water spectrum pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry: &'static str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let pipelines = [
+            pipeline("cs_evolve"),
+            pipeline("cs_fft_rows"),
+            pipeline("cs_fft_columns"),
+            pipeline("cs_pack"),
+        ];
+        let buffer = |label, size: u64, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let params = buffer(
+            "ackee water spectrum params",
+            size_of::<FftParams>() as u64,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let points = CASCADES as u64 * n * n;
+        let h0 = buffer(
+            "ackee water spectrum h0",
+            points * 16,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let omega = buffer(
+            "ackee water spectrum omega",
+            points * 4,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let spectra = buffer(
+            "ackee water spectra",
+            points * FFT_FIELDS as u64 * 8,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let tiles = |label| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: FFT_SIZE as u32,
+                    height: FFT_SIZE as u32,
+                    depth_or_array_layers: CASCADES as u32,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            (texture, view)
+        };
+        let displacement = tiles("ackee water spectrum displacement");
+        let slopes = tiles("ackee water spectrum slopes");
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee water spectrum group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: h0.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: omega.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: spectra.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&displacement.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&slopes.1),
+                },
+            ],
+        });
+        Self {
+            work: SpectrumWork { pipelines, group },
+            params,
+            h0,
+            omega,
+            displacement,
+            slopes,
+            drawn: None,
+            pending: false,
+        }
+    }
+
+    /// Readies this frame's work for an ocean's waves, `factor` times as high as designed (the
+    /// weather's scale) at time `t`: draws the spectrum anew when the waves changed. Returns the
+    /// body's `fft` constants, zero for still water.
+    fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        settings: &WaveSettings,
+        factor: f32,
+        t: f64,
+    ) -> [f32; 4] {
+        if self
+            .drawn
+            .as_ref()
+            .is_none_or(|(drawn, _, _)| drawn != settings)
+        {
+            self.drawn = None;
+            let spectrum = Spectrum::for_waves(settings);
+            if spectrum.cascades.len() != CASCADES {
+                return [0.0; 4];
+            }
+            let n = FFT_SIZE;
+            let mut h0 = Vec::with_capacity(CASCADES * n * n);
+            let mut omega = Vec::with_capacity(CASCADES * n * n);
+            for cascade in &spectrum.cascades {
+                for j in 0..n {
+                    for i in 0..n {
+                        let a = cascade.h0[j * n + i];
+                        let b = cascade.h0[((n - j) % n) * n + (n - i) % n];
+                        h0.push([a[0], a[1], b[0], b[1]]);
+                    }
+                }
+                omega.extend_from_slice(&cascade.omega);
+            }
+            queue.write_buffer(&self.h0, 0, bytemuck::cast_slice(&h0));
+            queue.write_buffer(&self.omega, 0, bytemuck::cast_slice(&omega));
+            let sizes = std::array::from_fn(|c| spectrum.cascades[c].size);
+            self.drawn = Some((*settings, sizes, spectrum.choppiness));
+        }
+        let Some((_, sizes, chop)) = self.drawn else {
+            return [0.0; 4];
+        };
+        let params = FftParams {
+            // Reduced in f64: the sea repeats after REPEAT seconds exactly.
+            time: [
+                t.rem_euclid(REPEAT) as f32,
+                factor,
+                chop / factor.max(1.0),
+                0.0,
+            ],
+            sizes: [sizes[0], sizes[1], sizes[2], 0.0],
+        };
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        self.pending = true;
+        [1.0 / sizes[0], 1.0 / sizes[1], 1.0 / sizes[2], 1.0]
+    }
+
+    fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<FftTile>> {
+        let (_, sizes, _) = self.drawn?;
+        let n = FFT_SIZE as u32;
+        let row = n * 8;
+        let read = |texture: &wgpu::Texture| -> Vec<[f32; 4]> {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ackee water spectrum readback"),
+                size: u64::from(row * n) * CASCADES as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(n),
+                    },
+                },
+                texture.size(),
+            );
+            queue.submit([encoder.finish()]);
+            let slice = buffer.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let data = slice
+                .get_mapped_range()
+                .expect("the spectrum readback is mapped");
+            let halves: &[u16] = bytemuck::cast_slice(&data);
+            halves
+                .chunks(4)
+                .map(|t| std::array::from_fn(|c| half_to_f32(t[c])))
+                .collect()
+        };
+        let displacement = read(&self.displacement.0);
+        let slopes = read(&self.slopes.0);
+        let per = (n * n) as usize;
+        Some(
+            (0..CASCADES)
+                .map(|c| FftTile {
+                    size: sizes[c],
+                    displacement: displacement[c * per..(c + 1) * per].to_vec(),
+                    slopes: slopes[c * per..(c + 1) * per].to_vec(),
+                })
+                .collect(),
+        )
+    }
+}
+
 /// A water body as the frame draws it.
 #[derive(Debug, Clone)]
 pub struct WaterDraw {
@@ -429,6 +787,13 @@ pub struct WaterRenderer {
     ripples: Option<Ripples>,
     /// This frame's ripple constants for the bodies' uniforms.
     ripple: [f32; 4],
+    /// The FFT ocean (Full), and which body wears it this frame.
+    fft: Option<FftOcean>,
+    fft_body: Option<usize>,
+    /// The repeating sampler the FFT ocean's tiles are read through.
+    fft_sampler: wgpu::Sampler,
+    /// The water shader, for the checks' compute entry points.
+    module: wgpu::ShaderModule,
 }
 
 impl std::fmt::Debug for WaterRenderer {
@@ -472,10 +837,11 @@ impl WaterRenderer {
 
 impl WaterRenderer {
     /// The pipelines for a tier: `refraction` when the shader was built with
-    /// `WATER_REFRACTION` (the Full tier).
+    /// `WATER_REFRACTION` (the Full tier), which also draws the FFT ocean from `fft_shader`.
     pub fn new(
         device: &wgpu::Device,
         shader: &str,
+        fft_shader: Option<&str>,
         refraction: bool,
         frame_layout: &wgpu::BindGroupLayout,
         cache: Option<&wgpu::PipelineCache>,
@@ -505,6 +871,25 @@ impl WaterRenderer {
             let mut ripples = texture_entry(4, wgpu::TextureSampleType::Float { filterable: true });
             ripples.visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
             entries.push(ripples);
+            // The FFT ocean's tiles (Phase 52b), a layer a cascade, and their repeating sampler.
+            for binding in [5, 6] {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+            }
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            });
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee water layout"),
@@ -599,6 +984,17 @@ impl WaterRenderer {
             ..Default::default()
         });
         let ripples = refraction.then(|| Ripples::new(device, &module));
+        let fft = fft_shader
+            .filter(|_| refraction)
+            .map(|shader| FftOcean::new(device, shader));
+        let fft_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee water spectrum sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        });
         Self {
             refraction,
             layout,
@@ -610,6 +1006,10 @@ impl WaterRenderer {
             scene_copy: None,
             ripples,
             ripple: [0.0; 4],
+            fft,
+            fft_body: None,
+            fft_sampler,
+            module,
         }
     }
 
@@ -639,9 +1039,44 @@ impl WaterRenderer {
         self.underwater = draws
             .iter()
             .position(|draw| camera_underwater(draw, camera));
+        // The FFT ocean (Full): the first ocean with waves wears it, as high as the weather
+        // has its swell.
+        self.fft_body = None;
+        let mut fft = [0.0f32; 4];
+        if let Some(ocean) = self.fft.as_mut()
+            && let Some((index, settings, factor)) =
+                draws.iter().enumerate().find_map(|(i, draw)| {
+                    let body = &draw.surface.body;
+                    let settings = body.waves.as_ref()?;
+                    if !matches!(body.shape, Shape::Ocean) {
+                        return None;
+                    }
+                    let factor = match (settings.follow_weather, draw.surface.wind) {
+                        (true, Some(wind)) => weather_scale(settings.wind_speed, wind),
+                        _ => 1.0,
+                    };
+                    Some((i, *settings, factor))
+                })
+        {
+            fft = ocean.prepare(queue, &settings, factor, draws[index].surface.time);
+            if fft[3] > 0.0 {
+                self.fft_body = Some(index);
+            }
+        }
         for (i, draw) in draws.iter().enumerate() {
-            let uniform =
-                WaterUniform::new(&draw.surface, draw.origin, camera, inverse, self.ripple);
+            let worn = if self.fft_body == Some(i) {
+                fft
+            } else {
+                [0.0; 4]
+            };
+            let uniform = WaterUniform::new(
+                &draw.surface,
+                draw.origin,
+                camera,
+                inverse,
+                self.ripple,
+                worn,
+            );
             let current = self
                 .bodies
                 .get(i)
@@ -684,6 +1119,116 @@ impl WaterRenderer {
     /// The body the camera was under in the last prepared frame, by index.
     pub fn underwater(&self) -> Option<usize> {
         self.underwater
+    }
+
+    /// The FFT ocean's work this frame asked for (Full, an ocean drawn), to record in a pass
+    /// before [`Self::draw`]; `None` when there is none.
+    pub fn take_spectrum_work(&mut self) -> Option<SpectrumWork> {
+        let fft = self.fft.as_mut()?;
+        std::mem::take(&mut fft.pending).then(|| fft.work.clone())
+    }
+
+    /// The FFT ocean's tiles as last drawn (for tests and tools); `None` on Downlevel or with
+    /// no ocean drawn.
+    pub fn read_fft(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<FftTile>> {
+        self.fft_body?;
+        self.fft.as_ref()?.read(device, queue)
+    }
+
+    /// The FFT ocean's heights over points through `cs_fft_probe`, the surface's own sampling:
+    /// each cascade's in x, y and z, their sum in w. For tests; `None` without the FFT ocean.
+    pub fn probe_fft(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        points: &[[f32; 2]],
+    ) -> Option<Vec<[f32; 4]>> {
+        use wgpu::util::DeviceExt;
+        let body = &self.bodies[self.fft_body?];
+        let fft = self.fft.as_ref()?;
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ackee water spectrum probe"),
+            layout: None,
+            module: &self.module,
+            entry_point: Some("cs_fft_probe"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ackee water spectrum probe points"),
+            contents: bytemuck::cast_slice(points),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let size = (points.len() * 16) as u64;
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee water spectrum probe out"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee water spectrum probe readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let empty = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[],
+        });
+        let water = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: body.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&fft.displacement.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&fft.slopes.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&self.fft_sampler),
+                },
+            ],
+        });
+        let probe = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(2),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: input.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &empty, &[]);
+            pass.set_bind_group(1, &water, &[]);
+            pass.set_bind_group(2, &probe, &[]);
+            pass.dispatch_workgroups((points.len() as u32).div_ceil(64), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("the probe is mapped");
+        Some(bytemuck::cast_slice(&data).to_vec())
     }
 
     /// Whether there is anything to draw.
@@ -814,6 +1359,19 @@ impl WaterRenderer {
                             &ripples.textures[ripples.current].1,
                         ),
                     });
+                    let fft = self.fft.as_ref()?;
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&fft.displacement.1),
+                    });
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&fft.slopes.1),
+                    });
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::Sampler(&self.fft_sampler),
+                    });
                 }
                 Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee water group"),
@@ -883,7 +1441,14 @@ pub fn gpu_heights(
         label: Some("ackee water heights"),
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(shader)),
     });
-    let uniform = WaterUniform::new(surface, Vec3::ZERO, Vec3::ZERO, Mat4::IDENTITY, [0.0; 4]);
+    let uniform = WaterUniform::new(
+        surface,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        Mat4::IDENTITY,
+        [0.0; 4],
+        [0.0; 4],
+    );
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("ackee water heights uniform"),
         contents: bytemuck::bytes_of(&uniform),

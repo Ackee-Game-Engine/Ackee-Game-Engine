@@ -5310,6 +5310,7 @@ impl Renderer {
             let water = crate::water::WaterRenderer::new(
                 &device,
                 &shaders.water,
+                shaders.water_fft.as_deref(),
                 shaders.water_refracts,
                 frame_layout,
                 cache,
@@ -7953,6 +7954,7 @@ impl RenderFrame {
         self.water = crate::water::WaterRenderer::new(
             &self.device,
             &shaders.water,
+            shaders.water_fft.as_deref(),
             shaders.water_refracts,
             frame_layout,
             cache,
@@ -9165,6 +9167,22 @@ impl Renderer {
     pub fn water_ripples(&mut self) -> Option<Vec<f32>> {
         let frame = self.frame.sync_mut();
         frame.water.read_ripples(&frame.device, &frame.queue)
+    }
+
+    /// The FFT ocean's tiles as the last frame drew them (Phase 52b), one per cascade: its
+    /// displacement (x, y, z, dDx/dz) and slopes (dh/dx, dh/dz, dDx/dx, dDz/dz) row by row. For
+    /// tests and tools; `None` on Downlevel or with no ocean drawn.
+    pub fn water_fft(&mut self) -> Option<Vec<crate::water::FftTile>> {
+        let frame = self.frame.sync_mut();
+        frame.water.read_fft(&frame.device, &frame.queue)
+    }
+
+    /// The FFT ocean's heights over points (relative to the ocean's origin) through the water
+    /// shader's own sampling (Phase 52b): each cascade's in x, y and z and their sum in w. For
+    /// tests; `None` on Downlevel or with no ocean drawn.
+    pub fn water_fft_probe(&mut self, points: &[[f32; 2]]) -> Option<Vec<[f32; 4]>> {
+        let frame = self.frame.sync_mut();
+        frame.water.probe_fft(&frame.device, &frame.queue, points)
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -19532,6 +19550,14 @@ impl RenderFrame {
             });
         }
         if water_drawn {
+            // The FFT ocean's short waves for this frame (Phase 52b, Full), in a pass of their
+            // own so the profile shows what they cost. It reads and writes no frame target;
+            // it is ordered before the water by naming the target the water draws into.
+            if let Some(spectrum) = water.take_spectrum_work() {
+                graph.add_pass("water spectrum", &[hdr], &[hdr], move |ctx| {
+                    spectrum.record(ctx.encoder);
+                });
+            }
             let scene = post.hdr_texture.as_ref();
             graph.add_pass("water", &[hdr, depth], &[hdr], move |ctx| {
                 water.step_ripples(device, ctx.encoder);
@@ -21718,6 +21744,8 @@ struct BuiltShaders {
     precipitation: Option<String>,
     /// The water surfaces, with `WATER_REFRACTION` on the Full tier.
     water: String,
+    /// The FFT ocean's spectrum and transform (Phase 52b), on the Full tier.
+    water_fft: Option<String>,
     /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
     sky_events: String,
     flares: String,
@@ -21933,6 +21961,9 @@ impl BuiltShaders {
                 }
                 false => sources.build("water.wgsl", defines)?,
             },
+            water_fft: precipitation
+                .then(|| sources.build("water_fft.wgsl", defines))
+                .transpose()?,
             water_refracts: precipitation,
             precipitation_debug: sources.build("precipitation_debug.wgsl", defines)?,
             cloud_noise: sources.build("cloud_noise.wgsl", defines)?,

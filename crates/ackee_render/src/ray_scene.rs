@@ -557,8 +557,7 @@ enum BlasKind {
 /// on unless `ACKEE_RAY_OPAQUE_GEOMETRY=off`, which a test uses to show the frames are the
 /// same either way).
 fn opaque_geometry() -> bool {
-    !std::env::var("ACKEE_RAY_OPAQUE_GEOMETRY")
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+    !ackee_core::cvar::forced_off("r.ray_opaque_geometry")
 }
 
 /// A mesh's bottom-level acceleration structure, and the arena range it was built from.

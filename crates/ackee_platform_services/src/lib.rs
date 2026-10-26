@@ -875,9 +875,10 @@ pub fn parse_fake_dlc(text: &str) -> (BTreeSet<u32>, Vec<String>) {
     (ids, bad)
 }
 
-/// The DLC `ACKEE_FAKE_DLC` names in this process's environment; `None` when it is unset.
+/// The DLC `platform.fake_dlc` names (its old name `ACKEE_FAKE_DLC` in the environment, Phase
+/// 85b); `None` when it is not given, and always in a shipping build, which refuses it.
 pub fn fake_dlc_from_env() -> Option<BTreeSet<u32>> {
-    let text = std::env::var(FAKE_DLC_VAR).ok()?;
+    let text = ackee_core::cvar::text_given("platform.fake_dlc")?;
     Some(parse_fake_dlc(&text).0)
 }
 

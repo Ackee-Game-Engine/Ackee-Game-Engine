@@ -624,9 +624,10 @@ pub struct Microphone {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Microphone {
-    /// Whether to open the microphone: not when `ACKEE_NO_MICROPHONE` is set.
+    /// Whether to open the microphone: `a.microphone`, which `ACKEE_NO_MICROPHONE` being set
+    /// turns off (Phase 85b).
     fn wanted() -> bool {
-        std::env::var_os("ACKEE_NO_MICROPHONE").is_none()
+        ackee_core::cvar::flag("a.microphone")
     }
 
     /// The default input device, if there is one.

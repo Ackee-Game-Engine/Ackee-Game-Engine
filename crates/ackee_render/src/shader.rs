@@ -361,7 +361,7 @@ impl ShaderSources {
     /// crate's `src/shaders` when it exists (a source checkout). `None` for release builds
     /// without the variable.
     pub fn development_dir() -> Option<PathBuf> {
-        if let Some(dir) = std::env::var_os("ACKEE_SHADER_DIR") {
+        if let Some(dir) = ackee_core::cvar::text_given("r.shader_dir") {
             return Some(PathBuf::from(dir));
         }
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");

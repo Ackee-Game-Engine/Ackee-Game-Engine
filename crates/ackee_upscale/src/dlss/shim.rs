@@ -486,7 +486,7 @@ impl std::fmt::Debug for Shim {
 /// directory above it, where `cargo build -p ackee_ngx` puts the DLL.
 pub(crate) fn search_directories() -> Vec<PathBuf> {
     let mut directories = Vec::new();
-    if let Some(dir) = std::env::var_os("ACKEE_DLSS_DIR").filter(|dir| !dir.is_empty()) {
+    if let Some(dir) = ackee_core::cvar::text_given("r.dlss_dir") {
         directories.push(PathBuf::from(dir));
     }
     if let Some(exe_dir) = std::env::current_exe()

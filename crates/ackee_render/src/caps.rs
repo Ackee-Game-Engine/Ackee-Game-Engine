@@ -174,34 +174,34 @@ impl RenderCaps {
     /// Whether `ACKEE_RAY_TRACING` asks for the fallbacks. Anything but `off`, `0` or `false`
     /// leaves ray tracing to the adapter.
     pub fn ray_tracing_forced_off() -> bool {
-        forced_off("ACKEE_RAY_TRACING")
+        forced_off("r.ray_tracing")
     }
 
     /// Whether `ACKEE_MESH_SHADERS` asks for the compute culling path on a GPU that has mesh
     /// shaders. The two paths draw the same frame, which is how the tests compare them on one
     /// machine.
     pub fn mesh_shaders_forced_off() -> bool {
-        forced_off("ACKEE_MESH_SHADERS")
+        forced_off("r.mesh_shaders")
     }
 
     /// Whether `ACKEE_GPU_DRIVEN` asks for the vertex path on a GPU that can drive itself.
     /// The meshlet path draws the same frame as the vertex one, and this is how a frame that
     /// looks wrong is narrowed down to which of the two drew it.
     pub fn gpu_driven_forced_off() -> bool {
-        forced_off("ACKEE_GPU_DRIVEN")
+        forced_off("r.gpu_driven")
     }
 
     /// Whether `ACKEE_DLSS` asks for the portable FSR on a machine that could run DLSS. It also
     /// keeps the renderer's instance and device exactly as a machine without DLSS makes them,
     /// whatever [`crate::allow_dlss`] asked for.
     pub fn dlss_forced_off() -> bool {
-        forced_off("ACKEE_DLSS")
+        forced_off("r.dlss")
     }
 
     /// Whether `ACKEE_RAY_RECONSTRUCTION` asks for Super Resolution and the engine's own
     /// reflection denoiser on a machine that could run Ray Reconstruction.
     pub fn ray_reconstruction_forced_off() -> bool {
-        forced_off("ACKEE_RAY_RECONSTRUCTION")
+        forced_off("r.ray_reconstruction")
     }
 
     /// Why DLSS Ray Reconstruction cannot run with `caps` (a renderer's, already narrowed to
@@ -474,7 +474,7 @@ impl RenderCaps {
 
     /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER` and `ACKEE_RAY_TRACING`.
     pub fn detect(adapter: &wgpu::Adapter) -> Self {
-        let requested = std::env::var("ACKEE_RENDER_TIER").ok();
+        let requested = ackee_core::cvar::text_given("r.render_tier");
         let float_targets = adapter
             .get_texture_format_features(wgpu::TextureFormat::R32Float)
             .allowed_usages
@@ -599,10 +599,9 @@ pub(crate) fn why(error: &ackee_upscale::UpscaleError) -> String {
 
 /// Whether an environment variable asks for a capability's fallback. Anything but `off`, `0`
 /// or `false` leaves the answer to the adapter.
+/// Whether console variable `name` (Phase 85b; its old `ACKEE_*` name still works) is `off`.
 fn forced_off(name: &str) -> bool {
-    std::env::var(name)
-        .ok()
-        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+    ackee_core::cvar::forced_off(name)
 }
 
 #[cfg(test)]

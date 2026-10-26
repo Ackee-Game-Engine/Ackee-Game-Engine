@@ -378,6 +378,7 @@ dependencies = [
  "pollster",
  "ron",
  "serde",
+ "serde_json",
  "toml 1.1.6+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
@@ -556,6 +557,7 @@ dependencies = [
 name = "ackee_platform_services"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
  "libloading",
  "serde_json",
 ]
@@ -636,6 +638,7 @@ dependencies = [
  "naga",
  "pollster",
  "rustybuzz",
+ "serde_json",
  "tracing",
  "unicode-bidi",
  "wgpu",
@@ -776,6 +779,7 @@ dependencies = [
 name = "ackee_upscale"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
  "ash",
  "bytemuck",
  "libloading",
@@ -790,6 +794,7 @@ dependencies = [
 name = "ackee_vfs"
 version = "0.1.0"
 dependencies = [
+ "ackee_core",
  "lz4_flex",
 ]
 

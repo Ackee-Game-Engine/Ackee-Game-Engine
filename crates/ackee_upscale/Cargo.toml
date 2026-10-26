@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_core.workspace = true
 bytemuck.workspace = true
 tracing.workspace = true
 wgpu.workspace = true

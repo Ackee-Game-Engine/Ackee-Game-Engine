@@ -217,9 +217,8 @@ impl std::fmt::Debug for GpuJobs {
 /// baker's `ACKEE_BAKE_SOFTWARE=1`), for machines and CI containers with no GPU, where it is
 /// slow but checks the shaders.
 fn software_allowed() -> bool {
-    ["ACKEE_GPU_SOFTWARE", "ACKEE_BAKE_SOFTWARE"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+    // `tools.gpu_software`, whose old names these are (Phase 85b).
+    ackee_core::cvar::flag("tools.gpu_software")
 }
 
 /// Whether Windows would find a DLL by its name where `LoadLibrary` looks: beside the

@@ -52,6 +52,7 @@ pub mod impostor;
 pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
+pub mod msdf;
 pub mod native_caps;
 pub mod opacity_micromap;
 mod overlay;

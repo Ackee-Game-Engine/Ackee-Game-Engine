@@ -457,11 +457,17 @@ pub struct TelemetrySection {
     pub endpoint: Option<String>,
 }
 
-/// `[ui]`: the in-game UI (Phase 31b).
+/// `[ui]`: the in-game UI (Phase 31b), and fonts by locale (Phase 70b).
 ///
 /// ```toml
 /// [ui]
 /// fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+///
+/// [ui.locale_fonts]
+/// ja = ["fonts/NotoSansJP-Regular.otf"]
+/// "zh-Hans" = ["fonts/NotoSansSC-Regular.otf"]
+/// "zh-Hant" = ["fonts/NotoSansTC-Regular.otf"]
+/// ko = ["fonts/NotoSansKR-Regular.otf"]
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -471,11 +477,16 @@ pub struct UiSection {
     /// the fonts installed on the machine.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<String>,
+    /// Fonts by locale or language (Phase 70b), tried before `fonts` while the game runs in
+    /// that locale: Han characters drawn the Japanese, Chinese or Korean way. `zh-Hant` serves
+    /// Taiwan, Hong Kong and Macau, `zh-Hans` the other Chinese locales.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub locale_fonts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl UiSection {
     pub fn is_empty(&self) -> bool {
-        self.fonts.is_empty()
+        self.fonts.is_empty() && self.locale_fonts.is_empty()
     }
 }
 
@@ -1509,6 +1520,14 @@ compressor = { ratio = 3 }
         );
         assert!(!set.debug.lines);
         assert_eq!(set.debug.overlay_key, "Backquote");
+        // Fonts by locale (Phase 70b).
+        let by_locale = Manifest::parse(
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n\n[ui.locale_fonts]\nja = [\"fonts/JP.otf\"]\n\"zh-Hant\" = [\"fonts/TC.otf\"]\n",
+        )
+        .unwrap();
+        assert_eq!(by_locale.ui.locale_fonts["ja"], ["fonts/JP.otf"]);
+        assert_eq!(by_locale.ui.locale_fonts["zh-Hant"], ["fonts/TC.otf"]);
+        assert!(!by_locale.ui.is_empty());
         assert!(
             Manifest::parse(
                 "[project]\nname = \"x\"\nlanguage = \"rust\"\n[debug]\nline = false\n"

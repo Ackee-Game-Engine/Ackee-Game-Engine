@@ -126,6 +126,10 @@ pub struct LauncherGame {
     /// The project's `[crash] dsn`: where crash reports are sent, with the player's consent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_dsn: Option<String>,
+    /// The build id `ackee package` stamped into this package (Phase 69d), which crash reports
+    /// carry and a Steam build's description names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
     /// The project's `[telemetry] endpoint`: where opt-in telemetry is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_endpoint: Option<String>,
@@ -331,6 +335,7 @@ mod tests {
                 input: None,
                 dlss_project_id: None,
                 crash_dsn: None,
+                build_id: Some("blaster-20261026T120000".into()),
                 telemetry_endpoint: None,
                 game_asks_consent: false,
                 save_version: 3,

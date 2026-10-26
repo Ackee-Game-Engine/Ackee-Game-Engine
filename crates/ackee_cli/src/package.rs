@@ -158,6 +158,9 @@ pub struct Layering {
     pub chunk: bool,
     /// An earlier package of the game to write a patch against.
     pub patch: Option<PathBuf>,
+    /// The build id stamped into `game.toml` for crash reports (Phase 69d); `ackee package`
+    /// makes one for every package.
+    pub build_id: Option<String>,
 }
 
 /// A patch `--patch` wrote.
@@ -299,6 +302,7 @@ pub fn package_layered(
             input: input_name,
             dlss_project_id: project.manifest.project.dlss_project_id.clone(),
             crash_dsn: project.manifest.crash.dsn.clone(),
+            build_id: layering.build_id.clone(),
             telemetry_endpoint: project.manifest.telemetry.endpoint.clone(),
             game_asks_consent: project.manifest.privacy.prompt
                 == ackee_project::PrivacyPrompt::Game,

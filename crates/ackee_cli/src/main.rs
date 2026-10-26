@@ -16,6 +16,9 @@
 //! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
+//!               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+//! ackee token new-key <file>
+//! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
@@ -31,6 +34,7 @@ mod package;
 mod parity;
 mod paths;
 mod static_player;
+mod steampipe;
 mod strings;
 mod templates;
 mod terrain;
@@ -151,6 +155,15 @@ USAGE:
         --verify runs the GPU and the CPU both, fails where they differ past a task's
         tolerance, and packs the CPU's result.
     ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
+                  [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+        --steam writes SteamPipe's app and depot build scripts beside the package (needs
+        [platform] steam_app_id; [steam] depot_id and branch); every package's game.toml is
+        stamped with a build id crash reports carry. --upload-symbols sends the build's PDBs to
+        [crash] symbols_url (symbols_org, symbols_project) with SENTRY_AUTH_TOKEN.
+    ackee token new-key <file>
+    ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
+        Connect tokens (Phase 69c): a backend's key a server takes with --token-key, and a token
+        signed with it for a player to join with --token.
                   [--gpu | --cpu] [--verify]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
@@ -215,6 +228,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "cook" => cmd_cook(rest),
         "strings" => cmd_strings(rest),
         "package" => cmd_package(rest),
+        "token" => cmd_token(rest),
         "parity" => cmd_parity(rest),
         "test" => cmd_test(rest),
         "mcp" => cmd_mcp(rest),
@@ -380,6 +394,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--server",
             "--release",
             "--simulate",
+            "--insecure",
         ],
         &[
             "--frames",
@@ -392,6 +407,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--profile",
             "--listen",
             "--connect",
+            "--token",
+            "--token-key",
+            "--audience",
         ],
     )?;
     if parsed.has("--server") && parsed.value("--connect").is_some() {
@@ -478,10 +496,20 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     // Always: the player takes more than layers and [net] from it ([audio], [ui], [debug],
     // [engine]), and a project with none of the old reasons would run without them.
     command.arg("--project").arg(project.manifest_path());
-    for option in ["--listen", "--connect"] {
+    // Who may join and what a client brings (Phase 69c).
+    for option in [
+        "--listen",
+        "--connect",
+        "--token",
+        "--token-key",
+        "--audience",
+    ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
+    }
+    if parsed.has("--insecure") {
+        command.arg("--insecure");
     }
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
@@ -580,10 +608,19 @@ fn run_server(
     if let Some(input) = &game.input {
         command.arg("--input").arg(project.dir.join(input));
     }
-    for option in ["--listen", "--frames", "--report"] {
+    for option in [
+        "--listen",
+        "--frames",
+        "--report",
+        "--token-key",
+        "--audience",
+    ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
+    }
+    if parsed.has("--insecure") {
+        command.arg("--insecure");
     }
     for option in [
         "--screenshot",
@@ -1172,10 +1209,21 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
         &[
-            "--static", "--server", "--chunk", "--gpu", "--cpu", "--verify",
+            "--static",
+            "--server",
+            "--chunk",
+            "--gpu",
+            "--cpu",
+            "--verify",
+            "--steam",
+            "--steam-preview",
+            "--upload-symbols",
         ],
-        &["--out", "--patch"],
+        &["--out", "--patch", "--build-id"],
     )?;
+    if parsed.has("--steam-preview") && !parsed.has("--steam") {
+        return Err("--steam-preview is for --steam".into());
+    }
     if parsed.has("--static") && parsed.has("--server") {
         return Err(
             "--server ships the module as a library for the server to load; it can't be combined with --static"
@@ -1198,12 +1246,26 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         }
         package::Player::Stock(player)
     };
+    if parsed.has("--steam") && project.manifest.platform.steam_app_id.is_none() {
+        return Err(
+            "--steam needs the game's Steam app id: `[platform] steam_app_id` in ackee.toml".into(),
+        );
+    }
+    // The symbol service is checked before the build, so a missing token fails in a second.
+    let symbol_server = parsed
+        .has("--upload-symbols")
+        .then(|| symbol_server(&project))
+        .transpose()?;
+    let build_id = parsed
+        .value("--build-id")
+        .map_or_else(|| steampipe::new_build_id(&project), str::to_owned);
     let layering = package::Layering {
         chunk: parsed.has("--chunk"),
         patch: parsed.value("--patch").map(PathBuf::from),
+        build_id: Some(build_id.clone()),
     };
     let packaged = package::package_layered(&project, &player, &out, &layering)?;
-    println!("packaged {}", packaged.dir.display());
+    println!("packaged {} (build {build_id})", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     for chunk in &packaged.chunks {
         println!("  chunk {}", chunk.display());
@@ -1280,6 +1342,54 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());
     }
+    // SteamPipe's scripts (Phase 69d), written after everything that goes into the depot.
+    if parsed.has("--steam") {
+        let scripts = steampipe::write_scripts(
+            &project,
+            &packaged.dir,
+            &build_id,
+            parsed.has("--steam-preview"),
+        )?;
+        println!(
+            "steam:   {} (app {}, depot {}{}{})",
+            scripts.app_script.display(),
+            scripts.app_id,
+            scripts.depot_id,
+            scripts
+                .branch
+                .as_deref()
+                .map_or_else(String::new, |b| format!(", set live on `{b}`")),
+            if parsed.has("--steam-preview") {
+                ", preview: nothing is uploaded"
+            } else {
+                ""
+            }
+        );
+        println!(
+            "  depot {} in {}",
+            scripts.depot_script.display(),
+            scripts.dir.display()
+        );
+        println!(
+            "  upload: steamcmd +login <builder account> +run_app_build \"{}\" +quit",
+            scripts.app_script.display()
+        );
+    }
+    if let Some(server) = &symbol_server {
+        let Some(dir) = &packaged.symbols else {
+            return Err(
+                "--upload-symbols: this build left no PDBs to upload (a release build with debug info keeps them)"
+                    .into(),
+            );
+        };
+        let pdbs: Vec<PathBuf> = ackee_engine::report::symbols::pdbs_in(dir)?
+            .into_keys()
+            .collect();
+        let uploaded = ackee_engine::report::symbols::upload(server, &pdbs)?;
+        for (file, id) in &uploaded.files {
+            println!("  symbols {} ({id}) uploaded", file.display());
+        }
+    }
     if cfg!(debug_assertions) && matches!(player, package::Player::Stock(_)) {
         println!(
             "note: this is a debug build of the player; for shipping, build it with \
@@ -1287,6 +1397,101 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Where `--upload-symbols` sends a build's PDBs: the project's `[crash] symbols_url`,
+/// `symbols_org` and `symbols_project`, with the token in `SENTRY_AUTH_TOKEN` (never a file).
+fn symbol_server(project: &Project) -> Result<ackee_engine::report::symbols::SymbolServer, String> {
+    let crash = &project.manifest.crash;
+    let (Some(url), Some(org), Some(name)) = (
+        crash.symbols_url.clone(),
+        crash.symbols_org.clone(),
+        crash.symbols_project.clone(),
+    ) else {
+        return Err(
+            "--upload-symbols needs `[crash] symbols_url`, `symbols_org` and `symbols_project` in ackee.toml"
+                .into(),
+        );
+    };
+    let token = std::env::var("SENTRY_AUTH_TOKEN")
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+        .ok_or("--upload-symbols needs the service's auth token in SENTRY_AUTH_TOKEN")?;
+    Ok(ackee_engine::report::symbols::SymbolServer {
+        url,
+        org,
+        project: name,
+        token,
+    })
+}
+
+/// `ackee token` (Phase 69c): a backend's connect-token key, and tokens signed with it.
+fn cmd_token(args: &[String]) -> Result<(), String> {
+    use ackee_engine::net::TokenKey;
+    match args.first().map(String::as_str) {
+        Some("new-key") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: ackee token new-key <file>")?;
+            let path = Path::new(path);
+            if path.exists() {
+                return Err(format!(
+                    "`{}` is there already; a key is never written over",
+                    path.display()
+                ));
+            }
+            let key = TokenKey::generate();
+            key.write_file(path)?;
+            println!("wrote {} (key id {:08x})", path.display(), key.id());
+            Ok(())
+        }
+        Some("issue") => {
+            let mut key = None;
+            let mut subject = None;
+            let mut audience = 0u64;
+            let mut lifetime = 60u64;
+            let mut it = args[1..].iter();
+            while let Some(arg) = it.next() {
+                let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
+                match arg.as_str() {
+                    "--key" => key = Some(TokenKey::read_file(Path::new(value()?))?),
+                    "--subject" => {
+                        subject = Some(
+                            value()?
+                                .parse::<u64>()
+                                .map_err(|_| "--subject needs a number")?,
+                        );
+                    }
+                    "--audience" => {
+                        let text = value()?;
+                        audience = u64::from_str_radix(text.trim_start_matches("0x"), 16)
+                            .map_err(|_| format!("--audience expects hexadecimal, got `{text}`"))?;
+                    }
+                    "--lifetime" => {
+                        lifetime = value()?
+                            .parse()
+                            .map_err(|_| "--lifetime needs seconds")?;
+                    }
+                    other => return Err(format!("unknown argument `{other}`")),
+                }
+            }
+            let key = key.ok_or("ackee token issue needs --key <file>")?;
+            let subject = subject.ok_or("ackee token issue needs --subject N")?;
+            let lifetime = std::time::Duration::from_secs(lifetime);
+            if lifetime > ackee_engine::net::auth::MAX_LIFETIME {
+                return Err("--lifetime is at most a day; servers refuse longer tokens".into());
+            }
+            let token = key.issue(
+                audience,
+                subject,
+                ackee_engine::net::auth::unix_seconds(),
+                lifetime,
+            );
+            println!("{}", token.to_text());
+            Ok(())
+        }
+        _ => Err("usage: ackee token new-key <file> | ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]".into()),
+    }
 }
 
 /// `ackee test`: the project's own tests (Phase 44d).

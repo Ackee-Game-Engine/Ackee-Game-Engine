@@ -106,6 +106,9 @@ pub struct Manifest {
     /// `[platform]`: the stores the game is on (Phase 44b).
     #[serde(default)]
     pub platform: PlatformSection,
+    /// `[steam]`: SteamPipe's build scripts (Phase 69d).
+    #[serde(default)]
+    pub steam: SteamSection,
     /// `[editor]`: the editor extensions the project loads (Phase 47e).
     #[serde(default)]
     pub editor: EditorSection,
@@ -446,6 +449,25 @@ pub struct CrashSection {
     /// GlitchTip. Reports are sent there on the next start, and only with the player's
     /// consent; without a DSN they stay on the player's disk.
     pub dsn: Option<String>,
+    /// Where `ackee package --upload-symbols` sends debug symbols (Phase 69d): the service's
+    /// address (`https://sentry.io`, a self-hosted Sentry's or GlitchTip's), with the
+    /// organization and project slugs. The auth token comes from `SENTRY_AUTH_TOKEN`, never a
+    /// file.
+    pub symbols_url: Option<String>,
+    pub symbols_org: Option<String>,
+    pub symbols_project: Option<String>,
+}
+
+/// `[steam]`: how `ackee package --steam` writes SteamPipe's build scripts (Phase 69d). The app
+/// id is `[platform] steam_app_id`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SteamSection {
+    /// The depot the game's files go into; Steam's first depot of an app is the app id plus one,
+    /// which is the default.
+    pub depot_id: Option<u32>,
+    /// The beta branch a build is set live on; none leaves it for the partner site.
+    pub branch: Option<String>,
 }
 
 /// `[telemetry]`: where a game's opt-in telemetry goes (Phase 29d, ADR 0074).

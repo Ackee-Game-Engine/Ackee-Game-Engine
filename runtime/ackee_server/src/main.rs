@@ -4,6 +4,7 @@
 //! ackee_server --module game.dll --scene level.ron [--input input.ron] [--pack game.ackpak]
 //!              [--graph name=dir]... [--project ackee.toml] [--listen 0.0.0.0:7777] [--frames N]
 //!              [--report report.json] [--save-dir dir] [--threads N] [--quiet]
+//!              [--token-key FILE]... [--audience HEX] | [--insecure]
 //!
 //! ackee_server [--config server.toml]   (a packaged server; with no arguments it reads
 //!                                        `server.toml` next to its executable)
@@ -13,6 +14,11 @@
 //! real-time loop at the project's `[net] tick_rate`, one fixed step per frame. It runs until
 //! it is stopped, or for `--frames` frames. Once a minute (and when clients come and go) it
 //! prints who is connected.
+//!
+//! **Who may join (Phase 69c).** Only clients with a connect token signed by a backend with a
+//! key given by `--token-key` (`ackee token new-key` makes one, `ackee token issue` signs a
+//! token), naming this server's audience (`--audience`, or the random one it prints) or none.
+//! `--insecure` lets anyone in, for development on a LAN, and says so in the log.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -28,6 +34,7 @@ use ackee_project::launcher::{LauncherConfig, SERVER_LAUNCHER_FILE};
 
 const USAGE: &str = "usage: ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron] [--pack game.ackpak] \
                      [--project ackee.toml] [--listen addr:port] [--frames N] [--report r.json] [--save-dir dir] [--threads N] [--quiet]
+                     [--token-key FILE]... [--audience HEX] | [--insecure]
        ackee_server [--config server.toml]   (packaged server; default: server.toml next to the server)";
 
 /// How often the status line is printed while nothing changes.
@@ -61,6 +68,12 @@ struct Args {
     threads: Option<usize>,
     physics_layers: ackee_project::PhysicsLayersSection,
     net: Option<ackee_project::NetSection>,
+    /// `--token-key`: backends' keys whose connect tokens the server takes (Phase 69c).
+    token_keys: Vec<PathBuf>,
+    /// `--audience`: what the server is called in tokens.
+    audience: Option<u64>,
+    /// `--insecure`: anyone may join.
+    insecure: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -102,6 +115,21 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--quiet" => args.quiet = true,
+            "--token-key" => args.token_keys.push(value("--token-key")?.into()),
+            "--audience" => {
+                let text = value("--audience")?;
+                args.audience = Some(
+                    u64::from_str_radix(text.trim_start_matches("0x"), 16)
+                        .ok()
+                        .filter(|&n| n != 0)
+                        .ok_or_else(|| {
+                            format!(
+                                "--audience expects a non-zero hexadecimal number, got `{text}`"
+                            )
+                        })?,
+                );
+            }
+            "--insecure" => args.insecure = true,
             "--project" => {
                 let path = value("--project")?;
                 let text = std::fs::read_to_string(&path)
@@ -310,11 +338,16 @@ fn run() -> Result<(), String> {
         net: net.clone(),
     });
     let mut simulation = app.into_simulation().map_err(|e| e.to_string())?;
+    simulation.world_mut().insert_resource(security(&args)?);
     let address = host_udp(simulation.world_mut(), listen, NetRole::DedicatedServer)?;
     println!(
         "listening on {address} ({} ticks a second, up to {} clients)",
         net.tick_rate, net.max_clients
     );
+    match ackee_engine::netplay::server_audience(simulation.world()) {
+        Some(audience) => println!("connect tokens only; audience {audience:016x}"),
+        None => println!("insecure: anyone who can reach the port may join"),
+    }
 
     let started = Instant::now();
     let mut next = started;
@@ -377,6 +410,27 @@ fn run() -> Result<(), String> {
     simulation.finish();
     println!("stopped after {frame} frames");
     Ok(())
+}
+
+/// Whom the server lets in, from `--insecure`, `--token-key` and `--audience` (Phase 69c).
+fn security(args: &Args) -> Result<ackee_engine::netplay::NetSecurity, String> {
+    use ackee_engine::netplay::NetSecurity;
+    if args.insecure {
+        if !args.token_keys.is_empty() || args.audience.is_some() {
+            return Err(
+                "an --insecure server takes no tokens: leave out --token-key and --audience".into(),
+            );
+        }
+        return Ok(NetSecurity::Insecure);
+    }
+    Ok(NetSecurity::Tokens {
+        keys: args
+            .token_keys
+            .iter()
+            .map(|path| ackee_engine::net::TokenKey::read_file(path))
+            .collect::<Result<_, _>>()?,
+        audience: args.audience,
+    })
 }
 
 fn main() -> ExitCode {

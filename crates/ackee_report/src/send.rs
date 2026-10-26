@@ -372,8 +372,12 @@ fn event(report: &Report, id: &str) -> serde_json::Value {
         "level": "fatal",
         "logger": "ackee",
         "release": release,
+        // Sentry's distribution: the build within the release, which `ackee package` stamps
+        // (Phase 69d) and the symbols uploaded for it share.
+        "dist": report.game.build,
         "tags": {
             "kind": kind,
+            "build": report.game.build,
             "engine.version": report.engine.version,
             "engine.commit": report.engine.commit,
             "scene": report.run.scene,

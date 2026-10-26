@@ -253,3 +253,96 @@ fn a_walk_that_finishes_runs_its_completion() {
         frames[arrived].x
     );
 }
+
+/// Phase 54a: a tree whose branches are gated on gameplay tags, the agent's own and those of
+/// the target its blackboard holds.
+const TAGGED_TREE: &str = r#"(
+    version: 1,
+    kind: Behaviour,
+    tree: (
+        id: 1,
+        kind: selector,
+        children: [
+            (id: 2, name: "Flee", kind: task(external("flee")),
+             decorators: [tags(query: "Status.Burning", aborts: lower)]),
+            (id: 3, name: "Hunt", kind: task(external("hunt")),
+             decorators: [tags(of: key("target"), query: "Prey, !Status.Dead", aborts: both)]),
+            (id: 4, name: "Idle", kind: task(external("idle"))),
+        ],
+    ),
+)"#;
+
+fn tagged_assets(name: &str) -> PathBuf {
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = repository
+        .join("target/ackee-test-scratch/behaviour_trees")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ai")).unwrap();
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    std::fs::write(dir.join("ai/hound.behaviour.ron"), TAGGED_TREE).unwrap();
+    std::fs::write(
+        dir.join("level.ron"),
+        r#"(
+            entities: [
+                (id: Some(1), name: Some("Camera"), camera: Some(())),
+                (id: Some(2), name: Some("Guard"), tags: Some(["Team.Red"]),
+                 blackboard: Some((keys: [(name: "target", type: Entity)])),
+                 behaviour: Some((tree: "ai/hound.behaviour.ron"))),
+                (id: Some(3), name: Some("Deer"), tags: Some(["Prey.Deer"]),
+                 transform: (translation: (4.0, 0.0, 0.0))),
+            ],
+        )"#,
+    )
+    .unwrap();
+    dir
+}
+
+/// The hound's running branch each frame, with the target, its death and the agent's own
+/// burning set on the given frames.
+fn hunt(name: &str) -> Vec<Vec<NodeId>> {
+    use ackee_engine::gameplay::add_tag;
+    let dir = tagged_assets(name);
+    let mut sim = run(&dir);
+    let mut out = Vec::new();
+    for f in 0..50 {
+        let world = sim.world_mut();
+        let hound = guard(world);
+        let deer = world
+            .query_ref::<(Entity, &Name)>()
+            .find(|(_, name)| name.0 == "Deer")
+            .map(|(e, _)| e)
+            .unwrap();
+        match f {
+            10 => assert!(blackboard_set(
+                world,
+                hound,
+                "target",
+                BlackboardValue::Entity(deer.to_bits())
+            )),
+            20 => assert!(add_tag(world, deer, "Status.Dead")),
+            30 => assert!(add_tag(world, hound, "Status.Burning")),
+            _ => {}
+        }
+        sim.step().unwrap();
+        out.push(running_branch(sim.world(), guard(sim.world())));
+    }
+    out
+}
+
+#[test]
+fn tag_conditions_gate_branches_on_the_agent_and_its_target() {
+    let first = hunt("tags_first");
+    assert_eq!(first, hunt("tags_second"), "the replay ran differently");
+    // Idle with no target; hunting once a living deer is the target (its `Prey.Deer` is under
+    // `Prey`), the idle branch aborted; idle again once the deer is dead (the hunt's own
+    // abort); fleeing once the hound itself burns, whatever it was doing.
+    assert_eq!(first[5], ids(&[1, 4]));
+    assert_eq!(first[15], ids(&[1, 3]));
+    assert_eq!(first[25], ids(&[1, 4]));
+    assert_eq!(first[35], ids(&[1, 2]));
+    // Each change takes on the step it was made.
+    assert_eq!(first[10], ids(&[1, 3]));
+    assert_eq!(first[20], ids(&[1, 4]));
+    assert_eq!(first[30], ids(&[1, 2]));
+}

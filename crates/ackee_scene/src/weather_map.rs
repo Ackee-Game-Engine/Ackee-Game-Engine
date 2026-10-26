@@ -11,6 +11,9 @@
 //! - `climate` in the weather section makes temperature follow the clock, the season and the
 //!   altitude, and humidity follow the rain.
 //!
+//! A volume can be felt by some entities and not others (Phase 54a): its `affects` is a
+//! gameplay tag query, and `weather_for` an entity answers with the volumes its tags match.
+//!
 //! Every one of them is optional and absent by default, so a scene with only presets has the
 //! weather it had.
 
@@ -105,7 +108,7 @@ impl Default for WeatherVolumeShapeDesc {
 }
 
 /// A `weather_volume` entity section: the weather inside a shape.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WeatherVolumeDesc {
     pub shape: WeatherVolumeShapeDesc,
@@ -114,6 +117,17 @@ pub struct WeatherVolumeDesc {
     /// Metres outside the shape over which it fades to nothing.
     pub falloff: f32,
     pub weather: WeatherOverrideDesc,
+    /// Who feels it (Phase 54a), as a gameplay tag query's text: `"Faction.Undead"` rains
+    /// only on the undead, `"!Status.Sheltered"` on everyone but the sheltered. A place with
+    /// no entity there (the ground, the sky over the camera, `weather_at`) has no tags, so a
+    /// volume that asks for a tag is felt only by entities that carry it, through
+    /// `weather_for`, and one that only excludes is felt everywhere else as before. Empty
+    /// (the default), everyone and everywhere.
+    #[serde(
+        with = "ackee_gameplay::tags::query_text",
+        skip_serializing_if = "ackee_gameplay::tags::TagQuery::is_empty"
+    )]
+    pub affects: ackee_gameplay::tags::TagQuery,
 }
 
 impl Default for WeatherVolumeDesc {
@@ -123,6 +137,7 @@ impl Default for WeatherVolumeDesc {
             priority: 0,
             falloff: 50.0,
             weather: WeatherOverrideDesc::default(),
+            affects: Default::default(),
         }
     }
 }

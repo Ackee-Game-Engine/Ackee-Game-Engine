@@ -882,7 +882,7 @@ Returns: the stack and the tiles rebuilt.
 
 Scatters trees, rocks and props over a terrain by rule.
 
-The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell (or along a spline, or in a box), kept where each layer's slope, height, biome and splat conditions hold and clear of the scatter's `obstacles`. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity; with `keep_clear`, the scene's colliders on the terrain become its obstacles.
+The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell (or along a spline, or in a box), kept where each layer's slope, height, biome, splat and tag conditions hold (a layer's `tags` filter by the scatter's tagged `areas`) and clear of the scatter's `obstacles`. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity; with `keep_clear`, the scene's colliders on the terrain become its obstacles and its tagged triggers its areas.
 
 Permission: `edit`. Streams progress and can be cancelled
 
@@ -892,7 +892,7 @@ Permission: `edit`. Streams progress and can be cancelled
 | `scatter` | path | required | The scatter file, under the asset root |
 | `text` | string | optional | The scatter's RON, to write first |
 | `place_props` | bool | optional | Add the props to the scene |
-| `keep_clear` | bool | optional | Write the scene's colliders on the terrain into the scatter's `obstacles` first |
+| `keep_clear` | bool | optional | Write the scene's colliders on the terrain into the scatter's `obstacles`, and its tagged triggers into its `areas`, first |
 
 Returns: the stack, the tiles rebuilt, the number of trees and props, and the group entity's scene id when props were placed.
 
@@ -963,7 +963,7 @@ Returns: rows of samples (north first) and the volumes and storms.
 
 Places a box or sphere in which the weather is different: colder, wetter, windier.
 
-Each given value overrides the weather inside; leave one out and the weather outside holds there. `kind` is what falls (`auto` follows the temperature). One undo step.
+Each given value overrides the weather inside; leave one out and the weather outside holds there. `kind` is what falls (`auto` follows the temperature). `affects` is a gameplay tag query (`Faction.Undead, !Status.Sheltered`): only entities whose tags match feel it, and a place (the map, the ground) has no tags. One undo step.
 
 Permission: `edit`
 
@@ -983,6 +983,7 @@ Permission: `edit`
 | `wind_speed` | number | optional | Metres a second |
 | `wind_direction` | number | optional | Degrees from north it blows to |
 | `fog_density` | number | optional | The fog it adds |
+| `affects` | string | optional | Who feels it, as a tag query; everyone when left out |
 
 Returns: the entity's scene id.
 

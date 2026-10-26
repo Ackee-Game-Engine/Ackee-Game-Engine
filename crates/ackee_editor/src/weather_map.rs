@@ -127,7 +127,7 @@ fn preview(ui: &mut Ui, volume: &WeatherVolumeDesc) {
             let z = (j as f32 + 0.5) / cells as f32 * 2.4 - 1.2;
             let p = ackee_engine::core::math::Vec3::new(x * reach, 0.0, z * reach);
             let placed = ackee_engine::weather_map::PlacedVolume {
-                desc: *volume,
+                desc: volume.clone(),
                 center: ackee_engine::core::math::Vec3::ZERO,
                 rotation: Default::default(),
                 order: 0,

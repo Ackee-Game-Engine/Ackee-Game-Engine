@@ -323,6 +323,26 @@ impl TreeHost for AgentHost<'_> {
         crate::blackboard::blackboard_is_set(self.world, self.entity, key)
     }
 
+    fn tags_match(
+        &mut self,
+        of: &ackee_graph::behaviour::TagSubject,
+        query: &ackee_gameplay::tags::TagQuery,
+    ) -> bool {
+        use ackee_graph::behaviour::TagSubject;
+        use ackee_scene::ai::BlackboardValue;
+        let subject = match of {
+            TagSubject::Agent => self.entity,
+            TagSubject::Key(key) => {
+                match crate::blackboard::blackboard_get(self.world, self.entity, key) {
+                    Some(BlackboardValue::Entity(bits)) if bits != 0 => Entity::from_bits(bits),
+                    _ => return false,
+                }
+            }
+        };
+        self.world.is_alive(subject)
+            && query.matches(&ackee_scene::gameplay::tags_of(self.world, subject))
+    }
+
     fn start(&mut self, node: NodeId, task: &Task) -> Status {
         match task {
             Task::Function(function) => match self.call(function, &[]) {

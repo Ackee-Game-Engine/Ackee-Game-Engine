@@ -57,7 +57,9 @@ pub const TOOLS: &[ToolDesc] = &[
         summary: "Places a box or sphere in which the weather is different: colder, wetter, windier.",
         details: "Each given value overrides the weather inside; leave one out and the weather \
                   outside holds there. `kind` is what falls (`auto` follows the temperature). \
-                  One undo step.",
+                  `affects` is a gameplay tag query (`Faction.Undead, !Status.Sheltered`): \
+                  only entities whose tags match feel it, and a place (the map, the ground) \
+                  has no tags. One undo step.",
         permission: Permission::Edit,
         params: &[
             Param::required("name", ParamType::Text, "The entity's name"),
@@ -86,6 +88,11 @@ pub const TOOLS: &[ToolDesc] = &[
                 "Degrees from north it blows to",
             ),
             Param::optional("fog_density", ParamType::Number, "The fog it adds"),
+            Param::optional(
+                "affects",
+                ParamType::Text,
+                "Who feels it, as a tag query; everyone when left out",
+            ),
         ],
         result: "the entity's scene id.",
         read_only: false,
@@ -244,7 +251,13 @@ fn map(session: &Session, args: &Args) -> Result<ToolOutput, ToolError> {
     let volumes: Vec<Value> = map
         .volumes
         .iter()
-        .map(|v| json!({ "at": v.center.to_array(), "priority": v.desc.priority }))
+        .map(|v| {
+            json!({
+                "at": v.center.to_array(),
+                "priority": v.desc.priority,
+                "affects": v.desc.affects.to_string(),
+            })
+        })
         .collect();
     let storm_list: Vec<Value> = storms
         .iter()
@@ -301,6 +314,18 @@ fn volume(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
         "ash" => PrecipitationKindDesc::Ash,
         _ => PrecipitationKindDesc::Auto,
     });
+    let affects = ackee_engine::gameplay::rules::tags::TagQuery::parse(
+        args.opt_text("affects")?.unwrap_or(""),
+    );
+    if let Some(bad) = affects
+        .all
+        .iter()
+        .chain(&affects.any)
+        .chain(&affects.none)
+        .find(|t| !ackee_engine::gameplay::rules::tags::is_valid(t))
+    {
+        return Err(ToolError::new(format!("`{bad}` is not a tag")));
+    }
     let desc = EntityDesc {
         name: Some(name.clone()),
         transform: TransformDesc {
@@ -308,6 +333,7 @@ fn volume(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
             ..Default::default()
         },
         weather_volume: Some(WeatherVolumeDesc {
+            affects,
             shape,
             priority: args.opt_int("priority")?.unwrap_or(0) as i32,
             falloff: number("falloff")?.unwrap_or(50.0),

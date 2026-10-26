@@ -10,6 +10,12 @@
 //! The rules of ADR 0045 hold: the map advances on the fixed step, every draw is seeded by
 //! `[scene seed, domain, slot]`, its state is hashed into the report, and a server sends the
 //! storms (never a grid) to its clients.
+//!
+//! **Who feels a volume (Phase 54a).** A volume with `affects` is felt only by those whose
+//! gameplay tags match it. [`weather_for`] samples the field at an entity with its tags; every
+//! other question ([`weather_at`], the camera's local weather, the surface grid, the wind) is
+//! asked for a place, which has no tags, so a volume that asks for a tag leaves it alone and
+//! one that only excludes (`!Status.Sheltered`) applies there as any volume does.
 
 use std::path::Path;
 
@@ -17,6 +23,7 @@ use ackee_core::math::Vec3;
 use ackee_ecs::{Component, Entity, World};
 use ackee_scene::Transform;
 use ackee_scene::format::PrecipitationKindDesc as PrecipitationKind;
+use ackee_scene::gameplay::rules::tags::TagSet;
 use ackee_scene::hierarchy::world_transform;
 use ackee_scene::weather_map::{
     ClimateDesc, ForecastDesc, StormCellDesc, WeatherOverrideDesc, WeatherVolumeDesc,
@@ -88,7 +95,7 @@ impl WeatherSample {
 }
 
 /// A `weather_volume` section on an entity.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WeatherVolume(pub WeatherVolumeDesc);
 
 impl Component for WeatherVolume {}
@@ -104,7 +111,7 @@ pub struct StormCellMarker {
 impl Component for StormCellMarker {}
 
 /// A volume where it stands, as the map lays it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlacedVolume {
     pub desc: WeatherVolumeDesc,
     pub center: Vec3,
@@ -114,6 +121,11 @@ pub struct PlacedVolume {
 }
 
 impl PlacedVolume {
+    /// Whether whoever carries `tags` feels the volume (Phase 54a): always, without `affects`.
+    pub fn applies_to(&self, tags: &TagSet) -> bool {
+        self.desc.affects.is_empty() || self.desc.affects.matches(tags)
+    }
+
     /// How much of the volume applies at `point`: 1 inside, fading to 0 over the falloff.
     pub fn weight(&self, point: Vec3) -> f32 {
         let local = self.rotation.inverse() * (point - self.center);
@@ -251,6 +263,12 @@ impl WeatherMap {
         self.sampler(weather).at(point)
     }
 
+    /// The weather that whoever carries `tags` feels at `point`: [`WeatherMap::sample`] with
+    /// only the volumes their tags match (Phase 54a).
+    pub fn sample_tagged(&self, weather: &Weather, point: Vec3, tags: &TagSet) -> WeatherSample {
+        self.sampler(weather).at_tagged(point, tags)
+    }
+
     /// [`WeatherMap::sample`] for many points at one moment: the base weather and the
     /// climate's clock and season are worked out once, so each point costs only its height,
     /// the volumes and the storms. What the surface grid samples each of its cells with.
@@ -272,6 +290,7 @@ impl WeatherMap {
         base: WeatherSample,
         climate: Option<(ClimateDesc, f32)>,
         point: Vec3,
+        tags: &TagSet,
     ) -> WeatherSample {
         let mut sample = base;
         if let Some((climate, at_sea_level)) = climate {
@@ -279,7 +298,7 @@ impl WeatherMap {
                 at_sea_level - climate.lapse_rate * (point.y - climate.sea_level) / 1000.0;
             sample.humidity = self.humidity;
         }
-        for volume in &self.volumes {
+        for volume in self.volumes.iter().filter(|v| v.applies_to(tags)) {
             let w = volume.weight(point);
             if w > 0.0 {
                 apply_override(&mut sample, &volume.desc.weather, w);
@@ -311,7 +330,8 @@ impl WeatherMap {
     /// storms' wind laid over it, as a vector.
     pub fn steady_wind(&self, base: &WeatherSample, point: Vec3) -> Vec3 {
         let mut sample = *base;
-        for volume in &self.volumes {
+        let place = TagSet::new();
+        for volume in self.volumes.iter().filter(|v| v.applies_to(&place)) {
             let w = volume.weight(point);
             if w > 0.0 {
                 apply_override(&mut sample, &volume.desc.weather, w);
@@ -325,7 +345,8 @@ impl WeatherMap {
     fn steering_wind(&self, weather: &Weather, x: f32, z: f32) -> Vec3 {
         let point = Vec3::new(x, 0.0, z);
         let mut sample = weather.base_sample();
-        for volume in &self.volumes {
+        let place = TagSet::new();
+        for volume in self.volumes.iter().filter(|v| v.applies_to(&place)) {
             let w = volume.weight(point);
             if w > 0.0 {
                 apply_override(&mut sample, &volume.desc.weather, w);
@@ -484,7 +505,13 @@ pub struct FieldSampler<'a> {
 impl FieldSampler<'_> {
     /// The weather at `point`, exactly as [`WeatherMap::sample`] answers it.
     pub fn at(&self, point: Vec3) -> WeatherSample {
-        self.map.sample_over(self.base, self.climate, point)
+        self.map
+            .sample_over(self.base, self.climate, point, &TagSet::new())
+    }
+
+    /// The weather whoever carries `tags` feels at `point` (Phase 54a).
+    pub fn at_tagged(&self, point: Vec3, tags: &TagSet) -> WeatherSample {
+        self.map.sample_over(self.base, self.climate, point, tags)
     }
 }
 
@@ -577,6 +604,21 @@ pub fn weather_at(world: &World, point: Vec3) -> Option<WeatherSample> {
     })
 }
 
+/// The weather an entity feels where it stands (Phase 54a): the map over the global weather,
+/// with the volumes its gameplay tags match (its own and those its effects grant). `None`
+/// without weather, or for an entity that is not placed.
+pub fn weather_for(world: &World, entity: Entity) -> Option<WeatherSample> {
+    let weather = world.resource::<Weather>()?;
+    let point = world_transform(world, entity)?.translation;
+    Some(match world.resource::<WeatherMap>() {
+        Some(map) => {
+            let tags = ackee_scene::gameplay::tags_of(world, entity);
+            map.sample_tagged(weather, point, &tags)
+        }
+        None => weather.base_sample(),
+    })
+}
+
 /// Gathers the volumes where their entities stand, in a stable order (priority, then entity).
 pub fn gather_volumes(world: &World) -> Vec<PlacedVolume> {
     let mut volumes: Vec<PlacedVolume> = world
@@ -584,7 +626,7 @@ pub fn gather_volumes(world: &World) -> Vec<PlacedVolume> {
         .filter_map(|(entity, volume)| {
             let t = world_transform(world, entity)?;
             Some(PlacedVolume {
-                desc: volume.0,
+                desc: volume.0.clone(),
                 center: t.translation,
                 rotation: t.rotation,
                 order: entity.to_bits(),
@@ -925,6 +967,108 @@ mod tests {
         assert!(edge.temperature > -5.0 && edge.temperature < 10.0);
         let outside = map.sample(&weather, Vec3::new(200.0, 0.0, 0.0));
         assert_eq!(outside.temperature, 10.0);
+    }
+
+    /// Phase 54a: a volume with `affects` is felt only by those whose tags match it; a place
+    /// has no tags, so one that asks for a tag leaves places alone and one that only excludes
+    /// is felt there as any volume is.
+    #[test]
+    fn a_volume_is_felt_only_by_the_tags_it_affects() {
+        use ackee_scene::gameplay::rules::tags::TagQuery;
+        let weather = weather();
+        let volume = |affects: &str, temperature: f32, order: u64| PlacedVolume {
+            desc: WeatherVolumeDesc {
+                shape: WeatherVolumeShapeDesc::Sphere { radius: 100.0 },
+                falloff: 0.0,
+                weather: WeatherOverrideDesc {
+                    temperature: Some(temperature),
+                    ..Default::default()
+                },
+                affects: TagQuery::parse(affects),
+                ..Default::default()
+            },
+            center: Vec3::ZERO,
+            rotation: Default::default(),
+            order,
+        };
+        let mut map = WeatherMap::new(None);
+        // A chill only the undead feel, and a heat everyone but the sheltered feel, laid over
+        // it.
+        map.volumes.push(volume("Faction.Undead", -20.0, 0));
+        map.volumes.push(volume("!Status.Sheltered", 30.0, 1));
+        let at = Vec3::new(10.0, 0.0, 0.0);
+        let felt = |tags: &[&str]| {
+            map.sample_tagged(&weather, at, &TagSet::of(tags.iter().copied()))
+                .temperature
+        };
+        assert_eq!(
+            map.sample(&weather, at).temperature,
+            30.0,
+            "a place: the heat only"
+        );
+        assert_eq!(felt(&[]), 30.0);
+        assert_eq!(felt(&["Faction.Human"]), 30.0);
+        assert_eq!(
+            felt(&["Status.Sheltered"]),
+            10.0,
+            "neither: the global weather"
+        );
+        assert_eq!(felt(&["Faction.Undead.Ghoul", "Status.Sheltered"]), -20.0);
+        assert_eq!(
+            felt(&["Faction.Undead"]),
+            30.0,
+            "both, the heat laid over the chill"
+        );
+        // The wind and a storm's steering read places too.
+        assert_eq!(
+            map.sample(&weather, Vec3::new(500.0, 0.0, 0.0)).temperature,
+            10.0
+        );
+
+        // And in a world, for an entity where it stands, with its own tags.
+        let mut world = World::new();
+        world.insert_resource(weather.clone());
+        world.insert_resource(map.clone());
+        let ghoul = world.spawn_bundle((
+            Transform::from_xyz(10.0, 0.0, 0.0),
+            ackee_scene::gameplay::GameplayTags(TagSet::of(["Faction.Undead", "Status.Sheltered"])),
+        ));
+        let farmer = world.spawn_bundle((Transform::from_xyz(10.0, 0.0, 0.0),));
+        let far = world.spawn_bundle((
+            Transform::from_xyz(400.0, 0.0, 0.0),
+            ackee_scene::gameplay::GameplayTags(TagSet::of(["Faction.Undead"])),
+        ));
+        assert_eq!(weather_for(&world, ghoul).unwrap().temperature, -20.0);
+        assert_eq!(weather_for(&world, farmer).unwrap().temperature, 30.0);
+        assert_eq!(weather_for(&world, far).unwrap().temperature, 10.0);
+        assert_eq!(
+            weather_at(&world, Vec3::new(10.0, 0.0, 0.0))
+                .unwrap()
+                .temperature,
+            30.0
+        );
+        // A tag gameplay gives it is felt on the next question.
+        ackee_scene::gameplay::remove_tag(&mut world, ghoul, "Status.Sheltered");
+        assert_eq!(weather_for(&world, ghoul).unwrap().temperature, 30.0);
+    }
+
+    #[test]
+    fn a_volume_reads_and_writes_its_filter_as_text() {
+        let desc: WeatherVolumeDesc = ron::from_str(
+            r#"(shape: Sphere(radius: 5.0), affects: "Faction.Undead, !Status.Sheltered")"#,
+        )
+        .unwrap();
+        assert_eq!(desc.affects.all, ["Faction.Undead"]);
+        assert_eq!(desc.affects.none, ["Status.Sheltered"]);
+        let text = ron::to_string(&desc).unwrap();
+        assert!(
+            text.contains(r#"affects:"Faction.Undead, !Status.Sheltered""#),
+            "{text}"
+        );
+        assert_eq!(ron::from_str::<WeatherVolumeDesc>(&text).unwrap(), desc);
+        // Without one nothing is written, as before.
+        let plain = ron::to_string(&WeatherVolumeDesc::default()).unwrap();
+        assert!(!plain.contains("affects"), "{plain}");
     }
 
     #[test]

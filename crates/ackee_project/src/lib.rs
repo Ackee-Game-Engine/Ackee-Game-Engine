@@ -112,6 +112,70 @@ pub struct Manifest {
     /// `[editor]`: the editor extensions the project loads (Phase 47e).
     #[serde(default)]
     pub editor: EditorSection,
+    /// `[assets]`: the asset database's validation rules (Phase 73e).
+    #[serde(default)]
+    pub assets: AssetsSection,
+}
+
+/// `[assets]` in `ackee.toml` (Phase 73e): the rules the asset database checks every asset
+/// against, in the cook and when the editor saves or sees a file change.
+///
+/// ```toml
+/// [assets]
+/// validation_errors = false   # true fails the cook on a broken rule instead of warning
+/// texture_max_size = 8192     # the largest side of any texture, in texels; 0 for no limit
+/// lod_triangles = 100000      # a model with more triangles and no levels of detail is
+///                             # reported; 0 never
+/// require_licence = true      # an asset from outside the project (a Library download)
+///                             # must say its licence
+///
+/// [assets.texture_groups]     # limits by folder, the longest folder deciding (Phase 75c
+/// "ui" = 2048                 # will bring real texture groups)
+///
+/// [assets.naming]
+/// lowercase = true
+/// no_spaces = true
+///
+/// [assets.naming.patterns]    # file-name patterns by asset type; `*` matches anything
+/// texture = "t_*"
+/// material = "m_*"
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AssetsSection {
+    pub validation_errors: bool,
+    pub texture_max_size: u32,
+    pub texture_groups: std::collections::BTreeMap<String, u32>,
+    pub lod_triangles: u64,
+    pub require_licence: bool,
+    pub naming: NamingSection,
+}
+
+impl Default for AssetsSection {
+    fn default() -> Self {
+        Self {
+            validation_errors: false,
+            texture_max_size: 8192,
+            texture_groups: Default::default(),
+            lod_triangles: 100_000,
+            require_licence: true,
+            naming: NamingSection::default(),
+        }
+    }
+}
+
+/// `[assets.naming]`: how asset files are named.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NamingSection {
+    /// File names in lower case.
+    pub lowercase: bool,
+    /// File names without spaces.
+    pub no_spaces: bool,
+    /// A pattern per asset type (`texture`, `material`, `model`, `scene`, `prefab`, `sound`,
+    /// ...: the content browser's type in lower case, spaces as underscores), matched against
+    /// the file's name; `*` matches anything.
+    pub patterns: std::collections::BTreeMap<String, String>,
 }
 
 /// `[editor]` in `ackee.toml` (Phase 47e): editor-only libraries, never packaged.
@@ -257,6 +321,12 @@ pub struct CookSection {
     /// The smallest texture that streams, on its larger side (256 by default; a texture of
     /// 128 or under is all tail).
     pub stream_min_size: u32,
+    /// Keep what each asset cooked to in a derived-data cache keyed by everything the cook
+    /// read for it, and cook only what changed (Phase 73d). On by default.
+    pub incremental: bool,
+    /// A cache directory shared with other machines -- a network drive -- read when the
+    /// project's own cache misses and written after a cook. Relative to the project.
+    pub shared_cache: Option<String>,
 }
 
 impl Default for CookSection {
@@ -267,6 +337,8 @@ impl Default for CookSection {
             compress_animations: false,
             stream_textures: true,
             stream_min_size: 256,
+            incremental: true,
+            shared_cache: None,
         }
     }
 }

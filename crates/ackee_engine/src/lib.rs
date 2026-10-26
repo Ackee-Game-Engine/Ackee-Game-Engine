@@ -120,6 +120,7 @@ pub use scripting::{
 
 pub use ackee_anim as anim;
 pub use ackee_asset as asset;
+pub use ackee_assetdb as assetdb;
 // `audio` is a module of this crate (the engine's side of the audio: loops through the request
 // queue, delays, ambience) and it re-exports `ackee_audio` whole, so `ackee_engine::audio::Audio`
 // and `ackee_engine::audio::write_wav` are what they always were.

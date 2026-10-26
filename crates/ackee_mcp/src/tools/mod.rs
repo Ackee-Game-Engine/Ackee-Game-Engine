@@ -36,6 +36,9 @@ pub fn add_all(
     server
         .add(Box::new(project::ProjectTools::new(session.clone())))
         .add(Box::new(assets::AssetTools::new(session.clone())))
+        .add(Box::new(assets::database::AssetDbTools::new(
+            session.clone(),
+        )))
         .add(Box::new(scene::SceneTools::new(session.clone())))
         .add(Box::new(sky::SkyTools::new(session.clone())))
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
@@ -64,6 +67,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
     project::TOOLS
         .iter()
         .chain(assets::TOOLS)
+        .chain(assets::database::TOOLS)
         .chain(scene::TOOLS)
         .chain(sky::TOOLS)
         .chain(terrain::TOOLS)

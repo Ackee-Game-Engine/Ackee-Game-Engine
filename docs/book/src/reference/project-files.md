@@ -98,9 +98,41 @@ to a slightly different pose, so turning this on for every project would fail th
 for every sample that ships. Turn it on when an hour of animation is costing more than the
 half-millimetre is worth, and expect `ackee parity` to disagree with the loose files afterwards.
 
+`incremental` (on by default) keeps what each asset cooked to in a derived-data cache under
+`target/ackee-cook-cache/ddc` and cooks only what changed; `shared_cache` names a directory shared
+with other machines (a network drive), read when the project's own cache misses. See
+[the incremental cook](../packaging.md#the-incremental-cook).
+
 The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
 input map must be inside it for the game to be packaged.
+
+### `[assets]`
+
+The asset database's rules (Phase 73e), checked by the cook, `ackee assets validate` and the
+editor's Problems panel. Every key is optional; the defaults are shown.
+
+```toml
+[assets]
+validation_errors = false   # true fails the cook on a broken rule instead of warning
+texture_max_size = 8192     # the largest side of any texture, in texels; 0 for no limit
+lod_triangles = 100000      # more triangles and no levels of detail is reported; 0 never
+require_licence = true      # an asset from outside the project must say its licence
+
+[assets.texture_groups]     # texture limits by folder; the longest folder that holds one decides
+"ui" = 2048
+
+[assets.naming]
+lowercase = false
+no_spaces = false
+
+[assets.naming.patterns]    # file-name patterns by asset type, `*` for anything
+texture = "t_*"
+```
+
+The types are the content browser's in lower case with underscores: `texture`, `material`,
+`model`, `scene`, `prefab`, `sound`, `physics_material`, `animation_graph` and so on. See
+[asset checks](../packaging.md#asset-checks).
 
 ### `[package]` and `[platform]`
 

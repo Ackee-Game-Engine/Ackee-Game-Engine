@@ -76,6 +76,22 @@ struct GameFiles {
     input: Option<PathBuf>,
 }
 
+/// The project's asset directory: the startup scene's.
+pub fn asset_root(project: &Project) -> Result<PathBuf, String> {
+    game_files(project).map(|files| files.root)
+}
+
+/// The asset names of the project's `[game]` files (its scene and input map), which "find
+/// unused" counts as used whatever refers to them.
+pub fn game_file_names(project: &Project) -> Result<Vec<String>, String> {
+    let files = game_files(project)?;
+    Ok([Some(files.scene), files.input]
+        .into_iter()
+        .flatten()
+        .filter_map(|file| relative_to(&file, &files.root))
+        .collect())
+}
+
 fn game_files(project: &Project) -> Result<GameFiles, String> {
     let scene = project.scene_path().ok_or_else(|| {
         format!(
@@ -107,22 +123,43 @@ pub fn tool_device(project: &Project) -> ackee_gpu_jobs::ToolDevice {
 /// Cooks the project's assets into `out`.
 pub fn cook(project: &Project, out: &Path) -> Result<CookReport, String> {
     let files = game_files(project)?;
-    cook_to_file(
-        &CookOptions {
-            root: files.root,
-            scene: Some(files.scene),
-            input: files.input,
-            compress_textures: project.manifest.cook.compress_textures,
-            quantize_meshes: project.manifest.cook.quantize_meshes,
-            compress_animations: project.manifest.cook.compress_animations,
-            cache: Some(cook_cache(project)),
-            stream_textures: project.manifest.cook.stream_textures,
-            stream_min_size: project.manifest.cook.stream_min_size,
-            tool_device: tool_device(project),
-            verify_gpu: project.manifest.tools.verify,
-        },
-        out,
-    )
+    cook_to_file(&cook_options(project, &files), out)
+}
+
+/// The derived-data cache the incremental cook keeps (Phase 73d): `ddc` beside the virtual
+/// geometry cache under `target/`, and `[cook] shared_cache` (relative to the project, or a
+/// network path) behind it. `None` with `[cook] incremental = false`.
+pub fn derived_data(project: &Project) -> Option<ackee_engine::assetdb::DerivedDataCache> {
+    let cook = &project.manifest.cook;
+    cook.incremental.then(|| {
+        ackee_engine::assetdb::DerivedDataCache::new(
+            cook_cache(project).join("ddc"),
+            cook.shared_cache
+                .as_deref()
+                .filter(|dir| !dir.trim().is_empty())
+                .map(|dir| project.dir.join(dir)),
+        )
+    })
+}
+
+/// How the project's `ackee.toml` says to cook it.
+fn cook_options(project: &Project, files: &GameFiles) -> CookOptions {
+    CookOptions {
+        root: files.root.clone(),
+        scene: Some(files.scene.clone()),
+        input: files.input.clone(),
+        compress_textures: project.manifest.cook.compress_textures,
+        quantize_meshes: project.manifest.cook.quantize_meshes,
+        compress_animations: project.manifest.cook.compress_animations,
+        cache: Some(cook_cache(project)),
+        stream_textures: project.manifest.cook.stream_textures,
+        stream_min_size: project.manifest.cook.stream_min_size,
+        tool_device: tool_device(project),
+        verify_gpu: project.manifest.tools.verify,
+        derived_data: derived_data(project),
+        registry_index: Some(ackee_engine::assetdb::index_path(&project.dir)),
+        validation: project.manifest.assets.clone(),
+    }
 }
 
 #[derive(Debug)]
@@ -217,22 +254,7 @@ pub fn package_layered(
     prepare_output(out)?;
     // Cook first: broken assets fail in seconds, before the release build.
     let pack = out.join(pack_file_name(project));
-    let report = cook_to_file(
-        &CookOptions {
-            root: files.root.clone(),
-            scene: Some(files.scene.clone()),
-            input: files.input.clone(),
-            compress_textures: project.manifest.cook.compress_textures,
-            quantize_meshes: project.manifest.cook.quantize_meshes,
-            compress_animations: project.manifest.cook.compress_animations,
-            cache: Some(cook_cache(project)),
-            stream_textures: project.manifest.cook.stream_textures,
-            stream_min_size: project.manifest.cook.stream_min_size,
-            tool_device: tool_device(project),
-            verify_gpu: project.manifest.tools.verify,
-        },
-        &pack,
-    )?;
+    let report = cook_to_file(&cook_options(project, &files), &pack)?;
     let chunks = match layering.chunk {
         true => chunk_pack(project, &pack)?,
         false => Vec::new(),

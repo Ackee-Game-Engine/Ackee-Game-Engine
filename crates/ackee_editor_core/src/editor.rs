@@ -720,6 +720,9 @@ pub struct Editor {
     pub(crate) geometry: crate::geometry::GeometryCache,
     /// The sources imported models came from, watched for changes (see `crate::import`).
     pub(crate) sources: crate::import::SourceWatch,
+    /// The asset database (Phase 73): the registry of the asset directory, refreshed by the
+    /// file watcher, and what the content browser asks of it (see `crate::asset_db`).
+    pub(crate) asset_db: Option<crate::asset_db::AssetDatabase>,
 }
 
 impl std::fmt::Debug for Editor {
@@ -837,6 +840,7 @@ impl Editor {
             view_state: Default::default(),
             geometry: Default::default(),
             sources: Default::default(),
+            asset_db: None,
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1552,6 +1556,10 @@ impl Editor {
         self.save_levels(&path)?;
         self.saved_state = self.history.state_id();
         ackee_engine::core::log::info!(path = %path.display(), "saved scene");
+        // The asset database's rules run on save (Phase 73e), not only at the next poll.
+        if self.asset_db.is_some() {
+            let _ = self.refresh_asset_db();
+        }
         Ok(path)
     }
 
@@ -1678,6 +1686,14 @@ impl Editor {
     /// Applies an edit to the document and the world. Batches apply edit by edit, and a
     /// failure undoes what the batch already applied.
     pub(crate) fn apply_edit(&mut self, edit: &Edit) -> Result<(), String> {
+        if matches!(
+            edit,
+            Edit::File { .. } | Edit::Rename { .. } | Edit::Import { .. }
+        ) && let Some(db) = &mut self.asset_db
+        {
+            // Files changed: the asset database looks again before its next answer.
+            db.dirty = true;
+        }
         if let Edit::Batch(edits) = edit {
             for (done, part) in edits.iter().enumerate() {
                 if let Err(error) = self.apply_edit(part) {
@@ -1711,6 +1727,10 @@ impl Editor {
         }
         if let Edit::Import { record, present } = edit {
             return self.apply_import(record, *present);
+        }
+        if let Edit::Rename { from, to } = edit {
+            let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
+            return ackee_engine::assetdb::ops::move_file(&self.asset_root, &name(from), &name(to));
         }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
@@ -1793,6 +1813,7 @@ impl Editor {
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
             Edit::File { .. }
             | Edit::Import { .. }
+            | Edit::Rename { .. }
             | Edit::Graph { .. }
             | Edit::Recipe { .. }
             | Edit::TerrainPatch { .. }
@@ -1957,6 +1978,7 @@ impl Editor {
         merge_key: Option<String>,
     ) -> Result<(), String> {
         self.require_editing()?;
+        let edit = edit.keeping_headers();
         if edit.is_noop() {
             return Ok(());
         }
@@ -1967,6 +1989,7 @@ impl Editor {
 
     /// Applies `edit` as one step of a larger change. On failure, undoes the steps so far.
     pub(crate) fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
+        let edit = edit.keeping_headers();
         if edit.is_noop() {
             return Ok(());
         }

@@ -7,6 +7,7 @@
 //! editor's import pipeline, their settings side-cars read and changed, reports and presets,
 //! and the free asset libraries behind the `network` permission.
 
+pub mod database;
 mod importing;
 
 use std::path::Path;

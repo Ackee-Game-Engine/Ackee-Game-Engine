@@ -2630,3 +2630,90 @@ fn strings_go_to_translators_and_come_back() {
         "importing what was exported changes nothing"
     );
 }
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == "saves" {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// `ackee assets` and the incremental cook (Phase 73): find, move with a redirect, validate,
+/// fix the redirect, and a second cook that cooks nothing.
+#[test]
+fn assets_command_and_an_incremental_cook() {
+    let dir = scratch("assets");
+    copy_tree(&repo().join("samples/demo_assets"), &dir.join("assets"));
+    std::fs::write(
+        dir.join("ackee.toml"),
+        "[project]\nname = \"assets_demo\"\nlanguage = \"rust\"\n\n[game]\nscene = \"assets/level.ron\"\ninput = \"assets/input.ron\"\n",
+    )
+    .unwrap();
+    let project = dir.to_str().unwrap();
+
+    let out = ackee(
+        &["assets", "find", project, "--type", "Texture", "--json"],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("\"textures/grid.png\""),
+        "{}",
+        text(&out)
+    );
+
+    let out = ackee(
+        &[
+            "assets",
+            "move",
+            project,
+            "--asset",
+            "textures/grid.png",
+            "--to",
+            "art/grid.png",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("left 1 redirect"), "{}", text(&out));
+    assert!(dir.join("assets/textures/grid.png.redirect.ron").is_file());
+    let level = std::fs::read_to_string(dir.join("assets/level.ron")).unwrap();
+    assert!(level.contains("\"art/grid.png\""));
+
+    let out = ackee(
+        &["assets", "dependents", project, "--asset", "art/grid.png"],
+        &dir,
+    );
+    assert!(text(&out).contains("level.ron"), "{}", text(&out));
+    let out = ackee(&["assets", "validate", project], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let out = ackee(&["assets", "fix-redirects", project], &dir);
+    assert!(text(&out).contains("removed 1 redirect"), "{}", text(&out));
+    assert!(!dir.join("assets/textures/grid.png.redirect.ron").exists());
+
+    let pack = dir.join("demo.ackpak");
+    let out = ackee(&["cook", project, "--out", pack.to_str().unwrap()], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("0 from the cache"), "{}", text(&out));
+    let first = std::fs::read(&pack).unwrap();
+    let out = ackee(&["cook", project, "--out", pack.to_str().unwrap()], &dir);
+    assert!(text(&out).contains("cache: 0 cooked"), "{}", text(&out));
+    assert_eq!(std::fs::read(&pack).unwrap(), first, "byte for byte");
+    let out = ackee(&["assets", "size", project, "--asset", "level.ron"], &dir);
+    assert!(text(&out).contains("video memory"), "{}", text(&out));
+    let first_line = text(&out).lines().next().unwrap_or_default().to_owned();
+    assert!(
+        !first_line.contains("estimated"),
+        "a cook measured it: {}",
+        text(&out)
+    );
+}

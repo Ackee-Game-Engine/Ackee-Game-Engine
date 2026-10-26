@@ -223,6 +223,145 @@ Permission: `network`, with `edit`. Streams progress and can be cancelled
 
 Returns: the asset and the resolution downloaded, and what the import did: the file a scene uses (the model, the material or the sky), every file written, the credit, the `LICENSES.md` written, any entity placed, whether the sky changed and the undo step's label.
 
+### `assets.find`
+
+Searches the asset registry by words, type, tag, licence and folder.
+
+The registry indexes every file under the asset root: its id, type, tags, licence, size and what it refers to. Every word must be in the path; any of the types matches (`Texture`, `Material`, `Model`, `Scene`, ... as `assets.list` labels them); every tag must be present; any of the licences matches, and `none` matches an asset without one.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `text` | string | optional | Words that must be in the path |
+| `types` | array<string> | optional | Asset types |
+| `tags` | array<string> | optional | Tags, all needed |
+| `licences` | array<string> | optional | SPDX licences, or `none` |
+| `folder` | path | optional | Only under this folder |
+| `offset` | int | optional | Skip this many |
+| `limit` | int | optional | Return at most this many |
+
+Returns: each asset's path, id (and whether it is written down), type, tags, licence, bytes on disk and its references, with the total and the offset to go on from.
+
+### `assets.references`
+
+Lists the assets an asset refers to: hard ones it loads with, soft ones it loads on demand.
+
+With `depth` above 1, what those refer to as well, as a tree; each asset appears once, where it is first met.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `depth` | int | optional | How many steps to follow (1 when left out) |
+
+Returns: the asset and a tree of what it uses: each node's path, type, whether the reference is hard, and its own references down to the depth.
+
+### `assets.dependents`
+
+Lists the assets that refer to an asset, so you can see what a change to it reaches.
+
+With `depth` above 1, what refers to those as well, up to the scenes. `all` gives the whole set at once, flat, instead of a tree.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `depth` | int | optional | How many steps to follow (1 when left out) |
+| `all` | bool | optional | Everything that reaches it, flat |
+
+Returns: the asset and a tree (or with `all`, a list) of what refers to it, each with its type and whether the reference is hard.
+
+### `assets.size`
+
+What an asset or a level costs: cooked bytes and video memory, with everything it brings in.
+
+Measured by the last cook where there was one, estimated from the sources otherwise (`measured` says which). Each asset is counted once, under the first asset that needs it, and children come largest first.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `depth` | int | optional | How deep the tree goes (3 when left out); the totals always cover all of it |
+
+Returns: a tree of nodes, each with its path, type, own and total cooked bytes and video memory, whether they were measured, and its children.
+
+### `assets.unused`
+
+Lists the assets nothing reaches.
+
+Reached means from a scene, the project's [game] files, an input map or recording, a graph, a document, the project's strings and tags, a path the project's code names, or a redirect.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: the unused assets' paths.
+
+### `assets.validate`
+
+Runs the reference checks and the project's [assets] rules.
+
+References that cannot be followed (a missing id, a moved asset, a redirected path) are errors that fail the cook; texture sizes, levels of detail, licences and naming are warnings unless `[assets] validation_errors` is set. Every finding names the asset, the line where it has one, and the fix.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | optional | Only this asset; every asset when left out |
+
+Returns: each finding's asset, line, rule, message, fix and whether it is an error.
+
+### `assets.move`
+
+Moves or renames an asset or a folder as one undo step, rewriting every reference and leaving a redirect.
+
+Side-cars (`.meta.ron`, `.texture.ron`, `.model.ron`) go with the asset; every file that refers to it is rewritten, a glTF's relative paths and the open scene in memory included; the asset's id is written down where it was only derived; and `<old>.redirect.ron` is left at the old path for references the rename could not reach, until `assets.fix_redirects`. The open scene itself cannot be moved.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `to` | path | required | The new path under the asset root |
+
+Returns: where it went, the files rewritten, the redirects left and the open scene's entities changed.
+
+### `assets.fix_redirects`
+
+Rewrites every reference to a redirected path and removes the redirects, as one undo step.
+
+Covers the asset directory; `ackee assets fix-redirects` covers the project's code too.
+
+Permission: `edit`
+
+Takes no arguments.
+
+Returns: how many redirects were removed.
+
+### `assets.edit_many`
+
+Sets one property on many assets as one undo step: a tag, a licence, or a texture or model setting.
+
+`add_tag` and `remove_tag` and `licence` work on any asset (written into its header or `.meta.ron`); `texture_setting` sets a field of each texture's `.texture.ron` (`max_size` = {"full": 2048}, `compression` = "Bc7"); `model_setting` a field of each model's `.model.ron` (`virtual` = true). Give exactly one.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<string> | required | The assets, under the asset root |
+| `add_tag` | string | optional | A tag to add |
+| `remove_tag` | string | optional | A tag to remove |
+| `licence` | string | optional | An SPDX licence; an empty string removes it |
+| `texture_setting` | string | optional | A texture settings field |
+| `model_setting` | string | optional | A model settings field |
+| `value` | any | optional | The setting's value, as JSON |
+
+Returns: how many files changed and the undo step's label.
+
 ## `scene`
 
 ### `scene.hierarchy`

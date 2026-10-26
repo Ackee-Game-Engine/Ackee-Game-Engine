@@ -9,6 +9,7 @@
 
 mod app;
 mod asset;
+mod asset_db;
 mod character;
 mod console;
 mod content;

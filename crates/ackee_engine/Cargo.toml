@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 ackee_anim.workspace = true
 ackee_asset.workspace = true
+ackee_assetdb.workspace = true
 ackee_gpu_jobs.workspace = true
 ackee_2d.workspace = true
 ackee_physics2d.workspace = true

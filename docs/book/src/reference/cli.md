@@ -238,10 +238,28 @@ Each output frame is accumulated from `--samples` sub-frames, each a real step o
 ## `ackee cook`
 
 ```text
-ackee cook [project-dir] [--out game.ackpak]
+ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify] [--full]
 ```
 
 Cooks the asset directory into a content pack. Default output: `<project>/dist/<name>.ackpak`.
+The cook is incremental: each asset's cooked entries are kept in a derived-data cache under a
+key of everything the cook read for it, and only what changed is cooked again; it prints the
+hits and misses and the time taken. `--full` cooks everything. References that cannot be
+followed fail the cook with the file and line, and the `[assets]` rules warn. See
+[the incremental cook](../packaging.md#the-incremental-cook).
+
+## `ackee assets`
+
+```text
+ackee assets find|references|dependents|size|unused|validate|move|fix-redirects|assign-ids
+             [project-dir] [--asset A] [--to B] [--text words] [--type T] [--tag T]
+             [--licence L] [--folder F] [--all] [--depth N] [--json]
+```
+
+The asset database (Phase 73): search the registry, what an asset uses and what uses it, the
+size map, unused assets, the reference checks and `[assets]` rules (exits non-zero on an
+error), moving an asset with redirects, fixing redirects (the project's code too) and writing
+every id down. See [Asset identity and redirects](../importing.md#asset-identity-and-redirects).
 
 ## `ackee strings`
 

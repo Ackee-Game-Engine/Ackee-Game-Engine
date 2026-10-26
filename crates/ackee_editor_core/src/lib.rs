@@ -6,6 +6,7 @@
 //! is tested without a window and builds with the same Rust version as the runtime.
 
 mod asset_commands;
+pub mod asset_db;
 pub mod asset_inspector;
 pub mod asset_ops;
 pub mod assets;

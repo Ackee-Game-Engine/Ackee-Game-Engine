@@ -24,6 +24,7 @@
 //! ackee mcp --attach [project-dir]
 //! ```
 
+mod assets;
 mod builder;
 mod face;
 mod icon;
@@ -159,9 +160,19 @@ USAGE:
     ackee strings import --file <file.po|file.xlf> [project-dir]
         Read a translator's PO or XLIFF file into strings/<locale>.ron, the locale its
         header names: each translation in it replaces the table's.
-    ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify]
+    ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify] [--full]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
+        The cook is incremental: what each asset cooked to is kept in a derived-data cache
+        (target/ackee-cook-cache/ddc, and [cook] shared_cache behind it) under a key of
+        everything it read, so only what changed is cooked again; --full cooks everything.
+        References that cannot be followed fail it with the file and line, and the
+        [assets] rules warn.
+    ackee assets find|references|dependents|size|unused|validate|move|fix-redirects|
+                 assign-ids [project-dir] ...
+        The asset database: search the registry, what an asset uses and what uses it, the
+        size map, unused assets, the validation rules, moving assets with redirects, fixing
+        redirects and writing ids down (see `ackee assets`).
         --gpu and --cpu choose where texture work runs over ackee.toml's [tools] device;
         --verify runs the GPU and the CPU both, fails where they differ past a task's
         tolerance, and packs the CPU's result.
@@ -237,6 +248,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "nav" => cmd_nav(rest),
         "terrain" => cmd_terrain(rest),
         "cook" => cmd_cook(rest),
+        "assets" => assets::cmd_assets(rest),
         "strings" => cmd_strings(rest),
         "package" => cmd_package(rest),
         "token" => cmd_token(rest),
@@ -1260,15 +1272,34 @@ fn cmd_strings(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_cook(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--gpu", "--cpu", "--verify"], &["--out"])?;
+    let parsed = parse(args, &["--gpu", "--cpu", "--verify", "--full"], &["--out"])?;
     let mut project = Project::load(&parsed.project_dir()?)?;
     apply_tool_flags(&parsed, &mut project)?;
+    if parsed.has("--full") {
+        project.manifest.cook.incremental = false;
+    }
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(package::pack_file_name(&project)),
     };
+    let started = std::time::Instant::now();
     let report = package::cook(&project, &out)?;
     println!("cooked {}", package::summary(&report, &out));
+    let seconds = started.elapsed().as_secs_f64();
+    if project.manifest.cook.incremental {
+        let cache = report.cache;
+        println!(
+            "cache: {} cooked, {} from the cache{} in {seconds:.2} s",
+            cache.misses,
+            cache.hits,
+            match cache.shared_hits {
+                0 => String::new(),
+                n => format!(" ({n} from the shared cache)"),
+            }
+        );
+    } else {
+        println!("cooked everything in {seconds:.2} s");
+    }
     for warning in &report.warnings {
         println!("warning: {warning}");
     }

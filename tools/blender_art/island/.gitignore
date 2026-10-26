@@ -1,0 +1,4 @@
+# The Blender build writes the import sources (and the foliage atlases it embeds) here;
+# tools/blender_art/island/build.py and textures.py make them again in seconds, so only the
+# imported models in samples/terrain_assets are committed.
+export/

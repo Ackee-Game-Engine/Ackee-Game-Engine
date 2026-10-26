@@ -1,0 +1,18 @@
+[project]
+name = "sentry_graph"
+language = "graph"
+
+# The sentry as a state graph (Phase 87a): the same scene, with the machine in place of the
+# hand-written component. It behaves exactly like samples/sentry_rust and samples/sentry_cpp.
+[game]
+scene = "../sentry_assets/level_states.ron"
+input = "../sentry_assets/input.ron"
+
+[window]
+title = "Ackee Sentry (Graph)"
+
+# No component graphs: the sentry is the state graph in the assets' `ai` directory, which the
+# scene's `state_machine` section names (a graph module loads only `*.graph.ron` files).
+[[graphs]]
+name = "sentry_graph"
+dir = "../sentry_assets/ai"

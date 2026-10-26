@@ -292,6 +292,15 @@ replay = "hound_assets/replays/chase.ron"
 simulate_frames = 1500
 
 [[sample]]
+name = "sentry"
+# Phase 87a: the sentry is a state graph in the graph project and the same machine written by
+# hand in the Rust and C++ ones (its twins); the three report the same numbers.
+frames = 600
+replay = "sentry_assets/replays/patrol.ron"
+simulate_frames = 900
+graph = true
+
+[[sample]]
 name = "buggy"
 # Phase 46: the vehicle is the engine's, solved in the physics step; the modules hand it the
 # player's input and draw its wheels.

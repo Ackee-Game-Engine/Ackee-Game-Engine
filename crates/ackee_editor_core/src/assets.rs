@@ -267,7 +267,10 @@ pub fn list_directory(dir: &Path) -> std::io::Result<Vec<AssetEntry>> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            // Hidden files, and the asset database's own (Phase 73a): an asset's `.meta.ron`
+            // side-car and the redirects renames leave, which the asset itself and the
+            // Problems panel stand for.
+            if name.starts_with('.') || ackee_engine::assetdb::meta::is_bookkeeping(&name) {
                 return None;
             }
             let path = entry.path();

@@ -571,7 +571,7 @@ fn content_browser_file_operations() {
     assert_eq!(editor.scene_references("prefabs/box.ron"), 4);
     assert_eq!(editor.scene_references("prefabs/crate.ron"), 0);
     assert!(editor.is_dirty(), "the open scene changed and wants saving");
-    assert_eq!(editor.history().undo_label(), Some("Update References"));
+    assert_eq!(editor.history().undo_label(), Some("Rename Asset"));
     assert!(
         editor.hierarchy().iter().any(|r| r.label == "Crate1"),
         "the crates still resolve their prefab"

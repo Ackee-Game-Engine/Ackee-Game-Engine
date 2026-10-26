@@ -384,14 +384,35 @@ pub fn code_files(project: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The quoted strings a project's code names: what "find unused" counts as used.
+/// The quoted strings a project's code names: what "find unused" counts as used. A string that
+/// builds a path (`format!("sounds/{name}.wav")`) comes back as a pattern, `sounds/*.wav`.
 pub fn code_references(project: &Path) -> BTreeSet<String> {
     code_files(project)
         .iter()
         .filter_map(|file| std::fs::read_to_string(file).ok())
         .flat_map(|text| refs::quoted_strings(&text))
-        .filter_map(|q| refs::normalize(&q.text))
+        .filter_map(|q| refs::normalize(&placeholders_as_globs(&q.text)))
         .collect()
+}
+
+/// `{...}` placeholders as `*`: `prefabs/statue{i}.ron` is `prefabs/statue*.ron`.
+fn placeholders_as_globs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '{' => {
+                if depth == 0 {
+                    out.push('*');
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => depth -= 1,
+            c if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Plans rewriting every reference to a redirected path -- in the asset directory and in the

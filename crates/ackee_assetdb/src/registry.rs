@@ -397,6 +397,7 @@ impl Registry {
             }
         }
         let licences = LicenceFiles::read(&self.root, &names);
+        let implied = implied_dependencies(&self.assets);
         let mut claimed: HashMap<AssetId, String> = HashMap::new();
         for record in self.assets.values_mut() {
             let mut hard = BTreeSet::new();
@@ -417,6 +418,9 @@ impl Registry {
             }
             for side_car in side_cars.get(&record.path).into_iter().flatten() {
                 hard.insert(side_car.clone());
+            }
+            for file in implied.get(&record.path).into_iter().flatten() {
+                hard.insert(file.clone());
             }
             soft.retain(|name| !hard.contains(name));
             record.hard = hard.into_iter().collect();
@@ -606,7 +610,11 @@ impl Registry {
     /// Assets nothing reaches: not from a scene, an input map or recording, a graph, a
     /// document, the project's strings and tags, the names in `extra_roots` (the project's
     /// `[game]` files and the paths its code names), nor a redirect's target.
+    ///
+    /// A root with `*` in it (code that builds a path, `format!("sounds/{name}.wav")`, as
+    /// [`crate::ops::code_references`] gives it) reaches every asset it matches.
     pub fn unused(&self, extra_roots: &BTreeSet<String>) -> Vec<String> {
+        let patterns: Vec<&String> = extra_roots.iter().filter(|r| r.contains('*')).collect();
         let is_root = |record: &AssetRecord| {
             matches!(
                 record.kind.as_str(),
@@ -614,6 +622,7 @@ impl Registry {
             ) || record.path.starts_with("strings/")
                 || record.path == "tags.ron"
                 || extra_roots.contains(&record.path)
+                || patterns.iter().any(|pattern| glob(pattern, &record.path))
         };
         let mut reached: HashSet<String> = HashSet::new();
         let mut queue: VecDeque<String> = VecDeque::new();
@@ -754,6 +763,36 @@ impl Registry {
     pub fn path_of(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }
+}
+
+/// What an asset loads by a name it builds rather than one it quotes: a terrain manifest's tiles
+/// (`<stem>_tiles/`) and its baked sky exposure (`<stem>.expo`), and a character's side-cars
+/// (`<stem>.shapes.ron`, `<stem>.lods.ron`, `<stem>.cloth.ron`).
+fn implied_dependencies(assets: &BTreeMap<String, AssetRecord>) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for name in assets.keys() {
+        if let Some(stem) = name.strip_suffix(".terrain.ron") {
+            let tiles = format!("{stem}_tiles/");
+            let mut files: Vec<String> = assets
+                .range(tiles.clone()..)
+                .take_while(|(path, _)| path.starts_with(&tiles))
+                .map(|(path, _)| path.clone())
+                .collect();
+            let exposure = format!("{stem}.expo");
+            if assets.contains_key(&exposure) {
+                files.push(exposure);
+            }
+            out.insert(name.clone(), files);
+        } else if let Some(stem) = name.strip_suffix(".character.ron") {
+            let files = [".shapes.ron", ".lods.ron", ".cloth.ron"]
+                .iter()
+                .map(|suffix| format!("{stem}{suffix}"))
+                .filter(|file| assets.contains_key(file))
+                .collect();
+            out.insert(name.clone(), files);
+        }
+    }
+    out
 }
 
 /// The asset a side-car belongs to: the longest proper prefix of its name, cut at a dot, that

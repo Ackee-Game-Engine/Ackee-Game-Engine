@@ -104,9 +104,11 @@ fn dependencies_are_found_both_ways() {
             .dependents_closure("textures/brick.png")
             .contains(&"level.ron".to_owned())
     );
-    // Nothing reaches the orphan.
+    // Nothing reaches the orphan, unless code builds its name.
     let unused = registry.unused(&BTreeSet::new());
     assert_eq!(unused, ["textures/orphan.png"]);
+    let code: BTreeSet<String> = ["textures/orph*.png".to_owned()].into();
+    assert!(registry.unused(&code).is_empty());
     // Search by words, type and tag.
     let found: Vec<&str> = registry
         .find(&Query {
@@ -298,6 +300,31 @@ fn a_reference_to_a_missing_id_names_the_file_and_line() {
     assert!(
         problems[0].message.contains("elsewhere/brick.png"),
         "{problems:?}"
+    );
+}
+
+/// A terrain's tiles and a character's side-cars are found by name, not by a quoted path.
+#[test]
+fn files_loaded_by_name_are_dependencies() {
+    let root = scratch("implied");
+    write(
+        &root,
+        "terrain/island.terrain.ron",
+        "(version: 1, tiles: (1, 1))",
+    );
+    write(&root, "terrain/island_tiles/0_0.tile", [1u8; 16]);
+    write(&root, "terrain/island.expo", [2u8; 16]);
+    write(&root, "Ada.character.ron", "(model: \"Ada.glb\")");
+    write(&root, "Ada.glb", b"glTF");
+    write(&root, "Ada.lods.ron", "(levels: [])");
+    let registry = Registry::build(&root).unwrap();
+    assert_eq!(
+        registry.get("terrain/island.terrain.ron").unwrap().hard,
+        ["terrain/island.expo", "terrain/island_tiles/0_0.tile"]
+    );
+    assert_eq!(
+        registry.get("Ada.character.ron").unwrap().hard,
+        ["Ada.glb", "Ada.lods.ron"]
     );
 }
 

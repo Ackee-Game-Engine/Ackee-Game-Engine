@@ -169,15 +169,45 @@ pub const COOK_CACHE_VERSION: u32 = 1;
 /// The cook's identity for the cache: SHA-256 of the running executable, so any rebuild of the
 /// engine misses every entry and no entry made by other code is ever read. Machines running the
 /// same build share entries through a shared cache directory.
-fn tool_version() -> &'static str {
+///
+/// Hashing an 80 MB executable is most of what a cook that changed nothing costs, so the hash is
+/// remembered in the cache directory under the executable's path, size and modification time,
+/// and read back while those are unchanged.
+fn tool_version(cache: Option<&Path>) -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
-        let exe = std::env::current_exe()
-            .ok()
-            .and_then(|exe| std::fs::read(exe).ok());
-        match exe {
-            Some(bytes) => ackee_assetdb::content_hash(&bytes),
-            None => format!("ackee {}", env!("CARGO_PKG_VERSION")),
+        let Some(exe) = std::env::current_exe().ok() else {
+            return format!("ackee {}", env!("CARGO_PKG_VERSION"));
+        };
+        let stamp = std::fs::metadata(&exe).ok().map(|m| {
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}|{}|{modified}", exe.display(), m.len())
+        });
+        let remembered = cache.map(|cache| cache.join("tool-version.txt"));
+        if let (Some(file), Some(stamp)) = (&remembered, &stamp)
+            && let Ok(text) = std::fs::read_to_string(file)
+            && let Some((at, hash)) = text.trim().rsplit_once('\n')
+            && at == stamp
+            && hash.len() == 64
+        {
+            return hash.to_owned();
+        }
+        match std::fs::read(&exe) {
+            Ok(bytes) => {
+                let hash = ackee_assetdb::content_hash(&bytes);
+                if let (Some(file), Some(stamp)) = (&remembered, &stamp) {
+                    let _ = ackee_assetdb::registry::write_atomically(
+                        file,
+                        format!("{stamp}\n{hash}\n").as_bytes(),
+                    );
+                }
+                hash
+            }
+            Err(_) => format!("ackee {}", env!("CARGO_PKG_VERSION")),
         }
     })
 }
@@ -701,15 +731,20 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
 /// the options that change what a file cooks to, and the device the GPU jobs run on.
 fn settings_key(options: &CookOptions) -> Vec<u8> {
     let mut key = ackee_assetdb::KeyBuilder::new();
-    key.text(tool_version())
-        .number(u64::from(COOK_CACHE_VERSION))
-        .flag(options.compress_textures)
-        .flag(options.quantize_meshes)
-        .flag(options.compress_animations)
-        .flag(options.stream_textures)
-        .number(u64::from(options.stream_min_size))
-        .text(&device_key(options.tool_device))
-        .flag(options.verify_gpu);
+    key.text(tool_version(
+        options
+            .derived_data
+            .as_ref()
+            .map(|cache| cache.local.as_path()),
+    ))
+    .number(u64::from(COOK_CACHE_VERSION))
+    .flag(options.compress_textures)
+    .flag(options.quantize_meshes)
+    .flag(options.compress_animations)
+    .flag(options.stream_textures)
+    .number(u64::from(options.stream_min_size))
+    .text(&device_key(options.tool_device))
+    .flag(options.verify_gpu);
     key.finish().0.to_vec()
 }
 

@@ -32,6 +32,11 @@
 //! [`behaviour::TreeNode`] of composites, decorators and tasks over the asset's functions,
 //! run by a [`behaviour::TreeRunner`] once a fixed step.
 //!
+//! Phase 87a adds state graphs ([`GraphKind::StateMachine`], `*.states.ron`): a
+//! [`state_graph::StateGraph`] of states, transitions on events, conditions and timers, and
+//! utility scoring over the asset's functions, run by a [`state_graph::StateRunner`] once a
+//! fixed step on the same VM and debugger as behaviour trees.
+//!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
 #![forbid(unsafe_code)]
@@ -42,6 +47,7 @@ pub mod compile;
 pub mod diagnostic;
 pub mod fuzzing;
 pub mod registry;
+pub mod state_graph;
 pub mod types;
 pub mod vm;
 

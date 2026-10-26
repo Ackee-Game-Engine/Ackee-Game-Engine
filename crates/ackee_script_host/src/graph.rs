@@ -333,6 +333,15 @@ pub(crate) fn load_module(
                 )],
             });
         }
+        if asset.kind == GraphKind::StateMachine {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "a state graph is an asset, not a module component: name it `{stem}{}`",
+                    ackee_graph::state_graph::STATE_GRAPH_EXTENSION
+                )],
+            });
+        }
         if asset.kind == GraphKind::Synth {
             return Err(ScriptError::GraphInvalid {
                 path,
@@ -352,7 +361,8 @@ pub(crate) fn load_module(
         | GraphKind::MacroLibrary
         | GraphKind::Animation
         | GraphKind::Behaviour
-        | GraphKind::Synth => stem.to_owned(),
+        | GraphKind::Synth
+        | GraphKind::StateMachine => stem.to_owned(),
     };
     let mut registry = registry(host, world, name);
     // Types first, so components' variables and functions can use them.
@@ -384,12 +394,13 @@ pub(crate) fn load_module(
             GraphKind::FunctionLibrary => {
                 libraries.push((stem.clone(), Arc::new(vm::Program::new(graph))));
             }
-            // Macro libraries compile where they are used, and animation, behaviour and synth
-            // graphs are refused above.
+            // Macro libraries compile where they are used, and animation, behaviour, synth and
+            // state graphs are refused above.
             GraphKind::MacroLibrary
             | GraphKind::Animation
             | GraphKind::Behaviour
             | GraphKind::Synth
+            | GraphKind::StateMachine
             | GraphKind::Types => {}
         }
     }

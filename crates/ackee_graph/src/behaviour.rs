@@ -12,6 +12,11 @@
 //! in file order, so a tree ticked the same steps with the same answers from its host runs the
 //! same branches on the same ticks.
 //!
+//! **Services** (Phase 87f) are a node's background work: a function of the asset run when the
+//! node is entered and then every so many seconds while it runs (updating a target, a
+//! distance or a flag in the blackboard), in file order before the node's own work. They stop
+//! when the node does.
+//!
 //! **Aborts.** An observer whose `aborts` includes its own node ends that node while it runs,
 //! once its condition stops holding. One whose `aborts` includes lower branches, on a child of
 //! a selector, ends the running branch of lower priority once its condition holds, and the
@@ -93,6 +98,12 @@ impl TreeNode {
             TreeNodeKind::Task(Task::Wait(s)) => format!("Wait {s}s"),
             TreeNodeKind::Task(Task::Latent { function, .. }) => function.clone(),
             TreeNodeKind::Task(Task::External(name)) => name.clone(),
+            TreeNodeKind::Task(Task::Ability(path)) => path
+                .rsplit('/')
+                .next()
+                .unwrap_or(path)
+                .trim_end_matches(".ability.ron")
+                .to_owned(),
         }
     }
 
@@ -165,6 +176,10 @@ pub enum Task {
     /// A task gameplay code runs: C++, Rust or a graph component sees it running by name and
     /// finishes it, succeeded or failed.
     External(String),
+    /// An ability of the agent's (Phase 87b), by its `*.ability.ron`: activated when the task
+    /// starts, running until the activation ends (succeeded when every task of the ability
+    /// ran), cancelled when the tree aborts it. One that will not activate fails at once.
+    Ability(String),
 }
 
 /// An argument of a latent task.
@@ -204,6 +219,9 @@ pub enum Decorator {
         #[serde(default, skip_serializing_if = "Aborts::is_none")]
         aborts: Aborts,
     },
+    /// A service (Phase 87f): a function of the asset taking and answering nothing, run when the
+    /// node is entered and every `every` seconds of fixed steps while it runs.
+    Service { function: String, every: f32 },
     /// Gameplay tags (Phase 54a): the node is entered only while the tags of the agent, or of
     /// the entity a blackboard key holds, match `query`, written as the SDKs write a
     /// [`TagQuery`]: `"Status.Burning, ?Team.Red, ?Team.Blue, !Status.Dead"` (each tag
@@ -318,6 +336,9 @@ pub trait TreeHost {
 
     /// Runs a node's `completed` function.
     fn completed(&mut self, node: NodeId, function: &str, succeeded: bool);
+
+    /// Runs a service's function (Phase 87f).
+    fn service(&mut self, node: NodeId, function: &str);
 }
 
 /// What the runner remembers of one node.
@@ -336,6 +357,8 @@ struct NodeState {
     restart: bool,
     /// When a `cooldown` lets it be entered again.
     ready_at: f64,
+    /// When each of its services (in decorator order) runs next.
+    services: Vec<f64>,
 }
 
 /// How far floating-point steps may fall short of a wait or a limit and still reach it.
@@ -420,6 +443,8 @@ impl TreeRunner {
             state.results = vec![None; children];
             state.started = time;
             state.restart = false;
+            state.services.clear();
+            self.run_services(node, host, true);
         } else {
             // Observers on the node itself, then its time limit.
             for decorator in &node.decorators {
@@ -443,6 +468,7 @@ impl TreeRunner {
                     return Status::Failed;
                 }
             }
+            self.run_services(node, host, false);
         }
         let status = match &node.kind {
             TreeNodeKind::Task(task) => self.run_task(node, task, entering, host),
@@ -603,6 +629,28 @@ impl TreeRunner {
         status
     }
 
+    /// Runs a node's services that are due: all of them as it is entered, then each when its
+    /// time comes, in decorator order.
+    fn run_services(&mut self, node: &TreeNode, host: &mut dyn TreeHost, entering: bool) {
+        let time = self.time;
+        let mut index = 0;
+        for decorator in &node.decorators {
+            let Decorator::Service { function, every } = decorator else {
+                continue;
+            };
+            let every = f64::from(every.max(0.0));
+            let state = self.state(node.id);
+            if entering || state.services.len() <= index {
+                state.services.push(time + every);
+                host.service(node.id, function);
+            } else if time + CLOCK_SLACK >= state.services[index] {
+                state.services[index] += every.max(f64::EPSILON);
+                host.service(node.id, function);
+            }
+            index += 1;
+        }
+    }
+
     /// Ends a node and everything running under it. Tasks are told; completions are not run.
     fn abort(&mut self, node: &TreeNode, host: &mut dyn TreeHost) {
         if !self.is_running(node.id) {
@@ -642,7 +690,7 @@ impl TreeRunner {
                     let ready = self.states.get(&node.id).map_or(0.0, |s| s.ready_at);
                     self.time + CLOCK_SLACK >= ready
                 }
-                Decorator::Loop(_) | Decorator::TimeLimit(_) => true,
+                Decorator::Loop(_) | Decorator::TimeLimit(_) | Decorator::Service { .. } => true,
             };
             if !pass {
                 return false;
@@ -702,8 +750,9 @@ pub fn check_tree(asset: &GraphAsset) -> Vec<String> {
                 _ => {}
             }
         }
-        if let TreeNodeKind::Task(Task::Latent { function, .. } | Task::External(function)) =
-            &node.kind
+        if let TreeNodeKind::Task(
+            Task::Latent { function, .. } | Task::External(function) | Task::Ability(function),
+        ) = &node.kind
             && function.is_empty()
         {
             problems.push(format!("{at}: the task names nothing"));
@@ -725,6 +774,21 @@ pub fn check_tree(asset: &GraphAsset) -> Vec<String> {
                 },
                 Decorator::Observer { key, .. } if key.is_empty() => {
                     problems.push(format!("{at}: the observer names no key"));
+                }
+                Decorator::Service {
+                    function: name,
+                    every,
+                } => {
+                    if !(every.is_finite() && *every >= 0.0) {
+                        problems.push(format!("{at}: a service's `every` can't be negative"));
+                    }
+                    match function(name) {
+                        None => problems.push(format!("{at}: there is no function `{name}`")),
+                        Some(f) if !f.inputs.is_empty() => {
+                            problems.push(format!("{at}: the service `{name}` must take nothing"))
+                        }
+                        _ => {}
+                    }
                 }
                 Decorator::Tags { of, query, .. } => {
                     let parsed = TagQuery::parse(query);
@@ -830,6 +894,10 @@ mod tests {
 
         fn completed(&mut self, node: NodeId, _: &str, succeeded: bool) {
             self.log.push(format!("completed {node} {succeeded}"));
+        }
+
+        fn service(&mut self, node: NodeId, function: &str) {
+            self.log.push(format!("service {node} {function}"));
         }
     }
 
@@ -1103,6 +1171,64 @@ mod tests {
         );
         assert!(
             problems.iter().any(|p| p.contains("asks for no tag")),
+            "{problems:?}"
+        );
+    }
+
+    /// Phase 87f: a service runs as its node is entered and then on its schedule while the
+    /// node runs, and stops with it.
+    #[test]
+    fn a_service_runs_on_entry_and_on_its_schedule_while_its_node_runs() {
+        let tree = TreeNode::new(1, TreeNodeKind::Selector).with_children(vec![
+            latent(2, "chase")
+                .with_decorator(observer("target", Aborts::Own))
+                .with_decorator(Decorator::Service {
+                    function: "Aim".into(),
+                    every: 0.5,
+                }),
+            latent(3, "patrol"),
+        ]);
+        let run = || {
+            let mut host = Script::default();
+            host.lengths.insert("chase".into(), 1000);
+            host.lengths.insert("patrol".into(), 1000);
+            host.keys.insert("target".into(), true);
+            let mut runner = TreeRunner::new();
+            let mut services = Vec::new();
+            for tick in 0..40 {
+                if tick == 30 {
+                    host.keys.insert("target".into(), false);
+                }
+                runner.tick(&tree, &mut host, 0.1);
+                let count = host.log.iter().filter(|l| l.starts_with("service")).count();
+                services.push(count);
+            }
+            (services, host.log)
+        };
+        let (services, log) = run();
+        // On entry at tick 0, then at 0.5 s steps: ticks 5, 10, 15, 20 and 25; none after the
+        // observer ends the chase at tick 30.
+        assert_eq!(services[0], 1);
+        assert_eq!(services[4], 1);
+        assert_eq!(services[5], 2);
+        assert_eq!(services[29], 6);
+        assert_eq!(services[39], 6);
+        assert_eq!((services, log), run(), "the same every run");
+    }
+
+    #[test]
+    fn an_ability_task_is_checked_and_named() {
+        let text = r#"(id: 1, kind: task(ability("abilities/dash.ability.ron")),
+            decorators: [service(function: "Aim", every: 0.25)])"#;
+        let tree: TreeNode = ron::from_str(text).unwrap();
+        assert_eq!(tree.label(), "dash");
+        let asset = GraphAsset {
+            tree: Some(tree),
+            ..GraphAsset::default()
+        };
+        let problems = check_tree(&asset);
+        assert!(
+            problems.iter().any(|p| p.contains("no function `Aim`")),
             "{problems:?}"
         );
     }

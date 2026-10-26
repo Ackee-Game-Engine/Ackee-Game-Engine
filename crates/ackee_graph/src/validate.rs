@@ -185,6 +185,24 @@ impl GraphAsset {
                     out.push(Diagnostic::error(asset(), problem));
                 }
             }
+            GraphKind::StateMachine => {
+                if !self.variables.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a state graph keeps its state in the entity's blackboard, globals and \
+                         components, not in variables",
+                    ));
+                }
+                if !self.event_graphs.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a state graph runs its machine, not event graphs",
+                    ));
+                }
+                for problem in crate::state_graph::check_machine(self) {
+                    out.push(Diagnostic::error(asset(), problem));
+                }
+            }
             GraphKind::Synth => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(
@@ -259,6 +277,12 @@ impl GraphAsset {
             out.push(Diagnostic::error(
                 asset(),
                 "only a behaviour graph has a tree",
+            ));
+        }
+        if self.machine.is_some() && self.kind != GraphKind::StateMachine {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a state graph has a machine",
             ));
         }
         if (!self.structs.is_empty() || !self.enums.is_empty()) && self.kind != GraphKind::Types {

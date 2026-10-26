@@ -31,6 +31,7 @@ const KINDS: &[&str] = &[
     "types",
     "animation",
     "behaviour",
+    "state_machine",
 ];
 const POS: ParamType = ParamType::Array(&ParamType::Number);
 const IDS: ParamType = ParamType::Array(&ParamType::COUNT);
@@ -1482,6 +1483,7 @@ impl GraphTools {
             Some("macro_library") => GraphKind::MacroLibrary,
             Some("animation") => GraphKind::Animation,
             Some("behaviour") => GraphKind::Behaviour,
+            Some("state_machine") => GraphKind::StateMachine,
             Some("types") => GraphKind::Types,
             Some(other) => return Err(ToolError::new(format!("`{other}` is not a kind"))),
         };
@@ -1494,6 +1496,7 @@ impl GraphTools {
                 match kind {
                     GraphKind::Animation => "animation graph",
                     GraphKind::Behaviour => "behaviour graph",
+                    GraphKind::StateMachine => "state graph",
                     _ => "graph",
                 },
                 kind.extension()
@@ -1813,6 +1816,7 @@ fn describe(
                 GraphKind::Animation => "animation",
                 GraphKind::Behaviour => "behaviour",
                 GraphKind::Synth => "synth",
+                GraphKind::StateMachine => "state_machine",
                 GraphKind::Types => "types",
             }),
         ),

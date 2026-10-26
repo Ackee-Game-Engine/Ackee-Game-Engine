@@ -11,6 +11,13 @@
 //! a [`TileSource`] has loaded. Each cell is split into two triangles along the diagonal from
 //! its (−X, +Z) corner to its (+X, −Z) corner, the same split rapier's heightfields use, so
 //! heights agree with physics.
+//!
+//! **Far out (Phase 55b).** A terrain thousands of kilometres across, or one the floating
+//! origin has moved far from `(0, 0, 0)`, has corners and an entity translation too large for
+//! `f32` to place a point to the centimetre. Past [`PRECISE_BEYOND`] metres the layout and the
+//! queries work in `f64` and round once, at the end ([`TerrainLayout::tile_center_in`],
+//! [`local_xz`], [`TerrainQuery::height_at_local`]); nearer, they keep the `f32` arithmetic
+//! every terrain had, bit for bit.
 
 pub mod asset;
 pub mod biome;
@@ -27,7 +34,9 @@ use std::path::PathBuf;
 
 use ackee_core::math::Vec3;
 
-pub use asset::{SaveReport, TerrainAsset, decode_tile, load_tile};
+pub use asset::{
+    SaveReport, TerrainAsset, decode_stored_tile, decode_tile, load_stored_tile, load_tile,
+};
 pub use biome::{BiomeMap, biome_path};
 pub use foliage::{FOLIAGE_SUFFIX, FoliageInstance, FoliageLayer, GrassLayer};
 pub use manifest::{
@@ -40,8 +49,29 @@ pub use streaming::{
     TerrainStreamer,
 };
 pub use tile::{
-    CELL_RESOLUTION, MAX_LAYERS, MAX_TREES, TileData, TileRect, TreeInstance, VERTEX_RESOLUTION,
+    CELL_RESOLUTION, MAX_LAYERS, MAX_TREES, TILE_CELL_SIZES, TileData, TileRect, TreeInstance,
+    VERTEX_RESOLUTION, decode_pages, encode_pages,
 };
+
+/// Metres from the world origin, or across a terrain, past which terrain placement works in
+/// `f64` (Phase 55b). Within it the `f32` arithmetic is exact enough and unchanged.
+pub const PRECISE_BEYOND: f32 = 4096.0;
+
+/// A world point's `x` and `z` in a terrain's own space, the terrain's entity at `origin`:
+/// subtracted in `f64` once either is past [`PRECISE_BEYOND`], so a point near the camera on
+/// a terrain the floating origin has moved far keeps its millimetres; in `f32` otherwise, as
+/// it always was.
+pub fn local_xz(x: f32, z: f32, origin: Vec3) -> (f64, f64) {
+    let far = origin.x.abs().max(origin.z.abs()).max(x.abs()).max(z.abs()) > PRECISE_BEYOND;
+    if far {
+        (
+            f64::from(x) - f64::from(origin.x),
+            f64::from(z) - f64::from(origin.z),
+        )
+    } else {
+        (f64::from(x - origin.x), f64::from(z - origin.z))
+    }
+}
 
 /// Places a terrain asset in the world, centered on the entity.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,8 +208,67 @@ impl TerrainLayout {
         [self.world_size, self.tile_size() * self.tiles.1 as f32]
     }
 
+    /// Whether the terrain reaches past [`PRECISE_BEYOND`] from its centre, where its corners
+    /// are worked out in `f64`.
+    pub fn is_large(&self) -> bool {
+        let [width, depth] = self.extent();
+        width.max(depth) * 0.5 > PRECISE_BEYOND
+    }
+
+    /// The (−X, −Z) corner of tile `(x, z)`, in `f64`.
+    pub fn tile_min_f64(&self, x: u32, z: u32) -> [f64; 2] {
+        // The same sizes the queries locate points with.
+        let [width, depth] = self.extent().map(f64::from);
+        let size = f64::from(self.tile_size());
+        [
+            -width / 2.0 + f64::from(x) * size,
+            -depth / 2.0 + f64::from(z) * size,
+        ]
+    }
+
+    /// The centre of tile `(x, z)` in the world, the terrain's entity at `origin`: worked out
+    /// in `f64` and rounded once for a large terrain or a far one (Phase 55b), and exactly as
+    /// `origin + tile_center` otherwise.
+    pub fn tile_center_in(&self, origin: Vec3, x: u32, z: u32) -> Vec3 {
+        let far = origin.x.abs().max(origin.z.abs()) > PRECISE_BEYOND;
+        if !far && !self.is_large() {
+            let [cx, cz] = self.tile_center(x, z);
+            return origin + Vec3::new(cx, 0.0, cz);
+        }
+        let [min_x, min_z] = self.tile_min_f64(x, z);
+        let half = f64::from(self.tile_size()) / 2.0;
+        Vec3::new(
+            (f64::from(origin.x) + min_x + half) as f32,
+            origin.y,
+            (f64::from(origin.z) + min_z + half) as f32,
+        )
+    }
+
+    /// The (−X, −Z) corner of tile `(x, z)` in the world, the terrain's entity at `origin`
+    /// (`y` is the entity's): in `f64` for a far or a large terrain, as [`tile_center_in`]
+    /// (Phase 55b), and exactly `origin + tile_min` otherwise.
+    ///
+    /// [`tile_center_in`]: Self::tile_center_in
+    pub fn tile_corner_in(&self, origin: Vec3, x: u32, z: u32) -> Vec3 {
+        let far = origin.x.abs().max(origin.z.abs()) > PRECISE_BEYOND;
+        if !far && !self.is_large() {
+            let [min_x, min_z] = self.tile_min(x, z);
+            return Vec3::new(origin.x + min_x, origin.y, origin.z + min_z);
+        }
+        let [min_x, min_z] = self.tile_min_f64(x, z);
+        Vec3::new(
+            (f64::from(origin.x) + min_x) as f32,
+            origin.y,
+            (f64::from(origin.z) + min_z) as f32,
+        )
+    }
+
     /// The (−X, −Z) corner of tile `(x, z)`.
     pub fn tile_min(&self, x: u32, z: u32) -> [f32; 2] {
+        if self.is_large() {
+            let [a, b] = self.tile_min_f64(x, z);
+            return [a as f32, b as f32];
+        }
         let [width, depth] = self.extent();
         let size = self.tile_size();
         [
@@ -207,10 +296,14 @@ impl TerrainLayout {
     }
 
     fn locate(&self, x: f32, z: f32) -> Option<Location> {
+        self.locate_f64(f64::from(x), f64::from(z))
+    }
+
+    fn locate_f64(&self, x: f64, z: f64) -> Option<Location> {
         let [width, depth] = self.extent();
         let cell = f64::from(self.tile_size()) / f64::from(CELL_RESOLUTION);
-        let axis = |p: f32, extent: f32, tiles: u32| -> Option<(u32, u32, f64)> {
-            let grid = (f64::from(p) + f64::from(extent) / 2.0) / cell;
+        let axis = |p: f64, extent: f32, tiles: u32| -> Option<(u32, u32, f64)> {
+            let grid = (p + f64::from(extent) / 2.0) / cell;
             let cells = f64::from(tiles * CELL_RESOLUTION);
             if !(0.0..=cells).contains(&grid) {
                 return None;
@@ -265,7 +358,11 @@ impl<'a, S: TileSource + ?Sized> TerrainQuery<'a, S> {
     /// The four corner heights of the cell under a point, in meters: `[h00, h10, h01, h11]`
     /// where `h10` is the +Z corner and `h01` the +X corner.
     fn cell(&self, x: f32, z: f32) -> Option<(Location, &'a TileData, [f64; 4])> {
-        let location = self.layout.locate(x, z)?;
+        self.cell_f64(f64::from(x), f64::from(z))
+    }
+
+    fn cell_f64(&self, x: f64, z: f64) -> Option<(Location, &'a TileData, [f64; 4])> {
+        let location = self.layout.locate_f64(x, z)?;
         let tile = self.source.tile(location.tile.0, location.tile.1)?;
         let (c, r) = location.cell;
         if tile.is_hole(c, r) {
@@ -289,6 +386,37 @@ impl<'a, S: TileSource + ?Sized> TerrainQuery<'a, S> {
             h11 + (1.0 - u) * (h10 - h11) + (1.0 - v) * (h01 - h11)
         };
         Some(height as f32)
+    }
+
+    /// [`TerrainQuery::height_at`] at a point given in `f64` (see [`local_xz`]): what a far
+    /// terrain is asked with (Phase 55b).
+    pub fn height_at_local(&self, x: f64, z: f64) -> Option<f32> {
+        let (Location { u, v, .. }, _, [h00, h10, h01, h11]) = self.cell_f64(x, z)?;
+        let height = if u + v <= 1.0 {
+            h00 + u * (h01 - h00) + v * (h10 - h00)
+        } else {
+            h11 + (1.0 - u) * (h10 - h11) + (1.0 - v) * (h01 - h11)
+        };
+        Some(height as f32)
+    }
+
+    /// [`TerrainQuery::height_and_normal_at`] at a point given in `f64` (see [`local_xz`]).
+    pub fn height_and_normal_at_local(&self, x: f64, z: f64) -> Option<(f32, Vec3)> {
+        let (Location { u, v, .. }, _, [h00, h10, h01, h11]) = self.cell_f64(x, z)?;
+        let lower = u + v <= 1.0;
+        let height = if lower {
+            h00 + u * (h01 - h00) + v * (h10 - h00)
+        } else {
+            h11 + (1.0 - u) * (h10 - h11) + (1.0 - v) * (h01 - h11)
+        };
+        let (dx, dz) = if lower {
+            (h01 - h00, h10 - h00)
+        } else {
+            (h11 - h10, h11 - h01)
+        };
+        let cell = f64::from(self.layout.cell_size());
+        let normal = Vec3::new((-dx / cell) as f32, 1.0, (-dz / cell) as f32);
+        Some((height as f32, normal.normalize()))
     }
 
     /// The upward unit normal of the ground triangle under a point.

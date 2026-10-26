@@ -126,7 +126,7 @@ fn tile_friction(
     };
     let wetness = grid.map_or(0.0, |grid| {
         grid.mean_wetness_over(
-            origin + Vec3::new(centre_x, 0.0, centre_z),
+            layout.tile_center_in(origin, tile.0, tile.1),
             layout.tile_size() / 2.0,
         )
     });
@@ -188,14 +188,14 @@ pub fn update_terrain_colliders(world: &mut (impl WorldView + Hierarchy)) {
                 let Some(tile) = stream.tile_data(x, z) else {
                     continue;
                 };
-                let [center_x, center_z] = layout.tile_center(x, z);
                 let shape = TerrainTileShape {
                     heights: tile.heights(),
                     resolution: VERTEX_RESOLUTION as usize,
                     holes: tile.hole_bits(),
                     size: layout.tile_size(),
                     height_scale: layout.height_scale,
-                    center: origin + Vec3::new(center_x, 0.0, center_z),
+                    // In `f64` for a far or a huge terrain (Phase 55b).
+                    center: layout.tile_center_in(origin, x, z),
                 };
                 if let Err(error) = physics.insert_terrain_tile(entity, (x, z), &shape, &surface) {
                     ackee_core::log::warn!(%error, x, z, "cannot build a terrain tile collider");

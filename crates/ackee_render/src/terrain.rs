@@ -931,7 +931,19 @@ impl TerrainGpu {
                 .iter()
                 .map(|r| (r.end - r.start) as u32)
                 .sum::<u32>();
-            let [min_x, min_z] = layout.tile_min(0, 0);
+            // Where the nodes' tiles are counted from. A far or a large terrain (Phase 55b)
+            // counts them from the lowest tile any node drawn this frame is on, whose corner is
+            // worked out in `f64`: the shader then adds only a few tiles to a corner near the
+            // camera, rather than thousands of kilometres to a corner far from it.
+            let base = placement_base(&layout, origin, &instances[forward.start as usize..]);
+            if base != (0, 0) {
+                for instance in &mut instances[forward.start as usize..] {
+                    instance.node[0] -= base.0;
+                    instance.node[1] -= base.1;
+                }
+            }
+            // Exactly `origin + tile_min(0, 0)` for a terrain placed as it always was.
+            let corner = layout.tile_corner_in(origin, base.0, base.1);
             let default_look = TerrainLayerLook::default();
             let layers = std::array::from_fn(|i| {
                 let look = terrain.desc.layers.get(i).unwrap_or(&default_look);
@@ -949,12 +961,7 @@ impl TerrainGpu {
                 }
             });
             let uniform = TerrainUniform {
-                origin: [
-                    origin.x + min_x,
-                    origin.z + min_z,
-                    origin.y,
-                    layout.tile_size(),
-                ],
+                origin: [corner.x, corner.z, origin.y, layout.tile_size()],
                 params: [
                     layout.height_scale,
                     layout.cell_size(),
@@ -1077,6 +1084,49 @@ impl TerrainGpu {
             }
         }
     }
+}
+
+/// Whether a terrain is placed in `f64` (Phase 55b): large, or far from the world origin.
+fn far_placement(layout: &TerrainLayout, origin: Vec3) -> bool {
+    layout.is_large() || origin.x.abs().max(origin.z.abs()) > ackee_terrain::PRECISE_BEYOND
+}
+
+/// The tile a terrain's drawn nodes are counted from: `(0, 0)` for a terrain placed as it
+/// always was, and for a far or a large one (Phase 55b) the lowest column and row any of this
+/// frame's `instances` is on, so every node's tile stays a small count from a corner near the
+/// camera.
+fn placement_base(
+    layout: &TerrainLayout,
+    origin: Vec3,
+    instances: &[TerrainInstance],
+) -> (u32, u32) {
+    if !far_placement(layout, origin) || instances.is_empty() {
+        return (0, 0);
+    }
+    let x = instances.iter().map(|i| i.node[0]).min().unwrap_or(0);
+    let z = instances.iter().map(|i| i.node[1]).min().unwrap_or(0);
+    (x, z)
+}
+
+/// Where the terrain shader puts a node's grid sample on the ground, `x` and `z`, as its
+/// `terrain_point` does in `f32` before morphing: the uniform's corner plus the node's tile
+/// (counted from [`placement_base`]) times the tile size plus the sample times the cell size.
+/// What the placement tests hold the far terrain's vertices to.
+pub fn shader_sample_xz(
+    corner: [f32; 2],
+    tile_size: f32,
+    cell_size: f32,
+    tile: (u32, u32),
+    sample: (u32, u32),
+) -> [f32; 2] {
+    let tile_min = [
+        corner[0] + tile.0 as f32 * tile_size,
+        corner[1] + tile.1 as f32 * tile_size,
+    ];
+    [
+        tile_min[0] + sample.0 as f32 * cell_size,
+        tile_min[1] + sample.1 as f32 * cell_size,
+    ]
 }
 
 fn instance(terrain: &GpuTerrain, ranges: &LodRanges, node: &SelectedNode) -> TerrainInstance {
@@ -1561,6 +1611,78 @@ mod tests {
         // Counts that are already fine are left alone, so nothing else changes size.
         assert_eq!(array_layers(4), 4);
         assert_eq!(array_layers(64), 64);
+    }
+
+    /// Phase 55b: a far terrain's nodes are counted from a tile near the camera, whose corner
+    /// is worked out in `f64`, so the shader's `f32` sums land its vertices to the millimetre;
+    /// counted from the terrain's own corner 977 km away, as before, they land centimetres off.
+    #[test]
+    fn a_far_terrain_places_its_vertices_to_the_millimetre() {
+        let layout = TerrainLayout {
+            tiles: (8192, 8192),
+            world_size: 8192.0 * 250.3,
+            height_scale: 100.0,
+        };
+        let origin = Vec3::new(-977_171.0, 0.0, -977_168.0);
+        let node = |x: u32, z: u32, c: u32, r: u32| TerrainInstance {
+            node: [x, z, c, r],
+            info: [0; 4],
+            morph_start: [0.0; MORPH_STAGES],
+            morph_end: [0.0; MORPH_STAGES],
+        };
+        let instances = [
+            node(8001, 8000, 64, 128),
+            node(8000, 8001, 200, 8),
+            node(8002, 8002, 255, 255),
+        ];
+        let base = placement_base(&layout, origin, &instances);
+        assert_eq!(base, (8000, 8000));
+        let corner = layout.tile_corner_in(origin, base.0, base.1);
+        let (size, cell) = (layout.tile_size(), layout.cell_size());
+        let [width, depth] = layout.extent();
+        let (mut worst_new, mut worst_old) = (0.0f64, 0.0f64);
+        for i in &instances {
+            let sample = (i.node[2], i.node[3]);
+            let placed = shader_sample_xz(
+                [corner.x, corner.z],
+                size,
+                cell,
+                (i.node[0] - base.0, i.node[1] - base.1),
+                sample,
+            );
+            let min = layout.tile_min_f64(i.node[0], i.node[1]);
+            let exact = [
+                f64::from(origin.x) + min[0] + f64::from(sample.0) * f64::from(cell),
+                f64::from(origin.z) + min[1] + f64::from(sample.1) * f64::from(cell),
+            ];
+            let old = shader_sample_xz(
+                [origin.x - width / 2.0, origin.z - depth / 2.0],
+                size,
+                cell,
+                (i.node[0], i.node[1]),
+                sample,
+            );
+            for axis in 0..2 {
+                worst_new = worst_new.max((f64::from(placed[axis]) - exact[axis]).abs());
+                worst_old = worst_old.max((f64::from(old[axis]) - exact[axis]).abs());
+            }
+        }
+        assert!(worst_new < 1e-3, "{worst_new}");
+        assert!(worst_old > 1e-2, "counted from the far corner: {worst_old}");
+
+        // A terrain placed as it always was keeps its count from (0, 0) and its corner.
+        let small = TerrainLayout {
+            tiles: (4, 4),
+            world_size: 1000.0,
+            height_scale: 50.0,
+        };
+        let near = Vec3::new(10.0, 2.0, -3.0);
+        assert_eq!(placement_base(&small, near, &instances), (0, 0));
+        let [min_x, min_z] = small.tile_min(0, 0);
+        assert_eq!(
+            small.tile_corner_in(near, 0, 0),
+            Vec3::new(near.x + min_x, near.y, near.z + min_z)
+        );
     }
 
     #[test]

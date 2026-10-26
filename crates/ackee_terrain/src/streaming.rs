@@ -16,6 +16,10 @@
 //! An editor with unsaved changes gives the streamer
 //! [overrides](TerrainStreamer::set_tile_override): tiles that load from memory instead of
 //! their files (which the manifest's hashes may no longer match).
+//!
+//! A terrain of larger tiles (Phase 55b) streams in 256-cell pages like any other: a page is
+//! read with its stored tile's file, and every page of that file arrives with it (those
+//! beyond the budget and out of reach are evicted in the same update).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,8 +28,9 @@ use std::sync::Arc;
 use ackee_core::math::Vec3;
 use ackee_vfs::Pending;
 
+use crate::asset::Pages;
 use crate::tile::ENCODED_SIZE;
-use crate::{TerrainError, TerrainLayout, TerrainManifest, TileData, TileSource, load_tile};
+use crate::{TerrainError, TerrainLayout, TerrainManifest, TileData, TileSource};
 
 /// How a terrain streams.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,7 +87,8 @@ pub struct TerrainStreamer {
     layout: TerrainLayout,
     settings: StreamingSettings,
     loaded: HashMap<(u32, u32), Loaded>,
-    pending: HashMap<(u32, u32), Pending<Result<TileData, TerrainError>>>,
+    /// Reads in progress, by stored tile (which is the tile, for 256-cell tiles).
+    pending: HashMap<(u32, u32), Pending<Result<Pages, TerrainError>>>,
     /// Tiles that failed to load (warned once; not retried).
     failed: HashSet<(u32, u32)>,
     /// Tiles that load from memory instead of their files.
@@ -155,7 +161,9 @@ impl TerrainStreamer {
     pub fn set_tile_override(&mut self, x: u32, z: u32, data: Arc<TileData>) -> bool {
         let tile = (x, z);
         self.failed.remove(&tile);
-        self.pending.remove(&tile);
+        if self.manifest.pages_per_tile() == 1 {
+            self.pending.remove(&tile);
+        }
         self.overrides.insert(tile, data.clone());
         match self.loaded.get_mut(&tile) {
             Some(loaded) => {
@@ -171,7 +179,7 @@ impl TerrainStreamer {
         self.overrides.contains_key(&(x, z))
     }
 
-    /// Tile reads in progress.
+    /// Tile file reads in progress.
     pub fn pending_reads(&self) -> usize {
         self.pending.len()
     }
@@ -241,14 +249,15 @@ impl TerrainStreamer {
                 self.take_shared(*tile, data, &mut update);
                 continue;
             }
-            let result = match self.pending.remove(tile) {
+            let (stored, _) = self.manifest.stored_tile_of(tile.0, tile.1);
+            let result = match self.pending.remove(&stored) {
                 Some(pending) => wait(pending),
                 None => {
                     self.reads_started += 1;
-                    load_tile(&self.path, &self.manifest, tile.0, tile.1)
+                    crate::load_stored_tile(&self.path, &self.manifest, stored.0, stored.1)
                 }
             };
-            self.take(*tile, result, &mut update);
+            self.take(stored, result, &mut update);
         }
 
         // Background reads, nearest first, while there is room.
@@ -256,8 +265,9 @@ impl TerrainStreamer {
             if self.pending.len() >= self.settings.max_pending_reads {
                 break;
             }
+            let (stored, _) = self.manifest.stored_tile_of(tile.0, tile.1);
             if self.loaded.contains_key(tile)
-                || self.pending.contains_key(tile)
+                || self.pending.contains_key(&stored)
                 || self.failed.contains(tile)
             {
                 continue;
@@ -273,18 +283,20 @@ impl TerrainStreamer {
                 continue;
             }
             let (path, hash) = (
-                crate::tile_path(&self.path, tile.0, tile.1),
-                self.manifest.hashes[self.manifest.tile_index(tile.0, tile.1)],
+                crate::tile_path(&self.path, stored.0, stored.1),
+                self.manifest.stored_hash(stored.0, stored.1).unwrap_or(0),
             );
             self.reads_started += 1;
+            let cells = self.manifest.tile_cells;
+            let pages = self.manifest.pages_of(stored.0, stored.1);
             let read = ackee_vfs::spawn_blocking(move || {
                 let bytes = ackee_vfs::read(&path).map_err(|source| TerrainError::Io {
                     path: path.clone(),
                     source,
                 })?;
-                crate::decode_tile(&path, hash, &bytes)
+                crate::decode_stored_tile(&path, cells, pages, hash, &bytes)
             });
-            self.pending.insert(*tile, read);
+            self.pending.insert(stored, read);
         }
         self.evict(&in_reach, &mut update);
         update
@@ -305,7 +317,7 @@ impl TerrainStreamer {
     }
 
     fn finish_reads(&mut self, update: &mut StreamingUpdate) {
-        let mut done: Vec<((u32, u32), Result<TileData, TerrainError>)> = Vec::new();
+        let mut done: Vec<((u32, u32), Result<Pages, TerrainError>)> = Vec::new();
         for (tile, pending) in &mut self.pending {
             if let Some(result) = pending.try_take() {
                 done.push((*tile, result));
@@ -318,22 +330,39 @@ impl TerrainStreamer {
         }
     }
 
+    /// Takes in what a read of stored tile `stored` gave: every page of it not loaded yet.
     fn take(
         &mut self,
-        tile: (u32, u32),
-        result: Result<TileData, TerrainError>,
+        stored: (u32, u32),
+        result: Result<Pages, TerrainError>,
         update: &mut StreamingUpdate,
     ) {
-        // An override set while the read ran wins.
-        if let Some(data) = self.overrides.get(&tile).cloned() {
-            self.take_shared(tile, data, update);
-            return;
-        }
         match result {
-            Ok(data) => self.take_shared(tile, Arc::new(data), update),
+            Ok(pages) => {
+                for (tile, data) in pages {
+                    if self.loaded.contains_key(&tile) || !self.manifest.has_tile(tile.0, tile.1) {
+                        continue;
+                    }
+                    // An override set while the read ran wins.
+                    let data = self
+                        .overrides
+                        .get(&tile)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(data));
+                    self.take_shared(tile, data, update);
+                }
+            }
             Err(error) => {
-                ackee_core::log::warn!(%error, x = tile.0, z = tile.1, "cannot stream a terrain tile");
-                self.failed.insert(tile);
+                ackee_core::log::warn!(%error, x = stored.0, z = stored.1, "cannot stream a terrain tile");
+                for tile in self.manifest.pages_of(stored.0, stored.1) {
+                    if let Some(data) = self.overrides.get(&tile).cloned() {
+                        if !self.loaded.contains_key(&tile) {
+                            self.take_shared(tile, data, update);
+                        }
+                    } else {
+                        self.failed.insert(tile);
+                    }
+                }
             }
         }
     }
@@ -368,7 +397,7 @@ impl TerrainStreamer {
 }
 
 /// Waits for a read. On wasm32 reads finish on the calling thread, so they're already done.
-fn wait(pending: Pending<Result<TileData, TerrainError>>) -> Result<TileData, TerrainError> {
+fn wait(pending: Pending<Result<Pages, TerrainError>>) -> Result<Pages, TerrainError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         pending.wait()

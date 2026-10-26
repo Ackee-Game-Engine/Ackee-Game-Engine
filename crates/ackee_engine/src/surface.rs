@@ -1176,9 +1176,8 @@ pub fn update_surface(view: &mut (impl WorldView + Hierarchy)) {
                 }
             }
             for (query, origin) in &queries {
-                if let Some((height, normal)) =
-                    query.height_and_normal_at(x - origin.x, z - origin.z)
-                {
+                let (lx, lz) = ackee_terrain::local_xz(x, z, *origin);
+                if let Some((height, normal)) = query.height_and_normal_at_local(lx, lz) {
                     ground.up = normal.y;
                     let height = origin.y + height;
                     ground.height = Some(height);

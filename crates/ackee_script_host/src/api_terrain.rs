@@ -40,16 +40,16 @@ pub fn terrain_sample(world: &World, x: f32, z: f32) -> Option<TerrainSample> {
         let origin = transform.translation;
         let streamer = &stream.0;
         let query = TerrainQuery::new(terrain.layout(streamer.manifest()), streamer);
-        let (local_x, local_z) = (x - origin.x, z - origin.z);
-        let Some(height) = query.height_at(local_x, local_z) else {
+        // In `f64` for a terrain far from the origin (Phase 55b), as before otherwise.
+        let (lx, lz) = ackee_terrain::local_xz(x, z, origin);
+        let Some((height, normal)) = query.height_and_normal_at_local(lx, lz) else {
             continue;
         };
         let height = origin.y + height;
         if best.as_ref().is_some_and(|b| b.height >= height) {
             continue;
         }
-        let normal = query.normal_at(local_x, local_z).unwrap_or(Vec3::Y);
-        let layer = query.layer_at(local_x, local_z).unwrap_or(0);
+        let layer = query.layer_at(lx as f32, lz as f32).unwrap_or(0);
         let layer_name = streamer
             .manifest()
             .layers

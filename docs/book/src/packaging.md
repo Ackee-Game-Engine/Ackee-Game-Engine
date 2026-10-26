@@ -199,8 +199,10 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
 - **Characters** take their side-cars with them: `*.shapes.ron`, `*.lods.ron` and `*.cloth.ron`
   are parsed, and a `*.ackhair` groom is copied byte for byte once its magic, version and length
   have been checked against its own header. Every file a `*.character.ron` names must exist.
-- **`saves/`**, hidden files, `*.creator.ron` character recipes and unknown file types are left
-  out; the cook output lists them with the reason.
+- **`saves/`**, hidden files, `*.creator.ron` character recipes, the asset database's
+  `*.meta.ron` side-cars and `*.redirect.ron` redirects, and unknown file types are left out;
+  the cook output lists them with the reason. A RON file's `//@` header (its asset id, tags and
+  reference ids) is stripped before it is packed, so it never changes a cooked byte.
 
 Block compression is lossy: packaged frames differ slightly from the loose files. To ship
 uncompressed textures, which render exactly like the loose files, set this in `ackee.toml`:
@@ -227,6 +229,64 @@ packaged run against a loose-file run byte for byte; see
 [project files](reference/project-files.md#cook).
 
 Cooking is deterministic: the same assets always produce the same pack.
+
+### The incremental cook
+
+The cook keeps what each asset cooked to in a **derived-data cache** (Phase 73d) and cooks only
+what changed. An entry's key is SHA-256 over everything the cook read for that asset: its bytes
+(without its `//@` header), the `[cook]` settings, the facts the cook derives from the scene for
+it (how its materials use a texture, whether it is virtual geometry or has a convex hull), the
+bytes of everything it reaches through references -- hard and soft, its side-cars, a terrain's
+tiles -- the cook's own build, and for GPU work the device (`cpu` for `[tools] device = "auto"`
+and `"cpu"`, whose GPU paths give the CPU's bytes; the adapter for `"gpu"`). A hit is exactly the
+bytes the cook would have written, so a second cook of an unchanged project cooks nothing and
+writes a byte-identical pack, and changing one texture cooks that texture and the assets that
+reach it -- its materials, the prefabs and scenes that use them -- and nothing else. Errors are
+never cached.
+
+```toml
+[cook]
+incremental = true             # the default
+shared_cache = "//build/ddc"   # optional: a directory shared with other machines
+```
+
+The cache is `target/ackee-cook-cache/ddc` in the project. A **shared cache** (a network drive,
+relative to the project or absolute) is read when the project's own misses and written after a
+cook, so a team's machines and its build machine cook each change once. `ackee cook` prints the
+hits and misses and the time taken; `--full` cooks everything.
+
+### Asset checks
+
+Before anything is cooked the asset database checks every reference (Phase 73a) and runs the
+rules `[assets]` sets (Phase 73e). References that cannot be followed -- a recorded id that is
+nowhere, an asset that moved, a path a rename left a redirect at -- fail the cook with the file
+and the line. The rules are warnings, or errors with `validation_errors = true`:
+
+```toml
+[assets]
+validation_errors = false
+texture_max_size = 8192     # the largest side of any texture; 0 for no limit
+lod_triangles = 100000      # a model with more triangles and no levels of detail is reported
+require_licence = true      # an asset that came from outside (a Library download) needs one
+
+[assets.texture_groups]     # limits by folder until Phase 75c's texture groups
+"ui" = 2048
+
+[assets.naming]
+lowercase = true
+no_spaces = true
+
+[assets.naming.patterns]    # by asset type, `*` for anything
+texture = "t_*"
+material = "*.material.ron"
+```
+
+Each finding names the asset and the fix (`ui/Big Icon.png: is 4096x4096, over the ui group's
+limit of 2048 -- export it at 2048 or less, or give ui/Big Icon.png.texture.ron max_size: (full:
+Some(2048))`). A texture whose `.texture.ron` already limits it is held to the limited size; a
+model marked virtual needs no levels of detail. The editor runs the same checks when a file is
+saved or changes on disk and lists them in the Problems panel; `ackee assets validate` runs them
+from the command line.
 
 ## How a packaged game loads
 

@@ -190,6 +190,29 @@ as it is everywhere else.
     Right-click between the tiles for **Import Files Here...**, **New Folder** or **New
     Material**; a material or a texture's menu also has **Assign to Selection**, and an
     imported model's has **Reimport** and **Open Source File**.
+  - **The asset database** (Phase 73) stands behind the browser: a registry of every file's
+    id, type, tags, licence, references and sizes, kept current by the editor's file watcher
+    (a look at the disk every two seconds, and after every file the editor writes). **Rename**
+    and moving are one undo step that takes the asset's side-cars with it, rewrites every
+    reference (a glTF's relative paths and the open scene in memory included), writes the
+    asset's id down and leaves a redirect at the old path; see
+    [Asset identity](importing.md#asset-identity-and-redirects). Ctrl+click (or Shift+click)
+    tiles to select several.
+  - The pickers beside the search narrow the folder to a **tag**, a **licence** (`none` for
+    assets without one) or show a **collection** instead of the folder. A collection is a
+    fixed list (**Add to Collection...** on a tile's menu) or a saved search (**Save Search as
+    Collection** between the tiles), kept in `collections.ron` beside `ackee.toml` so the team
+    shares them.
+  - A tile's menu also has the **Reference Viewer** (what refers to the asset on the left, what
+    it refers to on the right, soft references dimmed, as deep as asked; click an asset to
+    centre on it), the **Size Map** (the cooked bytes and video memory under an asset or a
+    level, each asset counted once under the first that brings it in, largest first, measured
+    by the last cook and estimated from the sources before one) and **Edit Tags, Licence or
+    Settings...**, which sets one property on every selected asset as one undo step: a tag
+    added or taken away, a licence, or a field of each texture's `.texture.ron` or each
+    model's `.model.ron`. Between the tiles: **Find Unused Assets** (nothing reaches them from
+    a scene, the project's `[game]` files, a graph, the project's code or a redirect) and
+    **Fix Redirects**.
 - **Preview:** the asset clicked in the content browser on its own (the inspector's
   **Preview** opens it beside the inspector). A model is orbited (drag, and the wheel to come
   closer) over the scene's sky or any `.hdr` in the project, **Lit**, **Unlit**, as a
@@ -214,7 +237,10 @@ as it is everywhere else.
   **Reimport** and **Dismiss**; the warnings of this session's imports and what a walk of the
   asset directory finds — an imported model no `LICENSES.md` names, a texture too large for a
   tier or not a multiple of four, a material naming a map that is not there — each a link to
-  its asset; and the latest errors the log has seen.
+  its asset; under **Asset rules**, what the asset database finds each time a file is saved or
+  changes on disk -- references that cannot be followed (a missing id, a redirected path) and
+  the project's [`[assets]` rules](packaging.md#asset-checks) -- each with its asset, line and
+  fix, a link to the asset; and the latest errors the log has seen.
 - **History:** the scene's undo steps, newest first, with undone steps above the current one.
   Click a step to undo or redo as far as it. Steps an attached
   [assistant](assistants.md) made carry its mark, and the menu bar shows when one is

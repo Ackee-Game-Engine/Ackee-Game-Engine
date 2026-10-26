@@ -1,4 +1,10 @@
 //! Sprites and particles: pipelines, and the per-frame vertex and instance data.
+//!
+//! Sprites (with tilemaps' tiles and 2D skeletons' meshes among them) draw with one of two
+//! pipelines. Without 2D lights, the plain one, exactly as it always has. With them
+//! (Phase 58c), the lit one: each light's visibility polygon is drawn into a layer of a mask
+//! texture first ([`Lights2dGpu`]), and the sprites' fragments add up the lights that reach
+//! them through those masks, softened, and as their normal maps face them.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -17,6 +23,49 @@ pub(crate) struct SpriteVertex {
     position: [f32; 3],
     uv: [f32; 2],
     color: [f32; 4],
+}
+
+/// A lit sprite's vertex (Phase 58c): a [`SpriteVertex`] and the sprite's axes in the world,
+/// for its normal map (zero without one).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct LitSpriteVertex {
+    position: [f32; 3],
+    uv: [f32; 2],
+    color: [f32; 4],
+    /// xy: the sprite's x axis in the world, zw: its y axis, both unit length and turned by
+    /// its flips.
+    axes: [f32; 4],
+}
+
+/// What [`build_sprites`] builds: the plain sprite vertex, or the lit one.
+pub(crate) trait SpriteCorner: Copy {
+    /// Whether the vertex carries a normal map's axes, and batches split by normal map.
+    const LIT: bool;
+    fn corner(position: [f32; 3], uv: [f32; 2], color: [f32; 4], axes: [f32; 4]) -> Self;
+}
+
+impl SpriteCorner for SpriteVertex {
+    const LIT: bool = false;
+    fn corner(position: [f32; 3], uv: [f32; 2], color: [f32; 4], _: [f32; 4]) -> Self {
+        Self {
+            position,
+            uv,
+            color,
+        }
+    }
+}
+
+impl SpriteCorner for LitSpriteVertex {
+    const LIT: bool = true;
+    fn corner(position: [f32; 3], uv: [f32; 2], color: [f32; 4], axes: [f32; 4]) -> Self {
+        Self {
+            position,
+            uv,
+            color,
+            axes,
+        }
+    }
 }
 
 #[repr(C)]
@@ -42,6 +91,8 @@ pub(crate) enum OverlayTexture {
 
 pub(crate) struct SpriteBatch {
     pub(crate) texture: OverlayTexture,
+    /// The normal map, for the lit pipeline (always `None` for the plain one).
+    pub(crate) normal: Option<Handle<GpuTexture>>,
     pub(crate) vertices: Range<u32>,
 }
 
@@ -80,6 +131,8 @@ pub(crate) struct Overlay {
     pub(crate) trail_additive_pipeline: wgpu::RenderPipeline,
     pub(crate) trail_buffer: wgpu::Buffer,
     trail_capacity: usize,
+    /// Sprites lit by 2D lights (Phase 58c).
+    pub(crate) lights_2d: Lights2dGpu,
 }
 
 impl Overlay {
@@ -261,6 +314,14 @@ impl Overlay {
             trail_layout(),
             additive,
         );
+        let lights_2d = Lights2dGpu::new(
+            device,
+            &shader,
+            &view_layout,
+            hdr_format,
+            depth_format,
+            cache,
+        );
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee overlay view"),
@@ -327,6 +388,7 @@ impl Overlay {
                 64 * size_of::<crate::trails::TrailSegment>(),
             ),
             trail_capacity: 64,
+            lights_2d,
         }
     }
 
@@ -451,23 +513,96 @@ fn buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
     })
 }
 
-/// World-space vertices for sprites, sorted by layer and then back to front along Z, and
-/// batched by texture, into `vertices` (cleared first, so a frame reuses the last one's
-/// memory). With 2D lighting, each vertex's colour is multiplied by the light reaching it.
-pub(crate) fn build_sprites(
+/// A sprite's or a mesh's axes in the world for its normal map, turned by its flips; zero
+/// without a normal map or for the plain pipeline.
+fn axes<V: SpriteCorner>(matrix: &Mat4, mapped: bool, flip: [bool; 2]) -> [f32; 4] {
+    if !V::LIT || !mapped {
+        return [0.0; 4];
+    }
+    let sign = |flipped: bool| if flipped { -1.0 } else { 1.0 };
+    let x = matrix.x_axis.truncate().truncate().normalize_or_zero() * sign(flip[0]);
+    let y = matrix.y_axis.truncate().truncate().normalize_or_zero() * sign(flip[1]);
+    [x.x, x.y, y.x, y.y]
+}
+
+/// Adds a run of vertices to the last batch when it draws with the same textures, or starts a
+/// batch.
+fn batch(
+    batches: &mut Vec<SpriteBatch>,
+    texture: OverlayTexture,
+    normal: Option<Handle<GpuTexture>>,
+    vertices: Range<u32>,
+) {
+    match batches.last_mut() {
+        Some(batch) if batch.texture == texture && batch.normal == normal => {
+            batch.vertices.end = vertices.end
+        }
+        _ => batches.push(SpriteBatch {
+            texture,
+            normal,
+            vertices,
+        }),
+    }
+}
+
+/// A mesh's triangles, placed by its matrix, as vertices.
+fn push_mesh<V: SpriteCorner>(
+    matrix: &Mat4,
+    mesh: &crate::two_d::SpriteMesh,
+    vertices: &mut Vec<V>,
+    batches: &mut Vec<SpriteBatch>,
+) {
+    let axes = axes::<V>(matrix, mesh.normal_map.is_some(), [false; 2]);
+    let start = vertices.len() as u32;
+    for &index in &mesh.indices {
+        let (Some(&[x, y]), Some(&uv)) = (
+            mesh.positions.get(index as usize),
+            mesh.uvs.get(index as usize),
+        ) else {
+            continue;
+        };
+        let position = matrix.transform_point3(Vec3::new(x, y, 0.0));
+        vertices.push(V::corner(position.to_array(), uv, mesh.color, axes));
+    }
+    let texture = mesh
+        .texture
+        .map_or(OverlayTexture::White, OverlayTexture::Texture);
+    let normal = if V::LIT { mesh.normal_map } else { None };
+    batch(batches, texture, normal, start..vertices.len() as u32);
+}
+
+/// World-space vertices for sprites and sprite meshes (2D skeletons' mesh slots), sorted by
+/// layer and then back to front along Z (a mesh before a sprite it ties with), and batched by
+/// texture -- and, lit, by normal map -- into `vertices` (cleared first, so a frame reuses the
+/// last one's memory). Without meshes, the plain vertices are what they always were.
+pub(crate) fn build_sprites<V: SpriteCorner>(
     sprites: &mut [(Mat4, Sprite)],
-    lighting: Option<&crate::two_d::Lighting2d>,
-    vertices: &mut Vec<SpriteVertex>,
+    meshes: &mut [(Mat4, crate::two_d::SpriteMesh)],
+    vertices: &mut Vec<V>,
 ) -> Vec<SpriteBatch> {
     sprites.sort_by(|a, b| {
         a.1.layer
             .cmp(&b.1.layer)
             .then(a.0.w_axis.z.total_cmp(&b.0.w_axis.z))
     });
+    meshes.sort_by(|a, b| {
+        a.1.layer
+            .cmp(&b.1.layer)
+            .then(a.0.w_axis.z.total_cmp(&b.0.w_axis.z))
+    });
     vertices.clear();
-    vertices.reserve(sprites.len() * 6);
+    vertices.reserve(sprites.len() * 6 + meshes.iter().map(|m| m.1.indices.len()).sum::<usize>());
     let mut batches: Vec<SpriteBatch> = Vec::new();
+    let mut meshes = meshes.iter().peekable();
     for (matrix, sprite) in sprites.iter() {
+        while let Some((m, mesh)) = meshes.next_if(|(m, mesh)| {
+            mesh.layer
+                .cmp(&sprite.layer)
+                .then(m.w_axis.z.total_cmp(&matrix.w_axis.z))
+                .is_le()
+        }) {
+            push_mesh(m, mesh, vertices, &mut batches);
+        }
         let [w, h] = sprite.size;
         let [ax, ay] = sprite.anchor;
         let (x0, x1) = (-ax * w, (1.0 - ax) * w);
@@ -487,25 +622,14 @@ pub(crate) fn build_sprites(
             (x0, y1, u0, v0),
         ];
         // Each corner once, then the two triangles from them.
+        let axes = axes::<V>(
+            matrix,
+            sprite.normal_map.is_some(),
+            [sprite.flip_x, sprite.flip_y],
+        );
         let corners = corners.map(|(x, y, u, v)| {
             let position = matrix.transform_point3(Vec3::new(x, y, 0.0));
-            let color = match lighting {
-                Some(lighting) => {
-                    let light = lighting.at([position.x, position.y]);
-                    [
-                        sprite.color[0] * light[0],
-                        sprite.color[1] * light[1],
-                        sprite.color[2] * light[2],
-                        sprite.color[3],
-                    ]
-                }
-                None => sprite.color,
-            };
-            SpriteVertex {
-                position: position.to_array(),
-                uv: [u, v],
-                color,
-            }
+            V::corner(position.to_array(), [u, v], sprite.color, axes)
         });
         let start = vertices.len() as u32;
         for i in [0, 1, 2, 0, 2, 3] {
@@ -514,15 +638,460 @@ pub(crate) fn build_sprites(
         let texture = sprite
             .texture
             .map_or(OverlayTexture::White, OverlayTexture::Texture);
-        match batches.last_mut() {
-            Some(batch) if batch.texture == texture => batch.vertices.end = vertices.len() as u32,
-            _ => batches.push(SpriteBatch {
-                texture,
-                vertices: start..vertices.len() as u32,
-            }),
-        }
+        let normal = if V::LIT { sprite.normal_map } else { None };
+        batch(&mut batches, texture, normal, start..vertices.len() as u32);
+    }
+    for (m, mesh) in meshes {
+        push_mesh(m, mesh, vertices, &mut batches);
     }
     batches
+}
+
+// ----- 2D lights per pixel (Phase 58c) -------------------------------------------------------
+
+/// The most 2D lights a frame shades with; past it, the ones nearest the camera.
+pub(crate) const MAX_LIGHTS_2D: usize = 16;
+/// Texels a side of each light's mask, which spans the light's radius each way.
+pub(crate) const MASK_SIZE: u32 = 512;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+struct Light2dUniform {
+    /// x, y, radius, intensity.
+    origin: [f32; 4],
+    /// Linear RGB, height.
+    color: [f32; 4],
+    /// The mask's layer (-1 without shadows), the soft edge's width at the radius.
+    shadow: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Lights2dUniform {
+    /// The ambient, and how many lights.
+    ambient: [f32; 4],
+    lights: [Light2dUniform; MAX_LIGHTS_2D],
+}
+
+/// The lit sprite pipeline, the light masks and what the shader reads of the lights.
+pub(crate) struct Lights2dGpu {
+    pub(crate) pipeline: wgpu::RenderPipeline,
+    mask_pipeline: wgpu::RenderPipeline,
+    /// Group 1 of the lit pipeline: the colour texture, the sampler and the normal map.
+    material_layout: wgpu::BindGroupLayout,
+    lights_layout: wgpu::BindGroupLayout,
+    uniform: wgpu::Buffer,
+    masks: wgpu::Texture,
+    mask_views: Vec<wgpu::TextureView>,
+    mask_sampler: wgpu::Sampler,
+    /// Group 2: the lights, their masks and the masks' sampler.
+    pub(crate) lights_group: wgpu::BindGroup,
+    mask_vertices: wgpu::Buffer,
+    mask_capacity: usize,
+    /// Each mask layer's triangles in `mask_vertices`.
+    mask_draws: Vec<Range<u32>>,
+    pub(crate) vertex_buffer: wgpu::Buffer,
+    capacity: usize,
+    /// The last frame's lit vertices, kept so the next frame builds into the same memory.
+    pub(crate) vertices: Vec<LitSpriteVertex>,
+}
+
+fn mask_texture(device: &wgpu::Device, layers: u32) -> (wgpu::Texture, Vec<wgpu::TextureView>) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ackee 2D light masks"),
+        size: wgpu::Extent3d {
+            width: MASK_SIZE,
+            height: MASK_SIZE,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let views = (0..layers)
+        .map(|layer| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("ackee 2D light mask layer"),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    (texture, views)
+}
+
+impl Lights2dGpu {
+    fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        view_layout: &wgpu::BindGroupLayout,
+        hdr_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        let texture_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee lit sprite material layout"),
+            entries: &[texture_entry(0), sampler_entry(1), texture_entry(2)],
+        });
+        let lights_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ackee 2D lights layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                sampler_entry(2),
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee lit sprite layout"),
+            bind_group_layouts: &[
+                Some(view_layout),
+                Some(&material_layout),
+                Some(&lights_layout),
+            ],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee lit sprite pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_sprite_lit"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<LitSpriteVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_sprite_lit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: hdr_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        });
+        let mask_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ackee 2D light mask layout"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let mask_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ackee 2D light mask pipeline"),
+            layout: Some(&mask_layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_light_mask"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<[f32; 2]>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_light_mask"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ackee 2D lights"),
+            size: size_of::<Lights2dUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ackee 2D light mask sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let (masks, mask_views) = mask_texture(device, 1);
+        let lights_group = Self::group(device, &lights_layout, &uniform, &masks, &mask_sampler);
+        Self {
+            pipeline,
+            mask_pipeline,
+            material_layout,
+            lights_layout,
+            uniform,
+            masks,
+            mask_views,
+            mask_sampler,
+            lights_group,
+            mask_vertices: buffer(device, "ackee 2D light mask triangles", 256 * 8),
+            mask_capacity: 256,
+            mask_draws: Vec::new(),
+            vertex_buffer: buffer(
+                device,
+                "ackee lit sprite vertices",
+                256 * size_of::<LitSpriteVertex>(),
+            ),
+            capacity: 256,
+            vertices: Vec::new(),
+        }
+    }
+
+    fn group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+        masks: &wgpu::Texture,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        let view = masks.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("ackee 2D light masks"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee 2D lights"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// Group 1 for a lit batch: its texture, the sampler, and its normal map (its own texture
+    /// again without one: a sprite without a normal map has no axes, and the shader does not
+    /// use what it samples there).
+    pub(crate) fn material(
+        &self,
+        device: &wgpu::Device,
+        color: &wgpu::TextureView,
+        normal: Option<&wgpu::TextureView>,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ackee lit sprite material"),
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(color),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(normal.unwrap_or(color)),
+                },
+            ],
+        })
+    }
+
+    /// The frame's lights into the uniform, each shadowed light's mask polygon into the mask
+    /// triangles, and the lit vertices `build_sprites` built into the vertex buffer. With more
+    /// lights than [`MAX_LIGHTS_2D`], the ones nearest `camera` (in the plane).
+    pub(crate) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lighting: &crate::two_d::Lighting2d,
+        camera: [f32; 2],
+    ) {
+        let mut lights: Vec<&([f32; 2], crate::two_d::Light2d)> = lighting
+            .lights
+            .iter()
+            .filter(|(_, l)| l.radius > 0.0)
+            .collect();
+        if lights.len() > MAX_LIGHTS_2D {
+            let distance = |at: [f32; 2]| (at[0] - camera[0]).powi(2) + (at[1] - camera[1]).powi(2);
+            lights.sort_by(|a, b| distance(a.0).total_cmp(&distance(b.0)));
+            lights.truncate(MAX_LIGHTS_2D);
+        }
+        let shadowed = lights.iter().filter(|(_, l)| l.shadows).count() as u32;
+        if shadowed > self.mask_views.len() as u32 {
+            let layers = shadowed.next_power_of_two().min(MAX_LIGHTS_2D as u32);
+            (self.masks, self.mask_views) = mask_texture(device, layers);
+            self.lights_group = Self::group(
+                device,
+                &self.lights_layout,
+                &self.uniform,
+                &self.masks,
+                &self.mask_sampler,
+            );
+        }
+        let mut uniform = Lights2dUniform {
+            ambient: [
+                lighting.ambient[0],
+                lighting.ambient[1],
+                lighting.ambient[2],
+                lights.len() as f32,
+            ],
+            lights: [Light2dUniform::default(); MAX_LIGHTS_2D],
+        };
+        let mut triangles: Vec<[f32; 2]> = Vec::new();
+        self.mask_draws.clear();
+        for (slot, (origin, light)) in uniform.lights.iter_mut().zip(&lights) {
+            let layer = match light.shadows {
+                true => {
+                    let first = triangles.len() as u32;
+                    let polygon = ackee_2d::light::mask_polygon(
+                        *origin,
+                        light.radius,
+                        light.penetration,
+                        &lighting.occluders,
+                    );
+                    // A fan from the light, in the mask's own space: the light at its centre
+                    // and its radius at its edges.
+                    let local = |p: [f32; 2]| {
+                        [
+                            (p[0] - origin[0]) / light.radius,
+                            (p[1] - origin[1]) / light.radius,
+                        ]
+                    };
+                    for i in 0..polygon.len() {
+                        let next = polygon[(i + 1) % polygon.len()];
+                        triangles.extend([[0.0, 0.0], local(polygon[i]), local(next)]);
+                    }
+                    self.mask_draws.push(first..triangles.len() as u32);
+                    (self.mask_draws.len() - 1) as f32
+                }
+                false => -1.0,
+            };
+            *slot = Light2dUniform {
+                origin: [origin[0], origin[1], light.radius, light.intensity],
+                color: [light.color[0], light.color[1], light.color[2], light.height],
+                shadow: [layer, light.softness.max(0.0), 0.0, 0.0],
+            };
+        }
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        if triangles.len() > self.mask_capacity {
+            self.mask_capacity = triangles.len().next_power_of_two();
+            self.mask_vertices = buffer(
+                device,
+                "ackee 2D light mask triangles",
+                self.mask_capacity * size_of::<[f32; 2]>(),
+            );
+        }
+        if !triangles.is_empty() {
+            queue.write_buffer(&self.mask_vertices, 0, bytemuck::cast_slice(&triangles));
+        }
+        if self.vertices.len() > self.capacity {
+            self.capacity = self.vertices.len().next_power_of_two();
+            self.vertex_buffer = buffer(
+                device,
+                "ackee lit sprite vertices",
+                self.capacity * size_of::<LitSpriteVertex>(),
+            );
+        }
+        if !self.vertices.is_empty() {
+            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&self.vertices));
+        }
+    }
+
+    /// Draws each shadowed light's mask into its layer, cleared first.
+    pub(crate) fn encode_masks(&self, encoder: &mut wgpu::CommandEncoder) {
+        for (layer, triangles) in self.mask_draws.iter().enumerate() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ackee 2D light mask"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.mask_views[layer],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if !triangles.is_empty() {
+                pass.set_pipeline(&self.mask_pipeline);
+                pass.set_vertex_buffer(0, self.mask_vertices.slice(..));
+                pass.draw(triangles.clone(), 0..1);
+            }
+        }
+    }
 }
 
 /// The emitters that have particles, blended ones back to front from the camera, then additive
@@ -688,8 +1257,8 @@ mod tests {
                 },
             ),
         ];
-        let mut vertices = Vec::new();
-        let batches = build_sprites(&mut sprites, None, &mut vertices);
+        let mut vertices: Vec<SpriteVertex> = Vec::new();
+        let batches = build_sprites(&mut sprites, &mut [], &mut vertices);
         assert_eq!(vertices.len(), 24);
         assert_eq!(sprites[0].1.layer, -1);
         assert_eq!(sprites[1].0.w_axis.z, -5.0, "same layer: far (low z) first");
@@ -725,8 +1294,8 @@ mod tests {
             uv_rect: [0.1, 0.2, 0.4, 0.9],
             ..Default::default()
         };
-        let mut vertices = Vec::new();
-        build_sprites(&mut [(matrix, sprite)], None, &mut vertices);
+        let mut vertices: Vec<SpriteVertex> = Vec::new();
+        build_sprites(&mut [(matrix, sprite)], &mut [], &mut vertices);
         // Each vertex transformed on its own, as the triangles list them.
         let ([w, h], [ax, ay]) = (sprite.size, sprite.anchor);
         let (x0, x1, y0, y1) = (-ax * w, (1.0 - ax) * w, -ay * h, (1.0 - ay) * h);
@@ -741,9 +1310,77 @@ mod tests {
         let got: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
         assert_eq!(got, expected);
         let memory = vertices.as_ptr();
-        let batches = build_sprites(&mut [(matrix, sprite)], None, &mut vertices);
+        let batches = build_sprites(&mut [(matrix, sprite)], &mut [], &mut vertices);
         assert_eq!((vertices.len(), batches.len()), (6, 1), "cleared first");
         assert_eq!(vertices.as_ptr(), memory, "the same memory");
+    }
+
+    #[test]
+    fn meshes_sort_among_the_sprites_and_lit_vertices_carry_the_axes() {
+        let tex = Handle::from_raw_parts(3, 1);
+        let normal = Handle::from_raw_parts(4, 1);
+        let mut sprites = vec![
+            (
+                Mat4::IDENTITY,
+                Sprite {
+                    layer: 0,
+                    ..Default::default()
+                },
+            ),
+            (
+                Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                Sprite {
+                    layer: 2,
+                    texture: Some(tex),
+                    normal_map: Some(normal),
+                    flip_x: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let mesh = crate::two_d::SpriteMesh {
+            texture: Some(tex),
+            color: [1.0; 4],
+            layer: 1,
+            positions: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let mut meshes = vec![(Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)), mesh)];
+        // Plain: the mesh between the two sprites, and normal maps play no part.
+        let mut plain: Vec<SpriteVertex> = Vec::new();
+        let batches = build_sprites(&mut sprites, &mut meshes, &mut plain);
+        assert_eq!(plain.len(), 6 + 3 + 6);
+        assert_eq!(plain[6].position, [5.0, 0.0, 0.0]);
+        assert_eq!(plain[7].uv, [1.0, 1.0]);
+        let runs: Vec<(OverlayTexture, Option<Handle<GpuTexture>>, Range<u32>)> = batches
+            .iter()
+            .map(|b| (b.texture, b.normal, b.vertices.clone()))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (OverlayTexture::White, None, 0..6),
+                (OverlayTexture::Texture(tex), None, 6..15),
+            ]
+        );
+        // Lit: the normal-mapped sprite splits from the mesh, and its axes are its turned,
+        // flipped x and y.
+        let mut lit: Vec<LitSpriteVertex> = Vec::new();
+        let batches = build_sprites(&mut sprites, &mut meshes, &mut lit);
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[2].normal, Some(normal));
+        assert_eq!(lit[0].axes, [0.0; 4], "no normal map, no axes");
+        let a = lit[9].axes;
+        assert!(
+            (a[0] - 0.0).abs() < 1e-6 && (a[1] + 1.0).abs() < 1e-6,
+            "{a:?}"
+        );
+        assert!(
+            (a[2] + 1.0).abs() < 1e-6 && (a[3] - 0.0).abs() < 1e-6,
+            "{a:?}"
+        );
     }
 
     #[test]

@@ -825,6 +825,9 @@ pub struct SpriteAnimator {
     time: f32,
     /// The frame shown.
     pub frame: u32,
+    /// The sheet's region of its texture: the whole of it, or its region of an atlas page
+    /// (Phase 58d).
+    region: [f32; 4],
 }
 
 impl Component for SpriteAnimator {}
@@ -837,7 +840,14 @@ impl SpriteAnimator {
             current: None,
             time: 0.0,
             frame,
+            region: [0.0, 0.0, 1.0, 1.0],
         }
+    }
+
+    /// The same, its sheet drawn from `region` of its texture (an atlas page's).
+    pub fn with_region(mut self, region: [f32; 4]) -> Self {
+        self.region = region;
+        self
     }
 
     /// Starts an animation by name (restarting only if it isn't already playing).
@@ -878,9 +888,10 @@ impl SpriteAnimator {
             };
     }
 
-    /// The texture region of the current frame.
+    /// The texture region of the current frame. The whole texture as the region gives the
+    /// frame's own rectangle, bit for bit.
     pub fn uv_rect(&self) -> [f32; 4] {
-        frame_uv(self.sheet, self.frame)
+        ackee_2d::atlas::map_uv(self.region, frame_uv(self.sheet, self.frame))
     }
 }
 

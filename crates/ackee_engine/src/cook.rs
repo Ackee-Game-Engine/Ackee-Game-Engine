@@ -50,6 +50,11 @@
 //!   pack with everything else the character names.
 //! - Character meshes are quantized and animation keys reduced as `[cook]` says
 //!   ([`CookOptions::quantize_meshes`] and [`CookOptions::compress_animations`]).
+//! - Sprite atlases (`*.atlas.ron`, Phase 58d) are packed: the images of a folder, or the
+//!   images a scene's sprites, tilemaps and 2D skeletons draw, go onto pages
+//!   (`<atlas>.<n>.png`) with padding and extruded edges, and [`ackee_2d::atlas::INDEX_NAME`]
+//!   says where each went. The packed images themselves are left out of the pack (unless a
+//!   material samples one), and the engine draws a sprite that names one from its page.
 //! - `saves/`, hidden files, `*.creator.ron` recipes, the files models were imported from
 //!   (the `import.source` a `<model>.model.ron` names) and unknown file types are left out.
 //!
@@ -146,6 +151,10 @@ pub enum CookKind {
     Strings,
     /// A tile set (`*.tileset.ron`, Phase 58a), checked and stored as it is.
     TileSet,
+    /// A sprite atlas (`*.atlas.ron`, Phase 58d), and the index of where its sprites went.
+    SpriteAtlas,
+    /// One page of a sprite atlas (`<atlas>.<n>.png`), packed by the cook.
+    AtlasPage,
     /// A fracture asset (`*.fracture.ron`, Phase 62a), stored with the geometry collection its
     /// mesh breaks into (`<asset>.collection`).
     Fracture,
@@ -219,6 +228,8 @@ impl CookKind {
         match self {
             Self::Strings => "strings",
             Self::TileSet => "tile set",
+            Self::SpriteAtlas => "sprite atlas",
+            Self::AtlasPage => "atlas page",
             Self::Fracture => "fracture",
             Self::Vat => "vertex animation",
             Self::Flare => "lens flare",
@@ -394,6 +405,20 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
 
     let entities = referenced_entities(options, &names);
     let usages = texture_usages(&entities, &names, root);
+    let atlases = sprite_atlases(root, &names, &entities)?;
+    // A packed image is drawn from its page; one a material samples is cooked as well.
+    files.retain(|(name, _)| {
+        let sampled = usages
+            .get(name)
+            .is_some_and(|usage| usage.color || usage.normal || usage.data);
+        let packed = atlases.index.sprites.contains_key(name) && !sampled;
+        if packed {
+            report
+                .skipped
+                .push((name.clone(), "packed into a sprite atlas"));
+        }
+        !packed
+    });
     let hulls = hull_models(&entities, root);
     let geometry = virtual_models(&entities, &names, root)?;
     let exposure = sky_exposure_maps(options, &names)?;
@@ -407,6 +432,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         geometry: &geometry,
         exposure: &exposure,
         navigation: &navigation,
+        atlases: &atlases,
         scene_name: &scene_name,
         input_name: &input_name,
     };
@@ -437,6 +463,21 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
         }
     }
+    if !atlases.index.sprites.is_empty() {
+        let data = atlases.index.to_ron().into_bytes();
+        report.files.push(CookedFile {
+            name: ackee_2d::atlas::INDEX_NAME.to_owned(),
+            kind: CookKind::SpriteAtlas,
+            source_size: 0,
+            cooked_size: data.len() as u64,
+            meshlets: 0,
+            meshlet_triangles: 0,
+            clusters: 0,
+            dag_levels: 0,
+        });
+        pack.add(ackee_2d::atlas::INDEX_NAME, data, true)
+            .map_err(|e| format!("cannot add `{}`: {e}", ackee_2d::atlas::INDEX_NAME))?;
+    }
     report.warnings.extend(untranslated(root));
     Ok((pack, report))
 }
@@ -455,6 +496,8 @@ struct CookContext<'a> {
     exposure: &'a [(String, Vec<u8>)],
     /// Baked navigation, by the pack name of the scene it belongs to.
     navigation: &'a [(String, Vec<u8>)],
+    /// Packed sprite atlases.
+    atlases: &'a SpriteAtlases,
     scene_name: &'a Option<String>,
     input_name: &'a Option<String>,
 }
@@ -940,6 +983,30 @@ fn cook_one(
             let text = utf8(name, &bytes)?;
             ackee_scene::character::ClothSidecar::parse(text, path).map_err(|e| e.to_string())?;
             (CookKind::CharacterSidecar, bytes, true)
+        }
+        "ron" if name.ends_with(ackee_2d::atlas::ATLAS_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_2d::atlas::AtlasDesc::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            if let Some((_, pages)) = context
+                .atlases
+                .pages
+                .iter()
+                .find(|(atlas, _)| atlas == name)
+            {
+                // Before the atlas, as the hull goes before its model.
+                for (page, data) in pages {
+                    out.push(CookedEntry {
+                        name: page.clone(),
+                        kind: CookKind::AtlasPage,
+                        source_size: 0,
+                        data: data.clone(),
+                        compress: false,
+                        meshlets: (0, 0),
+                        clusters: (0, 0),
+                    });
+                }
+            }
+            (CookKind::SpriteAtlas, bytes, true)
         }
         "ron" if name.ends_with(TEXTURE_SETTINGS_SUFFIX) => {
             let text = utf8(name, &bytes)?;
@@ -2083,6 +2150,186 @@ fn table_assets(table: &ackee_gameplay::tables::DataTable) -> Vec<Cow<'_, str>> 
             _ => None,
         })
         .collect()
+}
+
+/// A packed atlas page: its pack name and its PNG bytes.
+type AtlasPage = (String, Vec<u8>);
+
+/// The sprite atlases of an asset set: each atlas file's pages as PNG bytes, by pack name,
+/// and the index of where every packed image went.
+#[derive(Debug, Default)]
+struct SpriteAtlases {
+    /// Each atlas file's pages: (atlas, [(page, PNG bytes)]).
+    pages: Vec<(String, Vec<AtlasPage>)>,
+    index: ackee_2d::atlas::AtlasIndex,
+}
+
+/// Packs every `*.atlas.ron` of the asset set. An image is packed once: the first atlas (by
+/// name) to ask for it has it, and a later one that asks again is an error, since a sprite
+/// can be drawn from one page only. Images drawn other than as sprites stay loose (see
+/// [`loose_images`]).
+fn sprite_atlases(
+    root: &Path,
+    names: &[String],
+    entities: &[EntityDesc],
+) -> Result<SpriteAtlases, String> {
+    use ackee_2d::atlas::{AtlasDesc, AtlasSource, SpriteImage};
+    let mut out = SpriteAtlases::default();
+    let loose = loose_images(root, entities);
+    for atlas in names
+        .iter()
+        .filter(|n| n.ends_with(ackee_2d::atlas::ATLAS_SUFFIX))
+    {
+        let text = std::fs::read_to_string(root.join(atlas))
+            .map_err(|e| format!("cannot read `{atlas}`: {e}"))?;
+        let desc = AtlasDesc::parse(&text).map_err(|e| format!("`{atlas}`: {e}"))?;
+        let mut images: Vec<String> = match &desc.source {
+            AtlasSource::Folder { recursive } => {
+                let folder = atlas.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let prefix = if folder.is_empty() {
+                    String::new()
+                } else {
+                    format!("{folder}/")
+                };
+                names
+                    .iter()
+                    .filter(|n| {
+                        n.to_ascii_lowercase().ends_with(".png")
+                            && n.starts_with(&prefix)
+                            && (*recursive || !n[prefix.len()..].contains('/'))
+                    })
+                    .cloned()
+                    .collect()
+            }
+            AtlasSource::Scene(scene) => scene_sprite_images(root, scene)
+                .map_err(|e| format!("`{atlas}`: {e}"))?
+                .into_iter()
+                .filter(|image| names.contains(image))
+                .collect(),
+        };
+        images.retain(|image| !desc.exclude.contains(image) && !loose.contains(image));
+        images.sort();
+        images.dedup();
+        if let Some(twice) = images.iter().find(|i| out.index.sprites.contains_key(*i)) {
+            return Err(format!(
+                "`{atlas}` packs `{twice}`, which another atlas already packs"
+            ));
+        }
+        let mut sprites = Vec::with_capacity(images.len());
+        for image in &images {
+            let data = ackee_asset::load_image(root.join(image))
+                .map_err(|e| format!("`{atlas}` cannot read `{image}`: {e}"))?;
+            sprites.push(SpriteImage {
+                name: image.clone(),
+                width: data.width,
+                height: data.height,
+                rgba8: data.rgba8,
+            });
+        }
+        if sprites.is_empty() {
+            out.pages.push((atlas.clone(), Vec::new()));
+            continue;
+        }
+        let packed = ackee_2d::atlas::pack(&sprites, desc.settings())
+            .map_err(|e| format!("`{atlas}`: {e}"))?;
+        let mut pages = Vec::with_capacity(packed.pages.len());
+        for (page, ([width, height], rgba8)) in packed.pages.iter().enumerate() {
+            let image = ackee_asset::ImageData {
+                width: *width,
+                height: *height,
+                rgba8: rgba8.clone(),
+            };
+            let bytes = image
+                .encode_png()
+                .map_err(|e| format!("`{atlas}`: page {page}: {e}"))?;
+            pages.push((ackee_2d::atlas::page_name(atlas, page as u32), bytes));
+        }
+        out.index.add(atlas, &packed);
+        out.pages.push((atlas.clone(), pages));
+    }
+    Ok(out)
+}
+
+/// The images an atlas leaves loose, by pack name: particles' and trails' (which do not draw
+/// from atlases), and the images of the sprites and tile sets that have normal maps with the
+/// normal maps (Phase 58c: the two images share one set of UVs).
+fn loose_images(root: &Path, entities: &[EntityDesc]) -> HashSet<String> {
+    let mut images = HashSet::new();
+    let mut add = |path: &Path| {
+        if let Ok(name) = pack_name(root, path) {
+            images.insert(name);
+        }
+    };
+    for entity in entities {
+        entity.visit(&mut |e| {
+            for texture in [
+                e.particles.as_ref().and_then(|p| p.texture.as_ref()),
+                e.trail.as_ref().and_then(|t| t.texture.as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                add(Path::new(texture));
+            }
+            if let Some(sprite) = &e.sprite
+                && let Some(normal) = &sprite.normal_map
+            {
+                add(Path::new(normal));
+                if let Some(texture) = &sprite.texture {
+                    add(Path::new(texture));
+                }
+            }
+            if let Some(map) = &e.tilemap
+                && let Ok(text) = std::fs::read_to_string(root.join(&map.tileset))
+                && let Ok(set) = ackee_2d::tileset::TileSet::parse(&text)
+                && let Some(normal) = &set.normal_sheet
+            {
+                let dir = Path::new(&map.tileset).parent().unwrap_or(Path::new(""));
+                add(&dir.join(&set.sheet));
+                add(&dir.join(normal));
+            }
+        });
+    }
+    images
+}
+
+/// The images a scene draws as sprites, by pack name: its and its prefabs' sprites, its
+/// tilemaps' sheets and its 2D skeletons' slot images.
+fn scene_sprite_images(root: &Path, scene: &str) -> Result<Vec<String>, String> {
+    let path = root.join(scene);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read `{scene}`: {e}"))?;
+    let file = SceneFile::parse(&text, &path)
+        .and_then(|s| s.resolve_prefabs(root))
+        .map_err(|e| format!("`{scene}`: {e}"))?;
+    let mut images = Vec::new();
+    let mut add = |path: &Path| {
+        if let Ok(name) = pack_name(root, path) {
+            images.push(name);
+        }
+    };
+    for entity in &file.entities {
+        entity.visit(&mut |e| {
+            if let Some(texture) = e.sprite.as_ref().and_then(|s| s.texture.as_ref()) {
+                add(Path::new(texture));
+            }
+            if let Some(map) = &e.tilemap
+                && let Ok(text) = std::fs::read_to_string(root.join(&map.tileset))
+                && let Ok(set) = ackee_2d::tileset::TileSet::parse(&text)
+            {
+                let dir = Path::new(&map.tileset).parent().unwrap_or(Path::new(""));
+                add(&dir.join(&set.sheet));
+            }
+            if let Some(skeleton) = &e.skeleton_2d
+                && let Ok(json) = std::fs::read_to_string(root.join(&skeleton.file))
+                && let Ok(parsed) = ackee_2d::skeleton::Skeleton::from_dragonbones(&json)
+            {
+                for image in parsed.slots.iter().filter_map(|s| s.image.as_ref()) {
+                    add(&Path::new(&skeleton.images).join(format!("{image}.png")));
+                }
+            }
+        });
+    }
+    Ok(images)
 }
 
 #[cfg(test)]

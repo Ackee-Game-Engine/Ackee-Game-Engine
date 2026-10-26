@@ -2050,6 +2050,12 @@ impl Audio {
     }
 
     /// A bus's volume and filters with every snapshot applied, in name order.
+    /// Whether a sound at `path` will stream rather than be decoded whole: marked by a
+    /// side-car, or larger than `[audio] stream_over_kb` (Phase 39b).
+    pub fn will_stream(&self, path: &Path) -> bool {
+        ackee_vfs::size(path).is_ok_and(|size| wants_stream(path, size, self.stream_over))
+    }
+
     /// Gives a positional sound a shape (Phase 83c): heard from its nearest surface, or as a
     /// cone. A report line, since it changes what the sound sounds like.
     pub fn set_shape(&mut self, handle: SoundHandle, shape: SourceShape) {
@@ -3744,20 +3750,70 @@ fn source(
 }
 
 /// A file from the virtual file system as symphonia reads one: in pieces, seeking as it needs.
+/// A primed stream's first bytes come from memory ([`prime_stream`], Phase 83b), the rest from
+/// the file.
 #[cfg(not(target_arch = "wasm32"))]
-struct VfsMedia(ackee_vfs::Reader);
+struct VfsMedia {
+    reader: ackee_vfs::Reader,
+    prefix: Option<Arc<Vec<u8>>>,
+    /// Where symphonia is, and where the reader is (it is moved only when read past the
+    /// prefix).
+    position: u64,
+    reader_at: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl VfsMedia {
+    fn new(reader: ackee_vfs::Reader, prefix: Option<Arc<Vec<u8>>>) -> Self {
+        Self {
+            reader,
+            prefix,
+            position: 0,
+            reader_at: 0,
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl std::io::Read for VfsMedia {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        std::io::Read::read(&mut self.0, buf)
+        if let Some(prefix) = &self.prefix
+            && (self.position as usize) < prefix.len()
+        {
+            let from = &prefix[self.position as usize..];
+            let n = from.len().min(buf.len());
+            buf[..n].copy_from_slice(&from[..n]);
+            self.position += n as u64;
+            return Ok(n);
+        }
+        if self.reader_at != self.position {
+            self.reader_at =
+                std::io::Seek::seek(&mut self.reader, std::io::SeekFrom::Start(self.position))?;
+        }
+        let n = std::io::Read::read(&mut self.reader, buf)?;
+        self.position += n as u64;
+        self.reader_at = self.position;
+        Ok(n)
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl std::io::Seek for VfsMedia {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        std::io::Seek::seek(&mut self.0, pos)
+        let len = self.reader.len() as i128;
+        let target = match pos {
+            std::io::SeekFrom::Start(at) => i128::from(at),
+            std::io::SeekFrom::End(delta) => len + i128::from(delta),
+            std::io::SeekFrom::Current(delta) => i128::from(self.position) + i128::from(delta),
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a seek before the start",
+            ));
+        }
+        self.position = target as u64;
+        Ok(self.position)
     }
 }
 
@@ -3768,7 +3824,7 @@ impl symphonia_core::io::MediaSource for VfsMedia {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        Some(self.0.len())
+        Some(self.reader.len())
     }
 }
 
@@ -3776,11 +3832,67 @@ impl symphonia_core::io::MediaSource for VfsMedia {
 /// buffer ahead of where it plays, and the file is read a piece at a time as it does, so a
 /// track of any length holds a fixed amount of memory. (A pack entry stored compressed can
 /// only be read whole; the cook stores sounds marked to stream as they are, see
-/// [`stream_marker`].)
+/// [`stream_marker`].) A primed stream reads its first bytes from memory.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_streaming(path: &Path) -> Result<StreamingSoundData<FromFileError>, String> {
     let reader = ackee_vfs::open(path).map_err(|e| e.to_string())?;
-    StreamingSoundData::from_media_source(VfsMedia(reader)).map_err(|e| e.to_string())
+    let prefix = primed().lock().ok().and_then(|p| p.get(path).cloned());
+    StreamingSoundData::from_media_source(VfsMedia::new(reader, prefix)).map_err(|e| e.to_string())
+}
+
+/// The streams primed so far, by path.
+#[cfg(not(target_arch = "wasm32"))]
+fn primed() -> &'static std::sync::Mutex<HashMap<PathBuf, Arc<Vec<u8>>>> {
+    static PRIMED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>> =
+        std::sync::OnceLock::new();
+    PRIMED.get_or_init(Default::default)
+}
+
+/// Bytes a stream with no priming of its own is primed with: a few pages of any Ogg.
+pub const DEFAULT_PRIME_BYTES: usize = 64 * 1024;
+
+/// Reads a stream's first bytes ahead, so it starts without waiting on the disk (Phase 83b):
+/// as many as its cook wrote down (`ACKEE_PRIME_BYTES`, the headers and half a second of
+/// audio), or [`DEFAULT_PRIME_BYTES`] for a file the cook did not encode. Called where a
+/// sound that will stream is first known (a music track loaded); the bytes are kept until
+/// [`unprime_stream`]. Returns how many are held.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prime_stream(path: &Path) -> Result<usize, String> {
+    if let Some(held) = primed()
+        .lock()
+        .ok()
+        .and_then(|p| p.get(path).map(|b| b.len()))
+    {
+        return Ok(held);
+    }
+    let mut reader = ackee_vfs::open(path).map_err(|e| e.to_string())?;
+    let len = reader.len() as usize;
+    let mut head = vec![0u8; DEFAULT_PRIME_BYTES.min(len)];
+    std::io::Read::read_exact(&mut reader, &mut head).map_err(|e| e.to_string())?;
+    let wanted = encode::vorbis_comment(&head, "ACKEE_PRIME_BYTES")
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_PRIME_BYTES)
+        .min(len);
+    if wanted > head.len() {
+        let mut rest = vec![0u8; wanted - head.len()];
+        std::io::Read::read_exact(&mut reader, &mut rest).map_err(|e| e.to_string())?;
+        head.extend(rest);
+    } else {
+        head.truncate(wanted);
+    }
+    let held = head.len();
+    if let Ok(mut map) = primed().lock() {
+        map.insert(path.to_owned(), Arc::new(head));
+    }
+    Ok(held)
+}
+
+/// Lets a primed stream's bytes go.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn unprime_stream(path: &Path) {
+    if let Ok(mut map) = primed().lock() {
+        map.remove(path);
+    }
 }
 
 /// The decoded clip for `path`, or `None` after logging why not.

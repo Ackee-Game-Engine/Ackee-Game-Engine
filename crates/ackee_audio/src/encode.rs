@@ -62,6 +62,10 @@ pub struct Encoded {
     pub channels: usize,
     /// The source's length in frames, which the decoded sound has too.
     pub frames: u64,
+    /// How many bytes from the start hold the headers and the first [`PRIME_SECONDS`] of
+    /// audio: what [`crate::prime_stream`] reads ahead for a sound that streams. Also in the
+    /// comment header, as `ACKEE_PRIME_BYTES`.
+    pub prime_bytes: u64,
 }
 
 /// The loudness ReplayGain's reference sits at (its 89 dB SPL), in LUFS.
@@ -138,15 +142,50 @@ pub fn encode_vorbis(
             format!("{:.2} dB", REPLAYGAIN_REFERENCE - (l + gain_db)),
         ));
     }
-    let comment = comment_header(
-        "Ackee Engine cook (zvidlib-vorbis-encoder, libvorbis 1.3.7)",
-        &tags,
-    );
+    // The stream's priming: how many bytes hold the headers and the first PRIME_SECONDS of
+    // audio, written into the comment header itself as ten digits, so muxing twice (once with
+    // a placeholder) gives the number without moving anything.
+    let prime_frames = (f64::from(rate) * PRIME_SECONDS) as u64;
+    let mux = |prime: u64| {
+        let mut tags = tags.clone();
+        tags.push(("ACKEE_PRIME_BYTES", format!("{prime:010}")));
+        let comment = comment_header(
+            "Ackee Engine cook (zvidlib-vorbis-encoder, libvorbis 1.3.7)",
+            &tags,
+        );
+        mux_pages(&headers, &comment, &audio, prime_frames)
+    };
+    let (_, prime_bytes) = mux(0);
+    let (bytes, check) = mux(prime_bytes);
+    debug_assert_eq!(check, prime_bytes);
+    Ok(Encoded {
+        bytes,
+        loudness: measured,
+        gain_db,
+        rate,
+        channels,
+        frames: frames as u64,
+        prime_bytes,
+    })
+}
+
+/// Seconds of audio a stream's priming holds (see [`Encoded::prime_bytes`]).
+pub const PRIME_SECONDS: f64 = 0.5;
+
+/// The Ogg pages of a stream, and the byte offset at which the page holding the audio up to
+/// `prime_frames` ends.
+fn mux_pages(
+    headers: &[Vec<u8>; 3],
+    comment: &[u8],
+    audio: &[(Vec<u8>, u64)],
+    prime_frames: u64,
+) -> (Vec<u8>, u64) {
     let mut ogg = OggWriter::new(OGG_SERIAL);
     // The identification header alone on the first page, the other two on the next (Vorbis I
     // section A.2), then the audio, a page ending on the packet that fills it.
     ogg.page(&[&headers[0]], 0, PageKind::First);
-    ogg.page(&[&comment, &headers[2]], 0, PageKind::Middle);
+    ogg.page(&[comment, &headers[2]], 0, PageKind::Middle);
+    let mut prime = None;
     let mut pending: Vec<&[u8]> = Vec::new();
     let mut pending_bytes = 0usize;
     for (n, (packet, granule)) in audio.iter().enumerate() {
@@ -165,19 +204,16 @@ pub fn encode_vorbis(
             );
             pending.clear();
             pending_bytes = 0;
+            if prime.is_none() && *granule >= prime_frames {
+                prime = Some(ogg.bytes.len() as u64);
+            }
         }
     }
     if audio.is_empty() {
         ogg.page(&[], 0, PageKind::Last);
     }
-    Ok(Encoded {
-        bytes: ogg.finish(),
-        loudness: measured,
-        gain_db,
-        rate,
-        channels,
-        frames: frames as u64,
-    })
+    let length = ogg.bytes.len() as u64;
+    (ogg.finish(), prime.unwrap_or(length))
 }
 
 /// The serial number of every stream the cook writes: one logical stream per file, so any

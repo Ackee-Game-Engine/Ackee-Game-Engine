@@ -231,6 +231,7 @@ pub fn configure_mix(
     audio.set_doppler(section.doppler.unwrap_or(1.0));
     crate::sound_occlusion::configure(world, section.occlusion.as_ref());
     crate::impact_sounds::configure(world, &section.impacts);
+    crate::mix_desk::configure(world, section)?;
     // The player's volumes for the project's own buses: the fixed ones had theirs at start.
     for def in &config.buses {
         let Some(bus) = Bus::parse(&def.name) else {

@@ -9,6 +9,7 @@ mod asset_commands;
 pub mod asset_db;
 pub mod asset_inspector;
 pub mod asset_ops;
+pub mod audio_debugger;
 pub mod assets;
 mod autosave;
 pub mod bake;

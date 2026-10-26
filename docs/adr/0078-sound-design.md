@@ -137,3 +137,24 @@ mixer does (20 to 20,000 Hz, -24 to 24 dB, Q 0.1 to 10) and refuses a bus or ban
 value that is not finite, handle 0 and a parallel tick. The record writes them as filter lines,
 as it writes any change to a bus's or voice's filters. Both SDKs (`set_bus_eq`, `set_sound_eq`,
 `EqBand`) and graph nodes.
+
+## Addendum: the Mix Desk (Phase 83, 2026-10-26)
+
+Phase 83 builds on this ADR without changing it; its decisions are [ADR 0108](0108-the-mix-desk.md).
+What touches the mix described here:
+
+- **The record is what the debugger shows.** `Audio::debug_view` is made from the same record the
+  report lines come from (voices, buses, snapshots, occlusion, ducking), so a headless run, a
+  replay and a windowed run show the same picture; only the device's meters, which the bus
+  effects already wrote for ducking, need a device.
+- **Attenuation** gains a logarithmic law and project curves beside the inverse and linear laws,
+  and sounds can have shapes (sphere, box, capsule, cone); the air can low-pass far sounds. Each
+  applies alike in the record and on the device, through `spatial::mix_shaped`.
+- **Every bus carries a convolution reverb** beside its Freeverb, off and free until a project
+  gives it a room; like the Freeverb it gives the same bytes in any buffer size.
+- **Control buses** move bus volumes and cutoffs where the record works out a bus's mix (so the
+  record's ducking hears them), as snapshots do; their values are functions of the fixed tick.
+- **Sounds on the beat**: any sound can start on the music clock's next beat or bar, inside a
+  buffer, as 40e's transitions do; the clock now carries beats a bar.
+- New report lines (shapes, rooms, control gates and sets, quantized sounds) appear only when a
+  feature is used, so every existing report is unchanged.

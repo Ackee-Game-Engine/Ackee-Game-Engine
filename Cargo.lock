@@ -375,6 +375,7 @@ dependencies = [
  "ackee_asset",
  "ackee_assetdb",
  "ackee_audio",
+ "ackee_audio_middleware",
  "ackee_bake",
  "ackee_character",
  "ackee_core",

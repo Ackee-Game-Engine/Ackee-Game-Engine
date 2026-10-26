@@ -210,3 +210,58 @@ fn a_bus_convolution_is_a_report_line_and_the_record_stays_the_same_without_a_de
         ]
     );
 }
+
+#[test]
+fn a_cooked_stream_is_primed_with_what_its_cook_wrote_and_plays_through() {
+    use kira::backend::mock::{MockBackend, MockBackendSettings};
+    use kira::sound::PlaybackState;
+    use kira::{AudioManager, AudioManagerSettings};
+
+    let rate = 48_000u32;
+    let samples: Vec<f32> = (0..rate * 3)
+        .flat_map(|i| {
+            let x = (i as f32 * 0.03).sin() * 0.4;
+            [x, -x]
+        })
+        .collect();
+    let encoded = ackee_audio::encode::encode_vorbis(
+        &samples,
+        2,
+        rate,
+        &ackee_audio::encode::EncodeSettings::default(),
+    )
+    .unwrap();
+    assert!(encoded.prime_bytes > 0 && (encoded.prime_bytes as usize) < encoded.bytes.len());
+    let dir = std::env::temp_dir().join(format!("ackee_audio_prime_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("theme.ogg");
+    std::fs::write(&path, &encoded.bytes).unwrap();
+    assert_eq!(
+        ackee_audio::prime_stream(&path).unwrap(),
+        encoded.prime_bytes as usize
+    );
+    // Primed or not, it plays to its end.
+    let mut manager = AudioManager::<MockBackend>::new(AudioManagerSettings {
+        backend_settings: MockBackendSettings { sample_rate: rate },
+        internal_buffer_size: 4_096,
+        ..Default::default()
+    })
+    .unwrap();
+    let handle = manager
+        .play(ackee_audio::open_streaming(&path).unwrap())
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut ended = false;
+    while std::time::Instant::now() < deadline {
+        manager.backend_mut().on_start_processing();
+        manager.backend_mut().process();
+        if handle.state() == PlaybackState::Stopped {
+            ended = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(ended);
+    ackee_audio::unprime_stream(&path);
+    let _ = std::fs::remove_file(&path);
+}

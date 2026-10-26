@@ -86,7 +86,7 @@ pub enum Call {
 }
 
 /// Middleware, real or null.
-pub trait Middleware: Send + std::fmt::Debug {
+pub trait Middleware: Send + Sync + std::fmt::Debug {
     /// `fmod`, `wwise` or `none`.
     fn name(&self) -> &str;
     /// Why there is no middleware, for the null backend.
@@ -224,6 +224,11 @@ pub struct ShimMiddleware {
 // SAFETY: the shim's object is used from one thread at a time (the engine's resource is behind
 // `&mut`); the header asks only that calls are not made at once.
 unsafe impl Send for ShimMiddleware {}
+
+// SAFETY: every call into the shim takes `&mut self`; through `&self` only the Rust-side fields
+// (the backend's kind, the calls noted) are read, so sharing a reference shares nothing of the
+// shim's.
+unsafe impl Sync for ShimMiddleware {}
 
 impl Drop for ShimMiddleware {
     fn drop(&mut self) {

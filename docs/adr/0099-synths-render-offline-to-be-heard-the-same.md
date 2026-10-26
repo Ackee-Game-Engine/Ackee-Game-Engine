@@ -104,3 +104,12 @@ the tick.
 take `libm`'s, which is written from operations IEEE 754 rounds identically everywhere (ADR
 0078's addendum). A test pins the hash of the shipped engine's drive, so a platform that rounded
 differently would fail it.
+
+## Addendum: synths in the audio debugger, and control buses (Phase 83, 2026-10-26)
+
+[ADR 0108](0108-the-mix-desk.md)'s audio debugger lists a synth as a voice from its `synth` line
+(the record notes it when the engine does), until its stop, with this ADR's measured 2.38 ms a
+second of audio as its cost. Phase 83's control buses follow the rule this ADR set for synths: a
+value is a function of the fixed tick and the gameplay calls made on ticks, never of the audio
+thread's timing, so what the report says is what any run hears. Routing a control bus to a synth
+parameter is left for ABI 1.51, which will let gameplay name both.

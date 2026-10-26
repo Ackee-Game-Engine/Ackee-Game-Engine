@@ -334,8 +334,9 @@ impl AudioTimeline {
 }
 
 impl Default for AudioTimeline {
+    /// Two minutes at 60 fps: a few kilobytes a frame, some 20 MB at most for a busy mix.
     fn default() -> Self {
-        Self::new(36_000)
+        Self::new(7_200)
     }
 }
 

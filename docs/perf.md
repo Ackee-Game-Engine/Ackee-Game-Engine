@@ -3963,6 +3963,35 @@ that a render is the same bytes on every platform costs about 4%. The test holds
 to 10 ms a second and the test profile to 50 ms; the 20 ms the book used to give, and the "under
 a millisecond" of the test's old comment (a simpler five-node graph), are replaced by these.
 
+
+## The Mix Desk's audio-thread work (Phase 83)
+
+What the HRTF's convolution and the convolution reverb cost the audio thread, and the numbers the
+audio debugger's cost model uses for a voice (ADR 0108). A second of 48 kHz audio in 512-frame
+blocks, the best of five, in a release build:
+
+```bash
+cargo test -p ackee_audio --release --test mixdesk_costs -- --ignored --nocapture
+```
+
+Measured 2026-10-26 on Windows 11 with an AMD Ryzen 5 7600, Rust 1.98.1, **with four other
+agents' builds running**, so the range of three runs is given; on a quiet machine expect the
+lower end or below.
+
+| Work | A second of audio | A 60 fps frame's worth | Share of one core |
+|---|---|---|---|
+| One binaural (HRTF) voice: 128 taps an ear, turning every block | 5.5–6.8 ms | 0.09–0.11 ms | 0.55–0.68% |
+| Convolution reverb, a 0.5 s room, one bus | 5.9–8.7 ms | 0.10–0.15 ms | 0.59–0.87% |
+| Convolution reverb, a 2 s room, one bus | 17.3–25.8 ms | 0.29–0.43 ms | 1.7–2.6% |
+| Convolution reverb, a 4 s room, one bus | 34.2–47.4 ms | 0.57–0.79 ms | 3.4–4.7% |
+| kira playing a decoded file, a voice | 0.44–0.60 ms | 0.007–0.010 ms | under 0.1% |
+| Decoding cooked Vorbis (`-q 5` stereo), what a stream adds | 2.2 ms | 0.036 ms | 0.22% |
+| A voice's own filters (Phase 40's biquads) | 0.28–0.52 ms | 0.005–0.009 ms | under 0.1% |
+
+The audio thread is not the game's: at 60 fps (16.7 ms a frame) these run beside the frame, not
+in it. Thirty binaural voices and a two-second room on two buses come to about 0.25 of one core
+at the upper end. The HRTF is a direct convolution (deterministic, the same bytes in any buffer
+size); a partitioned FFT would take it to about a fifth, at the cost of a block of latency.
 ## The GPU toolbelt (Phase 57i)
 
 Each Phase 57 task's time on the CPU and on the GPU, measured again 2026-10-11 on Windows 11 with a

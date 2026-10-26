@@ -278,6 +278,26 @@ pub enum Dialog {
         files: Vec<PathBuf>,
         in_scene: usize,
     },
+    /// The reference viewer (Phase 73c): an asset, and how many steps to follow each way.
+    ReferenceViewer {
+        path: PathBuf,
+        depth: usize,
+    },
+    /// The size map under an asset or a level (Phase 73c).
+    SizeMap {
+        path: PathBuf,
+    },
+    /// One property set on the selected assets (Phase 73c).
+    BulkEdit(crate::asset_db::BulkEditState),
+    /// What "Find Unused" found.
+    UnusedAssets {
+        paths: Vec<String>,
+    },
+    /// Adding the selection to a collection, and the collection's name being typed.
+    AddToCollection {
+        paths: Vec<PathBuf>,
+        name: String,
+    },
 }
 
 /// Where a client world's view is drawn, measured while drawing the UI, and its texture.
@@ -465,6 +485,13 @@ pub struct UiState {
     /// and the folder they were found in, and when).
     pub content_search: String,
     pub content_results: Option<(String, PathBuf, Instant, Vec<AssetEntry>)>,
+    /// The assets ctrl-clicked in the content browser, for editing many at once (Phase 73c).
+    pub content_selected: std::collections::BTreeSet<PathBuf>,
+    /// The content browser lists only assets with this tag, or this licence (Phase 73c).
+    pub content_tag: Option<String>,
+    pub content_licence: Option<String>,
+    /// The collection the content browser shows instead of a folder (Phase 73c).
+    pub content_collection: Option<String>,
     /// The command palette, while it is open.
     pub palette: Option<crate::palette::Palette>,
     /// A graph was stopped at a breakpoint last frame (so the debugger comes forward once).
@@ -706,6 +733,10 @@ impl EditorApp {
                 content_kind: None,
                 content_search: String::new(),
                 content_results: None,
+                content_selected: Default::default(),
+                content_tag: None,
+                content_licence: None,
+                content_collection: None,
                 palette: None,
                 graph_was_paused: false,
                 assistant_edits: Vec::new(),
@@ -1181,6 +1212,11 @@ impl EditorApp {
         // The sources imported models came from, a couple of times a second at most.
         let changes = self.editor.poll_source_changes();
         crate::asset::sources_changed(&mut self.editor, &mut self.ui, changes);
+        // The asset database's file watcher (Phase 73b): the registry and the rules over what
+        // changed on disk, every couple of seconds.
+        if self.editor.poll_asset_db().is_some() {
+            self.ui.content_listing = None;
+        }
         self.poll_bake();
         if let Some(job) = &mut self.ui.build {
             for event in job.poll() {
@@ -3268,6 +3304,13 @@ impl EditorApp {
             | Dialog::DeleteAsset { .. }
             | Dialog::AssetReferences { .. }) => {
                 close = crate::content::dialog(ctx, &mut self.editor, &mut self.ui, dialog);
+            }
+            dialog @ (Dialog::ReferenceViewer { .. }
+            | Dialog::SizeMap { .. }
+            | Dialog::BulkEdit(_)
+            | Dialog::UnusedAssets { .. }
+            | Dialog::AddToCollection { .. }) => {
+                close = crate::asset_db::dialog(ctx, &mut self.editor, &mut self.ui, dialog);
             }
             Dialog::About => {
                 egui::Modal::new(egui::Id::new("ackee_about")).show(ctx, |ui| {

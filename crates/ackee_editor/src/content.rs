@@ -4,6 +4,10 @@
 //! the trash), find what refers to an asset, show it in the file manager or copy its path.
 //! Click an asset to see it in the inspector; drop files from Explorer on the panel to import
 //! them into the folder it shows.
+//!
+//! The asset database (Phase 73c) adds filters by tag and licence, collections (fixed lists,
+//! or saved searches) shown in place of a folder, ctrl-click to select many and edit one
+//! property across them, the reference viewer, the size map and "Find Unused".
 
 use ackee_editor_core::asset_ops;
 
@@ -82,11 +86,17 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         ui.add_space(4.0);
         widgets::filter_field(ui, &mut state.content_search, "Search assets", 170.0)
             .on_hover_text("Every folder under this one, by name");
+        database_filters(ui, editor, state);
     });
     ui.add_space(2.0);
 
     let query = state.content_search.trim().to_owned();
-    let entries = if query.is_empty() {
+    let filtered = state.content_tag.is_some()
+        || state.content_licence.is_some()
+        || state.content_collection.is_some();
+    let entries = if filtered {
+        database_entries(editor, state, &root, &dir, &query)
+    } else if query.is_empty() {
         let stale = match &state.content_listing {
             Some((listed, at, _)) => *listed != dir || at.elapsed() > Duration::from_secs(2),
             None => true,
@@ -164,12 +174,17 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for entry in visible {
-                    let selected = selected_asset.as_deref() == Some(entry.path.as_path());
+                    let selected = selected_asset.as_deref() == Some(entry.path.as_path())
+                        || state.content_selected.contains(&entry.path);
                     let response = tile(ui, entry, selected, &mut state.thumbnails).on_hover_text(
                         format!("{}\n{}{}", entry.name, entry.kind.label(), hint(entry.kind)),
                     );
+                    let toggle = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                     if response.clicked() && entry.kind != AssetKind::Folder {
-                        command = Some(AssetCommand::Select(entry.path.clone()));
+                        command = Some(match toggle {
+                            true => AssetCommand::ToggleSelected(entry.path.clone()),
+                            false => AssetCommand::Select(entry.path.clone()),
+                        });
                     }
                     if entry.kind.is_placeable()
                         || matches!(entry.kind, AssetKind::Texture | AssetKind::Material)
@@ -179,8 +194,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     if response.double_clicked() {
                         action = Some(entry.clone());
                     }
+                    let many = state.content_selected.len();
                     response.context_menu(|ui| {
-                        if let Some(chosen) = asset_menu(ui, entry) {
+                        if let Some(chosen) = asset_menu(ui, entry, many) {
                             command = Some(chosen);
                         }
                     });
@@ -217,6 +233,27 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 }
                 if ui.button("Show in File Manager").clicked() {
                     command = Some(AssetCommand::Reveal(dir.clone()));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Find Unused Assets").clicked() {
+                    command = Some(AssetCommand::FindUnused);
+                    ui.close();
+                }
+                if ui.button("Fix Redirects").clicked() {
+                    command = Some(AssetCommand::FixRedirects);
+                    ui.close();
+                }
+                if (!state.content_search.trim().is_empty()
+                    || state.content_tag.is_some()
+                    || state.content_licence.is_some())
+                    && ui.button("Save Search as Collection").clicked()
+                {
+                    command = Some(AssetCommand::SaveSearch);
+                    ui.close();
+                }
+                if !state.content_selected.is_empty() && ui.button("Clear Selection").clicked() {
+                    state.content_selected.clear();
                     ui.close();
                 }
                 if ui.button("Refresh").clicked() {
@@ -267,10 +304,21 @@ enum AssetCommand {
     MakeSky(PathBuf),
     /// Make a sky asset the scene's sky, its sun light matched.
     UseSky(PathBuf),
+    /// Add it to, or take it from, the many-asset selection (ctrl-click, Phase 73c).
+    ToggleSelected(PathBuf),
+    ReferenceViewer(PathBuf),
+    SizeMap(PathBuf),
+    /// Edit one property across the selection, or this asset when nothing is selected.
+    EditMany(PathBuf),
+    AddToCollection(PathBuf),
+    FindUnused,
+    FixRedirects,
+    /// Keep the search and filters as a collection that runs them again.
+    SaveSearch,
 }
 
-/// The right-click menu of a tile.
-fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
+/// The right-click menu of a tile. `many` is how many assets are ctrl-click selected.
+fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry, many: usize) -> Option<AssetCommand> {
     let mut chosen = None;
     let mut item = |ui: &mut egui::Ui, label: &str, command: AssetCommand| {
         if ui.button(label).clicked() {
@@ -313,6 +361,22 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry) -> Option<AssetCommand> {
             ui,
             "Find References",
             AssetCommand::References(path.clone()),
+        );
+        item(
+            ui,
+            "Reference Viewer",
+            AssetCommand::ReferenceViewer(path.clone()),
+        );
+        item(ui, "Size Map", AssetCommand::SizeMap(path.clone()));
+        let edit = match many {
+            0 | 1 => "Edit Tags, Licence or Settings...".to_owned(),
+            n => format!("Edit {n} Selected Assets..."),
+        };
+        item(ui, &edit, AssetCommand::EditMany(path.clone()));
+        item(
+            ui,
+            "Add to Collection...",
+            AssetCommand::AddToCollection(path.clone()),
         );
     }
     if matches!(entry.kind, AssetKind::Model | AssetKind::VirtualMesh)
@@ -552,6 +616,77 @@ fn run(
                 state.pending = Some(PendingAction::OpenParticles(path));
             }
             refresh(state);
+        }
+        AssetCommand::ToggleSelected(path) => {
+            if !state.content_selected.remove(&path) {
+                state.content_selected.insert(path);
+            }
+        }
+        AssetCommand::ReferenceViewer(path) => {
+            state.dialog = Some(Dialog::ReferenceViewer { path, depth: 2 });
+        }
+        AssetCommand::SizeMap(path) => state.dialog = Some(Dialog::SizeMap { path }),
+        AssetCommand::EditMany(path) => {
+            let mut paths: Vec<PathBuf> = state.content_selected.iter().cloned().collect();
+            if !paths.contains(&path) {
+                paths = vec![path];
+            }
+            state.dialog = Some(Dialog::BulkEdit(crate::asset_db::BulkEditState {
+                paths,
+                field: crate::asset_db::BulkField::AddTag,
+                text: String::new(),
+                value: String::new(),
+            }));
+        }
+        AssetCommand::AddToCollection(path) => {
+            let mut paths: Vec<PathBuf> = state.content_selected.iter().cloned().collect();
+            if !paths.contains(&path) {
+                paths = vec![path];
+            }
+            state.dialog = Some(Dialog::AddToCollection {
+                paths,
+                name: state.content_collection.clone().unwrap_or_default(),
+            });
+        }
+        AssetCommand::FindUnused => {
+            if let Some(paths) = state.report(editor.unused_assets()) {
+                state.dialog = Some(Dialog::UnusedAssets { paths });
+            }
+        }
+        AssetCommand::FixRedirects => {
+            if let Some(removed) = state.report(editor.fix_redirects()) {
+                state.notify(match removed {
+                    0 => "No redirects to fix".to_owned(),
+                    n => format!(
+                        "Fixed {n} redirect{}; references now name where the assets are",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                });
+            }
+            refresh(state);
+        }
+        AssetCommand::SaveSearch => {
+            let query = ackee_engine::assetdb::Query {
+                text: state.content_search.trim().to_owned(),
+                tags: state.content_tag.iter().cloned().collect(),
+                licences: state.content_licence.iter().cloned().collect(),
+                folder: asset_ops::asset_reference(&root, dir).filter(|f| !f.is_empty()),
+                ..Default::default()
+            };
+            let name = [
+                Some(state.content_search.trim().to_owned()).filter(|s| !s.is_empty()),
+                state.content_tag.clone(),
+                state.content_licence.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+            let saved =
+                editor.set_collection(&name, ackee_editor_core::asset_db::Collection::Saved(query));
+            if state.report(saved).is_some() {
+                state.notify(format!("Saved the search as the collection {name}"));
+            }
         }
         AssetCommand::NewGraph(kind) => {
             if let Some(path) =
@@ -1109,4 +1244,116 @@ fn hint(kind: AssetKind) -> &'static str {
         AssetKind::FaceCapture => "\nDouble-click to play it on the model preview",
         _ => "",
     }
+}
+
+/// The tag, licence and collection pickers (Phase 73c), from what the registry holds.
+fn database_filters(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let Ok(registry) = editor.asset_registry() else {
+        return;
+    };
+    let tags = registry.tags();
+    let licences = registry.licences();
+    let collections: Vec<String> = editor.collections().collections.into_keys().collect();
+    let mut licence_options = licences;
+    licence_options.push("none".into());
+    picker(ui, "content_tag", "Tag", &mut state.content_tag, &tags);
+    picker(
+        ui,
+        "content_licence",
+        "Licence",
+        &mut state.content_licence,
+        &licence_options,
+    );
+    picker(
+        ui,
+        "content_collection",
+        "Collection",
+        &mut state.content_collection,
+        &collections,
+    );
+}
+
+/// What the browser lists while a tag, licence or collection filter is on: the registry's
+/// answer, under the folder shown (a collection shows wherever its assets are).
+fn database_entries(
+    editor: &mut Editor,
+    state: &mut UiState,
+    root: &Path,
+    dir: &Path,
+    text: &str,
+) -> Vec<AssetEntry> {
+    let names: Vec<String> = match state.content_collection.clone() {
+        Some(collection) => match editor.collection_assets(&collection) {
+            Ok(names) => names,
+            Err(error) => {
+                state.error(error);
+                state.content_collection = None;
+                return Vec::new();
+            }
+        },
+        None => {
+            let query = ackee_engine::assetdb::Query {
+                text: text.to_owned(),
+                tags: state.content_tag.iter().cloned().collect(),
+                licences: state.content_licence.iter().cloned().collect(),
+                folder: asset_ops::asset_reference(root, dir).filter(|f| !f.is_empty()),
+                ..Default::default()
+            };
+            editor
+                .find_assets(&query)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|record| record.path)
+                .collect()
+        }
+    };
+    let filter_tag = state.content_tag.clone();
+    let filter_licence = state.content_licence.clone();
+    let registry = editor.asset_registry().ok();
+    names
+        .into_iter()
+        .filter(|name| {
+            // A collection still honours the tag and licence filters.
+            let record = registry.and_then(|r| r.get(name));
+            filter_tag
+                .as_ref()
+                .is_none_or(|tag| record.is_some_and(|r| r.tags.contains(tag)))
+                && filter_licence.as_ref().is_none_or(|licence| {
+                    record.is_some_and(|r| match &r.licence {
+                        Some(l) => l.eq_ignore_ascii_case(licence),
+                        None => licence == "none",
+                    })
+                })
+        })
+        .map(|name| {
+            let path = root.join(&name);
+            AssetEntry {
+                kind: ackee_editor_core::assets::classify(&path),
+                name: name.rsplit('/').next().unwrap_or(&name).to_owned(),
+                path,
+            }
+        })
+        .collect()
+}
+
+/// One of the content browser's database pickers: any, or one of `options`.
+fn picker(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    value: &mut Option<String>,
+    options: &[String],
+) {
+    if options.is_empty() && value.is_none() {
+        return;
+    }
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(value.clone().unwrap_or_else(|| label.to_owned()))
+        .width(96.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, None, format!("Any {}", label.to_lowercase()));
+            for option in options {
+                ui.selectable_value(value, Some(option.clone()), option);
+            }
+        });
 }

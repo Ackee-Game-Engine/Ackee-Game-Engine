@@ -24,7 +24,9 @@ pub use ackee_scene::format::{
 };
 use glam::Mat4;
 
+pub mod baked_maps;
 pub mod bvh;
+pub mod channel_pack;
 mod colliders;
 pub mod conventions;
 mod fbx;
@@ -274,6 +276,10 @@ pub struct ImportRequest {
     /// Found from the nearest `ackee.toml` when `None`, and the model's own folder outside a
     /// project or outside that scene's folder.
     pub asset_root: Option<PathBuf>,
+    /// Where the settings' mesh maps are baked (Phase 57h): `auto` keeps the CPU, the
+    /// reference; the GPU's maps are held to it within a tolerance and come about twenty times
+    /// faster.
+    pub tool_device: ackee_gpu_jobs::ToolDevice,
 }
 
 impl ImportRequest {
@@ -285,6 +291,7 @@ impl ImportRequest {
             settings: ImportSettings::default(),
             overwrite: false,
             asset_root: None,
+            tool_device: ackee_gpu_jobs::ToolDevice::Auto,
         }
     }
 }
@@ -385,6 +392,37 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
         }
     }
 
+    // Maps baked from a high-poly mesh (Phase 57h), before anything is written, so a bake
+    // that cannot run leaves the disk as it was. An earlier import's maps may be replaced.
+    let baked = match settings.mesh_maps.clone() {
+        Some(maps) => {
+            let had_maps = model_settings
+                .import
+                .as_ref()
+                .is_some_and(|import| import.mesh_maps.is_some());
+            let baked = baked_maps::bake(
+                &source.model,
+                &maps,
+                &settings,
+                &model_path,
+                &request.into,
+                &stem,
+                &asset_root,
+                request.tool_device,
+            )?;
+            if !request.overwrite && !had_maps {
+                for (path, bytes) in &baked.files {
+                    if path.exists() && std::fs::read(path).ok().as_deref() != Some(bytes) {
+                        return Err(ImportError::Exists { path: path.clone() });
+                    }
+                }
+            }
+            settings.mesh_maps = Some(baked.recorded.clone());
+            Some(baked)
+        }
+        None => None,
+    };
+
     settings.source = source_reference(&model_path, source_path);
     settings.source_hash = hash_source(source_path, &bytes);
 
@@ -407,6 +445,13 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
         remember(&mut replaced, path);
         write(path, bytes)?;
         written.push(path.clone());
+    }
+    if let Some(baked) = &baked {
+        for (path, bytes) in &baked.files {
+            remember(&mut replaced, path);
+            write(path, bytes)?;
+            written.push(path.clone());
+        }
     }
     // Files an earlier import wrote that this one did not, such as a level the source no
     // longer has.
@@ -491,6 +536,9 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
 
     let mut warnings = source.warnings;
     warnings.extend(extras.warnings);
+    if let Some(baked) = baked {
+        warnings.extend(baked.notes);
+    }
     model_settings.import = Some(settings);
     remember(&mut replaced, &settings_path);
     write(&settings_path, model_settings.to_ron().as_bytes())?;
@@ -659,6 +707,7 @@ pub fn reimport(model: &Path) -> Result<Imported, ImportError> {
         settings,
         overwrite: true,
         asset_root: None,
+        tool_device: ackee_gpu_jobs::ToolDevice::Auto,
     })
 }
 

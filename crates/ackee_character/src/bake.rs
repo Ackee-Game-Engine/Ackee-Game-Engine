@@ -64,6 +64,13 @@ pub struct BakeOptions {
     pub head_map: u32,
     /// What the ragdoll weighs, in kilograms.
     pub mass: f32,
+    /// Each level of detail's own normal map, baked from the full-detail mesh onto the level's
+    /// simplified one with the mesh-map baker (Phase 57h), at this many texels a side for the
+    /// first level and half as many for each level after; zero (the default) bakes none and
+    /// leaves the levels wearing the full-detail maps, as before. What a level's simplifier
+    /// took out of its shape comes back as shading: the creases of a knuckle, the line of a
+    /// collarbone. Baked on the CPU, the reference, so the bake stays byte-identical.
+    pub level_maps: u32,
 }
 
 impl Default for BakeOptions {
@@ -75,6 +82,7 @@ impl Default for BakeOptions {
             micro_tiling: 52.0,
             head_map: 2048,
             mass: 70.0,
+            level_maps: 0,
         }
     }
 }
@@ -336,6 +344,10 @@ pub fn bake(
             .iter()
             .map(|image| TextureData::Image(downscale(&image.image(), shrink)))
             .collect();
+        // Its own normal maps from the full-detail mesh, where asked for (Phase 57h).
+        if options.level_maps > 0 {
+            bake_level_maps(&model, &mut lod, (options.level_maps >> step).max(16));
+        }
         // A level plays no clips of its own; the character's skeleton drives it.
         lod.animations.clear();
         let name = format!("{stem}_lod{level}.glb");
@@ -1075,6 +1087,72 @@ fn sorted_names(model: &ModelData) -> Vec<String> {
     names
 }
 
+/// A primitive as the mesh-map baker reads it, in its bind pose.
+fn bake_mesh(mesh: &ackee_asset::MeshData) -> ackee_bake::mesh_maps::BakeMesh {
+    use glam::{Vec2, Vec3};
+    let count = mesh.positions.len();
+    ackee_bake::mesh_maps::BakeMesh {
+        positions: mesh.positions.iter().map(|&p| Vec3::from(p)).collect(),
+        normals: (0..count)
+            .map(|v| Vec3::from(mesh.normals.get(v).copied().unwrap_or([0.0, 1.0, 0.0])))
+            .collect(),
+        uvs: (0..count)
+            .map(|v| Vec2::from(mesh.uvs.get(v).copied().unwrap_or([0.0, 0.0])))
+            .collect(),
+        indices: match mesh.indices.is_empty() {
+            true => (0..count as u32).collect(),
+            false => mesh.indices.clone(),
+        },
+    }
+}
+
+/// Bakes each primitive of a level of detail a tangent-space normal map of its full-detail
+/// primitive (`full`'s of the same index) onto its own UVs, `size` texels a side, and dresses it
+/// in a copy of its material wearing that map. Rays start 1% of the primitive's size out along
+/// its normals, which covers what the simplifier moves a surface. A primitive with no UVs or no
+/// material keeps what it had; texels no ray met are flat.
+fn bake_level_maps(full: &ModelData, lod: &mut ModelData, size: u32) {
+    for (index, primitive) in lod.primitives.iter_mut().enumerate() {
+        let (Some(source), Some(material)) = (full.primitives.get(index), primitive.material)
+        else {
+            continue;
+        };
+        if primitive.mesh.uvs.is_empty() || lod.materials.get(material).is_none() {
+            continue;
+        }
+        let low = bake_mesh(&primitive.mesh);
+        let high = bake_mesh(&source.mesh);
+        let (mut min, mut max) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
+        for &p in &high.positions {
+            min = min.min(p);
+            max = max.max(p);
+        }
+        let extent = (max - min).length();
+        if extent.is_nan() || extent <= 0.0 {
+            continue;
+        }
+        let settings = ackee_bake::mesh_maps::MeshMapSettings {
+            width: size,
+            height: size,
+            ray_distance: extent * 0.01,
+            ao_rays: 1,
+            thickness_rays: 1,
+            ..Default::default()
+        };
+        let maps = ackee_bake::mesh_maps::bake_maps(&low, &high, &settings);
+        lod.images.push(TextureData::Image(ImageData {
+            width: size,
+            height: size,
+            rgba8: maps.normal_rgba8(),
+        }));
+        let mut dressed = lod.materials[material].clone();
+        dressed.normal_texture = Some(TextureRef::new(lod.images.len() - 1));
+        dressed.normal_scale = 1.0;
+        lod.materials.push(dressed);
+        primitive.material = Some(lod.materials.len() - 1);
+    }
+}
+
 /// `<stem>.lods.ron`, written by hand so that the floats come out the way the reference asks.
 fn lods_ron(levels: &[(u32, Vec<String>, f32)]) -> String {
     let mut text = String::from("(\n    levels: [\n");
@@ -1319,6 +1397,56 @@ mod tests {
             ron::from_str(std::str::from_utf8(&baked.files["Ada.shapes.ron"]).unwrap()).unwrap();
         assert_eq!(shapes.missing.len() + shapes.shapes.len(), 52);
         assert!(shapes.missing.contains(&"tongueOut".to_owned()));
+    }
+
+    /// Phase 57h: with `level_maps`, each level of detail wears normal maps baked from the
+    /// full-detail mesh onto its own UVs, the same bytes twice; without, a level is what it
+    /// was.
+    #[test]
+    fn levels_of_detail_wear_normal_maps_baked_from_the_full_mesh() {
+        let pack = pack();
+        let plain = bake(&pack.base, &recipe(), &pack, &BakeOptions::small()).unwrap();
+        let options = BakeOptions {
+            level_maps: 64,
+            ..BakeOptions::small()
+        };
+        let baked = bake(&pack.base, &recipe(), &pack, &options).unwrap();
+        assert_eq!(
+            plain.glb, baked.glb,
+            "the full-detail character is unchanged"
+        );
+        let lod = |b: &BakedCharacter| {
+            ackee_asset::load_gltf_slice(Path::new("Ada_lod1.glb"), &b.files["Ada_lod1.glb"])
+                .unwrap()
+        };
+        let (before, after) = (lod(&plain), lod(&baked));
+        assert!(after.images.len() > before.images.len());
+        for primitive in after.primitives.iter().filter(|p| !p.mesh.uvs.is_empty()) {
+            let material = &after.materials[primitive.material.unwrap()];
+            let image = after.images[material.normal_texture.as_ref().unwrap().image].image();
+            assert_eq!((image.width, image.height), (64, 64));
+        }
+        // What the simplifier moved shows in the maps: not every texel is flat.
+        let body = &after.primitives[0];
+        let map = after.images[after.materials[body.material.unwrap()]
+            .normal_texture
+            .as_ref()
+            .unwrap()
+            .image]
+            .image();
+        let bent = map
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|t| t[0].abs_diff(128) > 3 || t[1].abs_diff(128) > 3)
+            .count();
+        assert!(bent > 0, "the level's normal map is not flat");
+        let again = bake(&pack.base, &recipe(), &pack, &options).unwrap();
+        assert!(
+            again.files["Ada_lod1.glb"] == baked.files["Ada_lod1.glb"],
+            "byte-identical"
+        );
     }
 
     #[test]

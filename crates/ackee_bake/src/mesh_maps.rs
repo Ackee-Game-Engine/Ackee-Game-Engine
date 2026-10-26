@@ -5,7 +5,12 @@
 //! For every texel of the low-poly mesh's UV layout, the low-poly surface there (its
 //! position, normal and tangent frame, interpolated over the triangle the texel falls in)
 //! sends a ray back along its normal from a cage `ray_distance` out, and the high-poly mesh's
-//! surface it meets first within twice that is the texel's:
+//! surface it meets first within twice that is the texel's. A **cage mesh** can stand in for
+//! the pushed-out surface ([`bake_maps_with_cage`]): a copy of the low-poly mesh with the
+//! same vertices and triangles, moved out round the high-poly one by hand where a uniform
+//! distance would miss it or cross it; each texel's ray then starts at the cage's point with
+//! the texel's barycentrics and runs through the low-poly surface's point, as far again
+//! beyond it:
 //!
 //! - **normal**: the high-poly normal there in the low-poly surface's tangent frame (the
 //!   tangent-space normal map, X right along U, Y along V, Z out);
@@ -134,12 +139,64 @@ pub struct TexelSample {
     pub normal: Vec3,
     pub tangent: Vec3,
     pub bitangent: Vec3,
+    /// The cage's point with the same barycentrics, where a cage mesh was given.
+    pub cage: Option<Vec3>,
+}
+
+impl TexelSample {
+    /// The texel's ray: where it starts, which way it goes and how far it looks. From the
+    /// cage's point through the surface's and as far again beyond, or from `ray_distance` out
+    /// along the normal and twice that far in.
+    pub fn ray(&self, ray_distance: f32) -> (Vec3, Vec3, f32) {
+        if let Some(cage) = self.cage {
+            let through = self.position - cage;
+            let length = through.length();
+            if length > 1e-6 {
+                return (cage, through / length, 2.0 * length);
+            }
+        }
+        (
+            self.position + self.normal * ray_distance,
+            -self.normal,
+            2.0 * ray_distance,
+        )
+    }
 }
 
 /// The texels the low-poly mesh covers in UV space, each with its surface point and tangent
 /// frame: a texel's centre inside a triangle (the first such triangle in index order) is that
 /// triangle's. The tangent frame is each triangle's own, from its UV gradients.
 pub fn texel_samples(low: &BakeMesh, width: u32, height: u32) -> Vec<TexelSample> {
+    texel_samples_with(low, None, width, height)
+}
+
+/// The same, each texel with the cage's point at its barycentrics: the cage has the low-poly
+/// mesh's vertices and triangles (an error says how it does not).
+pub fn texel_samples_with_cage(
+    low: &BakeMesh,
+    cage: &BakeMesh,
+    width: u32,
+    height: u32,
+) -> Result<Vec<TexelSample>, String> {
+    if cage.positions.len() != low.positions.len() || cage.indices != low.indices {
+        return Err(format!(
+            "the cage has {} vertices and {} triangles, and the low-poly mesh {} and {}: a \
+             cage is the low-poly mesh moved out, the same vertices and triangles",
+            cage.positions.len(),
+            cage.indices.len() / 3,
+            low.positions.len(),
+            low.indices.len() / 3
+        ));
+    }
+    Ok(texel_samples_with(low, Some(cage), width, height))
+}
+
+fn texel_samples_with(
+    low: &BakeMesh,
+    cage: Option<&BakeMesh>,
+    width: u32,
+    height: u32,
+) -> Vec<TexelSample> {
     let mut owner: Vec<Option<(usize, f32, f32)>> = vec![None; (width * height) as usize];
     for t in 0..low.indices.len() / 3 {
         let [i0, i1, i2] = [0, 1, 2].map(|k| low.indices[3 * t + k] as usize);
@@ -200,12 +257,16 @@ pub fn texel_samples(low: &BakeMesh, width: u32, height: u32) -> Vec<TexelSample
                 1.0
             };
             let bitangent = normal.cross(tangent) * sign;
+            let cage = cage.map(|cage| {
+                cage.positions[i0] * w0 + cage.positions[i1] * w1 + cage.positions[i2] * w2
+            });
             Some(TexelSample {
                 texel: texel as u32,
                 position,
                 normal,
                 tangent,
                 bitangent,
+                cage,
             })
         })
         .collect()
@@ -345,6 +406,19 @@ pub fn bake_maps(low: &BakeMesh, high: &BakeMesh, settings: &MeshMapSettings) ->
     bake_samples(&samples, &high, settings)
 }
 
+/// [`bake_maps`] with each texel's ray from a cage mesh rather than `ray_distance` out along
+/// the normal: an error where the cage is not the low-poly mesh's shape.
+pub fn bake_maps_with_cage(
+    low: &BakeMesh,
+    cage: &BakeMesh,
+    high: &BakeMesh,
+    settings: &MeshMapSettings,
+) -> Result<MeshMaps, String> {
+    let samples = texel_samples_with_cage(low, cage, settings.width, settings.height)?;
+    let high = HighPoly::new(high);
+    Ok(bake_samples(&samples, &high, settings))
+}
+
 /// The CPU bake of texels already found.
 pub fn bake_samples(
     samples: &[TexelSample],
@@ -390,11 +464,8 @@ fn bake_texel(
     high: &HighPoly,
     settings: &MeshMapSettings,
 ) -> Option<TexelMaps> {
-    let origin = sample.position + sample.normal * settings.ray_distance;
-    let direction = -sample.normal;
-    let hit = high
-        .bvh
-        .intersect(origin, direction, 2.0 * settings.ray_distance)?;
+    let (origin, direction, reach) = sample.ray(settings.ray_distance);
+    let hit = high.bvh.intersect(origin, direction, reach)?;
     let triangle = &high.bvh.triangles()[hit.triangle];
     let (u, v) = barycentrics(triangle, origin, direction);
     let (normal, curvature) = high.shade(triangle.material as usize, u, v);
@@ -445,7 +516,8 @@ struct Params {
     ao_rays: u32, thickness_rays: u32, nodes: u32, p0: u32,
 }
 @group(0) @binding(1) var<uniform> params: Params;
-// Per texel: its position, normal, tangent and bitangent, and the pattern's offsets.
+// Per texel: its ray's start and reach, the ray's direction, the surface's normal, tangent
+// and bitangent, and the pattern's offsets.
 @group(0) @binding(2) var<storage, read> samples: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> nodes: array<vec4<u32>>;
 // Per triangle (in the BVH's order): its corners, then its index in the mesh.
@@ -566,15 +638,15 @@ fn pattern(k: u32, n: u32, offsets: vec2<f32>) -> vec2<f32> {
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = slice.offset + id.x;
     if (i >= slice.count) { return; }
-    let position = samples[5u * i].xyz;
-    let surface = samples[5u * i + 1u].xyz;
-    let tangent = samples[5u * i + 2u].xyz;
-    let bitangent = samples[5u * i + 3u].xyz;
-    let offsets = samples[5u * i + 4u].xy;
+    let origin = samples[6u * i].xyz;
+    let reach = samples[6u * i].w;
+    let direction = samples[6u * i + 1u].xyz;
+    let surface = samples[6u * i + 2u].xyz;
+    let tangent = samples[6u * i + 3u].xyz;
+    let bitangent = samples[6u * i + 4u].xyz;
+    let offsets = samples[6u * i + 5u].xy;
     let o = 12u * i;
-    let origin = position + surface * params.ray_distance;
-    let direction = -surface;
-    let hit = closest(origin, direction, 2.0 * params.ray_distance, false);
+    let hit = closest(origin, direction, reach, false);
     if (hit.x < 0.0) { out[o] = 0.0; return; }
     let t = u32(hit.y);
     // Barycentrics as `barycentrics` finds them, then the mesh's triangle's shading.
@@ -632,15 +704,31 @@ pub fn bake_maps_gpu(
     high: &BakeMesh,
     settings: &MeshMapSettings,
 ) -> Result<MeshMaps, String> {
+    bake_maps_gpu_with(jobs, low, None, high, settings)
+}
+
+/// [`bake_maps_gpu`] with a cage mesh, as [`bake_maps_with_cage`].
+pub fn bake_maps_gpu_with(
+    jobs: &mut GpuJobs,
+    low: &BakeMesh,
+    cage: Option<&BakeMesh>,
+    high: &BakeMesh,
+    settings: &MeshMapSettings,
+) -> Result<MeshMaps, String> {
     jobs.begin()?;
     // FXC rejects the kernel's walk of the hierarchy (a stack in an array it indexes).
     jobs.require_dxc("the mesh-map bake")?;
-    let samples = texel_samples(low, settings.width, settings.height);
+    let samples = match cage {
+        Some(cage) => texel_samples_with_cage(low, cage, settings.width, settings.height)?,
+        None => texel_samples(low, settings.width, settings.height),
+    };
     let high = HighPoly::new(high);
-    let mut packed: Vec<[f32; 4]> = Vec::with_capacity(samples.len() * 5);
+    let mut packed: Vec<[f32; 4]> = Vec::with_capacity(samples.len() * 6);
     for sample in &samples {
         let (a, b) = texel_offsets(settings.seed, sample.texel);
-        packed.push(sample.position.extend(0.0).to_array());
+        let (origin, direction, reach) = sample.ray(settings.ray_distance);
+        packed.push(origin.extend(reach).to_array());
+        packed.push(direction.extend(0.0).to_array());
         packed.push(sample.normal.extend(0.0).to_array());
         packed.push(sample.tangent.extend(0.0).to_array());
         packed.push(sample.bitangent.extend(0.0).to_array());
@@ -859,6 +947,23 @@ pub fn bake_maps_on(
     device: ToolDevice,
     verify: bool,
 ) -> Result<(MeshMaps, Ran), String> {
+    bake_maps_with_cage_on(low, None, high, settings, device, verify)
+}
+
+/// [`bake_maps_on`] with a cage mesh where one is given ([`bake_maps_with_cage`]): an error
+/// where the cage is not the low-poly mesh's shape.
+pub fn bake_maps_with_cage_on(
+    low: &BakeMesh,
+    cage: Option<&BakeMesh>,
+    high: &BakeMesh,
+    settings: &MeshMapSettings,
+    device: ToolDevice,
+    verify: bool,
+) -> Result<(MeshMaps, Ran), String> {
+    if let Some(cage) = cage {
+        // Refused before either device starts.
+        texel_samples_with_cage(low, cage, 1, 1)?;
+    }
     let tolerance = MapTolerance::default();
     let compare =
         |gpu: &MeshMaps, cpu: &MeshMaps| gpu.held_to(cpu, settings, &tolerance).map(|_| ());
@@ -871,7 +976,12 @@ pub fn bake_maps_on(
         device,
         verify,
         &task,
-        |jobs| bake_maps_gpu(jobs, low, high, settings),
-        || bake_maps(low, high, settings),
+        |jobs| bake_maps_gpu_with(jobs, low, cage, high, settings),
+        || match cage {
+            Some(cage) => {
+                bake_maps_with_cage(low, cage, high, settings).expect("the cage was checked above")
+            }
+            None => bake_maps(low, high, settings),
+        },
     )
 }

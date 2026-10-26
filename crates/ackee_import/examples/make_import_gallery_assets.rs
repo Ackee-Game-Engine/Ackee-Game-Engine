@@ -90,10 +90,9 @@ fn main() {
     let written = ackee_import::texture_set::write_material(
         &sets[0],
         &MaterialRequest {
-            into: assets.join("textures"),
-            name: None,
             asset_root: Some(assets.clone()),
             overwrite: true,
+            ..MaterialRequest::new(assets.join("textures"))
         },
     )
     .expect("the tile maps make a material");
@@ -142,6 +141,7 @@ fn import(assets: &Path, source: &Path, settings: ImportSettings) {
         settings,
         overwrite: true,
         asset_root: Some(assets.to_owned()),
+        tool_device: ackee_gpu_jobs::ToolDevice::Auto,
     })
     .unwrap_or_else(|e| panic!("{e}"));
     for warning in &imported.warnings {

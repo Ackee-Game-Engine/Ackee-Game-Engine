@@ -1681,6 +1681,58 @@ pub struct ImportSettings {
     /// after any levels written by hand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lods: Option<AutoLods>,
+    /// Maps baked from a high-poly mesh onto the model's UVs as it is imported (Phase 57h),
+    /// written beside it with a material that uses them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_maps: Option<MeshMapImport>,
+}
+
+/// Maps an import bakes from a high-poly mesh onto the imported model's first UV set (Phase
+/// 57h): rays from a cage round the model -- its surface pushed out by `ray_distance`, or a
+/// cage mesh -- back into the high-poly mesh.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeshMapImport {
+    /// The high-poly model whose detail is baked, written as `source` is: relative to the
+    /// model's directory where that reaches it inside the project, absolute otherwise. Read
+    /// with the import's scale and up axis.
+    pub high_poly: String,
+    /// A cage: the imported model moved out round the high-poly one, with the same vertices
+    /// and triangles. Without one, rays start `ray_distance` out along the normals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage: Option<String>,
+    /// The maps' size in texels, a side.
+    pub size: u32,
+    /// How far out the cage is, in metres, when there is no cage mesh.
+    pub ray_distance: f32,
+    /// Rays a texel for ambient occlusion, and how far one may go before it counts as open.
+    pub ao_rays: u32,
+    pub ao_distance: f32,
+    /// Which maps are written: the tangent-space normal, ambient occlusion, thickness,
+    /// curvature and position.
+    pub normal: bool,
+    pub ambient_occlusion: bool,
+    pub thickness: bool,
+    pub curvature: bool,
+    pub position: bool,
+}
+
+impl Default for MeshMapImport {
+    fn default() -> Self {
+        Self {
+            high_poly: String::new(),
+            cage: None,
+            size: 1024,
+            ray_distance: 0.05,
+            ao_rays: 32,
+            ao_distance: 0.5,
+            normal: true,
+            ambient_occlusion: true,
+            thickness: false,
+            curvature: false,
+            position: false,
+        }
+    }
 }
 
 impl Default for ImportSettings {
@@ -1696,6 +1748,7 @@ impl Default for ImportSettings {
             materials: BTreeMap::new(),
             collider: ColliderImport::Convention,
             lods: None,
+            mesh_maps: None,
         }
     }
 }

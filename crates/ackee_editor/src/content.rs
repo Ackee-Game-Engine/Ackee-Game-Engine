@@ -417,6 +417,7 @@ fn new_graph_menu(ui: &mut egui::Ui) -> Option<ackee_engine::graph::GraphKind> {
             GraphKind::Types,
             GraphKind::Animation,
             GraphKind::Behaviour,
+            GraphKind::StateMachine,
             GraphKind::Synth,
         ] {
             if ui

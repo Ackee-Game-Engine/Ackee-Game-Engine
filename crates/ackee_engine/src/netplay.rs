@@ -2216,8 +2216,15 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
                 state.effects.confirm_through(tick);
             }
         }
+        // And the abilities activated with them (Phase 87b).
+        let entities: Vec<Entity> = predicted.iter().map(|(e, _)| *e).collect();
+        crate::abilities::settle_predicted(world, &entities, tick, true);
         return;
     }
+    // Activations predicted on these entities are taken back first (Phase 87b): the effects
+    // they applied are predictions undone just below.
+    let entities: Vec<Entity> = predicted.iter().map(|(e, _)| *e).collect();
+    crate::abilities::settle_predicted(world, &entities, tick, false);
     // It does not: like the movement below, every effect predicted on these entities is taken
     // away and undone, the server's state taken, and the ticks since played again, which
     // predicts the later ones again.
@@ -2367,6 +2374,7 @@ fn settle_superseded_effects(
     predicted: &HashSet<NetId>,
     tick: u64,
 ) {
+    settle_superseded_abilities(world, registry, predicted, tick);
     let Some(component) = registry.index_of("GameplayAttributes") else {
         return;
     };
@@ -2403,6 +2411,44 @@ fn settle_superseded_effects(
             effects.supersede_through(attributes, tick);
             effects.replay_after(attributes, tick);
         }
+    }
+}
+
+/// Entities the client does not predict that carry abilities it predicted activating (Phase
+/// 87b): the server's activation counts as of `tick` answer the activations predicted up to
+/// it, kept where the server made them too and taken back where it did not. Their cost and
+/// cooldown are effects, answered by [`settle_superseded_effects`].
+fn settle_superseded_abilities(
+    world: &mut World,
+    registry: &ReplicationRegistry,
+    predicted: &HashSet<NetId>,
+    tick: u64,
+) {
+    let Some(component) = registry.index_of("GameplayAbilities") else {
+        return;
+    };
+    let mut waiting: Vec<(Entity, NetId)> = world
+        .query_ref::<(Entity, &NetId, &crate::abilities::GameplayAbilities)>()
+        .filter(|(_, id, abilities)| {
+            !predicted.contains(id) && abilities.0.predictions().iter().any(|(_, at)| *at <= tick)
+        })
+        .map(|(entity, id, _)| (entity, *id))
+        .collect();
+    waiting.sort_by_key(|(_, id)| *id);
+    for (entity, id) in waiting {
+        let counts = world
+            .resource::<ClientSession>()
+            .and_then(|session| session.snapshots.values(id))
+            .and_then(|values| values.iter().find(|(c, _)| *c == component))
+            .and_then(|(_, fields)| fields.first().cloned());
+        let Some(counts) = counts else {
+            continue;
+        };
+        let counts = match world.get::<crate::abilities::GameplayAbilities>(entity) {
+            Some(abilities) => crate::replication::ability_counts(&abilities.0, &counts),
+            None => continue,
+        };
+        crate::abilities::settle_superseded(world, entity, tick, &counts);
     }
 }
 

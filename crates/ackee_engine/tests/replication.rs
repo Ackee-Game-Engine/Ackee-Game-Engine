@@ -59,7 +59,8 @@ fn load_with_probe() -> World {
 fn the_registry_lists_engine_state_and_replicated_gameplay_fields() {
     let mut world = load_with_probe();
     let registry = build_registry(&world);
-    // Phase 45b replicates blackboards, and Phase 54 gameplay tags and attributes.
+    // Phase 45b replicates blackboards, Phase 54 gameplay tags and attributes, and Phase 87b
+    // abilities' activation counts.
     assert_eq!(
         names(&registry),
         [
@@ -68,6 +69,7 @@ fn the_registry_lists_engine_state_and_replicated_gameplay_fields() {
             "Blackboard",
             "CharacterController",
             "Face",
+            "GameplayAbilities",
             "GameplayAttributes",
             "GameplayTags",
             "Ragdoll",
@@ -235,7 +237,7 @@ fn velocities_and_controllers_replicate_from_a_running_game() {
     let registry = world
         .remove_resource::<ReplicationRegistry>()
         .expect("the game plugin builds the registry");
-    assert_eq!(registry.len(), 12, "{:?}", names(&registry));
+    assert_eq!(registry.len(), 13, "{:?}", names(&registry));
 
     let crate_ = find(&world, "Crate");
     let velocity = registry.index_of("Velocity").unwrap();

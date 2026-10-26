@@ -2,7 +2,9 @@
 //! cover, flanking and the like.
 //!
 //! A `*.query.ron` file names a generator -- a ring, a grid or random reachable points on the
-//! navigation mesh, around the agent or around a blackboard key -- and the tests that filter
+//! navigation mesh, around the agent or around a blackboard key; since Phase 87f also rings
+//! within rings (a donut), a fan in front of something (a cone), points along the straight
+//! line between two things and along the path walked between them -- and the tests that filter
 //! and score its points: distance to something, line of sight from something, path length
 //! from something, and the dot product of something's facing with the way to the point.
 //!
@@ -70,6 +72,80 @@ pub enum Generator {
         radius: f32,
         count: u32,
     },
+    /// Phase 87f: `rings` rings from `inner` to `outer` metres (one ring at `inner` when there is
+    /// one), `count` points each as a ring makes them, innermost first.
+    Donut {
+        around: QueryContext,
+        inner: f32,
+        outer: f32,
+        rings: u32,
+        count: u32,
+    },
+    /// Phase 87f: a fan in the context's forward direction, `angle` degrees wide: `rows` rows
+    /// out to `range` (the first a row's step out), each `count` points from left to right.
+    Cone {
+        around: QueryContext,
+        angle: f32,
+        range: f32,
+        rows: u32,
+        count: u32,
+    },
+    /// Phase 87f: points every `spacing` metres along the straight line from one context to
+    /// another, both ends included.
+    Line {
+        from: QueryContext,
+        to: QueryContext,
+        spacing: f32,
+    },
+    /// Phase 87f: points every `spacing` metres along the path walked on the navigation mesh
+    /// from one context to another, both ends included; none without a whole path.
+    Path {
+        from: QueryContext,
+        to: QueryContext,
+        spacing: f32,
+    },
+}
+
+/// The most points a generator makes, so a typing slip (a spacing of 0.0001) cannot stall a
+/// step.
+pub const MAX_POINTS: usize = 4096;
+
+/// Points every `spacing` along a polyline, its first and last points included.
+fn along(points: &[Vec3], spacing: f32) -> Vec<Vec3> {
+    let Some(&first) = points.first() else {
+        return Vec::new();
+    };
+    if spacing <= 0.0 || !spacing.is_finite() {
+        return Vec::new();
+    }
+    let mut out = vec![first];
+    // How far along the current segment the next point is.
+    let mut carried = 0.0f32;
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let length = (b - a).length();
+        if length <= 0.0 {
+            continue;
+        }
+        let mut at = spacing - carried;
+        while at <= length + 1e-5 && out.len() < MAX_POINTS {
+            out.push(a + (b - a) * (at / length).min(1.0));
+            at += spacing;
+        }
+        carried = length - (at - spacing);
+    }
+    let last = *points.last().expect("not empty");
+    if out.last().is_some_and(|p| (*p - last).length() > 1e-4) && out.len() < MAX_POINTS {
+        out.push(last);
+    }
+    out
+}
+
+/// A level direction from a forward vector, -Z when it has none.
+fn level(forward: Vec3) -> Vec3 {
+    Vec3::new(forward.x, 0.0, forward.z)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z)
 }
 
 /// What a test measures of a point.
@@ -203,6 +279,86 @@ fn generate(world: &World, agent: Entity, generator: &Generator, nav_agent: usiz
                 }
             }
             points
+        }
+        Generator::Donut {
+            around,
+            inner,
+            outer,
+            rings,
+            count,
+        } => {
+            let Some((centre, forward)) = place(world, agent, around) else {
+                return Vec::new();
+            };
+            let flat = level(forward);
+            let start = flat.z.atan2(flat.x);
+            let mut points = Vec::new();
+            for ring in 0..*rings {
+                let radius = if *rings <= 1 {
+                    *inner
+                } else {
+                    inner + (outer - inner) * ring as f32 / (*rings - 1) as f32
+                };
+                for i in 0..*count {
+                    let angle = start + std::f32::consts::TAU * i as f32 / *count as f32;
+                    points.push(centre + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius);
+                }
+            }
+            points.truncate(MAX_POINTS);
+            points
+        }
+        Generator::Cone {
+            around,
+            angle,
+            range,
+            rows,
+            count,
+        } => {
+            let Some((centre, forward)) = place(world, agent, around) else {
+                return Vec::new();
+            };
+            let flat = level(forward);
+            let heading = flat.z.atan2(flat.x);
+            let half = angle.clamp(0.0, 360.0).to_radians() * 0.5;
+            let mut points = Vec::new();
+            for row in 1..=*rows {
+                let distance = range * row as f32 / *rows as f32;
+                for i in 0..*count {
+                    // Left to right, looking along the heading: from +half to -half.
+                    let t = if *count <= 1 {
+                        0.5
+                    } else {
+                        i as f32 / (*count - 1) as f32
+                    };
+                    let a = heading - half + 2.0 * half * t;
+                    points.push(centre + Vec3::new(a.cos(), 0.0, a.sin()) * distance);
+                }
+            }
+            points.truncate(MAX_POINTS);
+            points
+        }
+        Generator::Line { from, to, spacing } => {
+            let (Some((a, _)), Some((b, _))) = (place(world, agent, from), place(world, agent, to))
+            else {
+                return Vec::new();
+            };
+            along(&[a, b], *spacing)
+        }
+        Generator::Path { from, to, spacing } => {
+            let (Some((a, _)), Some((b, _)), Some(nav)) = (
+                place(world, agent, from),
+                place(world, agent, to),
+                world.resource::<ackee_nav::NavWorld>(),
+            ) else {
+                return Vec::new();
+            };
+            match nav.find_path(nav_agent, a, b) {
+                Some(path) if !path.partial => {
+                    let corners: Vec<Vec3> = path.points.iter().map(|p| p.pos).collect();
+                    along(&corners, *spacing)
+                }
+                _ => Vec::new(),
+            }
         }
         Generator::Navmesh {
             around,

@@ -140,6 +140,89 @@ fn bound(ui: &mut Ui, value: &mut f32, unbounded: f32) {
     });
 }
 
+/// The `state_machine` section (Phase 87a): the `*.states.ron` it runs and whether it runs
+/// from the start.
+pub fn state_machine_ui(ui: &mut Ui, section: &mut ackee_engine::scene::ai::StateMachineDesc) {
+    ui.horizontal(|ui| {
+        ui.label("Machine");
+        ui.add(egui::TextEdit::singleline(&mut section.machine).hint_text("ai/guard.states.ron"));
+    });
+    ui.checkbox(&mut section.running, "Running from the start");
+}
+
+/// The `abilities` section (Phase 87b): the `*.ability.ron` files granted, one a line.
+pub fn abilities_ui(ui: &mut Ui, abilities: &mut Vec<String>) {
+    let mut text = abilities.join("\n");
+    if ui
+        .add(
+            egui::TextEdit::multiline(&mut text)
+                .desired_rows(2)
+                .hint_text("abilities/dash.ability.ron"),
+        )
+        .changed()
+    {
+        *abilities = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+}
+
+/// The `camera_rig` section (Phase 87c): a rig file or a rig written as RON, and the scene id
+/// of what it follows (none follows player 0's pawn).
+pub fn camera_rig_ui(ui: &mut Ui, section: &mut ackee_engine::scene::gameplay::CameraRigDesc) {
+    let mut asset = section.asset.clone().unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("Rig file");
+        if ui
+            .add(egui::TextEdit::singleline(&mut asset).hint_text("cameras/third.camera.ron"))
+            .changed()
+        {
+            section.asset = (!asset.trim().is_empty()).then(|| asset.trim().to_owned());
+        }
+    });
+    let mut follows = section.target.is_some();
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut follows, "Follows the entity with id");
+        let mut id = section.target.unwrap_or(0);
+        ui.add_enabled(follows, egui::DragValue::new(&mut id));
+        section.target = follows.then_some(id);
+    });
+    let id = ui.make_persistent_id("camera rig text");
+    let mut text: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| {
+        section
+            .rig
+            .as_ref()
+            .and_then(|rig| ron::to_string(rig).ok())
+            .unwrap_or_default()
+    });
+    ui.label("Rig (RON)");
+    let response = ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .code_editor()
+            .desired_rows(3)
+            .hint_text("(mode: SpringArm(length: 4.0), fov: 70.0)"),
+    );
+    if response.changed() {
+        if text.trim().is_empty() {
+            section.rig = None;
+        } else if let Ok(rig) = ackee_engine::gameplay_cameras::cameras::RigDesc::parse(&text) {
+            section.rig = Some(rig);
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, text));
+}
+
+/// The `pawn` section (Phase 87d): the player who possesses the entity as the scene comes in.
+pub fn pawn_ui(ui: &mut Ui, section: &mut ackee_engine::scene::gameplay::PawnDesc) {
+    ui.horizontal(|ui| {
+        ui.label("Player");
+        ui.add(egui::DragValue::new(&mut section.player).range(0..=15));
+    });
+}
+
 /// The `smart_object` section: the object's tags and its slots.
 pub fn smart_object_ui(ui: &mut Ui, object: &mut SmartObjectDesc, root: &Path) {
     let registry = project_tags(root);

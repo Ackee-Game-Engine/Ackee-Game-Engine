@@ -171,8 +171,11 @@ pub mod labels {
     /// Fixed update, straight after [`WEATHER`]: the weather map's volumes, storms, forecast
     /// and climate, and the weather at the camera (Phase 53).
     pub const WEATHER_MAP: &str = "weather_map";
-    /// Effects running down and smart objects freeing the slots of users that have gone.
+    /// Effects running down and smart objects freeing the slots of users that have gone;
+    /// abilities moving on and the match stepping (Phase 87).
     pub const GAMEPLAY_FRAMEWORKS: &str = "gameplay_frameworks";
+    /// Fixed update, after the physics: gameplay camera rigs and the director (Phase 87c).
+    pub const GAMEPLAY_CAMERAS: &str = "gameplay cameras";
     /// 2D physics' fixed step (Phase 58b).
     pub const PHYSICS_2D: &str = "physics_2d";
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
@@ -400,9 +403,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         .add_system(
             Stage::PreUpdate,
             // The store's callbacks, and last frame's achievements and stats sent (Phase 44b).
-            system(crate::platform_services::update_platform_services)
-                .label(PLATFORM_SERVICES)
-                .before(NET_RECEIVE),
+            // Typed saves (Phase 87e) the worker finished go to the cloud with them.
+            system(|world: &mut World| {
+                crate::platform_services::update_platform_services(world);
+                crate::typed_saves::update_typed_saves(world);
+            })
+            .label(PLATFORM_SERVICES)
+            .before(NET_RECEIVE),
         )
         .add_system(
             Stage::PreUpdate,
@@ -561,11 +568,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             // Exclusive: a tree's tasks are gameplay and engine functions that may touch
             // anything. Before the animation, so a montage a task starts plays this step.
-            system(crate::behaviour::update_behaviours)
-                .label(BEHAVIOURS)
-                .after(PERCEPTION)
-                .before(ANIMATION_FIXED)
-                .resource_mut::<Renderer>(),
+            // State graphs (Phase 87a) step straight after the trees, in entity order.
+            system(|world: &mut World| {
+                crate::behaviour::update_behaviours(world);
+                crate::state_machines::update_state_machines(world);
+            })
+            .label(BEHAVIOURS)
+            .after(PERCEPTION)
+            .before(ANIMATION_FIXED)
+            .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -723,9 +734,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             // Exclusive: effects change attributes on any entity, and smart objects ask whether
             // their users are still alive. Before gameplay's own fixed update reads them.
+            // Abilities (Phase 87b) move on before the effects they applied run down; the
+            // match (87d) after them.
             system(|world: &mut World| {
+                crate::abilities::update(world);
                 crate::gameplay::update_effects(world);
                 crate::gameplay::update_smart_objects(world);
+                crate::game_rules::update_rules(world);
             })
             .label(GAMEPLAY_FRAMEWORKS),
         )
@@ -773,6 +788,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .label(DESTRUCTION)
                 .after(PHYSICS)
                 .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Gameplay cameras (Phase 87c): rigs follow where their targets ended up this
+            // step. Exclusive: a spring arm asks the physics, and a rig moves a camera.
+            system(crate::gameplay_cameras::update_cameras)
+                .label(GAMEPLAY_CAMERAS)
+                .after(DESTRUCTION),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -2142,6 +2165,7 @@ pub fn spawn_scene(
         .0
         .extend(scene.globals.clone());
     let navigation = scene.environment.navigation.clone();
+    let rules = scene.environment.rules.clone();
     // The game's strings (Phase 59d), the first time a scene spawns.
     crate::strings::install(world, asset_root);
     // And its captions and the player's accessibility settings (Phase 59e).
@@ -2190,6 +2214,12 @@ pub fn spawn_scene(
         }
         crate::added_scenes::apply(world, asset_root);
     }
+    // The match (Phase 87d): the scene's rules, unless one goes on from the scene before, and
+    // the players its pawns name.
+    if let Some(rules) = &rules {
+        crate::game_rules::start_scene_rules(world, rules, asset_root);
+    }
+    crate::game_rules::join_pawn_players(world);
     // Navigation last: it is collected from the colliders the entities just brought. The
     // cooked file is the loaded scene's, when there is a loaded scene to name it.
     let nav_file = world
@@ -3568,6 +3598,16 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             entity,
             crate::behaviour::Behaviour::new(behaviour.tree.clone(), behaviour.running),
         );
+    }
+    // A state graph (Phase 87a) and a camera rig (87c).
+    if let Some(machine) = &desc.state_machine {
+        let _ = world.insert(
+            entity,
+            crate::state_machines::StateMachine::new(machine.machine.clone(), machine.running),
+        );
+    }
+    if let Some(rig) = &desc.camera_rig {
+        let _ = world.insert(entity, crate::gameplay_cameras::CameraRig::new(rig.clone()));
     }
     if let Some(perception) = &desc.perception {
         let _ = world.insert(

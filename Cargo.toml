@@ -74,6 +74,7 @@ members = [
     "samples/nav_tower_rust",
     "samples/reach_rust",
     "samples/hound_rust",
+    "samples/sentry_rust",
     "samples/buggy_rust",
     "samples/highlands_rust",
     "samples/harbour_rust",

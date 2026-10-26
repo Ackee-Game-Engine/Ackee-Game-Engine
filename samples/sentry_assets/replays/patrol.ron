@@ -1,0 +1,16 @@
+// The sentry idles, patrols until it is tired and rests, and is pinged three times: once while
+// patrolling, once while resting (it is tired, so it rests again) and once while alert already
+// (nothing changes). Frames are 60 Hz; `ackee parity` takes its screenshot at frame 600 and the
+// engine's test simulates 900.
+(
+    events: [
+        (frame: 75, key: KeyP, down: true),
+        (frame: 76, key: KeyP, down: false),
+        (frame: 330, key: KeyP, down: true),
+        (frame: 331, key: KeyP, down: false),
+        (frame: 345, key: KeyP, down: true),
+        (frame: 346, key: KeyP, down: false),
+        (frame: 640, key: KeyP, down: true),
+        (frame: 641, key: KeyP, down: false),
+    ],
+)

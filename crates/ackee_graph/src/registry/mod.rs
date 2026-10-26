@@ -951,11 +951,14 @@ impl NodeRegistry {
                 self.macro_libraries
                     .insert(name.to_owned(), asset.macros.clone());
             }
-            // An animation or behaviour graph offers nothing to other graphs: it is an asset
-            // the engine runs for an animator or an agent, not a component, library or macro
-            // library. Its own
+            // An animation, behaviour or state graph offers nothing to other graphs: it is an
+            // asset the engine runs for an animator or an agent, not a component, library or
+            // macro library. Its own
             // functions and macros still resolve inside it, through `ctx.asset`.
-            GraphKind::Animation | GraphKind::Behaviour | GraphKind::Synth => {}
+            GraphKind::Animation
+            | GraphKind::Behaviour
+            | GraphKind::Synth
+            | GraphKind::StateMachine => {}
             GraphKind::Types => {
                 // Qualified with the module, as a C++ or Rust module's types are.
                 let owner = name.split('.').next().unwrap_or(name);

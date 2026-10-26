@@ -516,6 +516,35 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.smart_object.is_some()),
                     |ui, object| crate::gameplay::smart_object_ui(ui, object, &root),
                 );
+                // Phase 87: a state graph, abilities, a camera rig and a pawn.
+                optional(
+                    ui,
+                    "State Machine",
+                    &mut desc.state_machine,
+                    !inherited(|t| t.state_machine.is_some()),
+                    crate::gameplay::state_machine_ui,
+                );
+                optional(
+                    ui,
+                    "Abilities",
+                    &mut desc.abilities,
+                    !inherited(|t| t.abilities.is_some()),
+                    crate::gameplay::abilities_ui,
+                );
+                optional(
+                    ui,
+                    "Camera Rig",
+                    &mut desc.camera_rig,
+                    !inherited(|t| t.camera_rig.is_some()),
+                    crate::gameplay::camera_rig_ui,
+                );
+                optional(
+                    ui,
+                    "Pawn",
+                    &mut desc.pawn,
+                    !inherited(|t| t.pawn.is_some()),
+                    crate::gameplay::pawn_ui,
+                );
                 let request = &mut fracture_request;
                 optional(
                     ui,
@@ -3258,7 +3287,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 46] = [
+        let engine: [(&str, bool, AddComponent); 50] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3355,6 +3384,21 @@ fn add_component_menu(
             }),
             ("Smart Object", desc.smart_object.is_some(), |d| {
                 d.smart_object = Some(Default::default())
+            }),
+            ("State Machine", desc.state_machine.is_some(), |d| {
+                d.state_machine = Some(ackee_engine::scene::ai::StateMachineDesc {
+                    running: true,
+                    ..Default::default()
+                })
+            }),
+            ("Abilities", desc.abilities.is_some(), |d| {
+                d.abilities = Some(Vec::new())
+            }),
+            ("Camera Rig", desc.camera_rig.is_some(), |d| {
+                d.camera_rig = Some(Default::default())
+            }),
+            ("Pawn", desc.pawn.is_some(), |d| {
+                d.pawn = Some(Default::default())
             }),
             ("Destructible", desc.destructible.is_some(), |d| {
                 d.destructible = Some(Default::default())

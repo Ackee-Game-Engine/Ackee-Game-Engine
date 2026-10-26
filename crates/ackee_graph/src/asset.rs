@@ -74,6 +74,10 @@ pub enum GraphKind {
     /// A synth graph (`*.synth.ron`, Phase 64): signal nodes wired output to input, which
     /// `ackee_synth` runs on the audio thread. Never compiled to bytecode.
     Synth,
+    /// A state graph (`*.states.ron`, Phase 87a): a machine of states, transitions on events,
+    /// conditions and timers, and utility scoring, and the functions its states and
+    /// transitions call, run once per entity per fixed tick.
+    StateMachine,
 }
 
 impl GraphKind {
@@ -83,6 +87,7 @@ impl GraphKind {
             Self::Animation => ANIMATION_GRAPH_EXTENSION,
             Self::Behaviour => crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION,
             Self::Synth => SYNTH_GRAPH_EXTENSION,
+            Self::StateMachine => crate::state_graph::STATE_GRAPH_EXTENSION,
             _ => GRAPH_EXTENSION,
         }
     }
@@ -95,6 +100,8 @@ impl GraphKind {
             Some(Self::Behaviour)
         } else if name.ends_with(SYNTH_GRAPH_EXTENSION) {
             Some(Self::Synth)
+        } else if name.ends_with(crate::state_graph::STATE_GRAPH_EXTENSION) {
+            Some(Self::StateMachine)
         } else if name.ends_with(GRAPH_EXTENSION) {
             Some(Self::Component)
         } else {
@@ -119,6 +126,9 @@ pub struct GraphAsset {
     /// Behaviour graphs only: the tree they run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree: Option<crate::behaviour::TreeNode>,
+    /// State graphs only (Phase 87a): the machine they run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<crate::state_graph::StateGraph>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub event_graphs: Vec<EventGraph>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1021,6 +1031,16 @@ impl GraphAsset {
         if let Some(tree) = &asset.tree {
             w.tree("tree: (", tree);
         }
+        // A state graph's machine (Phase 87a): a line a state, transition and event binding.
+        if let Some(machine) = &asset.machine {
+            w.open("machine: (");
+            w.value("entry", &machine.entry);
+            w.list("states", &machine.states);
+            w.list("transitions", &machine.transitions);
+            w.list("events", &machine.events);
+            w.option("utility", &machine.utility);
+            w.close("),");
+        }
         w.close(")");
         w.text
     }
@@ -1079,6 +1099,10 @@ impl GraphAsset {
 
     pub fn is_synth(&self) -> bool {
         self.kind == GraphKind::Synth
+    }
+
+    pub fn is_state_machine(&self) -> bool {
+        self.kind == GraphKind::StateMachine
     }
 
     /// Every event graph, function and macro, with the section that names it.

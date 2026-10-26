@@ -2087,13 +2087,25 @@ pub(crate) fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
 }
 
 /// What a new graph of a kind starts as: a component or animation graph with its event graph,
-/// a behaviour graph with a tree that waits (which an agent runs as it is), and the rest empty.
+/// a behaviour graph with a tree that waits (which an agent runs as it is), a state graph with
+/// one idle state, and the rest empty.
 pub fn starting_asset(kind: GraphKind) -> GraphAsset {
     let mut asset = GraphAsset::new(kind);
     if matches!(kind, GraphKind::Component | GraphKind::Animation) {
         asset.event_graphs.push(EventGraph {
             name: "EventGraph".into(),
             ..Default::default()
+        });
+    }
+    if kind == GraphKind::StateMachine {
+        use ackee_engine::graph::state_graph::{GraphState, StateGraph};
+        asset.machine = Some(StateGraph {
+            entry: "Idle".into(),
+            states: vec![GraphState {
+                name: "Idle".into(),
+                ..GraphState::default()
+            }],
+            ..StateGraph::default()
         });
     }
     if kind == GraphKind::Behaviour {
@@ -2116,6 +2128,7 @@ pub fn kind_label(kind: GraphKind) -> &'static str {
         GraphKind::Types => "Types",
         GraphKind::Behaviour => "Behaviour Graph",
         GraphKind::Synth => "Synth Graph",
+        GraphKind::StateMachine => "State Graph",
     }
 }
 

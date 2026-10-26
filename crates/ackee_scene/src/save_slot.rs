@@ -190,6 +190,17 @@ pub fn write_text(slot: &Path, text: &str) -> Result<(), SceneError> {
     write_text_until(slot, text, None)
 }
 
+/// Writes a file that is not a scene the way [`write()`] writes a slot (Phase 87e's typed
+/// records): `whole` says whether the file already there reads as whole, which is what may
+/// become the backup.
+pub fn write_text_checked(
+    slot: &Path,
+    text: &str,
+    whole: &dyn Fn(&str) -> bool,
+) -> Result<(), SceneError> {
+    write_checked_until(slot, text, None, whole)
+}
+
 /// Slots whose next write stops at a step (tests): see [`stop_next_write`].
 static STOPS: Mutex<Vec<(PathBuf, Step)>> = Mutex::new(Vec::new());
 
@@ -213,6 +224,15 @@ fn armed_stop(slot: &Path) -> Option<Step> {
 }
 
 fn write_text_until(slot: &Path, text: &str, stop: Option<Step>) -> Result<(), SceneError> {
+    write_checked_until(slot, text, stop, &|old| decode(old, slot).is_ok())
+}
+
+fn write_checked_until(
+    slot: &Path,
+    text: &str,
+    stop: Option<Step>,
+    whole: &dyn Fn(&str) -> bool,
+) -> Result<(), SceneError> {
     // A stop armed from outside stands for a crash: the caller is told the save didn't happen.
     let (stop, killed) = match armed_stop(slot) {
         Some(step) => (Some(step), true),
@@ -254,10 +274,10 @@ fn write_text_until(slot: &Path, text: &str, stop: Option<Step>) -> Result<(), S
     let backup = backup_path(slot);
     if slot.exists() {
         // Only a whole slot becomes the backup: a damaged one would replace a good `.bak`.
-        let whole = std::fs::read_to_string(slot)
+        let is_whole = std::fs::read_to_string(slot)
             .ok()
-            .is_some_and(|old| decode(&old, slot).is_ok());
-        if whole {
+            .is_some_and(|old| whole(&old));
+        if is_whole {
             std::fs::rename(slot, &backup).map_err(|e| write_error(&backup, e))?;
         }
     }

@@ -1,0 +1,210 @@
+// Phase 87a: the sentry as a state graph. samples/sentry_rust and samples/sentry_cpp are its
+// twins, the same machine written by hand; the parity run requires the three to report the same
+// numbers.
+//
+// Idle for half a second, then patrol: every quarter second a patrol step costs 10 stamina.
+// Patrol and Rest are scored (stamina / 100 against what is missing of it) every half second,
+// and the sentry moves to the other when it scores better by more than a quarter. Resting
+// gives back 20 stamina every half second. "Ping" (an input action) alerts it from any state;
+// alert, it rests if tired and patrols again after a second.
+(
+    version: 1,
+    kind: StateMachine,
+    machine: Some((
+        entry: "Idle",
+        states: [
+            (name: "Idle", enter: "EnterIdle"),
+            (name: "Patrol", enter: "EnterPatrol", tick: "Walk", every: 0.25, score: "PatrolScore"),
+            (name: "Alert", enter: "EnterAlert"),
+            (name: "Rest", enter: "EnterRest", tick: "Breathe", every: 0.5, score: "RestScore"),
+        ],
+        transitions: [
+            (from: "Idle", to: "Patrol", after: Some(0.5)),
+            (from: "*", to: "Alert", on: "ping", priority: 10),
+            (from: "Alert", to: "Rest", condition: "Tired", priority: 1),
+            (from: "Alert", to: "Patrol", after: Some(1.0)),
+        ],
+        events: [(event: "ping", source: Action("Ping"))],
+        utility: Some((every: 0.5, margin: 0.25)),
+    )),
+    functions: [
+        (
+            name: "EnterIdle",
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.set_global", pos: (200.0, 0.0), pins: {"name": "state", "value": 0.0}),
+                (id: 3, key: "native.global", pos: (400.0, 160.0), pins: {"name": "changes"}),
+                (id: 4, key: "math.Add.f64", pos: (600.0, 160.0), pins: {"B": 1.0}),
+                (id: 5, key: "native.set_global", pos: (800.0, 0.0), pins: {"name": "changes"}),
+                (id: 6, key: "function.Return", pos: (1000.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "Result"), to: (4, "A")),
+                (from: (4, "Result"), to: (5, "value")),
+                (from: (2, "then"), to: (5, "exec")),
+                (from: (5, "then"), to: (6, "exec")),
+            ],
+        ),
+        (
+            name: "EnterPatrol",
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.set_global", pos: (200.0, 0.0), pins: {"name": "state", "value": 1.0}),
+                (id: 3, key: "native.global", pos: (400.0, 160.0), pins: {"name": "changes"}),
+                (id: 4, key: "math.Add.f64", pos: (600.0, 160.0), pins: {"B": 1.0}),
+                (id: 5, key: "native.set_global", pos: (800.0, 0.0), pins: {"name": "changes"}),
+                (id: 6, key: "function.Return", pos: (1000.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "Result"), to: (4, "A")),
+                (from: (4, "Result"), to: (5, "value")),
+                (from: (2, "then"), to: (5, "exec")),
+                (from: (5, "then"), to: (6, "exec")),
+            ],
+        ),
+        (
+            name: "Walk",
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.global", pos: (200.0, 160.0), pins: {"name": "stamina"}),
+                (id: 3, key: "math.Add.f64", pos: (400.0, 160.0), pins: {"B": -10.0}),
+                (id: 4, key: "native.set_global", pos: (600.0, 0.0), pins: {"name": "stamina"}),
+                (id: 5, key: "native.global", pos: (800.0, 160.0), pins: {"name": "x"}),
+                (id: 6, key: "math.Add.f64", pos: (1000.0, 160.0), pins: {"B": 0.5}),
+                (id: 7, key: "native.set_global", pos: (1200.0, 0.0), pins: {"name": "x"}),
+                (id: 8, key: "native.global", pos: (1400.0, 160.0), pins: {"name": "patrols"}),
+                (id: 9, key: "math.Add.f64", pos: (1600.0, 160.0), pins: {"B": 1.0}),
+                (id: 10, key: "native.set_global", pos: (1800.0, 0.0), pins: {"name": "patrols"}),
+                (id: 11, key: "function.Return", pos: (2000.0, 0.0)),
+            ],
+            links: [
+                (from: (2, "Result"), to: (3, "A")),
+                (from: (3, "Result"), to: (4, "value")),
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (5, "Result"), to: (6, "A")),
+                (from: (6, "Result"), to: (7, "value")),
+                (from: (4, "then"), to: (7, "exec")),
+                (from: (8, "Result"), to: (9, "A")),
+                (from: (9, "Result"), to: (10, "value")),
+                (from: (7, "then"), to: (10, "exec")),
+                (from: (10, "then"), to: (11, "exec")),
+            ],
+        ),
+        (
+            name: "EnterAlert",
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.set_global", pos: (200.0, 0.0), pins: {"name": "state", "value": 2.0}),
+                (id: 3, key: "native.global", pos: (400.0, 160.0), pins: {"name": "changes"}),
+                (id: 4, key: "math.Add.f64", pos: (600.0, 160.0), pins: {"B": 1.0}),
+                (id: 5, key: "native.set_global", pos: (800.0, 0.0), pins: {"name": "changes"}),
+                (id: 6, key: "native.global", pos: (1000.0, 160.0), pins: {"name": "alerts"}),
+                (id: 7, key: "math.Add.f64", pos: (1200.0, 160.0), pins: {"B": 1.0}),
+                (id: 8, key: "native.set_global", pos: (1400.0, 0.0), pins: {"name": "alerts"}),
+                (id: 9, key: "function.Return", pos: (1600.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "Result"), to: (4, "A")),
+                (from: (4, "Result"), to: (5, "value")),
+                (from: (2, "then"), to: (5, "exec")),
+                (from: (6, "Result"), to: (7, "A")),
+                (from: (7, "Result"), to: (8, "value")),
+                (from: (5, "then"), to: (8, "exec")),
+                (from: (8, "then"), to: (9, "exec")),
+            ],
+        ),
+        (
+            name: "EnterRest",
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.set_global", pos: (200.0, 0.0), pins: {"name": "state", "value": 3.0}),
+                (id: 3, key: "native.global", pos: (400.0, 160.0), pins: {"name": "changes"}),
+                (id: 4, key: "math.Add.f64", pos: (600.0, 160.0), pins: {"B": 1.0}),
+                (id: 5, key: "native.set_global", pos: (800.0, 0.0), pins: {"name": "changes"}),
+                (id: 6, key: "native.global", pos: (1000.0, 160.0), pins: {"name": "rests"}),
+                (id: 7, key: "math.Add.f64", pos: (1200.0, 160.0), pins: {"B": 1.0}),
+                (id: 8, key: "native.set_global", pos: (1400.0, 0.0), pins: {"name": "rests"}),
+                (id: 9, key: "function.Return", pos: (1600.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (3, "Result"), to: (4, "A")),
+                (from: (4, "Result"), to: (5, "value")),
+                (from: (2, "then"), to: (5, "exec")),
+                (from: (6, "Result"), to: (7, "A")),
+                (from: (7, "Result"), to: (8, "value")),
+                (from: (5, "then"), to: (8, "exec")),
+                (from: (8, "then"), to: (9, "exec")),
+            ],
+        ),
+        (
+            name: "Breathe",
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.global", pos: (200.0, 160.0), pins: {"name": "stamina"}),
+                (id: 3, key: "math.Add.f64", pos: (400.0, 160.0), pins: {"B": 20.0}),
+                (id: 4, key: "native.set_global", pos: (600.0, 0.0), pins: {"name": "stamina"}),
+                (id: 5, key: "function.Return", pos: (800.0, 0.0)),
+            ],
+            links: [
+                (from: (2, "Result"), to: (3, "A")),
+                (from: (3, "Result"), to: (4, "value")),
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (4, "then"), to: (5, "exec")),
+            ],
+        ),
+        (
+            name: "PatrolScore",
+            outputs: [(name: "Score", type: "f64")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.global", pos: (200.0, 160.0), pins: {"name": "stamina"}),
+                (id: 3, key: "math.Divide.f64", pos: (400.0, 160.0), pins: {"B": 100.0}),
+                (id: 4, key: "function.Return", pos: (600.0, 0.0)),
+            ],
+            links: [
+                (from: (2, "Result"), to: (3, "A")),
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (3, "Result"), to: (4, "Score")),
+            ],
+        ),
+        (
+            name: "RestScore",
+            outputs: [(name: "Score", type: "f64")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.global", pos: (200.0, 160.0), pins: {"name": "stamina"}),
+                (id: 3, key: "math.Subtract.f64", pos: (400.0, 160.0), pins: {"A": 100.0}),
+                (id: 4, key: "math.Divide.f64", pos: (600.0, 160.0), pins: {"B": 100.0}),
+                (id: 5, key: "function.Return", pos: (800.0, 0.0)),
+            ],
+            links: [
+                (from: (2, "Result"), to: (3, "B")),
+                (from: (3, "Result"), to: (4, "A")),
+                (from: (1, "then"), to: (5, "exec")),
+                (from: (4, "Result"), to: (5, "Score")),
+            ],
+        ),
+        (
+            name: "Tired",
+            outputs: [(name: "Result", type: "bool")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "native.global", pos: (200.0, 160.0), pins: {"name": "stamina"}),
+                (id: 3, key: "math.Less.f64", pos: (400.0, 160.0), pins: {"B": 25.0}),
+                (id: 4, key: "function.Return", pos: (600.0, 0.0)),
+            ],
+            links: [
+                (from: (2, "Result"), to: (3, "A")),
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (3, "Result"), to: (4, "Result")),
+            ],
+        ),
+    ],
+)

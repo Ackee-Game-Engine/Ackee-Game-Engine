@@ -1,0 +1,10 @@
+[project]
+name = "sentry_cpp"
+language = "cpp"
+
+[game]
+scene = "../sentry_assets/level.ron"
+input = "../sentry_assets/input.ron"
+
+[window]
+title = "Ackee Sentry (C++)"

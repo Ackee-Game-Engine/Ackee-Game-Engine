@@ -13,7 +13,7 @@
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
 //!               [--out file.facecap.ron]
-//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
+//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu] [--reflections [--verify]]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -121,7 +121,7 @@ USAGE:
         then on PATH, and an error says where to get it. --cues converts a TSV somebody
         else produced and needs no executable. --blend is the cross-fade into each shape
         in seconds. The duration comes from the WAV header, or the last cue without one.
-    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
+    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu] [--reflections [--verify]]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
         --cpu (the default) traces on the CPU, the same bytes on every machine; --gpu
@@ -130,11 +130,15 @@ USAGE:
         CPU's. Prints the time taken and the probes baked a second.
         --reflections captures the scene's reflection probes that name a `captured` file
         instead: the scene drawn from each probe's centre into a cube on the GPU, which
-        the Downlevel tier lights a camera inside the probe's box from.
-    ackee nav bake [project-dir] [--scene level.ron]
+        the Downlevel tier lights a camera inside the probe's box from. Each cube is
+        prefiltered on the CPU (the default, whose bytes are written), or with --gpu on the
+        GPU's tool jobs within a stated tolerance; --verify does both and holds them.
+    ackee nav bake [project-dir] [--scene level.ron] [--gpu|--cpu] [--verify]
         Bake the navigation of the startup scene (or --scene, relative to the project) for
         every agent type its environment.navigation names, and write <scene>.nav beside it:
-        the file the player loads while the scene still matches it.
+        the file the player loads while the scene still matches it. --gpu rasterizes and
+        filters the tiles on the GPU, the same bytes as the CPU (the default); --verify
+        bakes on both and fails on any byte of difference. Prints the bake's time.
     ackee nav info [project-dir] [--scene level.ron]
         What <scene>.nav holds (agent types, polygons, tiles, links) and whether it is still
         current for the scene as it is now.
@@ -973,16 +977,23 @@ fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--cpu", "--gpu", "--reflections"], &["--scene"])?;
-    let flags = ["--cpu", "--gpu", "--reflections"]
-        .iter()
-        .filter(|flag| parsed.has(flag))
-        .count();
-    if flags > 1 {
-        return Err("`ackee bake` takes one of --cpu, --gpu and --reflections".to_owned());
+    let parsed = parse(
+        args,
+        &["--cpu", "--gpu", "--reflections", "--verify"],
+        &["--scene"],
+    )?;
+    if parsed.has("--cpu") && parsed.has("--gpu") {
+        return Err("`ackee bake` takes one of --cpu and --gpu".to_owned());
     }
     if parsed.has("--reflections") {
         return bake_reflections(&parsed);
+    }
+    if parsed.has("--verify") {
+        return Err(
+            "--verify is for --reflections: a light bake on the GPU is held to the \
+                    CPU by `cargo test -p ackee_bake`"
+                .to_owned(),
+        );
     }
     let device = match parsed.has("--gpu") {
         true => ackee_bake::BakeDevice::Gpu,
@@ -1063,8 +1074,19 @@ fn bake_reflections(parsed: &Parsed) -> Result<(), String> {
             })?
         }
     };
+    // The cubes are drawn by the renderer either way; --gpu prefilters them on the GPU's tool
+    // jobs (Phase 57f) and --verify holds that to the CPU's.
+    let device = match (parsed.has("--gpu"), parsed.has("--cpu")) {
+        (true, _) => ackee_gpu_jobs::ToolDevice::Gpu,
+        (_, true) => ackee_gpu_jobs::ToolDevice::Cpu,
+        _ => ackee_gpu_jobs::ToolDevice::Auto,
+    };
     let started = std::time::Instant::now();
-    let captured = ackee_engine::reflection_capture::capture_scene_file(&scene)?;
+    let captured = ackee_engine::reflection_capture::capture_scene_file_on(
+        &scene,
+        device,
+        parsed.has("--verify"),
+    )?;
     if captured.is_empty() {
         return Err(format!(
             "`{}` has no reflection probes that name a `captured` file",
@@ -1094,7 +1116,15 @@ fn cmd_nav(args: &[String]) -> Result<(), String> {
 {USAGE}"
         ));
     };
-    let parsed = parse(rest, &[], &["--scene"])?;
+    let parsed = parse(rest, &["--gpu", "--cpu", "--verify"], &["--scene"])?;
+    if parsed.has("--gpu") && parsed.has("--cpu") {
+        return Err("--gpu and --cpu ask for different devices; pass one".into());
+    }
+    let device = match (parsed.has("--gpu"), parsed.has("--cpu")) {
+        (true, _) => ackee_gpu_jobs::ToolDevice::Gpu,
+        (_, true) => ackee_gpu_jobs::ToolDevice::Cpu,
+        _ => ackee_gpu_jobs::ToolDevice::Auto,
+    };
     let dir = parsed.project_dir()?;
     let scene = match parsed.value("--scene") {
         Some(scene) => dir.join(scene),
@@ -1108,7 +1138,7 @@ fn cmd_nav(args: &[String]) -> Result<(), String> {
             })?
         }
     };
-    nav::cmd_nav(scene, action)
+    nav::cmd_nav(scene, action, device, parsed.has("--verify"))
 }
 
 /// `--gpu`, `--cpu` and `--verify` over the project's `[tools]` (Phase 57).

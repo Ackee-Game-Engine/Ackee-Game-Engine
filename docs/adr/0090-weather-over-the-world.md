@@ -1,6 +1,6 @@
 # ADR 0090: The weather is the base of a field, sampled where it is needed
 
-- **Status:** Accepted (Phase 53, in part)
+- **Status:** Accepted (Phase 53; completed in 68g, 2026-10-26)
 - **Date:** 2026-10-09
 
 ## Context
@@ -89,11 +89,51 @@ outside every hash, save and message); the gameplay call for it is ABI 1.49's.
   out to sea in the west with the run's winds blowing west, so it never came near; it is now
   born to the north-east and the storm's wind carries it across the island and off it within
   the run. Both changed the seasons parity report (2026-10-10).
-- Not built: the Full-tier wind texture, mud tracks, snow on meshes and drifts, a ploughable
-  snow heightfield, the forecast timeline and the map drawn over the viewport.
+- Built in 68g (2026-10-26, addendum below): the forecast's progress on the wire, particles,
+  sounds and a bounce for sleet, hail, dust and ash, surfaces that change, the forecast
+  timeline and the map over the viewport, and the Full tier's wind volume.
 
 ## Addendum: the lens drops from gameplay (ABI 1.49, 2026-10-11)
 
 `weather_lens_drops_set(enabled)` and `weather_lens_drops_get()` reach `LensDrops` through the
 weather bridge. They are the camera's, not the simulation's, so any machine may switch them, and
 they stay outside every hash, save and message.
+
+## Addendum: finishing Phase 53 (68g, 2026-10-26)
+
+### The forecast is replicated as progress, and only the server acts on it
+
+A client loads the same `*.forecast.ron` and keeps its clock, but takes no preset and spawns no
+storm from it: both arrive in the weather message, which now carries the forecast's progress
+(hours, entries and storms fired, cycle, slot). Acting on both would spawn every forecast storm
+twice under two ids. The client walks the server's storms on by half the round trip, as it does
+the weather's transitions.
+
+### Each kind of precipitation is its own field
+
+Sleet, hail, dust and ash are their own lattices, with the closed form unchanged: a drop's
+place is still a function of its index, the seed and the tick. Hail's bounce is closed-form too
+(how far a stone has fallen past what it struck is how far into its arc it is), so the same
+tick still draws the same frame. Their beds are the engine synth's renders of graphs in
+`content/weather/sounds`, so the sound is made in the repository and checked byte for byte.
+
+### Surfaces that change stay on the CPU, in passes of their own
+
+ADR 0046 holds: mud, open-sky snow, the top of the world, the lee and the deep snow are planes
+of the CPU grid (and a finer deep-snow grid), advanced on the fixed step and hashed; only a
+picture of them is uploaded, as two more layers of the surface image. They are off without a
+`surfaces` section and are passes after the grid's own loop, so a scene without them keeps its
+hash and its cost. The top of the world is a physics cast rather than the rain-occlusion map,
+because the map is a render target and not in the deterministic state; the cast skips
+characters and moving bodies, is made for every cell once and then for new cells and a row a
+tick.
+
+### The Full tier gets a wind volume; the CPU keeps the field
+
+The engine samples `WindField` on a 32 × 8 × 32 lattice four metres apart round the camera once
+a fixed tick (filling it without sampling where the field is one wind, and otherwise sampling the
+map's part on a coarse grid of columns 32 m apart and blending it, which is 0.16 ms in the storm) and the renderer uploads
+it as an `Rgba16Float` 3D texture. Grass and trees, GPU particles, precipitation, cloth and
+hair read it with `textureLoad` and a blend by hand (no sampler), each through its own bind
+group, at a window that is zero where there is no volume -- which is every Downlevel frame.
+Nothing the simulation hashes reads it: the CPU's users still sample the field.

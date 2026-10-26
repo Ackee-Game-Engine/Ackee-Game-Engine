@@ -4159,6 +4159,49 @@ at 6.9-7.7 ms, and the worst frame end to end is 11.2-12.1 ms; and what is left 
 pool's meshes when the weather is inserted, rather than on the first strike, would take that
 off the frame too.
 
+### The storm with Phase 53 finished (68g, 2026-10-26)
+
+The same run as above (the settled storm, frame 660, timed over frames 511-660, release build,
+Vulkan, RTX 4070 with driver 617.14), after 53b, 53c, 53d, 53f and 53h (`p68-weather`), against
+the branch it started from (`13a86f3b`) built into the same target. **Not a quiet machine**:
+four other build agents were compiling throughout (CPU load 38-99 % and six to ten compilers
+running at the start of each run; the GPU idle), so the two builds were run alternately, five
+pairs, and each figure is the median of the five runs' with their range. Two further pairs ran
+at 85-99 % load and are left out; both builds' 99th percentiles went to 16-84 ms in them, the
+base's worse than the branch's, which is the load and not the weather.
+
+| | Before (13a86f3b) | After | Budget |
+|---|---:|---:|---:|
+| frame, mean | 11.76 ms (85 fps; 10.91-11.89) | 12.26 ms (82 fps; 11.96-12.62) | 16.6 ms |
+| frame, median | 11.69 ms (86 fps; 10.84-11.86) | 12.11 ms (83 fps; 11.87-12.37) | |
+| frame, 99th percentile | 13.76 ms (73 fps; 12.91-14.04) | 15.15 ms (66 fps; 13.87-22.92) | 16.6 ms |
+| `surface state` (no `surfaces` section) | 0.795 ms | 0.874 ms | 0.75 ms (see below) |
+| `wind volume` (new, inside `terrain foliage`) | -- | 0.162 ms | 0.25 ms |
+| GPU forward pass | 1.206 ms | 1.224 ms | |
+
+The 99th percentile's spread after is two runs whose worst frames are `hair` (the CPU groom,
+2 to 7.6 ms on a contended worker pool) and the render thread's encoder, the same frames the two
+left-out pairs show in the base build; the five runs' median is inside the budget.
+
+**What it costs and why.**
+
+- **The wind volume, 0.16 ms (6,250 fps of budget).** The seasons scene's weather varies (a
+  climate, a volume, storm cells, a wind zone), so its lattice is sampled every tick. Sampling the
+  field at all 8,192 points cost 2-7 ms on this machine; the map's part is now sampled on a coarse
+  grid of columns 32 m apart at the lattice's bottom and top (fifty samples) and blended, and the
+  wind zone only at points inside its reach. What is left is the blend over the lattice and the
+  half-float copy the renderer uploads.
+- **The surface state, +0.07 ms, which is over the 0.64 ms of 2026-10-12 for the load and not
+  for this work:** the base build measured 0.795 ms in the same session. Without a `surfaces`
+  section the grid's loop is the one it was (the details' pass is out of line and never called),
+  and the hash and the state are bit for bit the same (`a_grid_without_surfaces_hashes_as_it_always_did`,
+  the seasons parity report identical in C++ and Rust). The 0.07 ms is the system's own
+  difference between the two builds under load; it was not found in a profile of the loop, and
+  the budget this section sets is 0.75 ms on a quiet machine, to be checked on one.
+- **The GPU**, within noise: the foliage reads eight texels of the wind volume a vertex on Full,
+  the terrain reads layers 2 and 3 of the surface image (zero in this scene), the precipitation
+  field's drops read the volume (0.020 ms against 0.018 ms).
+
 ## A 1,000 × 1,000 tilemap (Phase 58a)
 
 Target, as the roadmap writes it: "a 1,000 × 1,000 map draws in budget", the budget being a 16.67

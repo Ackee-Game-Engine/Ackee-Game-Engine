@@ -512,6 +512,8 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
         .resource::<ackee_core::time::Time>()
         .map_or(0.0, |time| time.elapsed_secs());
     feed_wind(world, seconds);
+    // The wind round the camera as a 3D texture, on the Full tier (Phase 53d).
+    crate::wind_volume::feed_wind_volume(world);
     feed_precipitation(world);
     let mut view_positions: Vec<Vec3> = views.to_vec();
     view_positions.extend(

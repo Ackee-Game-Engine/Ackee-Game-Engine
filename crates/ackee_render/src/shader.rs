@@ -61,6 +61,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "common/foliage.wgsl",
         include_str!("shaders/common/foliage.wgsl"),
     ),
+    (
+        "common/wind_volume.wgsl",
+        include_str!("shaders/common/wind_volume.wgsl"),
+    ),
     ("common/vat.wgsl", include_str!("shaders/common/vat.wgsl")),
     (
         "common/impostor.wgsl",

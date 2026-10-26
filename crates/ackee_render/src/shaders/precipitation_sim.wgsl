@@ -18,6 +18,7 @@
 
 #include "common/precipitation.wgsl"
 #include "common/depth.wgsl"
+#include "common/wind_volume.wgsl"
 
 @group(0) @binding(0) var<uniform> field: PrecipitationField;
 @group(0) @binding(1) var<storage, read_write> drops: array<PrecipitationDrop>;
@@ -29,6 +30,13 @@
 @group(0) @binding(6) var occlusion_map: texture_depth_2d;
 // The pre-pass depth as a colour, or a single white texel where the frame has no pre-pass.
 @group(0) @binding(7) var scene_depth: texture_2d<f32>;
+// The wind round the camera (wind_volume.rs, Phase 53d).
+@group(0) @binding(8) var wind_volume: texture_3d<f32>;
+
+// How far the wind where a drop is carries it from where the frame's one wind would: the
+// difference between the two, over the seconds it has been falling, held to a few metres so a
+// drop cannot leave its box for another's. Zero with no volume.
+const WIND_CARRY_LIMIT: f32 = 6.0;
 
 // Counter words, in the order `PrecipitationCounters` reads them back.
 const COUNTER_HITS: u32 = 0u;
@@ -107,6 +115,21 @@ fn drop_state(index: u32) -> DropState {
     state.position = field.origin.xyz + local;
     state.velocity = precipitation_velocity(field, index, field.drift.w);
     state.fall = 1.0 - local.y / field.extent.y;
+    if wind_volume_present(field.wind_volume) {
+        // The local wind (Phase 53d): what the field's one wind does not account for, applied
+        // for as long as the drop has been falling. Smooth in space, so neighbours stay
+        // neighbours; the lattice still decides where every drop is.
+        let local_wind = wind_volume_sample(wind_volume, field.wind_volume, state.position).xyz;
+        let extra = local_wind - field.wind.xyz;
+        let falling = state.fall * field.extent.y / max(field.fall.x - field.wind.y, 0.1);
+        var carried = vec3<f32>(extra.x, 0.0, extra.z) * falling;
+        let reach = length(carried);
+        if reach > WIND_CARRY_LIMIT {
+            carried *= WIND_CARRY_LIMIT / reach;
+        }
+        state.position += carried;
+        state.velocity += vec3<f32>(extra.x, 0.0, extra.z);
+    }
 
     // Which fall this is, counted from the field's own clock rather than from the drop's
     // height, so the count survives the wrap and the precision of a long storm.

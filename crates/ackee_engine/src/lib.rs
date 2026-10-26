@@ -107,6 +107,7 @@ pub mod weather;
 pub mod weather_map;
 pub mod weather_sounds;
 pub mod wind;
+pub mod wind_volume;
 pub mod world_origin;
 
 pub use app::{App, AppExit, Plugin, Simulation};

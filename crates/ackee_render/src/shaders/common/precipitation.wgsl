@@ -51,6 +51,8 @@ struct PrecipitationField {
     occlusion_view_proj: mat4x4<f32>,
     // World space into the camera's clip space (what the depth test projects by).
     view_proj: mat4x4<f32>,
+    // The wind volume's window (common/wind_volume.wgsl, Phase 53d): zero for none.
+    wind_volume: vec4<f32>,
 };
 
 // What the compute pass writes per drop and the draw reads back.

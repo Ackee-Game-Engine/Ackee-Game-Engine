@@ -13,9 +13,16 @@ struct FoliageLayer {
     fade: vec4<f32>,
     // xyz: the camera the frame is drawn from
     camera: vec4<f32>,
+    // The wind volume's window (common/wind_volume.wgsl, Phase 53d): zero where there is none,
+    // which is every frame on the Downlevel tier.
+    volume: vec4<f32>,
 };
 
 @group(2) @binding(0) var<uniform> foliage: FoliageLayer;
+#ifdef TIER_FULL
+#include "common/wind_volume.wgsl"
+@group(2) @binding(1) var foliage_wind_volume: texture_3d<f32>;
+#endif
 
 struct FoliageVertex {
     @location(0) position: vec3<f32>,
@@ -43,8 +50,22 @@ fn foliage_world(v: FoliageVertex, seconds: f32) -> vec3<f32> {
     let local = rotate_by(v.rotation, v.position * scale);
     let height = max(v.position.y * scale, 0.0);
     let phase = dot(v.placement.xz, vec2<f32>(0.37, 0.23));
-    let sway = sin(seconds * foliage.wind.y * 6.2831855 + phase) * foliage.wind.x * height;
-    return v.placement.xyz + local + vec3<f32>(foliage.direction.x, 0.0, foliage.direction.z) * sway;
+    var direction = vec2<f32>(foliage.direction.x, foliage.direction.z);
+    var amplitude = foliage.wind.x;
+#ifdef TIER_FULL
+    // The wind where this plant stands (Phase 53d): its direction, and its strength as a share
+    // of the frame's, so a plant in a vortex leans round it and one behind a wall is still.
+    if wind_volume_present(foliage.volume) {
+        let local = wind_volume_sample(foliage_wind_volume, foliage.volume, v.placement.xyz).xyz;
+        let speed = length(local.xz);
+        if speed > 1.0e-3 {
+            direction = local.xz / speed;
+        }
+        amplitude *= clamp(speed / max(foliage.direction.w, 0.5), 0.0, 3.0);
+    }
+#endif
+    let sway = sin(seconds * foliage.wind.y * 6.2831855 + phase) * amplitude * height;
+    return v.placement.xyz + local + vec3<f32>(direction.x, 0.0, direction.y) * sway;
 }
 
 // How much of an instance standing at `base` its mesh draws: one nearer than the layer's fade,

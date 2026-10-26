@@ -489,6 +489,8 @@ struct FieldUniform {
     streak: [f32; 4],
     occlusion_view_proj: [[f32; 4]; 4],
     view_proj: [[f32; 4]; 4],
+    /// The wind volume's window (Phase 53d): zero for none.
+    wind_volume: [f32; 4],
 }
 
 /// The shaders the feature is built from. The two Full-tier ones are `None` on a device
@@ -532,6 +534,8 @@ struct Gpu {
     /// The splash draw's arguments, written by `cs_splashes`.
     indirect: wgpu::Buffer,
     /// A single white texel, bound where a frame has no pre-pass depth to read.
+    /// The wind volume the simulation reads (Phase 53d).
+    wind_volume: wgpu::TextureView,
     no_depth: wgpu::TextureView,
     simulate_group: Option<wgpu::BindGroup>,
     draw_group: Option<wgpu::BindGroup>,
@@ -559,6 +563,8 @@ struct CpuOcclusion {
 
 /// Rain and snow: the field, the occlusion map and everything drawn from them.
 pub(crate) struct Precipitation {
+    /// The wind volume's window this frame (Phase 53d): zero for none.
+    wind_window: [f32; 4],
     /// What is falling, or `None` for nothing -- which is the whole feature switched off.
     frame: Option<PrecipitationFrame>,
     /// The frame before it, which is what a crossing is measured against.
@@ -673,6 +679,7 @@ impl Precipitation {
             gpu,
             cpu_occlusion,
             cpu_drops: Vec::new(),
+            wind_window: [0.0; 4],
         }
     }
 
@@ -683,6 +690,15 @@ impl Precipitation {
 
     /// Sets what falls from now on. A frame that does not fall, or `None`, is nothing at all.
     ///
+    /// The wind volume's view and this frame's window (Phase 53d): what the Full tier's drops
+    /// are carried by where each one is.
+    pub(crate) fn set_wind_volume(&mut self, view: &wgpu::TextureView, window: [f32; 4]) {
+        self.wind_window = window;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.wind_volume = view.clone();
+        }
+    }
+
     /// Switching the kind, or switching the feature on, throws away the hits and the splashes
     /// of whatever was falling before: a snowflake's landing is not a raindrop's, and a splash
     /// left over from the last shower would fade out under a clear sky.
@@ -847,6 +863,7 @@ impl Precipitation {
             ],
             occlusion_view_proj: view.view_proj.to_cols_array_2d(),
             view_proj: view_proj.to_cols_array_2d(),
+            wind_volume: self.wind_window,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.previous = Some(frame);
@@ -1188,6 +1205,17 @@ impl Gpu {
                     },
                     count: None,
                 },
+                // The wind round the camera (Phase 53d).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1313,6 +1341,7 @@ impl Gpu {
                 mapped_at_creation: false,
             }),
             no_depth: white_texel(device),
+            wind_volume: crate::wind_volume::still_air(device),
             simulate_group: None,
             draw_group: None,
             dispatch: 0,
@@ -1379,6 +1408,10 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(occlusion),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&self.wind_volume),
                 },
                 wgpu::BindGroupEntry {
                     binding: 7,

@@ -359,6 +359,12 @@ impl WindField {
         base + added + motors
     }
 
+    /// Whether the field is one wind everywhere: no zones, no motors and a weather map that does
+    /// not vary. What lets the wind volume (Phase 53d) fill its lattice without sampling it.
+    pub fn is_uniform(&self) -> bool {
+        self.zones.is_empty() && self.motors.is_empty() && self.map.is_none()
+    }
+
     /// The wind away from every zone.
     pub fn global(&self) -> Vec3 {
         self.global

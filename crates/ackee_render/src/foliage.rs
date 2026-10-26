@@ -110,6 +110,8 @@ struct WindUniform {
     fade: [f32; 4],
     /// The camera the frame is drawn from.
     camera: [f32; 4],
+    /// The wind volume's window (Phase 53d): xyz its corner, w its spacing, zero for none.
+    volume: [f32; 4],
 }
 
 #[repr(C)]
@@ -314,6 +316,8 @@ pub(crate) struct FoliageFrame {
 /// The renderer's foliage pipelines and layouts.
 pub(crate) struct FoliageGpu {
     wind_layout: wgpu::BindGroupLayout,
+    /// The wind volume every layer's group binds on the Full tier, and its window this frame.
+    wind_volume: (wgpu::TextureView, [f32; 4]),
     cull_layout: Option<wgpu::BindGroupLayout>,
     cull_pipeline: Option<FoliageCull>,
     pipelines: Option<FoliagePipelines>,
@@ -398,18 +402,32 @@ impl FoliageGpu {
 
     /// `compute` when the tier has compute shaders and storage buffers.
     pub fn new(device: &wgpu::Device, compute: bool) -> Self {
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        // The Full tier's grass and trees sway in the wind where each stands (Phase 53d).
+        let volume = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        // On both tiers, so a layer's group outlives a switch of tier: the Downlevel tier's
+        // shaders never read it, and its window there is always zero.
         let wind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee foliage wind layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
+            entries: &[uniform, volume],
         });
         let cull_layout = compute.then(|| {
             let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -445,10 +463,17 @@ impl FoliageGpu {
         });
         Self {
             wind_layout,
+            wind_volume: (crate::wind_volume::still_air(device), [0.0; 4]),
             cull_layout,
             cull_pipeline: None,
             pipelines: None,
         }
+    }
+
+    /// The wind volume's view and this frame's window (Phase 53d).
+    pub fn set_wind_volume(&mut self, view: &wgpu::TextureView, window: [f32; 4]) {
+        let window = if self.compute() { window } else { [0.0; 4] };
+        self.wind_volume = (view.clone(), window);
     }
 
     pub fn compute(&self) -> bool {
@@ -703,13 +728,18 @@ impl FoliageGpu {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                let uniform = wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wind.as_entire_binding(),
+                };
+                let volume = wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.wind_volume.0),
+                };
                 let wind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee foliage wind"),
                     layout: &self.wind_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wind.as_entire_binding(),
-                    }],
+                    entries: &[uniform, volume],
                 });
                 let mut gpu = LayerGpu {
                     wind,
@@ -921,10 +951,12 @@ impl FoliageGpu {
                             time.0,
                             time.1,
                         ],
-                        direction: [direction.x, direction.y, direction.z, 0.0],
+                        // w: the frame's wind speed, what a local wind is a share of.
+                        direction: [direction.x, direction.y, direction.z, wind.speed],
                         fade: impostor
                             .map_or([0.0; 4], |(_, _, start, end)| [start, end, 0.0, 0.0]),
                         camera: camera.extend(1.0).to_array(),
+                        volume: self.wind_volume.1,
                     }),
                 );
                 let thinned = scalability.foliage_density < 1.0;
@@ -1540,7 +1572,7 @@ mod tests {
     #[test]
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<InstanceGpu>(), 32);
-        assert_eq!(size_of::<WindUniform>(), 64);
+        assert_eq!(size_of::<WindUniform>(), 80);
         assert_eq!(size_of::<CullUniform>(), 6 * 16 + 4 * 16);
     }
 

@@ -1,3 +1,4 @@
+#include "common/wind_volume.wgsl"
 // Cloth on the GPU: extended position-based dynamics over a painted mesh, straight into the
 // posed copy the skinning pass just wrote.
 //
@@ -51,6 +52,8 @@ struct ClothSim {
     hash: vec4<u32>,
     // Capsules, two entries each: (a.xyz, radius) then (b.xyz, unused).
     capsules: array<vec4<f32>, 24>,
+    // The wind volume's window (common/wind_volume.wgsl, Phase 53d): zero for none.
+    wind_volume: vec4<f32>,
 };
 
 // Put every particle where skinning has it and forget its motion: the first frame, a teleport.
@@ -58,6 +61,9 @@ const FLAG_RESET: u32 = 1u;
 const FLAG_SELF_COLLISION: u32 = 2u;
 
 @group(0) @binding(0) var<uniform> sim: ClothSim;
+// The wind round the camera (Phase 53d): with one, each triangle feels the wind where it is
+// rather than the one wind at the garment's middle.
+@group(0) @binding(9) var wind_volume: texture_3d<f32>;
 // The geometry arena. Read for the skinned positions the solve is pinned and leashed to, and
 // written at the end with the simulated ones.
 @group(0) @binding(1) var<storage, read_write> vertices: array<f32>;
@@ -201,8 +207,13 @@ fn cs_cloth(@builtin(local_invocation_index) tid: u32) {
                     count += 1u;
                     if area > 1e-12 {
                         let normal = cross_product / area;
-                        let strength = cloth_gust((a + b + c) / 3.0);
-                        push += normal * dot(normal, sim.wind.xyz) * (strength * sim.wind.w * 3.0);
+                        let centre = (a + b + c) / 3.0;
+                        let strength = cloth_gust(centre);
+                        var wind = sim.wind.xyz;
+                        if wind_volume_present(sim.wind_volume) {
+                            wind = wind_volume_sample(wind_volume, sim.wind_volume, centre).xyz;
+                        }
+                        push += normal * dot(normal, wind) * (strength * sim.wind.w * 3.0);
                     }
                 }
                 push /= f32(max(count, 1u));

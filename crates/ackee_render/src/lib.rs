@@ -103,6 +103,7 @@ mod vulkan_device;
 #[cfg(windows)]
 mod vulkan_raw;
 pub mod water;
+pub mod wind_volume;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
@@ -210,6 +211,7 @@ pub use virtual_geometry::{
     VirtualSettings,
 };
 pub use visibility::Visibility;
+pub use wind_volume::{WIND_VOLUME_CELLS, WIND_VOLUME_SPACING, WindVolumeFrame};
 
 pub use ddgi::{
     PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_MAX_OFFSET, PROBE_RAYS,

@@ -1,3 +1,4 @@
+#include "common/wind_volume.wgsl"
 // Hair physics on the GPU: extended position-based dynamics over the guide strands.
 //
 // The same solver `ackee_anim::xpbd::StrandSim` runs on the CPU, written against the same
@@ -27,12 +28,16 @@ struct HairSim {
     gust: vec4<f32>,
     // Capsules, two entries each: (a.xyz, radius) then (b.xyz, unused).
     capsules: array<vec4<f32>, 16>,
+    // The wind volume's window (common/wind_volume.wgsl, Phase 53d): zero for none.
+    wind_volume: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sim: HairSim;
 @group(0) @binding(1) var<storage, read> rest: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> positions: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> previous: array<vec4<f32>>;
+// The wind round the camera (Phase 53d): with one, each point feels the wind where it is.
+@group(0) @binding(4) var wind_volume: texture_3d<f32>;
 
 const HAIR_POINTS: u32 = 8u;
 
@@ -121,7 +126,11 @@ fn cs_simulate(@builtin(global_invocation_id) id: vec3<u32>) {
             let velocity = (p[i] - q[i]) / delta;
             // A fibre has no face to catch the wind with, so what it feels is drag towards the
             // wind's own speed rather than a push along it.
-            let drag = (sim.wind.xyz * hair_gust(p[i]) - velocity) * (sim.wind.w * 2.0);
+            var wind = sim.wind.xyz;
+            if wind_volume_present(sim.wind_volume) {
+                wind = wind_volume_sample(wind_volume, sim.wind_volume, p[i]).xyz;
+            }
+            let drag = (wind * hair_gust(p[i]) - velocity) * (sim.wind.w * 2.0);
             let moved = velocity * keep + (sim.gravity.xyz + drag) * delta;
             q[i] = p[i];
             p[i] = p[i] + moved * delta;

@@ -175,6 +175,16 @@ fn encode(state: &WeatherState) -> Vec<u8> {
             writer.write_f32(value);
         }
     }
+    // The forecast's progress (Phase 53b): a flag, then where it stands.
+    writer.write_bool(state.forecast.is_some());
+    if let Some(progress) = &state.forecast {
+        writer.write_bits(progress.hours.to_bits(), 64);
+        writer.write_varint(progress.entries_done as u64);
+        writer.write_varint(progress.storms_done as u64);
+        writer.write_varint(progress.cycle);
+        writer.write_bool(progress.slot.is_some());
+        writer.write_varint(progress.slot.unwrap_or(0));
+    }
     writer.finish()
 }
 
@@ -264,6 +274,28 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Result<WeatherState, DecodeError>> 
                 },
             });
         }
+        let forecast = if reader.read_bool()? {
+            let hours = f64::from_bits(reader.read_bits(64)?);
+            let entries_done = usize::try_from(reader.read_varint()?)
+                .map_err(|_| DecodeError::Invalid("a forecast entry out of range"))?;
+            let storms_done = usize::try_from(reader.read_varint()?)
+                .map_err(|_| DecodeError::Invalid("a forecast storm out of range"))?;
+            let cycle = reader.read_varint()?;
+            let has_slot = reader.read_bool()?;
+            let slot = reader.read_varint()?;
+            if !hours.is_finite() {
+                return Err(DecodeError::Invalid("a forecast hour that is not finite"));
+            }
+            Some(crate::weather_map::ForecastProgress {
+                hours,
+                entries_done,
+                storms_done,
+                cycle,
+                slot: has_slot.then_some(slot),
+            })
+        } else {
+            None
+        };
         if !humidity.is_finite() {
             return Err(DecodeError::Invalid("a humidity that is not finite"));
         }
@@ -286,6 +318,7 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Result<WeatherState, DecodeError>> 
             strikes,
             storms,
             humidity,
+            forecast,
         })
     })())
 }
@@ -304,6 +337,10 @@ fn full_state(world: &World) -> Option<WeatherState> {
     if let Some(map) = world.resource::<crate::weather_map::WeatherMap>() {
         state.storms.clone_from(&map.storms);
         state.humidity = map.humidity;
+        state.forecast = map
+            .forecast
+            .as_ref()
+            .map(crate::weather_map::ForecastState::progress);
     }
     Some(state)
 }
@@ -405,11 +442,30 @@ pub(super) fn apply(world: &mut World, session: &mut ClientSession, bytes: &[u8]
     weather.apply_state(&state);
     weather.fast_forward(latency);
     session.stats.weather_messages += 1;
-    // The storms are the server's: a client joining mid-storm is under it at once.
-    if let Some(map) = world.resource_mut::<crate::weather_map::WeatherMap>() {
-        map.set_storms(state.storms);
-        map.humidity = state.humidity;
+    // The storms are the server's: a client joining mid-storm is under it at once. They are
+    // walked on by the trip as the weather was, so a storm is where the server has it now
+    // rather than where it was when the message left.
+    let Some(mut map) = world.remove_resource::<crate::weather_map::WeatherMap>() else {
+        return;
+    };
+    map.set_storms(state.storms);
+    map.humidity = state.humidity;
+    // The same forecast, from the client's own file, stood where the server's stands.
+    if let (Some(forecast), Some(progress)) = (map.forecast.as_mut(), state.forecast) {
+        forecast.set_progress(progress);
     }
+    if let Some(weather) = world.resource::<Weather>() {
+        if latency > 0.0 {
+            map.drift_storms(weather, latency);
+        }
+        if let Some(forecast) = map.forecast.as_mut()
+            && weather.advance_time
+            && weather.day_length > 0.0
+        {
+            forecast.hours += 24.0 * f64::from(latency) / f64::from(weather.day_length);
+        }
+    }
+    world.insert_resource(map);
 }
 
 #[cfg(test)]

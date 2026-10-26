@@ -418,6 +418,10 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 )
                 .on_hover_text("Which agent type's navigation to draw, by its place in the list");
             }
+            ui.checkbox(&mut state.weather_overlay, "Weather Map").on_hover_text(
+                "The weather over the ground: what falls where and how hard, the volumes, the \
+                 storm cells and where each is heading",
+            );
             ui.checkbox(&mut state.rooms_overlay, "Rooms")
                 .on_hover_text(
                     "Rooms and portals: rooms the last frame reached in green, culled ones in grey; portals blue when open, red when shut, cyan where the view went through",
@@ -680,6 +684,9 @@ fn scene_pane(
     }
     if overlays && show.grid {
         draw_grid(&painter, &editor.camera, rect, show.grid_size);
+    }
+    if overlays && state.weather_overlay {
+        draw_weather_map(&painter, editor, rect);
     }
     if overlays {
         draw_day_arc(&painter, editor, state, rect);
@@ -1700,6 +1707,144 @@ fn draw_extension_gizmos(painter: &egui::Painter, editor: &mut Editor, rect: Rec
 /// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
 /// light the weather turns is selected, which are the two moments someone is asking where the
 /// sun goes.
+/// The weather map over the ground round the camera's focus (Phase 53h): a square of cells
+/// tinted by what falls there and how hard, a faint grey where it is only cloudy; every
+/// volume's outline and falloff; and each storm cell as a disc, with the track it will drift
+/// along for the rest of its life and its front, the edge it leads with.
+fn draw_weather_map(painter: &egui::Painter, editor: &Editor, rect: Rect) {
+    use ackee_engine::scene::format::PrecipitationKindDesc as Kind;
+    use ackee_engine::scene::weather_map::WeatherVolumeShapeDesc;
+
+    let camera = &editor.camera;
+    let focus = camera.focus;
+    // Wide enough to see a storm coming from a few hundred metres up, never so wide a cell is
+    // a dot.
+    let extent = (camera.distance * 6.0).clamp(240.0, 6000.0);
+    let size = 32;
+    let Some(overlay) = editor.weather_overlay([focus.x, focus.z], extent, size, focus.y) else {
+        return;
+    };
+    let ground = focus.y;
+    for cell in &overlay.cells {
+        let [x, z] = cell.corner;
+        let corners = [
+            Vec3::new(x, ground, z),
+            Vec3::new(x + overlay.cell, ground, z),
+            Vec3::new(x + overlay.cell, ground, z + overlay.cell),
+            Vec3::new(x, ground, z + overlay.cell),
+        ];
+        let points: Option<Vec<Pos2>> = corners
+            .iter()
+            .map(|&c| to_screen(camera, rect, c))
+            .collect();
+        let Some(points) = points else {
+            continue;
+        };
+        let (rgb, alpha) = if cell.precipitation > 0.01 {
+            let rgb = match cell.kind {
+                Kind::Snow => [235, 240, 255],
+                Kind::Sleet => [150, 200, 230],
+                Kind::Hail => [200, 160, 240],
+                Kind::Dust => [210, 160, 90],
+                Kind::Ash => [110, 105, 100],
+                Kind::Rain | Kind::Auto => [60, 120, 230],
+            };
+            (rgb, 30.0 + 110.0 * cell.precipitation.clamp(0.0, 1.0))
+        } else {
+            ([150, 150, 160], 40.0 * cell.cloud_cover.clamp(0.0, 1.0))
+        };
+        if alpha < 2.0 {
+            continue;
+        }
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha as u8),
+            Stroke::NONE,
+        ));
+    }
+    let line = |a: Vec3, b: Vec3, stroke: Stroke| {
+        if let Some((p, q)) = project_segment(camera, rect, a, b) {
+            painter.line_segment([p, q], stroke);
+        }
+    };
+    let ring = |centre: Vec3, radius: f32, stroke: Stroke| {
+        const SEGMENTS: usize = 48;
+        for i in 0..SEGMENTS {
+            let angle = |i: usize| i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            let a = centre + Vec3::new(angle(i).cos(), 0.0, angle(i).sin()) * radius;
+            let b = centre + Vec3::new(angle(i + 1).cos(), 0.0, angle(i + 1).sin()) * radius;
+            line(a, b, stroke);
+        }
+    };
+    let volume = Stroke::new(1.5, Color32::from_rgb(120, 220, 160));
+    let falloff = Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 220, 160, 110));
+    for v in &overlay.volumes {
+        let centre = Vec3::new(v.center.x, ground, v.center.z);
+        match v.shape {
+            WeatherVolumeShapeDesc::Sphere { radius } => {
+                ring(centre, radius, volume);
+                if v.falloff > 0.0 {
+                    ring(centre, radius + v.falloff, falloff);
+                }
+            }
+            WeatherVolumeShapeDesc::Box { half_extents } => {
+                for (grow, stroke) in [(0.0, volume), (v.falloff, falloff)] {
+                    if grow < 0.0 || (grow == 0.0 && stroke == falloff) {
+                        continue;
+                    }
+                    let (hx, hz) = (half_extents[0] + grow, half_extents[2] + grow);
+                    let c = [
+                        centre + Vec3::new(-hx, 0.0, -hz),
+                        centre + Vec3::new(hx, 0.0, -hz),
+                        centre + Vec3::new(hx, 0.0, hz),
+                        centre + Vec3::new(-hx, 0.0, hz),
+                    ];
+                    for i in 0..4 {
+                        line(c[i], c[(i + 1) % 4], stroke);
+                    }
+                }
+            }
+        }
+    }
+    for storm in &overlay.storms {
+        let alpha = (80.0 + 175.0 * storm.strength) as u8;
+        let disc = Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 200, 60, alpha));
+        let centre = Vec3::new(storm.at[0], ground, storm.at[1]);
+        ring(centre, storm.radius, disc);
+        let track = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 200, 60, 140));
+        for pair in storm.track.windows(2) {
+            line(
+                Vec3::new(pair[0][0], ground, pair[0][1]),
+                Vec3::new(pair[1][0], ground, pair[1][1]),
+                track,
+            );
+        }
+        // The front: the arc of its edge it leads with, a third of the way round each side.
+        if let Some(next) = storm.track.get(1) {
+            let heading = Vec3::new(next[0] - storm.at[0], 0.0, next[1] - storm.at[1]);
+            if heading.length() > 1e-3 {
+                let ahead = heading.normalize();
+                let front = Stroke::new(3.0, Color32::from_rgb(255, 120, 40));
+                let side = Vec3::new(-ahead.z, 0.0, ahead.x);
+                const ARC: usize = 16;
+                for i in 0..ARC {
+                    let at = |i: usize| {
+                        let t = (i as f32 / ARC as f32 - 0.5) * std::f32::consts::FRAC_PI_2 * 1.3;
+                        centre + (ahead * t.cos() + side * t.sin()) * storm.radius
+                    };
+                    line(at(i), at(i + 1), front);
+                }
+            }
+        }
+    }
+    overlay_text(
+        painter,
+        rect,
+        "Weather map: blue rain, white snow, pale blue sleet, violet hail, tan dust, grey ash; \
+         storms in amber with their tracks, fronts in orange",
+    );
+}
+
 fn draw_day_arc(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
     /// How long after the weather card was last drawn the arc stays up. Longer than a frame
     /// at any frame rate the editor runs at, short enough to go away when the tab does.

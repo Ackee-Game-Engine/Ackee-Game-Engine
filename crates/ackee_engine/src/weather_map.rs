@@ -188,6 +188,42 @@ pub struct ForecastState {
     pub slot: Option<u64>,
 }
 
+/// How far a forecast has got: what the server sends so that a client's copy of the same
+/// forecast stands where the server's does (Phase 53b). The forecast itself, its entries and
+/// its storms, comes from the client's own `*.forecast.ron`; only the progress is on the wire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ForecastProgress {
+    pub hours: f64,
+    pub entries_done: usize,
+    pub storms_done: usize,
+    pub cycle: u64,
+    pub slot: Option<u64>,
+}
+
+impl ForecastState {
+    /// Where this forecast has got to.
+    pub fn progress(&self) -> ForecastProgress {
+        ForecastProgress {
+            hours: self.hours,
+            entries_done: self.entries_done,
+            storms_done: self.storms_done,
+            cycle: self.cycle,
+            slot: self.slot,
+        }
+    }
+
+    /// Stands this forecast where `progress` says, clamped to what it holds.
+    pub fn set_progress(&mut self, progress: ForecastProgress) {
+        if progress.hours.is_finite() {
+            self.hours = progress.hours.max(0.0);
+        }
+        self.entries_done = progress.entries_done.min(self.desc.entries.len());
+        self.storms_done = progress.storms_done.min(self.desc.storms.len());
+        self.cycle = progress.cycle;
+        self.slot = progress.slot;
+    }
+}
+
 /// Domain constants for the map's seeded draws.
 const DOMAIN_FORECAST: u64 = 0x4643_5354; // "FCST"
 
@@ -334,9 +370,10 @@ impl WeatherMap {
         sample.wind_vector()
     }
 
-    /// One fixed step: storms drift, age and die; the humidity follows the rain; the forecast
-    /// moves on and queues what it asks for. `game_hours` is how far the clock moved.
-    pub fn advance(&mut self, weather: &Weather, step: f32, game_hours: f64) {
+    /// Carries the storms `step` seconds on with the field's wind, ages them and lets the dead
+    /// go: the movers' half of [`WeatherMap::advance`], and what a client walks a server's
+    /// storms on by to cover the message's trip (Phase 53b).
+    pub fn drift_storms(&mut self, weather: &Weather, step: f32) {
         let winds: Vec<Vec3> = self
             .storms
             .iter()
@@ -349,6 +386,12 @@ impl WeatherMap {
             storm.age += step;
         }
         self.storms.retain(StormCell::alive);
+    }
+
+    /// One fixed step: storms drift, age and die; the humidity follows the rain; the forecast
+    /// moves on and queues what it asks for. `game_hours` is how far the clock moved.
+    pub fn advance(&mut self, weather: &Weather, step: f32, game_hours: f64) {
+        self.drift_storms(weather, step);
         if let Some(climate) = self.climate {
             let falling = weather.base_sample().precipitation;
             let temperature = weather.base_sample().temperature;
@@ -365,6 +408,11 @@ impl WeatherMap {
         let Some(mut forecast) = self.forecast.take() else {
             return;
         };
+        // A client's forecast keeps time with the server's but does nothing about it: the
+        // presets it would take reach it in the weather message, and the storms it would spawn
+        // are in the same message's storms (Phase 53b). Acting on them here as well would spawn
+        // every forecast storm twice, once under the client's own id.
+        let acts = weather.has_authority();
         forecast.hours += game_hours;
         if let Some(days) = forecast.desc.repeat_days.filter(|d| *d > 0) {
             let period = f64::from(days) * 24.0;
@@ -385,10 +433,12 @@ impl WeatherMap {
             if at(entry.day, entry.hour) > now {
                 break;
             }
-            self.actions.push(ForecastAction::Preset {
-                name: entry.preset.clone(),
-                seconds: entry.transition.unwrap_or(-1.0),
-            });
+            if acts {
+                self.actions.push(ForecastAction::Preset {
+                    name: entry.preset.clone(),
+                    seconds: entry.transition.unwrap_or(-1.0),
+                });
+            }
             forecast.entries_done += 1;
         }
         while let Some(storm) = forecast.desc.storms.get(forecast.storms_done) {
@@ -397,13 +447,15 @@ impl WeatherMap {
             }
             let (x, z, cell) = (storm.at[0], storm.at[1], storm.cell);
             forecast.storms_done += 1;
-            self.spawn_storm(x, z, cell);
+            if acts {
+                self.spawn_storm(x, z, cell);
+            }
         }
         if let Some(random) = forecast.desc.random.clone()
             && random.every_hours > 0.0
         {
             let slot = (forecast.hours / f64::from(random.every_hours)).floor() as u64;
-            if forecast.slot != Some(slot) {
+            if forecast.slot != Some(slot) && acts {
                 forecast.slot = Some(slot);
                 let mut mix = crate::weather::Mix::new(&[weather.seed(), DOMAIN_FORECAST, slot]);
                 let position = weather.season_position();
@@ -469,6 +521,92 @@ impl WeatherMap {
             eat(forecast.cycle);
         }
         hash
+    }
+}
+
+/// What a forecast does at one moment of a preview (Phase 53h): a preset it takes, or a storm
+/// it spawns, `hours` after the preview's start.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForecastStop {
+    Preset {
+        hours: f64,
+        name: String,
+    },
+    Storm {
+        hours: f64,
+        id: u64,
+        at: [f32; 2],
+        radius: f32,
+    },
+}
+
+impl ForecastStop {
+    pub fn hours(&self) -> f64 {
+        match self {
+            Self::Preset { hours, .. } | Self::Storm { hours, .. } => *hours,
+        }
+    }
+}
+
+/// The map as a forecast would have it `hours` from now, worked out without running the world:
+/// the preset it would be in (the last one it took, or `None` if it took none), its storms
+/// drifted and aged, and every stop on the way. What the editor's forecast timeline draws and
+/// scrubs (Phase 53h).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForecastPreview {
+    pub hours: f64,
+    pub preset: Option<String>,
+    pub map: WeatherMap,
+    pub stops: Vec<ForecastStop>,
+}
+
+/// Real seconds a preview steps by: coarse beside the fixed step, fine beside a storm's life.
+const PREVIEW_STEP_SECONDS: f32 = 5.0;
+
+/// Runs `map`'s forecast `hours` of game time ahead of where it stands on a copy, with the
+/// weather `weather` as its base (the clock's day length turning hours into the seconds the
+/// storms drift over; a stopped clock runs the forecast in real time). The copy's storms are
+/// its own: nothing in the world moves.
+pub fn preview_forecast(map: &WeatherMap, weather: &Weather, hours: f64) -> ForecastPreview {
+    let mut copy = map.clone();
+    copy.actions.clear();
+    let seconds_per_hour = if weather.advance_time && weather.day_length > 0.0 {
+        f64::from(weather.day_length) / 24.0
+    } else {
+        3600.0
+    };
+    let step_hours = f64::from(PREVIEW_STEP_SECONDS) / seconds_per_hour;
+    let steps = (hours.max(0.0) / step_hours).ceil() as u64;
+    let mut preset = None;
+    let mut stops = Vec::new();
+    let mut known: Vec<u64> = copy.storms.iter().map(|s| s.id).collect();
+    for i in 0..steps {
+        let this = (hours - i as f64 * step_hours).min(step_hours);
+        let seconds = (this * seconds_per_hour) as f32;
+        copy.advance(weather, seconds, this);
+        let at = (i as f64 * step_hours + this).min(hours);
+        for action in copy.actions.drain(..) {
+            let ForecastAction::Preset { name, .. } = action;
+            preset = Some(name.clone());
+            stops.push(ForecastStop::Preset { hours: at, name });
+        }
+        for storm in &copy.storms {
+            if !known.contains(&storm.id) {
+                known.push(storm.id);
+                stops.push(ForecastStop::Storm {
+                    hours: at,
+                    id: storm.id,
+                    at: storm.position,
+                    radius: storm.desc.radius,
+                });
+            }
+        }
+    }
+    ForecastPreview {
+        hours,
+        preset,
+        map: copy,
+        stops,
     }
 }
 

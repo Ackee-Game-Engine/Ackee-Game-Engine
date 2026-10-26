@@ -90,6 +90,8 @@ fn state(rgba: &[u8], version: u64) -> SurfaceStateFrame<'_> {
         resolution: SURFACE_RESOLUTION,
         rgba,
         exposure: &[],
+        detail: &[],
+        deep: &[],
         version,
     }
 }

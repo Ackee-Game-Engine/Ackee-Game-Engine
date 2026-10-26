@@ -53,6 +53,7 @@ pub mod terrain_gpu;
 pub mod terrain_stack;
 pub mod tile_painter;
 pub mod water;
+pub mod weather_tools;
 
 pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};

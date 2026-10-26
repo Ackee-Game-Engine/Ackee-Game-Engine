@@ -128,6 +128,23 @@ fn drop_state(index: u32) -> DropState {
     let struck = behind && !behind_scene_depth(field.origin.xyz + local_before);
     state.landed = crossed || struck;
     state.hit = select(state.position, vec3<f32>(state.position.x, surface, state.position.z), crossed);
+    // Hail bounces (Phase 53c): a stone that fell `surface - height` past what it struck is
+    // that far into an arc back up off it, until it lands again and lies with the rest.
+    if field.counts.z == PRECIPITATION_HAIL && height <= surface && !behind {
+        let bounce = precipitation_hail_bounce(surface - height, field.fall.x - field.wind.y);
+        if bounce >= 0.0 {
+            let speed = max(field.fall.x - field.wind.y, 0.1);
+            let t = (surface - height) / speed;
+            let up = speed * PRECIPITATION_HAIL_RESTITUTION;
+            state.position.y = surface + bounce;
+            state.velocity = vec3<f32>(
+                state.velocity.x * 0.4,
+                up - PRECIPITATION_HAIL_GRAVITY * t,
+                state.velocity.z * 0.4,
+            );
+            state.alive = !behind_scene_depth(state.position);
+        }
+    }
     return state;
 }
 

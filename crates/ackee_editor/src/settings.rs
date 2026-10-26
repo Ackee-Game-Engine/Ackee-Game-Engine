@@ -261,6 +261,7 @@ pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiStat
     crate::sky::sky_card(ui, editor, state);
     look_settings(ui, editor, state);
     weather_settings(ui, editor, state);
+    forecast_settings(ui, editor, state);
     upscaling_settings(ui, editor, state);
     settings_in_force(ui, editor);
 
@@ -494,6 +495,182 @@ fn weather_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState)
         environment.weather = Some(desc);
         let result = editor.set_environment(environment, Some("weather".into()));
         state.report(result);
+    }
+}
+
+/// The forecast card (Phase 53h): the scene's `*.forecast.ron` laid out over the hours ahead,
+/// each preset it takes as a band of colour and each storm it spawns as a mark, with a
+/// scrubber that puts the viewport's weather where the forecast would have it at that hour.
+/// Scrubbing is a look, not an edit: "Back to now" puts the weather back as it was.
+fn forecast_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let Some(timeline) = editor.forecast_timeline(state.forecast_span) else {
+        return;
+    };
+    let mut scrub = editor.forecast_scrub();
+    widgets::card(
+        ui,
+        "scene forecast",
+        Icon::Cloud,
+        theme::BLUE,
+        "Forecast",
+        scrub.is_some().then_some(("preview", theme::LIVE)),
+        |_| {},
+        |ui| {
+            ui.label(
+                RichText::new(&timeline.path)
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Hours ahead");
+                ui.add(
+                    egui::DragValue::new(&mut state.forecast_span)
+                        .range(1.0..=24.0 * 14.0)
+                        .speed(1.0),
+                );
+            });
+            let span = timeline.span.max(1e-3);
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 34.0),
+                egui::Sense::click_and_drag(),
+            );
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 3.0, theme::INSET);
+            let x_of = |hours: f64| rect.left() + (hours / span) as f32 * rect.width();
+            // The presets as bands, each from where it is taken to where the next is.
+            let mut bands: Vec<(f64, String)> = Vec::new();
+            if let Some(name) = &timeline.preset {
+                bands.push((0.0, name.clone()));
+            }
+            for stop in &timeline.stops {
+                if let ackee_engine::weather_map::ForecastStop::Preset { hours, name } = stop {
+                    bands.push((*hours, name.clone()));
+                }
+            }
+            for (i, (from, name)) in bands.iter().enumerate() {
+                let to = bands.get(i + 1).map_or(span, |(h, _)| *h);
+                let colour = preset_colour(name);
+                let band = egui::Rect::from_x_y_ranges(
+                    x_of(*from)..=x_of(to),
+                    rect.top() + 2.0..=rect.bottom() - 12.0,
+                );
+                painter.rect_filled(band, 2.0, colour);
+                if band.width() > 40.0 {
+                    painter.text(
+                        band.left_center() + egui::vec2(4.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        egui::FontId::proportional(10.0),
+                        theme::TEXT,
+                    );
+                }
+            }
+            for stop in &timeline.stops {
+                if let ackee_engine::weather_map::ForecastStop::Storm { hours, .. } = stop {
+                    let x = x_of(*hours);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            egui::pos2(x, rect.bottom() - 11.0),
+                            egui::pos2(x - 4.0, rect.bottom() - 2.0),
+                            egui::pos2(x + 4.0, rect.bottom() - 2.0),
+                        ],
+                        egui::Color32::from_rgb(255, 170, 40),
+                        egui::Stroke::NONE,
+                    ));
+                }
+            }
+            // Days.
+            let mut day = 24.0 - timeline.start.rem_euclid(24.0);
+            while day < span {
+                let x = x_of(day);
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    egui::Stroke::new(1.0, theme::TEXT_TERTIARY),
+                );
+                day += 24.0;
+            }
+            if let Some(pointer) = response.interact_pointer_pos()
+                && (response.dragged() || response.clicked())
+            {
+                let hours = f64::from((pointer.x - rect.left()) / rect.width().max(1.0)) * span;
+                state.forecast_hours = hours.clamp(0.0, span);
+                scrub = Some(state.forecast_hours);
+            }
+            if let Some(hours) = scrub {
+                let x = x_of(hours);
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    egui::Stroke::new(2.0, theme::LIVE),
+                );
+            }
+            ui.horizontal(|ui| {
+                let mut hours = state.forecast_hours;
+                let slider = ui.add(
+                    egui::Slider::new(&mut hours, 0.0..=span)
+                        .suffix(" h")
+                        .text("Scrub"),
+                );
+                if slider.changed() {
+                    state.forecast_hours = hours;
+                    scrub = Some(hours);
+                }
+                if editor.forecast_scrub().is_some() && ui.button("Back to now").clicked() {
+                    editor.end_forecast_scrub();
+                    scrub = None;
+                    state.forecast_hours = 0.0;
+                }
+            });
+            ui.label(
+                RichText::new(format!(
+                    "{} presets and {} storms in the next {} hours",
+                    bands
+                        .len()
+                        .saturating_sub(usize::from(timeline.preset.is_some())),
+                    timeline
+                        .stops
+                        .iter()
+                        .filter(|s| matches!(
+                            s,
+                            ackee_engine::weather_map::ForecastStop::Storm { .. }
+                        ))
+                        .count(),
+                    span as u32,
+                ))
+                .size(11.0)
+                .color(theme::TEXT_TERTIARY),
+            );
+        },
+    );
+    if let Some(hours) = scrub
+        && editor.forecast_scrub() != Some(hours)
+    {
+        let result = editor.scrub_forecast(hours);
+        state.report(result);
+    }
+}
+
+/// A colour for a preset's band on the forecast timeline: the obvious ones by name, the rest
+/// by a hash of it.
+fn preset_colour(name: &str) -> egui::Color32 {
+    let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    match stem.trim_end_matches(".weather.ron") {
+        "clear" => egui::Color32::from_rgb(90, 150, 220),
+        "overcast" => egui::Color32::from_rgb(120, 125, 135),
+        "drizzle" => egui::Color32::from_rgb(90, 120, 160),
+        "storm" => egui::Color32::from_rgb(70, 70, 120),
+        "blizzard" => egui::Color32::from_rgb(200, 210, 230),
+        "fog" => egui::Color32::from_rgb(160, 160, 150),
+        other => {
+            let hash = other.bytes().fold(0x811c_9dc5u32, |h, b| {
+                (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+            });
+            egui::Color32::from_rgb(
+                80 + (hash & 0x7f) as u8,
+                80 + ((hash >> 8) & 0x7f) as u8,
+                80 + ((hash >> 16) & 0x7f) as u8,
+            )
+        }
     }
 }
 

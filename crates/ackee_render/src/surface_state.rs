@@ -36,7 +36,7 @@
 pub const SURFACE_RESOLUTION: u32 = 256;
 
 /// Layers: the state, then the baked sky exposure.
-pub const SURFACE_LAYERS: u32 = 2;
+pub const SURFACE_LAYERS: u32 = 4;
 
 /// How many texels a Downlevel lookup snaps to, which is the tier's whole difference here: the
 /// Full tier reads the texture as it is, at 2 m a texel, and the Downlevel tier reads it in
@@ -71,6 +71,13 @@ pub struct SurfaceStateFrame<'a> {
     /// `resolution²` bytes of baked sky exposure, or empty for a grid with no exposure to
     /// show. Only [`DebugView::SkyExposure`](crate::DebugView::SkyExposure) reads it.
     pub exposure: &'a [u8],
+    /// Layer 2 (Phase 53f): `resolution²` RGBA texels -- the open-sky snow over the maximum,
+    /// the mud's rut, and the top of the static world as sixteen bits -- or empty where the
+    /// scene's surfaces do none of that, which leaves the layer zero and the shading as it was.
+    pub detail: &'a [u8],
+    /// Layer 3 (Phase 53f): the deep snow's surface over the ground, a byte in R over 2 m, a
+    /// quarter of a metre a texel round the window's centre; empty without deep snow.
+    pub deep: &'a [u8],
     /// What this image is of, so the renderer can tell a new one from the one it holds without
     /// comparing a quarter of a megabyte. `SurfaceGrid::version` is what the engine passes.
     pub version: u64,
@@ -90,6 +97,8 @@ pub(crate) struct SurfaceStateImage {
     resolution: u32,
     rgba: std::sync::Arc<[u8]>,
     exposure: std::sync::Arc<[u8]>,
+    detail: std::sync::Arc<[u8]>,
+    deep: std::sync::Arc<[u8]>,
     version: u64,
 }
 
@@ -127,6 +136,8 @@ impl SurfaceStateImage {
                 && held.origin.map(f32::to_bits) == frame.origin.map(f32::to_bits)
                 && held.cell_size.to_bits() == frame.cell_size.to_bits()
                 && held.exposure.len() == frame.exposure.len()
+                && held.detail.len() == frame.detail.len()
+                && held.deep.len() == frame.deep.len()
         });
         if let Some(held) = same {
             return Some(std::sync::Arc::clone(held));
@@ -137,6 +148,8 @@ impl SurfaceStateImage {
             resolution: frame.resolution,
             rgba: std::sync::Arc::from(frame.rgba),
             exposure: std::sync::Arc::from(frame.exposure),
+            detail: std::sync::Arc::from(frame.detail),
+            deep: std::sync::Arc::from(frame.deep),
             version: frame.version,
         }))
     }
@@ -149,6 +162,8 @@ impl SurfaceStateImage {
             resolution: self.resolution,
             rgba: &self.rgba,
             exposure: &self.exposure,
+            detail: &self.detail,
+            deep: &self.deep,
             version: self.version,
         }
     }
@@ -173,6 +188,10 @@ pub(crate) struct SurfaceStateGpu {
     /// The exposure layer is the cooked maps rather than the simulation, so it is written on
     /// its own schedule: when the window moves, and not when the rain falls.
     exposure_uploaded: Option<Uploaded>,
+    /// Whether layers 2 and 3 hold anything (Phase 53f): written with layer 0 while a scene's
+    /// surfaces fill them, and cleared once when they stop, so a scene without them reads the
+    /// zeros it always read.
+    detail_written: [bool; 2],
 }
 
 impl std::fmt::Debug for SurfaceStateGpu {
@@ -218,6 +237,7 @@ impl SurfaceStateGpu {
             window: [0.0; 4],
             uploaded: None,
             exposure_uploaded: None,
+            detail_written: [false; 2],
         }
     }
 
@@ -273,6 +293,17 @@ impl SurfaceStateGpu {
         };
         if self.uploaded != Some(stamp) {
             write_layer(queue, &self.texture, 0, frame.rgba);
+            // Phase 53f's layers ride with the state they were packed with.
+            for (slot, plane) in [frame.detail, frame.deep].into_iter().enumerate() {
+                let layer = 2 + slot as u32;
+                if plane.len() == texels * 4 {
+                    write_layer(queue, &self.texture, layer, plane);
+                    self.detail_written[slot] = true;
+                } else if self.detail_written[slot] {
+                    write_layer(queue, &self.texture, layer, &vec![0u8; texels * 4]);
+                    self.detail_written[slot] = false;
+                }
+            }
             self.uploaded = Some(stamp);
         }
         // The exposure is the cooked maps read through the same window: it changes when the

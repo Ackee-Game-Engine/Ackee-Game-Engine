@@ -7105,7 +7105,14 @@ pub fn capture_scene(world: &World) -> SceneFile {
             // rather than the one the scene loaded with, or saving in a storm and loading
             // back would put the player out in the sunshine.
             if let Some(weather) = world.resource::<crate::weather::Weather>() {
-                environment.weather = Some(weather.to_desc());
+                let mut desc = weather.to_desc();
+                // And the trenches ploughed through deep snow (Phase 53f), which live in the
+                // surface grid rather than the weather.
+                desc.deep_snow_save = world
+                    .resource::<crate::surface::SurfaceGrid>()
+                    .and_then(crate::surface::SurfaceGrid::deep_snow_save)
+                    .filter(|save| !save.runs.is_empty());
+                environment.weather = Some(desc);
             }
             environment
         },

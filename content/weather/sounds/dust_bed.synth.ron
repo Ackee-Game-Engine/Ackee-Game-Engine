@@ -1,0 +1,37 @@
+// The dust bed (Phase 53c): a sandstorm, made with the engine's own synth and rendered to
+// `dust_bed.wav` by `cargo run -p ackee_engine --example make_weather_sounds`. Made for the
+// repository; CC0 like the rest of `content/weather`.
+//
+// A sandstorm is a roar and a hiss: the roar is brown noise through a low-pass whose cutoff
+// swings slowly between 250 and 650 Hz (the gusts), the hiss is grains on grains, white noise
+// high-passed at 3.5 kHz and swelling on a faster wave of its own.
+(
+    version: 1,
+    kind: Synth,
+    event_graphs: [
+        (
+            name: "Synth",
+            nodes: [
+                (id: 1, key: "synth.Noise", pos: (0.0, 0.0), settings: {"color": "Brown"}),
+                (id: 2, key: "synth.Lfo", pos: (0.0, 140.0), pins: {"Rate": 0.25, "Depth": 200.0, "Offset": 450.0}, settings: {"wave": "Sine"}),
+                (id: 3, key: "synth.Filter", pos: (220.0, 0.0), settings: {"mode": "LowPass"}),
+                (id: 4, key: "synth.Noise", pos: (0.0, 300.0), settings: {"color": "White"}),
+                (id: 5, key: "synth.Filter", pos: (220.0, 300.0), pins: {"Cutoff": 3500.0}, settings: {"mode": "HighPass"}),
+                (id: 6, key: "synth.Lfo", pos: (220.0, 440.0), pins: {"Rate": 0.75, "Depth": 0.4, "Offset": 0.6}, settings: {"wave": "Triangle"}),
+                (id: 7, key: "synth.Multiply", pos: (460.0, 300.0)),
+                (id: 8, key: "synth.Mixer", pos: (680.0, 150.0), pins: {"Gain1": 1.0, "Gain2": 0.25}),
+                (id: 9, key: "synth.Output", pos: (900.0, 150.0), pins: {"Gain": 0.7}),
+            ],
+            links: [
+                (from: (1, "Out"), to: (3, "In")),
+                (from: (2, "Out"), to: (3, "Cutoff")),
+                (from: (4, "Out"), to: (5, "In")),
+                (from: (5, "Out"), to: (7, "A")),
+                (from: (6, "Out"), to: (7, "B")),
+                (from: (3, "Out"), to: (8, "In1")),
+                (from: (7, "Out"), to: (8, "In2")),
+                (from: (8, "Out"), to: (9, "In")),
+            ],
+        ),
+    ],
+)

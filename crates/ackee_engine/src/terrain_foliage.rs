@@ -244,7 +244,21 @@ pub fn feed_wind(world: &mut World, seconds: f32) {
     });
 }
 
-/// Gives the renderer what is falling: rain, snow, or nothing at all.
+/// The renderer's field for what the weather says is falling.
+pub fn render_kind(kind: crate::weather::PrecipitationKind) -> ackee_render::PrecipitationKind {
+    use crate::weather::PrecipitationKind as Falling;
+    use ackee_render::PrecipitationKind as Field;
+    match kind {
+        Falling::Rain | Falling::Auto => Field::Rain,
+        Falling::Snow => Field::Snow,
+        Falling::Sleet => Field::Sleet,
+        Falling::Hail => Field::Hail,
+        Falling::Dust => Field::Dust,
+        Falling::Ash => Field::Ash,
+    }
+}
+
+/// Gives the renderer what is falling: rain, snow, sleet, hail, dust, ash, or nothing at all.
 ///
 /// The weather owns it -- there is no setting for precipitation on a scene or an environment --
 /// so a world with no [`Weather`](crate::weather::Weather) in it, or one whose precipitation
@@ -262,13 +276,9 @@ pub fn feed_precipitation(world: &mut World) {
             (intensity > 0.0).then(|| ackee_render::PrecipitationFrame {
                 // What falls where the camera is (Phase 53): the region's kind at the region's
                 // temperature, so walking up into a cold volume turns the rain to snow around
-                // the player. Sleet and hail draw as rain, dust and ash too, for now.
-                kind: match weather.falling_kind() {
-                    crate::weather::PrecipitationKind::Snow => {
-                        ackee_render::PrecipitationKind::Snow
-                    }
-                    _ => ackee_render::PrecipitationKind::Rain,
-                },
+                // the player. Each kind is its own field (53c): sleet, hail, dust and ash have
+                // their own particles, and hail bounces.
+                kind: render_kind(weather.falling_kind()),
                 intensity,
                 // The same vector the grass leans in and the smoke drifts on, gust and all: rain
                 // that fell straight down through a gale would look like a mistake.
@@ -446,6 +456,8 @@ pub fn feed_surface_state(world: &mut World, camera: Vec3) {
             resolution: feed.image.resolution,
             rgba: &feed.image.rgba,
             exposure: &feed.exposure,
+            detail: &feed.image.detail,
+            deep: &feed.image.deep,
             version: feed.version,
         }));
     });

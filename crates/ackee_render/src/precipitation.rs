@@ -109,6 +109,54 @@ pub const RAIN_FADE_END: f32 = 30.0;
 /// How far a flake flutters to either side of where the wind alone would carry it, in metres.
 pub const SNOW_FLUTTER: f32 = 0.35;
 
+// ----- Sleet, hail, dust and ash (Phase 53c) -----------------------------------------------
+//
+// Each is its own field rather than rain or snow drawn in another colour: its own number of
+// drops, box, fall speed, size, flutter and look, and, for hail, a bounce off what it lands on.
+// They share the lattice and its closed form, so every one of them is as deterministic as the
+// rain is.
+
+/// Sleet pellets in the field at full intensity, on the Full tier: fewer than raindrops and
+/// larger, half-frozen.
+pub const SLEET_DROPS: u32 = 70_000;
+/// Hailstones: a storm's worth is sparse beside rain, and every one is seen.
+pub const HAIL_STONES: u32 = 20_000;
+/// Motes of dust in a sandstorm at full intensity: fine, and many.
+pub const DUST_MOTES: u32 = 80_000;
+/// Flakes of ash.
+pub const ASH_FLAKES: u32 = 40_000;
+/// A sleet pellet's fall, in metres a second: between rain's and snow's.
+pub const SLEET_FALL_SPEED: f32 = 5.0;
+/// A hailstone's. A centimetre of ice falls faster than rain.
+pub const HAIL_FALL_SPEED: f32 = 14.0;
+/// Dust barely falls: what carries it is the wind.
+pub const DUST_FALL_SPEED: f32 = 0.15;
+/// Ash falls slowly, a little faster than dust and slower than snow.
+pub const ASH_FALL_SPEED: f32 = 0.6;
+/// Half a sleet streak's width, in metres.
+pub const SLEET_RADIUS: f32 = 0.012;
+/// A hailstone's radius, in metres: a stone of about a centimetre, drawn a little larger so it
+/// reads at a few metres.
+pub const HAIL_RADIUS: f32 = 0.009;
+/// A dust mote's radius: a soft puff of grains rather than one grain.
+pub const DUST_RADIUS: f32 = 0.05;
+/// An ash flake's.
+pub const ASH_RADIUS: f32 = 0.02;
+/// Seconds of travel a sleet streak is drawn as long as: shorter than rain's, because it is
+/// slower and lumpier.
+pub const SLEET_STREAK_SECONDS: f32 = 0.025;
+/// How far dust and ash wander from where the wind alone would carry them, in metres. Dust
+/// swirls in the eddies of the wind more than ash does, and both more than snow.
+pub const DUST_FLUTTER: f32 = 0.9;
+/// See [`DUST_FLUTTER`].
+pub const ASH_FLUTTER: f32 = 0.5;
+/// The box of dust and ash: wide, because what the eye reads in a sandstorm is the depth of it.
+pub const DUST_EXTENT: Vec3 = Vec3::new(36.0, 16.0, 36.0);
+/// How much of a hailstone's speed it keeps, upwards, off what it strikes.
+pub const HAIL_RESTITUTION: f32 = 0.35;
+/// What pulls a bouncing stone back down, in metres a second squared.
+pub const HAIL_GRAVITY: f32 = 9.81;
+
 /// Splash slots. Every drop that lands claims `index % PRECIPITATION_SPLASH_SLOTS`, so this is
 /// both how many splashes can be on the ground at once and how long the hit list the surface
 /// state reads is.
@@ -166,6 +214,14 @@ pub enum PrecipitationKind {
     #[default]
     Rain,
     Snow,
+    /// Rain and snow together, as half-frozen pellets: short icy streaks.
+    Sleet,
+    /// Stones of ice that bounce off what they land on.
+    Hail,
+    /// A sandstorm: motes that the wind carries and barely fall.
+    Dust,
+    /// Grey flakes that drift down on the wind.
+    Ash,
 }
 
 impl PrecipitationKind {
@@ -175,14 +231,19 @@ impl PrecipitationKind {
             (_, false) => DOWNLEVEL_DROPS,
             (Self::Rain, true) => RAIN_DROPS,
             (Self::Snow, true) => SNOW_FLAKES,
+            (Self::Sleet, true) => SLEET_DROPS,
+            (Self::Hail, true) => HAIL_STONES,
+            (Self::Dust, true) => DUST_MOTES,
+            (Self::Ash, true) => ASH_FLAKES,
         }
     }
 
     /// How wide, tall and deep the box around the camera is, in metres.
     pub fn extent(self) -> Vec3 {
         match self {
-            Self::Rain => RAIN_EXTENT,
+            Self::Rain | Self::Sleet | Self::Hail => RAIN_EXTENT,
             Self::Snow => SNOW_EXTENT,
+            Self::Dust | Self::Ash => DUST_EXTENT,
         }
     }
 
@@ -191,6 +252,10 @@ impl PrecipitationKind {
         match self {
             Self::Rain => RAIN_FALL_SPEED,
             Self::Snow => SNOW_FALL_SPEED,
+            Self::Sleet => SLEET_FALL_SPEED,
+            Self::Hail => HAIL_FALL_SPEED,
+            Self::Dust => DUST_FALL_SPEED,
+            Self::Ash => ASH_FALL_SPEED,
         }
     }
 
@@ -199,24 +264,74 @@ impl PrecipitationKind {
         match self {
             Self::Rain => RAIN_RADIUS,
             Self::Snow => SNOW_RADIUS,
+            Self::Sleet => SLEET_RADIUS,
+            Self::Hail => HAIL_RADIUS,
+            Self::Dust => DUST_RADIUS,
+            Self::Ash => ASH_RADIUS,
         }
     }
 
     /// How far one flutters from where the wind alone would put it. Rain does not flutter.
     pub fn flutter(self) -> f32 {
         match self {
-            Self::Rain => 0.0,
+            Self::Rain | Self::Hail => 0.0,
             Self::Snow => SNOW_FLUTTER,
+            Self::Sleet => 0.04,
+            Self::Dust => DUST_FLUTTER,
+            Self::Ash => ASH_FLUTTER,
         }
     }
 
-    /// The code the shaders and the hit buffer use: 0 rain, 1 snow.
+    /// How many seconds of travel one is drawn as long as: rain and sleet streak, the rest are
+    /// round (0).
+    pub fn streak_seconds(self) -> f32 {
+        match self {
+            Self::Rain => RAIN_STREAK_SECONDS,
+            Self::Sleet => SLEET_STREAK_SECONDS,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether it bounces off what it lands on rather than stopping there.
+    pub fn bounces(self) -> bool {
+        self == Self::Hail
+    }
+
+    /// The colour of one, lit, and how opaque it is at its middle: what the Downlevel tier's
+    /// dots are drawn in and what `precipitation.wgsl` lights on the Full tier.
+    pub fn look(self) -> [f32; 4] {
+        match self {
+            Self::Rain => [0.62, 0.66, 0.72, 0.35],
+            Self::Snow => [0.95, 0.96, 1.0, 0.85],
+            Self::Sleet => [0.80, 0.84, 0.90, 0.55],
+            Self::Hail => [0.92, 0.94, 0.97, 0.95],
+            Self::Dust => [0.66, 0.53, 0.37, 0.30],
+            Self::Ash => [0.30, 0.29, 0.28, 0.80],
+        }
+    }
+
+    /// The code the shaders and the hit buffer use: 0 rain, 1 snow, 2 sleet, 3 hail, 4 dust,
+    /// 5 ash.
     pub fn code(self) -> u32 {
         match self {
             Self::Rain => 0,
             Self::Snow => 1,
+            Self::Sleet => 2,
+            Self::Hail => 3,
+            Self::Dust => 4,
+            Self::Ash => 5,
         }
     }
+
+    /// Every kind, in code order.
+    pub const ALL: [PrecipitationKind; 6] = [
+        Self::Rain,
+        Self::Snow,
+        Self::Sleet,
+        Self::Hail,
+        Self::Dust,
+        Self::Ash,
+    ];
 }
 
 /// The precipitation a frame is drawn in.
@@ -287,7 +402,8 @@ impl PrecipitationFrame {
 pub struct PrecipitationHit {
     /// xyz: where it landed, w: the second of the field's clock it landed on.
     pub position_time: [f32; 4],
-    /// xyz: the surface's up, w: 0 for an empty slot, 1 for rain, 2 for snow.
+    /// xyz: the surface's up, w: 0 for an empty slot, else one more than the kind's
+    /// [`PrecipitationKind::code`] (1 rain, 2 snow, 3 sleet, 4 hail, 5 dust, 6 ash).
     pub normal_kind: [f32; 4],
 }
 
@@ -317,11 +433,10 @@ impl PrecipitationHit {
 
     /// What landed, or `None` for a slot nothing has landed in.
     pub fn kind(&self) -> Option<PrecipitationKind> {
-        match self.normal_kind[3].round() as i32 {
-            1 => Some(PrecipitationKind::Rain),
-            2 => Some(PrecipitationKind::Snow),
-            _ => None,
-        }
+        let code = self.normal_kind[3].round() as i32 - 1;
+        PrecipitationKind::ALL
+            .into_iter()
+            .find(|kind| kind.code() as i32 == code)
     }
 }
 
@@ -705,7 +820,7 @@ impl Precipitation {
             fall: [
                 frame.kind.fall_speed(),
                 frame.kind.radius(),
-                RAIN_STREAK_SECONDS,
+                frame.kind.streak_seconds(),
                 frame.kind.flutter(),
             ],
             drift,
@@ -930,7 +1045,7 @@ fn offset_of(frame: &PrecipitationFrame, extent: Vec3, index: u32, drift: [f32; 
         random(index, 2, seed),
     ) * extent;
     let mut flutter = Vec3::ZERO;
-    if frame.kind == PrecipitationKind::Snow {
+    if frame.kind.flutter() > 0.0 {
         let phase = random(index, 3, seed) * std::f32::consts::TAU;
         let rate = 0.7 + random(index, 4, seed);
         let clock = drift[3];
@@ -958,27 +1073,39 @@ fn cpu_field(
 ) -> Vec<ParticleInstance> {
     let extent = frame.kind.extent();
     let radius = frame.kind.radius();
-    let rain = frame.kind == PrecipitationKind::Rain;
+    let streak = frame.kind.streak_seconds();
     // A dot the size of a raindrop is invisible at a tier that cannot stretch it into a
     // streak, so a Downlevel drop is drawn as wide as a streak is long: the same amount of
-    // rain, spent on fewer and larger marks.
-    let size = match rain {
-        true => (radius * 2.0).max(frame.kind.fall_speed() * RAIN_STREAK_SECONDS * 0.5),
-        false => radius * 2.0,
+    // rain, spent on fewer and larger marks. Sleet is drawn the same way at its own length;
+    // the round kinds at their own size, and hail a little larger so a stone reads as one.
+    let size = if streak > 0.0 {
+        (radius * 2.0).max(frame.kind.fall_speed() * streak * 0.5)
+    } else if frame.kind.bounces() {
+        radius * 3.0
+    } else {
+        radius * 2.0
     };
-    let colour = match rain {
-        true => [0.62, 0.66, 0.72, 0.35],
-        false => [0.95, 0.96, 1.0, 0.85],
-    };
+    let colour = frame.kind.look();
+    let fall_speed = (frame.kind.fall_speed() - frame.wind.y).max(0.1);
     (0..drops)
         .filter_map(|index| {
             let offset = offset_of(frame, extent, index, drift);
             let local = offset - extent * (offset / extent).floor();
-            let position = origin + local;
-            if let Some((heights, view, size)) = occlusion
-                && position.y <= surface_height(heights, &view, size, position)
-            {
-                return None;
+            let mut position = origin + local;
+            if let Some((heights, view, size)) = occlusion {
+                let surface = surface_height(heights, &view, size, position);
+                if position.y <= surface {
+                    // A stone that struck bounces back up for a moment (the same arc the
+                    // Full tier's `drop_state` draws); everything else stops where it lands.
+                    let arc = frame
+                        .kind
+                        .bounces()
+                        .then(|| hail_bounce(surface - position.y, fall_speed));
+                    match arc.flatten() {
+                        Some(height) => position.y = surface + height,
+                        None => return None,
+                    }
+                }
             }
             Some(ParticleInstance {
                 center: position.to_array(),
@@ -988,6 +1115,18 @@ fn cpu_field(
             })
         })
         .collect()
+}
+
+/// How high a hailstone is above what it struck, `below` metres of fall after striking it at
+/// `fall_speed`: it leaves the surface at [`HAIL_RESTITUTION`] of its speed and comes back down
+/// under [`HAIL_GRAVITY`]; `None` once it has landed again, when it lies with the rest. The
+/// same arc `precipitation_hail_bounce` computes on the GPU.
+pub fn hail_bounce(below: f32, fall_speed: f32) -> Option<f32> {
+    let fall_speed = fall_speed.max(0.1);
+    let t = below.max(0.0) / fall_speed;
+    let up = fall_speed * HAIL_RESTITUTION;
+    let flight = 2.0 * up / HAIL_GRAVITY;
+    (t < flight).then_some(up * t - 0.5 * HAIL_GRAVITY * t * t)
 }
 
 /// The height of the topmost static surface under `position`, from a copy of the occlusion map
@@ -1683,5 +1822,110 @@ mod tests {
             offset_of(&snow(4_321), extent, 3, drift),
             offset_of(&other, extent, 3, drift)
         );
+    }
+
+    /// Phase 53c: every kind is a field of its own -- its own count, speed, size, look and
+    /// code -- and rain and snow are what they were.
+    #[test]
+    fn each_kind_falls_its_own_way() {
+        let kinds = PrecipitationKind::ALL;
+        for (i, a) in kinds.iter().enumerate() {
+            assert_eq!(a.code(), i as u32);
+            for b in &kinds[i + 1..] {
+                assert!(
+                    (a.fall_speed(), a.radius(), a.look())
+                        != (b.fall_speed(), b.radius(), b.look()),
+                    "{a:?} and {b:?} fall alike"
+                );
+            }
+            let hit = PrecipitationHit {
+                normal_kind: [0.0, 1.0, 0.0, (a.code() + 1) as f32],
+                ..Default::default()
+            };
+            assert_eq!(hit.kind(), Some(*a), "a hit remembers what landed");
+        }
+        assert_eq!(
+            PrecipitationKind::Rain.streak_seconds(),
+            RAIN_STREAK_SECONDS
+        );
+        assert_eq!(PrecipitationKind::Snow.flutter(), SNOW_FLUTTER);
+        assert_eq!(PrecipitationKind::Rain.look(), [0.62, 0.66, 0.72, 0.35]);
+        assert_eq!(PrecipitationKind::Snow.look(), [0.95, 0.96, 1.0, 0.85]);
+        // Dust and ash are carried by the wind far more than they fall: in a 10 m/s wind a
+        // mote goes sixty times as far sideways as down.
+        for kind in [PrecipitationKind::Dust, PrecipitationKind::Ash] {
+            assert!(10.0 / kind.fall_speed() > 15.0, "{kind:?}");
+        }
+        assert!(PrecipitationKind::Hail.bounces());
+        assert!(kinds.iter().filter(|k| k.bounces()).count() == 1);
+    }
+
+    /// Phase 53c: a hailstone leaves what it struck at a third of its speed, rises and comes
+    /// back down, and then lies still; the arc is continuous at the strike.
+    #[test]
+    fn a_hailstone_bounces_once_and_lies() {
+        let speed = HAIL_FALL_SPEED;
+        assert_eq!(hail_bounce(0.0, speed), Some(0.0));
+        let up = speed * HAIL_RESTITUTION;
+        let top = up * up / (2.0 * HAIL_GRAVITY);
+        // At the top of the arc: half its flight, which is `up / g` seconds after the strike.
+        let below_at_top = speed * up / HAIL_GRAVITY;
+        let height = hail_bounce(below_at_top, speed).unwrap();
+        assert!((height - top).abs() < 1e-4, "{height} against {top}");
+        assert!(top > 0.5 && top < 2.0, "a stone bounces knee high: {top} m");
+        // Past its flight it has landed again.
+        assert_eq!(hail_bounce(below_at_top * 2.0 + 0.01, speed), None);
+    }
+
+    /// Phase 53c, the Downlevel tier: over a floor, hail is drawn bouncing above it while rain
+    /// at the same tick is gone below it, and every stone drawn is on or over the floor.
+    #[test]
+    fn downlevel_hail_bounces_off_the_occlusion_map() {
+        let floor = 0.0f32;
+        let camera = Vec3::new(0.0, 1.7, 0.0);
+        let size = 16u32;
+        let centre = Vec3::ZERO;
+        let range = 60.0f32;
+        let eye = 40.0f32;
+        let half = OCCLUSION_EXTENT * 0.5;
+        let view = look_to_mat4(Vec3::new(centre.x, eye, centre.z), Vec3::NEG_Y, Vec3::Z);
+        let view = OcclusionView {
+            view_proj: orthographic(-half, half, -half, half, 0.0, range) * view,
+            eye,
+            range,
+            centre,
+        };
+        // The depth of a floor at y = 0 from an eye at 40 over a range of 60.
+        let heights = vec![(eye - floor) / range; (size * size) as usize];
+        let frame = |kind| PrecipitationFrame {
+            kind,
+            intensity: 1.0,
+            wind: Vec3::ZERO,
+            gust: 0.0,
+            tick: 600,
+            seed: 0x5eed,
+        };
+        let draw = |kind| {
+            let frame = frame(kind);
+            let extent = kind.extent();
+            let origin = Precipitation::origin(kind, camera);
+            let (drift, _) = drift_of(&frame, extent);
+            cpu_field(&frame, origin, 4_000, drift, Some((&heights, view, size)))
+        };
+        let hail = draw(PrecipitationKind::Hail);
+        let rain = draw(PrecipitationKind::Rain);
+        assert!(hail.iter().all(|p| p.center[1] >= floor - 1e-4));
+        assert!(rain.iter().all(|p| p.center[1] > floor));
+        // Some stones are in the air off the floor: lower than any stone still falling could
+        // be at its fall's start, and more of them than rain has drops that low.
+        let low =
+            |field: &[ParticleInstance]| field.iter().filter(|p| p.center[1] < floor + 1.0).count();
+        assert!(
+            low(&hail) > low(&rain),
+            "hail bounces where rain stops: {} against {}",
+            low(&hail),
+            low(&rain)
+        );
+        assert_ne!(hail[0].color, rain[0].color);
     }
 }

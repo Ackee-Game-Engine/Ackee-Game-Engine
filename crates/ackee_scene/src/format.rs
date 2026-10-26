@@ -1015,6 +1015,15 @@ pub struct WeatherDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_events: Option<crate::weather_map::SkyEventsDesc>,
+    /// Mud tracks, snow on meshes, drifts and deep snow (Phase 53f). Without it the surface
+    /// state is the one every scene before it had.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<crate::weather_map::SurfaceFeaturesDesc>,
+    /// The deep snow's trenches and berms as a save caught them (Phase 53f).
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_snow_save: Option<crate::weather_map::DeepSnowSaveDesc>,
 }
 
 impl Default for WeatherDesc {
@@ -1047,6 +1056,8 @@ impl Default for WeatherDesc {
             forecast: None,
             seasons: None,
             sky_events: None,
+            surfaces: None,
+            deep_snow_save: None,
         }
     }
 }

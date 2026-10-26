@@ -333,6 +333,78 @@ pub struct SeasonsDesc {
     pub particles: Vec<(String, [f32; 4])>,
 }
 
+/// Surfaces that change (Phase 53f), in the weather section: what the surface grid does beyond
+/// wetting, puddling and snowing over the ground. Every part is off without the section, and
+/// a scene without it keeps the surface state it had to the bit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceFeaturesDesc {
+    /// Footprints and wheels leave ruts in wet ground that rain smooths away over
+    /// `mud_smoothing_seconds` of full rain and drying does not.
+    pub mud: bool,
+    pub mud_smoothing_seconds: f32,
+    /// Snow lies on the upward faces of whatever is topmost under the open sky -- roofs,
+    /// walls, crates -- and not only on the ground: the grid finds the top of the static world
+    /// over each cell and the shading puts that cell's open-sky snow on faces at its height.
+    pub mesh_snow: bool,
+    /// Falling snow is carried by the wind into the lee of walls and off the ground in front of
+    /// them: deeper downwind of an obstacle for about `drift_reach` times its height.
+    pub drifts: bool,
+    pub drift_reach: f32,
+    /// A deep-snow heightfield around the camera that characters and bodies plough through.
+    pub deep_snow: Option<DeepSnowDesc>,
+}
+
+impl Default for SurfaceFeaturesDesc {
+    fn default() -> Self {
+        Self {
+            mud: false,
+            mud_smoothing_seconds: 120.0,
+            mesh_snow: false,
+            drifts: false,
+            drift_reach: 6.0,
+            deep_snow: None,
+        }
+    }
+}
+
+/// Deep snow (Phase 53f): a fine heightfield of the snow's surface over the ground around the
+/// camera, which whatever stands in it ploughs a trench through and piles up beside.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeepSnowDesc {
+    /// The deepest snow the heightfield holds, metres.
+    pub max_depth: f32,
+    /// How much of the snow a plough leaves under itself, packed down, 0 to 1.
+    pub packed: f32,
+    /// How much of what it pushes aside piles up beside the trench rather than packing, 0 to 1.
+    pub berm: f32,
+    /// How hard a full depth of it holds back what wades through, 0 to 1: what
+    /// `SurfaceGrid::deep_snow_resistance_at` answers at `max_depth`.
+    pub resistance: f32,
+}
+
+impl Default for DeepSnowDesc {
+    fn default() -> Self {
+        Self {
+            max_depth: 1.5,
+            packed: 0.15,
+            berm: 0.5,
+            resistance: 0.6,
+        }
+    }
+}
+
+/// What a save keeps of the deep snow (Phase 53f): the window's corner cell and every run of
+/// cells where something was ploughed out or piled up, as (first cell, [ploughed, piled]
+/// metres per cell). Absent in every hand-written scene.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeepSnowSaveDesc {
+    pub base: [i32; 2],
+    pub runs: Vec<(u32, Vec<[f32; 2]>)>,
+}
+
 /// The sky's events and the storm's variety (Phase 53g), in the weather section. Without it
 /// the sky is the sky it was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

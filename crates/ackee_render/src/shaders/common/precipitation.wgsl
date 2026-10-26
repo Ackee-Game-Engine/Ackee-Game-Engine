@@ -36,7 +36,8 @@ struct PrecipitationField {
     depth: vec4<f32>,
     // x: how far below its eye the occlusion map reaches, in metres, y: the eye's height
     occlusion: vec4<f32>,
-    // x: drops simulated and drawn, y: unused, z: the kind (0 rain, 1 snow), w: splash slots
+    // x: drops simulated and drawn, y: unused, z: the kind (0 rain, 1 snow, 2 sleet, 3 hail,
+    // 4 dust, 5 ash), w: splash slots
     counts: vec4<u32>,
     // x: the field's seed
     seed: vec4<u32>,
@@ -65,12 +66,33 @@ struct PrecipitationDrop {
 struct PrecipitationHit {
     // xyz: where it landed, w: the second of the field's clock it landed on
     position_time: vec4<f32>,
-    // xyz: the surface's up, w: 0 for an empty slot, 1 for rain, 2 for snow
+    // xyz: the surface's up, w: 0 for an empty slot, else the kind's code plus one
     normal_kind: vec4<f32>,
 };
 
 const PRECIPITATION_RAIN: u32 = 0u;
 const PRECIPITATION_SNOW: u32 = 1u;
+const PRECIPITATION_SLEET: u32 = 2u;
+const PRECIPITATION_HAIL: u32 = 3u;
+const PRECIPITATION_DUST: u32 = 4u;
+const PRECIPITATION_ASH: u32 = 5u;
+// HAIL_RESTITUTION and HAIL_GRAVITY in precipitation.rs.
+const PRECIPITATION_HAIL_RESTITUTION: f32 = 0.35;
+const PRECIPITATION_HAIL_GRAVITY: f32 = 9.81;
+
+// How high a hailstone is above what it struck, `below` metres of fall after striking it: it
+// leaves at a third of its speed and comes back down. Negative once it has landed again, where
+// it lies with the rest and is drawn no more. `hail_bounce` in precipitation.rs is the same arc.
+fn precipitation_hail_bounce(below: f32, fall_speed: f32) -> f32 {
+    let speed = max(fall_speed, 0.1);
+    let t = max(below, 0.0) / speed;
+    let up = speed * PRECIPITATION_HAIL_RESTITUTION;
+    let flight = 2.0 * up / PRECIPITATION_HAIL_GRAVITY;
+    if t >= flight {
+        return -1.0;
+    }
+    return up * t - 0.5 * PRECIPITATION_HAIL_GRAVITY * t * t;
+}
 // Streams of the per-drop hash. Eight of them, which is what the index is multiplied by, so
 // two drops never draw from the same word.
 const PRECIPITATION_STREAMS: u32 = 8u;
@@ -96,7 +118,7 @@ fn precipitation_random(index: u32, stream: u32, seed: u32) -> f32 {
 // How far a flake has fluttered from where the wind alone would have put it. Rain does not
 // flutter: a drop at terminal speed goes where it is pushed.
 fn precipitation_flutter(field: PrecipitationField, index: u32, clock: f32) -> vec3<f32> {
-    if field.counts.z != PRECIPITATION_SNOW {
+    if field.fall.w <= 0.0 {
         return vec3<f32>(0.0);
     }
     let seed = field.seed.x;
@@ -142,7 +164,7 @@ fn precipitation_wrap(field: PrecipitationField, offset: vec3<f32>) -> vec3<f32>
 // flutter's own rate, which is not.
 fn precipitation_velocity(field: PrecipitationField, index: u32, clock: f32) -> vec3<f32> {
     var velocity = vec3<f32>(field.wind.x, field.wind.y - field.fall.x, field.wind.z);
-    if field.counts.z == PRECIPITATION_SNOW {
+    if field.fall.w > 0.0 {
         let seed = field.seed.x;
         let phase = precipitation_random(index, 3u, seed) * 6.2831853;
         let rate = 0.7 + precipitation_random(index, 4u, seed);

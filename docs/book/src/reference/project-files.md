@@ -184,7 +184,17 @@ in order, for characters the font it asked for lacks, before Hack. See
 ```toml
 [ui]
 fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+
+[ui.locale_fonts]
+ja = ["fonts/NotoSansJP-Regular.otf"]
+"zh-Hans" = ["fonts/NotoSansSC-Regular.otf"]
+"zh-Hant" = ["fonts/NotoSansTC-Regular.otf"]
+ko = ["fonts/NotoSansKR-Regular.otf"]
 ```
+
+`locale_fonts` (Phase 70b) names fonts by locale or language, tried before `fonts` while the
+game runs in that locale, so Han characters are drawn the Japanese, Chinese or Korean way.
+`zh-Hant` serves Taiwan, Hong Kong and Macau, `zh-Hans` the other Chinese locales.
 
 ### `[debug]`
 

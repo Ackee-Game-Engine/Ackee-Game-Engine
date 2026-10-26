@@ -62,12 +62,19 @@ ui_rect({40.0f, 100.0f, size.x + 24.0f, size.y + 24.0f}, ackee::Color::rgba(0.0f
 ui_text_box(body, {52.0f, 112.0f}, 20.0f, 360.0f, description);
 ```
 
-Wrapping is greedy: a word goes on the line if the line with it still fits the width, and
-otherwise starts the next one; a word wider than the width has a line to itself, and the space
-at a break is dropped. A width of zero does not wrap. Widths are measured in UI units at the
-text's size, so the same text breaks at the same places at any window size, and what
+Wrapping is greedy: a piece of text goes on the line if the line with it still fits the width,
+and otherwise starts the next one; a piece wider than the width has a line to itself, and the
+space at a break is dropped. A width of zero does not wrap. Widths are measured in UI units at
+the text's size, so the same text breaks at the same places at any window size, and what
 `ui_measure_text` answers is what is drawn — in either language, because the engine does the
 layout.
+
+Where a line may break is the **Unicode Line Breaking Algorithm** (UAX #14, Phase 70a): after
+spaces, as always, and also between Chinese and Japanese characters (never before a closing
+bracket or a full stop, or before a small kana), after a hyphen or a dash, and never at a
+no-break space (U+00A0, U+202F) or a word joiner (U+2060). Thai, Lao, Khmer and Myanmar put no
+spaces between words, so their words are found with ICU4X's dictionaries and the lines break
+between them. A line of words with spaces between them breaks exactly where it did before.
 
 Characters a font lacks are drawn from the project's **fallback fonts**, in order, and then
 Hack; the default font is Hack followed by the fallbacks. A game that shows Japanese or Chinese
@@ -79,13 +86,54 @@ names lists fonts that have them:
 fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
 ```
 
-`ackee package` copies the list into the game's `game.toml`, and the fonts into its pack. Right
-to left and complex scripts (Arabic, Hindi) are not shaped yet: their characters draw one by one.
+`ackee package` copies the list into the game's `game.toml`, and the fonts into its pack.
+
+Japanese, Chinese and Korean share Han characters but draw many of them differently, so a
+project names **fonts by locale** (Phase 70b). The run's locale puts its own fonts ahead of the
+fallbacks, so 直 is drawn the Japanese way in a Japanese run and the Chinese way in a Chinese
+one:
+
+```toml
+# ackee.toml
+[ui.locale_fonts]
+ja = ["fonts/NotoSansJP-Regular.otf"]
+"zh-Hans" = ["fonts/NotoSansSC-Regular.otf"]
+"zh-Hant" = ["fonts/NotoSansTC-Regular.otf"]
+ko = ["fonts/NotoSansKR-Regular.otf"]
+ar = ["fonts/NotoSansArabic-Regular.ttf"]
+hi = ["fonts/NotoSansDevanagari-Regular.ttf"]
+```
+
+A locale's fonts are found by the locale itself (`pt-BR`), then for Chinese by its script
+(`zh-TW`, `zh-HK` and `zh-MO` take `zh-Hant`'s, the rest `zh-Hans`'s), then by its language.
+Switching language while the game runs moves the fonts with it. Right-to-left and complex
+scripts are shaped (see [Strings, captions and accessibility](accessibility.md)); the engine's
+tests draw Japanese, Simplified and Traditional Chinese, Korean, Arabic, Hindi (Devanagari),
+Bengali and Thai with cut-down Noto fonts.
 
 Glyphs are rasterized at the exact pixel size they are drawn and kept in an atlas of 1024 x 1024
 pages. A frame that needs more than a page gets another; nothing is ever cleared while a frame
 is drawing, so any number of glyphs at any number of sizes draw in one frame. An atlas that has
 grown past eight pages starts again between frames.
+
+## Styled text
+
+`UiCommand::StyledText` (Phase 70c) is a text box with a `TextStyle`: letter spacing, a line
+height (1.5 for lines half as far apart again), justification (every wrapped line but the last
+of a paragraph stretched to the width, at its spaces or, in Chinese and Japanese, between its
+characters), a most number of lines with an ellipsis where the text is cut short (or where one
+word will not fit), an outline and a drop shadow. With the default style it draws exactly what
+a text box draws. Engine-side Rust (the editor, tools, the engine's own overlays) draws it with
+`UiCanvas::styled_text`; gameplay modules wait for the ABI call (`ui_text_styled`) planned for
+the next ABI step.
+
+With `distance_field` the glyphs come from a second atlas of **multi-channel signed distance
+fields** instead of the coverage atlas: a field per glyph, 48 texels to the em with an 8-texel
+range, made in pure Rust the first time the glyph is drawn, and drawn by a pipeline of its own
+that finds the edge from the field at any scale. Text on a world canvas, a nameplate seen up
+close or a title zoomed to fill the screen stays sharp, and the outline and a soft shadow are
+the field read at a wider edge. The coverage atlas, which rasterizes each glyph at the exact
+size it is drawn and is the sharper of the two at ordinary sizes, stays the default.
 
 ## Clipping
 
@@ -236,11 +284,23 @@ it. While a text field has the focus, `begin` turns the IME on and letters are t
 rebinding row says "Press a key..." while the game passes `capturing` to `begin` and calls
 `rebind_action` each frame until it takes.
 
+A focused text field edits as a desktop one does (Phase 70d): Left and Right move the caret,
+a word at a time with Ctrl; Shift selects; Ctrl+A selects everything; Ctrl+C, Ctrl+X and Ctrl+V
+copy, cut and paste through the kit's `clipboard`; Ctrl+Z and Ctrl+Y undo and redo inside the
+field (a hundred edits deep); and typing replaces the selection. What an IME is composing is
+drawn in place at the caret, underlined, with the IME's own caret in it, and `ime_area` is the
+caret's rectangle, where the IME's candidate window goes. The kit's clipboard is its own until
+the ABI has calls for the system's (`copied` says when to hand it over); Home, End and Delete,
+the IME's composition and the candidate window's place also reach a module through calls the
+next ABI step adds, and until then `begin_with` takes them from the caller. The engine already
+records and replays the IME's composition with the rest of the input.
+
 `clicked` and `hovered` say a widget was used or the focus moved onto one, for the game to play
 its own sounds. `Widgets::theme` holds the colours and sizes. `begin_with` takes a
 `WidgetInput` from the caller, for a replay or a scripted test. The two kits draw the same
 commands from the same input: a test runs every widget through the same script in both
-languages and compares the draws.
+languages and compares the draws, and another types, selects, copies, pastes, undoes and
+composes Japanese through an IME in a text field the same way in Rust, C++20 and C++23.
 
 ## Order
 

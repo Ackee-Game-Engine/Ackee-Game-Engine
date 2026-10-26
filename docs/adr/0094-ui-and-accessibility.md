@@ -117,3 +117,10 @@ widget a node of its AccessKit role after the screen's text, and the focused one
 focus, so a screen reader announces the focused widget and what kind it is as the player moves;
 a frame that describes none leaves the focus on the window. `ui_world_canvas_depth_test` switches
 a world canvas's depth test at run time.
+
+## Addendum: Phase 70 (2026-10-26)
+
+Line breaking by UAX #14 with dictionaries, fonts by locale, distance-field and styled text,
+editing in the widget kits' text fields, and ICU4X formatting, PO and XLIFF and a pseudo-locale
+are [ADR 0104](0104-text-for-every-language.md). The draws, the shaping and the string tables
+above are unchanged by it.

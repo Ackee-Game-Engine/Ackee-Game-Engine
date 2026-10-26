@@ -4291,3 +4291,33 @@ No slower than the 2026-10-12 figures above (1.53 ms, 10.34 ms and 1.62 ms media
 the day-to-day spread this bench has shown; the zoomed-out view stays in budget at the tail.
 Building the whole drawing took 11–15 ms, comparing a dirty map 0.07–0.09 ms and one touched
 tile 0.005–0.008 ms, as before.
+
+## Text layout (Phase 70)
+
+What laying out text costs on the CPU after Phase 70's line breaking, styles and distance fields
+(`cargo run -p ackee_render --example text_layout_bench`), each the mean of 50 to 2,000 runs on
+the Ryzen 5 7600, in the dev profile (the engine's crates at opt-level 1, their dependencies
+optimized), **not on a quiet machine** (four other agents were compiling). A frame's text is
+laid out once per draw; nothing here touches the GPU.
+
+| What | Time |
+|---|---|
+| A Latin paragraph, 196 characters, wrapped at 400 units (UAX #14 and the greedy fit) | 0.046 ms |
+| The same paragraph unwrapped (no line breaking, as a label is) | 0.010 ms |
+| A Japanese paragraph, 104 characters, wrapped between its characters | 0.045 ms |
+| A Thai paragraph, 120 characters, wrapped between dictionary words | 0.098 ms |
+| The Latin paragraph styled: two lines, letter spacing and an ellipsis | 0.045 ms |
+| A menu frame's vertices in Japanese (six text draws, built as the renderer builds them) | 0.032 ms |
+| The same in Arabic (shaped and reordered) | 0.19 ms |
+| The same in Hindi (shaped) | 0.46 ms |
+| One glyph's multi-channel distance field (Hack `g`, 48 texels to the em), made once | 1.38 ms |
+
+A wrapped Latin paragraph costs about 0.05 ms, so a menu's worth of wrapped text is well under
+a tenth of a millisecond of a 16.7 ms (60 fps) frame; text without a width skips line breaking
+altogether and costs what it did. Thai's dictionary doubles a paragraph's cost and is still
+under 0.1 ms. Shaped lines cost most, and most of that is 59d's: the shaper parses its font's
+tables again for each run of each line, every frame (a cache of parsed faces is the obvious
+follow-up). A distance field is made the first time its glyph is drawn and kept: a screen of
+sixty new glyphs at once costs about 83 ms that frame (12 fps for one frame) at this
+optimization level, which is why the fields are a style and not the default; making them at
+cook time is what would remove it.

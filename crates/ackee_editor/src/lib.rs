@@ -43,6 +43,7 @@ mod sky;
 mod terrain;
 pub mod theme;
 mod thumbnails;
+mod tiles;
 mod viewport;
 mod water;
 mod weather_map;

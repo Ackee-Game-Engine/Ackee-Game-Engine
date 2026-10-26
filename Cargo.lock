@@ -280,6 +280,7 @@ dependencies = [
 name = "ackee_editor"
 version = "0.1.0"
 dependencies = [
+ "ackee_2d",
  "ackee_character",
  "ackee_editor_core",
  "ackee_engine",

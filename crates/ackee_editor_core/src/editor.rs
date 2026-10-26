@@ -1861,12 +1861,49 @@ impl Editor {
             return;
         }
 
+        // Only the tiles changed (Phase 58a's painter): the live map takes the new cells and
+        // is drawn again through its chunk cache, so a dab redraws the chunks it touched
+        // rather than the entity being spawned again from scratch.
+        if self.retile_in_place(entity, &old, &new) {
+            if let Some(scene_entity) = self.world.get_mut::<SceneEntity>(entity) {
+                scene_entity.source.tilemap.clone_from(&new.tilemap);
+            }
+            let (list, index) = self.node_slot(&tree).expect("a node for every entity");
+            list[index].resolved = new.without_children();
+            return;
+        }
+
         let (parent, index) = self.parent_slot(path);
         despawn_entity(&mut self.world, entity);
         let node = self.spawn_resolved(&new, &authored, parent);
         remap_selection(&old_node, &node, &mut self.selection);
         let (list, _) = self.node_slot(&tree).expect("a node for every entity");
         list[index] = node;
+    }
+
+    /// When `old` and `new` differ only in their tilemap's cells, layers or cell size (not its
+    /// tile set), gives the live [`Tilemap2d`](ackee_engine::two_d::Tilemap2d) the new map and
+    /// draws it again through its chunk cache; false when the entity must be spawned again.
+    fn retile_in_place(&mut self, entity: Entity, old: &EntityDesc, new: &EntityDesc) -> bool {
+        let (Some(before), Some(after)) = (&old.tilemap, &new.tilemap) else {
+            return false;
+        };
+        let mut tiles_only = old.clone();
+        tiles_only.tilemap.clone_from(&new.tilemap);
+        if tiles_only != *new || before.tileset != after.tileset {
+            return false;
+        }
+        let Some(state) = self.world.get_mut::<ackee_engine::two_d::Tilemap2d>(entity) else {
+            return false;
+        };
+        state.map = after.clone();
+        state.dirty = true;
+        // Edit mode shows the tiles' first frames, as the spawn draws them.
+        if let Some(redraw) = ackee_engine::two_d::redraw_tilemap(&mut self.world, entity, 0.0) {
+            self.world
+                .insert_resource(crate::tile_painter::TileRedraw { entity, redraw });
+        }
+        true
     }
 
     /// Writes changed script properties into live objects. Returns false if any could not

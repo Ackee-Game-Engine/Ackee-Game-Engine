@@ -121,6 +121,10 @@ pub struct TileSet {
     pub spacing: u32,
     #[serde(default)]
     pub margin: u32,
+    /// A normal map in the sheet's layout (green up), relative to the tile set's file, which
+    /// 2D lights shade the tiles by (Phase 58c).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_sheet: Option<String>,
     /// What the tiles that are more than a picture are, by index.
     #[serde(default)]
     pub tiles: BTreeMap<u16, TileInfo>,

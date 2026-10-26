@@ -3819,17 +3819,27 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         );
     }
     if let Some(sprite) = &desc.sprite {
-        let texture = sprite
+        // An image the cook packed into an atlas is drawn as its region of the page (58d).
+        let source = sprite
             .texture
             .as_ref()
-            .and_then(|file| load_texture(world, &asset_root.join(file)));
+            .map(|file| crate::atlases::sprite_source(world, asset_root, file));
+        let texture = source
+            .as_ref()
+            .and_then(|source| load_texture(world, &source.path));
         let mut animator =
-            SpriteAnimator::new(sprite.sheet, sprite.frame, sprite.animations.clone());
+            SpriteAnimator::new(sprite.sheet, sprite.frame, sprite.animations.clone())
+                .with_region(source.map_or(crate::atlases::WHOLE, |s| s.region));
         if let Some(name) = &sprite.play
             && !animator.play(name)
         {
             ackee_core::log::warn!(animation = %name, entity = ?desc.name, "unknown sprite animation");
         }
+        // A normal map lights the sprite per pixel under 2D lights (58c).
+        let normal_map = sprite
+            .normal_map
+            .as_ref()
+            .and_then(|file| load_normal_map(world, &asset_root.join(file)));
         let _ = world.insert(
             entity,
             Sprite {
@@ -3841,6 +3851,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 flip_x: sprite.flip_x,
                 flip_y: sprite.flip_y,
                 uv_rect: animator.uv_rect(),
+                normal_map,
             },
         );
         let _ = world.insert(entity, animator);
@@ -4235,6 +4246,8 @@ struct RenderAssetCache {
     meshes: HashMap<String, Handle<GpuMesh>>,
     /// Image files used by sprites and the UI (one level).
     textures: HashMap<PathBuf, Handle<GpuTexture>>,
+    /// Normal maps of sprites and tile sets (Phase 58c): linear, one level.
+    normal_maps: HashMap<PathBuf, Handle<GpuTexture>>,
     /// Image files used by materials (mipmapped), by color space.
     material_textures: HashMap<(PathBuf, ColorSpace), Handle<GpuTexture>>,
     /// Images embedded in glTF files that materials use: file, image index, color space.
@@ -5069,6 +5082,37 @@ fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
         }
         Err(error) => {
             ackee_core::log::error!(%error, "cannot load texture");
+            None
+        }
+    }
+}
+
+/// A sprite's or a tile set's normal map (Phase 58c): linear data, one level, uploaded once a
+/// file. Headless worlds have none.
+pub(crate) fn load_normal_map(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
+    world.resource::<Renderer>()?;
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    if let Some(handle) = world
+        .resource::<RenderAssetCache>()
+        .and_then(|cache| cache.normal_maps.get(path))
+    {
+        return Some(*handle);
+    }
+    match ackee_asset::load_image(path) {
+        Ok(image) => {
+            let handle = world
+                .resource_mut::<Renderer>()
+                .expect("checked above")
+                .upload_texture_with(&image, ackee_render::TextureOptions::TABLE);
+            if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+                cache.normal_maps.insert(path.to_owned(), handle);
+            }
+            Some(handle)
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load normal map");
             None
         }
     }

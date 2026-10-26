@@ -145,6 +145,150 @@ pub fn pack(sprites: &[SpriteImage], settings: AtlasSettings) -> Result<Atlas, S
     Ok(Atlas { pages, entries })
 }
 
+/// An atlas file's suffix: `<name>.atlas.ron` asks the cook to pack an atlas.
+pub const ATLAS_SUFFIX: &str = ".atlas.ron";
+
+/// The pack entry that says where every packed sprite went, at the asset directory's root.
+pub const INDEX_NAME: &str = "atlas.index.ron";
+
+/// What an atlas packs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AtlasSource {
+    /// The images in the atlas file's folder (`png`), and in its subfolders with `recursive`.
+    Folder {
+        #[serde(default)]
+        recursive: bool,
+    },
+    /// The images a scene's sprites, tilemaps' sheets and 2D skeletons' slots draw, and its
+    /// prefabs', by the scene's name in the asset directory.
+    Scene(String),
+}
+
+/// An atlas file (`*.atlas.ron`): what to pack, and how.
+///
+/// ```ron
+/// (source: Folder(), padding: 2, extrude: 1, max_size: 2048)
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AtlasDesc {
+    pub source: AtlasSource,
+    #[serde(default = "default_max_size")]
+    pub max_size: u32,
+    #[serde(default = "default_padding")]
+    pub padding: u32,
+    #[serde(default = "default_extrude")]
+    pub extrude: u32,
+    /// Images left out by name (relative to the asset directory).
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+fn default_max_size() -> u32 {
+    AtlasSettings::default().max_size
+}
+
+fn default_padding() -> u32 {
+    AtlasSettings::default().padding
+}
+
+fn default_extrude() -> u32 {
+    AtlasSettings::default().extrude
+}
+
+impl AtlasDesc {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let desc: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        if desc.max_size == 0 || !desc.max_size.is_power_of_two() {
+            return Err(format!("max_size {} is not a power of two", desc.max_size));
+        }
+        if desc.extrude > desc.padding {
+            return Err(format!(
+                "extrude {} is more than the padding {}",
+                desc.extrude, desc.padding
+            ));
+        }
+        Ok(desc)
+    }
+
+    pub fn settings(&self) -> AtlasSettings {
+        AtlasSettings {
+            max_size: self.max_size,
+            padding: self.padding,
+            extrude: self.extrude,
+        }
+    }
+}
+
+/// The pack name of an atlas's page: `sprites/ui.atlas.ron`'s first page is
+/// `sprites/ui.atlas.0.png`.
+pub fn page_name(atlas: &str, page: u32) -> String {
+    let stem = atlas.strip_suffix(".ron").unwrap_or(atlas);
+    format!("{stem}.{page}.png")
+}
+
+/// Where a packed sprite is drawn from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndexedSprite {
+    /// The page's pack name.
+    pub page: String,
+    /// Its region of the page: min u, min v, max u, max v.
+    pub uv_rect: [f32; 4],
+    /// The sprite's own size in texels, which a sheet's tiles and a nine-slice's borders are
+    /// counted in.
+    pub size: [u32; 2],
+}
+
+/// Every packed sprite of a pack by its loose name: the index the cook writes
+/// ([`INDEX_NAME`]) and the engine reads, so a sprite that names `sprites/hero.png` draws
+/// the region of a page instead.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AtlasIndex {
+    pub sprites: BTreeMap<String, IndexedSprite>,
+}
+
+impl AtlasIndex {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn to_ron(&self) -> String {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .expect("an atlas index serializes")
+    }
+
+    /// Adds an atlas's sprites, its pages named after `atlas` (its pack name).
+    pub fn add(&mut self, atlas: &str, packed: &Atlas) {
+        for (name, entry) in &packed.entries {
+            self.sprites.insert(
+                name.clone(),
+                IndexedSprite {
+                    page: page_name(atlas, entry.page),
+                    uv_rect: entry.uv_rect,
+                    size: [entry.rect[2], entry.rect[3]],
+                },
+            );
+        }
+    }
+}
+
+/// A UV rectangle of a whole image (0 to 1, v down) as the same rectangle of its region of a
+/// page. The whole region, `[0, 0, 1, 1]`, leaves every rectangle as it is, bit for bit.
+pub fn map_uv(region: [f32; 4], uv: [f32; 4]) -> [f32; 4] {
+    let (w, h) = (region[2] - region[0], region[3] - region[1]);
+    [
+        region[0] + uv[0] * w,
+        region[1] + uv[1] * h,
+        region[0] + uv[2] * w,
+        region[1] + uv[3] * h,
+    ]
+}
+
+/// A point of a whole image's UVs in its region of a page.
+pub fn map_point(region: [f32; 4], uv: [f32; 2]) -> [f32; 2] {
+    let [u0, v0, _, _] = map_uv(region, [uv[0], uv[1], uv[0], uv[1]]);
+    [u0, v0]
+}
+
 impl Atlas {
     /// A sprite's texels read back from its page: what drawing it from the atlas shows.
     pub fn texels(&self, name: &str) -> Option<Vec<u8>> {
@@ -240,6 +384,42 @@ mod tests {
         let [x, y, _, _] = entry.rect;
         assert_eq!(at(x - 1, y), at(x, y), "the left column copied out");
         assert_eq!(at(x, y - 1), at(x, y), "the top row copied out");
+    }
+
+    #[test]
+    fn an_atlas_file_reads_and_its_index_maps_regions() {
+        let desc = AtlasDesc::parse("(source: Folder(recursive: true), padding: 4)").unwrap();
+        assert_eq!(desc.source, AtlasSource::Folder { recursive: true });
+        assert_eq!((desc.padding, desc.extrude, desc.max_size), (4, 1, 2048));
+        let scene = AtlasDesc::parse(r#"(source: Scene("level.ron"))"#).unwrap();
+        assert_eq!(scene.source, AtlasSource::Scene("level.ron".into()));
+        assert!(AtlasDesc::parse("(source: Folder(), max_size: 1000)").is_err());
+        assert!(AtlasDesc::parse("(source: Folder(), padding: 1, extrude: 2)").is_err());
+        assert_eq!(
+            page_name("sprites/ui.atlas.ron", 1),
+            "sprites/ui.atlas.1.png"
+        );
+
+        let atlas = pack(
+            &[sprite("sprites/a.png", 4, 6, 3)],
+            AtlasSettings::default(),
+        )
+        .unwrap();
+        let mut index = AtlasIndex::default();
+        index.add("sprites/ui.atlas.ron", &atlas);
+        let entry = &index.sprites["sprites/a.png"];
+        assert_eq!(entry.page, "sprites/ui.atlas.0.png");
+        assert_eq!(entry.size, [4, 6]);
+        assert_eq!(AtlasIndex::parse(&index.to_ron()).unwrap(), index);
+        // The whole image is the region; half of it is half the region.
+        let region = entry.uv_rect;
+        let whole = map_uv(region, [0.0, 0.0, 1.0, 1.0]);
+        assert!(whole.iter().zip(region).all(|(a, b)| (a - b).abs() < 1e-6));
+        let half = map_uv(region, [0.0, 0.0, 0.5, 1.0]);
+        assert!((half[2] - (region[0] + region[2]) * 0.5).abs() < 1e-6);
+        // The whole page leaves rectangles exactly as they are.
+        let uv = [0.125, 0.3, 0.7, 0.9];
+        assert_eq!(map_uv([0.0, 0.0, 1.0, 1.0], uv), uv);
     }
 
     #[test]

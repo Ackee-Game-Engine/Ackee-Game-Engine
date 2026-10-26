@@ -316,3 +316,270 @@ pub fn ui_images_match(
     }
     Ok(())
 }
+
+// ----- 2D reference images (Phase 58c and 58d) ---------------------------------------------
+
+/// The size the 2D reference images are drawn at.
+pub const TWO_D_REFERENCE_SIZE: (u32, u32) = (320, 180);
+
+/// The 2D cases with reference images, each drawn on both tiers: sprites and a tilemap with
+/// no 2D lights (drawn exactly as before Phase 58c's lights were per pixel), the same lit by
+/// 2D lights with soft shadows, and a normal-mapped sprite and tiles lit from the side.
+pub const TWO_D_REFERENCE_CASES: [&str; 3] = ["unlit", "lit", "normal_mapped"];
+
+/// Where the 2D reference images are kept: `<case>_<tier>.png`.
+pub fn two_d_reference_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference/two_d")
+}
+
+/// A sheet of four 8 × 8 tiles in a row, each a two-colour checker of its own.
+fn two_d_sheet() -> ackee_asset::ImageData {
+    let colours: [([u8; 3], [u8; 3]); 4] = [
+        ([200, 70, 60], [240, 190, 90]),
+        ([60, 150, 80], [150, 220, 120]),
+        ([70, 90, 190], [140, 190, 240]),
+        ([170, 170, 170], [90, 90, 90]),
+    ];
+    let mut rgba8 = Vec::with_capacity(32 * 8 * 4);
+    for y in 0..8u32 {
+        for x in 0..32u32 {
+            let (a, b) = colours[(x / 8) as usize];
+            let c = if (x / 2 + y / 2) % 2 == 0 { a } else { b };
+            rgba8.extend([c[0], c[1], c[2], 255]);
+        }
+    }
+    ackee_asset::ImageData {
+        width: 32,
+        height: 8,
+        rgba8,
+    }
+}
+
+/// A normal map of round bumps, four by four on a 32 × 32 image, in the sheet's layout
+/// (green up, as OpenGL's are).
+pub fn two_d_bumps() -> ackee_asset::ImageData {
+    let mut rgba8 = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            let (cx, cy) = ((x % 8) as f32 + 0.5 - 4.0, (y % 8) as f32 + 0.5 - 4.0);
+            let r2 = (cx * cx + cy * cy) / 16.0;
+            // A hemisphere: x right, y up (the image's rows run down).
+            let (nx, ny) = if r2 < 1.0 {
+                (cx / 4.0, -cy / 4.0)
+            } else {
+                (0.0, 0.0)
+            };
+            let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+            let byte = |v: f32| ((v * 0.5 + 0.5) * 255.0).round() as u8;
+            rgba8.extend([byte(nx), byte(ny), byte(nz), 255]);
+        }
+    }
+    ackee_asset::ImageData {
+        width: 32,
+        height: 32,
+        rgba8,
+    }
+}
+
+/// The sprites and tilemap every 2D case draws: a backdrop, a strip of tiles, and three
+/// sprites (textured, turned, flipped and tinted, and solid), on a camera 9 units tall.
+fn two_d_scene(world: &mut ackee_ecs::World, sheet: ackee_core::Handle<crate::GpuTexture>) {
+    use crate::two_d::{TileChunkRender, TileLayerRender, TileQuad, TilemapRender};
+    use crate::{Camera2d, Sprite};
+    use ackee_scene::Transform;
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 10.0),
+        Camera2d {
+            height: 9.0,
+            clear_color: [0.02, 0.02, 0.03, 1.0],
+            active: true,
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, -1.0),
+        Sprite {
+            color: [0.5, 0.5, 0.55, 1.0],
+            size: [16.0, 9.0],
+            layer: -10,
+            ..Default::default()
+        },
+    ));
+    let tile = |i: u32| [i as f32 / 4.0, 0.0, (i + 1) as f32 / 4.0, 1.0];
+    let quads: Vec<TileQuad> = (0..16)
+        .flat_map(|x| (0..2).map(move |y| (x, y)))
+        .map(|(x, y)| TileQuad {
+            min: [x as f32 - 8.0, y as f32 - 4.5],
+            size: [1.0, 1.0],
+            uv_rect: tile(((x + y) % 4) as u32),
+        })
+        .collect();
+    world.spawn_bundle((
+        Transform::default(),
+        TilemapRender {
+            layers: vec![TileLayerRender {
+                texture: Some(sheet),
+                normal_map: None,
+                layer: 0,
+                color: [1.0; 4],
+                chunks: vec![TileChunkRender::new(quads)],
+            }],
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(-4.0, 0.5, 0.0),
+        Sprite {
+            texture: Some(sheet),
+            size: [4.0, 1.0],
+            layer: 1,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform {
+            translation: ackee_core::math::Vec3::new(1.0, 1.0, 0.0),
+            rotation: ackee_core::math::Quat::from_rotation_z(0.5),
+            ..Default::default()
+        },
+        Sprite {
+            texture: Some(sheet),
+            color: [1.0, 0.6, 0.6, 0.85],
+            size: [2.0, 2.0],
+            layer: 2,
+            flip_x: true,
+            uv_rect: tile(2),
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(5.0, -1.0, 0.0),
+        Sprite {
+            color: [0.9, 0.85, 0.3, 1.0],
+            size: [1.5, 3.0],
+            layer: 3,
+            ..Default::default()
+        },
+    ));
+}
+
+/// Draws one 2D reference case on `renderer` (made at [`TWO_D_REFERENCE_SIZE`]) and reads it
+/// back.
+pub fn draw_2d_reference(
+    renderer: &mut crate::Renderer,
+    case: &str,
+) -> Result<ackee_asset::ImageData, String> {
+    renderer.set_post_settings(crate::post::PostSettings {
+        tonemapping: false,
+        bloom_intensity: 0.0,
+        ..Default::default()
+    });
+    use crate::two_d::{Ambient2d, Light2d, Occluder2d, TilemapRender};
+    use ackee_scene::Transform;
+    let mut world = ackee_ecs::World::new();
+    let sheet = renderer.upload_texture(&two_d_sheet());
+    two_d_scene(&mut world, sheet);
+    match case {
+        "unlit" => {}
+        "lit" => {
+            // A warm light left of a wall (a dark sprite and its outline), a cool one right,
+            // and a light without shadows low down.
+            world.insert_resource(Ambient2d([0.12, 0.12, 0.16]));
+            let wall = ([-3.0f32, -0.5f32], [-2.5f32, 1.5f32]);
+            world.spawn_bundle((
+                Transform::from_xyz(-2.75, 0.5, 0.0),
+                crate::Sprite {
+                    color: [0.25, 0.22, 0.2, 1.0],
+                    size: [0.5, 2.0],
+                    layer: 4,
+                    ..Default::default()
+                },
+            ));
+            let (a, b) = wall;
+            world.spawn_bundle((
+                Transform::default(),
+                Occluder2d {
+                    segments: vec![
+                        ([a[0], a[1]], [b[0], a[1]]),
+                        ([b[0], a[1]], [b[0], b[1]]),
+                        ([b[0], b[1]], [a[0], b[1]]),
+                        ([a[0], b[1]], [a[0], a[1]]),
+                    ],
+                },
+            ));
+            let (lx, ly) = TWO_D_LIGHT_AT;
+            world.spawn_bundle((
+                Transform::from_xyz(lx, ly, 0.0),
+                Light2d {
+                    color: [1.0, 0.8, 0.55],
+                    intensity: 1.6,
+                    radius: 7.0,
+                    ..Default::default()
+                },
+            ));
+            world.spawn_bundle((
+                Transform::from_xyz(5.5, 2.0, 0.0),
+                Light2d {
+                    color: [0.4, 0.6, 1.0],
+                    intensity: 1.2,
+                    radius: 4.0,
+                    ..Default::default()
+                },
+            ));
+            world.spawn_bundle((
+                Transform::from_xyz(2.0, -3.5, 0.0),
+                Light2d {
+                    color: [0.6, 1.0, 0.6],
+                    radius: 3.0,
+                    shadows: false,
+                    ..Default::default()
+                },
+            ));
+        }
+        "normal_mapped" => {
+            // A white sprite of round bumps, and the tiles bumped too, lit from the left.
+            let bumps = renderer.upload_texture_with(&two_d_bumps(), crate::TextureOptions::TABLE);
+            world.insert_resource(Ambient2d([0.05, 0.05, 0.06]));
+            world.spawn_bundle((
+                Transform::from_xyz(2.0, 0.5, 0.0),
+                crate::Sprite {
+                    color: [0.9, 0.9, 0.9, 1.0],
+                    size: [4.0, 4.0],
+                    layer: 5,
+                    normal_map: Some(bumps),
+                    ..Default::default()
+                },
+            ));
+            let maps: Vec<ackee_ecs::Entity> = world
+                .query_ref::<(ackee_ecs::Entity, &TilemapRender)>()
+                .map(|(e, _)| e)
+                .collect();
+            for map in maps {
+                if let Some(render) = world.get_mut::<TilemapRender>(map) {
+                    for layer in &mut render.layers {
+                        layer.normal_map = Some(bumps);
+                    }
+                }
+            }
+            world.spawn_bundle((
+                Transform::from_xyz(-3.0, 0.5, 0.0),
+                Light2d {
+                    radius: 10.0,
+                    intensity: 2.0,
+                    height: 1.0,
+                    ..Default::default()
+                },
+            ));
+        }
+        other => return Err(format!("no 2D reference case `{other}`")),
+    }
+    renderer.render_world(&world).map_err(|e| e.to_string())?;
+    renderer.read_pixels().map_err(|e| e.to_string())
+}
+
+/// Where the `lit` case's warm light is, in the world.
+pub const TWO_D_LIGHT_AT: (f32, f32) = (-5.0, 1.0);
+
+/// The warm light's pixel in the `lit` case (20 pixels a unit, the camera 16 × 9 units).
+pub const TWO_D_LIGHT_PIXEL: (u32, u32) = (60, 70);
+
+/// The centre of a bump of the `normal_mapped` case's sprite, in pixels.
+pub const TWO_D_BUMP_PIXEL: (u32, u32) = (190, 70);

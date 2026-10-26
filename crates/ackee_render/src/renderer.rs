@@ -1991,6 +1991,8 @@ pub(crate) struct FrameContent {
     virtual_room_culled: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
     skinned: Vec<SkinnedEntry>,
     sprites: Vec<(Mat4, Sprite)>,
+    /// 2D skeletons' mesh slots (Phase 58d), drawn among the sprites.
+    sprite_meshes: Vec<(Mat4, crate::two_d::SpriteMesh)>,
     /// The 2D lights sprites are lit by, when the scene has them (Phase 58c).
     lighting_2d: Option<crate::two_d::Lighting2d>,
     /// The emitters with anything alive, copied: an empty one draws nothing and counts nothing.
@@ -13997,6 +13999,7 @@ impl Renderer {
                 })
                 .map(|(_, t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
+            sprite_meshes: Vec::new(),
             lighting_2d: None,
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
@@ -14216,6 +14219,20 @@ impl Renderer {
         {
             let model = render_transform(t, g, i, alpha).matrix();
             crate::two_d::visible_tiles(map, model, view.view_proj, &mut content.sprites);
+        }
+        // 2D skeletons' mesh slots (Phase 58d), drawn with the sprites.
+        for (_, t, g, i, mesh) in world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &crate::two_d::SpriteMesh,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+        {
+            let model = render_transform(t, g, i, alpha).matrix();
+            content.sprite_meshes.push((model, mesh.clone()));
         }
         // 2D lights (Phase 58c): a scene with an ambient draws its sprites lit.
         if let Some(&crate::two_d::Ambient2d(ambient)) = world.resource::<crate::two_d::Ambient2d>()
@@ -17306,11 +17323,33 @@ impl RenderFrame {
             opacity_micromaps: Default::default(),
         };
         let mut sprite_vertices = std::mem::take(&mut self.overlay.sprite_vertices);
-        let sprite_batches = crate::overlay::build_sprites(
-            &mut content.sprites,
-            content.lighting_2d.as_ref(),
-            &mut sprite_vertices,
-        );
+        // With 2D lights, the sprites draw lit, per pixel (Phase 58c); without, as they always
+        // have.
+        let lit_2d = content.lighting_2d.is_some();
+        let sprite_batches = match &content.lighting_2d {
+            Some(lighting) => {
+                let mut lit = std::mem::take(&mut self.overlay.lights_2d.vertices);
+                let batches = crate::overlay::build_sprites(
+                    &mut content.sprites,
+                    &mut content.sprite_meshes,
+                    &mut lit,
+                );
+                self.overlay.lights_2d.vertices = lit;
+                self.overlay.lights_2d.prepare(
+                    &self.device,
+                    &self.queue,
+                    lighting,
+                    [camera.position.x, camera.position.y],
+                );
+                sprite_vertices.clear();
+                batches
+            }
+            None => crate::overlay::build_sprites(
+                &mut content.sprites,
+                &mut content.sprite_meshes,
+                &mut sprite_vertices,
+            ),
+        };
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
         // tier's own particle path and have to be there when the instances are built.
         self.precipitation.poll_occlusion(&self.device);
@@ -17482,10 +17521,35 @@ impl RenderFrame {
                 (texture, *additive, range.clone())
             })
             .collect();
+        // Lit sprites' groups: each texture with its normal map (Phase 58c).
+        let mut lit_groups: std::collections::HashMap<
+            (OverlayTexture, Option<Handle<GpuTexture>>),
+            wgpu::BindGroup,
+        > = std::collections::HashMap::new();
+        if lit_2d {
+            for batch in &sprite_batches {
+                if lit_groups.contains_key(&(batch.texture, batch.normal)) {
+                    continue;
+                }
+                let normal = batch
+                    .normal
+                    .filter(|&handle| self.drawn.textures.contains(handle))
+                    .and_then(|handle| self.drawn.textures.get(handle))
+                    .map(|texture| &texture.view);
+                let group = self.overlay.lights_2d.material(
+                    &self.device,
+                    self.overlay_texture_view(batch.texture),
+                    normal,
+                    &self.overlay.sampler,
+                );
+                lit_groups.insert((batch.texture, batch.normal), group);
+            }
+        }
         let mut overlay_groups: std::collections::HashMap<OverlayTexture, wgpu::BindGroup> =
             std::collections::HashMap::new();
         for texture in sprite_batches
             .iter()
+            .filter(|_| !lit_2d)
             .map(|b| b.texture)
             .chain(particle_batches.iter().map(|b| b.texture))
             .chain(trail_batches.iter().map(|b| b.0))
@@ -17890,6 +17954,10 @@ impl RenderFrame {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame"),
             });
+        // The 2D lights' masks, before anything samples them (Phase 58c).
+        if lit_2d {
+            self.overlay.lights_2d.encode_masks(&mut encoder);
+        }
         // Dynamic resolution's clock starts with the frame's first command.
         let frame_timed = self.dynamic.controller.is_some() && self.dynamic.source.is_none();
         if frame_timed && let Some(timer) = self.dynamic.timer.as_mut() {
@@ -19327,7 +19395,17 @@ impl RenderFrame {
         // front, then the sprites and the particles.
         let draw_blended = |pass: &mut wgpu::RenderPass<'_>| {
             draw_batches(pass, first_blended..forward_batches.len(), false);
-            if !sprite_batches.is_empty() {
+            if !sprite_batches.is_empty() && lit_2d {
+                let lights = &overlay.lights_2d;
+                pass.set_pipeline(&lights.pipeline);
+                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                pass.set_bind_group(2, &lights.lights_group, &[]);
+                pass.set_vertex_buffer(0, lights.vertex_buffer.slice(..));
+                for batch in &sprite_batches {
+                    pass.set_bind_group(1, &lit_groups[&(batch.texture, batch.normal)], &[]);
+                    pass.draw(batch.vertices.clone(), 0..1);
+                }
+            } else if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
                 pass.set_bind_group(0, &overlay.view_bind_group, &[]);
                 pass.set_vertex_buffer(0, overlay.sprite_buffer.slice(..));

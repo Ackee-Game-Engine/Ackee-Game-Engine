@@ -21,6 +21,7 @@ pub mod added_scenes;
 pub mod agent_api;
 pub mod animation_graph;
 mod app;
+pub mod atlases;
 pub mod audio;
 pub mod behaviour;
 pub mod blackboard;

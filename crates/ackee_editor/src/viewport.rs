@@ -719,8 +719,9 @@ fn scene_pane(
     if measuring {
         measure(ui, editor, state, &painter, rect, hovered);
     }
-    let brushing =
-        measuring || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
+    let brushing = measuring
+        || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered)
+        || crate::tiles::viewport(ui, editor, state, &painter, rect, hovered);
     let over_gizmo = state.gizmo.is_focused() && editor.selection().is_some();
     let gizmo_used = !brushing && gizmo(ui, editor, state, rect);
 

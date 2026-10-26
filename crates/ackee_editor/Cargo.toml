@@ -10,6 +10,8 @@ publish = false
 
 [dependencies]
 ron.workspace = true
+# The Tiles panel reads tile sets (Phase 58a).
+ackee_2d.workspace = true
 ackee_character.workspace = true
 ackee_editor_core.workspace = true
 ackee_mcp.workspace = true

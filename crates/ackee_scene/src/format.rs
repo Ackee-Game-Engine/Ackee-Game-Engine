@@ -3687,6 +3687,11 @@ pub struct SpriteDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nine_slice: Option<[f32; 4]>,
+    /// A normal map in the texture's layout (green up), relative to the asset directory,
+    /// which 2D lights shade the sprite by per pixel (Phase 58c).
+    #[reflect(asset)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal_map: Option<String>,
 }
 
 impl Default for SpriteDesc {
@@ -3704,6 +3709,7 @@ impl Default for SpriteDesc {
             animations: Vec::new(),
             play: None,
             nine_slice: None,
+            normal_map: None,
         }
     }
 }

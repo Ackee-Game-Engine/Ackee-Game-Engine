@@ -32,6 +32,8 @@ pub enum Tab {
     Network,
     /// Terrain creation, brushes and heightmaps.
     Terrain,
+    /// A tilemap's palette and tile tools, painted with in the viewport (Phase 58a).
+    Tiles,
     /// Presets by category, to click or drag into the scene.
     Place,
     /// A material file with a preview.
@@ -65,7 +67,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -82,6 +84,7 @@ impl Tab {
         Self::FrameDebugger,
         Self::Network,
         Self::Terrain,
+        Self::Tiles,
         Self::Character,
         Self::History,
         Self::Debugger,
@@ -101,6 +104,7 @@ impl Tab {
             Self::FrameDebugger => "Frame Debugger",
             Self::Network => "Network",
             Self::Terrain => "Terrain",
+            Self::Tiles => "Tiles",
             Self::Place => "Place Actors",
             Self::Material => "Material",
             Self::Particles => "Particles",
@@ -374,6 +378,8 @@ pub struct UiState {
     pub ragdoll_panel: Option<(Entity, PathBuf, ackee_engine::ragdoll::RagdollAsset)>,
     /// The terrain panel's brush and forms; brushes paint in the viewport while it's on.
     pub terrain: crate::terrain::TerrainPanel,
+    /// The Tiles panel's tool and palette; its tools paint in the viewport while it's on.
+    pub tiles: crate::tiles::TilesPanel,
     /// The Character tab's creator session and its fields.
     pub character: crate::character::CharacterPanel,
     /// The inspector's Model section: the inspection it is showing and the preview's forms.
@@ -651,6 +657,7 @@ impl EditorApp {
                 ragdoll_preview: None,
                 ragdoll_panel: None,
                 terrain: Default::default(),
+                tiles: Default::default(),
                 character: Default::default(),
                 model: Default::default(),
                 weather_transition: crate::settings::DEFAULT_TRANSITION,
@@ -3345,6 +3352,7 @@ impl TabViewer for Panels<'_> {
             Tab::FrameDebugger => crate::frame_debugger::show(ui, self.editor, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
+            Tab::Tiles => crate::tiles::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),

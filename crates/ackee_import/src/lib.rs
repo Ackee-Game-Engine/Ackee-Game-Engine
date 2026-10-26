@@ -697,6 +697,16 @@ fn asset_reference(asset_root: &Path, file: &Path) -> String {
 /// Imports a model again from the source its settings file names, with the settings it
 /// records, over the files the first import wrote.
 pub fn reimport(model: &Path) -> Result<Imported, ImportError> {
+    reimport_with_root(model, None)
+}
+
+/// [`reimport`], with the asset root the settings' paths are relative to named rather than
+/// found: what a model in a folder shared by several projects, inside none of them, needs (a
+/// sample's `samples/<name>_assets/models`).
+pub fn reimport_with_root(
+    model: &Path,
+    asset_root: Option<PathBuf>,
+) -> Result<Imported, ImportError> {
     let (settings, source) = recorded_source(model)?;
     let into = model.parent().unwrap_or(Path::new(".")).to_owned();
     let name = model.file_stem().map(|s| s.to_string_lossy().into_owned());
@@ -706,7 +716,7 @@ pub fn reimport(model: &Path) -> Result<Imported, ImportError> {
         name,
         settings,
         overwrite: true,
-        asset_root: None,
+        asset_root,
         tool_device: ackee_gpu_jobs::ToolDevice::Auto,
     })
 }

@@ -187,7 +187,7 @@ pub const AUDIO: &[Def] = &[
         "a.master_volume",
         Kind::Float { min: 0.0, max: 1.0 },
         "1",
-        "The master bus's volume, over what the game set",
+        "The master bus's volume; given, it replaces the game's own",
         SHIP,
     ),
     Def::new(

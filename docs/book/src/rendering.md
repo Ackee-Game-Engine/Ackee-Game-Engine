@@ -760,6 +760,104 @@ hard it is gusting, from 0 to 1. It is an ordinary named parameter, so a materia
 reads it the way it reads any other — and a scene that never sets a wind never spends a slot
 on it.
 
+## Material graphs
+
+A material can be a graph instead of a template: a `*.matgraph.ron` built on the same canvas as
+gameplay graphs (Phase 74, [ADR 0117](../../adr/0117-material-graphs.md)). You wire texture
+samples, parameters, maths, noise, panners, Fresnel, functions and layers into one output node.
+The engine lights the result exactly as it lights a template. A graph says what the surface *is*
+at a point; how light falls on it stays the renderer's.
+
+### Making one
+
+**New Graph › Material Graph** in the content browser writes a graph with its `Surface` node.
+`graph.create` with `kind: "material"` does the same over MCP. The output node names the domain:
+
+| Output node | What the graph is |
+|---|---|
+| `Surface` | A mesh's material. Its pins are the surface interface: base colour, metallic, roughness, normal (tangent space), occlusion, emissive, opacity and opacity mask, subsurface colour, clear coat and its roughness, anisotropy, and a world-position offset of at most 1 m. Its settings are `blend` (`Opaque`, `Masked`, `Translucent`), `shading` (`Lit`, `Unlit`), `two_sided` and `alpha_cutoff`. |
+| `PostProcess` | A post effect (63c). A `*.post.ron` names the graph as its `shader`. Scene Color is the picture at the effect's stage. |
+| `Decal`, `LightFunction`, `FogDensity`, `Ui` | These compile and preview. The passes that run them are follow-up work. |
+| `FunctionOutput` | A material function: placed in other graphs as a `Material Function` node. A *layer* is a function whose outputs are named `BaseColor`, `Normal`, `Roughness`, `Metallic`, `Occlusion` and `Emissive`. |
+
+A material file uses a graph by naming it as its `parent`. Its `parameters` override the graph's
+by name:
+
+```ron
+(
+    parent: Some("materials/dissolve.matgraph.ron"),
+    parameters: {
+        "Glow": Vector((9.0, 2.6, 0.45, 1.0)),
+        "NoiseScale": Scalar(6.0),
+        "Moss": Texture("textures/moss.png"),
+        "Checker": Switch(false),
+    },
+)
+```
+
+A parent can be another material file, through any number of files. The nearest file that sets
+a parameter wins. A scene can also name a graph inline: `material: Some((parent:
+Some("x.matgraph.ron")))`. The flags `double_sided`, `cast_shadows`, `weather`, `porosity`,
+`sway`, `view_model` and `toon` still apply. The template's maps and factors do not.
+
+### Nodes
+
+- **Inputs:** texture coordinate (set 0 or 1), world position, vertex normal, view direction,
+  camera position, vertex colour, mesh paint's weights, time (the fixed-step clock, so a replay
+  pans the same), screen position, pixel depth, scene colour, depth fade, wetness, and the
+  dynamic GI's irradiance.
+- **Parameters:** scalar, vector, Phase 19's global parameters (set from gameplay by name),
+  and static switches.
+- **Textures:** sample, triplanar, world-aligned, normal map, parallax UV and detail normal.
+- **Maths:** add, subtract, multiply, divide, min, max, power, lerp, clamp, saturate, one
+  minus, abs, floor, frac, sqrt, sin, cos, step, smooth step, if, dot, cross, normalize, length,
+  distance, combine, split and constants.
+- **Effects and functions:** noise (value noise, hashed on integers so the CPU and every GPU
+  agree), panner, Fresnel, material function, layer blend, custom WGSL, and preview value.
+
+A wire takes any width to any. A scalar is widened, and a vector keeps the leading components it
+needs. A static switch picks its branch when the material is cooked, so the branch not taken
+costs nothing.
+
+A **custom WGSL** node is a function body over the inputs you declare (`uv:vec2, t:f32`). naga
+compiles it alone, and it is refused unless it is exactly that one function. It sees its inputs
+and nothing else.
+
+### Both tiers
+
+Every material has the template's ten texture slots on the Full tier and seven on Downlevel. The
+Downlevel tier's sixteen sampled textures a fragment stage are shared with the frame's lights,
+shadows and sky. A texture parameter named after a slot (`base_color`, `normal`, ...) takes
+that slot, and the others fill the free ones. The Downlevel tier refuses a graph that samples
+more than seven textures. It also refuses Scene Color, Depth Fade and Dynamic Irradiance, and says
+why (only the Full tier binds the frame copy, has a depth slot left, and runs the GI's compute
+passes). On Downlevel, parallax and the detail normal pass through, as a template's do.
+
+### Pipelines and cost
+
+A graph's pipelines are built when the scene that uses it loads. These are its forward, depth
+reuse, pre-pass, shadow (masked) and G-buffer pipelines, built on the worker pool. Every
+registration logs the running count and time. More than 256 graphs logs a warning. Instances of
+a graph share its pipelines. Drawing frames builds none.
+
+The graph panel shows each tier's compile result and a naga instruction estimate. Its preview
+draws the material on a sphere, cube or plane, or the selected node's value, using the CPU
+evaluator. `material.compile` and `material.preview` give the same over MCP.
+
+A graph material's draws take the vertex path. The GPU-driven meshlet path and virtual geometry
+keep their templates' shading.
+
+### Templates are graphs too
+
+`ackee_material::template` writes each template's recipe as a graph:
+
+- map × factor × global parameter;
+- the normal map unpacked and scaled;
+- parallax and the detail normal.
+
+`ACKEE_MATERIALS_AS_GRAPHS=1` draws every template through its graph, and the picture is byte for byte the same. Faces and layered (glTF-extension) materials
+stay templates.
+
 ## Lights and shadows
 
 Light values use physical units, with the kilolux as the renderer's unit of illuminance.

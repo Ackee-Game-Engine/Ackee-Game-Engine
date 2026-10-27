@@ -3422,19 +3422,94 @@ Assets are found by path. There is no stable identity, no index of what depends 
 ## Phase 74: Material graphs. Milestone: "Surface" *(content)*
 Materials are fixed templates edited as fields (`MaterialTemplate`, `MaterialDesc`). The comparison found this the biggest content gap: technical artists build dissolves, panning layers, world-aligned blends and stylised looks as node graphs. *Reviewed against Bevy and not planned* rejected user-written WGSL and named this design as the way back: a surface-inputs function feeding the engine's lighting.
 
-- [ ] **74a — The surface interface.** One fixed `SurfaceInputs` struct: base colour, normal, roughness, metallic, occlusion, emissive, opacity and opacity mask, subsurface colour, clear coat, anisotropy, and a bounded world-position offset. A generated WGSL function fills it, and `shade_lit` consumes it on the vertex, meshlet and mesh-shader paths, in virtual geometry's resolve and, in Phase 72's G-buffer. Lighting stays the engine's. Every material in a project is known at cook time, so all their pipelines are built at start, as every pipeline is today; a budget (256 graph materials to begin with) warns above it, and start-up time is reported. ADR 0039 gets an amendment. Tests: no pipeline is created after start; the template materials expressed as graphs render byte-identically to the templates.
-- [ ] **74b — The graph.** A `Material` graph kind on the shared canvas, with nodes for:
+- [x] **74a — The surface interface.** One fixed `SurfaceInputs` struct: base colour, normal, roughness, metallic, occlusion, emissive, opacity and opacity mask, subsurface colour, clear coat, anisotropy, and a bounded world-position offset. A generated WGSL function fills it, and `shade_lit` consumes it on the vertex, meshlet and mesh-shader paths, in virtual geometry's resolve and, in Phase 72's G-buffer. Lighting stays the engine's. Every material in a project is known at cook time, so all their pipelines are built at start, as every pipeline is today; a budget (256 graph materials to begin with) warns above it, and start-up time is reported. ADR 0039 gets an amendment. Tests: no pipeline is created after start; the template materials expressed as graphs render byte-identically to the templates.
+  *As built (2026-10-27, [ADR 0117](adr/0117-material-graphs.md), branch `p74-surface`).* A new crate, `crates/ackee_material`, compiles a graph to WGSL. The output is `graph_surface(c: GraphContext) -> SurfaceInputs`, a fixed struct holding:
+  - base colour, metallic, roughness, tangent-space normal and occlusion;
+  - emissive, opacity and opacity mask;
+  - subsurface colour, clear coat and its roughness, and anisotropy;
+  - a world-position offset bounded at 1 m.
+
+  The G-buffer packing struct that 72b called `SurfaceInputs` is now `GBufferInputs`. In the renderer, `material_surface` under `MATERIAL_GRAPH` is an adapter: it turns the graph's inputs into the `MaterialSurface` a template resolves to. `shade_lit` (forward) and `surface_inputs` (deferred G-buffer) then light a graph exactly as they light a template. Every graph addition to the shaders sits under that define, so template shaders keep their text.
+
+  `Renderer::register_material_graph` takes a graph's generated code for each tier (`GraphShader`) and builds every pipeline the graph draws with, at that point:
+  - the four forward pipelines and their two depth-reuse permutations;
+  - three pre-pass pipelines, whose normal, roughness and mask are the graph's;
+  - a masked graph's two shadow pipelines;
+  - the G-buffer's two, once the deferred pipeline exists.
+
+  The modules are validated in an error scope, and the pipelines are built on the worker pool. The engine registers a scene's graphs as the scene loads (`material_graphs.rs`). Instances with the same switches share their graph's pipelines. More than 256 graphs logs a warning, and every registration logs the running count and time. Measured in the dev profile on the RTX 4070:
+  - one masked graph: 11 pipelines in 0.25–0.35 s on Full, 1.2 s on Downlevel;
+  - the dissolve scene's two graphs: 22 pipelines in 0.49–0.96 s, beside the renderer's own 1.9 s;
+  - the villa's seven converted templates (`ACKEE_MATERIALS_AS_GRAPHS=1`): 65 pipelines in 15.8 s, cold, with four other agents building. That is the start-up cost a project of many graphs pays, and what the budget warning is for.
+
+  Frame cost at 1920×1080 (300 frames after 100):
+  - the dissolve sample: 1.75 ms (572 fps);
+  - the villa with its templates: 9.98 ms (100 fps), median 9.14 ms;
+  - the villa drawn through their graphs: 8.31 ms (120 fps), median 8.29 ms.
+
+  The machine was shared, so these show no measurable cost from drawing templates through graphs. They are not a speed-up.
+
+  ADR 0039 has its amendment. **Tests:**
+  - `templates_drawn_as_their_graphs_render_byte_identically` (renderer) covers six templates: every map, global parameters, parallax with a detail normal, factors only, masked, unlit and transparent. It draws them forward on both tiers and deferred, and all 18 are 0 pixels different.
+  - `the_samples_templates_drawn_as_graphs_render_byte_identically` (engine) draws the showroom, gallery, demo, dissolve and villa scenes, each with every convertible template through its graph. They are byte-identical with the GPU-driven path off, which is the vertex path every graph draw takes. With it on, four are identical and the villa has 5 of 9,216 pixels different at SSIM 1.000000. That comes from the meshlet path's own rasterization of templates that have meshlets. The stated bound is SSIM 0.9999 and 0.2% of pixels.
+  - `a_dissolve_cuts_its_mask_from_every_pass_and_no_pipeline_is_built_while_drawing` checks that the graph pipeline count does not change across frames and parameter changes on both tiers.
+
+  **Deviations:**
+  - A graph material's draws take the vertex path, as a swaying material's do. The meshlet and mesh-shader paths and virtual geometry's resolve keep their templates' shading for now. Graph variants of those are follow-up.
+  - The world-position offset is computed and bounded (`graph_world_offset`) but not yet applied by the vertex stages.
+  - The subsurface colour is carried through and not yet applied: lighting's translucency tint is still the material's.
+  - Depth Fade's renderer half reads 1, because forward binds no depth copy.
+  - Faces and glTF-layered materials stay templates, because per-material lighting models are not in this phase.
+- [x] **74b — The graph.** A `Material` graph kind on the shared canvas, with nodes for:
   - texture samples (UV channel, triplanar, world-aligned), parameters (scalar, vector, texture) and Phase 19's global parameters
   - maths, lerps, noise, time, panners, Fresnel, depth fade, vertex colour, and the scene colour already used for transmission
   - material functions (graphs used as nodes) and static switches resolved at cook
   - a custom WGSL node, validated by naga and limited to the surface interface
 
   Tests: each node against a CPU reference evaluator (74e).
-- [ ] **74c — Instances and layers.** A `*.material.ron` names its parent graph and overrides parameters, through any depth of parents. Per-entity parameter blocks are set from gameplay (ABI). A layer node blends material functions by masks, for rust, dirt and moss on modular props. Tests: an instance chain resolves in order; per-entity parameters replicate and replay.
+
+  *As built (2026-10-27).* `GraphKind::Material` (`*.matgraph.ron`) is on the shared canvas. Its node table is `ackee_graph::material_nodes`, which the registry, the catalog, the editor and the compiler all read. There are 68 nodes:
+  - six domain outputs and the function input and output;
+  - texture coordinate, world position, vertex normal, view direction, camera position, vertex colour, mesh paint's weights, time, screen position, pixel depth, scene colour, depth fade, wetness and dynamic irradiance;
+  - scalar, vector and global parameters, and static switches;
+  - texture, triplanar and world-aligned samples, normal map, parallax UV and detail normal;
+  - 29 maths and vector nodes;
+  - noise, panner and Fresnel;
+  - material function, layer blend, custom WGSL and preview value.
+
+  The compiler resolves static switches when the material is compiled and inlines functions, refusing recursion. It keeps only what an output reaches, widens and narrows values as WGSL does, and refuses a node outside its domain. A custom WGSL node is compiled alone by naga and refused unless it is exactly its one function, so it reads its inputs and nothing else. **Tests:** `every_node_on_the_gpu_matches_the_cpu_on_both_tiers` runs a case for every value node in the table (`every_node_has_a_case` holds it to the table) at 48 points on each tier. The functions, three-layer blend and custom node (locals, a loop and a branch) each match too. The stated tolerances are relative above one:
+  - arithmetic: 2e-4 (worst measured 9.5e-7);
+  - texture sampling: 8e-3 (worst 6.4e-3);
+  - normals unpacked from a texture: 1.6e-2 (worst 1.5e-2).
+- [x] **74c — Instances and layers.** A `*.material.ron` names its parent graph and overrides parameters, through any depth of parents. Per-entity parameter blocks are set from gameplay (ABI). A layer node blends material functions by masks, for rust, dirt and moss on modular props. Tests: an instance chain resolves in order; per-entity parameters replicate and replay.
+  *As built (2026-10-27).* A material file's new `parent` names a graph or another material file, and its `parameters` (`Scalar`, `Vector`, `Texture`, `Switch`) override the graph's. The chain resolves through any depth (`ackee_material::resolve_instance`), and the nearest file wins. A switch makes a second program; everything else is the material's parameter block, appended to its uniform. The Layer Blend node blends up to four layer functions by masks. Per-entity values are `EntityParameters`, a serde component with a byte encoding for the wire and replays, laid over the instance's block. The renderer writes a block in place with `Renderer::set_material_graph_parameters`. **Tests:**
+  - `an_instance_chain_resolves_in_order`: three files, the nearest wins, a switch drops a parameter, and a loop is refused;
+  - `per_entity_parameters_go_over_the_instance_and_survive_the_wire`: the byte encoding and serde round trips;
+  - `functions_layers_and_custom_nodes_match_on_both_tiers`;
+  - the dissolve sample uses an instance of an instance with a switch.
+
+  **Not done:** the gameplay calls, which are ABI and recorded for 1.51, and the hook into ackee_net's replication. Painted blend weights (Phase 78's reserved `layers` field) do not reach the Paint Weights node yet: meshes carry no paint attribute to the material passes, so the node reads zero there. Connecting them, as ADR 0111 describes, is follow-up.
 - [ ] **74d — More domains.** Decals, light functions, fog-volume density and post-process effects (joining 63c's interface), and Phase 59a's UI draws. Tests: each domain against reference images on both tiers.
-- [ ] **74e — Both tiers, and tools.** Downlevel compiles the same graph within its 16-texture budget and refuses compute-only nodes with a reason. A CPU evaluator runs any graph at a sample point for tests and matches the GPU within a stated tolerance. A live preview (sphere, cube, plane or any mesh), an instruction-count estimate from naga, a node that shows its value in the preview, and MCP tools `material.add_node`, `material.connect`, `material.compile` and `material.preview`.
+  *Partly built (2026-10-27).* Every domain has its output node and generated function: `graph_decal`, `graph_light_function`, `graph_fog_density`, `graph_post_process` and `graph_ui`. Each compiles, validates and evaluates on both tiers (`every_domain_compiles_validates_and_evaluates`). **Post-process** graphs join 63c's interface: a `*.post.ron` can name a `*.matgraph.ron` as its shader. That becomes `fn effect(input: PostInput)`, with Scene Color as the picture and its parameters as the effect's, by name (`a_post_effect_can_be_a_material_graph`). **Not done:** the passes that would run decal, fog-density and UI graphs. Also not done are light functions in lighting, which need 72c's light record: which light, and a per-light function slot in forward's loops and deferred's lighting pass. Reference images per domain wait for those passes.
+- [x] **74e — Both tiers, and tools.** Downlevel compiles the same graph within its 16-texture budget and refuses compute-only nodes with a reason. A CPU evaluator runs any graph at a sample point for tests and matches the GPU within a stated tolerance. A live preview (sphere, cube, plane or any mesh), an instruction-count estimate from naga, a node that shows its value in the preview, and MCP tools `material.add_node`, `material.connect`, `material.compile` and `material.preview`.
+  *As built (2026-10-27).* Texture slots are assigned with the Full tier's ten on both tiers, so bindings match. On Downlevel the following are refused, each with its reason:
+  - a graph that samples more than 7 textures (the material group's share of the 16, the frame group taking 9);
+  - a sampled texture in slot 8 or above;
+  - Scene Color, Depth Fade and Dynamic Irradiance (DDGI's compute passes).
+
+  Parallax and the detail normal pass through there. The CPU evaluator (`ackee_material::eval`) runs any program at a point, and the GPU matches it within the tolerances above. The graph panel's Material card shows:
+  - each tier's compile result and naga instruction estimate;
+  - the parameters;
+  - the live preview on a sphere, cube or plane, or the selected node's value (`ackee_material::preview`, drawn by the evaluator).
+
+  New material graphs start with their Surface node, and pins of any width wire. The MCP tools are `material.add_node`, `material.connect`, `material.compile` (both tiers, with parameters, textures, instructions and WGSL) and `material.preview` (with a PNG), behaviour-tested in `crates/ackee_mcp/tests/material_graphs.rs`. **Deviation:** the preview shows the three meshes and not any mesh. Showing any mesh needs the editor's GPU viewport, which is follow-up.
 
 **Done when:** a dissolve material and a panning-water material sample are in `samples/parity.toml`; Fogbound's templates are graphs with unchanged images.
+
+*Met for the engine's samples (2026-10-27); Fogbound is in its own repository and was not touched.*
+- `dissolve` and `panning_water` are parity rows in Rust and C++, with byte-identical screenshots and reports. `dissolve` is a masked graph, an instance, and an instance of an instance with a static switch off, burnt by a global parameter, its shadows cut with it. `panning_water` is a graph's normals panned by the game's time, plus an instance.
+- The templates of the showroom, gallery, demo, dissolve and villa draw through their graphs with unchanged images, as measured under 74a.
+- **Follow-up:** converting Fogbound's materials, in its repository. The engine's `ACKEE_MATERIALS_AS_GRAPHS=1` and `the_samples_templates_drawn_as_graphs_render_byte_identically` are the check to run there.
 
 **Not in this phase:** lighting models per material, and tessellation (Phase 86f measures displacement).
 

@@ -706,8 +706,14 @@ impl Resampler {
     }
 }
 
+/// Without the audio devices (Phase 88a) there is no microphone.
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "audio-devices")))]
+fn open_input(_queue: Arc<Mutex<VecDeque<f32>>>) -> Option<()> {
+    None
+}
+
 /// Opens the default input device into `queue`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "audio-devices"))]
 fn open_input(queue: Arc<Mutex<VecDeque<f32>>>) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_input_device()?;

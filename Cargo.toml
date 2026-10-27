@@ -197,8 +197,9 @@ gltf = { version = "1.4", features = [
 # `ogg` is the container and `vorbis` the codec inside it; a long ambience bed is an .ogg, so
 # both are needed to decode one. `mp3` and `flac` (Phase 39b) are symphonia's decoders, under
 # the MPL-2.0 the licence gate already admits for symphonia.
+# `cpal` (the audio devices) is `ackee_audio`'s `devices` feature, so a dedicated server can
+# leave it out (Phase 88a).
 kira = { version = "0.12", default-features = false, features = [
-    "cpal",
     "wav",
     "pcm",
     "ogg",

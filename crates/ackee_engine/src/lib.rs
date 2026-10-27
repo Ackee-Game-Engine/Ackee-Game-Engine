@@ -126,6 +126,10 @@ pub use ackee_assetdb as assetdb;
 // `audio` is a module of this crate (the engine's side of the audio: loops through the request
 // queue, delays, ambience) and it re-exports `ackee_audio` whole, so `ackee_engine::audio::Audio`
 // and `ackee_engine::audio::write_wav` are what they always were.
+/// Whether this build drives the machine's speakers and microphone (Phase 88a: a dedicated
+/// server is built without them).
+pub const AUDIO_DEVICES: bool = cfg!(feature = "audio-devices");
+
 pub use ackee_core as core;
 pub use ackee_ecs as ecs;
 pub use ackee_graph as graph;

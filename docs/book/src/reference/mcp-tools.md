@@ -172,6 +172,21 @@ Permission: `read`
 
 Returns: the import report (primitives, materials, morphs, animations, textures, licence and warnings) and the costs: cooked bytes, texture bytes on the Full and Downlevel tiers and each level of detail's triangles; for a texture its size, format and cost on each tier.
 
+### `assets.texture_levels`
+
+Cooks a texture as the cook would and lists its block format and mip levels.
+
+The texture viewer's figures (Phase 75f): the texture with its settings file applied and block-compressed as `ackee cook` stores it, what each mip level is and takes, and how close the top level comes to the uncompressed picture. A texture larger than `max_size` (1024 when not given) is cooked from the level that fits, so a 16K map answers in seconds.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The texture, under the asset root |
+| `max_size` | int | optional | The largest side to cook from, 4 to 16384; 1024 by default |
+
+Returns: the encoding, the texture's size, its total bytes, each level's size and bytes, and the top level's PSNR in dB against the uncompressed cook (`null` when they are the same).
+
 ### `assets.presets`
 
 Lists the import presets: the engine's, one per tool, and the project's own.

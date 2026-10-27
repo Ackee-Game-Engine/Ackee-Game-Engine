@@ -240,6 +240,7 @@ Each output frame is accumulated from `--samples` sub-frames, each a real step o
 
 ```text
 ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify] [--full]
+           [--small-textures]
 ```
 
 Cooks the asset directory into a content pack. Default output: `<project>/dist/<name>.ackpak`.
@@ -247,7 +248,9 @@ The cook is incremental: each asset's cooked entries are kept in a derived-data 
 key of everything the cook read for it, and only what changed is cooked again; it prints the
 hits and misses and the time taken. `--full` cooks everything. References that cannot be
 followed fail the cook with the file and line, and the `[assets]` rules warn. See
-[the incremental cook](../packaging.md#the-incremental-cook).
+[the incremental cook](../packaging.md#the-incremental-cook). `--small-textures` is
+`[cook] small_textures` for one cook: BC4 and BC1 wherever they hold the texture
+([Textures and meshes for small cards](../small-cards.md)).
 
 ## `ackee assets`
 

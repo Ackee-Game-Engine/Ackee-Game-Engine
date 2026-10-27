@@ -1,7 +1,7 @@
 //! The `ackee` command-line tool.
 //!
 //! ```text
-//! ackee new <name> [--lang cpp|rust] [--dir <parent>]
+//! ackee new <name> [--lang cpp|rust|graph] [--template <name>] [--dir <parent>]
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--simulate]
 //!           [--screenshot out.png [--headless-size WxH]
@@ -53,14 +53,18 @@ use std::process::ExitCode;
 
 use ackee_engine::import_report::ImportReport;
 use ackee_engine::scene::character::{CHARACTER_SUFFIX, CharacterAsset};
+use ackee_project::starter::Template;
 use ackee_project::{Language, Project};
 
 const USAGE: &str = "\
 ackee — Ackee Engine command-line tool
 
 USAGE:
-    ackee new <name> [--lang cpp|rust] [--dir <parent-dir>]
-        Create a gameplay module project (default language: cpp).
+    ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
+              [--template fps|third_person|top_down|survival]
+        Create a gameplay module project (default language: cpp). --template starts from
+        one of the starter games, with the starter pack in its assets; `ackee new
+        --templates` lists them.
     ackee build [project-dir]
         Build the project's module. Rust projects must use edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate]
@@ -415,7 +419,11 @@ impl Parsed {
 }
 
 fn cmd_new(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--lang", "--dir"])?;
+    let parsed = parse(args, &["--templates"], &["--lang", "--dir", "--template"])?;
+    if parsed.has("--templates") {
+        print_templates();
+        return Ok(());
+    }
     let [name] = parsed.positional.as_slice() else {
         return Err(format!("`ackee new` needs a project name\n\n{USAGE}"));
     };
@@ -433,6 +441,36 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         .value("--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    if let Some(template) = parsed.value("--template") {
+        let template = Template::parse(template).ok_or_else(|| {
+            format!(
+                "unknown template `{template}` (expected {})",
+                Template::ALL.map(|t| format!("`{}`", t.name())).join(", ")
+            )
+        })?;
+        let created = ackee_project::starter::create(
+            &parent,
+            name,
+            language,
+            template,
+            &paths::engine_root()?,
+        )?;
+        let dir = created.dir;
+        println!(
+            "created {} {} project `{name}` in {} ({} files)",
+            template.title().to_lowercase(),
+            language.display_name(),
+            dir.display(),
+            created.files.len()
+        );
+        write_launch_configurations(&Project::load(&dir)?);
+        println!("next:  ackee run {}", dir.display());
+        println!(
+            "       then follow \"Your first game\" in the book (docs/book/src/{})",
+            template.book_page()
+        );
+        return Ok(());
+    }
     let dir = templates::create(&parent, name, language, &paths::engine_root()?)?;
     println!(
         "created {} project `{name}` in {}",
@@ -442,6 +480,15 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     write_launch_configurations(&Project::load(&dir)?);
     println!("next:  ackee run {}", dir.display());
     Ok(())
+}
+
+/// `ackee new --templates`: the starter templates, each with what it is.
+fn print_templates() {
+    for template in Template::ALL {
+        println!("{:<14}{}", template.name(), template.title());
+        println!("{:<14}{}", "", template.description());
+    }
+    println!("\nEach comes in C++ (--lang cpp), Rust (--lang rust) and graphs (--lang graph).");
 }
 
 /// Writes the project's debugger launch configurations where it has none (Phase 47f). A

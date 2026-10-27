@@ -1,0 +1,7 @@
+// The campfire burning down: two fuel a second for as long as it burns. The campfire applies it
+// once, when play begins.
+(
+    duration: Permanent,
+    period: Some(1.0),
+    modifiers: [(attribute: "fuel", value: -2.0)],
+)

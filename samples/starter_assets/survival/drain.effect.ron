@@ -1,0 +1,5 @@
+// A shade at the fire: it takes 6 fuel at once each time it drains it.
+(
+    duration: Instant,
+    modifiers: [(attribute: "fuel", value: -6.0)],
+)

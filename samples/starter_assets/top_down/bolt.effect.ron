@@ -1,0 +1,5 @@
+// A blaster bolt: 25 damage at once, so two finish a drone.
+(
+    duration: Instant,
+    modifiers: [(attribute: "health", value: -25.0)],
+)

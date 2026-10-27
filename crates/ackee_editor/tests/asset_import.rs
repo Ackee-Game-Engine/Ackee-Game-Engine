@@ -403,6 +403,46 @@ fn the_library_tab_shows_recorded_results() {
     );
 }
 
+/// The starter pack (Phase 91d) is listed from the engine's own files, with the network off.
+#[test]
+fn the_library_tab_lists_the_starter_pack_offline() {
+    let fetch = recording();
+    let shared: ackee_editor::SharedFetch = fetch.clone();
+    let Some(image) = render([1600, 900], 6, move |app| {
+        assert!(!app.ui.prefs.online_library, "off by default");
+        app.ui.library.use_fetch(
+            shared,
+            root().join("target/ackee-test-scratch/editor-import/library-starter"),
+        );
+        app.ui.library.starter = true;
+        app.show_tab(Tab::Library);
+    }) else {
+        return;
+    };
+    save(&image, "editor_library_starter.png");
+    assert!(
+        distinct_colors(&image, 300..1400, 660..880) > 12,
+        "the tab lists the pack"
+    );
+    assert!(fetch.asked.lock().unwrap().is_empty());
+}
+
+/// The help panels (Phase 91c): Getting Started and Templates & Samples draw their steps,
+/// templates and the engine's samples.
+#[test]
+fn the_help_panels_draw() {
+    for (tab, name) in [
+        (Tab::GettingStarted, "editor_getting_started.png"),
+        (Tab::Samples, "editor_templates_and_samples.png"),
+    ] {
+        let Some(image) = render([1600, 900], 6, move |app| app.show_tab(tab)) else {
+            return;
+        };
+        save(&image, name);
+        assert!(distinct_colors(&image, 300..1400, 660..880) > 8, "{name}");
+    }
+}
+
 /// Until the preference is on, the tab explains itself and asks nothing of the network.
 #[test]
 fn the_library_tab_stays_offline_until_turned_on() {

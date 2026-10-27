@@ -1,0 +1,8 @@
+// The pickups: a glowing green crystal.
+// The starter pack (Phase 91d), CC0; the maps are made by tools/blender_art/starter/textures.py.
+(
+    base_color: (0.2, 0.9, 0.5, 1.0),
+    metallic: 0.0,
+    roughness: 0.15,
+    emissive: (0.3, 1.6, 0.8),
+)

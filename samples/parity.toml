@@ -345,3 +345,46 @@ frames = 70
 [[sample]]
 name = "panning_water"
 frames = 150
+
+# Phase 91a: the four starter templates `ackee new --template` makes projects from. A template is
+# its sample, so these rows hold every new project's starting code to the same bytes in C++, Rust
+# and graphs (and packaged). The levels share samples/starter_assets, the CC0 starter pack.
+[[sample]]
+# The first-person shooter. At frame 420 the player has turned to the right-hand target with
+# two shot down behind it and is firing, the muzzle sparks on the board.
+name = "starter_fps"
+frames = 420
+replay = "starter_assets/fps/replays/play.ron"
+simulate_frames = 600
+graph = true
+package = true
+
+[[sample]]
+# The third-person action game. At frame 300 the hero has cut down the first enemy and is
+# dodging out of the second's reach, the follow camera behind it.
+name = "starter_third_person"
+frames = 300
+replay = "starter_assets/third_person/replays/play.ron"
+simulate_frames = 600
+graph = true
+package = true
+
+[[sample]]
+# The top-down arena. At frame 480 the first wave is down and the second is coming in at the
+# gates, the ranger turning its aim round the compass.
+name = "starter_top_down"
+frames = 480
+replay = "starter_assets/top_down/replays/play.ron"
+simulate_frames = 900
+graph = true
+package = true
+
+[[sample]]
+# The co-op survival game, alone. At frame 900 it is five seconds into the first night: the
+# fire has had its three logs and the shades are coming out of the wood towards it.
+name = "starter_survival"
+frames = 900
+replay = "starter_assets/survival/replays/play.ron"
+simulate_frames = 1200
+graph = true
+package = true

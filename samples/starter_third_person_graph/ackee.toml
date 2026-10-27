@@ -1,0 +1,18 @@
+[project]
+name = "starter_third_person_graph"
+language = "graph"
+
+#: The third-person action template (Phase 91a): `ackee new <name> --template third_person --lang graph`
+#: makes a project from this one, with ../starter_assets copied into its assets/.
+#: The graphs behave exactly like the Rust and C++ versions; they are written by
+#: tools/starter/generate_graphs.py.
+[game]
+scene = "../starter_assets/third_person.level.ron"
+input = "../starter_assets/third_person.input.ron"
+
+[window]
+title = "Starter Courtyard (Graph)"
+
+[[graphs]]
+name = "starter_third_person_graph"
+dir = "graphs"

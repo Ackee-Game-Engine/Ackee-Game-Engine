@@ -1,0 +1,8 @@
+// The campfire's coals.
+// The starter pack (Phase 91d), CC0; the maps are made by tools/blender_art/starter/textures.py.
+(
+    base_color: (0.2, 0.06, 0.02, 1.0),
+    metallic: 0.0,
+    roughness: 0.8,
+    emissive: (3.0, 1.0, 0.2),
+)

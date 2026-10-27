@@ -23,6 +23,7 @@ mod gameplay;
 mod gpu;
 mod graph;
 mod graph_find;
+mod help;
 mod hierarchy;
 mod history;
 pub mod icons;

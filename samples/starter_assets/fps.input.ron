@@ -1,0 +1,15 @@
+// The shooter template's controls: WASD to walk, the mouse (or the arrow keys, or the right
+// stick) to look, the left button (or left Ctrl, or the right trigger) to fire.
+(
+    actions: {
+        "Jump": [Key(Space), PadButton(South)],
+        "Fire": [Mouse(Left), Key(ControlLeft), PadAxis(axis: RightTrigger)],
+        "Reload": [Key(KeyR), PadButton(West)],
+    },
+    axes: {
+        "MoveForward": (negative: [Key(KeyS)], positive: [Key(KeyW)], analog: [(axis: LeftStickY)]),
+        "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)], analog: [(axis: LeftStickX)]),
+        "Turn": (negative: [Key(ArrowLeft)], positive: [Key(ArrowRight)], analog: [(axis: RightStickX)]),
+        "LookUp": (negative: [Key(ArrowDown)], positive: [Key(ArrowUp)], analog: [(axis: RightStickY)]),
+    },
+)

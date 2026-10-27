@@ -1,0 +1,12 @@
+// A pine, about six metres tall, that stands where it is put (its origin is at its foot). The
+// starter pack (Phase 91d), CC0.
+(
+    name: Some("Pine"),
+    tags: Some(["Solid"]),
+    // The collider is centred on the foot and reaches as far below the ground as above it.
+    collider: Some((shape: Cylinder(half_height: 3.0, radius: 0.3))),
+    children: [
+        (mesh: Some(Gltf("models/pine_trunk.glb")), material: Some((asset: Some("materials/bark.material.ron")))),
+        (mesh: Some(Gltf("models/pine_crown.glb")), material: Some((asset: Some("materials/leaves.material.ron")))),
+    ],
+)

@@ -1,0 +1,14 @@
+// A range target (the shooter template): a board on a post that three shots knock down. Its
+// health is an attribute and a shot is an effect (fps/shot.effect.ron), Phase 54's
+// gameplay frameworks; the `Target` component scores it, sinks it and stands it up again.
+(
+    name: Some("Target"),
+    rigid_body: Some((kind: Kinematic)),
+    collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 0.1)))),
+    tags: Some(["Target"]),
+    attributes: Some({ "health": (base: 100.0, min: 0.0, max: 100.0) }),
+    components: [(type: "Target")],
+    children: [
+        (mesh: Some(Gltf("models/target.glb")), material: Some((asset: Some("materials/target.material.ron")))),
+    ],
+)

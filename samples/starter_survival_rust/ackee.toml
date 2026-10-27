@@ -1,0 +1,12 @@
+[project]
+name = "starter_survival_rust"
+language = "rust"
+
+#: The co-op survival template (Phase 91a): `ackee new <name> --template survival --lang rust`
+#: makes a project from this one, with ../starter_assets copied into its assets/.
+[game]
+scene = "../starter_assets/survival.level.ron"
+input = "../starter_assets/survival.input.ron"
+
+[window]
+title = "Starter Campfire (Rust)"

@@ -1,0 +1,81 @@
+// The starter pack (Phase 91d): what the editor's Library tab lists under "Starter pack", and what
+// the four `ackee new --template` games are dressed in. Every file is made in this repository
+// (tools/blender_art/starter) and is CC0; LICENSES.md says how each was made.
+//
+// An item is one thing to bring into a project: `path` is the file the Library places or opens,
+// and everything it names (a prefab's models and materials, a material's textures) comes with it.
+(
+    name: "Ackee starter pack",
+    licence: "CC0-1.0",
+    items: [
+        // ----- Props: prefabs with their models, materials and colliders --------------------------
+        (id: "crate", title: "Wooden crate", kind: Prefab, path: "prefabs/crate.ron", tags: ["prop", "cover"],
+         description: "A metre cube of planks in a frame, that stays where it is put. Cover, a step, a wall of them."),
+        (id: "barrel", title: "Steel drum", kind: Prefab, path: "prefabs/barrel.ron", tags: ["prop", "cover"],
+         description: "A red steel drum 1.2 metres tall, worn to the metal at the hoops."),
+        (id: "rock", title: "Boulder", kind: Prefab, path: "prefabs/rock.ron", tags: ["prop", "nature"],
+         description: "A granite boulder about two metres across, with lichen."),
+        (id: "pillar", title: "Stone pillar", kind: Prefab, path: "prefabs/pillar.ron", tags: ["prop", "architecture"],
+         description: "A square stone pillar four metres tall, with a plinth and a capital."),
+        (id: "pine", title: "Pine", kind: Prefab, path: "prefabs/pine.ron", tags: ["prop", "nature"],
+         description: "A pine about six metres tall."),
+        (id: "wall", title: "Modular wall", kind: Prefab, path: "prefabs/wall.ron", tags: ["prop", "architecture", "blockout"],
+         description: "Four metres of brick wall, three tall: lay them end to end to block out a level."),
+        (id: "campfire", title: "Campfire", kind: Prefab, path: "prefabs/campfire.ron", tags: ["prop", "light", "effect"],
+         description: "Stones, logs, coals, flames and a warm light."),
+        (id: "mannequin", title: "Mannequin", kind: Prefab, path: "prefabs/mannequin.ron", tags: ["character", "animated"],
+         description: "A jointed figure 1.8 metres tall with Idle, Walk, Run, Attack and Hit clips."),
+
+        // ----- Models on their own ------------------------------------------------------------------
+        (id: "model_target", title: "Range target", kind: Model, path: "models/target.glb", tags: ["prop"],
+         description: "A round target board on a post."),
+        (id: "model_gem", title: "Gem", kind: Model, path: "models/gem.glb", tags: ["pickup"],
+         description: "A six-sided crystal, for pickups."),
+
+        // ----- Materials ----------------------------------------------------------------------------
+        (id: "mat_grid", title: "Prototype grid", kind: Material, path: "materials/grid.material.ron", tags: ["blockout"],
+         description: "A grey grid with a line every quarter tile and an orange edge, for blocking out."),
+        (id: "mat_concrete", title: "Concrete", kind: Material, path: "materials/concrete.material.ron", tags: ["surface"],
+         description: "Cast concrete, mottled, with pores and hairline cracks."),
+        (id: "mat_brick", title: "Brick", kind: Material, path: "materials/brick.material.ron", tags: ["surface"],
+         description: "Red brick in a running bond."),
+        (id: "mat_wood", title: "Pine planks", kind: Material, path: "materials/wood.material.ron", tags: ["surface"],
+         description: "Pine planks with their grain."),
+        (id: "mat_metal", title: "Painted steel", kind: Material, path: "materials/metal.material.ron", tags: ["surface"],
+         description: "Red paint over steel, worn through."),
+        (id: "mat_grass", title: "Grass", kind: Material, path: "materials/grass.material.ron", tags: ["surface", "nature"],
+         description: "Short grass, with drier patches."),
+        (id: "mat_dirt", title: "Packed earth", kind: Material, path: "materials/dirt.material.ron", tags: ["surface", "nature"],
+         description: "Packed earth with pebbles."),
+        (id: "mat_rock", title: "Granite", kind: Material, path: "materials/rock.material.ron", tags: ["surface", "nature"],
+         description: "Weathered granite with lichen."),
+
+        // ----- Effects: particle prefabs -------------------------------------------------------------
+        (id: "fx_fire", title: "Fire", kind: Effect, path: "effects/fire.ron", tags: ["effect", "loop"],
+         description: "Flames and embers that burn until taken away."),
+        (id: "fx_sparks", title: "Sparks", kind: Effect, path: "effects/sparks.ron", tags: ["effect", "impact"],
+         description: "A hot burst where a shot lands."),
+        (id: "fx_dust", title: "Dust puff", kind: Effect, path: "effects/dust.ron", tags: ["effect", "impact"],
+         description: "A puff of dust: something fell or landed."),
+        (id: "fx_burst", title: "Ember burst", kind: Effect, path: "effects/burst.ron", tags: ["effect"],
+         description: "A red flash of embers: an enemy going."),
+        (id: "fx_sparkle", title: "Sparkle", kind: Effect, path: "effects/sparkle.ron", tags: ["effect", "pickup"],
+         description: "Green sparkles where a pickup was taken."),
+
+        // ----- Sounds ---------------------------------------------------------------------------------
+        (id: "snd_shoot", title: "Shot", kind: Sound, path: "sounds/shoot.wav", tags: ["weapon"], description: "A rifle shot."),
+        (id: "snd_reload", title: "Reload", kind: Sound, path: "sounds/reload.wav", tags: ["weapon"], description: "Three clicks of a reload."),
+        (id: "snd_hit", title: "Hit", kind: Sound, path: "sounds/hit.wav", tags: ["impact"], description: "A ping and a knock."),
+        (id: "snd_break", title: "Break", kind: Sound, path: "sounds/break.wav", tags: ["impact"], description: "A crash and a thud."),
+        (id: "snd_swing", title: "Swing", kind: Sound, path: "sounds/swing.wav", tags: ["weapon"], description: "A whoosh."),
+        (id: "snd_jump", title: "Jump", kind: Sound, path: "sounds/jump.wav", tags: ["movement"], description: "A rising blip."),
+        (id: "snd_step", title: "Footstep", kind: Sound, path: "sounds/step.wav", tags: ["movement"], description: "A soft footfall."),
+        (id: "snd_pickup", title: "Pickup", kind: Sound, path: "sounds/pickup.wav", tags: ["ui", "pickup"], description: "Two bright notes."),
+        (id: "snd_hurt", title: "Hurt", kind: Sound, path: "sounds/hurt.wav", tags: ["character"], description: "A grunt."),
+        (id: "snd_enemy_die", title: "Enemy down", kind: Sound, path: "sounds/enemy_die.wav", tags: ["character"], description: "A falling wail."),
+        (id: "snd_horn", title: "Horn", kind: Sound, path: "sounds/horn.wav", tags: ["ui"], description: "A horn for a round, a wave or a dawn."),
+        (id: "snd_click", title: "Click", kind: Sound, path: "sounds/click.wav", tags: ["ui"], description: "A UI click."),
+        (id: "snd_fire_loop", title: "Fire (loop)", kind: Sound, path: "sounds/fire_loop.wav", tags: ["ambience", "loop"], description: "A campfire's crackle, four seconds that loop."),
+        (id: "snd_wind_loop", title: "Wind (loop)", kind: Sound, path: "sounds/wind_loop.wav", tags: ["ambience", "loop"], description: "Gusting wind, six seconds that loop."),
+    ],
+)

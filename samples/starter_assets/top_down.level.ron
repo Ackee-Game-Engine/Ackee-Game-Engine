@@ -1,0 +1,115 @@
+// The top-down template's level (Phase 91a): a walled arena that drones pour into, wave after
+// wave. `ackee new --template top_down` copies it into a new project as
+// assets/top_down.level.ron; samples/starter_top_down_rust, _cpp and _graph run it as it is here.
+// The camera is a gameplay camera (Phase 87c): an `Orbit` rig that does not turn, high over the
+// ranger, which the engine moves.
+//
+// The colliders are the level; the meshes are only what they look like. Everything a bolt stops
+// at is tagged `Solid`.
+(
+    globals: {
+        "wave": 0.0, "alive": 0.0, "score": 0.0, "kills": 0.0, "shots": 0.0, "hits": 0.0,
+        "hurts": 0.0, "game_over": 0.0, "aim_x": 0.0, "aim_z": -1.0,
+    },
+    environment: (
+        seed: 93,
+    ),
+    entities: [
+        // ----- Light and camera -------------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-60.0, 20.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.88), intensity: 1.1, ambient: (0.22, 0.23, 0.28))),
+        ),
+        (
+            id: Some(201),
+            name: Some("Camera"),
+            transform: (translation: (0.0, 16.0, 14.0)),
+            camera: Some((fov_degrees: 55.0, clear_color: (0.2, 0.22, 0.26, 1.0))),
+            camera_rig: Some((
+                rig: Some((mode: Orbit(distance: 7.5, height: 12.0, speed: 0.0), fov: 55.0)),
+                target: Some(200),
+            )),
+        ),
+
+        // ----- The waves and the heads-up display ----------------------------------------------------
+        (
+            name: Some("Game"),
+            components: [(type: "Arena")],
+        ),
+
+        // ----- Floor and walls ------------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 8.0)),
+            material: Some((asset: Some("materials/grid.material.ron"))),
+            transform: (scale: (32.0, 1.0, 32.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 0.5, 16.0)))),
+        ),
+        (
+            name: Some("WallNorth"),
+            transform: (translation: (0.0, 1.0, -16.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.0, 0.5)))),
+            tags: Some(["Solid"]),
+            children: [(transform: (scale: (32.0, 2.0, 1.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/concrete.material.ron"))))],
+        ),
+        (
+            name: Some("WallSouth"),
+            transform: (translation: (0.0, 1.0, 16.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.0, 0.5)))),
+            tags: Some(["Solid"]),
+            children: [(transform: (scale: (32.0, 2.0, 1.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/concrete.material.ron"))))],
+        ),
+        (
+            name: Some("WallEast"),
+            transform: (translation: (16.0, 1.0, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 16.0)))),
+            tags: Some(["Solid"]),
+            children: [(transform: (scale: (1.0, 2.0, 32.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/concrete.material.ron"))))],
+        ),
+        (
+            name: Some("WallWest"),
+            transform: (translation: (-16.0, 1.0, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.0, 16.0)))),
+            tags: Some(["Solid"]),
+            children: [(transform: (scale: (1.0, 2.0, 32.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/concrete.material.ron"))))],
+        ),
+
+        // ----- Cover ----------------------------------------------------------------------------------
+        (prefab: Some("prefabs/pillar.ron"), name: Some("PillarA"), transform: (translation: (-7.0, 0.0, -7.0))),
+        (prefab: Some("prefabs/pillar.ron"), name: Some("PillarB"), transform: (translation: (7.0, 0.0, 7.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateA"), transform: (translation: (7.0, 0.5, -6.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateB"), transform: (translation: (8.0, 0.5, -6.0))),
+        (prefab: Some("prefabs/barrel.ron"), name: Some("BarrelA"), transform: (translation: (-7.0, 0.6, 7.0))),
+        (prefab: Some("prefabs/barrel.ron"), name: Some("BarrelB"), transform: (translation: (-8.0, 0.6, 6.0))),
+
+        // ----- The ranger ------------------------------------------------------------------------------
+        (
+            id: Some(200),
+            name: Some("Ranger"),
+            transform: (translation: (0.0, 0.95, 4.0)),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3)),
+            tags: Some(["Player"]),
+            attributes: Some({ "health": (base: 100.0, min: 0.0, max: 100.0) }),
+            components: [(type: "Ranger")],
+            // The starter pack's mannequin, with its clips (Idle, Walk, Run, Attack, Hit).
+            mesh: Some(Gltf("models/mannequin.glb")),
+            material: Some((asset: Some("materials/hero.material.ron"))),
+            animator: Some((clip: Some("Idle"))),
+        ),
+    ],
+)

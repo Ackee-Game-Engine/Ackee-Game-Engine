@@ -1,0 +1,8 @@
+// A gem to collect (the third-person template): it spins and bobs, and the hero takes it by
+// walking into it.
+(
+    name: Some("Gem"),
+    collider: Some((shape: Ball(radius: 0.5), sensor: true)),
+    components: [(type: "Gem")],
+    children: [(mesh: Some(Gltf("models/gem.glb")), material: Some((asset: Some("materials/gem.material.ron"))))],
+)

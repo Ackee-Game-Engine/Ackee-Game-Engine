@@ -38,6 +38,7 @@
 pub mod launcher;
 pub mod layers;
 pub mod parity;
+pub mod starter;
 pub mod texture_groups;
 
 use std::path::{Path, PathBuf};

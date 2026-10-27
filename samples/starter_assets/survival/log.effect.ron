@@ -1,0 +1,5 @@
+// A log on the fire: 15 fuel at once.
+(
+    duration: Instant,
+    modifiers: [(attribute: "fuel", value: 15.0)],
+)

@@ -1,0 +1,15 @@
+// The top-down template's controls: WASD (or the left stick) to move, the arrow keys (or the
+// right stick) to aim and fire, or hold the left button (or Space) to fire where you face. R
+// starts again once you are overrun.
+(
+    actions: {
+        "Fire": [Mouse(Left), Key(Space), PadAxis(axis: RightTrigger)],
+        "Restart": [Key(KeyR), PadButton(Start)],
+    },
+    axes: {
+        "MoveForward": (negative: [Key(KeyS)], positive: [Key(KeyW)], analog: [(axis: LeftStickY)]),
+        "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)], analog: [(axis: LeftStickX)]),
+        "AimForward": (negative: [Key(ArrowDown)], positive: [Key(ArrowUp)], analog: [(axis: RightStickY)]),
+        "AimRight": (negative: [Key(ArrowLeft)], positive: [Key(ArrowRight)], analog: [(axis: RightStickX)]),
+    },
+)

@@ -1,0 +1,5 @@
+// The hero's sword: 50 damage at once, so two cuts finish an enemy.
+(
+    duration: Instant,
+    modifiers: [(attribute: "health", value: -50.0)],
+)

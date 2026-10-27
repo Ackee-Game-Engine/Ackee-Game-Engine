@@ -450,6 +450,29 @@ on the editor's, between frames. The import, its `LICENSES.md` line (the asset's
 all back, and Ctrl+Y imports it again from the cache. Downloading the same asset again at
 another resolution writes over the first, and undoing that puts the first back.
 
+### The starter pack
+
+The Library tab's **Starter pack** switch (Phase 91d) lists the engine's own pack,
+`samples/starter_assets`: props (a crate, a drum, a boulder, a pillar, a pine, a modular wall, a
+campfire, a rigged mannequin), models, materials, effects and sounds, all made for Ackee and all
+CC0. It needs no network. **Place** (or **Add**, for what is not placed) copies the item into the
+project's assets at the same path, with every file it names — a prefab's models and materials, a
+material's textures, a prefab's effects — and places a prop in front of the camera. A file the
+project already has the same bytes of is left alone, and one it has changed is never written
+over; the status line says which. The starter templates have the whole pack already
+([Your first game](first-game/index.md)).
+
+## Help
+
+Every panel's tab says what the panel is for when the pointer rests on it, and its right-click
+menu opens the book's page on it; the links go to stable headings, and a test fails if a heading
+they name is renamed. **Help > Getting Started** opens a panel that walks through making,
+playing, changing and packaging a first game, a step at a time with its chapter. **Help >
+Templates & Samples** makes a project from a starter template (pick one, a language, a name and
+a folder, and **Make the Game**, then **Open It**) and lists the engine's samples, each opened in
+an editor of its own. **Help > The Ackee Book** opens the book: the built one
+(`mdbook build docs/book`) when it is beside the engine, its sources online otherwise.
+
 ### The live link
 
 With **Live link** on in the preferences, or for one session with `ackee edit --live-link`, the

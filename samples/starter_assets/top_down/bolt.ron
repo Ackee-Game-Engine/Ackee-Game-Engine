@@ -1,0 +1,10 @@
+// A blaster bolt (the top-down template): it flies the way the ranger aimed when it was fired,
+// hurts the first enemy it touches and stops at anything solid. It has no body: the `Bolt`
+// component moves it, and its sensor finds what it touches.
+(
+    name: Some("Bolt"),
+    collider: Some((shape: Ball(radius: 0.25), sensor: true)),
+    components: [(type: "Bolt")],
+    children: [(transform: (scale: (0.25, 0.25, 0.25)), mesh: Some(Sphere),
+                material: Some((base_color: (1.0, 0.8, 0.3, 1.0), emissive: (6.0, 3.0, 0.6))))],
+)

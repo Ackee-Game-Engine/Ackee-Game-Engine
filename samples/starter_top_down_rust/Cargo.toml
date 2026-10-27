@@ -1,0 +1,18 @@
+[package]
+name = "starter_top_down_rust"
+description = "Phase 91a top-down arena template: gameplay in Rust (same as samples/starter_top_down_cpp)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

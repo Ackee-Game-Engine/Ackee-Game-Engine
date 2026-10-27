@@ -1,0 +1,18 @@
+[project]
+name = "starter_fps_graph"
+language = "graph"
+
+#: The first-person shooter template (Phase 91a) as graphs: `ackee new <name> --template fps
+#: --lang graph` makes a project from this one, with ../starter_assets copied into its assets/.
+#: The graphs behave exactly like samples/starter_fps_rust and _cpp; they are written by
+#: tools/starter/generate_graphs.py.
+[game]
+scene = "../starter_assets/fps.level.ron"
+input = "../starter_assets/fps.input.ron"
+
+[window]
+title = "Starter Shooter (Graph)"
+
+[[graphs]]
+name = "starter_fps_graph"
+dir = "graphs"

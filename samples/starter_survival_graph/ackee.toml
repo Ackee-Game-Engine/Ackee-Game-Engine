@@ -1,0 +1,18 @@
+[project]
+name = "starter_survival_graph"
+language = "graph"
+
+#: The co-op survival template (Phase 91a): `ackee new <name> --template survival --lang graph`
+#: makes a project from this one, with ../starter_assets copied into its assets/.
+#: The graphs behave exactly like the Rust and C++ versions; they are written by
+#: tools/starter/generate_graphs.py.
+[game]
+scene = "../starter_assets/survival.level.ron"
+input = "../starter_assets/survival.input.ron"
+
+[window]
+title = "Starter Campfire (Graph)"
+
+[[graphs]]
+name = "starter_survival_graph"
+dir = "graphs"

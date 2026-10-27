@@ -5,6 +5,19 @@
 # Getting started
 
 - [Installing and building](getting-started.md)
+- [Your first game](first-game/index.md)
+  - [The first-person shooter](first-game/fps.md)
+  - [The third-person action game](first-game/third-person.md)
+  - [The top-down arena](first-game/top-down.md)
+  - [Co-op survival](first-game/survival.md)
+  - [Gameplay](first-game/gameplay.md)
+  - [Level design](first-game/level-design.md)
+  - [Animation](first-game/animation.md)
+  - [UI](first-game/ui.md)
+  - [Audio](first-game/audio.md)
+  - [Procedural](first-game/procedural.md)
+  - [Materials](first-game/materials.md)
+  - [Effects](first-game/effects.md)
 - [Your first component](first-component.md)
 - [The samples](samples.md)
 

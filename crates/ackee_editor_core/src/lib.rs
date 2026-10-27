@@ -54,6 +54,7 @@ mod sandbox;
 pub mod sequencer;
 pub mod sky_tools;
 pub mod source_control;
+pub mod starter_pack;
 mod sub_levels;
 pub use sub_levels::SubLevelFile;
 pub mod terrain;

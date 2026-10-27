@@ -405,6 +405,8 @@ pub struct UiState {
     pub view: ViewCamera,
     /// What the view shows: the lit scene or a renderer debug view.
     pub debug_view: ackee_engine::render::DebugView,
+    /// A G-buffer channel in place of the lit scene, in a view drawn deferred (ADR 0069).
+    pub gbuffer_view: ackee_engine::render::GBufferView,
     /// The scene view draws the scene's edges instead of rendering it.
     pub wireframe: bool,
     /// How the scene view is split, and its extra views.
@@ -717,6 +719,7 @@ impl EditorApp {
                 to_system_clipboard: None,
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
+                gbuffer_view: ackee_engine::render::GBufferView::None,
                 wireframe: false,
                 layout: Default::default(),
                 panes: Default::default(),
@@ -1544,6 +1547,12 @@ impl EditorApp {
         }
         let pixels = self.ui.viewport_pixels;
         let debug_view = self.ui.debug_view;
+        let gbuffer_view = self.ui.gbuffer_view;
+        // The project's `[render] pipeline` (ADR 0069), which the scene view's toggle and a game
+        // camera go over.
+        let project_pipeline = self.editor.project().and_then(|project| {
+            ackee_engine::render::RenderPipeline::named(project.manifest.render.pipeline.name())
+        });
         // A wireframe scene view is drawn by the editor, not rendered.
         if self.ui.wireframe && !game_view && self.editor.play_clients() == 0 {
             return;
@@ -1609,6 +1618,8 @@ impl EditorApp {
             }
             renderer.set_orthographic(if game_view { None } else { orthographic });
             renderer.set_debug_view(debug_view);
+            renderer.set_gbuffer_view(gbuffer_view);
+            renderer.set_project_pipeline(project_pipeline);
             if game_view {
                 renderer.render_world(world)
             } else {

@@ -26,6 +26,9 @@
 //! # takes the defaults shown, and `false` or leaving it out keeps the scale fixed.
 //! dynamic_resolution = { budget_ms = 16.6, min = 0.5, max = 1.0 }
 //!
+//! [render]
+//! pipeline = "forward"   # or "deferred" (ADR 0069): the Full tier's deferred opaque path
+//!
 //! # Graph modules, loaded after the project's module in this order.
 //! [[graphs]]
 //! name = "doors"
@@ -68,6 +71,9 @@ pub struct Manifest {
     pub game: Option<GameSection>,
     #[serde(default)]
     pub window: WindowSection,
+    /// `[render]`: which pipeline draws the opaque scene (Phase 72, ADR 0069).
+    #[serde(default)]
+    pub render: RenderSection,
     #[serde(default)]
     pub engine: EngineSection,
     #[serde(default)]
@@ -1222,6 +1228,46 @@ impl AudioSection {
             && self.convolutions.is_empty()
             && self.controls.is_empty()
             && self.middleware.is_none()
+    }
+}
+
+/// `[render]`: how the renderer draws, beside the window it draws into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RenderSection {
+    /// Which pipeline draws the opaque scene: `forward`, the default, or `deferred` (ADR 0069),
+    /// which the Full tier draws and the Downlevel one draws as forward. A camera or the
+    /// `render_pipeline` graphics setting chooses over it, and `ACKEE_RENDER_PIPELINE` over it
+    /// for one run.
+    pub pipeline: RenderPipelineSetting,
+}
+
+impl RenderSection {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[render] pipeline`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderPipelineSetting {
+    #[default]
+    Forward,
+    Deferred,
+}
+
+impl RenderPipelineSetting {
+    /// The name the file and the player's `--render-pipeline` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Deferred => "deferred",
+        }
+    }
+
+    pub fn is_forward(&self) -> bool {
+        *self == Self::Forward
     }
 }
 

@@ -25,6 +25,19 @@ use crate::frame_pacing::FramePacer;
 
 type RendererFuture = Pin<Box<dyn Future<Output = Result<Renderer, RenderError>>>>;
 
+/// Hands the project's `[render] pipeline` (carried by the window's config) to a renderer
+/// (ADR 0069). `ACKEE_RENDER_PIPELINE` goes over it, which `set_project_pipeline` sees to.
+pub(crate) fn apply_render_pipeline(
+    renderer: &mut Renderer,
+    window: &ackee_platform::WindowConfig,
+) {
+    let pipeline = window
+        .render_pipeline
+        .as_deref()
+        .and_then(ackee_render::RenderPipeline::named);
+    renderer.set_project_pipeline(pipeline);
+}
+
 /// Hands a window's `[window] dynamic_resolution` to its renderer: on with the budget and
 /// bounds where it is set, off otherwise. The renderer acts on it only where it presents
 /// and is not held ([`Renderer::hold_dynamic_resolution`]).
@@ -195,6 +208,7 @@ impl Runner {
         // was given to the surface when it was made.
         renderer.set_frame_rate_limit(self.app.window.frame_rate_limit);
         renderer.set_display_refresh_rate(refresh_rate(&window));
+        apply_render_pipeline(&mut renderer, &self.app.window);
         // The render thread (Phase 23): each frame is drawn while the next is simulated.
         if let Err(e) = renderer.set_pipelined(self.app.window.pipelined_rendering) {
             return self.fail(event_loop, e.into());

@@ -33,6 +33,16 @@ pub struct PassBuffer {
     pub size: u64,
 }
 
+/// A texture as a pass left it, as raw texels ([`Renderer::read_pass_capture_texels`]).
+#[derive(Debug, Clone)]
+pub struct PassTexels {
+    pub format: wgpu::TextureFormat,
+    pub width: u32,
+    pub height: u32,
+    /// The rows, one after another, without their padding.
+    pub bytes: Vec<u8>,
+}
+
 /// What [`Renderer::read_pass_capture`] read back.
 #[derive(Debug, Clone)]
 pub enum PassView {
@@ -89,6 +99,28 @@ impl Renderer {
                     size,
                 })
             }),
+        })
+    }
+
+    /// The last texture copy [`Renderer::inspect_pass`] made, as its raw texels rather than an
+    /// image: the format, the size, and the rows without their padding. What a test reads an
+    /// integer target with (the deferred pipeline's G-buffer, ADR 0069), whose image would be
+    /// stretched to grey. `None` when no frame has made one; an error for a buffer.
+    pub fn read_pass_capture_texels(&mut self) -> Option<Result<PassTexels, String>> {
+        let frame = self.frame.sync_mut();
+        let capture = frame.pass_capture.take()?;
+        Some(match capture.content {
+            CaptureContent::Texture { desc, texture } => {
+                read_capture_bytes(&frame.device, &frame.queue, &texture, &desc).map(|bytes| {
+                    PassTexels {
+                        format: desc.format,
+                        width: desc.width,
+                        height: desc.height,
+                        bytes,
+                    }
+                })
+            }
+            CaptureContent::Buffer { .. } => Err("a buffer has no texels".into()),
         })
     }
 
@@ -182,6 +214,32 @@ fn read_capture(
     desc: &TextureDesc,
 ) -> Result<ImageData, String> {
     let format = desc.format;
+    let bytes = read_capture_bytes(device, queue, texture, desc)?;
+    let texel = format
+        .block_copy_size(
+            format
+                .has_depth_aspect()
+                .then_some(wgpu::TextureAspect::DepthOnly),
+        )
+        .ok_or_else(|| format!("{format:?} cannot be read back"))?;
+    let rows: Vec<&[u8]> = bytes.chunks_exact((desc.width * texel) as usize).collect();
+    let rgba8 =
+        to_rgba8(format, &rows).ok_or_else(|| format!("{format:?} has no image to show"))?;
+    Ok(ImageData {
+        width: desc.width,
+        height: desc.height,
+        rgba8,
+    })
+}
+
+/// Reads a captured texture back: its rows, one after another, without their padding.
+fn read_capture_bytes(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    desc: &TextureDesc,
+) -> Result<Vec<u8>, String> {
+    let format = desc.format;
     let aspect = if format.has_depth_aspect() {
         wgpu::TextureAspect::DepthOnly
     } else {
@@ -234,18 +292,13 @@ fn read_capture(
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     let mapped = slice.get_mapped_range().map_err(|e| e.to_string())?;
-    let rows: Vec<&[u8]> = (0..height as usize)
-        .map(|row| &mapped[row * padded as usize..][..unpadded as usize])
-        .collect();
-    let rgba8 =
-        to_rgba8(format, &rows).ok_or_else(|| format!("{format:?} has no image to show"))?;
+    let mut bytes = Vec::with_capacity((unpadded * height) as usize);
+    for row in 0..height as usize {
+        bytes.extend_from_slice(&mapped[row * padded as usize..][..unpadded as usize]);
+    }
     drop(mapped);
     buffer.unmap();
-    Ok(ImageData {
-        width,
-        height,
-        rgba8,
-    })
+    Ok(bytes)
 }
 
 fn f16(bits: u16) -> f32 {

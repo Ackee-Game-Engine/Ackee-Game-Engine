@@ -2721,6 +2721,19 @@ pub struct CameraDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(skip)]
     pub physical: Option<PhysicalCameraDesc>,
+    /// The pipeline this camera draws with while it is active (ADR 0069), over the project's
+    /// `[render] pipeline` and under the `render_pipeline` graphics setting. Written only when
+    /// set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub pipeline: Option<CameraPipeline>,
+}
+
+/// The pipeline a camera names (`CameraDesc::pipeline`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CameraPipeline {
+    Forward,
+    Deferred,
 }
 
 impl Default for CameraDesc {
@@ -2731,6 +2744,7 @@ impl Default for CameraDesc {
             far: 500.0,
             clear_color: [0.02, 0.025, 0.04, 1.0],
             physical: None,
+            pipeline: None,
         }
     }
 }

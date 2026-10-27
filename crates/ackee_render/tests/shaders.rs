@@ -50,6 +50,10 @@ const NEEDS_FULL: &[&str] = &[
     "hair_sim.wgsl",
     // Cloth solves in one workgroup a garment, which a tier with no compute pass has none of.
     "cloth_sim.wgsl",
+    // The deferred pipeline's compute passes (ADR 0069): the Full tier's alone.
+    "deferred_surface.wgsl",
+    "deferred_lighting.wgsl",
+    "deferred_normals.wgsl",
 ];
 
 /// Shaders the renderer only builds where the adapter has task and mesh shaders: they ask for
@@ -106,6 +110,56 @@ fn every_built_in_shader_compiles_for_every_tier_it_is_built_for() {
         }
     }
     assert!(checked > 40, "only {checked} shader builds were checked");
+}
+
+/// The deferred pipeline's shaders (ADR 0069): the forward and meshlet shaders with their
+/// G-buffer entry points (`DEFERRED`), and the surface and lighting passes, validated for every
+/// Full-tier capability they are built with -- validated rather than only parsed, because what
+/// would go wrong is a compute entry point reaching a function only a fragment stage may call.
+#[test]
+fn the_deferred_pipelines_shaders_validate() {
+    let sources = ShaderSources::Builtin;
+    let mut checked = 0;
+    for defines in DEFINE_SETS.iter().filter(|d| d.contains(&"TIER_FULL")) {
+        let mut with = defines.to_vec();
+        with.push("DEFERRED");
+        let mut names = vec![
+            "forward.wgsl",
+            "meshlet_draw.wgsl",
+            "deferred_surface.wgsl",
+            "deferred_lighting.wgsl",
+            "deferred_normals.wgsl",
+        ];
+        if defines.contains(&"MESH_SHADERS") {
+            names.push("meshlet_mesh.wgsl");
+        }
+        for name in names {
+            let source = sources
+                .build(name, &with)
+                .unwrap_or_else(|e| panic!("{name} does not preprocess for {with:?}: {e}"));
+            let (module, _) = validated(&source).unwrap_or_else(|error| {
+                panic!(
+                    "{name} does not validate for {with:?}:
+{error}"
+                )
+            });
+            if name == "forward.wgsl" || name.starts_with("meshlet") {
+                for entry in ["fs_gbuffer", "fs_gbuffer_masked", "fs_gbuffer_unlit"] {
+                    assert!(
+                        module.entry_points.iter().any(|e| e.name == entry),
+                        "{name} has no {entry}"
+                    );
+                }
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 20, "only {checked} builds were checked");
+    // And the forward pipelines never see it: without `DEFERRED` there is no G-buffer entry.
+    let forward = sources
+        .build("forward.wgsl", &["TIER_FULL"])
+        .expect("preprocesses");
+    assert!(!forward.contains("fs_gbuffer"));
 }
 
 /// Every shader that traces is a different SPIR-V module on a device made with opacity

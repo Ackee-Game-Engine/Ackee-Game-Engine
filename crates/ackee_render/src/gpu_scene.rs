@@ -344,6 +344,8 @@ pub struct RenderStats {
     /// What the ray scene's opacity micromaps came to this frame: masked meshes traced through
     /// one, micromaps and BLAS built, and the bytes they hold (Phase 28h).
     pub opacity_micromaps: crate::opacity_micromap::MicromapStats,
+    /// Which pipeline drew the opaque scene, and what the deferred one drew (ADR 0069).
+    pub deferred: crate::deferred::DeferredStats,
 }
 
 /// Where per-object data lives on the GPU.

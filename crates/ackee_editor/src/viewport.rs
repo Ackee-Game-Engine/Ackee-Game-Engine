@@ -265,19 +265,24 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
         "Draw collider shapes, joints and contacts",
     );
     use ackee_engine::render::DebugView;
-    let shown = match (state.wireframe, state.debug_view) {
-        (true, _) => "Wireframe",
-        (false, DebugView::Albedo) => "Unlit",
-        (false, view) => view.label(),
+    use ackee_engine::render::GBufferView;
+    let shown = match (state.wireframe, state.debug_view, state.gbuffer_view) {
+        (true, ..) => "Wireframe",
+        (false, _, view) if view != GBufferView::None => gbuffer_label(view),
+        (false, DebugView::Albedo, _) => "Unlit",
+        (false, view, _) => view.label(),
     };
     egui::ComboBox::from_id_salt("debug_view")
         .selected_text(shown)
         .show_ui(ui, |ui| {
             let mut pick = |ui: &mut egui::Ui, wireframe: bool, view: DebugView, label: &str| {
-                let on = state.wireframe == wireframe && (wireframe || state.debug_view == view);
+                let on = state.wireframe == wireframe
+                    && state.gbuffer_view == GBufferView::None
+                    && (wireframe || state.debug_view == view);
                 if ui.selectable_label(on, label).clicked() {
                     state.wireframe = wireframe;
                     state.debug_view = view;
+                    state.gbuffer_view = GBufferView::None;
                 }
             };
             pick(ui, false, DebugView::None, "Lit");
@@ -302,6 +307,21 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
                     pick(ui, false, view, view.label());
                 }
             }
+            // The deferred pipeline's own views (ADR 0069), in a view drawn deferred.
+            ui.separator();
+            ui.label(
+                egui::RichText::new("G-buffer (deferred)")
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
+            );
+            for view in GBufferView::ALL.into_iter().skip(1) {
+                let on = !state.wireframe && state.gbuffer_view == view;
+                if ui.selectable_label(on, gbuffer_label(view)).clicked() {
+                    state.wireframe = false;
+                    state.debug_view = DebugView::None;
+                    state.gbuffer_view = view;
+                }
+            }
         })
         .response
         .on_hover_text(
@@ -309,12 +329,49 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
              shade each cluster, shadow cascades, overdraw, the voxel clipmap, the dynamic \
              probes, the traced reflections, the meshlets the GPU draws, or what was culled",
         );
+    // The pipeline the scene view draws with (ADR 0069): its own choice over the project's.
+    use ackee_engine::render::RenderPipeline;
+    let pipeline = &mut editor.camera.pipeline;
+    egui::ComboBox::from_id_salt("render_pipeline")
+        .selected_text(match pipeline {
+            None => "Project",
+            Some(RenderPipeline::Forward) => "Forward",
+            Some(RenderPipeline::Deferred) => "Deferred",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(pipeline, None, "Project's pipeline");
+            ui.selectable_value(pipeline, Some(RenderPipeline::Forward), "Forward");
+            ui.selectable_value(pipeline, Some(RenderPipeline::Deferred), "Deferred");
+        })
+        .response
+        .on_hover_text(
+            "The pipeline the scene view draws with: forward, deferred (the Full tier's G-buffer \
+             and compute lighting), or the project's `[render] pipeline`",
+        );
     // Right to left: Game is laid out first so Scene reads first.
     widgets::segmented(
         ui,
         &mut state.view,
         &[(ViewCamera::Game, "Game"), (ViewCamera::Scene, "Scene")],
     );
+}
+
+/// A G-buffer view's name in the menu.
+fn gbuffer_label(view: ackee_engine::render::GBufferView) -> &'static str {
+    use ackee_engine::render::GBufferView;
+    match view {
+        GBufferView::None => "Lit",
+        GBufferView::BaseColor => "Base colour",
+        GBufferView::ShadingNormal => "Shading normal",
+        GBufferView::GeometryNormal => "Geometry normal",
+        GBufferView::Roughness => "Roughness",
+        GBufferView::Metallic => "Metallic",
+        GBufferView::Specular => "Specular",
+        GBufferView::ShadingModel => "Shading model",
+        GBufferView::MaterialSlot => "Material slot",
+        GBufferView::Emissive => "Emissive",
+        GBufferView::Occlusion => "Material occlusion",
+    }
 }
 
 /// The view angle, the Show menu and the Camera menu, on the left of the view's strip.

@@ -16,6 +16,7 @@
 //!                                      (the window only, and not while replaying)
 //!              [--pipelined-rendering | --no-pipelined-rendering]
 //!                                      (the window only: draw on a render thread; on by default)
+//!              [--render-pipeline forward|deferred]   (`[render] pipeline`, ADR 0069)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -144,6 +145,9 @@ struct Args {
     /// `--pipelined-rendering` or `--no-pipelined-rendering`; otherwise `game.toml`'s `[window]
     /// pipelined_rendering`, and on without one (Phase 23).
     pipelined_rendering: Option<bool>,
+    /// `--render-pipeline`; otherwise `game.toml`'s `[render] pipeline`, and forward without
+    /// one (ADR 0069).
+    render_pipeline: Option<String>,
     /// `--backend`; otherwise `game.toml`'s `[window] backend`, and `auto` without one. A
     /// player's choice saved from the game's options overrides either (Phase 28c).
     backend: Option<ackee_engine::render::backend::BackendChoice>,
@@ -319,6 +323,15 @@ fn parse_args() -> Result<Args, String> {
             "--no-dynamic-resolution" => args.dynamic_resolution = Some(None),
             "--pipelined-rendering" => args.pipelined_rendering = Some(true),
             "--no-pipelined-rendering" => args.pipelined_rendering = Some(false),
+            "--render-pipeline" => {
+                let name = value("--render-pipeline")?;
+                if ackee_engine::render::RenderPipeline::named(&name).is_none() {
+                    return Err(format!(
+                        "--render-pipeline is `forward` or `deferred`, not `{name}`"
+                    ));
+                }
+                args.render_pipeline = Some(name);
+            }
             "--backend" => {
                 let text = value("--backend")?;
                 args.backend = Some(
@@ -553,6 +566,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         .get_or_insert(config.window.frame_generation);
     args.pipelined_rendering
         .get_or_insert(config.window.pipelined_rendering);
+    if args.render_pipeline.is_none() && !config.render.pipeline.is_forward() {
+        args.render_pipeline = Some(config.render.pipeline.name().to_owned());
+    }
     if args.backend.is_none() {
         args.backend =
             ackee_engine::render::backend::BackendChoice::parse(config.window.backend.name());
@@ -884,6 +900,7 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
             .unwrap_or(defaults.pipelined_rendering),
         mode: args.window_mode.unwrap_or(defaults.mode),
         monitor: args.monitor,
+        render_pipeline: args.render_pipeline.clone(),
         ..defaults
     }
 }

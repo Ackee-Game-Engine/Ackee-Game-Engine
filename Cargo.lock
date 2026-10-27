@@ -514,6 +514,7 @@ dependencies = [
  "ackee_import",
  "ackee_project",
  "image",
+ "pollster",
  "ron",
  "serde",
  "serde_json",

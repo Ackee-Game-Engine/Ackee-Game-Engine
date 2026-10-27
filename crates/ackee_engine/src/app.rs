@@ -184,6 +184,7 @@ impl App {
         mut times: Option<&mut Vec<Duration>>,
     ) -> Result<ImageData, EngineError> {
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: an offscreen renderer never generates,
         // never lets a timer choose its render scale, and never waits for a display or a limit.
         renderer.set_frame_generation(self.window.frame_generation);
@@ -250,6 +251,7 @@ impl App {
     ) -> Result<(), EngineError> {
         let samples = samples.max(1);
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: a capture never sees a generated frame,
         // and is drawn at the fixed scale whatever dynamic resolution says.
         renderer.set_frame_generation(self.window.frame_generation);

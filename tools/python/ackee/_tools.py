@@ -1150,6 +1150,20 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": True,
         "params": {"scene": False},
     },
+    "render.pipeline": {
+        "permission": "live",
+        "requires": ["live"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"pipeline": False},
+    },
+    "render.debug_view": {
+        "permission": "live",
+        "requires": ["live"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"view": False},
+    },
     "logs.read": {
         "permission": "read",
         "requires": ["read"],
@@ -5902,6 +5916,43 @@ class RenderTools:
         settled.
         """
         return self._client.call("render.stats", pack())
+
+    def pipeline(self, *, pipeline: Literal["forward", "deferred", "default"] = UNSET) -> Any:
+        """Reads, or sets, the pipeline that draws the opaque scene: forward or deferred.
+
+        ADR 0069. `pipeline` sets the `render_pipeline` graphics setting, which goes over
+        the active camera's and the project's choice; `default` hands it back. Deferred
+        draws on the Full tier only, and a frame that cannot take it draws forward and says
+        why. Only a session with a renderer has one.
+
+        Calls ``render.pipeline``. Needs ``live``.
+
+        Args:
+            pipeline: The pipeline to ask for, or `default` for the camera's and the
+                project's
+
+        Returns: the setting, the project's choice, what the last frame drew and why a
+        deferred frame fell back, whether deferred is available, and the materials a
+        deferred frame draws forward with the reason for each.
+        """
+        return self._client.call("render.pipeline", pack(("pipeline", pipeline)))
+
+    def debug_view(self, *, view: str = UNSET) -> Any:
+        """Reads, or sets, what the viewport shows in place of the lit frame.
+
+        The renderer's debug views by name (`Normals`, `Overdraw`, `Light clusters`, ...) in
+        either pipeline, and the deferred pipeline's G-buffer views (`gbuffer_base_color`,
+        `gbuffer_shading_normal`, ...; ADR 0069), which show in a frame drawn deferred.
+        `none` shows the lit frame.
+
+        Calls ``render.debug_view``. Needs ``live``.
+
+        Args:
+            view: A debug view's label, a G-buffer view's name, or `none`
+
+        Returns: the debug view and the G-buffer view in force, and every name either takes.
+        """
+        return self._client.call("render.debug_view", pack(("view", view)))
 
 class TestTools:
     """The ``test.*`` tools."""

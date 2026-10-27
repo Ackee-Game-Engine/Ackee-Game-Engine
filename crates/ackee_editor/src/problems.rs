@@ -77,7 +77,8 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let asset_rows = !editor.pending_source_changes().is_empty()
         || !state.import_warnings.is_empty()
         || !state.asset.problems.is_empty();
-    let ray_rows = ray_material_rows(editor.world());
+    let mut ray_rows = ray_material_rows(editor.world());
+    ray_rows.extend(deferred_rows(editor.world()));
     if state.gpu_features_off.is_none()
         && let Some(renderer) = editor.world().resource::<Renderer>()
     {
@@ -256,6 +257,44 @@ fn ray_material_rows(world: &World) -> Vec<RayMaterialRow> {
             }
         })
         .collect()
+}
+
+/// What the deferred pipeline draws forward, and a frame that asked for it and drew forward
+/// (ADR 0069): shown only while a frame asks for deferred.
+fn deferred_rows(world: &World) -> Vec<RayMaterialRow> {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return Vec::new();
+    };
+    let stats = renderer.stats().deferred;
+    if !stats.asked {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    if let Some(why) = stats.fallback {
+        rows.push(RayMaterialRow {
+            message: format!(
+                "Deferred was asked for and the frame drew forward: {}",
+                why.reason()
+            ),
+            place: "deferred pipeline".to_owned(),
+            entity: None,
+        });
+    }
+    for (material, why) in renderer.non_deferrable_materials() {
+        let entity = entities_drawn_with(world, material).into_iter().next();
+        let (name, asset) = entity.map_or((None, None), |entity| describe(world, entity));
+        let what = match (&name, &asset) {
+            (_, Some(asset)) => format!("The material {asset}"),
+            (Some(name), None) => format!("The material on {name}"),
+            (None, None) => format!("Material {}", material.index()),
+        };
+        rows.push(RayMaterialRow {
+            message: format!("{what} draws forward in the deferred pipeline: {why}"),
+            place: name.unwrap_or_else(|| format!("material {}", material.index())),
+            entity,
+        });
+    }
+    rows
 }
 
 /// The entities drawn with `material`, in the world's order: as a mesh's material, a skinned

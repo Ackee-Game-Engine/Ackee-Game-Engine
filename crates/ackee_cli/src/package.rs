@@ -457,6 +457,7 @@ pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherCo
         net: project.manifest.net.clone(),
         ui: project.manifest.ui.clone(),
         debug: project.manifest.debug.clone(),
+        render: project.manifest.render,
         server: None,
         platform: project.manifest.platform.clone(),
         cvars: project.manifest.cvars.clone(),

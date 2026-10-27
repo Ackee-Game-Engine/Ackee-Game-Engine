@@ -1065,7 +1065,13 @@ fn create_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
                 // The reflections keep a copy of the lit frame to march next frame.
-                | wgpu::TextureUsages::COPY_SRC,
+                | wgpu::TextureUsages::COPY_SRC
+                // The deferred pipeline's lighting pass writes it from compute (ADR 0069),
+                // where the device has storage textures at all (not WebGL2).
+                | match device.limits().max_storage_textures_per_shader_stage > 0 {
+                    true => wgpu::TextureUsages::STORAGE_BINDING,
+                    false => wgpu::TextureUsages::empty(),
+                },
         view_formats: &[],
     })
 }

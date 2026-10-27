@@ -36,6 +36,8 @@ pub struct Preferences {
     /// Count CPU allocations by tag from the moment the project opens, not only while the
     /// Profiler records (Phase 47b). Off by default: counting costs about 17 ns an allocation.
     pub count_memory: bool,
+    /// Snap presets saved from the toolbar (Phase 78d), after the built-in ones.
+    pub snap_presets: Vec<crate::level::SnapPreset>,
 }
 
 impl Default for Preferences {
@@ -54,6 +56,7 @@ impl Default for Preferences {
             online_library: false,
             live_link: false,
             count_memory: false,
+            snap_presets: Vec::new(),
         }
     }
 }

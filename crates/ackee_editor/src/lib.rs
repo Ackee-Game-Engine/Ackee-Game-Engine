@@ -28,6 +28,7 @@ mod import;
 mod inspector;
 mod keymap;
 mod level;
+mod level_design;
 mod library;
 mod material;
 mod model;

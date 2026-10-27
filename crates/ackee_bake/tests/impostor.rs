@@ -426,3 +426,176 @@ fn a_dense_impostor_bake_is_measured() {
         layout,
     );
 }
+
+/// An axis-aligned box as six faces, outward normals, counter-clockwise from outside.
+fn cuboid(min: Vec3, max: Vec3, material: usize) -> ImpostorMesh {
+    let mut mesh = ImpostorMesh {
+        material,
+        ..Default::default()
+    };
+    let faces = [
+        (Vec3::X, Vec3::Z, Vec3::Y),
+        (Vec3::NEG_X, Vec3::Y, Vec3::Z),
+        (Vec3::Y, Vec3::X, Vec3::Z),
+        (Vec3::NEG_Y, Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::Y, Vec3::X),
+        (Vec3::NEG_Z, Vec3::X, Vec3::Y),
+    ];
+    let center = (min + max) * 0.5;
+    let half = (max - min) * 0.5;
+    for (n, a, b) in faces {
+        let base = mesh.positions.len() as u32;
+        for (sa, sb) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.positions.push(center + (n + a * sa + b * sb) * half);
+            mesh.normals.push(n);
+            mesh.uvs.push(Vec2::new((sa + 1.0) * 0.5, (sb + 1.0) * 0.5));
+        }
+        // Wound so (a × b) is the normal: flip where it is not.
+        if a.cross(b).dot(n) > 0.0 {
+            mesh.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        } else {
+            mesh.indices
+                .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        }
+    }
+    mesh
+}
+
+/// A model with no symmetry to hide a mistake behind: an L of two boxes, a post and a ball
+/// off to one side.
+fn sculpture() -> ImpostorSource {
+    ImpostorSource {
+        meshes: vec![
+            cuboid(Vec3::new(-1.0, 0.0, -0.3), Vec3::new(1.2, 0.4, 0.3), 0),
+            cuboid(Vec3::new(-1.0, 0.0, -0.3), Vec3::new(-0.6, 1.6, 0.3), 0),
+            cuboid(Vec3::new(0.7, 0.4, -0.1), Vec3::new(0.9, 2.1, 0.1), 0),
+            sphere(Vec3::new(0.2, 1.2, 0.8), 0.35, 32, 16, 0),
+        ],
+        materials: vec![ImpostorMaterial::default()],
+    }
+}
+
+/// The model's silhouette from frame (i, j), drawn independently of either bake: every
+/// triangle projected onto the view's plane and each texel's centre tested against it.
+fn silhouette(source: &ImpostorSource, layout: ImpostorLayout, i: u32, j: u32) -> Vec<bool> {
+    let (center, radius) = source.bounding_sphere();
+    let toward = layout.frame_direction(i, j);
+    let (right, up) = ackee_bake::impostor::view_axes(toward);
+    let res = layout.resolution;
+    let mut covered = vec![false; (res * res) as usize];
+    for mesh in &source.meshes {
+        for t in mesh.indices.chunks_exact(3) {
+            let p = [t[0], t[1], t[2]].map(|k| {
+                let d = mesh.positions[k as usize] - center;
+                // Texel space: x right, y down, 0..res across the sphere's diameter.
+                Vec2::new(
+                    (d.dot(right) / radius * 0.5 + 0.5) * res as f32,
+                    (0.5 - d.dot(up) / radius * 0.5) * res as f32,
+                )
+            });
+            let lo = p[0].min(p[1]).min(p[2]).floor().max(Vec2::ZERO);
+            let hi = p[0].max(p[1]).max(p[2]).ceil().min(Vec2::splat(res as f32));
+            let edge = |a: Vec2, b: Vec2, q: Vec2| (b - a).perp_dot(q - a);
+            for y in lo.y as u32..hi.y as u32 {
+                for x in lo.x as u32..hi.x as u32 {
+                    let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let e = [
+                        edge(p[0], p[1], q),
+                        edge(p[1], p[2], q),
+                        edge(p[2], p[0], q),
+                    ];
+                    if e.iter().all(|&e| e >= 0.0) || e.iter().all(|&e| e <= 0.0) {
+                        covered[(y * res + x) as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    covered
+}
+
+/// Holds an atlas's coverage to the silhouette in every frame: a texel may differ only on the
+/// silhouette's edge (a neighbour of it differs from it), and at most 2% of a frame's do.
+fn matches_the_silhouette(
+    name: &str,
+    source: &ImpostorSource,
+    layout: ImpostorLayout,
+    albedo: &[u8],
+) {
+    let size = layout.atlas_size();
+    let res = layout.resolution;
+    let mut worst = 0.0f32;
+    for j in 0..layout.frames {
+        for i in 0..layout.frames {
+            let reference = silhouette(source, layout, i, j);
+            let at = |x: i64, y: i64| -> Option<bool> {
+                (x >= 0 && y >= 0 && x < res as i64 && y < res as i64)
+                    .then(|| reference[(y as u32 * res + x as u32) as usize])
+            };
+            let (mut wrong, mut inside) = (0, 0);
+            for y in 0..res {
+                for x in 0..res {
+                    let want = reference[(y * res + x) as usize];
+                    let t = ((j * res + y) * size + i * res + x) as usize * 4;
+                    let got = albedo[t + 3] != 0;
+                    inside += usize::from(want);
+                    if got == want {
+                        continue;
+                    }
+                    wrong += 1;
+                    let on_edge = (-1..=1).any(|dy| {
+                        (-1..=1)
+                            .any(|dx| at(x as i64 + dx, y as i64 + dy).is_some_and(|n| n != want))
+                    });
+                    assert!(
+                        on_edge,
+                        "{name}: frame ({i}, {j}) texel ({x}, {y}) is {got} inside the silhouette's \
+                         {want}, away from its edge"
+                    );
+                }
+            }
+            let share = wrong as f32 / inside.max(1) as f32;
+            worst = worst.max(share);
+            assert!(
+                share <= 0.02,
+                "{name}: frame ({i}, {j}) differs on {wrong} of {inside} texels"
+            );
+        }
+    }
+    eprintln!(
+        "{name}: at most {:.2}% of a frame's texels on its edge differ",
+        worst * 100.0
+    );
+}
+
+/// Phase 77a: the impostor matches its model's silhouette from every baked angle, baked on the
+/// CPU and, where there is one, on the GPU, for both layouts.
+#[test]
+fn an_impostor_matches_its_models_silhouette_from_every_angle() {
+    let source = sculpture();
+    let mut jobs = device();
+    for hemisphere in [true, false] {
+        let layout = ImpostorLayout {
+            frames: 8,
+            resolution: 48,
+            hemisphere,
+        };
+        let cpu = bake_impostor(&source, layout);
+        matches_the_silhouette(
+            &format!("cpu, hemisphere {hemisphere}"),
+            &source,
+            layout,
+            &cpu.albedo,
+        );
+        if let Some(jobs) = jobs.as_mut() {
+            let gpu = bake_impostor_gpu(jobs, &source, layout).expect("the GPU bakes");
+            matches_the_silhouette(
+                &format!("gpu, hemisphere {hemisphere}"),
+                &source,
+                layout,
+                &gpu.albedo,
+            );
+        }
+    }
+}

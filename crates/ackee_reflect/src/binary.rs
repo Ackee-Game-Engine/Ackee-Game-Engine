@@ -120,6 +120,18 @@ impl BitWriter {
         }
     }
 
+    /// Writes every bit `other` holds after this writer's own.
+    pub fn append(&mut self, other: &BitWriter) {
+        let bits = other.bit_len();
+        let whole = bits / 8;
+        for &byte in &other.bytes[..whole] {
+            self.write_bits(u64::from(byte), 8);
+        }
+        if !bits.is_multiple_of(8) {
+            self.write_bits(u64::from(other.bytes[whole]), (bits % 8) as u32);
+        }
+    }
+
     /// The written bytes (the last one padded with zero bits).
     pub fn finish(self) -> Vec<u8> {
         self.bytes

@@ -519,6 +519,7 @@ dependencies = [
  "ackee_scene",
  "getrandom 0.2.17",
  "hmac-sha256",
+ "lz4_flex",
  "renet2",
  "renet2_netcode",
  "tracing",
@@ -744,6 +745,8 @@ version = "0.1.0"
 dependencies = [
  "ackee_engine",
  "ackee_project",
+ "libc",
+ "windows",
 ]
 
 [[package]]

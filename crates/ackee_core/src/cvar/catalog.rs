@@ -235,6 +235,29 @@ pub const NETWORKING: &[Def] = &[
         "Whether this host lets its clients run cheats in a session it serves",
         SHIP,
     ),
+    Def::new(
+        "net.compression",
+        Kind::Bool,
+        "true",
+        "Whether a server packs spawns and snapshots (LZ4) where that makes them smaller",
+        SHIP,
+    ),
+    Def::new(
+        "net.adaptive_budget",
+        Kind::Bool,
+        "false",
+        "Whether each connection's snapshot budget grows while entities wait for room and \
+         shrinks when it falls behind; off, every snapshot has 1,100 bytes",
+        SHIP,
+    ),
+    Def::new(
+        "net.parallel_snapshots_from",
+        Kind::Int { min: 0, max: 1024 },
+        "8",
+        "From this many clients a server builds their snapshots on the worker pool; 0 never \
+         does. The bytes are the same either way",
+        SHIP,
+    ),
 ];
 
 /// Traces (Phase 85a).

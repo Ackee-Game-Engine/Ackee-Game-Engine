@@ -31,6 +31,7 @@
 //!   entities from, a little in the past, smoothly; [`Teleported`] marks a snap.
 
 pub mod auth;
+pub mod compress;
 pub mod config;
 pub mod fuzzing;
 pub mod ids;
@@ -39,6 +40,7 @@ pub mod interpolation;
 pub mod lag;
 pub mod prediction;
 pub mod registry;
+pub mod replay;
 pub mod replicated;
 pub mod role;
 pub mod rpc;
@@ -60,8 +62,10 @@ pub use lag::PoseHistory;
 pub use prediction::{
     MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };
-pub use registry::{ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities};
-pub use replicated::{Owner, Predict, Relevancy, Replicated, SpawnOwner};
+pub use registry::{
+    FieldCondition, ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities,
+};
+pub use replicated::{Dormant, NetGroups, Owner, Predict, Relevancy, Replicated, SpawnOwner};
 pub use role::{LocalClient, NetRole};
 pub use rpc::{RateLimiter, RpcCall, RpcDesc, RpcError, RpcKind, RpcSchema, RpcStats};
 pub use session::{
@@ -69,8 +73,8 @@ pub use session::{
     Refusal, Rejoin, SessionEvent, TICKET_TIMEOUT, token_hash,
 };
 pub use snapshot::{
-    Despawn, FieldChange, OriginStamp, ReplicatedEntity, SnapshotClient, SnapshotError,
-    SnapshotUpdate, Snapshotter, Spawn,
+    ConnectionFilter, Despawn, FieldChange, OriginStamp, ReplicatedEntity, ScaleSettings,
+    SnapshotClient, SnapshotError, SnapshotUpdate, Snapshotter, Spawn,
 };
 pub use transport::conditioned::{Conditioner, NetworkConditions, REORDER_DELAY};
 pub use transport::loopback::{LoopbackClient, LoopbackHub, LoopbackServer};

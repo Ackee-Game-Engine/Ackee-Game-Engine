@@ -2741,3 +2741,106 @@ fn assets_command_and_an_incremental_cook() {
         text(&out)
     );
 }
+
+/// Phase 88b: `ackee package --server --target linux` for a graph game, which has no module and
+/// so packages from any machine, given a Linux server (here a stand-in ELF file).
+#[test]
+fn a_graph_games_linux_server_packages_with_its_container_unit_and_fleet() {
+    let dir = scratch("linux_server");
+    let out = ackee(&["new", "arena_graph", "--lang", "graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("arena_graph");
+    std::fs::write(
+        project.join("level.ron"),
+        "(entities: [(name: Some(\"Spinner\"), components: [(type: \"Rotator\")])])",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[game]\nscene = \"level.ron\"\n"),
+    )
+    .unwrap();
+    // An x86-64 Linux executable's header, then the bytes a server built with audio has.
+    let mut elf = vec![0u8; 64];
+    elf[..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2;
+    elf[5] = 1;
+    elf[18] = 62;
+    elf.extend_from_slice(b"\0libasound.so.2\0");
+    let server = dir.join("ackee_server_linux");
+    std::fs::write(&server, &elf).unwrap();
+
+    let package = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["package", "arena_graph", "--server", "--target", "linux"])
+            .args(extra)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    // Without --server, with a module, or with a Windows program it refuses.
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["package", "arena_graph", "--target", "linux"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("add --server"),
+        "{}",
+        text(&out)
+    );
+    let windows = dir.join("not_linux.exe");
+    std::fs::write(
+        &windows,
+        b"MZ\x90\x00 a Windows program and some more bytes",
+    )
+    .unwrap();
+    let out = package(&["--server-exe", windows.to_str().unwrap()]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("not an x86-64 Linux binary"),
+        "{}",
+        text(&out)
+    );
+
+    let out = package(&[
+        "--server-exe",
+        server.to_str().unwrap(),
+        "--build-id",
+        "arena-1",
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let package_dir = project.join("dist/arena_graph_server_linux");
+    for file in [
+        "arena_graph_server",
+        "arena_graph.ackpak",
+        "server.toml",
+        "Dockerfile",
+        ".dockerignore",
+        "arena_graph-server.service",
+        "agones/fleet.yaml",
+        "README-server.txt",
+        "THIRD-PARTY-NOTICES.txt",
+        "graphs/arena_graph/Rotator.graph.ron",
+    ] {
+        assert!(package_dir.join(file).is_file(), "missing {file}");
+    }
+    assert_eq!(
+        std::fs::read(package_dir.join("arena_graph_server")).unwrap(),
+        elf
+    );
+    let config = std::fs::read_to_string(package_dir.join("server.toml")).unwrap();
+    assert!(config.contains("listen = \"0.0.0.0:7777\""), "{config}");
+    assert!(config.contains("status = \"0.0.0.0:7778\""), "{config}");
+    assert!(config.contains("build_id = \"arena-1\""), "{config}");
+    let dockerfile = std::fs::read_to_string(package_dir.join("Dockerfile")).unwrap();
+    assert!(
+        dockerfile.contains("libasound2"),
+        "the server links ALSA: {dockerfile}"
+    );
+    assert!(dockerfile.contains("arena_graph-server:arena-1"));
+    // Packaging again over the package replaces it.
+    let out = package(&["--server-exe", server.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+}

@@ -302,29 +302,116 @@ pub fn package_layered(
     std::fs::write(&notices, NOTICES)
         .map_err(|e| format!("cannot write `{}`: {e}", notices.display()))?;
 
-    let window = &project.manifest.window;
-    let config = LauncherConfig {
-        game: LauncherGame {
-            name: name.clone(),
+    let packs = chunks
+        .iter()
+        .map(|chunk| {
+            chunk
+                .file_name()
+                .expect("a file")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let config = launcher_config(
+        project,
+        GameParts {
             modules,
             linked,
             graphs,
-            pack: Some(pack_file_name(project)),
-            packs: chunks
-                .iter()
-                .map(|chunk| {
-                    chunk
-                        .file_name()
-                        .expect("a file")
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect(),
+            packs,
             scene: scene_name,
             input: input_name,
+            build_id: layering.build_id.clone(),
+        },
+    );
+    let config_path = out.join(LAUNCHER_FILE);
+    std::fs::write(&config_path, config.to_toml())
+        .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
+    let patch = layering
+        .patch
+        .as_deref()
+        .map(|old| write_patch(project, &config, out, old))
+        .transpose()?;
+
+    Ok(Packaged {
+        dir: out.to_owned(),
+        executable,
+        pack,
+        report,
+        dxc,
+        dlss,
+        steam,
+        steam_missing,
+        agility,
+        symbols,
+        chunks,
+        patch,
+        icon,
+    })
+}
+
+/// Prepares `out` and cooks the project's content into it (Phase 88b's Linux server shares
+/// this with [`package_layered`]): the pack, and the scene's and input map's names in it.
+pub(crate) fn prepare_and_cook(
+    project: &Project,
+    out: &Path,
+) -> Result<(PathBuf, String, Option<String>), String> {
+    let files = game_files(project)?;
+    let scene = relative_to(&files.scene, &files.root).expect("the scene is in its directory");
+    let input = files
+        .input
+        .as_deref()
+        .map(|input| {
+            relative_to(input, &files.root).ok_or_else(|| {
+                format!(
+                    "the input map `{}` must be in the scene's directory `{}` to be packaged",
+                    input.display(),
+                    files.root.display()
+                )
+            })
+        })
+        .transpose()?;
+    prepare_output(out)?;
+    let pack = out.join(pack_file_name(project));
+    cook_to_file(&cook_options(project, &files), &pack)?;
+    Ok((pack, scene, input))
+}
+
+/// Writes the licences of what a package contains that is not Ackee's own.
+pub(crate) fn write_notices(out: &Path) -> Result<(), String> {
+    let notices = out.join(NOTICES_FILE);
+    std::fs::write(&notices, NOTICES)
+        .map_err(|e| format!("cannot write `{}`: {e}", notices.display()))
+}
+
+/// What a package's launcher configuration says about its own files.
+pub(crate) struct GameParts {
+    pub(crate) modules: Vec<String>,
+    pub(crate) linked: Vec<String>,
+    pub(crate) graphs: Vec<ackee_project::GraphModuleSection>,
+    pub(crate) packs: Vec<String>,
+    pub(crate) scene: String,
+    pub(crate) input: Option<String>,
+    pub(crate) build_id: Option<String>,
+}
+
+/// `game.toml` for a package of `project` holding `parts`.
+pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherConfig {
+    let name = &project.manifest.project.name;
+    let window = &project.manifest.window;
+    LauncherConfig {
+        game: LauncherGame {
+            name: name.clone(),
+            modules: parts.modules,
+            linked: parts.linked,
+            graphs: parts.graphs,
+            pack: Some(pack_file_name(project)),
+            packs: parts.packs,
+            scene: parts.scene,
+            input: parts.input,
             dlss_project_id: project.manifest.project.dlss_project_id.clone(),
             crash_dsn: project.manifest.crash.dsn.clone(),
-            build_id: layering.build_id.clone(),
+            build_id: parts.build_id,
             telemetry_endpoint: project.manifest.telemetry.endpoint.clone(),
             game_asks_consent: project.manifest.privacy.prompt
                 == ackee_project::PrivacyPrompt::Game,
@@ -359,31 +446,7 @@ pub fn package_layered(
         server: None,
         platform: project.manifest.platform.clone(),
         cvars: project.manifest.cvars.clone(),
-    };
-    let config_path = out.join(LAUNCHER_FILE);
-    std::fs::write(&config_path, config.to_toml())
-        .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
-    let patch = layering
-        .patch
-        .as_deref()
-        .map(|old| write_patch(project, &config, out, old))
-        .transpose()?;
-
-    Ok(Packaged {
-        dir: out.to_owned(),
-        executable,
-        pack,
-        report,
-        dxc,
-        dlss,
-        steam,
-        steam_missing,
-        agility,
-        symbols,
-        chunks,
-        patch,
-        icon,
-    })
+    }
 }
 
 /// Writes the project's `[package] icon` into the executable on Windows (see
@@ -787,6 +850,8 @@ pub fn add_server(
         window: LauncherWindow::default(),
         server: Some(LauncherServer {
             listen: format!("0.0.0.0:{}", project.manifest.net.port),
+            status: None,
+            fleet: None,
         }),
         ..game
     };
@@ -798,7 +863,7 @@ pub fn add_server(
 
 /// Copies each graph module's `*.graph.ron` files (keeping subdirectories) to
 /// `out/graphs/<name>` and returns the launcher entries.
-fn copy_graph_modules(
+pub(crate) fn copy_graph_modules(
     project: &Project,
     out: &Path,
 ) -> Result<Vec<ackee_project::GraphModuleSection>, String> {
@@ -848,7 +913,7 @@ fn copy_graph_modules(
 fn prepare_output(out: &Path) -> Result<(), String> {
     if out.is_dir() {
         let mut entries = std::fs::read_dir(out).map_err(|e| e.to_string())?;
-        if out.join(LAUNCHER_FILE).is_file() {
+        if out.join(LAUNCHER_FILE).is_file() || out.join(SERVER_LAUNCHER_FILE).is_file() {
             std::fs::remove_dir_all(out)
                 .map_err(|e| format!("cannot clear `{}`: {e}", out.display()))?;
         } else if entries.next().is_some() {

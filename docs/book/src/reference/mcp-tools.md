@@ -2975,3 +2975,34 @@ Permission: `live`
 
 Returns: one entry per node the instance ran, oldest first.
 
+## `audio`
+
+### `audio.why_silent`
+
+Every reason a sound is not heard: culled, virtual, ducked, occluded, bus muted, out of range, filtered, too quiet.
+
+Names a sound by its handle (`12` or `#12`) or by part of its file's path (the loudest match is taken), in the game being played. The reasons come from the record the game report is made from, strongest first, each with a `code` to match on: `not_playing`, `one_shot` (started, then not followed), `no_device`, `virtual` (past its container's limit), `culled` (past the voice cap), `out_of_range`, `occluded`, `ducked`, `bus_muted`, `volume_zero`, `filtered`, `too_quiet`. `frame` asks about a past frame: the timeline records while the editor's Audio panel or the overlay's audio page is open, or from the first `audio.*` call.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sound` | string | required | A handle's number, or part of the file's path |
+| `frame` | int | optional | A past frame the debugger's timeline holds; the frame being played when left out |
+
+Returns: `heard`, `reasons` (each `code` and `message`), the `voice` it found (handle, kind, file, bus, real, heard_db, distance, occlusion, low_pass) and the `frame`.
+
+### `audio.mix`
+
+Voices real and virtual with their cost, buses with meters, snapshots and occlusion rays.
+
+What the audio debugger shows, from the game being played: each voice's heard level and cost to the audio thread, each bus's volume, ducking and meter (a device's only), the snapshots' weights and the rays from the listener. `frame` scrubs back over the timeline.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `frame` | int | optional | A past frame the debugger's timeline holds; the frame being played when left out |
+
+Returns: `frame`, `voices`, `buses`, `snapshots`, `rays`, `real`, `virtual`, `cost_ms_per_second` and `timeline` (its first and last frames).
+

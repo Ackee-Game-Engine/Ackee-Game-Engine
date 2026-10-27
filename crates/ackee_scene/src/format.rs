@@ -1422,6 +1422,26 @@ pub struct EntityDesc {
     /// [`crate::level_design::VertexPaintDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vertex_paint: Option<crate::level_design::VertexPaintDesc>,
+    /// The scene's streaming grid, HLOD, data layers and bookmarks (Phase 77, see
+    /// [`crate::far_field::WorldPartitionDesc`]): on one entity of the persistent scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_partition: Option<crate::far_field::WorldPartitionDesc>,
+    /// The grid layer a top-level entity streams in (Phase 77c): it is kept in the world only
+    /// while its cell is in range. None stays in the persistent scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_layer: Option<String>,
+    /// The data layer the entity belongs to (Phase 77d): it is in the world only while that
+    /// layer is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_layer: Option<String>,
+    /// Instanced foliage painted onto surfaces, from a file (Phase 77f, see
+    /// [`crate::foliage_paint::PaintedFoliageDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub painted_foliage: Option<crate::foliage_paint::PaintedFoliageDesc>,
+    /// A box the editor fills with painted foliage (Phase 77f, see
+    /// [`crate::foliage_paint::FoliageVolumeDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foliage_volume: Option<crate::foliage_paint::FoliageVolumeDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -6090,7 +6110,12 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         impostor,
         blockout,
         spline,
-        vertex_paint
+        vertex_paint,
+        world_partition,
+        grid_layer,
+        data_layer,
+        painted_foliage,
+        foliage_volume
     );
     for component in &instance.components {
         match merged
@@ -7566,6 +7591,11 @@ mod tests {
             blockout: Some(Default::default()),
             spline: Some(Default::default()),
             vertex_paint: Some(Default::default()),
+            world_partition: Some(Default::default()),
+            grid_layer: Some("main".into()),
+            data_layer: Some("night".into()),
+            painted_foliage: Some(Default::default()),
+            foliage_volume: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

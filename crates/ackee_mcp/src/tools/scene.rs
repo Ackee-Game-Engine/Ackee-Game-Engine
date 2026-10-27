@@ -117,6 +117,11 @@ pub const SECTIONS: &[&str] = &[
     "blockout",
     "spline",
     "vertex_paint",
+    "world_partition",
+    "grid_layer",
+    "data_layer",
+    "painted_foliage",
+    "foliage_volume",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

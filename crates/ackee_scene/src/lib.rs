@@ -8,6 +8,8 @@ pub mod added;
 pub mod ai;
 pub mod character;
 pub mod destruction;
+pub mod far_field;
+pub mod foliage_paint;
 pub mod format;
 pub mod gameplay;
 pub mod hierarchy;

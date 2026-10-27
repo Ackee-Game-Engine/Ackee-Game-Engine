@@ -164,6 +164,11 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         blockout: differs(&template.blockout, &edited.blockout),
         spline: differs(&template.spline, &edited.spline),
         vertex_paint: differs(&template.vertex_paint, &edited.vertex_paint),
+        world_partition: differs(&template.world_partition, &edited.world_partition),
+        grid_layer: differs(&template.grid_layer, &edited.grid_layer),
+        data_layer: differs(&template.data_layer, &edited.data_layer),
+        painted_foliage: differs(&template.painted_foliage, &edited.painted_foliage),
+        foliage_volume: differs(&template.foliage_volume, &edited.foliage_volume),
         components,
         // The prefab's children always come first; the instance adds any after them.
         children: edited

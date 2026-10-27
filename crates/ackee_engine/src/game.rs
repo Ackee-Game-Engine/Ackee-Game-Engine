@@ -3063,6 +3063,24 @@ pub const SCALABILITY_PREFIX: &str = "scalability.";
 ///
 /// Textures and meshes nothing uses any more are freed. Called as a scene starts loading,
 /// which is when a game's graphics preset is promised to take hold.
+/// Gives material textures the project's `[texture_groups]` (Phase 75c): each one loaded
+/// after this takes its group's size, level bias and streaming priority for the preset in
+/// force (the four `texture_quality` levels, `ultra` to `low`). A texture in no group loads
+/// exactly as it did before groups. Textures already loaded keep what they were loaded with
+/// until the next scene load under another preset reloads them.
+pub fn configure_texture_groups(
+    world: &mut World,
+    groups: &ackee_project::texture_groups::TextureGroupsSection,
+) {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let cache = world
+        .resource_mut::<RenderAssetCache>()
+        .expect("inserted above");
+    cache.texture_groups = std::sync::Arc::new(groups.clone());
+}
+
 fn refit_render_cache(world: &mut World) {
     let Some(quality) = world.resource::<Renderer>().map(|renderer| {
         let scalability = renderer.scalability();
@@ -4373,6 +4391,12 @@ struct RenderAssetCache {
     /// Two models carrying the same picture -- a kit's shared atlas exported into every piece,
     /// a level of detail beside its model -- share one GPU texture rather than one each.
     content_textures: ContentTextures,
+    /// The layouts of the UDIM sets loaded as material textures (Phase 75d), by pattern path:
+    /// what a material that uses one takes its texture transform from.
+    udim_layouts: HashMap<PathBuf, ackee_asset::udim::UdimLayout>,
+    /// The project's `[texture_groups]` (Phase 75c): what each group's material textures are
+    /// loaded under in each preset ([`configure_texture_groups`]).
+    texture_groups: std::sync::Arc<ackee_project::texture_groups::TextureGroupsSection>,
     /// The renderer's `texture_quality` and `mesh_quality` when what is cached here was
     /// loaded ([`ackee_render::Scalability`], ADR 0071). A scene loaded under others has what
     /// they decide evicted first ([`refit_render_cache`]).
@@ -6423,6 +6447,7 @@ fn build_material_desc(
             cache,
             renderer,
             &asset_root.join(file),
+            Path::new(file),
             map.color_space(authored),
         ),
         None => {
@@ -6443,6 +6468,17 @@ fn build_material_desc(
         micro_texture,
         wrinkle_texture,
     ] = maps;
+    // A material whose maps are UDIM sets (Phase 75d) reads them through their atlases, which
+    // its texture transform takes the mesh's tile coordinates to. The first set decides; a
+    // material's sets are painted on one layout.
+    let udim = scene.and_then(|m| {
+        MaterialMap::ALL
+            .iter()
+            .filter_map(|map| map.scene_file(m))
+            .filter(|file| ackee_asset::udim::is_udim(file))
+            .find_map(|file| cache.udim_layouts.get(&asset_root.join(file)))
+            .map(|layout| layout.transform())
+    });
     let with_maps = MaterialDesc {
         base_color_texture,
         normal_texture,
@@ -6454,6 +6490,7 @@ fn build_material_desc(
         region_texture,
         micro_texture,
         wrinkle_texture,
+        texture_transform: udim.unwrap_or_default(),
         ..Default::default()
     };
     match (scene, &model_material) {
@@ -6801,11 +6838,14 @@ impl MaterialMap {
 }
 
 /// Loads (once per color space) and uploads a mipmapped material texture from an image file,
-/// with its settings file applied (see [`crate::texture_settings::load_material_texture`]).
+/// with its settings file applied (see [`crate::texture_settings::load_material_texture`]),
+/// under its texture group's limits for the current preset (Phase 75c). `relative` is the
+/// file as the scene names it, relative to the asset root, which is what groups' folders are.
 fn material_file_texture(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     path: &Path,
+    relative: &Path,
     color_space: ColorSpace,
 ) -> Option<MaterialTexture> {
     let key = (path.to_owned(), color_space);
@@ -6816,9 +6856,18 @@ fn material_file_texture(
     let preloaded = cache
         .preloaded_textures
         .remove(&(path.to_owned(), color_space, downlevel));
+    let udim = ackee_asset::udim::is_udim(&relative.to_string_lossy());
     let loaded = match preloaded {
-        Some(texture) => Ok(texture),
-        None => crate::texture_settings::load_material_texture(path, color_space, downlevel),
+        Some(texture) if !udim => Ok(texture),
+        // A UDIM set is its tiles packed into one atlas (Phase 75d), and its layout is what
+        // the material's texture transform is made from.
+        _ if udim => crate::texture_settings::load_udim_texture(path, color_space, downlevel).map(
+            |(texture, layout)| {
+                cache.udim_layouts.insert(path.to_owned(), layout);
+                texture
+            },
+        ),
+        _ => crate::texture_settings::load_material_texture(path, color_space, downlevel),
     };
     match loaded {
         Ok(texture) => {
@@ -6826,7 +6875,18 @@ fn material_file_texture(
                 color_space: texture.color_space,
                 mipmaps: true,
             };
-            let handle = renderer.upload_texture_data(&texture.data, options);
+            let group = crate::texture_settings::group_limits(
+                &cache.texture_groups,
+                relative,
+                texture.group.as_deref(),
+                renderer.scalability().texture_quality,
+            );
+            let handle = match group {
+                Some(limits) => {
+                    renderer.upload_texture_data_in_group(&texture.data, options, limits)
+                }
+                None => renderer.upload_texture_data(&texture.data, options),
+            };
             cache.watch(path);
             // A settings file written or changed later reloads the texture too.
             cache.watch(&TextureSettings::path_for(path));

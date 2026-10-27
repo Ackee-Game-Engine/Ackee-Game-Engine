@@ -149,6 +149,7 @@ fn cook_options(project: &Project, files: &GameFiles) -> CookOptions {
         scene: Some(files.scene.clone()),
         input: files.input.clone(),
         compress_textures: project.manifest.cook.compress_textures,
+        small_textures: project.manifest.cook.small_textures,
         quantize_meshes: project.manifest.cook.quantize_meshes,
         compress_animations: project.manifest.cook.compress_animations,
         cache: Some(cook_cache(project)),
@@ -461,6 +462,7 @@ pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherCo
         server: None,
         platform: project.manifest.platform.clone(),
         cvars: project.manifest.cvars.clone(),
+        texture_groups: project.manifest.texture_groups.clone(),
     }
 }
 

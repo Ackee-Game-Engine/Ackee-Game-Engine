@@ -271,6 +271,22 @@ fn material_transform(uv: vec2<f32>) -> vec2<f32> {
     ) + material.transform.zw;
 }
 
+// A UV gradient under the transform: its scale and rotation without the offset (Phase 75d).
+// A map the transform shrinks -- an atlas, a UDIM set's tiles -- is sampled at the level its
+// own texels are on screen at, not the level the untransformed UVs would pick.
+fn material_transform_gradient(g: vec2<f32>) -> vec2<f32> {
+    if !material_has(LAYER_TRANSFORM) {
+        return g;
+    }
+    let scaled = g * material.transform.xy;
+    let sin_r = material.transform_extra.x;
+    let cos_r = material.transform_extra.y;
+    return vec2<f32>(
+        cos_r * scaled.x + sin_r * scaled.y,
+        -sin_r * scaled.x + cos_r * scaled.y,
+    );
+}
+
 // The UV set a map is sampled with, transformed.
 fn map_uv(map: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     return material_transform(select(uv, uv1, (material.maps.y & map) != 0u));
@@ -321,8 +337,12 @@ fn material_map(
         map_texture,
         material_sampler,
         map_uv(map, uv, uv1),
-        material_bias_gradient(select(material_uv_ddx, material_uv1_ddx, second)),
-        material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)),
+        material_transform_gradient(
+            material_bias_gradient(select(material_uv_ddx, material_uv1_ddx, second)),
+        ),
+        material_transform_gradient(
+            material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)),
+        ),
     );
 }
 
@@ -348,8 +368,12 @@ fn texture_feedback_map(index: u32, dims: vec2<u32>, scale: f32) {
     let top = i32(stream & 31u);
     let second = (material.maps.y & (1u << index)) != 0u;
     let size = vec2<f32>(dims) * scale;
-    let ddx = material_bias_gradient(select(material_uv_ddx, material_uv1_ddx, second)) * size;
-    let ddy = material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)) * size;
+    let ddx = material_transform_gradient(
+        material_bias_gradient(select(material_uv_ddx, material_uv1_ddx, second)),
+    ) * size;
+    let ddy = material_transform_gradient(
+        material_bias_gradient(select(material_uv_ddy, material_uv1_ddy, second)),
+    ) * size;
     let major = max(length(ddx), length(ddy));
     let minor = max(min(length(ddx), length(ddy)), 1e-8);
     let taps = clamp(ceil(major / minor - 0.05), 1.0, 16.0);

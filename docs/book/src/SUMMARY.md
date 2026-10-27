@@ -20,6 +20,7 @@
 - [Tints, fades and ghosts](appearance.md)
 - [Graphics presets](scalability.md)
 - [Texture streaming](texture-streaming.md)
+- [Textures and meshes for small cards](small-cards.md)
 - [Upscaling and frame generation](upscaling.md)
 - [GPU-driven rendering](gpu-driven.md)
 - [Virtual geometry](virtual-geometry.md)

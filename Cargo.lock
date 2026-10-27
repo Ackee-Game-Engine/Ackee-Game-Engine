@@ -472,6 +472,7 @@ dependencies = [
  "ackee_bake",
  "ackee_geometry",
  "ackee_gpu_jobs",
+ "ackee_physics",
  "ackee_project",
  "ackee_scene",
  "basis_transcoder",

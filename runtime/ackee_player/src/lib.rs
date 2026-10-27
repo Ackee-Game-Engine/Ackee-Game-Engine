@@ -97,6 +97,8 @@ struct Args {
     stream_over_kb: Option<u32>,
     /// `[audio]`'s buses, ducking, snapshots and master dynamics (Phase 40a).
     audio_mix: ackee_project::AudioSection,
+    /// `[texture_groups]`: material textures' sizes and priorities per preset (Phase 75c).
+    texture_groups: ackee_project::texture_groups::TextureGroupsSection,
     /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
     /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
@@ -396,6 +398,7 @@ fn parse_args() -> Result<Args, String> {
                 args.save_version = manifest.game.as_ref().map_or(0, |g| g.save_version);
                 args.stream_over_kb = manifest.audio.stream_over_kb;
                 args.audio_mix = manifest.audio.clone();
+                args.texture_groups = manifest.texture_groups.clone();
                 args.cvars_section = Some(manifest.cvars);
             }
             "--connect" => args.connect = Some(value("--connect")?),
@@ -510,6 +513,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.save_version = config.game.save_version;
     args.stream_over_kb = config.game.stream_over_kb;
     args.audio_mix = config.game.audio.clone();
+    args.texture_groups = config.texture_groups.clone();
     if args.ui.is_none() {
         args.ui = Some(config.ui.clone());
     }
@@ -1407,6 +1411,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 Some(&services_save_dir),
             );
             ackee_engine::audio::set_stream_over_kb(app.world_mut(), args.stream_over_kb);
+            ackee_engine::game::configure_texture_groups(app.world_mut(), &args.texture_groups);
             if let Err(error) = ackee_engine::audio::configure_mix(app.world_mut(), &args.audio_mix)
             {
                 ackee_engine::core::log::error!(%error, "the project's [audio] mix is not used");

@@ -139,6 +139,9 @@ pub struct CookOptions {
     /// their loudness measured and written into the file and the report. `None` (the default)
     /// packs sounds as authored.
     pub audio_encode: Option<ackee_audio::encode::EncodeSettings>,
+    /// `[cook] small_textures` (Phase 75a): material textures left to `Auto` are cooked as
+    /// `Small` -- BC4, BC1 or what `Auto` gives -- instead. Off by default.
+    pub small_textures: bool,
 }
 
 impl Default for CookOptions {
@@ -161,6 +164,7 @@ impl Default for CookOptions {
             registry_index: None,
             validation: ackee_project::AssetsSection::default(),
             audio_encode: None,
+            small_textures: false,
         }
     }
 }
@@ -644,11 +648,31 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let entities = referenced_entities(options, &names);
     let usages = texture_usages(&entities, &names, root);
     let atlases = sprite_atlases(root, &names, &entities)?;
+    // UDIM sets materials name (Phase 75d): cooked below as one atlas each, so their tiles are
+    // not cooked on their own.
+    let udims: Vec<(String, TextureUsage)> = {
+        let mut sets: Vec<_> = usages
+            .iter()
+            .filter(|(name, _)| ackee_asset::udim::is_udim(name))
+            .map(|(name, usage)| (name.clone(), *usage))
+            .collect();
+        sets.sort_by(|a, b| a.0.cmp(&b.0));
+        sets
+    };
+    let udim_tiles: HashSet<String> = udims
+        .iter()
+        .flat_map(|(pattern, _)| {
+            (ackee_asset::udim::FIRST_TILE..=ackee_asset::udim::LAST_TILE).map(move |tile| {
+                ackee_asset::udim::tile_path(Path::new(pattern), tile)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        })
+        .collect();
+    files.retain(|(name, _)| !udim_tiles.contains(name));
     // A packed image is drawn from its page; one a material samples is cooked as well.
     files.retain(|(name, _)| {
-        let sampled = usages
-            .get(name)
-            .is_some_and(|usage| usage.color || usage.normal || usage.data);
+        let sampled = usages.get(name).is_some_and(|usage| usage.is_material());
         let packed = atlases.index.sprites.contains_key(name) && !sampled;
         if packed {
             report
@@ -756,6 +780,22 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         pack.add(ackee_2d::atlas::INDEX_NAME, data, true)
             .map_err(|e| format!("cannot add `{}`: {e}", ackee_2d::atlas::INDEX_NAME))?;
     }
+    for (pattern, usage) in &udims {
+        for entry in cook_udim(options, root, pattern, *usage)? {
+            report.files.push(CookedFile {
+                name: entry.name.clone(),
+                kind: entry.kind,
+                source_size: entry.source_size,
+                cooked_size: entry.data.len() as u64,
+                meshlets: 0,
+                meshlet_triangles: 0,
+                clusters: 0,
+                dag_levels: 0,
+            });
+            pack.add(&entry.name, entry.data, entry.compress)
+                .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
+        }
+    }
     report.warnings.extend(untranslated(root));
     // What each asset cooked to, for the size map (73c), kept in the index for the editor.
     for (source, bytes, video) in measured {
@@ -770,6 +810,81 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         }
     }
     Ok((pack, report))
+}
+
+/// Whether the model `name`'s settings file asks for smaller vertices (Phase 75e).
+fn compact_vertices(root: &Path, name: &str) -> Result<bool, String> {
+    let path = root.join(format!(
+        "{name}{}",
+        ackee_scene::format::MODEL_SETTINGS_SUFFIX
+    ));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(ModelSettings::parse(&text, &path)
+            .map_err(|e| e.to_string())?
+            .compact_vertices),
+        Err(_) => Ok(false),
+    }
+}
+
+/// A UDIM set's atlas and layout (Phase 75d): its tiles packed as [`ackee_asset::udim::pack`]
+/// lays them out, cooked as one material texture under the pattern's own name with the
+/// pattern's settings file applied, and the layout beside it, which the engine reads to make
+/// the material's texture transform.
+fn cook_udim(
+    options: &CookOptions,
+    root: &Path,
+    pattern: &str,
+    usage: TextureUsage,
+) -> Result<Vec<CookedEntry>, String> {
+    use ackee_asset::udim;
+    let pattern_path = root.join(pattern);
+    let tiles = udim::find_tiles(&pattern_path, Path::is_file);
+    if tiles.is_empty() {
+        return Err(format!(
+            "`{pattern}` is a UDIM set, but no tile of it (`{}` onwards) is in the asset \
+             directory",
+            udim::tile_path(Path::new(pattern), udim::FIRST_TILE).display()
+        ));
+    }
+    let mut source_size = 0;
+    let mut images = Vec::new();
+    for tile in tiles {
+        let path = udim::tile_path(&pattern_path, tile);
+        let bytes = std::fs::read(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        source_size += bytes.len() as u64;
+        let image = ackee_asset::SourceImage::decode(&path, &bytes)
+            .map_err(|e| format!("`{}`: {e}", path.display()))?;
+        images.push((tile, image));
+    }
+    let (atlas, layout) = udim::pack(&images).map_err(|e| format!("`{pattern}`: {e}"))?;
+    let settings = TextureSettings::load_for(&pattern_path).map_err(|e| e.to_string())?;
+    let texture = CookedTexture::cook_source(
+        &atlas,
+        usage,
+        &crate::texture_settings::processing(&settings),
+        options.compress_textures,
+    );
+    let layout_name = udim::layout_name(pattern);
+    Ok(vec![
+        CookedEntry {
+            name: pattern.to_owned(),
+            kind: CookKind::Texture,
+            source_size,
+            data: ackee_asset::cooked::encode_texture(&texture),
+            compress: true,
+            meshlets: (0, 0),
+            clusters: (0, 0),
+        },
+        CookedEntry {
+            name: layout_name,
+            kind: CookKind::Data,
+            source_size: 0,
+            data: layout.to_text().into_bytes(),
+            compress: false,
+            meshlets: (0, 0),
+            clusters: (0, 0),
+        },
+    ])
 }
 
 /// The cook settings every file's cache key starts with: the cook's build, the cache format,
@@ -790,6 +905,10 @@ fn settings_key(options: &CookOptions) -> Vec<u8> {
     .number(u64::from(options.stream_min_size))
     .text(&device_key(options.tool_device))
     .flag(options.verify_gpu);
+    // Only where it is on, so a cache from before Phase 75 still hits.
+    if options.small_textures {
+        key.text("small textures");
+    }
     if let Some(encode) = &options.audio_encode {
         key.text(&format!("audio encode {encode:?}"));
     }
@@ -904,7 +1023,13 @@ impl CookContext<'_> {
                     line(reference)
                 )
             })?;
-            if !self.names.contains(&inside) {
+            // A UDIM set (Phase 75d) exists when its first tile row has a tile in it.
+            let udim_set = ackee_asset::udim::is_udim(&inside)
+                && (ackee_asset::udim::FIRST_TILE..=ackee_asset::udim::LAST_TILE).any(|tile| {
+                    let tile = ackee_asset::udim::tile_path(Path::new(&inside), tile);
+                    self.names.contains(&tile.to_string_lossy().into_owned())
+                });
+            if !self.names.contains(&inside) && !udim_set {
                 return Err(format!(
                     "`{file}` uses `{reference}`, which does not exist{}",
                     line(reference)
@@ -1070,6 +1195,13 @@ fn cook_one(
             if context.options.quantize_meshes {
                 ackee_asset::cooked::quantize_character_meshes(&mut model);
             }
+            // A model whose settings ask for smaller vertices (Phase 75e) is given the compact
+            // layout's precision here, once; every other model is left alone.
+            if compact_vertices(context.root, name)? {
+                for primitive in &mut model.primitives {
+                    ackee_asset::compact_vertex::quantize_mesh(&mut primitive.mesh);
+                }
+            }
             // And the keys a clip can be rebuilt from without anyone seeing the difference go,
             // for a project that has asked for that. Before the encode, so the pack holds the
             // reduced clips rather than the originals.
@@ -1105,10 +1237,16 @@ fn cook_one(
                     // A texture with no settings file cooks as textures always have: with the
                     // default processing and an eight-bit source, `cook_source` is `cook`.
                     let settings = TextureSettings::load_for(path).map_err(|e| e.to_string())?;
+                    let mut processing = crate::texture_settings::processing(&settings);
+                    if context.options.small_textures
+                        && processing.compression == ackee_asset::TextureCompression::Auto
+                    {
+                        processing.compression = ackee_asset::TextureCompression::Small;
+                    }
                     let (texture, _) = CookedTexture::cook_source_on(
                         &source,
                         usage,
-                        &crate::texture_settings::processing(&settings),
+                        &processing,
                         context.options.compress_textures,
                         context.options.tool_device,
                         context.options.verify_gpu,
@@ -2255,6 +2393,7 @@ fn texture_usages(
         normal,
         data,
         sprite,
+        mask: false,
     };
     let (color, normal, data, sprite) = (
         usage(true, false, false, false),
@@ -2262,6 +2401,11 @@ fn texture_usages(
         usage(false, false, true, false),
         usage(false, false, false, true),
     );
+    // A slot that reads red alone (Phase 75a): `data` to every encoding but `Small`'s.
+    let mask = TextureUsage {
+        mask: true,
+        ..Default::default()
+    };
     // Every material file, whether or not a scene names it (gameplay code may spawn prefabs
     // that do), and the inline materials.
     let mut materials: Vec<MaterialDesc> = names
@@ -2295,8 +2439,10 @@ fn texture_usages(
         add(normal_map, normal);
         add(detail_normal, normal);
         add(metallic_roughness, data);
-        add(occlusion, data);
-        add(height, data);
+        // Skin keeps its cavity in the occlusion map's green.
+        let skin = material.template == ackee_scene::format::MaterialTemplate::Skin;
+        add(occlusion, if skin { data } else { mask });
+        add(height, mask);
         // A face's three slots carry different things per template, and the encoding follows
         // what is in them rather than which slot they are in: skin's region mask is data,
         // the eye's iris in the same slot is a picture of an eye; skin's pores are a normal

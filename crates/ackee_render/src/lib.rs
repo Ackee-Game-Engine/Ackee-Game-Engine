@@ -196,7 +196,7 @@ pub use renderer::{
     WIND_REFERENCE_SPEED, WindFrame,
 };
 pub use rooms::{Portal, Room, RoomReport};
-pub use scalability::Scalability;
+pub use scalability::{Scalability, TextureGroupLimits};
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use surface_state::{

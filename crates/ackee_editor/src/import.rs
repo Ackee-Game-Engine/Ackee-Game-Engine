@@ -986,6 +986,7 @@ pub fn settings_form(ui: &mut egui::Ui, settings: &mut ImportSettings) {
                         ColliderImport::Box,
                         ColliderImport::Convex,
                         ColliderImport::Mesh,
+                        ColliderImport::Decompose,
                     ] {
                         ui.selectable_value(
                             &mut settings.collider,
@@ -1119,6 +1120,7 @@ pub fn collider_label(collider: ColliderImport) -> &'static str {
         ColliderImport::Box => "Box",
         ColliderImport::Convex => "Convex hull",
         ColliderImport::Mesh => "Triangle mesh",
+        ColliderImport::Decompose => "Convex pieces",
     }
 }
 

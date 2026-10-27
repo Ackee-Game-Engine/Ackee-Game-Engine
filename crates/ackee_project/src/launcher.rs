@@ -78,6 +78,9 @@ pub struct LauncherConfig {
     /// The project's `[cvars]` (Phase 85b); left out without any.
     #[serde(default, skip_serializing_if = "crate::CvarsSection::is_empty")]
     pub cvars: crate::CvarsSection,
+    /// The project's `[texture_groups]` (Phase 75c); left out without any.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub texture_groups: crate::texture_groups::TextureGroupsSection,
 }
 
 fn is_default_net(net: &crate::NetSection) -> bool {
@@ -369,6 +372,7 @@ mod tests {
             server: None,
             platform: Default::default(),
             cvars: Default::default(),
+            texture_groups: Default::default(),
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));

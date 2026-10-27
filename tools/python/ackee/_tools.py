@@ -93,6 +93,13 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"path": False, "source": False, "preset": False, "settings": False},
     },
+    "assets.texture_levels": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"path": True, "max_size": False},
+    },
     "assets.presets": {
         "permission": "read",
         "requires": ["read"],
@@ -1903,6 +1910,33 @@ class AssetsTools:
                 ("source", source),
                 ("preset", preset),
                 ("settings", settings),
+            ),
+        )
+
+    def texture_levels(self, path: str, *, max_size: int = UNSET) -> Any:
+        """Cooks a texture as the cook would and lists its block format and mip levels.
+
+        The texture viewer's figures (Phase 75f): the texture with its settings file applied
+        and block-compressed as `ackee cook` stores it, what each mip level is and takes,
+        and how close the top level comes to the uncompressed picture. A texture larger than
+        `max_size` (1024 when not given) is cooked from the level that fits, so a 16K map
+        answers in seconds.
+
+        Calls ``assets.texture_levels``. Needs ``read``.
+
+        Args:
+            path: The texture, under the asset root
+            max_size: The largest side to cook from, 4 to 16384; 1024 by default
+
+        Returns: the encoding, the texture's size, its total bytes, each level's size and
+        bytes, and the top level's PSNR in dB against the uncompressed cook (`null` when
+        they are the same).
+        """
+        return self._client.call(
+            "assets.texture_levels",
+            pack(
+                ("path", path),
+                ("max_size", max_size),
             ),
         )
 

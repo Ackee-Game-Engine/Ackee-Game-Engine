@@ -242,17 +242,24 @@ pub fn usage_by_name(path: &Path) -> TextureUsage {
         "_roughness",
         "_arm",
         "_orm",
-        "_ao",
-        "_ambientocclusion",
         "_metal",
         "_metalness",
         "_metallic",
+    ]) {
+        TextureUsage {
+            data: true,
+            ..Default::default()
+        }
+    } else if has(&[
+        "_ao",
+        "_ambientocclusion",
         "_disp",
         "_displacement",
         "_height",
     ]) {
+        // Read from red alone (Phase 75a), which `Small` stores as BC4.
         TextureUsage {
-            data: true,
+            mask: true,
             ..Default::default()
         }
     } else {
@@ -367,6 +374,64 @@ pub fn processed_texture(
         height: shown.height(),
         rgba8: shown.into_raw(),
     })
+}
+
+/// A texture as the cook stores it, for the texture viewer (Phase 75f): its settings applied,
+/// block-compressed as the cook would, with every mip level. A texture larger than `side`
+/// on its longer side is cooked from the level that fits, so a 16K map opens in seconds; the
+/// levels shown are then the cooked texture's from that one down.
+pub fn cooked_levels(
+    path: &Path,
+    settings: &TextureSettings,
+    usage: TextureUsage,
+    side: u32,
+) -> Result<CookedTexture, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+    let source = SourceImage::decode(path, &bytes).map_err(|e| e.to_string())?;
+    let mut processing = ackee_engine::texture_settings::processing(settings);
+    processing.max_size = Some(processing.max_size.map_or(side, |limit| limit.min(side)));
+    Ok(CookedTexture::cook_source(
+        &source,
+        usage,
+        &processing,
+        true,
+    ))
+}
+
+/// One mip level of a cooked texture as the viewer lists it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelInfo {
+    pub level: usize,
+    pub width: u32,
+    pub height: u32,
+    /// What the level takes on the GPU in its encoding.
+    pub bytes: usize,
+}
+
+/// Every level of `texture`: its size and its bytes.
+pub fn level_infos(texture: &CookedTexture) -> Vec<LevelInfo> {
+    (0..texture.levels.len())
+        .map(|level| {
+            let (width, height) = texture.level_size(level);
+            LevelInfo {
+                level,
+                width,
+                height,
+                bytes: texture.levels[level].len(),
+            }
+        })
+        .collect()
+}
+
+/// One level of a cooked texture decoded as a GPU samples it, one channel of it as
+/// [`isolate_channel`] shows it.
+pub fn level_view(
+    texture: &CookedTexture,
+    level: usize,
+    channel: Channel,
+) -> ackee_engine::asset::ImageData {
+    let level = level.min(texture.levels.len().saturating_sub(1));
+    isolate_channel(&texture.decode_level(level), channel)
 }
 
 /// One level of detail of a model, as the inspector counts it.

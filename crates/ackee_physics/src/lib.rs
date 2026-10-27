@@ -33,6 +33,7 @@
 
 mod bones;
 mod debug_draw;
+pub mod decomposition;
 pub mod floating;
 mod joints;
 mod queries;
@@ -55,6 +56,7 @@ pub use ackee_scene::format::{
 use ackee_scene::hierarchy::{Parent, set_world_transform, world_transform};
 pub use bones::{BoneBodyDesc, BoneId, BoneJointDesc, BoneJointId};
 pub use debug_draw::{PhysicsDebugLine, PhysicsDebugMode};
+pub use decomposition::{DecompositionSettings, convex_decomposition};
 pub use floating::{Floating, Swimmer, WaterQuery};
 pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PendingColliders, PointHit, ShapeHit};

@@ -159,12 +159,15 @@ fn vg_occluded(sphere: vec4<f32>, camera: vec3<f32>) -> bool {
         0.0,
         cull.pyramid.z - 1.0,
     );
-    let texels = max(vec2<f32>(cull.pyramid.xy / exp2(level)), vec2<f32>(1.0));
-    let low = vec2<i32>(clamp(least, vec2<f32>(0.0), vec2<f32>(1.0)) * texels);
-    let high = vec2<i32>(clamp(most, vec2<f32>(0.0), vec2<f32>(1.0)) * texels);
+    // The level's own size (a level is the one below halved and rounded down), with both ends
+    // clamped into it: a rectangle at the right or bottom edge must not read no texels at all.
+    let texels = vec2<f32>(textureDimensions(vg_pyramid, i32(level)));
+    let last = vec2<i32>(texels) - 1;
+    let low = min(vec2<i32>(clamp(least, vec2<f32>(0.0), vec2<f32>(1.0)) * texels), last);
+    let high = min(vec2<i32>(clamp(most, vec2<f32>(0.0), vec2<f32>(1.0)) * texels), last);
     var furthest = 0.0;
-    for (var y = low.y; y <= min(high.y, i32(texels.y) - 1); y++) {
-        for (var x = low.x; x <= min(high.x, i32(texels.x) - 1); x++) {
+    for (var y = low.y; y <= high.y; y++) {
+        for (var x = low.x; x <= high.x; x++) {
             furthest = max(
                 furthest,
                 textureLoad(vg_pyramid, vec2<i32>(x, y), i32(level)).r,

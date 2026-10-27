@@ -70,8 +70,8 @@ nothing jumps and nothing is predicted wrong. A client never moves the origin on
 
 Positions on the wire are a millimetre within ±4 km of the session's origin, as before, and sent
 whole past it, so a player 20 km from the others is still where the server says. A session
-whose origin never moves sends exactly the bytes it always did; the protocol is version 8, so
-older builds cannot join a newer server. Players far apart share one origin: the farthest from
+whose origin never moves sends exactly the bytes it always did; the protocol is version 9 (8
+brought far sessions; 9 is Phase 88's servers at scale), so older builds cannot join a newer server. Players far apart share one origin: the farthest from
 the middle of the group plays with the precision of its distance from it.
 
 ## Larger terrains

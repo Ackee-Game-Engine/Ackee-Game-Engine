@@ -56,6 +56,16 @@ pub const MAX_FRACTURE_CONNECTIONS: usize = 512;
 /// before.
 pub const SNAPSHOT_FAR: u8 = 20;
 
+/// A server's message compressed (Phase 88c): the length it unpacks to, then an LZ4 block of
+/// it ([`crate::compress`]). Sent in place of a spawn or snapshot where that is smaller and
+/// the server compresses (`net.compression`); never holds another packed message.
+pub const PACKED: u8 = 22;
+/// An anti-cheat service's message between a client and the server (Phase 88e): opaque bytes
+/// the shim on one side hands the one on the other (reliable ordered).
+pub const ANTI_CHEAT: u8 = 23;
+/// The most bytes of one anti-cheat message, after its kind.
+pub const MAX_ANTI_CHEAT_BYTES: usize = 2048;
+
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
     bytes.first().copied()
@@ -76,6 +86,7 @@ pub fn max_from_client(kind: u8) -> Option<usize> {
         // A frame number and an Opus frame of at most 400 bytes; a speaker and a flag.
         VOICE => Some(403),
         VOICE_MUTE => Some(6),
+        ANTI_CHEAT => Some(1 + MAX_ANTI_CHEAT_BYTES),
         _ => None,
     }
 }
@@ -103,6 +114,9 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         // A count, then an id, a token hash and an address for each client a server may have.
         MIGRATION => Some(3 + 24 * crate::NetConfig::MAX_CLIENTS as usize),
         FRACTURE => Some(9 + 4 * MAX_FRACTURE_CONNECTIONS),
+        // What it unpacks to is judged again, as the message it holds.
+        PACKED => Some(crate::MAX_MESSAGE_BYTES),
+        ANTI_CHEAT => Some(1 + MAX_ANTI_CHEAT_BYTES),
         _ => None,
     }
 }
@@ -127,7 +141,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_direction_and_a_limit() {
-        for kind in [HELLO, ACK, INPUT, RPC, VOICE, VOICE_MUTE] {
+        for kind in [HELLO, ACK, INPUT, RPC, VOICE, VOICE_MUTE, ANTI_CHEAT] {
             assert!(max_from_client(kind).is_some(), "clients send {kind}");
         }
         for kind in [
@@ -147,6 +161,8 @@ mod tests {
             FRACTURE,
             SNAPSHOT_FAR,
             ISSUED,
+            PACKED,
+            ANTI_CHEAT,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
@@ -166,6 +182,7 @@ mod tests {
             MIGRATION,
             FRACTURE,
             SNAPSHOT_FAR,
+            PACKED,
         ] {
             assert!(
                 max_from_client(kind).is_none(),

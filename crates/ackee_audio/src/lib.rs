@@ -3144,6 +3144,13 @@ fn audio_thread(
     music_clock: Arc<music::MusicClock>,
     levels: Arc<Levels>,
 ) {
+    // Built without the audio devices (a dedicated server, Phase 88a): no output to open.
+    if !cfg!(feature = "devices") {
+        ackee_core::log::info!("built without audio devices; sounds are silent");
+        let _ = (commands, finished, budget, music_clock);
+        let _ = ready.send(false);
+        return;
+    }
     let mut settings = AudioManagerSettings::<DefaultBackend>::default();
     settings.capacities.sub_track_capacity = VOICE_TRACKS;
     let master_reverb = settings.main_track_builder.add_effect(ReverbEffectBuilder);
@@ -3156,7 +3163,7 @@ fn audio_thread(
     let manager = match AudioManager::<DefaultBackend>::new(settings) {
         Ok(manager) => manager,
         Err(error) => {
-            ackee_core::log::warn!(%error, "no audio output device; sounds will be silent");
+            ackee_core::log::warn!(?error, "no audio output device; sounds will be silent");
             let _ = ready.send(false);
             return;
         }

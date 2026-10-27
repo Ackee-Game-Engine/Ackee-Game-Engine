@@ -17,6 +17,9 @@ renet2.workspace = true
 renet2_netcode = { workspace = true, optional = true }
 tracing.workspace = true
 hmac-sha256.workspace = true
+# Packet compression (Phase 88c): the LZ4 block compressor content packs already use. What the
+# network sends is decompressed by `compress.rs`'s own checked decoder, not this crate's.
+lz4_flex = { version = "0.14", default-features = false, features = ["std"] }
 
 # The web player has no operating-system random source without a JavaScript backend; it keys its
 # rejoin tokens from the standard library's hasher seed instead (see `session::TokenSource`).

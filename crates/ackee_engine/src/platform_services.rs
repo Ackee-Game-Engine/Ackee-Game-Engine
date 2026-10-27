@@ -38,6 +38,8 @@ pub use ackee_platform_services::{
     LobbyQuery, NullServices, OverlayPage, PlatformServices, RecordingServices, ScoreRange,
     Services, ServicesConfig, load as load_backend,
 };
+/// Anti-cheat services and Epic Online Services (Phase 88e).
+pub use ackee_platform_services::{anti_cheat, eos};
 
 /// Installs a backend, logging which and, for the null backend, why there is no store, and
 /// fetches the cloud saves `save_dir` lacks.

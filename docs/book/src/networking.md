@@ -448,10 +448,9 @@ time, prints who joins and leaves, and runs until it is stopped. `ackee package 
 it next to the game, with a `server.toml` that listens on the project's port (see
 [Cooking and packaging](packaging.md)); players join with `my_game --connect host:port`.
 
-Servers are insecure for now: anyone who can reach the port may connect, and the handshake
-admits only builds of the same game (the same replication, input and RPC schemas). Clients
-connect under a random id. Connect tokens, which `ackee_net` already supports, need a
-matchmaking or login service to hand them out, and the executables don't use them yet.
+The handshake admits only builds of the same game (the same replication, input and RPC
+schemas), and a server reachable from a network takes only clients with a connect token (see
+[Who may join](#who-may-join)).
 
 From engine code the same two calls do it, after the level has loaded:
 
@@ -461,6 +460,84 @@ use ackee_engine::netplay::{host_udp, join_udp};
 let address = host_udp(world, "0.0.0.0:7777".parse()?, NetRole::DedicatedServer)?;
 let client_id = join_udp(world, "192.168.1.20:7777".parse()?)?;
 ```
+
+## Dedicated servers in production
+
+*(Phase 88, [ADR 0109](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0109-dedicated-servers-and-scale.md).)*
+
+```bash
+ackee_server --config server.toml --status 0.0.0.0:7778 --fleet agones --drain-seconds 30
+ackee package my_game --server --target linux --server-exe linux/ackee_server
+```
+
+- **Status**: `--status` (or `[server] status` in `server.toml`) serves `/healthz` (the process
+  is alive), `/readyz` (it takes players: 503 while starting and draining), `/status` (state,
+  players, tick and the tick's mean, 99th-percentile and worst time over ten seconds, in ms and
+  fps, as JSON) and `/metrics` (the same for Prometheus). It only reads; keep it off the public
+  internet. `ackee_server --probe 127.0.0.1:7778` asks `/healthz` and exits 0 or 1: a
+  container's health check without `curl`.
+- **Fleets**: `--fleet agones` tells Agones' sidecar (`AGONES_SDK_HTTP_PORT`) when the server is
+  ready, that it is healthy every two seconds, its player count (a `players` label) and its
+  shutdown, and learns when it has been allocated (shown as `allocated` in `/status`).
+- **Stopping**: `SIGTERM` and `SIGINT` (and Ctrl+C or closing the console on Windows) drain the
+  server: it stops being ready, waits up to `--drain-seconds` for its players to leave, and then
+  stops as it does after `--frames`, writing its report and recording.
+- **Linux**: `ackee package --server --target linux` writes `dist/<name>_server_linux/`: the
+  server, the module, the pack, `server.toml` (the status endpoint on the port after the game's),
+  a `Dockerfile`, a systemd unit and `agones/fleet.yaml`, with a README. Windows cannot link for
+  Linux, so the server (`--server-exe`) and a Rust or C++ module (`--server-module`) are built on
+  Linux or in WSL first; a graph game packages from anywhere.
+- **No audio devices**: built on its own, `ackee_server` leaves out the engine's
+  `audio-devices` feature, so it links no audio library (no ALSA in the image).
+  `ackee_engine::AUDIO_DEVICES` says which way a build went. It still links the renderer, and
+  never opens a GPU.
+
+### Replication at scale
+
+| What | How | Default |
+|---|---|---|
+| Who gets a field | `#[property(replicated)]` fields flagged skip-owner, owner-only or initial-only (`FieldFlags::REP_*`, `ReplicationRegistry::set_condition`) | everyone |
+| Who gets an entity | `NetGroups` on it and `ServerSession::set_client_groups`; `set_connection_filter`; `set_spectator` | its relevancy |
+| Sleeping | `Dormant` on an entity: not read or compared until it wakes or `flush`es | awake |
+| Arrays | a changed array goes element by element when that is shorter | always |
+| Compression | `net.compression`: spawns and snapshots as LZ4 when that saves bytes | on |
+| Budgets | `net.adaptive_budget`: each connection's budget grows while entities wait, shrinks when it falls behind | off (1,100 bytes) |
+| Threads | `net.parallel_snapshots_from`: clients from which the snapshot pass uses the worker pool | 8 |
+
+A condition never changes a message's shape: a client that may not have a field keeps the
+type's zero (or what it first got), so the client needs to know nothing about it. The session
+protocol is 9.
+
+### Recording and replays
+
+```rust
+use ackee_engine::netplay::{self, RecordSettings};
+
+// On the server: the last ten seconds, for a killcam.
+netplay::start_recording(world, RecordSettings { window: Some(600), ..Default::default() }, "level.ron")?;
+let bytes = netplay::recording(world).unwrap().encode();
+
+// On a client world with the same level loaded:
+netplay::start_replay(world, ackee_engine::net::replay::NetRecording::decode(&bytes)?)?;
+netplay::replay_seek(world, tick)?;            // back or forward
+world.resource_mut::<netplay::NetReplay>().unwrap().speed = 0.5;
+```
+
+A recording is what a spectator would be sent: whole snapshots every keyframe interval (two
+seconds by default) and deltas between them, with every reliable message the clients got.
+Playing it makes the world a client of the recording, so a replay looks exactly as the match
+did to a client that saw everything. `ackee_server --record match.acknrep [--record-window 10]`
+records from the command line.
+
+### Anti-cheat and EOS
+
+`netplay::use_anti_cheat_server` and `use_anti_cheat_client` give a session an anti-cheat
+service (`ackee_platform_services::anti_cheat`); the engine carries its messages over the
+session and disconnects the client the service says to. Easy Anti-Cheat comes through the EOS
+shim (`ackee_eos`, built against Epic's SDK by whoever ships with it, to the table in
+`crates/ackee_platform_services/include/ackee_eos.h`), which also gives `EosServices`: sign-in,
+achievements, stats, presence, lobbies, the P2P relay and voice rooms, as a `PlatformServices`
+backend. No shim is built in this repository; `eos::fake` stands in for one in tests.
 
 ## Playing in the editor
 

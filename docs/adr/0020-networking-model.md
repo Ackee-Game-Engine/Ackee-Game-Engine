@@ -118,7 +118,9 @@ authority. That leaves the well-trodden server-authoritative model with client p
   the history; the caller's own body, the simulation and other queries stay in the present.
   Engine code and input-driven shots use `raycast_as_seen_by` with the tick of the command
   being simulated. The message changes raised the protocol version to 2 (since then 3 with
-  the input changes above and 4 with the terrain hash, ADR 0028; `PROTOCOL_VERSION` in
+  the input changes above, 4 with the terrain hash, ADR 0028, 8 with far sessions and
+  credentials, ADRs 0092 and 0096, and 9 with Phase 88's servers at scale, ADR 0109;
+  `PROTOCOL_VERSION` in
   `ackee_net::session`).
 
 ## Consequences

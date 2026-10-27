@@ -50,9 +50,9 @@ serde_json.workspace = true
 winit.workspace = true
 
 # The microphone, for voice chat (`voice_chat.rs`, Phase 61c). Already in the build through
-# kira.
+# kira; left out with the `audio-devices` feature (Phase 88a).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-cpal = "0.18.2"
+cpal = { version = "0.18.2", optional = true }
 # Screen readers (`screen_reader.rs`, Phase 59e): the game's UI text and captions as an
 # AccessKit tree for Narrator, NVDA or VoiceOver. The 0.24 line is egui's, so the editor's
 # screen reader (egui-winit's `accesskit`) shares it.
@@ -65,8 +65,14 @@ accesskit_winit = "0.32"
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Devices_Display", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [features]
+default = ["audio-devices"]
 # Cross-platform deterministic physics (see ackee_physics).
 deterministic = ["ackee_physics/deterministic"]
+# The machine's speakers and microphone (Phase 88a). A dedicated server leaves them out
+# (`ackee_server` depends on the engine without default features), so it links no audio library
+# and runs in a container without one; sounds and voice are silent, as `audio_output: false`
+# already made them.
+audio-devices = ["ackee_audio/devices", "dep:cpal"]
 
 [lints]
 workspace = true

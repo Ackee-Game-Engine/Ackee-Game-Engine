@@ -40,7 +40,10 @@ use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEv
 /// quantized range sent whole; a session that never leaves the range sends the bytes 6 did)
 /// and Phase 69c's credentials (a hello carries one, and a server may answer one with a
 /// token, [`crate::wire::ISSUED`]). Each was built as 7 on its own branch; together they are 8.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// 9: Phase 88's servers at scale (a changed array may come element by element, packed
+/// messages, [`crate::wire::PACKED`], and anti-cheat messages, [`crate::wire::ANTI_CHEAT`]); a
+/// session that replicates no arrays and does not compress sends the bytes 8 did.
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// How long a server waits for the store to check a client's auth ticket.
 pub const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
@@ -314,6 +317,20 @@ impl Handshake {
         (reader.u8()? == HELLO).then_some(())?;
         reader.u32()
     }
+}
+
+/// The welcome a server would send `client_id` joining at `tick` (Phase 88d): what a
+/// [`crate::replay::ReplayTransport`] answers a client's hello with.
+pub fn replay_welcome(client_id: u64, tick: u64, tick_rate: u32, snapshot_rate: u32) -> Vec<u8> {
+    Handshake::Welcome {
+        client_id,
+        tick,
+        tick_rate,
+        snapshot_rate,
+        token: 0,
+        rejoined_from: 0,
+    }
+    .encode()
 }
 
 /// Valid handshake messages of every kind, for [`crate::fuzzing`].

@@ -117,6 +117,41 @@ impl Replicated {
     }
 }
 
+/// The replication groups an entity is in (Phase 88c), as a mask of up to 64 groups the game
+/// names. A grouped entity goes only to clients that see one of its groups
+/// ([`Snapshotter::set_groups`](crate::Snapshotter::set_groups)) and to its owner: a team's
+/// markers to the team, a room's contents to whoever is in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NetGroups(pub u64);
+
+impl Component for NetGroups {}
+
+impl NetGroups {
+    /// The mask with group `index` (0 to 63) set.
+    pub const fn group(index: u32) -> u64 {
+        1u64 << (index & 63)
+    }
+}
+
+/// A replicated entity that has gone to sleep (Phase 88c): the server stops reading its
+/// values, and clients keep what they were last sent until it wakes (the component is removed)
+/// or is flushed ([`Dormant::flush`]), which sends its values as they are then and sleeps
+/// again. For the many things in a level that rarely change: doors, pickups, props at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Dormant {
+    /// Counts flushes; each one is a new set of frozen values.
+    pub epoch: u32,
+}
+
+impl Component for Dormant {}
+
+impl Dormant {
+    /// Sends the entity's values as they are now, then sleeps again.
+    pub fn flush(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

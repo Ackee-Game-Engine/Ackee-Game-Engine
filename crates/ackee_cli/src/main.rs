@@ -17,6 +17,8 @@
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
 //!               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+//! ackee package [project-dir] --server --target linux [--server-exe path]
+//!               [--server-module lib.so] [--out dir] [--build-id ID]
 //! ackee token new-key <file>
 //! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -37,6 +39,7 @@ mod package;
 mod parity;
 mod paths;
 mod perf;
+mod server_package;
 mod static_player;
 mod steampipe;
 mod strings;
@@ -190,6 +193,13 @@ USAGE:
         [platform] steam_app_id; [steam] depot_id and branch); every package's game.toml is
         stamped with a build id crash reports carry. --upload-symbols sends the build's PDBs to
         [crash] symbols_url (symbols_org, symbols_project) with SENTRY_AUTH_TOKEN.
+    ackee package [project-dir] --server --target linux [--server-exe path]
+                  [--server-module lib.so] [--out dir] [--build-id ID]
+        The dedicated server alone for Linux (Phase 88b): the server, the module, the pack,
+        server.toml with a status endpoint, a Dockerfile, a systemd unit and an Agones fleet.
+        The server and a Rust or C++ module come built for x86_64-unknown-linux-gnu (on Linux
+        or in WSL); a graph game packages from anywhere. Default output:
+        <project>/dist/<name>_server_linux/
     ackee token new-key <file>
     ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
         Connect tokens (Phase 69c): a backend's key a server takes with --token-key, and a token
@@ -1364,8 +1374,18 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             "--steam-preview",
             "--upload-symbols",
         ],
-        &["--out", "--patch", "--build-id"],
+        &[
+            "--out",
+            "--patch",
+            "--build-id",
+            "--target",
+            "--server-exe",
+            "--server-module",
+        ],
     )?;
+    if let Some(target) = parsed.value("--target") {
+        return package_for_target(&parsed, target);
+    }
     if parsed.has("--steam-preview") && !parsed.has("--steam") {
         return Err("--steam-preview is for --steam".into());
     }
@@ -1539,6 +1559,74 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         println!(
             "note: this is a debug build of the player; for shipping, build it with \
              `cargo build --release -p ackee_cli -p ackee_player` and package with that `ackee`"
+        );
+    }
+    Ok(())
+}
+
+/// `ackee package --server --target linux` (Phase 88b): the dedicated server alone, for Linux
+/// hosts and containers.
+fn package_for_target(parsed: &Parsed, target: &str) -> Result<(), String> {
+    if target != "linux" {
+        return Err(format!(
+            "--target takes `linux` (the host's own packages need no --target), got `{target}`"
+        ));
+    }
+    if !parsed.has("--server") {
+        return Err("--target linux packages the dedicated server: add --server".into());
+    }
+    for flag in [
+        "--static",
+        "--steam",
+        "--chunk",
+        "--patch",
+        "--upload-symbols",
+    ] {
+        if parsed.has(flag) || parsed.value(flag).is_some() {
+            return Err(format!(
+                "{flag} is for a game's own package, not --target linux"
+            ));
+        }
+    }
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(parsed, &mut project)?;
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => server_package::default_out(&project),
+    };
+    let build_id = parsed
+        .value("--build-id")
+        .map_or_else(|| steampipe::new_build_id(&project), str::to_owned);
+    let built = server_package::package_linux_server(
+        &project,
+        &out,
+        &server_package::LinuxInputs {
+            server: parsed.value("--server-exe").map(PathBuf::from),
+            module: parsed.value("--server-module").map(PathBuf::from),
+            build_id: Some(build_id.clone()),
+        },
+    )?;
+    println!(
+        "packaged the Linux server {} (build {build_id})",
+        built.dir.display()
+    );
+    println!("  server  {}", built.executable.display());
+    if let Some(module) = &built.module {
+        println!("  module  {}", module.display());
+    }
+    println!("  content {}", built.pack.display());
+    println!(
+        "  image   {}: docker build -t {}-server:{build_id} {}",
+        built.dockerfile.display(),
+        project.manifest.project.name,
+        built.dir.display()
+    );
+    println!("  systemd {}", built.unit.display());
+    println!("  agones  {}", built.fleet.display());
+    if built.needs_alsa {
+        println!(
+            "note: this server links ALSA (built with audio devices), so its image installs \
+             libasound2; a server built with `--no-default-features` needs none"
         );
     }
     Ok(())

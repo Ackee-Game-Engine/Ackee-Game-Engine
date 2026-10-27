@@ -129,6 +129,10 @@ fn server_route(
     let result = encode(&session.rpcs, world, id, component, function, args, None);
     let route = match result {
         Ok((bytes, desc_channel)) => {
+            // Multicasts are what a spectator would hear (Phase 88d).
+            if kind == RpcKind::Multicast {
+                session.record_reliable(desc_channel, &bytes);
+            }
             for peer in peers {
                 match session
                     .session

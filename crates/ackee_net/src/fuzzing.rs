@@ -242,12 +242,12 @@ impl Fixture {
         let mut snapshots = Snapshotter::new();
         snapshots.add_client(peer);
         let entities = |a: i32, text: &str| {
-            vec![ReplicatedEntity {
-                id: NetId(1),
-                position: Vec3::ZERO,
-                replicated: Replicated::default(),
-                values: vec![(0, values(a, text, other))],
-            }]
+            vec![ReplicatedEntity::new(
+                NetId(1),
+                Vec3::ZERO,
+                Replicated::default(),
+                vec![(0, values(a, text, other))],
+            )]
         };
         let first = entities(7, "first");
         snapshots.begin(&first);

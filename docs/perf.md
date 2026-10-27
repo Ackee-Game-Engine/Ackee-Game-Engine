@@ -4704,3 +4704,30 @@ builds: **1.33 ms (754 fps) at the mean**, 1.20 ms at the median, **3.14 ms (318
 percentile**, 6.50 ms at the worst, over the 600 frames after 300. A 2D game of a few dozen
 sprites and particle emitters is nowhere near any budget; its sheets are 12.1 MiB of texture
 memory loose.
+
+## Servers at scale (Phase 88c)
+
+Measured 2026-10-26 on the Ryzen 5 7600 while four other builds shared it, so these are high;
+the quiet-machine run is open. Reproduce with `cargo nextest run -p ackee_net --release --test
+scale --run-ignored only --no-capture` (the pass alone) and `cargo nextest run -p ackee_engine
+--test net_servers --run-ignored only --no-capture` (the whole tick).
+
+The snapshot pass alone (release, CPU at 100%), 2,000 entities:
+
+| Scene | Clients | Serial | On the worker pool |
+|---|---|---|---|
+| Arena: players move, 1 prop in 20 changes a tick | 64 | 8.58 ms (117 fps) | 3.66 ms (273 fps) |
+| Arena | 128 | 18.89 ms (53 fps) | 6.79 ms (147 fps) |
+| Everything changes every tick | 64 | 37.65 ms (27 fps) | 8.44 ms (119 fps) |
+| Everything changes every tick | 128 | 62.85 ms (16 fps) | 9.90 ms (101 fps) |
+
+The server's whole tick (dev profile, CPU at about 40%), thin clients over the loopback that
+acknowledge every snapshot, 1,000 props, 30 snapshots a second, 1,200 ticks:
+
+| Clients | Median | 99th percentile |
+|---|---|---|
+| 64 | 2.08 ms (481 fps) | 3.53 ms (283 fps) |
+| 128 | 3.35 ms (298 fps) | 31.8 ms (31 fps) |
+
+The roadmap asks for under 4 ms of the 16.7 ms tick: the medians are, the 128-client 99th
+percentile is not, and a release build on a quiet machine has not been measured.

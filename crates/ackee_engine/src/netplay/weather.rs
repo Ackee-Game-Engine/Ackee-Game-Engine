@@ -363,6 +363,7 @@ pub(super) fn send_if_due(world: &mut World, session: &mut ServerSession) {
         send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
         session.stats.weather_messages += 1;
     }
+    session.record_reliable(Channel::ReliableOrdered, &bytes);
     session.weather.dirty = false;
     session.weather.strikes.clear();
     session.weather.sent_tick = Some(tick);
@@ -375,15 +376,20 @@ pub(super) fn send_if_due(world: &mut World, session: &mut ServerSession) {
 /// struck, and a newcomer flashing for a bolt it never saw the build-up to is worse than
 /// missing it.
 pub(super) fn send_to_joined(world: &World, session: &mut ServerSession, joined: &[PeerId]) {
-    let Some(mut state) = full_state(world) else {
+    let Some(bytes) = joined_message(world) else {
         return;
     };
-    state.strikes.clear();
-    let bytes = encode(&state);
     for &peer in joined {
         send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
         session.stats.weather_messages += 1;
     }
+}
+
+/// The weather message a client that has just been welcomed is sent, if the world has weather.
+pub(super) fn joined_message(world: &World) -> Option<Vec<u8>> {
+    let mut state = full_state(world)?;
+    state.strikes.clear();
+    Some(encode(&state))
 }
 
 /// Client: takes the server's weather.

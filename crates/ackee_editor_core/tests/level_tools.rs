@@ -948,6 +948,7 @@ fn sequences_edit_as_undo_steps_and_scrubbing_saves_nothing() {
                 component: "Transform".into(),
                 field: "translation".into(),
                 keys: Vec::new(),
+                window: None,
             });
             Ok(())
         })
@@ -1178,4 +1179,146 @@ fn sub_levels_are_edited_together_and_saved_apart() {
     let editor = open_scene(&dir.join("world.ron"));
     assert_eq!(editor.hierarchy().len(), 7);
     assert_eq!(editor.level_of(find(&editor, "Mushroom")), Some(2));
+}
+
+/// Phase 81a and 81e: a curve track added for one channel of the floor's position, keyed from
+/// the world and by hand, edits and undoes as steps of the file and scrubs through its curve;
+/// a sub-sequence's track shows in a scrub of its parent; captions, shots and fades go on the
+/// timeline, move and undo.
+#[test]
+fn cinematics_edit_as_undo_steps_and_scrub_through_curves_and_sub_sequences() {
+    use ackee_editor_core::sequencer::{Moment, SequenceScrub, add_caption, add_shot, move_moment};
+    use ackee_engine::scene::format::{CaptionKey, ShotDesc, SubSequenceKey};
+    let dir = scratch("cinematics");
+    let mut editor = open(&dir);
+    let folder = dir.join("demo_assets");
+    let path = editor.new_sequence_file(&folder).unwrap();
+    let floor = find(&editor, "Floor");
+    let target = editor.sequence_path(floor).unwrap();
+    let start = editor.world().get::<Transform>(floor).unwrap().translation;
+
+    // A channel that does not fit the field is refused; the y of the position is not.
+    assert!(
+        editor
+            .add_curve_track(&path, &target, "Transform", "translation", Some(7))
+            .is_err()
+    );
+    editor
+        .add_curve_track(&path, &target, "Transform", "translation", Some(1))
+        .unwrap();
+    editor.key_curve_from_world(&path, 0, 0.0).unwrap();
+    let desc = editor
+        .edit_sequence(&path, "Key Curve", |desc| {
+            desc.curves[0].curve.set_key(2.0, start.y + 4.0);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(desc.curves[0].curve.keys.len(), 2);
+    assert_eq!(desc.curves[0].curve.keys[0].value, start.y);
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.load_sequence_file(&path).unwrap().curves[0]
+            .curve
+            .keys
+            .len(),
+        1
+    );
+    editor.redo().unwrap();
+    let desc = editor.load_sequence_file(&path).unwrap();
+
+    // Scrubbed half way, the floor is where the curve says, x and z its own.
+    let mut scrub = SequenceScrub::default();
+    editor.scrub_sequence(&mut scrub, &desc, 1.0);
+    let shown = editor.world().get::<Transform>(floor).unwrap().translation;
+    let want = desc.curves[0].curve.evaluate(1.0);
+    assert_eq!(shown.y, want);
+    assert_eq!((shown.x, shown.z), (start.x, start.z));
+    editor.end_scrub(&mut scrub);
+    assert_eq!(
+        editor.world().get::<Transform>(floor).unwrap().translation,
+        start
+    );
+
+    // A parent playing that sequence from 3 s: scrubbed at 4 s, the floor is at the child's 1 s.
+    let parent = folder.join("parent.sequence.ron");
+    editor
+        .save_sequence_file(&parent, &Default::default(), "New Sequence")
+        .unwrap();
+    let child = path
+        .strip_prefix(&folder)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let parent_desc = editor
+        .edit_sequence(&parent, "Add Sub-sequence", |desc| {
+            desc.subsequences.push(SubSequenceKey {
+                time: 3.0,
+                sequence: child,
+                start: 0.0,
+                length: 0.0,
+            });
+            Ok(())
+        })
+        .unwrap();
+    editor.scrub_sequence(&mut scrub, &parent_desc, 1.0);
+    assert_eq!(
+        editor.world().get::<Transform>(floor).unwrap().translation,
+        start,
+        "before the sub-sequence, nothing of it shows"
+    );
+    editor.scrub_sequence(&mut scrub, &parent_desc, 4.0);
+    let shown = editor.world().get::<Transform>(floor).unwrap().translation;
+    assert_eq!(shown.y, want);
+    editor.end_scrub(&mut scrub);
+
+    // Captions and shots on the timeline: added in time order, dragged, undone.
+    let desc = editor
+        .edit_sequence(&path, "Add", |desc| {
+            add_shot(
+                desc,
+                ShotDesc {
+                    name: "Wide".into(),
+                    start: 0.0,
+                    end: 2.0,
+                    camera: "Camera".into(),
+                },
+            );
+            add_caption(
+                desc,
+                CaptionKey {
+                    time: 1.5,
+                    speaker: Some("Ada".into()),
+                    text: "Here.".into(),
+                    seconds: 1.0,
+                },
+            );
+            add_caption(
+                desc,
+                CaptionKey {
+                    time: 0.5,
+                    speaker: None,
+                    text: "Wind.".into(),
+                    seconds: 1.0,
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(desc.captions[0].text, "Wind.");
+    assert_eq!(desc.shot_at(1.0).unwrap().name, "Wide");
+    let desc = editor
+        .edit_sequence(&path, "Move", |desc| {
+            assert_eq!(
+                move_moment(desc, Moment::Caption(0), 2.5),
+                Some(Moment::Caption(1))
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(desc.captions[1].text, "Wind.");
+    assert_eq!(editor.history().undo_label(), Some("Move"));
+    editor.undo().unwrap();
+    let desc = editor.load_sequence_file(&path).unwrap();
+    assert_eq!(desc.captions[0].text, "Wind.");
+    assert_eq!(desc.captions[0].time, 0.5);
 }

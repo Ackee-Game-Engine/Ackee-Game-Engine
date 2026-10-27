@@ -215,6 +215,165 @@ pub fn camera_rig_ui(ui: &mut Ui, section: &mut ackee_engine::scene::gameplay::C
     ui.data_mut(|d| d.insert_temp(id, text));
 }
 
+/// The `cine_camera` section (Phase 81b): a rail's points, a crane, the look-at and focus
+/// targets by path, and the keyable numbers' starting values. A shake is written as RON.
+pub fn cine_camera_ui(ui: &mut Ui, rig: &mut ackee_engine::cine_cameras::cine::CineRigDesc) {
+    use ackee_engine::cine_cameras::cine::{CraneDesc, FocusDesc, LookAtDesc, RailDesc};
+    let mut on_rail = rig.rail.is_some();
+    ui.checkbox(&mut on_rail, "On a rail");
+    match (on_rail, rig.rail.is_some()) {
+        (true, false) => {
+            rig.rail = Some(RailDesc {
+                points: vec![[0.0, 1.6, 4.0], [4.0, 1.6, 0.0]],
+                closed: false,
+            })
+        }
+        (false, true) => rig.rail = None,
+        _ => {}
+    }
+    if let Some(rail) = &mut rig.rail {
+        let mut remove = None;
+        for (i, point) in rail.points.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Point {i}"));
+                for v in point.iter_mut() {
+                    ui.add(egui::DragValue::new(v).speed(0.05));
+                }
+                if ui.small_button("x").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove.filter(|_| rail.points.len() > 2) {
+            rail.points.remove(i);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add point").clicked() {
+                let last = rail.points.last().copied().unwrap_or([0.0; 3]);
+                rail.points.push([last[0] + 1.0, last[1], last[2]]);
+            }
+            ui.checkbox(&mut rail.closed, "Closed");
+        });
+        ui.add(egui::Slider::new(&mut rig.rail_position, 0.0..=1.0).text("Rail position"));
+    }
+    let mut on_crane = rig.crane.is_some();
+    ui.checkbox(&mut on_crane, "On a crane");
+    match (on_crane, rig.crane.is_some()) {
+        (true, false) => {
+            rig.crane = Some(CraneDesc {
+                base: [0.0; 3],
+                height: 1.5,
+                arm: 3.0,
+                yaw: 0.0,
+                lift: 0.0,
+            })
+        }
+        (false, true) => rig.crane = None,
+        _ => {}
+    }
+    if let Some(crane) = &mut rig.crane {
+        ui.horizontal(|ui| {
+            ui.label("Base");
+            for v in crane.base.iter_mut() {
+                ui.add(egui::DragValue::new(v).speed(0.05));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut crane.height)
+                    .speed(0.05)
+                    .prefix("height "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut crane.arm)
+                    .speed(0.05)
+                    .range(0.0..=100.0)
+                    .prefix("arm "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut crane.yaw)
+                    .speed(0.5)
+                    .prefix("yaw "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut crane.lift)
+                    .speed(0.5)
+                    .range(-90.0..=90.0)
+                    .prefix("lift "),
+            );
+        });
+    }
+    let target = |ui: &mut Ui, label: &str, path: &mut String, lag: &mut f32| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.add(
+                egui::TextEdit::singleline(path)
+                    .hint_text("Hero/Head")
+                    .desired_width(140.0),
+            );
+            ui.add(
+                egui::DragValue::new(lag)
+                    .speed(0.01)
+                    .range(0.0..=5.0)
+                    .prefix("lag ")
+                    .suffix(" s"),
+            );
+        });
+    };
+    let mut looks = rig.look_at.is_some();
+    ui.checkbox(&mut looks, "Looks at a target");
+    match (looks, rig.look_at.is_some()) {
+        (true, false) => rig.look_at = Some(LookAtDesc::default()),
+        (false, true) => rig.look_at = None,
+        _ => {}
+    }
+    if let Some(look) = &mut rig.look_at {
+        target(ui, "Look at", &mut look.target, &mut look.lag);
+    }
+    let mut focuses = rig.focus.is_some();
+    ui.checkbox(
+        &mut focuses,
+        "Focus follows a target (needs a physical camera)",
+    );
+    match (focuses, rig.focus.is_some()) {
+        (true, false) => rig.focus = Some(FocusDesc::default()),
+        (false, true) => rig.focus = None,
+        _ => {}
+    }
+    if let Some(focus) = &mut rig.focus {
+        target(ui, "Focus on", &mut focus.target, &mut focus.lag);
+        ui.add(
+            egui::DragValue::new(&mut focus.offset)
+                .speed(0.05)
+                .prefix("offset ")
+                .suffix(" m"),
+        );
+    }
+    let id = ui.make_persistent_id("cine shake text");
+    let mut text: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| {
+        rig.shake
+            .as_ref()
+            .and_then(|shake| ron::to_string(shake).ok())
+            .unwrap_or_default()
+    });
+    ui.label("Handheld shake (RON)");
+    let response = ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .code_editor()
+            .desired_rows(2)
+            .hint_text("(duration: 0.0, frequency: 2.0, rotation: (0.4, 0.6, 0.2))"),
+    );
+    if response.changed() {
+        if text.trim().is_empty() {
+            rig.shake = None;
+        } else if let Ok(shake) = ron::from_str(&text) {
+            rig.shake = Some(shake);
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, text));
+    ui.add(egui::Slider::new(&mut rig.shake_scale, 0.0..=4.0).text("Shake"));
+}
+
 /// The `pawn` section (Phase 87d): the player who possesses the entity as the scene comes in.
 pub fn pawn_ui(ui: &mut Ui, section: &mut ackee_engine::scene::gameplay::PawnDesc) {
     ui.horizontal(|ui| {

@@ -7,6 +7,7 @@ pub mod animation;
 pub mod assets;
 pub mod audio;
 pub mod characters;
+pub mod cinematics;
 pub mod code;
 pub mod console;
 pub mod gameplay;
@@ -64,7 +65,8 @@ pub fn add_all(
         .add(Box::new(audio::AudioTools::new(session.clone())))
         .add(Box::new(pipeline::PipelineTools::new(session.clone())))
         .add(Box::new(vcs::VcsTools::new(session.clone())))
-        .add(Box::new(animation::AnimationTools::new(session)));
+        .add(Box::new(animation::AnimationTools::new(session.clone())))
+        .add(Box::new(cinematics::CinematicsTools::new(session)));
 }
 
 use crate::toolset::ToolError;
@@ -97,6 +99,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(pipeline::TOOLS)
         .chain(vcs::TOOLS)
         .chain(animation::TOOLS)
+        .chain(cinematics::TOOLS)
         .collect()
 }
 

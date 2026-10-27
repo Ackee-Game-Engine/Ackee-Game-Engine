@@ -1479,6 +1479,34 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"tick": False, "name": False},
     },
+    "cinematics.sequence": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"path": True, "time": False},
+    },
+    "cinematics.edit": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "action": True, "kind": True, "index": False, "time": False, "seconds": False, "name": False, "camera": False, "target": False, "file": False, "text": False, "speaker": False, "to": False, "value": False},
+    },
+    "cinematics.render": {
+        "permission": "run",
+        "requires": ["run"],
+        "read_only": False,
+        "long_running": True,
+        "params": {"sequence": True, "out": True, "frames": False, "samples": False, "size": False, "fps": False, "exr": False, "passes": False, "burn_in": False, "shot": False},
+    },
+    "cinematics.record_take": {
+        "permission": "run",
+        "requires": ["run"],
+        "read_only": False,
+        "long_running": True,
+        "params": {"out": True, "replay": False, "frames": False, "targets": False},
+    },
 }
 
 
@@ -2439,7 +2467,7 @@ class SceneTools:
     def set_section(
         self,
         entity: int,
-        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint"],
+        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "cine_camera", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint"],
         *,
         value: Any = UNSET,
         merge: bool = UNSET,
@@ -6797,6 +6825,194 @@ class AnimationTools:
         """
         return self._client.call("animation.debug", pack(("tick", tick), ("name", name)))
 
+class CinematicsTools:
+    """The ``cinematics.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def sequence(self, path: str, *, time: float = UNSET) -> Any:
+        """A `*.sequence.ron` as the Sequencer shows it: its length, shots, camera cuts, curve
+        tracks, sub-sequences, fades, takes and captions.
+
+        Its length is what plays, with its sub-sequences played into it. With `time`, also
+        the shot, camera and fade at that time, as a movie render's burn-in names them.
+
+        Calls ``cinematics.sequence``. Needs ``read``.
+
+        Args:
+            path: The `*.sequence.ron`, relative to the asset root
+            time: Seconds into the sequence
+
+        Returns: `duration`, `shots` (name, start, end, camera), `cuts`, `curves` (target,
+        component, field, channel, keys), `properties`, `subsequences`, `fades`, `takes`,
+        `captions` (time, seconds, speaker, text); with `time`, `at` (shot, camera, fade).
+        """
+        return self._client.call("cinematics.sequence", pack(("path", path), ("time", time)))
+
+    def edit(
+        self,
+        path: str,
+        action: Literal["add", "move", "remove"],
+        kind: Literal["shot", "cut", "subsequence", "fade", "take", "caption", "curve_key"],
+        *,
+        index: int = UNSET,
+        time: float = UNSET,
+        seconds: float = UNSET,
+        name: str = UNSET,
+        camera: str = UNSET,
+        target: str = UNSET,
+        file: str = UNSET,
+        text: str = UNSET,
+        speaker: str = UNSET,
+        to: float = UNSET,
+        value: float = UNSET,
+    ) -> Any:
+        """Adds, moves or removes a shot, camera cut, sub-sequence, fade, take, caption or
+        curve key of a sequence, as one undo step.
+
+        `add` takes the kind's fields: a shot `name`, `time` (start), `seconds` (length) and
+        `camera`; a cut `time`, `camera` and `seconds` (blend); a sub-sequence `time` and
+        `file`; a fade `time`, `seconds` and `to`; a take `time`, `target` and `file`; a
+        caption `time`, `seconds`, `text` and `speaker`; a curve key `index` (the curve
+        track), `time` and `value`. `move` and `remove` name an entry by `kind` and `index`
+        (as `cinematics.sequence` lists them); `move` takes the new `time`.
+
+        Calls ``cinematics.edit``. Needs ``edit``.
+
+        Args:
+            path: The `*.sequence.ron`, relative to the asset root
+            action: What to do
+            kind: What it is done to
+            index: The entry, for move and remove
+            time: Seconds
+            seconds: A length, a blend or a fade
+            name: A shot's name
+            camera: A camera entity's path
+            target: A take's character, by path
+            file: A sub-sequence's or a take's file
+            text: A caption's line or string key
+            speaker: Who speaks a caption
+            to: A fade's level, 0 clear to 1
+            value: A curve key's value
+
+        Returns: `moment`: the kind and index of what was added or moved, and the sequence
+        as `cinematics.sequence` reads it.
+        """
+        return self._client.call(
+            "cinematics.edit",
+            pack(
+                ("path", path),
+                ("action", action),
+                ("kind", kind),
+                ("index", index),
+                ("time", time),
+                ("seconds", seconds),
+                ("name", name),
+                ("camera", camera),
+                ("target", target),
+                ("file", file),
+                ("text", text),
+                ("speaker", speaker),
+                ("to", to),
+                ("value", value),
+            ),
+        )
+
+    def render(
+        self,
+        sequence: str,
+        out: str,
+        *,
+        frames: int = UNSET,
+        samples: int = UNSET,
+        size: str = UNSET,
+        fps: float = UNSET,
+        exr: Literal["half", "float"] = UNSET,
+        passes: str = UNSET,
+        burn_in: bool = UNSET,
+        shot: str = UNSET,
+    ) -> Any:
+        """`ackee render --sequence`: the movie render, with EXR frames, passes and burn-ins,
+        into a folder of the project.
+
+        Each frame is accumulated from `samples` jittered sub-frames (anti-aliasing and
+        motion blur). `exr` writes OpenEXR frames (`half` or `float`) with the scene's
+        linear light, the finished frame and the `passes` asked for (depth, normals, motion,
+        id); `burn_in` draws the title, shot, lens, frame and timecode into the PNGs; `shot`
+        renders one shot. Two renders of the same sequence are the same bytes.
+
+        Calls ``cinematics.render``. Needs ``run``; streams progress and can be cancelled.
+
+        Args:
+            sequence: The `*.sequence.ron`, relative to the asset root
+            out: The folder for the frames, relative to the project
+            frames: Frames; the sequence's length
+            samples: Sub-frames a frame (default 1)
+            size: `WxH` (default 1920x1080)
+            fps: Frames a second (default 60)
+            exr: EXR precision
+            passes: `depth,normals,motion,id` or `all`, with `exr`
+            burn_in: Burn-ins on the PNGs
+            shot: Only this shot
+
+        Returns: `ok`, `files` (how many of each kind were written) and `output` (the last
+        lines, with the frame time in ms and fps).
+        """
+        return self._client.call(
+            "cinematics.render",
+            pack(
+                ("sequence", sequence),
+                ("out", out),
+                ("frames", frames),
+                ("samples", samples),
+                ("size", size),
+                ("fps", fps),
+                ("exr", exr),
+                ("passes", passes),
+                ("burn_in", burn_in),
+                ("shot", shot),
+            ),
+        )
+
+    def record_take(
+        self,
+        out: str,
+        *,
+        replay: str = UNSET,
+        frames: int = UNSET,
+        targets: list[str] = UNSET,
+    ) -> Any:
+        """Runs the game without a window (from a replay, which makes it exact) and records
+        where things went into a `*.sequence.ron` that plays it back.
+
+        Every tick, the take recorder keeps the targets' transforms (every named top-level
+        entity, or `targets`) and the active camera; the sequence keys each transform that
+        moved on every tick and cuts where the camera changed, and plays back exactly where
+        nothing else moves those entities.
+
+        Calls ``cinematics.record_take``. Needs ``run``; streams progress and can be cancelled.
+
+        Args:
+            out: The `*.sequence.ron` to write, relative to the asset root
+            replay: An input recording to replay
+            frames: Frames to run (default 600)
+            targets: The entities to record, by path
+
+        Returns: `ok`, `ticks`, `tracks` (each target and field) and `cuts`.
+        """
+        return self._client.call(
+            "cinematics.record_take",
+            pack(
+                ("out", out),
+                ("replay", replay),
+                ("frames", frames),
+                ("targets", targets),
+            ),
+        )
+
 
 class Tools:
     """Every area, as attributes: ``tools.scene``, ``tools.assets``, ..."""
@@ -6832,7 +7048,8 @@ class Tools:
         self.batch = BatchTools(client)
         self.vcs = VcsTools(client)
         self.animation = AnimationTools(client)
+        self.cinematics = CinematicsTools(client)
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation",)
+AREAS = ("project", "assets", "scene", "sky", "terrain", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "cinematics",)

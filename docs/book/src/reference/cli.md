@@ -7,11 +7,18 @@ project takes an optional project directory (default: the current directory).
 
 ```text
 ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
+                 [--template fps|third_person|top_down|survival]
+ackee new --templates
 ```
 
 Creates a project with one `Rotator` component. The default language is C++; `graph` makes a
 project with no module library, whose `Rotator` is a graph under `graphs/`. Names may use
 letters, digits and `_`.
+
+With `--template` (Phase 91a), the project is one of the four starter games instead — a
+first-person shooter, a third-person action game, a top-down arena or a co-op survival game —
+in the language asked for, with the starter pack and the template's level in `assets/`.
+`--templates` lists them. [Your first game](../first-game/index.md) walks through one.
 
 ## `ackee build`
 

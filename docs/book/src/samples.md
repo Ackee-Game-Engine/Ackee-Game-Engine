@@ -33,6 +33,29 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
+## The starter templates
+
+Four small games that [`ackee new --template`](first-game/index.md) makes projects from, each in
+C++, Rust and graphs: `samples/starter_<template>_cpp`, `_rust` and `_graph`, sharing their
+levels in `samples/starter_assets`. CI holds the three languages of each to the same report and
+the same picture, packaged too (`samples/parity.toml`).
+
+| Template | Shows |
+|---|---|
+| [`fps`](first-game/fps.md) | Mouse look, a character controller, hitscan rays, health as an attribute and damage as an effect, a magazine and a reload, a round clock, a HUD |
+| [`third_person`](first-game/third-person.md) | A `Follow` camera rig, a dodge paid for in stamina, a sword's sphere query, enemies that chase and bite, the mannequin's clips |
+| [`top_down`](first-game/top-down.md) | An `Orbit` camera rig, twin-stick aiming, projectiles moved by gameplay and found by their sensors, waves at the gates |
+| [`survival`](first-game/survival.md) | Local co-op with a second pad joining, a day and night, a fuel attribute burning down through a periodic effect, trees to chop, shades that drain the fire |
+
+### The starter pack
+
+`samples/starter_assets` is also the engine's CC0 **starter pack**, which the templates are
+dressed in and the editor's Library tab lists ([The starter pack](editor.md#the-starter-pack)):
+twelve models made in Blender from code (among them a mannequin rigged with Idle, Walk, Run,
+Attack and Hit clips), sixteen textures, fourteen sounds, sixteen materials, five particle
+effects and eight prefabs, about 1.9 MB in all, catalogued in `pack.ron`. Its `LICENSES.md` says
+how each was made; the scripts are in `tools/blender_art/starter`.
+
 ## Demo
 
 ```bash

@@ -27,6 +27,7 @@ pub mod strings;
 pub mod strings_exchange;
 pub mod texture_settings;
 pub mod ui;
+pub mod ui_layout;
 pub mod vehicle;
 pub mod volume;
 pub mod water;

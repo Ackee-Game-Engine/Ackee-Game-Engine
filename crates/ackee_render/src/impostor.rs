@@ -315,6 +315,10 @@ struct BatchUniform {
     direction: [f32; 4],
     fade: [f32; 4],
     camera: [f32; 4],
+    /// The foliage layer's wind volume window (Phase 53d): zero, no volume, since a mesh's or
+    /// a crowd's impostor does not sway. The layer layout is the foliage's, so the uniform is
+    /// its size.
+    volume: [f32; 4],
 }
 
 /// The renderer's impostor layouts and sampler (both halves make bind groups against them), and
@@ -330,6 +334,9 @@ pub(crate) struct ImpostorGpu {
     /// The frame's impostors of meshes and crowds ([`ImpostorBatch`]): each batch's camera and
     /// fade, as a foliage layer's uniform is, and one instance buffer for all of them.
     batch_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The wind volume a batch's layer group binds (the foliage layer layout's second entry,
+    /// Phase 53d): still air, since a mesh's or a crowd's impostor does not sway.
+    still_air: Option<wgpu::TextureView>,
     batch_instances: Option<wgpu::Buffer>,
 }
 
@@ -429,6 +436,7 @@ impl ImpostorGpu {
             pipelines: None,
             bake_pipelines: None,
             batch_uniforms: Vec::new(),
+            still_air: None,
             batch_instances: None,
         }
     }
@@ -1094,13 +1102,22 @@ impl ImpostorGpu {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                let still_air = self
+                    .still_air
+                    .get_or_insert_with(|| crate::wind_volume::still_air(device));
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee impostor batch"),
                     layout: &layer_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(still_air),
+                        },
+                    ],
                 });
                 self.batch_uniforms.push((buffer, group));
             }
@@ -1112,6 +1129,7 @@ impl ImpostorGpu {
                     direction: [1.0, 0.0, 0.0, 0.0],
                     fade: [start, end.max(start + 1e-3), 0.0, 0.0],
                     camera: camera.extend(1.0).to_array(),
+                    volume: [0.0; 4],
                 }),
             );
             frame.draws.push(BatchDraw {

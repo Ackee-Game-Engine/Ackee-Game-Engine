@@ -734,7 +734,7 @@ fn handles(
 }
 
 /// A ring of `radius` around `center` on the plane facing `normal`.
-fn brush(
+pub(crate) fn brush(
     painter: &egui::Painter,
     editor: &Editor,
     rect: Rect,

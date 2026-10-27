@@ -22,6 +22,7 @@ sentry_assets/level.ron 4 a16774f27c76f3c8
 sentry_assets/level_states.ron 4 5aba25bea560f4a7
 showroom_assets/level.ron 23 54a2be10fd071c3f
 terrain_assets/buggy.ron 10 0c179f8bb20ce07b
+terrain_assets/far_field.ron 6356 8c3248aa9c40844f
 terrain_assets/level.ron 120 e7ce0098a2ac873c
 villa_assets/level.ron 151 400db3cdf929b06f
 warehouse_assets/level.ron 9 c07f7f39b65c6fcc

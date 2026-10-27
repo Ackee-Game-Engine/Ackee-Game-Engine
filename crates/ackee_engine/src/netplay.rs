@@ -93,6 +93,7 @@ impl ackee_ecs::Component for RemoteBody {}
 /// simulation does not fight them. (Prediction, a later milestone, exempts what the client
 /// simulates itself.)
 mod anti_cheat;
+mod data_layers;
 mod lag;
 mod migration;
 mod ragdoll;
@@ -102,6 +103,7 @@ mod scenes;
 pub(crate) mod security;
 mod weather;
 
+pub use data_layers::PendingDataLayers;
 pub use migration::{HostAgain, HostMigration, JoinSuccessor, OLD_HOST, Successor};
 pub use security::{NetCredential, NetSecurity, issue_token, server_audience};
 
@@ -268,6 +270,8 @@ pub struct ServerSession {
     weather: weather::WeatherSync,
     /// The added scenes the clients were last told of (see the `scenes` module).
     scenes: scenes::ScenesSync,
+    /// The data layers the clients were last told of (Phase 77d, the `data_layers` module).
+    data_layers: data_layers::DataLayersSync,
     /// The seats last sent to clients for host migration (Phase 61b).
     migration_sent: Vec<migration::PlannedSeat>,
     /// After a migration: the stand-in peers holding the other clients' seats, with the id
@@ -755,6 +759,7 @@ pub fn start_server_with(
         teleport_marks: HashMap::new(),
         weather: weather::WeatherSync::default(),
         scenes: scenes::ScenesSync::default(),
+        data_layers: data_layers::DataLayersSync::default(),
         migration_sent: Vec::new(),
         adopted: HashMap::new(),
         migration: None,
@@ -1275,6 +1280,8 @@ fn server_receive(world: &mut World) {
         weather::send_to_joined(world, &mut session, &arrivals);
         // And the scenes added to the level, which it adds before anything else of them.
         scenes::send_to_joined(world, &mut session, &arrivals);
+        // And the data layers that are on (Phase 77d).
+        data_layers::send_to_joined(world, &mut session, &arrivals);
         // And what has broken (Phase 62b).
         for (id, broken) in crate::destruction::all_broken(world) {
             for bytes in crate::destruction::encode_breaks(id, &broken) {
@@ -1443,6 +1450,7 @@ fn catch_up_messages(world: &World) -> Vec<Vec<u8>> {
         .collect();
     out.extend(weather::joined_message(world));
     out.extend(scenes::joined_message(world));
+    out.extend(data_layers::joined_message(world, session.session.tick()));
     for (id, broken) in crate::destruction::all_broken(world) {
         out.extend(crate::destruction::encode_breaks(id, &broken));
     }
@@ -1725,6 +1733,8 @@ fn server_send(world: &mut World) {
     weather::send_if_due(world, &mut session);
     // The added scenes, whenever the server's list changes (Phase 43e).
     scenes::send_if_changed(world, &mut session);
+    // The data layers, whenever one is switched (Phase 77d).
+    data_layers::send_if_changed(world, &mut session);
     // What broke this step (Phase 62b).
     for (id, broke) in crate::destruction::take_unsent(world) {
         for bytes in crate::destruction::encode_breaks(id, &broke) {
@@ -1995,6 +2005,7 @@ fn client_receive(world: &mut World) {
             Some(wire::SCENES) => reliable.push(Reliable::Scenes(bytes)),
             Some(wire::FRACTURE) => reliable.push(Reliable::Fracture(bytes)),
             Some(wire::ANTI_CHEAT) => anti_cheat::client_message(world, &bytes),
+            Some(wire::DATA_LAYERS) => data_layers::receive(world, &bytes),
             Some(wire::MIGRATION) => match migration::decode_plan(&bytes) {
                 Some(plan) => {
                     migration::follow_renames(world, &mut session, &plan);
@@ -2141,6 +2152,8 @@ fn client_receive(world: &mut World) {
         apply_snapshot(world, &registry, update);
     }
     world.insert_resource(registry);
+    // The data layers the server switched by the tick this world has reached (Phase 77d).
+    data_layers::apply_due(world);
 }
 
 impl ClientSession {

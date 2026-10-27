@@ -1605,6 +1605,62 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"path": True, "name": True, "theme": False, "style": False},
     },
+    "world.cells": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"layer": False},
+    },
+    "world.build": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": True,
+        "params": {},
+    },
+    "world.region": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"from": False, "to": False},
+    },
+    "world.bookmark": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"name": True, "action": True},
+    },
+    "world.set_data_layer": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"name": True, "on": True},
+    },
+    "foliage.paint": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"file": True, "at": True, "radius": False, "strength": False, "seed": False, "types": False},
+    },
+    "foliage.erase": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"file": True, "at": True, "radius": False, "strength": False, "seed": False, "types": False},
+    },
+    "foliage.fill_volume": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"entity": True},
+    },
 }
 
 
@@ -2592,7 +2648,7 @@ class SceneTools:
     def set_section(
         self,
         entity: int,
-        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint", "procedural"],
+        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint", "procedural", "world_partition", "grid_layer", "data_layer", "painted_foliage", "foliage_volume"],
         *,
         value: Any = UNSET,
         merge: bool = UNSET,
@@ -7402,6 +7458,207 @@ class UiTools:
             ),
         )
 
+class WorldTools:
+    """The ``world.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def cells(self, *, layer: str = UNSET) -> Any:
+        """The scene's streaming cells: what each holds, its triangles and its memory.
+
+        Reads the scene's `world_partition` section and puts every top-level entity that
+        names a `grid_layer` into the cell of that layer its position falls in, as the
+        cook's partition does. Triangles and memory are those of the meshes at their finest
+        (vertex and index bytes). The World panel's minimap shows the same numbers.
+
+        Calls ``world.cells``. Needs ``read``.
+
+        Args:
+            layer: Only this grid layer's cells
+
+        Returns: `cell_size`, `layers` [{name, range}], `cells` [{layer, x, z, entities,
+        triangles, memory}] in key order, and the totals.
+        """
+        return self._client.call("world.cells", pack(("layer", layer)))
+
+    def build(self) -> Any:
+        """Writes the scene's cells, index and HLOD beside it, as the cook does.
+
+        The scene must be saved first: the partition is of the file. Writes
+        `<scene>.cells/<layer>/<x>_<z>.ron` for each cell, the HLOD of each cell of the HLOD
+        layer (a merged, simplified proxy with a baked swatch texture and the impostor
+        layer) and `index.ron`, leaving unchanged files alone. A game run from the source
+        tree then streams the cells from the disk.
+
+        Calls ``world.build``. Needs ``edit``; streams progress and can be cancelled.
+
+        Returns: `cells`, `with_hlod`, and the HLOD's triangles and impostor instances in
+        all.
+        """
+        return self._client.call("world.build", pack())
+
+    def region(self, *, from_: list[int] = UNSET, to: list[int] = UNSET) -> Any:
+        """Keeps the scene view to a rectangle of cells, or shows every cell again.
+
+        The streamed entities in cells outside `from`..`to` (inclusive, every layer) are
+        hidden in the scene view, as the outliner hides them; leaving both out shows them
+        all. The document does not change.
+
+        Calls ``world.region``. Needs ``edit``.
+
+        Args:
+            from_: The least cell, as [x, z]
+            to: The greatest cell, as [x, z]
+
+        Returns: `hidden`: how many streamed entities are hidden now.
+        """
+        return self._client.call("world.region", pack(("from", from_), ("to", to)))
+
+    def bookmark(self, name: str, action: str) -> Any:
+        """Adds a bookmark where the camera is, removes one, or moves the camera to one.
+
+        Bookmarks are kept in the scene's `world_partition` section, so they travel with the
+        scene: a name, the camera's focus and its yaw and pitch in degrees. Adding a name
+        that exists moves it.
+
+        Calls ``world.bookmark``. Needs ``edit``.
+
+        Args:
+            name: The bookmark
+            action: `add`, `remove` or `go`
+
+        Returns: `bookmarks`: every bookmark's name afterwards, and `done`.
+        """
+        return self._client.call("world.bookmark", pack(("name", name), ("action", action)))
+
+    def set_data_layer(self, name: str, on: bool) -> Any:
+        """Switches a data layer on or off: in the running game, or as the scene starts.
+
+        While playing, the layer's entities come into the running game or leave it now, as
+        the game's own `data_layer_set` would, and a networked server's clients follow on
+        the same tick. While editing, it sets whether the layer is on when the scene starts
+        (one undo step).
+
+        Calls ``world.set_data_layer``. Needs ``edit``.
+
+        Args:
+            name: The layer
+            on: On or off
+
+        Returns: `switched`: false for a layer the scene does not declare.
+        """
+        return self._client.call("world.set_data_layer", pack(("name", name), ("on", on)))
+
+class FoliageTools:
+    """The ``foliage.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def paint(
+        self,
+        file: str,
+        at: list[float],
+        *,
+        radius: float = UNSET,
+        strength: float = UNSET,
+        seed: int = UNSET,
+        types: list[str] = UNSET,
+    ) -> Any:
+        """Paints a painted foliage file's types onto the surfaces around a point.
+
+        Candidates come from a lattice fixed in the world (one per lattice cell and type,
+        the cell sized by the type's density), seeded by the cell and `seed`, so painting a
+        spot twice adds nothing. Each is dropped straight down onto whatever surface is
+        below it -- terrain or any mesh -- and kept where the type's slope, height and
+        spacing rules allow. Instances are rows of the file, not entities. One undo step.
+
+        Calls ``foliage.paint``. Needs ``edit``.
+
+        Args:
+            file: The painted foliage file (`*.painted.ron`), relative to the asset
+                directory
+            at: The dab's centre, as [x, y, z]
+            radius: Metres (8 by default)
+            strength: 0 to 1, the share of each type's density placed (1 by default)
+            seed: The lattice's seed (0 by default)
+            types: The types by name; every type when left out
+
+        Returns: `placed`, and the file's instance count by type afterwards.
+        """
+        return self._client.call(
+            "foliage.paint",
+            pack(
+                ("file", file),
+                ("at", at),
+                ("radius", radius),
+                ("strength", strength),
+                ("seed", seed),
+                ("types", types),
+            ),
+        )
+
+    def erase(
+        self,
+        file: str,
+        at: list[float],
+        *,
+        radius: float = UNSET,
+        strength: float = UNSET,
+        seed: int = UNSET,
+        types: list[str] = UNSET,
+    ) -> Any:
+        """Erases a painted foliage file's instances within a radius of a point.
+
+        Measured on the ground plane; only the named types when `types` is given. One undo
+        step.
+
+        Calls ``foliage.erase``. Needs ``edit``.
+
+        Args:
+            file: The painted foliage file (`*.painted.ron`), relative to the asset
+                directory
+            at: The dab's centre, as [x, y, z]
+            radius: Metres (8 by default)
+            strength: 0 to 1, the share of each type's density placed (1 by default)
+            seed: The lattice's seed (0 by default)
+            types: The types by name; every type when left out
+
+        Returns: `removed`, and the file's instance count by type afterwards.
+        """
+        return self._client.call(
+            "foliage.erase",
+            pack(
+                ("file", file),
+                ("at", at),
+                ("radius", radius),
+                ("strength", strength),
+                ("seed", seed),
+                ("types", types),
+            ),
+        )
+
+    def fill_volume(self, entity: int) -> Any:
+        """Scatters an entity's foliage volume afresh over every surface in its box.
+
+        What the volume placed before goes; its types (all of the file's when it names none)
+        are placed over the box with its seed and density multiplier, by the brush's rules.
+        The same volume fills to the same instances. One undo step.
+
+        Calls ``foliage.fill_volume``. Needs ``edit``.
+
+        Args:
+            entity: The volume entity's scene id
+
+        Returns: `placed`, and the file's instance count by type afterwards.
+        """
+        return self._client.call("foliage.fill_volume", pack(("entity", entity)))
+
 
 class Tools:
     """Every area, as attributes: ``tools.scene``, ``tools.assets``, ..."""
@@ -7439,7 +7696,9 @@ class Tools:
         self.vcs = VcsTools(client)
         self.animation = AnimationTools(client)
         self.ui = UiTools(client)
+        self.world = WorldTools(client)
+        self.foliage = FoliageTools(client)
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui",)
+AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui", "world", "foliage",)

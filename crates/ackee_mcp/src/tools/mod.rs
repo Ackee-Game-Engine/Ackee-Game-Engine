@@ -26,6 +26,7 @@ pub mod ui;
 pub mod vcs;
 pub mod water;
 pub mod weather_map;
+pub mod world;
 
 use serde_json::{Map, Value, json};
 
@@ -68,7 +69,8 @@ pub fn add_all(
         .add(Box::new(pipeline::PipelineTools::new(session.clone())))
         .add(Box::new(vcs::VcsTools::new(session.clone())))
         .add(Box::new(animation::AnimationTools::new(session.clone())))
-        .add(Box::new(ui::UiTools::new(session)));
+        .add(Box::new(ui::UiTools::new(session.clone())))
+        .add(Box::new(world::WorldTools::new(session)));
 }
 
 use crate::toolset::ToolError;
@@ -103,6 +105,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(vcs::TOOLS)
         .chain(animation::TOOLS)
         .chain(ui::TOOLS)
+        .chain(world::TOOLS)
         .collect()
 }
 

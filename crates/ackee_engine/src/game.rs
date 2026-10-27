@@ -256,6 +256,7 @@ pub mod labels {
     /// Update: starts the preloads gameplay asked for and moves the running ones along.
     pub const PRELOADS: &str = "preloads";
     pub const LEVEL_STREAMING: &str = "level streaming";
+    pub const WORLD_GRID: &str = "world grid";
     pub const SCENE_CHANGE: &str = "scene change";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
     pub const ENGINE_REQUESTS: &str = "engine requests";
@@ -500,6 +501,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::terrain_foliage::update_terrain_foliage)
                 .label(TERRAIN_FOLIAGE)
                 .after(TERRAIN_STREAMING)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::PreUpdate,
+            // Painted foliage (Phase 77f): made and put up again where its file or the world's
+            // origin changed.
+            system(crate::painted_foliage::update_painted_foliage)
+                .after(TERRAIN_FOLIAGE)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -948,6 +957,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // The streaming grid loads, adds and removes its cells and draws the far ones' HLOD
+            // (Phase 77): after the volumes, before the preloads it asks for move along.
+            system(crate::world_grid::update_world_grid)
+                .label(WORLD_GRID)
+                .after(SCRIPTS)
+                .after(LEVEL_STREAMING)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
             // A scene change preloads its scene and becomes a load once that is done (Phase
             // 43d): after the scripts that ask for it and draw its loading screen.
             system(crate::scene_change::update_scene_change)
@@ -962,6 +981,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .label(PRELOADS)
                 .after(SCRIPTS)
                 .after(LEVEL_STREAMING)
+                .after(WORLD_GRID)
                 .after(SCENE_CHANGE)
                 .resource_mut::<Renderer>(),
         )
@@ -2180,6 +2200,11 @@ pub fn spawn_scene(
     let scene = scene
         .resolve_prefabs(asset_root)
         .map_err(|e| e.to_string())?;
+    // Long views (Phase 77): the streaming grid holds its cells' entities back, and the data
+    // layers that are off theirs.
+    crate::data_layers::install(world, ackee_scene::far_field::partition_settings(&scene));
+    let mut scene = crate::world_grid::install(world, scene, asset_root);
+    crate::data_layers::withhold(world, &mut scene, 0);
     restore_scalability(world);
     refit_render_cache(world);
     if world.resource::<Globals>().is_none() {
@@ -3676,6 +3701,17 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     // A vehicle on its chassis (Phase 46a): the physics solves it from its next step.
     if let Some(vehicle) = &desc.vehicle {
         let _ = world.insert(entity, ackee_physics::Vehicle::new(vehicle.clone()));
+    }
+    // Painted foliage (Phase 77f), drawn once there is a renderer.
+    if let Some(painted) = &desc.painted_foliage {
+        let _ = world.insert(
+            entity,
+            crate::painted_foliage::PendingPaintedFoliage(painted.file.clone()),
+        );
+    }
+    // The data layer it belongs to (Phase 77d).
+    if let Some(layer) = &desc.data_layer {
+        let _ = world.insert(entity, crate::data_layers::DataLayerMember(layer.clone()));
     }
     if let Some(volume) = &desc.streaming_volume {
         let _ = world.insert(
@@ -5414,7 +5450,7 @@ fn particle_mesh(
 
 /// A foliage level's mesh and material: a glTF file's first primitive and its material,
 /// shared with other users of the file.
-fn foliage_lod(
+pub(crate) fn foliage_lod(
     world: &mut World,
     asset_root: &Path,
     mesh: &str,
@@ -7315,10 +7351,12 @@ pub fn capture_scene(world: &World) -> SceneFile {
                 .is_none_or(|parent| world.get::<SceneEntity>(parent).is_none())
         })
         .collect();
-    let entities: Vec<EntityDesc> = roots
+    let mut entities: Vec<EntityDesc> = roots
         .into_iter()
         .filter_map(|root| nest(world, root, &mut by_entity))
         .collect();
+    // Entities a data layer that is off holds back (Phase 77d) are the scene's all the same.
+    entities.extend(crate::data_layers::withheld_descs(world));
 
     SceneFile {
         environment: {

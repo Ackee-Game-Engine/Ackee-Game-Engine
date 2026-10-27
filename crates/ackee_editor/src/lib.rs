@@ -57,6 +57,7 @@ mod water;
 mod weather_map;
 pub mod widgets;
 mod window;
+mod world_panel;
 
 use std::time::Duration;
 

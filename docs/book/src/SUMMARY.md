@@ -37,6 +37,7 @@
 - [Animation graphs](animation-graphs.md)
 - [Sequences and montages](sequences.md)
 - [Streaming worlds](streaming.md)
+- [Long views](far-field.md)
 - [Rigs and IK](rigs-and-ik.md)
 - [Full-body IK and rig nodes](full-body-ik.md)
 - [The Animator's Desk](animators-desk.md)

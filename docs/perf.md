@@ -4831,3 +4831,30 @@ widget kit's draws after it are what they were.
 A screen of layouts is a few microseconds of a 16.7 ms (60 fps) frame: the parity layout could be
 laid out about 8,500 times a frame, Blaster's HUD about 31,000 times. Laying out again every
 frame, rather than keeping a retained tree, costs nothing worth saving.
+
+## The far field: 4 × 4 km streamed with HLOD (Phase 77)
+
+Measured 2026-10-27 on the Ryzen 5 7600 and RTX 4070 (Vulkan, Full tier, 1920 × 1080, the
+temporal filter) **while four other agents' builds held the CPU at 93–100%**, so the means and
+tails are the machine's as much as the engine's; the quiet-machine run and the lab's 6 GB card
+are open. Reproduce with `cargo run --release -p ackee_engine --example far_field_bench --
+[--whole | --no-hlod]`: it writes the partition beside `samples/terrain_assets/far_field.ron`
+(512 cells; 256 HLOD proxies of 6,000 triangles, 1.54 million in all, and 2,048 impostor
+instances; 187 s to build in release), waits for what is round the start, then flies the camera
+40 m up across the world at 60 m/s of the wall clock for 3.4 km, waiting for the GPU every frame.
+The grid's clock is let run (the camera flies by the wall clock, not the game's).
+
+| Run | Frames | Mean | Median | 95th | 99th | Worst | In the world at the end |
+|---|---|---|---|---|---|---|---|
+| Streamed with HLOD (two runs) | 3,367 / 6,424 | 16.83 / 8.82 ms (59 / 113 fps) | 7.01 / 5.86 ms (143 / 171 fps) | 67.6 / 24.7 ms (15 / 41 fps) | 140.6 / 55.6 ms (7 / 18 fps) | 360 / 170 ms | 2,593 entities, 318 impostors |
+| Streamed, no HLOD (nothing past the ranges) | 3,500 | 16.21 ms (62 fps) | 3.20 ms (313 fps) | 78.7 ms (13 fps) | 154.0 ms (6 fps) | 268 ms | 559 entities |
+| The whole world at once, no grid (two runs) | 1,533 / 4,286 | 37.01 / 13.22 ms (27 / 76 fps) | 13.48 / 8.55 ms (74 / 117 fps) | 136.9 / 40.0 ms (7 / 25 fps) | 214.1 / 74.5 ms (5 / 13 fps) | 350 / 362 ms | 6,304 entities |
+
+Read the medians: streaming with HLOD draws the whole 4 km view for 5.9–7.0 ms (143–171 fps)
+against 8.6–13.5 ms (74–117 fps) for the world held whole, and HLOD itself costs about 2.7–3.8 ms
+over streaming with nothing drawn past the ranges. The tails are frames in which cells join the
+world (their meshes uploaded on the main thread) on a CPU with no core to spare; a first,
+frame-stepped flight (2 m a frame for 1,600 frames, the grid holding its clock while cells loaded)
+put the HLOD run at 6.44 ms mean (155 fps), 5.55 ms median (180 fps) and 12.96 ms (77 fps) at
+the 99th percentile with the CPU at 73–77%. Not measured here: the Veilwood with HLOD (Fogbound's scene),
+and the 6 GB card that decides Phase 77's done-when.

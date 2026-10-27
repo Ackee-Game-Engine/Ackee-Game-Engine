@@ -634,7 +634,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor \| blockout \| spline \| vertex_paint \| procedural | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor \| blockout \| spline \| vertex_paint \| procedural \| world_partition \| grid_layer \| data_layer \| painted_foliage \| foliage_volume | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -3542,4 +3542,131 @@ Permission: `edit`
 | `style` | any | optional | The style's fields; null removes it |
 
 Returns: the style as the base and the theme now have it.
+
+## `world`
+
+### `world.cells`
+
+The scene's streaming cells: what each holds, its triangles and its memory.
+
+Reads the scene's `world_partition` section and puts every top-level entity that names a `grid_layer` into the cell of that layer its position falls in, as the cook's partition does. Triangles and memory are those of the meshes at their finest (vertex and index bytes). The World panel's minimap shows the same numbers.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `layer` | string | optional | Only this grid layer's cells |
+
+Returns: `cell_size`, `layers` [{name, range}], `cells` [{layer, x, z, entities, triangles, memory}] in key order, and the totals.
+
+### `world.build`
+
+Writes the scene's cells, index and HLOD beside it, as the cook does.
+
+The scene must be saved first: the partition is of the file. Writes `<scene>.cells/<layer>/<x>_<z>.ron` for each cell, the HLOD of each cell of the HLOD layer (a merged, simplified proxy with a baked swatch texture and the impostor layer) and `index.ron`, leaving unchanged files alone. A game run from the source tree then streams the cells from the disk.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+Takes no arguments.
+
+Returns: `cells`, `with_hlod`, and the HLOD's triangles and impostor instances in all.
+
+### `world.region`
+
+Keeps the scene view to a rectangle of cells, or shows every cell again.
+
+The streamed entities in cells outside `from`..`to` (inclusive, every layer) are hidden in the scene view, as the outliner hides them; leaving both out shows them all. The document does not change.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `from` | array<int> | optional | The least cell, as [x, z] |
+| `to` | array<int> | optional | The greatest cell, as [x, z] |
+
+Returns: `hidden`: how many streamed entities are hidden now.
+
+### `world.bookmark`
+
+Adds a bookmark where the camera is, removes one, or moves the camera to one.
+
+Bookmarks are kept in the scene's `world_partition` section, so they travel with the scene: a name, the camera's focus and its yaw and pitch in degrees. Adding a name that exists moves it.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The bookmark |
+| `action` | string | required | `add`, `remove` or `go` |
+
+Returns: `bookmarks`: every bookmark's name afterwards, and `done`.
+
+### `world.set_data_layer`
+
+Switches a data layer on or off: in the running game, or as the scene starts.
+
+While playing, the layer's entities come into the running game or leave it now, as the game's own `data_layer_set` would, and a networked server's clients follow on the same tick. While editing, it sets whether the layer is on when the scene starts (one undo step).
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The layer |
+| `on` | bool | required | On or off |
+
+Returns: `switched`: false for a layer the scene does not declare.
+
+## `foliage`
+
+### `foliage.paint`
+
+Paints a painted foliage file's types onto the surfaces around a point.
+
+Candidates come from a lattice fixed in the world (one per lattice cell and type, the cell sized by the type's density), seeded by the cell and `seed`, so painting a spot twice adds nothing. Each is dropped straight down onto whatever surface is below it -- terrain or any mesh -- and kept where the type's slope, height and spacing rules allow. Instances are rows of the file, not entities. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `file` | string | required | The painted foliage file (`*.painted.ron`), relative to the asset directory |
+| `at` | array<number> | required | The dab's centre, as [x, y, z] |
+| `radius` | number | optional | Metres (8 by default) |
+| `strength` | number | optional | 0 to 1, the share of each type's density placed (1 by default) |
+| `seed` | int | optional | The lattice's seed (0 by default) |
+| `types` | array<string> | optional | The types by name; every type when left out |
+
+Returns: `placed`, and the file's instance count by type afterwards.
+
+### `foliage.erase`
+
+Erases a painted foliage file's instances within a radius of a point.
+
+Measured on the ground plane; only the named types when `types` is given. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `file` | string | required | The painted foliage file (`*.painted.ron`), relative to the asset directory |
+| `at` | array<number> | required | The dab's centre, as [x, y, z] |
+| `radius` | number | optional | Metres (8 by default) |
+| `strength` | number | optional | 0 to 1, the share of each type's density placed (1 by default) |
+| `seed` | int | optional | The lattice's seed (0 by default) |
+| `types` | array<string> | optional | The types by name; every type when left out |
+
+Returns: `removed`, and the file's instance count by type afterwards.
+
+### `foliage.fill_volume`
+
+Scatters an entity's foliage volume afresh over every surface in its box.
+
+What the volume placed before goes; its types (all of the file's when it names none) are placed over the box with its seed and density multiplier, by the brush's rules. The same volume fills to the same instances. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The volume entity's scene id |
+
+Returns: `placed`, and the file's instance count by type afterwards.
 

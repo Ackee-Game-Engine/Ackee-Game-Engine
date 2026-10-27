@@ -80,11 +80,14 @@ pub enum Tab {
     UiDesigner,
     /// Point-graph volumes: their graphs on a canvas, live regeneration, hand edits (Phase 79c).
     Procedural,
+    /// The world by its streaming cells, bookmarks, data layers and the foliage brush
+    /// (Phase 77).
+    World,
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -114,6 +117,7 @@ impl Tab {
         Self::Animation,
         Self::UiDesigner,
         Self::Procedural,
+        Self::World,
     ];
 
     pub fn title(self) -> &'static str {
@@ -150,6 +154,7 @@ impl Tab {
             Self::LevelDesign => "Level Design",
             Self::UiDesigner => "UI Designer",
             Self::Procedural => "Procedural",
+            Self::World => "World",
         }
     }
 }
@@ -455,6 +460,8 @@ pub struct UiState {
     pub level_design: crate::level_design::LevelDesignPanel,
     /// The UI Designer's open layout and preview (Phase 82b).
     pub ui_designer: crate::ui_designer::UiDesignerPanel,
+    /// The World panel's minimap, bookmarks and foliage brush (Phase 77).
+    pub world: crate::world_panel::WorldPanel,
     /// The water tools in the viewport: dragging an outline's handles, painting flow.
     pub water: crate::water::WaterTool,
     /// The Character tab's creator session and its fields.
@@ -753,6 +760,7 @@ impl EditorApp {
                 tiles: Default::default(),
                 level_design: Default::default(),
                 ui_designer: Default::default(),
+                world: Default::default(),
                 water: Default::default(),
                 character: Default::default(),
                 model: Default::default(),
@@ -1535,6 +1543,8 @@ impl EditorApp {
                 world,
                 &[scene_camera.0.translation],
             );
+            // And painted foliage, put up again as the brush changes its file (Phase 77f).
+            ackee_engine::painted_foliage::update_painted_foliage(world);
         }
         world.insert_resource(ackee_engine::game::PhysicsDebugDraw {
             enabled: physics_debug,
@@ -3512,6 +3522,7 @@ impl TabViewer for Panels<'_> {
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
             Tab::Library => crate::library::show(ui, self.editor, self.ui),
             Tab::Pipeline => crate::pipeline::show(ui, self.editor, self.ui),
+            Tab::World => crate::world_panel::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }

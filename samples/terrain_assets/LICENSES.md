@@ -56,6 +56,15 @@ with the villa's spectral noise so every map tiles. Made for the Ackee engine; C
 | `sounds/engine.flac`, `tyres_roll.flac`, `tyres_skid.flac`, `land.flac` | The buggy's engine, tyres and landing, synthesized | `python scripts/make_vehicle_sounds.py` |
 | `models/robot.gltf` | The walker: the demo's animated robot | `cargo run -p ackee_engine --example make_demo_assets` |
 
+## Generated (Phase 77)
+
+| File | What it is | Script |
+|---|---|---|
+| `far_field.ron`, `far_field.painted.ron` | The 4 × 4 km far field: 256 cells of ground squares, the island's cliffs, rocks, boulders and lighthouses, and painted palms and bushes, streamed by the grid with HLOD | `cargo run -p ackee_engine --example make_far_field` |
+
+The partition the World panel or the far field bench writes beside it (`far_field.cells/`) is
+generated and not committed; the cook builds its own.
+
 ## Written by hand
 
 `level.ron` (the island scene; its dressing section is written by

@@ -65,6 +65,11 @@ pub const PACKED: u8 = 22;
 pub const ANTI_CHEAT: u8 = 23;
 /// The most bytes of one anti-cheat message, after its kind.
 pub const MAX_ANTI_CHEAT_BYTES: usize = 2048;
+/// The data layers that are on, and the server tick they were switched on (Phase 77d):
+/// reliable ordered, whenever the server switches one and to a client that has just joined.
+pub const DATA_LAYERS: u8 = 24;
+/// Data layers one message may name.
+pub const MAX_DATA_LAYERS: usize = 64;
 
 /// The kind of a message, if it has one.
 pub fn kind(bytes: &[u8]) -> Option<u8> {
@@ -117,6 +122,8 @@ pub fn max_from_server(kind: u8) -> Option<usize> {
         // What it unpacks to is judged again, as the message it holds.
         PACKED => Some(crate::MAX_MESSAGE_BYTES),
         ANTI_CHEAT => Some(1 + MAX_ANTI_CHEAT_BYTES),
+        // A tick and a count, then at most `MAX_DATA_LAYERS` names of at most 64 bytes.
+        DATA_LAYERS => Some(16 + 66 * MAX_DATA_LAYERS),
         _ => None,
     }
 }
@@ -163,6 +170,7 @@ mod tests {
             ISSUED,
             PACKED,
             ANTI_CHEAT,
+            DATA_LAYERS,
         ] {
             assert!(max_from_server(kind).is_some(), "servers send {kind}");
         }
@@ -183,6 +191,7 @@ mod tests {
             FRACTURE,
             SNAPSHOT_FAR,
             PACKED,
+            DATA_LAYERS,
         ] {
             assert!(
                 max_from_client(kind).is_none(),

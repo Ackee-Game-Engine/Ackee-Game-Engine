@@ -1360,8 +1360,9 @@ mod tests {
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<ImpostorUniform>(), 32);
         assert_eq!(size_of::<ImpostorInstance>() as u64, INSTANCE_SIZE);
-        // A foliage layer's uniform, which the shaders read at group 2.
-        assert_eq!(size_of::<BatchUniform>(), 64);
+        // A foliage layer's uniform, which the shaders read at group 2: 80 bytes since Phase
+        // 53d's wind volume joined it.
+        assert_eq!(size_of::<BatchUniform>(), 80);
         assert!(size_of::<BakeView>() as u64 <= BAKE_STRIDE);
     }
 

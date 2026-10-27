@@ -56,6 +56,7 @@ pub mod terrain_files;
 pub mod terrain_gpu;
 pub mod terrain_stack;
 pub mod tile_painter;
+pub mod ui_designer;
 pub mod water;
 pub mod weather_tools;
 

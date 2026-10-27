@@ -70,11 +70,14 @@ pub enum Tab {
     /// Blockouts, splines, vertex paint, the scatter brush, pivots and prefabs from the
     /// level (Phase 78).
     LevelDesign,
+    /// UI layouts (`*.ui.ron`) laid out as the game draws them, at resolutions and UI scales,
+    /// in the pseudo-locale and with gamepad navigation (Phase 82b).
+    UiDesigner,
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -100,6 +103,7 @@ impl Tab {
         Self::Problems,
         Self::FindInGraphs,
         Self::LevelDesign,
+        Self::UiDesigner,
     ];
 
     pub fn title(self) -> &'static str {
@@ -132,6 +136,7 @@ impl Tab {
             Self::FindInGraphs => "Find in Graphs",
             Self::Extension(_) => "Extension",
             Self::LevelDesign => "Level Design",
+            Self::UiDesigner => "UI Designer",
         }
     }
 }
@@ -429,6 +434,8 @@ pub struct UiState {
     pub tiles: crate::tiles::TilesPanel,
     /// The Level Design panel's tools (Phase 78); they paint and scatter in the viewport.
     pub level_design: crate::level_design::LevelDesignPanel,
+    /// The UI Designer's open layout and preview (Phase 82b).
+    pub ui_designer: crate::ui_designer::UiDesignerPanel,
     /// The water tools in the viewport: dragging an outline's handles, painting flow.
     pub water: crate::water::WaterTool,
     /// The Character tab's creator session and its fields.
@@ -723,6 +730,7 @@ impl EditorApp {
                 terrain: Default::default(),
                 tiles: Default::default(),
                 level_design: Default::default(),
+                ui_designer: Default::default(),
                 water: Default::default(),
                 character: Default::default(),
                 model: Default::default(),
@@ -3464,6 +3472,7 @@ impl TabViewer for Panels<'_> {
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Tiles => crate::tiles::panel(ui, self.editor, self.ui),
             Tab::LevelDesign => crate::level_design::panel(ui, self.editor, self.ui),
+            Tab::UiDesigner => crate::ui_designer::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),

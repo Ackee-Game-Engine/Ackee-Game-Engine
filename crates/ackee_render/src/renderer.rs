@@ -5570,6 +5570,7 @@ impl Renderer {
             })
         };
         let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
+        foliage.virtual_layers = caps.gpu_driven;
         let build_terrain = || {
             terrain.build_pipelines(
                 &device,
@@ -7975,6 +7976,8 @@ impl RenderFrame {
             self.foliage_layers.reset();
         }
         self.foliage.set_pipelines(foliage_pipelines);
+        // A layer drawn as virtual geometry is the traversal's where there is one (Phase 86d).
+        self.foliage.virtual_layers = self.caps.gpu_driven;
         self.vat.set_inputs(
             &foliage_inputs(
                 &shaders,
@@ -14354,7 +14357,7 @@ impl Renderer {
             }
         }
         let mut virtual_room_culled = Vec::new();
-        let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
+        let mut virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
             .query_ref::<(
                 Entity,
                 &Transform,
@@ -14390,6 +14393,28 @@ impl Renderer {
                 kept
             })
             .collect();
+        // Foliage layers drawn as virtual geometry (Phase 86d): their instances within reach
+        // are virtual models for the frame, after the entities', set by set in the world's
+        // order. The traversal culls them; the foliage cull leaves the layer alone.
+        if self.gpu_driven() {
+            let scalability = &settings.scalability;
+            for (_, foliage) in world
+                .query_ref::<(Entity, &crate::foliage::FoliageRenderer)>()
+                .filter(|(e, _)| !self.assets.hidden.contains(e))
+            {
+                let Some(set) = self.assets.foliage_sets.get(foliage.foliage) else {
+                    continue;
+                };
+                let instances = set.virtual_instances(
+                    view.position,
+                    |distance| scalability.cull_distance(distance),
+                    |position| scalability.keeps_foliage(position),
+                );
+                virtual_meshes.extend(instances.into_iter().map(|(model, asset, material)| {
+                    (None, model, VirtualMeshRenderer { asset, material })
+                }));
+            }
+        }
         // Mesh particles (Phase 41d): every live particle of an emitter that has a mesh, as
         // that mesh, culled by the rooms as the emitter is.
         let particle_meshes: Vec<(Mat4, MeshRenderer, crate::Appearance)> = world

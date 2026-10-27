@@ -3836,6 +3836,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                     world,
                     entity,
                     &mut foliage,
+                    asset_root,
                     |world, mesh| foliage_lod(world, asset_root, mesh),
                 );
                 let _ = world.insert(entity, foliage);
@@ -5240,6 +5241,25 @@ fn virtual_mesh(
     let handle = renderer.upload_virtual_model(&name, &header, materials, entity_slot, proxy)?;
     cache.virtual_meshes.insert(model.to_owned(), handle);
     Some(handle)
+}
+
+/// A model's cluster DAG, by its path under the game's assets, for a foliage layer drawn as
+/// virtual geometry (Phase 86d): what a `Virtual` mesh loads, through the same cache. `None`
+/// where the device cannot draw one or the model has no static triangles.
+pub(crate) fn virtual_model(
+    world: &mut World,
+    root: &Path,
+    path: &str,
+) -> Option<Handle<ackee_render::VirtualMesh>> {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world.remove_resource::<RenderAssetCache>()?;
+    let handle = world
+        .resource_mut::<Renderer>()
+        .and_then(|renderer| virtual_mesh(&mut cache, renderer, root, &root.join(path)));
+    world.insert_resource(cache);
+    handle
 }
 
 /// Builds a model's cluster DAG here and mounts it as a content pack of its own, for a model

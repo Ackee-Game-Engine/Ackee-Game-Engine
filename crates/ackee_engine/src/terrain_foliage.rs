@@ -117,6 +117,7 @@ pub(crate) fn create_foliage_renderer(
     world: &mut World,
     entity: Entity,
     foliage: &mut TerrainFoliage,
+    asset_root: &std::path::Path,
     mut load_lod: impl FnMut(&mut World, &str) -> Option<(ackee_core::Handle<GpuMesh>, Handle)>,
 ) {
     if ackee_render::is_headless(world) {
@@ -216,6 +217,15 @@ pub(crate) fn create_foliage_renderer(
             }
             _ => None,
         };
+        // Its first level as a cluster DAG, where the layer asks to be drawn as one and the
+        // device can (Phase 86d).
+        let virtual_geometry = match layer.virtual_geometry {
+            true => layer
+                .lods
+                .first()
+                .and_then(|lod| crate::game::virtual_model(world, asset_root, &lod.mesh)),
+            false => None,
+        };
         foliage.render_layers.push(Some(desc.layers.len()));
         desc.layers.push(FoliageLayerDesc {
             lods,
@@ -224,6 +234,7 @@ pub(crate) fn create_foliage_renderer(
             wind_strength: layer.wind.strength,
             wind_frequency: layer.wind.frequency,
             impostor,
+            virtual_geometry,
         });
     }
     let Some(renderer) = world.resource_mut::<Renderer>() else {

@@ -256,6 +256,11 @@ struct MeshRaster {
     raster_dithered: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     shadow_dithered: wgpu::RenderPipeline,
+    /// The material bin's (Phase 86a), for a template material: as
+    /// [`VirtualRasterer::material_raster`] and [`VirtualRasterer::material_shadow`], a mesh
+    /// workgroup a cluster. A graph material's bucket takes the vertex ones of its graph.
+    material_raster: [wgpu::RenderPipeline; 3],
+    material_shadow: wgpu::RenderPipeline,
     /// The raster and shadow pipelines behind a task stage, built the first time a frame asks
     /// for them: most devices never will, and a pipeline DXC compiles costs D3D12's cold start.
     amplified: Option<[wgpu::RenderPipeline; 2]>,
@@ -286,6 +291,9 @@ struct MeshRecipe {
     module: wgpu::ShaderModule,
     raster_layout: wgpu::PipelineLayout,
     shadow_layout: wgpu::PipelineLayout,
+    /// The same with the material's group, for the material bin.
+    material_raster_layout: wgpu::PipelineLayout,
+    material_shadow_layout: wgpu::PipelineLayout,
     depth_format: wgpu::TextureFormat,
     shadow_format: wgpu::TextureFormat,
     cache: Option<wgpu::PipelineCache>,
@@ -699,8 +707,15 @@ impl VirtualRasterer {
                 let (_, material, capacity) = bins[view as usize];
                 (material, capacity, bucket, view)
             };
+            // A material-bin draw's entry names its bin's mesh arguments in `z`, as any raster
+            // entry does, and its bucket in `w`; a resolve entry's `w` says there is only one
+            // bucket.
+            let bin = match entry < first_material_entry {
+                true => [base, capacity, which, u32::from(buckets == 1)],
+                false => [base, capacity, view * BINS + 2, which],
+            };
             let uniform = RasterUniform {
-                bin: [base, capacity, which, u32::from(buckets == 1)],
+                bin,
                 screen: [
                     screen.0 as f32,
                     screen.1 as f32,
@@ -986,6 +1001,7 @@ impl VirtualRasterer {
         let Some(group) = self.raster_group.as_ref() else {
             return;
         };
+        let mesh = self.mesh_drawing();
         for (bucket, (raster, handle)) in self.bucket_rasters.iter().zip(buckets).enumerate() {
             let drawn = match shadow {
                 true => raster.masked,
@@ -998,6 +1014,21 @@ impl VirtualRasterer {
                 continue;
             };
             let graph = graphs.get(&raster.graph).and_then(|g| g.masked.as_ref());
+            let offset = self.uniform_offset(self.material_entry(view, bucket as u32));
+            // A template's bucket through the mesh raster where the frame draws with it; a
+            // graph's through its own vertex pipelines, which are what it builds.
+            if let (Some((mesh, mesh_group)), 0) = (mesh, raster.graph) {
+                pass.set_pipeline(match (shadow, raster.masked, raster.two_sided) {
+                    (true, ..) => &mesh.material_shadow,
+                    (false, true, false) => &mesh.material_raster[0],
+                    (false, true, true) => &mesh.material_raster[1],
+                    (false, false, _) => &mesh.material_raster[2],
+                });
+                pass.set_bind_group(1, material.bind_group(), &[]);
+                pass.set_bind_group(3, mesh_group, &[offset]);
+                pass.draw_mesh_tasks_indirect(&mesh.args, mesh_args_offset(view * BINS + 2, false));
+                continue;
+            }
             let pipeline = match (shadow, raster.masked, raster.two_sided, graph) {
                 (true, _, _, Some((_, shadow))) => shadow,
                 (true, _, _, None) => &self.material_shadow,
@@ -1008,11 +1039,7 @@ impl VirtualRasterer {
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(1, material.bind_group(), &[]);
-            pass.set_bind_group(
-                3,
-                group,
-                &[self.uniform_offset(self.material_entry(view, bucket as u32))],
-            );
+            pass.set_bind_group(3, group, &[offset]);
             pass.draw_indirect(&self.draw_args, u64::from(view * BINS + 2) * 16);
         }
     }
@@ -1158,9 +1185,13 @@ impl VirtualRasterer {
             encoder.copy_buffer_to_buffer(control, material, &self.draw_args, at, 4);
         }
         if let Some((mesh, _)) = self.mesh_drawing() {
-            for (view, &(hardware, software, _)) in counters.iter().enumerate() {
+            for (view, &(hardware, software, material)) in counters.iter().enumerate() {
                 let entry = view as u32 * BINS;
-                for (bin, counter) in [(entry, hardware), (entry + 1, software)] {
+                for (bin, counter) in [
+                    (entry, hardware),
+                    (entry + 1, software),
+                    (entry + 2, material),
+                ] {
                     encoder.copy_buffer_to_buffer(
                         control,
                         counter,
@@ -1528,10 +1559,29 @@ impl MeshRaster {
             bind_group_layouts: &[None, None, None, Some(&layout)],
             immediate_size: 0,
         });
+        let material_raster_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ackee virtual mesh material raster"),
+                bind_group_layouts: &[
+                    Some(shaders.frame_layout),
+                    Some(shaders.material_layout),
+                    None,
+                    Some(&layout),
+                ],
+                immediate_size: 0,
+            });
+        let material_shadow_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ackee virtual mesh material shadow"),
+                bind_group_layouts: &[None, Some(shaders.material_layout), None, Some(&layout)],
+                immediate_size: 0,
+            });
         let recipe = MeshRecipe {
             module: module.clone(),
             raster_layout,
             shadow_layout,
+            material_raster_layout,
+            material_shadow_layout,
             depth_format: shaders.depth_format,
             shadow_format: shaders.shadow_format,
             cache: cache.cloned(),
@@ -1592,6 +1642,9 @@ impl MeshRaster {
                 "ms_vg_shadow_dithered",
                 Some("fs_vg_mesh_shadow_dithered"),
             ),
+            material_raster: [(true, false), (true, true), (false, true)]
+                .map(|(masked, two_sided)| recipe.material_pipeline(device, masked, two_sided)),
+            material_shadow: recipe.material_shadow_pipeline(device),
             amplified: None,
             recipe,
             args_pipeline,
@@ -1715,6 +1768,88 @@ impl MeshRecipe {
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &targets,
+            }),
+            multiview: None,
+            cache: self.cache.as_ref(),
+        })
+    }
+
+    /// The material bin's raster through a mesh shader: a bucket's clusters, its coverage
+    /// tested where it is cut out, both faces where it is two-sided.
+    fn material_pipeline(
+        &self,
+        device: &wgpu::Device,
+        masked: bool,
+        two_sided: bool,
+    ) -> wgpu::RenderPipeline {
+        let targets = [Some(wgpu::ColorTargetState {
+            format: VISIBILITY_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some("ackee virtual mesh material raster"),
+            layout: Some(&self.material_raster_layout),
+            task: None,
+            mesh: wgpu::MeshState {
+                module: &self.module,
+                entry_point: Some("ms_vg_raster_material"),
+                compilation_options: mesh_options(false),
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: (!two_sided).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: self.depth_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some(match masked {
+                    true => "fs_vg_mesh_raster_masked",
+                    false => "fs_vg_mesh_raster_two_sided",
+                }),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview: None,
+            cache: self.cache.as_ref(),
+        })
+    }
+
+    /// A cut-out material's cascade through a mesh shader.
+    fn material_shadow_pipeline(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some("ackee virtual mesh material shadow"),
+            layout: Some(&self.material_shadow_layout),
+            task: None,
+            mesh: wgpu::MeshState {
+                module: &self.module,
+                entry_point: Some("ms_vg_shadow_material"),
+                compilation_options: mesh_options(false),
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: self.shadow_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some("fs_vg_mesh_shadow_masked"),
+                compilation_options: Default::default(),
+                targets: &[],
             }),
             multiview: None,
             cache: self.cache.as_ref(),

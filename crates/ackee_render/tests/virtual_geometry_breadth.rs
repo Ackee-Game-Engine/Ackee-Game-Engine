@@ -374,6 +374,7 @@ fn alpha_tested_leaves_match_the_vertex_path() {
         covers > (WIDTH * HEIGHT / 20) as usize,
         "the leaves cover {covers} pixels: nothing to compare"
     );
+    let mut first: Option<ImageData> = None;
     for raster in rasters(&renderer) {
         set_raster(&mut renderer, raster);
         let clusters = settle(
@@ -412,6 +413,15 @@ fn alpha_tested_leaves_match_the_vertex_path() {
             (0.98..1.02).contains(&ratio),
             "{raster:?}: the clusters cover {covers_too} pixels, the vertex path {covers}"
         );
+        // The material bin through mesh shaders draws the vertex raster's bits, as the opaque
+        // bins do (ADR 0036's amendment).
+        match &first {
+            None => first = Some(clusters),
+            Some(vertex) => assert!(
+                vertex.rgba8 == clusters.rgba8,
+                "{raster:?}: the material bin's frame is not the vertex raster's"
+            ),
+        }
     }
 }
 
@@ -1084,4 +1094,93 @@ fn the_one_pass_compute_rasterizer_draws_what_the_two_passes_draw() {
             "{raster:?}: the compute rasterizer and the hardware one differ by {mean:.3} levels"
         );
     }
+}
+
+/// A foliage layer drawn as virtual geometry (Phase 86d) draws its instances as the same
+/// virtual models placed by hand would be drawn, frame for frame, and nothing of its levels or
+/// its impostor: the traversal has the layer, and the foliage cull leaves it alone.
+#[test]
+fn a_foliage_layer_drawn_as_virtual_geometry_is_its_instances_as_virtual_models() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let mesh = canopy();
+    let desc = leaf_material(&mut renderer);
+    let leaf = renderer.create_material(desc);
+    let asset = upload(
+        &mut renderer,
+        "foliage_layer",
+        &[Part {
+            mesh: mesh.clone(),
+            material: 0,
+        }],
+        Vec::new(),
+        None,
+    );
+    let level = vertex_mesh(&mut renderer, &mesh);
+    let instances: Vec<ackee_render::FoliageInstanceDesc> = (0..12)
+        .map(|i| ackee_render::FoliageInstanceDesc {
+            position: Vec3::new((i % 4) as f32 * 2.2 - 3.3, 0.0, -((i / 4) as f32) * 2.5),
+            rotation: Quat::from_rotation_y(i as f32 * 0.9),
+            scale: 0.8 + (i % 3) as f32 * 0.2,
+        })
+        .collect();
+    let foliage = renderer.create_foliage(&ackee_render::FoliageDesc {
+        layers: vec![ackee_render::FoliageLayerDesc {
+            lods: vec![ackee_render::FoliageLodDesc {
+                mesh: level,
+                material: leaf,
+                distance: 100.0,
+            }],
+            cull_distance: 100.0,
+            shadows: true,
+            wind_strength: 0.0,
+            wind_frequency: 0.0,
+            impostor: None,
+            virtual_geometry: Some(asset),
+        }],
+    });
+    renderer.set_foliage_patch(foliage, 0, 0, &instances);
+    let eye = Vec3::new(0.0, 2.0, 5.0);
+    let target = Vec3::new(0.0, 0.0, -2.0);
+    let mut layer_world = scene(&[], eye, target, true);
+    layer_world.spawn_bundle((
+        Transform::default(),
+        ackee_render::FoliageRenderer { foliage },
+    ));
+    let by_hand: Vec<(Transform, Model)> = instances
+        .iter()
+        .map(|i| {
+            (
+                Transform {
+                    translation: i.position,
+                    rotation: i.rotation,
+                    scale: Vec3::splat(i.scale),
+                },
+                Model::Virtual(asset, leaf),
+            )
+        })
+        .collect();
+    let hand_world = scene(&by_hand, eye, target, true);
+    let from_layer = settle(&mut renderer, &layer_world);
+    let layer_stats = renderer.stats();
+    let from_hand = settle(&mut renderer, &hand_world);
+    save("foliage_layer_virtual", &from_layer);
+    save("foliage_by_hand_virtual", &from_hand);
+    assert_eq!(
+        layer_stats.vg_instances, 12,
+        "the layer's instances were not offered"
+    );
+    assert_eq!(
+        layer_stats.foliage_instances, 0,
+        "the foliage cull drew the virtual layer too"
+    );
+    let (mean, share) = compare(&from_layer, &from_hand, 0);
+    assert!(
+        from_layer.rgba8 == from_hand.rgba8,
+        "the layer's frame differs from the same virtual models placed by hand ({mean:.4} \
+         levels, {:.3}% of pixels)",
+        share * 100.0
+    );
 }

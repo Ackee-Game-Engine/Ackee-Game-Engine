@@ -516,7 +516,7 @@ fn vg_material_vertex(vertex: u32, slot: u32, view_proj: mat4x4<f32>, phase: f32
     let triangle = vertex / 3u;
     // This pass draws one bucket's clusters of the bin.
     if triangle >= cluster.triangle_count
-        || vg_bucket(instance, material_slot) != vg_raster.bin.z {
+        || vg_bucket(instance, material_slot) != vg_raster.bin.w {
         return vg_material_degenerate();
     }
     let base = vg_page_base(cluster);
@@ -557,36 +557,12 @@ fn vs_vg_shadow_material(
     return vg_material_vertex(vertex, slot, vg_raster.view_proj, 0.0);
 }
 
-// Whether a cut-out material covers this point: its alpha (or a graph's opacity mask) against
-// its cutoff, as the vertex path's masked passes test it.
 fn vg_material_covers(in: RasterMaterialOut) -> bool {
-    material_screen_gradients(in.uv, in.uv1);
-#ifdef MATERIAL_GRAPH
-    // The point as a depth pass knows it: no normal and no eye, so those read straight up and
-    // head on, as a graph's shadow does (shadow.wgsl).
-    let up = vec3<f32>(0.0, 1.0, 0.0);
-    let coverage = graph_opacity_mask(gm_context(
-        in.clip_position,
-        in.world_position,
-        up,
-        in.uv,
-        in.uv1,
-        up,
-        vec3<f32>(0.0, 0.0, 1.0),
-        in.world_position + up,
-        0.0,
-        vec2<f32>(1.0),
-    ));
-    return coverage >= material.alpha.x;
-#else
-    return material_albedo(in.uv, in.uv1).a >= material.alpha.x;
-#endif
+    return vg_covers(in.clip_position, in.world_position, in.uv, in.uv1);
 }
 
-// Whether an appearance override's dither keeps this cell.
 fn vg_material_dither_keeps(in: RasterMaterialOut) -> bool {
-    return in.coverage.x <= 0.0
-        || coverage_keeps(ordered_dither(in.clip_position.xy), 1.0, in.coverage, 0.0);
+    return vg_dither_keeps(in.clip_position, in.coverage);
 }
 
 @fragment

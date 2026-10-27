@@ -330,6 +330,7 @@ pub fn package_layered(
         net: project.manifest.net.clone(),
         ui: project.manifest.ui.clone(),
         debug: project.manifest.debug.clone(),
+        render: project.manifest.render,
         server: None,
         platform: project.manifest.platform.clone(),
     };

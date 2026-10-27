@@ -11,11 +11,17 @@ use std::process::Command;
 use ackee_project::Project;
 use ackee_project::parity::{GRAPH, GRAPHICS_ENV, ParitySample, ParityTable};
 
-/// Gives a run the row's graphics settings, or makes sure it has none.
-fn graphics(command: &mut Command, sample: &ParitySample) {
+/// Gives a run the row's graphics settings, or makes sure it has none; and the pipeline the
+/// table is run in (`--pipeline`, ADR 0069), or none, which is the project's.
+fn graphics(command: &mut Command, sample: &ParitySample, pipeline: Option<&str>) {
     match sample.graphics_env() {
         Some(settings) => command.env(GRAPHICS_ENV, settings),
         None => command.env_remove(GRAPHICS_ENV),
+    };
+    let variable = ackee_engine::render::deferred::PIPELINE_ENV;
+    match pipeline {
+        Some(name) => command.env(variable, name),
+        None => command.env_remove(variable),
     };
 }
 
@@ -24,6 +30,8 @@ pub struct Options {
     pub out: PathBuf,
     /// Only these samples (all when empty).
     pub only: Vec<String>,
+    /// The pipeline every run draws with (`--pipeline`): `None` for each project's own.
+    pub pipeline: Option<String>,
 }
 
 /// Runs the table and returns a line per check; fails if any check failed.
@@ -46,6 +54,7 @@ pub fn run(options: &Options) -> Result<Vec<String>, String> {
         out: ackee_project::normalize(&options.out)
             .map_err(|e| format!("`{}`: {e}", options.out.display()))?,
         only: options.only.clone(),
+        pipeline: options.pipeline.clone(),
     };
     let ackee = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut lines = Vec::new();
@@ -100,7 +109,7 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
         if has_report {
             command.arg("--report").arg(file(language, "", "json"));
         }
-        graphics(&mut command, sample);
+        graphics(&mut command, sample, options.pipeline.as_deref());
         checks.push((format!("run {language}"), status(&mut command)));
     }
     let compare = |checks: &mut Vec<Check>, what: &str, a: PathBuf, b: PathBuf| {
@@ -190,7 +199,7 @@ fn check_sample(ackee: &Path, options: &Options, sample: &ParitySample) -> Vec<C
             if has_report {
                 command.arg("--report").arg(file(language, &suffix, "json"));
             }
-            graphics(&mut command, sample);
+            graphics(&mut command, sample, options.pipeline.as_deref());
             checks.push((format!("run {label} {language}"), status(&mut command)));
             compare(
                 &mut checks,

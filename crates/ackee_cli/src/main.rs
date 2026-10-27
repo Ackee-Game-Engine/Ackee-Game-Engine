@@ -444,6 +444,10 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.pipelined_rendering {
         command.arg("--no-pipelined-rendering");
     }
+    // `[render] pipeline` (ADR 0069), where the project asks for deferred.
+    if !project.manifest.render.pipeline.is_forward() {
+        command.args(["--render-pipeline", project.manifest.render.pipeline.name()]);
+    }
     let dynamic = window.dynamic_resolution;
     if dynamic.enabled {
         command.args([
@@ -1400,11 +1404,25 @@ fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> 
 }
 
 fn cmd_parity(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--samples", "--out"])?;
+    let parsed = parse(args, &[], &["--samples", "--out", "--pipeline"])?;
+    // `--pipeline deferred` (or `ACKEE_RENDER_PIPELINE`) runs every sample in that pipeline
+    // (ADR 0069); its frames are compared C++ against Rust like forward's.
+    let pipeline = parsed
+        .value("--pipeline")
+        .map(str::to_owned)
+        .or_else(|| std::env::var(ackee_engine::render::deferred::PIPELINE_ENV).ok());
+    if let Some(name) = &pipeline
+        && ackee_engine::render::RenderPipeline::named(name).is_none()
+    {
+        return Err(format!(
+            "--pipeline is `forward` or `deferred`, not `{name}`"
+        ));
+    }
     let options = parity::Options {
         samples: PathBuf::from(parsed.value("--samples").unwrap_or("samples")),
         out: PathBuf::from(parsed.value("--out").unwrap_or("target/parity")),
         only: parsed.positional.clone(),
+        pipeline,
     };
     for line in parity::run(&options)? {
         println!("{line}");

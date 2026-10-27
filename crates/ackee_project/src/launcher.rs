@@ -22,6 +22,9 @@
 //! mode = "borderless_fullscreen"   # only where not "windowed"
 //! monitor = 1               # only where the project names one
 //!
+//! [render]                 # only where the project says deferred
+//! pipeline = "deferred"
+//!
 //! [window.dynamic_resolution]   # only while on, or off with numbers of its own
 //! budget_ms = 16.6
 //! min = 0.5
@@ -52,6 +55,9 @@ pub struct LauncherConfig {
     pub game: LauncherGame,
     #[serde(default)]
     pub window: LauncherWindow,
+    /// The project's `[render]` (ADR 0069); left out while it is the default.
+    #[serde(default, skip_serializing_if = "crate::RenderSection::is_default")]
+    pub render: crate::RenderSection,
     #[serde(default, skip_serializing_if = "LauncherPhysics::is_empty")]
     pub physics: LauncherPhysics,
     /// The project's `[net]` settings; left out when they are the defaults.
@@ -345,6 +351,7 @@ mod tests {
             net: crate::NetSection::default(),
             ui: crate::UiSection::default(),
             debug: crate::DebugSection::default(),
+            render: crate::RenderSection::default(),
             server: None,
             platform: Default::default(),
         };

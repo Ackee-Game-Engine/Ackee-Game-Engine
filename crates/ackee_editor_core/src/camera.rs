@@ -90,6 +90,9 @@ pub struct EditorCamera {
     pub orthographic: bool,
     /// Multiplies how fast the camera flies (WASD with the right button held).
     pub speed: f32,
+    /// The pipeline the scene view draws with (ADR 0069), over the project's: the viewport's
+    /// Forward / Deferred toggle. `None` is the project's.
+    pub pipeline: Option<ackee_engine::render::RenderPipeline>,
 }
 
 impl Default for EditorCamera {
@@ -104,6 +107,7 @@ impl Default for EditorCamera {
             far: 2000.0,
             orthographic: false,
             speed: 1.0,
+            pipeline: None,
         }
     }
 }
@@ -177,6 +181,7 @@ impl EditorCamera {
             // The editor's camera is an orbit, not a lens: it has a field of view and
             // nothing photographic behind it.
             physical: None,
+            pipeline: self.pipeline,
         }
     }
 

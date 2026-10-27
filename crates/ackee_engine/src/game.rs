@@ -3372,6 +3372,14 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                     focus_distance: p.focus_distance,
                     exposure_compensation: p.exposure_compensation,
                 }),
+                pipeline: camera.pipeline.map(|pipeline| match pipeline {
+                    ackee_scene::format::CameraPipeline::Forward => {
+                        ackee_render::RenderPipeline::Forward
+                    }
+                    ackee_scene::format::CameraPipeline::Deferred => {
+                        ackee_render::RenderPipeline::Deferred
+                    }
+                }),
             },
         );
     }

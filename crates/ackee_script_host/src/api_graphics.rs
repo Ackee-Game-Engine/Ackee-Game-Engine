@@ -152,6 +152,16 @@ fn get(world: &World, name: &str) -> f32 {
         // Whether the forward pass tests against the pre-pass's depth instead of drawing its
         // own, as set (off by default).
         "depth_reuse" => f32::from(renderer.depth_reuse()),
+        // The pipeline that draws the opaque scene (ADR 0069): the setting as set, 0 forward
+        // and 1 deferred, or the project's where none is; and, read only, what the last frame
+        // drew with and whether this machine can draw deferred at all (the Full tier).
+        "render_pipeline" => renderer
+            .render_pipeline_setting()
+            .or(renderer.project_pipeline())
+            .unwrap_or_default()
+            .index() as f32,
+        "render_pipeline_active" => renderer.render_pipeline_active().index() as f32,
+        "render_pipeline_available_deferred" => f32::from(renderer.deferred_available()),
         // Whether a generated frame is presented between every two rendered ones, as set;
         // only a window acts on it. And whether this renderer can: a window, on the Full tier.
         "frame_generation" => f32::from(renderer.frame_generation()),
@@ -275,6 +285,22 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         settings.dirty |= changed;
         return true;
     }
+    // The pipeline (ADR 0069) is not blended -- two pipelines do not mix -- and is written
+    // straight to the renderer, where NaN hands the choice back to the camera and the project.
+    if name == ackee_render::deferred::PIPELINE_SETTING {
+        let Some(renderer) = world.resource_mut::<Renderer>() else {
+            return false;
+        };
+        let pipeline = match value.is_nan() {
+            true => None,
+            false => match ackee_render::RenderPipeline::from_index(value) {
+                Some(pipeline) => Some(pipeline),
+                None => return false,
+            },
+        };
+        renderer.set_render_pipeline(pipeline);
+        return true;
+    }
     if value.is_nan() {
         if !BLENDED.contains(&name) {
             return false;
@@ -336,7 +362,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "backend_available_dx12"
         | "vram_gb"
         | "texture_resident_mb"
-        | "texture_streaming_active" => return false,
+        | "texture_streaming_active"
+        | "render_pipeline_active"
+        | "render_pipeline_available_deferred" => return false,
         _ if name.starts_with("present_mode_available_") => return false,
         // Written straight to the renderer, like frame generation: a window's surface takes
         // the present mode at once (ADR 0058), and any other renderer stores it.
@@ -1052,6 +1080,56 @@ mod tests {
         assert!(world.resource::<Renderer>().unwrap().depth_reuse());
         assert!(set(&mut world, "depth_reuse", 0.0));
         assert!(!world.resource::<Renderer>().unwrap().depth_reuse());
+    }
+
+    /// The pipeline is a setting by name (ADR 0069): 0 forward, 1 deferred, NaN hands it back,
+    /// anything else refused; what drew and whether deferred can are read-only.
+    #[test]
+    fn render_pipeline_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        let project = world.resource::<Renderer>().unwrap().project_pipeline();
+        let expected = project.unwrap_or_default().index() as f32;
+        assert_eq!(
+            get(&world, "render_pipeline"),
+            expected,
+            "the project's by default"
+        );
+        assert!(set(&mut world, "render_pipeline", 1.0));
+        assert_eq!(get(&world, "render_pipeline"), 1.0);
+        assert_eq!(
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .render_pipeline_setting(),
+            Some(ackee_render::RenderPipeline::Deferred)
+        );
+        assert!(set(&mut world, "render_pipeline", 0.0));
+        assert_eq!(get(&world, "render_pipeline"), 0.0);
+        assert!(set(&mut world, "render_pipeline", f32::NAN));
+        assert_eq!(
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .render_pipeline_setting(),
+            None,
+            "NaN hands it back"
+        );
+        assert!(!set(&mut world, "render_pipeline", 2.0));
+        assert!(!set(&mut world, "render_pipeline", 0.5));
+        assert_eq!(
+            get(&world, "render_pipeline_active"),
+            0.0,
+            "no frame drawn yet"
+        );
+        assert!(!set(&mut world, "render_pipeline_active", 1.0));
+        let full = world.resource::<Renderer>().unwrap().caps().tier == ackee_render::Tier::Full;
+        assert_eq!(
+            get(&world, "render_pipeline_available_deferred"),
+            f32::from(full)
+        );
+        assert!(!set(&mut world, "render_pipeline_available_deferred", 1.0));
     }
 
     /// RTX Mega Geometry (ADR 0063) is a switch by name, on by default; whether the machine can

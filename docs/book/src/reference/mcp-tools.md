@@ -3006,3 +3006,176 @@ Permission: `live`
 
 Returns: `frame`, `voices`, `buses`, `snapshots`, `rays`, `real`, `virtual`, `cost_ms_per_second` and `timeline` (its first and last frames).
 
+## `history`
+
+### `history.begin_group`
+
+Starts joining edits into one undo step, until `history.end_group`.
+
+Every edit made after this, by any tool, goes into the group: scene, asset and batch edits alike. A script calls it first and `history.end_group` last, so a person takes the whole script back with one undo. The step before is sealed, so the script's first edit never merges into a person's. One group is open at a time.
+
+Permission: `edit`
+
+Takes no arguments.
+
+Returns: that a group is open.
+
+### `history.end_group`
+
+Joins every undo step made since `history.begin_group` into one.
+
+Steps undone inside the group are not in it; one step is only renamed. Ending a group that was never begun is refused.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `label` | string | optional | The undo step's name ("Script" when left out) |
+
+Returns: how many steps were joined and the undo step's label.
+
+## `batch`
+
+### `batch.rename`
+
+Renames many assets by a rule, as one undo step, references and redirects included.
+
+Only the name changes: the folder stays, and so does everything from the first `.` on (`gold.material.ron` keeps `.material.ron`). The rule runs find and replace, then case, then prefix and suffix, then a number in path order. Each asset moves as `assets.move` moves it: every reference is rewritten and a redirect left. A rule that would give two assets one name, a name another file has, or a name with `/\:*?"<>|.` is refused before anything moves.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Assets by path, under the asset root |
+| `text` | string | optional | Or a search: words that must be in the path |
+| `types` | array<string> | optional | Asset types, any of them |
+| `tags` | array<string> | optional | Tags, all needed |
+| `folder` | path | optional | Only under this folder |
+| `find` | string | optional | Text to find in each name |
+| `replace` | string | optional | What replaces it (nothing when left out) |
+| `case` | lower \| upper \| snake | optional | Change the name's case |
+| `prefix` | string | optional | Put before each name |
+| `suffix` | string | optional | Put after each name |
+| `number_from` | int | optional | Number the assets in path order from this |
+| `number_digits` | int | optional | Pad the number to this many digits (2 when left out) |
+| `number_separator` | string | optional | Between the name and its number (`_` when left out) |
+| `dry_run` | bool | optional | Say what would change and change nothing |
+
+Returns: changes: [{path, to}], failed: [{path, to: why}], skipped (names the rule leaves alone), and the undo step's label.
+
+### `batch.resize`
+
+Sets the largest cooked size of many textures, as one undo step.
+
+Writes each texture's `max_size` in its `<texture>.texture.ron`; the source image is never changed, so taking the setting away gives the full size back. `scale` takes a fraction of each source's largest side, rounded down to a power of two. Assets that are not textures are skipped.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Assets by path, under the asset root |
+| `text` | string | optional | Or a search: words that must be in the path |
+| `types` | array<string> | optional | Asset types, any of them |
+| `tags` | array<string> | optional | Tags, all needed |
+| `folder` | path | optional | Only under this folder |
+| `max_size` | int | optional | The largest side in pixels |
+| `scale` | number | optional | Or a fraction of the source's largest side (0 to 1) |
+| `downlevel` | int | optional | The largest side on Downlevel cards |
+| `dry_run` | bool | optional | Say what would change and change nothing |
+
+Returns: changes: [{path, to: the new size}], failed, skipped, and the undo step's label.
+
+### `batch.reimport`
+
+Imports many models again from their recorded sources, as one undo step.
+
+Each model keeps its path, so every entity drawing it stays where it is. Assets that are not imported models are skipped; a model that fails is reported with why and the rest go on.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Assets by path, under the asset root |
+| `text` | string | optional | Or a search: words that must be in the path |
+| `types` | array<string> | optional | Asset types, any of them |
+| `tags` | array<string> | optional | Tags, all needed |
+| `folder` | path | optional | Only under this folder |
+| `dry_run` | bool | optional | Say what would change and change nothing |
+
+Returns: changes: [{path, to: its source}], failed, skipped, and the undo step's label.
+
+## `vcs`
+
+### `vcs.status`
+
+What Git or Perforce says about the project's files: changed, new, locked.
+
+Lists every file under the paths that is not unchanged (modified, added, deleted, renamed, untracked, conflicted, opened for edit, out of date), every one that takes a lock (Git LFS `lockable`, Perforce `+l`) and every file named directly. Locks are the ones the workspace knows of without the server: Git LFS's cache of this workspace's own, Perforce's fstat. The provider is `[source_control]` in ackee.toml (`auto` finds `.git` or a P4CONFIG file).
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Files or folders under the asset root (the whole asset root when left out) |
+| `offset` | int | optional | Skip this many |
+| `limit` | int | optional | Return at most this many |
+
+Returns: the provider (`git` or `perforce`), the workspace root, whether files are checked out on edit, and files: [{path, state, lockable, lock: {owner, mine}}] with paths relative to the asset root.
+
+### `vcs.locks`
+
+Every lock the server holds under the paths, and whose it is.
+
+Git LFS asks its server (`git lfs locks --verify`); Perforce reads fstat's `ourLock` and `otherLock`.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Files or folders under the asset root (the whole asset root when left out) |
+
+Returns: locks: [{path, owner, mine, id}].
+
+### `vcs.lock`
+
+Locks files so no one else on the team changes them.
+
+Git LFS: `git lfs lock`. Perforce: the file is opened for edit if it is not yet, then `p4 lock`. A file someone else holds is refused, naming them.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | required | Files under the asset root |
+
+Returns: the locks taken: [{path, owner, mine, id}].
+
+### `vcs.unlock`
+
+Gives locks back, so others on the team can change the files.
+
+`force` takes someone else's lock away (Git LFS `--force`, Perforce `unlock -f`, which needs an admin).
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | required | Files under the asset root |
+| `force` | bool | optional | Break someone else's lock |
+
+Returns: the files unlocked.
+
+### `vcs.checkout`
+
+Readies files for a change: locks a lockable Git LFS file, opens a Perforce file for edit.
+
+What the editor does before it writes a file when `[source_control] checkout_on_edit` is on. A Git file that takes no lock needs nothing; a new Perforce file is marked for add. A file someone else holds is refused, naming them.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | required | Files under the asset root |
+
+Returns: what was done, one line a file that needed something.
+

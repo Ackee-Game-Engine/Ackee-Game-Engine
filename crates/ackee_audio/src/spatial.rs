@@ -22,6 +22,8 @@
 
 use ackee_core::math::Vec3;
 
+use crate::attenuation::{AirAbsorption, SourceShape};
+
 /// How a sound fades between its minimum and maximum distances.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Rolloff {
@@ -32,14 +34,27 @@ pub enum Rolloff {
     /// Full volume at the minimum distance, falling in a straight line to silence at the
     /// maximum.
     Linear,
+    /// Falling evenly in decibels (Phase 83c): from 0 dB at the minimum distance to
+    /// [`LOGARITHMIC_FLOOR_DB`] at the maximum, then silence.
+    Logarithmic,
+    /// A curve the project drew (Phase 83c), by its number in
+    /// [`crate::attenuation::register_curve`]'s table.
+    Curve(u8),
 }
 
+/// Where [`Rolloff::Logarithmic`] has fallen to at the maximum distance.
+pub const LOGARITHMIC_FLOOR_DB: f32 = -60.0;
+
 impl Rolloff {
-    /// The ABI's number for it (`ACKEE_ROLLOFF_*`).
+    /// The ABI's number for it (`ACKEE_ROLLOFF_*`): 0 and 1 for the two laws, 2 for the
+    /// logarithmic one and 16 on for a project's curves (Phase 83c; the header names only the
+    /// first two until ABI 1.51).
     pub fn index(self) -> u8 {
         match self {
             Rolloff::Inverse => 0,
             Rolloff::Linear => 1,
+            Rolloff::Logarithmic => 2,
+            Rolloff::Curve(curve) => 16u8.saturating_add(curve),
         }
     }
 
@@ -47,15 +62,30 @@ impl Rolloff {
     pub fn from_index(index: u8) -> Rolloff {
         match index {
             1 => Rolloff::Linear,
+            2 => Rolloff::Logarithmic,
+            16.. => Rolloff::Curve(index - 16),
             _ => Rolloff::Inverse,
         }
     }
 
-    /// The name a report line prints.
+    /// The name a report line prints: `curve` for any curve ([`Rolloff::label`] names it).
     pub fn name(self) -> &'static str {
         match self {
             Rolloff::Inverse => "inverse",
             Rolloff::Linear => "linear",
+            Rolloff::Logarithmic => "logarithmic",
+            Rolloff::Curve(_) => "curve",
+        }
+    }
+
+    /// What a report line prints: the name, and a curve's own name after `curve:`.
+    pub fn label(self) -> String {
+        match self {
+            Rolloff::Curve(curve) => format!(
+                "curve:{}",
+                crate::attenuation::curve_name(curve).unwrap_or_else(|| curve.to_string())
+            ),
+            other => other.name().to_owned(),
         }
     }
 }
@@ -122,6 +152,13 @@ impl Spatial {
         }
         match rolloff {
             Rolloff::Linear => 1.0 - (distance - min) / (max - min),
+            Rolloff::Logarithmic => {
+                let t = (distance - min) / (max - min);
+                libm::powf(10.0, LOGARITHMIC_FLOOR_DB * t / 20.0)
+            }
+            Rolloff::Curve(curve) => {
+                crate::attenuation::curve_gain(curve, (distance - min) / (max - min))
+            }
             Rolloff::Inverse => {
                 // min/d falls from 1 at the minimum to min/max at the maximum; taking that floor
                 // off and scaling back up keeps the law's shape and lands on silence.
@@ -181,6 +218,10 @@ pub struct SpatialMix {
     /// How far behind the listener the sound is, 0 (to the side or ahead) to 1 (directly
     /// behind): how much of the rear low-pass it gets.
     pub rear: f32,
+    /// The low-pass the air gives it at its distance, Hz (Phase 83c; 20 kHz for none).
+    pub air_low_pass: f32,
+    /// The direction it is heard from, for the HRTF (Phase 83c).
+    pub direction: crate::hrtf::Direction,
 }
 
 /// How a sound reaches the listener beyond where it is (Phases 40b and 40c): the way through
@@ -250,16 +291,46 @@ pub fn mix_heard(
     spatial: &Spatial,
     heard: &Heard,
 ) -> SpatialMix {
+    mix_shaped(
+        listener,
+        position,
+        volume,
+        spatial,
+        heard,
+        &SourceShape::Point,
+        &AirAbsorption::default(),
+    )
+}
+
+/// [`mix_heard`] for a sound of a shape (Phase 83c), heard through the air: its distance is to
+/// the shape's surface and it is panned from the shape's nearest point; a cone's direction
+/// gain applies; the air's low-pass at its distance is worked out.
+pub fn mix_shaped(
+    listener: &Listener,
+    position: Vec3,
+    volume: f32,
+    spatial: &Spatial,
+    heard: &Heard,
+    shape: &SourceShape,
+    air: &AirAbsorption,
+) -> SpatialMix {
     let spatial = spatial.clamped();
+    let cone = shape.cone_gain(position, listener.position);
     let (position, travelled) = match heard.route {
         Some(route) => (route.via, Some(route.length)),
-        None => (position, None),
+        None => match shape {
+            SourceShape::Point | SourceShape::Cone { .. } => (position, None),
+            _ => (
+                shape.nearest(position, listener.position),
+                Some(shape.distance(position, listener.position)),
+            ),
+        },
     };
     let offset = position - listener.position;
     let distance = offset.length();
-    let mut gain = volume.max(0.0)
-        * spatial.attenuation(travelled.unwrap_or(distance))
-        * heard.gain.clamp(0.0, 1.0);
+    let heard_distance = travelled.unwrap_or(distance);
+    let mut gain =
+        volume.max(0.0) * spatial.attenuation(heard_distance) * heard.gain.clamp(0.0, 1.0) * cone;
     let (pan, rear) = if distance > 1e-6 && distance.is_finite() {
         let to = offset / distance;
         let side = to.dot(listener.right);
@@ -282,6 +353,13 @@ pub fn mix_heard(
         right,
         pitch: doppler(listener, position, heard.velocity, heard.doppler),
         rear,
+        air_low_pass: air.low_pass(heard_distance),
+        direction: crate::hrtf::Direction::from_offset(
+            offset,
+            listener.right,
+            listener.right.cross(listener.forward),
+            listener.forward,
+        ),
     }
 }
 

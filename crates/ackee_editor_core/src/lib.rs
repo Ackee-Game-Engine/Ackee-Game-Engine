@@ -10,6 +10,7 @@ pub mod asset_db;
 pub mod asset_inspector;
 pub mod asset_ops;
 pub mod assets;
+pub mod audio_debugger;
 mod autosave;
 pub mod bake;
 pub mod behaviour_tree;

@@ -360,6 +360,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     );
     schedule.add_system(
         Stage::PostUpdate,
+        // Middleware (Phase 83d) hears from where the listener now is; the debugger's picture
+        // (83a) is of the frame's mix, every sound placed.
+        system(|world: &mut World| {
+            crate::mix_desk::update_middleware(world);
+            crate::mix_desk::record_audio_timeline(world);
+        })
+        .after(SPATIAL_AUDIO),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
         system(|world: &mut World| {
             attach_opacity_micromaps(world);
         })
@@ -882,6 +892,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(crate::reverb_zones::update_reverb_zones)
                 .label(REVERB_ZONES)
                 .after(AMBIENCE),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Control buses (Phase 83e) move on the fixed tick.
+            system(crate::mix_desk::tick_modulation).after(REVERB_ZONES),
         )
         .add_system(
             Stage::Update,

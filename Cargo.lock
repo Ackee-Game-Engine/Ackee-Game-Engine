@@ -206,6 +206,23 @@ dependencies = [
  "kira",
  "libm",
  "symphonia-core",
+ "zvidlib-core",
+ "zvidlib-vorbis-encoder",
+]
+
+[[package]]
+name = "ackee_audio_middleware"
+version = "0.1.0"
+dependencies = [
+ "ackee_core",
+ "libloading",
+]
+
+[[package]]
+name = "ackee_audio_shim"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -358,6 +375,7 @@ dependencies = [
  "ackee_asset",
  "ackee_assetdb",
  "ackee_audio",
+ "ackee_audio_middleware",
  "ackee_bake",
  "ackee_character",
  "ackee_core",
@@ -7962,4 +7980,29 @@ dependencies = [
  "serde",
  "syn 3.0.5",
  "winnow 1.0.4",
+]
+
+[[package]]
+name = "zvidlib-core"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "568189ce764b4890342f24ed013595066b6beb0d8e30af37bb755fafae074b90"
+
+[[package]]
+name = "zvidlib-vorbis-encoder"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f9aa22c698b475c47e240ad778bbd027a69a26927c000258973cac78539d227"
+dependencies = [
+ "zvidlib-core",
+ "zvidlib-vorbis-syntax",
+]
+
+[[package]]
+name = "zvidlib-vorbis-syntax"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a17c521504be43d9123b0da8a6c028e2078900a44715fc673f27e26f0c95608c"
+dependencies = [
+ "zvidlib-core",
 ]

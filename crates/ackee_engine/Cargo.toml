@@ -18,6 +18,7 @@ ackee_physics2d.workspace = true
 ackee_bake.workspace = true
 ackee_geometry.workspace = true
 ackee_audio.workspace = true
+ackee_audio_middleware.workspace = true
 ackee_core.workspace = true
 ackee_project.workspace = true
 ackee_ecs.workspace = true

@@ -486,3 +486,127 @@ A reverb change is a line too — the bus, then `mix feedback damping pre_delay 
 ```
 
 A run with no loops writes exactly the sound lines it always did.
+
+## The Mix Desk: seeing the mix (Phase 83a)
+
+Press the overlay key (F10 unless `[debug] overlay_key` says otherwise) twice: the second press
+turns the performance overlay to its **audio page**, the third closes it. It shows how many voices
+are real and how many virtual and what they cost the audio thread, every bus with its volume,
+ducking and meter, the snapshots playing, and the loudest voices with their level at the master
+bus. The editor's **Audio** panel (Window → Audio) shows the same in full: every voice with its
+state, heard level, distance, occlusion, low-pass and cost; the buses with meters; the snapshots;
+the occlusion rays from the listener. Untick **Live** and drag the frame slider to scrub back over
+the run: while the panel or the audio page is open, the debugger keeps a picture of the mix every
+frame (two minutes of them), and a replay played in the editor can be scrubbed the same way.
+
+**Why is it silent?** Type a sound's handle (`12`) or part of its file (`thunder`) into the panel,
+or ask the assistant, whose `audio.why_silent` tool asks the same question of the game being
+played (`audio.mix` returns the whole picture). The answer lists every reason, the strongest
+first: not playing, a one-shot that started (the record does not follow one-shots after they
+start), virtual (past its container's voice limit), culled (past the voice cap over every
+container), out of range, occluded, ducked, its bus or a parent muted, its own volume at zero,
+low-passed to nothing, or simply too quiet. Everything comes from the record the report is made
+from, so a headless run and a run with speakers answer alike; only the meters need a device.
+
+A voice's cost is worked out from what it runs (a decoded file, a stream, its filters, the HRTF,
+a synth), measured in a release build: see `docs/perf.md`.
+
+## Encoding and loudness at cook (Phase 83b)
+
+```toml
+[audio.cook]
+encode = "vorbis"     # or "none": ship sounds as authored (the default without this section)
+quality = 5.0         # Vorbis's -q, -1 to 10
+target_lufs = -16.0   # optional: bring every sound to this loudness
+ceiling_db = -1.0     # ...without pushing a peak over this
+```
+
+With it, every WAV and FLAC is encoded to Ogg Vorbis when the game is packaged, under its own
+name, so nothing that names it changes. The encoder is a pure-Rust port of libvorbis 1.3.7, so the
+quality is libvorbis's, and a cook gives the same bytes every time on every machine. The decoded
+sound has exactly the source's frames. Each sound's loudness is measured as EBU R128 does
+(integrated LUFS, gated) and written into the file's comments (`ACKEE_LUFS`, `ACKEE_PEAK_DB`,
+`REPLAYGAIN_TRACK_GAIN`) and the cook report. A sound that streams is **primed**: when a music
+track is first loaded, the first half second of each streamed stem is read into memory, so the
+music starts without waiting on the disk.
+
+Opus is not offered: the player decodes through kira and symphonia, which read Vorbis and not
+Opus.
+
+## Space: shapes, curves, the air, HRTF, rooms (Phase 83c)
+
+```toml
+[audio]
+air_absorption = 1.0  # far sounds lose their highs; 0 (the default) for none
+hrtf = true           # binaural for headphones unless the player's setting says otherwise
+
+[[audio.attenuation]]
+name = "late_fall"
+points = [[0.0, 1.0], [0.6, 0.8], [1.0, 0.0]]  # [fraction of min..max distance, gain]
+
+[[audio.convolution]]
+bus = "sfx"
+response = "irs/hall.wav"   # or `seconds = 2.0` for a generated room
+mix = 0.3
+```
+
+A sound can fall off by the logarithmic law (evenly in decibels to -60 dB at its maximum
+distance) or by a project's curve, and it can have a **shape**: a sphere, box or capsule is heard
+at full volume inside it and from its nearest surface outside (a river, a machine room), and a
+cone makes it directional. The **air** takes high frequencies away with distance: a sound 100 m
+off is low-passed at about 4.4 kHz, one a kilometre off at 1.4 kHz.
+
+**Headphones.** With the HRTF on (the player's `audio.hrtf` setting, or the project's `hrtf`),
+positional voices are convolved with head-related responses instead of panned: a sound on the left
+reaches the left ear about 0.6 ms first and brighter, and the pinna's echoes give it height. The
+responses are generated from a spherical-head model rather than measured (see ADR 0108). It costs
+a binaural voice about 6 ms of the audio thread a second of audio (0.1 ms a 60 fps frame), and it
+changes nothing in the report.
+
+**Rooms.** A bus can be heard through a room's impulse response: a convolution reverb whose output
+is the same however the audio is cut into buffers, 5.3 ms late. A two-second room costs about 17
+to 26 ms of the audio thread a second of audio (0.3 to 0.4 ms a frame).
+
+**5.1 and 7.1.** `ackee_audio::channels` pans into 5.1 and 7.1 layouts and folds them down to
+stereo; renders to multichannel WAV files work offline. The sound card still gets stereo: kira
+renders two channels.
+
+## Middleware (Phase 83d)
+
+```toml
+[audio.middleware]
+backend = "fmod"          # or "wwise"
+banks = "banks"           # under the asset root
+load = ["Master.bank", "Master.strings.bank"]
+```
+
+FMOD Studio and Wwise are loaded at run time through `ackee_audio_shim.dll`, which is built against
+whichever SDK the `FMOD_SDK` or `WWISE_SDK` environment variable names (neither SDK is in the
+repository; each has its own licence). Without the DLL, or one built without that backend, the
+game runs with no middleware and logs why. The engine places the middleware's listener every
+frame; events and parameters are posted through `ackee_engine::mix_desk` (and, from ABI 1.51,
+from gameplay). Nothing middleware plays is in the game report, so replays and parity are
+unaffected.
+
+## Control buses and the beat (Phase 83e)
+
+```toml
+[[audio.control]]
+name = "gusts"
+source = "lfo"          # lfo, envelope or value
+shape = "sine"          # sine, triangle, square, saw, sample_and_hold
+rate = 0.2
+depth = 0.5
+offset = 0.5
+
+[[audio.control.route]]
+target = "ambience.volume"   # <bus>.volume, <bus>.low_pass, <bus>.high_pass
+from = 0.3
+to = 1.0
+```
+
+A control bus moves on the fixed tick, and its value at a tick follows from the tick's number,
+so a replay hears it exactly. An envelope is gated on and off by gameplay, a value bus is set by
+it; both are report lines (`control gusts gate on frame 120`). Any sound can be started on the
+music's next beat or bar (`quantized 7 sfx sounds/hit.wav 0.8 bar frame 300`); the device starts
+it on the exact sample.

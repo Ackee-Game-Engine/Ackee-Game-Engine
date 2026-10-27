@@ -159,7 +159,21 @@ fn cook_options(project: &Project, files: &GameFiles) -> CookOptions {
         derived_data: derived_data(project),
         registry_index: Some(ackee_engine::assetdb::index_path(&project.dir)),
         validation: project.manifest.assets.clone(),
+        audio_encode: audio_encode(&project.manifest.audio),
     }
+}
+
+/// What `[audio.cook]` asks the cook to encode sounds to (Phase 83b): `None` without it, or
+/// with `encode = "none"`.
+pub fn audio_encode(
+    audio: &ackee_project::AudioSection,
+) -> Option<ackee_engine::audio::encode::EncodeSettings> {
+    let cook = audio.cook.as_ref()?;
+    (cook.encode == "vorbis").then_some(ackee_engine::audio::encode::EncodeSettings {
+        quality: cook.quality,
+        target_lufs: cook.target_lufs,
+        ceiling_db: cook.ceiling_db,
+    })
 }
 
 #[derive(Debug)]

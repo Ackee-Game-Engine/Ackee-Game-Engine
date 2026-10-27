@@ -868,6 +868,143 @@ pub struct AudioSection {
     /// `[[audio.impact]]`: a sound container per pair of physics materials (Phase 40f).
     #[serde(rename = "impact", skip_serializing_if = "Vec::is_empty")]
     pub impacts: Vec<AudioImpactSection>,
+    /// `[audio.cook]`: WAV and FLAC sources encoded to Ogg Vorbis at cook, their loudness
+    /// measured (Phase 83b). Left out, sounds ship as authored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook: Option<AudioCookSection>,
+    /// `[[audio.attenuation]]`: attenuation curves sounds name (Phase 83c).
+    #[serde(rename = "attenuation", skip_serializing_if = "Vec::is_empty")]
+    pub attenuations: Vec<AudioAttenuationSection>,
+    /// How much the air darkens far sounds: 0 or left out for none, 1 for the physical amount
+    /// (Phase 83c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_absorption: Option<f32>,
+    /// Binaural sound for headphones unless the player's settings say otherwise (Phase 83c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hrtf: Option<bool>,
+    /// `[[audio.convolution]]`: a bus heard through a room's impulse response (Phase 83c).
+    #[serde(rename = "convolution", skip_serializing_if = "Vec::is_empty")]
+    pub convolutions: Vec<AudioConvolutionSection>,
+    /// `[[audio.control]]`: control buses driven by LFOs and envelopes (Phase 83e).
+    #[serde(rename = "control", skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<AudioControlSection>,
+    /// `[audio.middleware]`: FMOD or Wwise, loaded at run time (Phase 83d).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub middleware: Option<AudioMiddlewareSection>,
+}
+
+/// `[audio.cook]` (Phase 83b).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioCookSection {
+    /// `vorbis`, or `none` to ship sounds as authored.
+    pub encode: String,
+    /// Vorbis's `-q`, -1 to 10.
+    pub quality: f32,
+    /// Bring every encoded sound to this integrated loudness (LUFS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_lufs: Option<f32>,
+    /// The sample peak normalising may reach, dBFS.
+    pub ceiling_db: f32,
+}
+
+impl Default for AudioCookSection {
+    fn default() -> Self {
+        Self {
+            encode: "vorbis".into(),
+            quality: 5.0,
+            target_lufs: None,
+            ceiling_db: -1.0,
+        }
+    }
+}
+
+/// One `[[audio.attenuation]]`: `points` are `[fraction of the way from minimum to maximum
+/// distance, gain]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioAttenuationSection {
+    pub name: String,
+    pub points: Vec<[f32; 2]>,
+}
+
+/// One `[[audio.convolution]]`: a bus's room, from a sound file under the asset root or
+/// generated `seconds` long, mixed in by `mix`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioConvolutionSection {
+    pub bus: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f32>,
+    #[serde(default = "convolution_mix")]
+    pub mix: f32,
+}
+
+fn convolution_mix() -> f32 {
+    0.3
+}
+
+/// One `[[audio.control]]`: `source` is `lfo`, `envelope` or `value`; the fields each takes;
+/// and `[[audio.control.route]]`s, each a `target` (`<bus>.volume`, `<bus>.low_pass`,
+/// `<bus>.high_pass`) the value moves from `from` (at 0) to `to` (at 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioControlSection {
+    pub name: String,
+    pub source: String,
+    pub shape: String,
+    pub rate: f32,
+    pub depth: f32,
+    pub offset: f32,
+    pub phase: f32,
+    pub seed: u64,
+    pub attack: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+    pub initial: f32,
+    #[serde(rename = "route", skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<AudioRouteSection>,
+}
+
+impl Default for AudioControlSection {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            source: "lfo".into(),
+            shape: "sine".into(),
+            rate: 1.0,
+            depth: 0.5,
+            offset: 0.5,
+            phase: 0.0,
+            seed: 0,
+            attack: 0.1,
+            decay: 0.1,
+            sustain: 1.0,
+            release: 0.5,
+            initial: 0.0,
+            routes: Vec::new(),
+        }
+    }
+}
+
+/// One `[[audio.control.route]]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioRouteSection {
+    pub target: String,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// `[audio.middleware]` (Phase 83d): `backend` is `fmod` or `wwise`; banks are found under
+/// `banks` (relative to the asset root) and `load` lists those loaded at start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioMiddlewareSection {
+    pub backend: String,
+    #[serde(default)]
+    pub banks: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub load: Vec<String>,
 }
 
 /// One `[[audio.impact]]`: what two physics materials sound like hitting each other.
@@ -1046,6 +1183,12 @@ impl AudioSection {
             && self.occlusion.is_none()
             && self.doppler.is_none()
             && self.impacts.is_empty()
+            && self.attenuations.is_empty()
+            && self.air_absorption.is_none()
+            && self.hrtf.is_none()
+            && self.convolutions.is_empty()
+            && self.controls.is_empty()
+            && self.middleware.is_none()
     }
 }
 

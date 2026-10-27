@@ -63,6 +63,7 @@ pub mod lightning;
 pub mod limits;
 pub mod local_players;
 pub mod memory_report;
+pub mod mix_desk;
 pub mod music;
 pub mod navigation;
 pub mod netplay;

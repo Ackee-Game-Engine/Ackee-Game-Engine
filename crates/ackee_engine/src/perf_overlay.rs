@@ -9,6 +9,13 @@
 //! - what the renderer drew: its draw counts ([`RenderStats`]);
 //! - the video memory the renderer's allocator holds.
 //!
+//! Pressed again, it turns to its **audio page** (Phase 83a): the mix as the audio debugger
+//! sees it ([`ackee_audio::AudioDebugView::overlay_lines`]): real and virtual voices and what
+//! they cost the audio thread, every bus with its volume, ducking and meter, the snapshots
+//! playing, and the loudest voices. A third press closes it. While the audio page is open the
+//! debugger records its timeline ([`crate::mix_desk::AudioDebugger`]), so the editor's Audio
+//! panel or `audio.why_silent` can look back over what was heard.
+//!
 //! Every number comes from the profiler ([`ackee_core::profile`]) and the renderer's stats, so
 //! the overlay shows what a trace would. The profiler is switched on while the overlay is open
 //! (and with it the GPU's timestamp queries, which run only while the profiler records) and
@@ -23,6 +30,19 @@ use ackee_ecs::World;
 use ackee_platform::{Input, KeyCode};
 use ackee_render::{RenderStats, Renderer};
 use ackee_scene::ui::{TextAlign, UiCanvas};
+
+/// What the overlay shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverlayPage {
+    /// Frame times, scopes, draws and video memory.
+    #[default]
+    Performance,
+    /// The mix (Phase 83a).
+    Audio,
+}
+
+/// Voices the audio page lists, loudest first.
+const AUDIO_VOICES: usize = 12;
 
 /// The key that opens the overlay unless the project names another.
 pub const DEFAULT_KEY: KeyCode = KeyCode::F10;
@@ -40,6 +60,8 @@ pub struct PerfOverlay {
     /// The key that opens and closes it; `None` for none.
     pub key: Option<KeyCode>,
     pub open: bool,
+    /// Which page it shows while open (Phase 83a).
+    pub page: OverlayPage,
     /// Whether the profiler was on before the overlay switched it on.
     profiler_was_on: bool,
     /// The frame time, smoothed, in milliseconds.
@@ -55,6 +77,7 @@ impl PerfOverlay {
         Self {
             key,
             open: false,
+            page: OverlayPage::Performance,
             profiler_was_on: false,
             smoothed_ms: None,
             frames: 0,
@@ -194,6 +217,16 @@ fn last_gpu_frame() -> Option<FrameRecord> {
         .find(|frame| frame.scopes.iter().any(|scope| scope.thread == GPU_THREAD))
 }
 
+/// Where a press of the key takes the overlay: closed, the performance page, the audio page,
+/// closed again.
+pub fn next_page(open: bool, page: OverlayPage) -> (bool, OverlayPage) {
+    match (open, page) {
+        (false, _) => (true, OverlayPage::Performance),
+        (true, OverlayPage::Performance) => (true, OverlayPage::Audio),
+        (true, OverlayPage::Audio) => (false, OverlayPage::Performance),
+    }
+}
+
 /// Opens and closes the overlay on its key and draws it. Runs every frame after gameplay's UI;
 /// does nothing without a [`PerfOverlay`] or in a headless run.
 pub fn perf_overlay_system(world: &mut World) {
@@ -209,8 +242,15 @@ pub fn perf_overlay_system(world: &mut World) {
             .is_some_and(|input| input.key_pressed(key))
     });
     if pressed {
-        overlay.open = !overlay.open;
-        if overlay.open {
+        // Closed, then performance, then audio, then closed again.
+        let was_audio = overlay.open && overlay.page == OverlayPage::Audio;
+        (overlay.open, overlay.page) = next_page(overlay.open, overlay.page);
+        overlay.frames = 0;
+        let audio_page = overlay.open && overlay.page == OverlayPage::Audio;
+        if audio_page != was_audio {
+            crate::mix_desk::set_recording(world, audio_page);
+        }
+        if overlay.open && overlay.page == OverlayPage::Performance {
             // The GPU's timestamps run only while the profiler records.
             overlay.profiler_was_on = profile::is_enabled();
             profile::set_enabled(true);
@@ -241,7 +281,13 @@ pub fn perf_overlay_system(world: &mut World) {
                     })
             });
         }
-        if overlay.frames % REFRESH_FRAMES == 0 {
+        if overlay.page == OverlayPage::Audio {
+            if overlay.frames % REFRESH_FRAMES == 0 {
+                overlay.lines = crate::mix_desk::debug_view(world, None)
+                    .map(|view| view.overlay_lines(AUDIO_VOICES))
+                    .unwrap_or_else(|| vec!["Audio -".to_owned()]);
+            }
+        } else if overlay.frames % REFRESH_FRAMES == 0 {
             let sample = OverlaySample {
                 frame_ms: overlay.smoothed_ms,
                 cpu,
@@ -368,6 +414,25 @@ mod tests {
         assert_eq!(
             overlay_lines(&OverlaySample::default()),
             ["Frame -", "CPU -", "GPU -"]
+        );
+    }
+
+    #[test]
+    fn the_key_turns_to_the_audio_page_then_closes() {
+        let mut state = (false, OverlayPage::Performance);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            state = next_page(state.0, state.1);
+            seen.push(state);
+        }
+        assert_eq!(
+            seen,
+            [
+                (true, OverlayPage::Performance),
+                (true, OverlayPage::Audio),
+                (false, OverlayPage::Performance),
+                (true, OverlayPage::Performance),
+            ]
         );
     }
 

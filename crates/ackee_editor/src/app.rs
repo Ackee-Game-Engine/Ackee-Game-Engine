@@ -32,6 +32,8 @@ pub enum Tab {
     Timeline,
     /// Networked play settings and stats.
     Network,
+    /// The audio debugger: voices, buses, meters and why a sound is silent (Phase 83a).
+    Audio,
     /// Terrain creation, brushes and heightmaps.
     Terrain,
     /// A tilemap's palette and tile tools, painted with in the viewport (Phase 58a).
@@ -86,6 +88,7 @@ impl Tab {
         Self::FrameDebugger,
         Self::Timeline,
         Self::Network,
+        Self::Audio,
         Self::Terrain,
         Self::Tiles,
         Self::Character,
@@ -107,6 +110,7 @@ impl Tab {
             Self::FrameDebugger => "Frame Debugger",
             Self::Timeline => "Timeline",
             Self::Network => "Network",
+            Self::Audio => "Audio",
             Self::Terrain => "Terrain",
             Self::Tiles => "Tiles",
             Self::Place => "Place Actors",
@@ -349,6 +353,8 @@ pub struct UiState {
     pub particles: crate::particles::ParticlePanel,
     /// The Sequencer tab's sequence, its playhead and its scrub.
     pub sequencer: crate::sequencer::SequencePanel,
+    /// The Audio panel's scrubber and question (Phase 83a).
+    pub audio: crate::audio::AudioPanel,
     /// The Place Actors panel's search, and the presets placed lately.
     pub place_search: String,
     pub recent_presets: Vec<ackee_editor_core::Preset>,
@@ -675,6 +681,7 @@ impl EditorApp {
                 material: Default::default(),
                 particles: Default::default(),
                 sequencer: Default::default(),
+                audio: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
@@ -3444,6 +3451,7 @@ impl TabViewer for Panels<'_> {
             Tab::FrameDebugger => crate::frame_debugger::show(ui, self.editor, self.ui),
             Tab::Timeline => crate::timeline::show(ui, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
+            Tab::Audio => crate::audio::show(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Tiles => crate::tiles::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),

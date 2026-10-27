@@ -135,6 +135,10 @@ pub struct CookOptions {
     /// The `[assets]` rules (Phase 73e), checked before anything is cooked: broken ones are
     /// warnings, or errors with `validation_errors`.
     pub validation: ackee_project::AssetsSection,
+    /// `[audio.cook]` (Phase 83b): WAV and FLAC sources encoded to Ogg Vorbis at this quality,
+    /// their loudness measured and written into the file and the report. `None` (the default)
+    /// packs sounds as authored.
+    pub audio_encode: Option<ackee_audio::encode::EncodeSettings>,
 }
 
 impl Default for CookOptions {
@@ -156,6 +160,7 @@ impl Default for CookOptions {
             derived_data: None,
             registry_index: None,
             validation: ackee_project::AssetsSection::default(),
+            audio_encode: None,
         }
     }
 }
@@ -467,6 +472,41 @@ pub struct CookReport {
     pub cached: Vec<String>,
     /// Everything the reference checks and the `[assets]` rules found (Phase 73a, 73e).
     pub problems: Vec<ackee_assetdb::Problem>,
+    /// Each sound the cook encoded, with what it measured (Phase 83b), in pack order.
+    pub loudness: Vec<SoundLoudness>,
+}
+
+/// A cooked sound's loudness (Phase 83b), read back from its comment header, so a sound that
+/// came from the derived-data cache is listed as one cooked now is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundLoudness {
+    pub name: String,
+    /// Integrated loudness (EBU R128), LUFS; `None` for silence or under 400 ms.
+    pub lufs: Option<f64>,
+    /// Sample peak, dBFS.
+    pub peak_db: Option<f64>,
+    /// The gain the cook gave it to reach `[audio.cook] target_lufs`, dB.
+    pub gain_db: f64,
+}
+
+impl SoundLoudness {
+    /// What a cooked sound's comment header says, or `None` for a sound the cook did not
+    /// encode.
+    pub fn read(name: &str, data: &[u8]) -> Option<Self> {
+        if !data.starts_with(b"OggS") {
+            return None;
+        }
+        let tag = |t: &str| ackee_audio::encode::vorbis_comment(data, t);
+        let lufs = tag("ACKEE_LUFS")?;
+        Some(Self {
+            name: name.to_owned(),
+            lufs: lufs.parse().ok(),
+            peak_db: tag("ACKEE_PEAK_DB").and_then(|p| p.parse().ok()),
+            gain_db: tag("ACKEE_GAIN_DB")
+                .and_then(|g| g.parse().ok())
+                .unwrap_or(0.0),
+        })
+    }
 }
 
 impl CookReport {
@@ -682,6 +722,11 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
             .sum();
         measured.push((source, bytes, video));
         for entry in entries {
+            if entry.kind == CookKind::Sound
+                && let Some(loudness) = SoundLoudness::read(&entry.name, &entry.data)
+            {
+                report.loudness.push(loudness);
+            }
             report.files.push(CookedFile {
                 name: entry.name.clone(),
                 kind: entry.kind,
@@ -745,6 +790,9 @@ fn settings_key(options: &CookOptions) -> Vec<u8> {
     .number(u64::from(options.stream_min_size))
     .text(&device_key(options.tool_device))
     .flag(options.verify_gpu);
+    if let Some(encode) = &options.audio_encode {
+        key.text(&format!("audio encode {encode:?}"));
+    }
     key.finish().0.to_vec()
 }
 
@@ -1174,6 +1222,15 @@ fn cook_one(
         // A sound marked to stream (`<sound>.stream`, Phase 39b) is stored as it is, so the
         // player reads it from the pack a piece at a time; a compressed entry could only be
         // read whole. The formats that compress themselves gain nothing from LZ4 anyway.
+        // With `[audio.cook]` (Phase 83b) a WAV or FLAC source is encoded to Ogg Vorbis, under
+        // its own name so nothing that names it changes, and stored as it is: Ogg compresses
+        // itself, and a sound that streams is read from the pack a piece at a time.
+        "wav" | "flac" if context.options.audio_encode.is_some() => {
+            let settings = context.options.audio_encode.unwrap_or_default();
+            let encoded = ackee_audio::encode::encode_source(&bytes, &settings)
+                .map_err(|e| format!("cannot encode `{name}`: {e}"))?;
+            (CookKind::Sound, encoded.bytes, false)
+        }
         "wav" => (
             CookKind::Sound,
             bytes,

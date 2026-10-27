@@ -125,7 +125,10 @@ does not change with the layout.
 
 - No sample opts in, so cooked packs, parity reports, screenshots and the physics hash are
   unchanged; the savings are shown by cooking samples with `--small-textures` (see the book's
-  *Textures and meshes for small cards*).
+  *Textures and meshes for small cards*): the villa's scene from 52.6 to 42.6 MB of video
+  memory, the portrait's 31.4 to 26.5 MB, lights' 19.3 to 15.5 MB, seasons' 14.3 to 12.7 MB.
+- Transformed maps (`KHR_texture_transform`, UDIM) now pick their mip level from the
+  transformed gradients. No sample has such a map, so no screenshot changes.
 - Fogbound's presets and the 68d lab's 4 GB and 6 GB cards are not measured here (Fogbound is a
   separate, paused repository, and the lab does not exist yet); those remain open.
 - No ABI change.

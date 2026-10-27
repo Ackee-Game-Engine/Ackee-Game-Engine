@@ -7,6 +7,7 @@
 //! settings, and the graph editor for visual scripts (with the graph debugger). Run it with
 //! `ackee edit <project>`.
 
+mod animation;
 mod app;
 mod asset;
 mod asset_db;

@@ -59,6 +59,9 @@ pub enum Tab {
     Problems,
     /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
     Library,
+    /// The Animator's Desk (Phase 80): clips, retargeting, motion matching, keying and the
+    /// animation debugger.
+    Animation,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -71,7 +74,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -96,6 +99,7 @@ impl Tab {
         Self::Debugger,
         Self::Problems,
         Self::FindInGraphs,
+        Self::Animation,
     ];
 
     pub fn title(self) -> &'static str {
@@ -123,6 +127,7 @@ impl Tab {
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
             Self::Library => "Library",
+            Self::Animation => "Animation",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
             Self::FindInGraphs => "Find in Graphs",
@@ -355,6 +360,8 @@ pub struct UiState {
     pub sequencer: crate::sequencer::SequencePanel,
     /// The Audio panel's scrubber and question (Phase 83a).
     pub audio: crate::audio::AudioPanel,
+    /// The Animation panel's views (Phase 80).
+    pub animation: crate::animation::AnimationPanel,
     /// The Place Actors panel's search, and the presets placed lately.
     pub place_search: String,
     pub recent_presets: Vec<ackee_editor_core::Preset>,
@@ -682,6 +689,7 @@ impl EditorApp {
                 particles: Default::default(),
                 sequencer: Default::default(),
                 audio: Default::default(),
+                animation: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
@@ -3452,6 +3460,7 @@ impl TabViewer for Panels<'_> {
             Tab::Timeline => crate::timeline::show(ui, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
             Tab::Audio => crate::audio::show(ui, self.editor, self.ui),
+            Tab::Animation => crate::animation::show(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Tiles => crate::tiles::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),

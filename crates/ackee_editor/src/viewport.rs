@@ -727,6 +727,7 @@ fn scene_pane(
             if show.gizmos {
                 draw_light_gizmos(&painter, editor, entity, rect);
                 draw_character_gizmos(&painter, editor, state, entity, rect);
+                draw_animation_overlay(&painter, editor, state, entity, rect);
             }
         }
     }
@@ -2022,6 +2023,22 @@ fn handle_drop(
         } else if let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx) {
             let result = editor.instantiate(&payload.0, point);
             state.report(result);
+        }
+    }
+}
+
+/// The Animation panel's lines over a selected character (Phase 80): a motion-matching node's
+/// candidates and a take's onion skins.
+fn draw_animation_overlay(
+    painter: &egui::Painter,
+    editor: &Editor,
+    state: &UiState,
+    entity: ackee_engine::ecs::Entity,
+    rect: Rect,
+) {
+    for line in crate::animation::overlay_lines(editor, state, entity) {
+        if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
+            painter.line_segment([p, q], gizmo_stroke(line.shape));
         }
     }
 }

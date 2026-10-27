@@ -3006,3 +3006,50 @@ Permission: `live`
 
 Returns: `frame`, `voices`, `buses`, `snapshots`, `rays`, `real`, `virtual`, `cost_ms_per_second` and `timeline` (its first and last frames).
 
+## `animation`
+
+### `animation.clips`
+
+Each clip of a character with its length, events, sync markers, notify windows and float curves.
+
+Reads the `*.character.ron` and the models it plays (its own and its `animations` libraries). Notify windows fire `<name>:begin`, `<name>:tick` and `<name>:end` events in a game; curves are read from the graph's last tick. `clip` narrows the answer to one clip.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.character.ron`, relative to the asset root |
+| `clip` | string | optional | Only this clip |
+
+Returns: `clips`: each `name`, `duration`, `events` and `markers` (time and name), `windows` (begin, end and name) and `curves` (name and keys); and the character's `chain_map`, `motion_databases` and `layers`.
+
+### `animation.chain_map`
+
+A chain map between two models' skeletons, found from their shapes: roots, legs, spines, necks and tails paired for retargeting.
+
+What the Animation panel's Retarget view proposes. Any skeleton, quadrupeds included; legs get IK goals. Nothing is written: save the returned text as a `*.chainmap.ron` and name it in the character's `chain_map` for its foreign clip libraries to be retargeted by it.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `source` | path | required | The model whose clips are retargeted, relative to the asset root |
+| `target` | path | required | The model that plays them |
+
+Returns: `map` (the chain map as `*.chainmap.ron` text), `chains` (each name, source and target ends, IK), and `problems` (empty when both skeletons can play it).
+
+### `animation.debug`
+
+Each character's graph state, blend weights, notifies and motion-matching choices on a tick of the game being played.
+
+The debugger records every animation graph once a fixed tick while the editor's Animation panel records or after the first call of this tool, keeping the last minute. `tick` scrubs back to a tick it holds; `name` narrows the answer to one character.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `tick` | int | optional | A tick the debugger holds; the latest when left out |
+| `name` | string | optional | Only the character of this name |
+
+Returns: `tick`, `timeline` (the first and last ticks held) and `characters`: each `name`, `graph`, `machines` (state, time in it, weights), `clips` (what plays each, time, weight), `matches` (clip, searched, switched, the cheapest `candidates` with their costs by channel), `events`, `curves` and `parameters`.
+

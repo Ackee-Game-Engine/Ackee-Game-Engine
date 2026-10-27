@@ -3,6 +3,7 @@
 //! Each registers its tools through a `&'static [ToolDesc]` table (see [`crate::desc`]) and
 //! reaches the project through the shared [`crate::session::Session`].
 
+pub mod animation;
 pub mod assets;
 pub mod audio;
 pub mod characters;
@@ -58,7 +59,8 @@ pub fn add_all(
         ))
         .add(Box::new(console::ConsoleTools::new(session.clone())))
         .add(Box::new(live::LiveTools::new(session.clone())))
-        .add(Box::new(audio::AudioTools::new(session)));
+        .add(Box::new(audio::AudioTools::new(session.clone())))
+        .add(Box::new(animation::AnimationTools::new(session)));
 }
 
 use crate::toolset::ToolError;
@@ -88,6 +90,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(console::TOOLS)
         .chain(live::TOOLS)
         .chain(audio::TOOLS)
+        .chain(animation::TOOLS)
         .collect()
 }
 

@@ -38,6 +38,7 @@ mod nav;
 mod package;
 mod parity;
 mod paths;
+mod pcg;
 mod perf;
 mod server_package;
 mod static_player;
@@ -160,6 +161,8 @@ USAGE:
         current for the scene as it is now.
     ackee terrain generate|build|import|export|scatter ...
         Procedural terrain (see `ackee terrain` for each action).
+    ackee pcg nodes|check|run ...
+        Point graphs: procedural content beyond terrain (see `ackee pcg` for each action).
     ackee strings extract [project-dir]
         Gather the string keys the project's code, graphs and scenes ask for (text_get) and
         add the ones its default locale lacks to strings/<locale>.ron, each with its key
@@ -280,6 +283,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "bake" => cmd_bake(rest),
         "nav" => cmd_nav(rest),
         "terrain" => cmd_terrain(rest),
+        "pcg" => cmd_pcg(rest),
         "cook" => cmd_cook(rest),
         "assets" => assets::cmd_assets(rest),
         "strings" => cmd_strings(rest),
@@ -331,6 +335,20 @@ fn cmd_terrain(args: &[String]) -> Result<(), String> {
         ],
     )?;
     terrain::cmd_terrain(action, &parsed.positional, &parsed.options)
+}
+
+/// `ackee pcg <action> ...`.
+fn cmd_pcg(args: &[String]) -> Result<(), String> {
+    let Some((action, rest)) = args.split_first() else {
+        println!("{}", pcg::USAGE);
+        return Ok(());
+    };
+    let parsed = parse(
+        rest,
+        &["--gpu", "--cpu", "--verify"],
+        &["--area", "--seed", "--ground", "--out"],
+    )?;
+    pcg::cmd_pcg(action, &parsed.positional, &parsed.options)
 }
 
 /// Splits `args` into positional values and `--flag value` / `--switch` options.

@@ -619,7 +619,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor \| procedural | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -1034,6 +1034,148 @@ Permission: `edit`. Streams progress and can be cancelled
 | `keep_clear` | bool | optional | Write the scene's colliders on the terrain into the scatter's `obstacles`, and its tagged triggers into its `areas`, first |
 
 Returns: the stack, the tiles rebuilt, the number of trees and props, and the group entity's scene id when props were placed.
+
+## `pcg`
+
+### `pcg.nodes`
+
+Lists every node a point graph can use, with its default settings.
+
+A node's settings are written as a `*.pcg.ron` writes them, e.g. `Surface(radius: 4.0)`; `pcg.add_node` and `pcg.set_node` take them so.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: one entry per node kind: its name, what it does, its default settings, how many inputs it reads and whether the GPU runs it.
+
+### `pcg.create`
+
+Writes a new point graph file, empty or with a starter scatter in it.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | Where to write it, under the asset directory (`pcg/forest.pcg.ron`) |
+| `starter` | bool | optional | Start with a ground scatter that spawns rocks (true by default) |
+| `seed` | int | optional | The graph's own seed |
+| `cell` | number | optional | Metres along a side of a cell (64 by default) |
+
+Returns: the graph as `pcg.describe` gives it.
+
+### `pcg.describe`
+
+Reads a point graph: its nodes, their settings and what each reads.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph, under the asset directory |
+
+Returns: the seed, the cell size, the output node and each node's id, kind, settings, inputs and whether the GPU runs it, in an order where each comes after what it reads.
+
+### `pcg.add_node`
+
+Adds a node to a point graph and writes the graph.
+
+The graph is checked before it is written: an input that is not a node, too many or too few inputs, or a cycle is refused and the file is unchanged.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `op` | string | required | Its settings as a graph file writes them: `Thin`, `Prune(radius: 2.0)` |
+| `id` | string | optional | Its id (one is made from its kind when not given) |
+| `inputs` | array<string> | optional | The ids of the nodes it reads, in order |
+
+Returns: the new node's id and the graph as `pcg.describe` gives it.
+
+### `pcg.set_node`
+
+Changes a node's settings or what it reads, and writes the graph.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `id` | string | required | The node's id |
+| `op` | string | optional | Its new settings |
+| `inputs` | array<string> | optional | The ids of the nodes it reads, in order |
+| `output` | bool | optional | Make it the graph's output (what a subgraph gives back) |
+
+Returns: the graph as `pcg.describe` gives it.
+
+### `pcg.remove_node`
+
+Removes a node and every wire to it, and writes the graph.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `id` | string | required | The node's id |
+
+Returns: the graph as `pcg.describe` gives it.
+
+### `pcg.run`
+
+Runs a point graph over an area and says what it places.
+
+Over level ground at `ground` metres. The output's hash is the same on every machine for a graph and seed; `verify` runs it on the GPU and the CPU and fails on any byte of difference.
+
+Permission: `read`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `area` | array<number> | required | World metres as [min x, min z, max x, max z] |
+| `seed` | int | optional | The run's seed (the graph's own by default) |
+| `ground` | number | optional | The ground's height in metres |
+| `device` | auto \| cpu \| gpu | optional | Where the point-wise nodes run |
+| `verify` | bool | optional | Run on both and compare |
+| `sample` | int | optional | How many instances to return (10 by default) |
+
+Returns: the cells, the instances placed of each prefab and mesh, the output's hash, where it ran, the time, and the first `sample` instances.
+
+### `pcg.add_volume`
+
+Adds an entity that runs a point graph inside its box.
+
+A stored volume's output is written as its children by `pcg.regenerate`; a `runtime` one is generated by the game around its streaming sources.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | required | The graph, under the asset directory |
+| `name` | string | optional | The entity's name |
+| `position` | array<number> | optional | Its centre, as [x, y, z] |
+| `half_extents` | array<number> | optional | Its box's half extents, as [x, y, z] |
+| `seed` | int | optional | Its own seed |
+| `runtime` | bool | optional | Generated by the game at run time |
+| `live` | bool | optional | Regenerated by the editor whenever it changes (true by default) |
+
+Returns: the new entity's scene id.
+
+### `pcg.regenerate`
+
+Runs a volume's graph again and writes its output as its children.
+
+Children moved or deleted by hand since the last generation are remembered in the volume's `edits` and stay so; children without a key are kept.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The volume's scene id |
+| `forget_edits` | bool | optional | Drop the hand edits first, putting back what the graph makes |
+
+Returns: the cells, the instances written, the hand edits kept, the edits whose point the graph no longer makes, the time and the output's hash.
 
 ## `water`
 

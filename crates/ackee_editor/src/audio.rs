@@ -46,7 +46,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         }
     });
     let Some(view) = editor.audio_view(panel.scrub) else {
-        ui.label("No audio in this world (play the scene, or scrub to a frame the timeline holds).");
+        ui.label(
+            "No audio in this world (play the scene, or scrub to a frame the timeline holds).",
+        );
         return;
     };
     ui.label(
@@ -77,10 +79,19 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     voice.handle,
                     voice.path,
                     voice.bus,
-                    if diagnosis.heard { "heard" } else { "not heard" }
+                    if diagnosis.heard {
+                        "heard"
+                    } else {
+                        "not heard"
+                    }
                 ));
             }
-            lines.extend(diagnosis.reasons.iter().map(|r| format!("- {}", r.message())));
+            lines.extend(
+                diagnosis
+                    .reasons
+                    .iter()
+                    .map(|r| format!("- {}", r.message())),
+            );
             panel.answer = Some(lines);
         }
     });
@@ -149,9 +160,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                         .num_columns(8)
                         .striped(true)
                         .show(ui, |ui| {
-                            for head in
-                                ["#", "Kind", "File", "Bus", "State", "Heard", "Distance", "Cost"]
-                            {
+                            for head in [
+                                "#", "Kind", "File", "Bus", "State", "Heard", "Distance", "Cost",
+                            ] {
                                 ui.label(RichText::new(head).strong());
                             }
                             ui.end_row();
@@ -176,7 +187,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                                 }
                                 ui.label(heard);
                                 match (voice.distance, voice.max_distance) {
-                                    (Some(d), Some(max)) => ui.label(format!("{d:.1} / {max:.0} m")),
+                                    (Some(d), Some(max)) => {
+                                        ui.label(format!("{d:.1} / {max:.0} m"))
+                                    }
                                     _ => ui.label("-"),
                                 };
                                 ui.label(format!("{:.2} ms/s", voice.cost_us / 1_000.0));

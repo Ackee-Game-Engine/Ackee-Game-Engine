@@ -169,7 +169,7 @@ pub fn audio_encode(
     audio: &ackee_project::AudioSection,
 ) -> Option<ackee_engine::audio::encode::EncodeSettings> {
     let cook = audio.cook.as_ref()?;
-    (cook.encode == "vorbis").then(|| ackee_engine::audio::encode::EncodeSettings {
+    (cook.encode == "vorbis").then_some(ackee_engine::audio::encode::EncodeSettings {
         quality: cook.quality,
         target_lufs: cook.target_lufs,
         ceiling_db: cook.ceiling_db,

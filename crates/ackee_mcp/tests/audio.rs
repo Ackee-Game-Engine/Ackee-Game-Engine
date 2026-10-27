@@ -3,9 +3,7 @@
 
 mod support;
 
-use ackee_engine::audio::{
-    Audio, Bus, ContainerVoice, OcclusionSettings, Spatial, SoundHandle,
-};
+use ackee_engine::audio::{Audio, Bus, ContainerVoice, OcclusionSettings, SoundHandle, Spatial};
 use ackee_engine::core::math::Vec3;
 use ackee_mcp::session::Shared;
 use serde_json::{Value, json};
@@ -98,7 +96,10 @@ fn a_muted_bus_a_far_sound_and_a_wall_are_each_named() {
     assert_eq!(codes(&result)[0], "out_of_range", "{result}");
     assert_eq!(ok(&result)["voice"]["handle"], far.0);
 
-    let result = harness.call("audio.why_silent", json!({ "sound": format!("#{}", walled.0) }));
+    let result = harness.call(
+        "audio.why_silent",
+        json!({ "sound": format!("#{}", walled.0) }),
+    );
     assert_eq!(codes(&result)[0], "occluded", "{result}");
 
     // The mix lists all three, the muted bus and the ray.

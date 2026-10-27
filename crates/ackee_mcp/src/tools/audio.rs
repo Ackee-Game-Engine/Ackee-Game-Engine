@@ -147,7 +147,10 @@ fn voice_json(voice: &VoiceView) -> Value {
         ("volume", round(voice.volume)),
         ("heard_db", round(voice.heard_db)),
         ("distance", voice.distance.map_or(Value::Null, round)),
-        ("max_distance", voice.max_distance.map_or(Value::Null, round)),
+        (
+            "max_distance",
+            voice.max_distance.map_or(Value::Null, round),
+        ),
         ("occlusion", round(voice.occlusion)),
         ("through_portal", json!(voice.through_portal)),
         ("low_pass", round(voice.low_pass)),

@@ -71,8 +71,12 @@ pub fn configure(world: &mut World, section: &ackee_project::AudioSection) -> Re
         .map(|v| v != 0.0);
     let mut rooms = Vec::new();
     for room in &section.convolutions {
-        let bus = Bus::parse(&room.bus)
-            .ok_or_else(|| format!("[[audio.convolution]] names a bus `{}` that is not one", room.bus))?;
+        let bus = Bus::parse(&room.bus).ok_or_else(|| {
+            format!(
+                "[[audio.convolution]] names a bus `{}` that is not one",
+                room.bus
+            )
+        })?;
         let (label, response) = match &room.response {
             Some(file) => {
                 let bytes = ackee_vfs::read(root.join(file))
@@ -96,7 +100,11 @@ pub fn configure(world: &mut World, section: &ackee_project::AudioSection) -> Re
     }
     let mut controls = Vec::new();
     for control in &section.controls {
-        controls.push((control.name.clone(), control_source(control)?, control_routes(control)?));
+        controls.push((
+            control.name.clone(),
+            control_source(control)?,
+            control_routes(control)?,
+        ));
     }
     if let Some(audio) = world.resource_mut::<Audio>() {
         audio.set_air_absorption(AirAbsorption {

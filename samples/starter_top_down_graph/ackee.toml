@@ -1,0 +1,18 @@
+[project]
+name = "starter_top_down_graph"
+language = "graph"
+
+#: The top-down arena template (Phase 91a): `ackee new <name> --template top_down --lang graph`
+#: makes a project from this one, with ../starter_assets copied into its assets/.
+#: The graphs behave exactly like the Rust and C++ versions; they are written by
+#: tools/starter/generate_graphs.py.
+[game]
+scene = "../starter_assets/top_down.level.ron"
+input = "../starter_assets/top_down.input.ron"
+
+[window]
+title = "Starter Arena (Graph)"
+
+[[graphs]]
+name = "starter_top_down_graph"
+dir = "graphs"

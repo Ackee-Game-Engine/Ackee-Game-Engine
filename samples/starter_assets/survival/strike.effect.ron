@@ -1,0 +1,5 @@
+// A survivor's blow with a burning brand: 50 damage, so two drive a shade off.
+(
+    duration: Instant,
+    modifiers: [(attribute: "health", value: -50.0)],
+)

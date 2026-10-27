@@ -1,0 +1,127 @@
+// The third-person action template's level (Phase 91a): a walled courtyard with three enemies
+// and six gems. `ackee new --template third_person` copies it into a new project as
+// assets/third_person.level.ron; samples/starter_third_person_rust, _cpp and _graph run it as it
+// is here. The camera is a gameplay camera (Phase 87c): a `Follow` rig behind the hero, which the
+// engine moves, so no gameplay code places it.
+//
+// The colliders are the level; the meshes are only what they look like.
+(
+    globals: {
+        "gems": 0.0, "kills": 0.0, "swings": 0.0, "hits": 0.0, "bites": 0.0, "dodges": 0.0,
+        "deaths": 0.0, "cleared": 0.0,
+    },
+    environment: (
+        fog: (density: 0.005, albedo: (0.7, 0.68, 0.62)),
+        seed: 92,
+    ),
+    entities: [
+        // ----- Light and camera -------------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-52.0, -30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.93, 0.82), intensity: 1.1, ambient: (0.22, 0.22, 0.27))),
+        ),
+        (
+            id: Some(101),
+            name: Some("Camera"),
+            transform: (translation: (0.0, 3.5, 16.0)),
+            camera: Some((fov_degrees: 65.0, clear_color: (0.6, 0.68, 0.78, 1.0))),
+            camera_rig: Some((
+                rig: Some((mode: Follow(offset: (0.7, 2.6, 5.2), look_height: 1.2, lag: 0.12), fov: 65.0)),
+                target: Some(100),
+            )),
+        ),
+
+        // ----- The round and the heads-up display ---------------------------------------------------
+        (
+            name: Some("Game"),
+            components: [(type: "Courtyard", properties: { "gems_total": 6, "foes_total": 3 })],
+        ),
+
+        // ----- Ground and walls ----------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 12.0)),
+            material: Some((asset: Some("materials/dirt.material.ron"))),
+            transform: (scale: (36.0, 1.0, 36.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (18.0, 0.5, 18.0)))),
+        ),
+        (
+            name: Some("WallNorth"),
+            transform: (translation: (0.0, 2.0, -18.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (18.0, 2.0, 0.5)))),
+            children: [(transform: (scale: (36.0, 4.0, 1.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+        (
+            name: Some("WallSouth"),
+            transform: (translation: (0.0, 2.0, 18.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (18.0, 2.0, 0.5)))),
+            children: [(transform: (scale: (36.0, 4.0, 1.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+        (
+            name: Some("WallEast"),
+            transform: (translation: (18.0, 2.0, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 2.0, 18.0)))),
+            children: [(transform: (scale: (1.0, 4.0, 36.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+        (
+            name: Some("WallWest"),
+            transform: (translation: (-18.0, 2.0, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 2.0, 18.0)))),
+            children: [(transform: (scale: (1.0, 4.0, 36.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+
+        // ----- Pillars round the middle, and cover ---------------------------------------------------
+        (prefab: Some("prefabs/pillar.ron"), name: Some("PillarNE"), transform: (translation: (6.0, 0.0, -6.0))),
+        (prefab: Some("prefabs/pillar.ron"), name: Some("PillarNW"), transform: (translation: (-6.0, 0.0, -6.0))),
+        (prefab: Some("prefabs/pillar.ron"), name: Some("PillarSE"), transform: (translation: (6.0, 0.0, 6.0))),
+        (prefab: Some("prefabs/pillar.ron"), name: Some("PillarSW"), transform: (translation: (-6.0, 0.0, 6.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateA"), transform: (translation: (11.0, 0.5, 2.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateB"), transform: (translation: (11.0, 0.5, 3.1), rotation: (0.0, 15.0, 0.0))),
+        (prefab: Some("prefabs/barrel.ron"), name: Some("BarrelA"), transform: (translation: (-12.0, 0.6, -2.0))),
+        (prefab: Some("prefabs/rock.ron"), name: Some("RockA"), transform: (translation: (-3.0, 0.0, -12.0), rotation: (0.0, 40.0, 0.0))),
+
+        // ----- The hero ---------------------------------------------------------------------------------
+        (
+            id: Some(100),
+            name: Some("Hero"),
+            transform: (translation: (0.0, 0.95, 12.0)),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3)),
+            tags: Some(["Player"]),
+            attributes: Some({
+                "health": (base: 100.0, min: 0.0, max: 100.0),
+                "stamina": (base: 100.0, min: 0.0, max: 100.0),
+            }),
+            components: [(type: "Hero")],
+            // The starter pack's mannequin, with its clips (Idle, Walk, Run, Attack, Hit).
+            mesh: Some(Gltf("models/mannequin.glb")),
+            material: Some((asset: Some("materials/hero.material.ron"))),
+            animator: Some((clip: Some("Idle"))),
+        ),
+
+        // ----- Three enemies, and six gems ------------------------------------------------------------
+        (prefab: Some("third_person/enemy.ron"), name: Some("EnemyA"), transform: (translation: (-4.0, 0.9, -2.0))),
+        (prefab: Some("third_person/enemy.ron"), name: Some("EnemyB"), transform: (translation: (5.0, 0.9, -10.0))),
+        (prefab: Some("third_person/enemy.ron"), name: Some("EnemyC"), transform: (translation: (-10.0, 0.9, -12.0))),
+        (prefab: Some("third_person/gem.ron"), name: Some("Gem1"), transform: (translation: (0.0, 1.0, 6.0))),
+        (prefab: Some("third_person/gem.ron"), name: Some("Gem2"), transform: (translation: (0.0, 1.0, 0.0))),
+        (prefab: Some("third_person/gem.ron"), name: Some("Gem3"), transform: (translation: (9.0, 1.0, -9.0))),
+        (prefab: Some("third_person/gem.ron"), name: Some("Gem4"), transform: (translation: (-9.0, 1.0, -9.0))),
+        (prefab: Some("third_person/gem.ron"), name: Some("Gem5"), transform: (translation: (13.0, 1.0, 13.0))),
+        (prefab: Some("third_person/gem.ron"), name: Some("Gem6"), transform: (translation: (-13.0, 1.0, 13.0))),
+    ],
+)

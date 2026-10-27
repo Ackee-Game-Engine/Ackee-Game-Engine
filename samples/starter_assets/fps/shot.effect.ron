@@ -1,0 +1,5 @@
+// One shot from the starter rifle: 34 damage at once, so three shots drop a target.
+(
+    duration: Instant,
+    modifiers: [(attribute: "health", value: -34.0)],
+)

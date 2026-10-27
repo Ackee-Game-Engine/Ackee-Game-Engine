@@ -1,0 +1,118 @@
+// The co-op survival template's level (Phase 91a): a clearing in a pine wood with a campfire in
+// the middle. `ackee new --template survival` copies it into a new project as
+// assets/survival.level.ron; samples/starter_survival_rust, _cpp and _graph run it as it is
+// here. The camera is a gameplay camera (Phase 87c): an `Orbit` rig that does not turn, over the
+// fire, which the engine places.
+//
+// One survivor is in the scene; a second pad that joins with Start brings in the second
+// (survival/survivor_two.ron). Each survivor is a `Survivor` with its own player number and its
+// own wood, and everything the night does is decided in one place (the `Director`), so the game
+// is ready to be hosted for a friend rather than only played at one machine.
+(
+    globals: {
+        "fuel": 60.0, "night": 0.0, "is_night": 0.0, "fire_out": 0.0, "won": 0.0, "kills": 0.0,
+        "chops": 0.0, "logs": 0.0, "drains": 0.0, "hits": 0.0, "wood_0": 0.0, "wood_1": 0.0,
+    },
+    environment: (
+        fog: (density: 0.012, albedo: (0.45, 0.5, 0.55)),
+        seed: 94,
+    ),
+    entities: [
+        // ----- Light and camera -------------------------------------------------------------------
+        (
+            name: Some("Moon"),
+            transform: (rotation: (-55.0, 150.0, 0.0)),
+            directional_light: Some((color: (0.8, 0.85, 1.0), intensity: 0.7, ambient: (0.16, 0.18, 0.24))),
+        ),
+        (
+            id: Some(301),
+            name: Some("Camera"),
+            transform: (translation: (0.0, 15.0, 13.0)),
+            camera: Some((fov_degrees: 55.0, clear_color: (0.12, 0.14, 0.2, 1.0))),
+            camera_rig: Some((
+                rig: Some((mode: Orbit(distance: 13.0, height: 15.0, speed: 0.0), fov: 55.0)),
+                target: Some(300),
+            )),
+        ),
+
+        // ----- The night and the heads-up display ------------------------------------------------------
+        (
+            name: Some("Game"),
+            components: [(type: "Director")],
+        ),
+
+        // ----- The clearing -----------------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 10.0)),
+            material: Some((asset: Some("materials/grass.material.ron"))),
+            transform: (scale: (44.0, 1.0, 44.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (22.0, 0.5, 22.0)))),
+        ),
+        // A ring of rocks the wood stands behind, so nothing walks off the world.
+        (name: Some("EdgeNorth"), transform: (translation: (0.0, 1.0, -21.0)), rigid_body: Some((kind: Fixed)),
+         collider: Some((shape: Cuboid(half_extents: (22.0, 1.0, 1.0))))),
+        (name: Some("EdgeSouth"), transform: (translation: (0.0, 1.0, 21.0)), rigid_body: Some((kind: Fixed)),
+         collider: Some((shape: Cuboid(half_extents: (22.0, 1.0, 1.0))))),
+        (name: Some("EdgeEast"), transform: (translation: (21.0, 1.0, 0.0)), rigid_body: Some((kind: Fixed)),
+         collider: Some((shape: Cuboid(half_extents: (1.0, 1.0, 22.0))))),
+        (name: Some("EdgeWest"), transform: (translation: (-21.0, 1.0, 0.0)), rigid_body: Some((kind: Fixed)),
+         collider: Some((shape: Cuboid(half_extents: (1.0, 1.0, 22.0))))),
+        (prefab: Some("prefabs/rock.ron"), name: Some("RockA"), transform: (translation: (-17.0, 0.0, -15.0))),
+        (prefab: Some("prefabs/rock.ron"), name: Some("RockB"), transform: (translation: (16.0, 0.0, 15.0), rotation: (0.0, 60.0, 0.0))),
+        (prefab: Some("prefabs/rock.ron"), name: Some("RockC"), transform: (translation: (17.0, 0.0, -14.0), rotation: (0.0, 120.0, 0.0))),
+
+        // ----- The campfire -------------------------------------------------------------------------------
+        (
+            id: Some(300),
+            name: Some("Campfire"),
+            transform: (translation: (0.0, 0.3, 0.0)),
+            collider: Some((shape: Cylinder(half_height: 0.3, radius: 0.7))),
+            rigid_body: Some((kind: Fixed)),
+            tags: Some(["Fire"]),
+            attributes: Some({ "fuel": (base: 60.0, min: 0.0, max: 100.0) }),
+            point_light: Some((color: (1.0, 0.6, 0.25), intensity: 40.0, range: 14.0)),
+            components: [(type: "Campfire")],
+            children: [
+                (transform: (translation: (0.0, -0.3, 0.0)), mesh: Some(Gltf("models/campfire_stones.glb")),
+                 material: Some((asset: Some("materials/rock.material.ron")))),
+                (transform: (translation: (0.0, -0.3, 0.0)), mesh: Some(Gltf("models/campfire_logs.glb")),
+                 material: Some((asset: Some("materials/bark.material.ron")))),
+                (transform: (translation: (0.0, -0.25, 0.0), scale: (0.9, 0.12, 0.9)), mesh: Some(Sphere),
+                 material: Some((asset: Some("materials/embers.material.ron")))),
+                (prefab: Some("effects/fire.ron"), transform: (translation: (0.0, 0.1, 0.0))),
+            ],
+        ),
+
+        // ----- The first survivor --------------------------------------------------------------------------
+        (
+            name: Some("Survivor"),
+            transform: (translation: (-2.0, 0.95, 3.0)),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3)),
+            tags: Some(["Player"]),
+            components: [(type: "Survivor")],
+            // The starter pack's mannequin, with its clips (Idle, Walk, Run, Attack, Hit).
+            mesh: Some(Gltf("models/mannequin.glb")),
+            material: Some((asset: Some("materials/hero.material.ron"))),
+            animator: Some((clip: Some("Idle"))),
+        ),
+
+        // ----- The wood -----------------------------------------------------------------------------------
+        (prefab: Some("survival/tree.ron"), name: Some("Pine1"), transform: (translation: (-5.0, 0.0, -4.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine2"), transform: (translation: (6.0, 0.0, -5.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine3"), transform: (translation: (-7.0, 0.0, 6.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine4"), transform: (translation: (8.0, 0.0, 6.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine5"), transform: (translation: (-11.0, 0.0, -9.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine6"), transform: (translation: (11.0, 0.0, -10.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine7"), transform: (translation: (-12.0, 0.0, 10.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine8"), transform: (translation: (12.0, 0.0, 11.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine9"), transform: (translation: (0.0, 0.0, -13.0))),
+        (prefab: Some("survival/tree.ron"), name: Some("Pine10"), transform: (translation: (1.0, 0.0, 14.0))),
+    ],
+)

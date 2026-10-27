@@ -1,0 +1,12 @@
+[project]
+name = "starter_third_person_rust"
+language = "rust"
+
+#: The third-person action template (Phase 91a): `ackee new <name> --template third_person --lang rust`
+#: makes a project from this one, with ../starter_assets copied into its assets/.
+[game]
+scene = "../starter_assets/third_person.level.ron"
+input = "../starter_assets/third_person.input.ron"
+
+[window]
+title = "Starter Courtyard (Rust)"

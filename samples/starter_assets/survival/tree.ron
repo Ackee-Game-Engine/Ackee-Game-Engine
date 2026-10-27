@@ -1,0 +1,14 @@
+// A pine to chop for firewood (the co-op survival template): three pieces of wood, an attribute
+// each axe blow takes one from; it falls when they are gone. Its origin is at its foot.
+(
+    name: Some("Tree"),
+    tags: Some(["Tree", "Solid"]),
+    attributes: Some({ "wood": (base: 3.0, min: 0.0, max: 3.0) }),
+    components: [(type: "Tree")],
+    // The collider is centred on the foot and reaches as far below the ground as above it.
+    collider: Some((shape: Cylinder(half_height: 3.0, radius: 0.35))),
+    children: [
+        (mesh: Some(Gltf("models/pine_trunk.glb")), material: Some((asset: Some("materials/bark.material.ron")))),
+        (mesh: Some(Gltf("models/pine_crown.glb")), material: Some((asset: Some("materials/leaves.material.ron")))),
+    ],
+)

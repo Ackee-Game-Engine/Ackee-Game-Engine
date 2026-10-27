@@ -1,0 +1,7 @@
+// Stamina coming back: 2.5 a quarter of a second (ten a second) for as long as the hero lives.
+// The hero applies it once, when play begins.
+(
+    duration: Permanent,
+    period: Some(0.25),
+    modifiers: [(attribute: "stamina", value: 2.5)],
+)

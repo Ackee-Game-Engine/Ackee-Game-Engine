@@ -1,0 +1,14 @@
+// The third-person template's controls: WASD to run, the mouse (or the arrow keys, or the right
+// stick) to turn, the left button (or J) to swing, Shift to dodge, Space to jump.
+(
+    actions: {
+        "Jump": [Key(Space), PadButton(South)],
+        "Attack": [Mouse(Left), Key(KeyJ), PadButton(West)],
+        "Dodge": [Key(ShiftLeft), PadButton(East)],
+    },
+    axes: {
+        "MoveForward": (negative: [Key(KeyS)], positive: [Key(KeyW)], analog: [(axis: LeftStickY)]),
+        "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)], analog: [(axis: LeftStickX)]),
+        "Turn": (negative: [Key(ArrowLeft)], positive: [Key(ArrowRight)], analog: [(axis: RightStickX)]),
+    },
+)

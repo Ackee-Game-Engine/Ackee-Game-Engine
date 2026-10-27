@@ -1,0 +1,30 @@
+// The shooter template's test: walk up, shoot the middle target down, turn and empty the
+// magazine into the left one (the rifle reloads itself), turn and shoot the right one, jump,
+// strafe, look up and reload. Frames are 60 Hz; `ackee parity starter_fps` screenshots frame 420
+// and the engine's test and the template tests simulate 600.
+(
+    events: [
+        (frame: 30, key: KeyW, down: true),
+        (frame: 60, key: ControlLeft, down: true),
+        (frame: 90, key: KeyW, down: false),
+        (frame: 140, key: ControlLeft, down: false),
+        (frame: 150, key: ArrowLeft, down: true),
+        (frame: 162, key: ArrowLeft, down: false),
+        (frame: 170, key: ControlLeft, down: true),
+        (frame: 262, key: ControlLeft, down: false),
+        (frame: 300, key: ArrowRight, down: true),
+        (frame: 324, key: ArrowRight, down: false),
+        (frame: 330, key: ControlLeft, down: true),
+        (frame: 420, key: ControlLeft, down: false),
+        (frame: 450, key: Space, down: true),
+        (frame: 452, key: Space, down: false),
+        (frame: 460, key: KeyD, down: true),
+        (frame: 520, key: ArrowUp, down: true),
+        (frame: 520, key: KeyD, down: false),
+        (frame: 530, key: ArrowUp, down: false),
+        (frame: 540, key: KeyR, down: true),
+        (frame: 542, key: KeyR, down: false),
+        (frame: 560, key: KeyS, down: true),
+        (frame: 600, key: KeyS, down: false),
+    ],
+)

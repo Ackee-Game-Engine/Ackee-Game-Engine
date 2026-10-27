@@ -1,0 +1,13 @@
+// The co-op survival template's controls. On the keyboard: WASD to walk, E to chop wood or put it
+// on the fire, Space to strike. On a pad: the left stick, X (west) and A (south); a second pad
+// joins with Start as the second survivor.
+(
+    actions: {
+        "Interact": [Key(KeyE), PadButton(West)],
+        "Attack": [Key(Space), Mouse(Left), PadButton(South)],
+    },
+    axes: {
+        "MoveForward": (negative: [Key(KeyS)], positive: [Key(KeyW)], analog: [(axis: LeftStickY)]),
+        "MoveRight": (negative: [Key(KeyA)], positive: [Key(KeyD)], analog: [(axis: LeftStickX)]),
+    },
+)

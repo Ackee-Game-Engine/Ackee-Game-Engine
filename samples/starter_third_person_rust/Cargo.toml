@@ -1,0 +1,18 @@
+[package]
+name = "starter_third_person_rust"
+description = "Phase 91a third-person action template: gameplay in Rust (same as samples/starter_third_person_cpp)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

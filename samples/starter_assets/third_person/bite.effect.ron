@@ -1,0 +1,5 @@
+// An enemy's bite: 10 damage at once.
+(
+    duration: Instant,
+    modifiers: [(attribute: "health", value: -10.0)],
+)

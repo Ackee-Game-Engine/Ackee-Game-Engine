@@ -1,0 +1,12 @@
+[project]
+name = "starter_fps_rust"
+language = "rust"
+
+#: The first-person shooter template (Phase 91a): `ackee new <name> --template fps --lang rust`
+#: makes a project from this one, with ../starter_assets copied into its assets/.
+[game]
+scene = "../starter_assets/fps.level.ron"
+input = "../starter_assets/fps.input.ron"
+
+[window]
+title = "Starter Shooter (Rust)"

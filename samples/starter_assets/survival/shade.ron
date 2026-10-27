@@ -1,0 +1,14 @@
+// A shade (the co-op survival template): it comes out of the dark at night and goes for the fire,
+// draining its fuel until it is driven off. Its health is an attribute.
+(
+    name: Some("Shade"),
+    collider: Some((shape: Capsule(half_height: 0.45, radius: 0.4))),
+    character_controller: Some((step_height: 0.3, max_slope_degrees: 45.0, snap_to_ground: 0.3)),
+    tags: Some(["Enemy"]),
+    attributes: Some({ "health": (base: 100.0, min: 0.0, max: 100.0) }),
+    components: [(type: "Shade")],
+    // The starter pack's mannequin, with its clips (Idle, Walk, Run, Attack, Hit).
+    mesh: Some(Gltf("models/mannequin.glb")),
+    material: Some((asset: Some("materials/enemy.material.ron"))),
+    animator: Some((clip: Some("Idle"))),
+)

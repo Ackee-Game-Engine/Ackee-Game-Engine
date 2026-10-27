@@ -1,0 +1,5 @@
+// An axe blow: one piece of wood off a tree.
+(
+    duration: Instant,
+    modifiers: [(attribute: "wood", value: -1.0)],
+)

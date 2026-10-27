@@ -118,6 +118,39 @@ pub struct Manifest {
     /// `[cvars]`: console variables and their profiles (Phase 85b).
     #[serde(default)]
     pub cvars: CvarsSection,
+    /// `[source_control]`: what the editor shows status from and checks files out through
+    /// (Phase 84b).
+    #[serde(default)]
+    pub source_control: SourceControlSection,
+}
+
+/// `[source_control]` in `ackee.toml` (Phase 84b).
+///
+/// The editor finds Git or Perforce by itself (`provider = "auto"`) and only reads status
+/// from it. Locking or opening a file for edit before the editor writes it is a team's
+/// choice, so `checkout_on_edit` is off unless the project turns it on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SourceControlSection {
+    /// `auto`, `git`, `perforce` or `none`.
+    pub provider: String,
+    /// Lock a Git LFS `lockable` file, or `p4 edit` a Perforce one, before the editor writes it.
+    pub checkout_on_edit: bool,
+    /// The `git` program, when it is not the one on the path.
+    pub git: String,
+    /// The `p4` program, when it is not the one on the path.
+    pub p4: String,
+}
+
+impl Default for SourceControlSection {
+    fn default() -> Self {
+        Self {
+            provider: "auto".into(),
+            checkout_on_edit: false,
+            git: "git".into(),
+            p4: "p4".into(),
+        }
+    }
 }
 
 /// `[assets]` in `ackee.toml` (Phase 73e): the rules the asset database checks every asset

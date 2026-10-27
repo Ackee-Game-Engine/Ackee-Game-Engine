@@ -58,6 +58,8 @@ pub fn spawn_added(
     let mut scene = scene
         .resolve_prefabs(asset_root)
         .map_err(|e| e.to_string())?;
+    // The entities of data layers that are off stay back (Phase 77d).
+    crate::data_layers::withhold(world, &mut scene, namespace);
     // A scene's positions are absolute; where the origin has moved (Phase 55c) they are put
     // relative to it, in f64 so a scene far out arrives where it belongs.
     if let Some(origin) = world
@@ -136,15 +138,19 @@ pub fn apply(world: &mut World, asset_root: &Path) {
         .collect();
     for scene in removing {
         despawn_namespace(world, scene.namespace);
+        crate::data_layers::forget_namespace(world, scene.namespace);
         ackee_core::log::info!(path = %scene.path, handle = scene.handle, "scene removed");
     }
     for (handle, path, namespace) in pending {
         // A scene still preloading (a streamed level, Phase 43c) is waited for, as a prefab
         // spawn waits for its own: the frame holds the same whatever the disk did.
         crate::preload::wait_for(world, &path);
+        // A grid cell (Phase 77c) was read on the I/O workers already, or lives in memory.
+        let cell = crate::world_grid::cell_scene(world, &path);
         let file = asset_root.join(&path);
-        let result = SceneFile::load(&file)
-            .map_err(|e| e.to_string())
+        let result = cell
+            .map(Ok)
+            .unwrap_or_else(|| SceneFile::load(&file).map_err(|e| e.to_string()))
             .and_then(|scene| spawn_added(world, &scene, asset_root, namespace));
         match result {
             Ok(entities) => {

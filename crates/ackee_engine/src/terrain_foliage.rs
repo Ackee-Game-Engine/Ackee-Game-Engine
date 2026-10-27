@@ -65,6 +65,22 @@ type Handle = ackee_core::Handle<Material>;
 
 impl Component for TerrainFoliage {}
 
+impl TerrainFoliage {
+    /// The render layer of tree layer `index`, where it loaded (painted foliage's types are
+    /// tree layers, Phase 77f).
+    /// Impostors baked for its layers.
+    pub fn impostor_count(&self) -> usize {
+        self.impostors.len()
+    }
+
+    pub(crate) fn render_layer(&self, index: usize) -> Option<usize> {
+        self.render_layers
+            .get(self.grass.len() + index)
+            .copied()
+            .flatten()
+    }
+}
+
 /// Loads the foliage layers a manifest names (relative to `asset_root`). Layers that don't
 /// load are logged and left out.
 pub fn load_foliage_layers(manifest: &TerrainManifest, asset_root: &Path) -> TerrainFoliage {
@@ -142,28 +158,62 @@ pub(crate) fn create_foliage_renderer(
             foliage.render_layers.push(None);
             continue;
         }
-        // An impostor of the last level of detail, baked by the renderer with its next frame.
+        // An impostor of the last level of detail: through the tool jobs where the world asks
+        // for that (Phase 77a, held to the CPU's rays as 57f's are), else baked by the renderer
+        // with its next frame.
+        let baking = world
+            .resource::<crate::impostors::ImpostorBaking>()
+            .copied()
+            .zip(
+                world
+                    .resource::<crate::game::GameAssets>()
+                    .map(|a| a.root.clone()),
+            )
+            .zip(
+                layer
+                    .lods
+                    .get(lods.len().saturating_sub(1))
+                    .map(|l| l.mesh.clone()),
+            );
         let impostor = match (layer.impostor, lods.last()) {
-            (Some(settings), Some(last)) => world.resource_mut::<Renderer>().map(|renderer| {
-                let roughness = renderer
-                    .material_desc(last.material)
+            (Some(settings), Some(last)) => {
+                let roughness = world
+                    .resource::<Renderer>()
+                    .and_then(|renderer| renderer.material_desc(last.material))
                     .map_or(0.85, |desc| desc.roughness);
-                let handle = renderer.bake_impostor(
-                    &[(last.mesh, last.material)],
-                    ImpostorSettings {
-                        frames: settings.frames,
-                        resolution: settings.resolution,
-                        hemisphere: true,
-                        roughness,
-                    },
-                );
-                foliage.impostors.push(handle);
-                FoliageImpostor {
-                    impostor: handle,
-                    distance: settings.distance,
-                    fade: settings.fade,
-                }
-            }),
+                let wanted = ImpostorSettings {
+                    frames: settings.frames,
+                    resolution: settings.resolution,
+                    hemisphere: true,
+                    roughness,
+                };
+                let jobbed = baking.and_then(|((jobs, root), mesh)| {
+                    crate::impostors::bake_model_on(
+                        world,
+                        &root.join(&mesh),
+                        wanted,
+                        jobs.device,
+                        jobs.verify,
+                    )
+                    .map_err(|error| {
+                        ackee_core::log::warn!(%error, %mesh, "a foliage impostor could not be baked through the tool jobs; the renderer bakes it");
+                    })
+                    .ok()
+                });
+                let handle = jobbed.or_else(|| {
+                    world.resource_mut::<Renderer>().map(|renderer| {
+                        renderer.bake_impostor(&[(last.mesh, last.material)], wanted)
+                    })
+                });
+                handle.map(|handle| {
+                    foliage.impostors.push(handle);
+                    FoliageImpostor {
+                        impostor: handle,
+                        distance: settings.distance,
+                        fade: settings.fade,
+                    }
+                })
+            }
             _ => None,
         };
         foliage.render_layers.push(Some(desc.layers.len()));

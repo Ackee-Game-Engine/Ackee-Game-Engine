@@ -661,6 +661,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
     let geometry = virtual_models(&entities, &names, root)?;
     let exposure = sky_exposure_maps(options, &names)?;
     let navigation = navigation_maps(options, &names)?;
+    let partitions = far_field_partitions(options, &names)?;
     let context = CookContext {
         options,
         root,
@@ -670,6 +671,7 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         geometry: &geometry,
         exposure: &exposure,
         navigation: &navigation,
+        partitions: &partitions,
         atlases: &atlases,
         scene_name: &scene_name,
         input_name: &input_name,
@@ -874,6 +876,8 @@ struct CookContext<'a> {
     exposure: &'a [(String, Vec<u8>)],
     /// Baked navigation, by the pack name of the scene it belongs to.
     navigation: &'a [(String, Vec<u8>)],
+    /// World partitions (Phase 77): each partitioned scene's cells, index and HLOD files.
+    partitions: &'a [(String, crate::far_field_build::BuiltPartition)],
     /// Packed sprite atlases.
     atlases: &'a SpriteAtlases,
     scene_name: &'a Option<String>,
@@ -1554,6 +1558,24 @@ fn cook_one(
             (CookKind::Data, bytes, true)
         }
     };
+    // A partitioned scene's cells, index and HLOD (Phase 77), before the scene as its
+    // navigation is; the HLOD's proxies cooked as models are.
+    if let Some((_, built)) = context.partitions.iter().find(|(scene, _)| scene == name) {
+        for (file, bytes) in &built.files {
+            out.push(match file.ends_with(".glb") {
+                true => cook_generated_model(context, file, bytes)?,
+                false => CookedEntry {
+                    name: file.clone(),
+                    kind: CookKind::Data,
+                    source_size: bytes.len() as u64,
+                    data: bytes.clone(),
+                    compress: true,
+                    meshlets: (0, 0),
+                    clusters: (0, 0),
+                },
+            });
+        }
+    }
     if let Some((_, nav)) = context.navigation.iter().find(|(scene, _)| scene == name) {
         // Before the scene, as the hull goes before its model.
         out.push(CookedEntry {
@@ -1974,6 +1996,63 @@ pub fn navigation_name(scene: &str) -> String {
 /// player will compute, and a loose run and a packaged one navigate the same mesh. Baked files
 /// are cached by that hash and, like the sky-exposure maps, also written beside the scene on
 /// disk. A scene that will not spawn is left to its own cook to report.
+/// The world partitions of the scenes that have a `world_partition` section (Phase 77), by the
+/// scene's pack name: built from the source files, never from a partition on the disk.
+fn far_field_partitions(
+    options: &CookOptions,
+    names: &[String],
+) -> Result<Vec<(String, crate::far_field_build::BuiltPartition)>, String> {
+    let root = &options.root;
+    let scenes: Vec<String> = names
+        .iter()
+        .filter(|name| name.ends_with(".ron") && !name.starts_with("prefabs/"))
+        .filter(|name| {
+            std::fs::read_to_string(root.join(name))
+                .is_ok_and(|text| text.contains("world_partition"))
+        })
+        .cloned()
+        .collect();
+    let built = ackee_core::tasks::par_map(scenes, |name| {
+        crate::far_field_build::build_partition(root, &name)
+            .map(|built| built.map(|b| (name.clone(), b)))
+            .map_err(|e| format!("`{name}`'s world partition: {e}"))
+    });
+    let mut out = Vec::new();
+    for result in built {
+        if let Some(entry) = result? {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
+/// A model the cook made itself (an HLOD proxy, Phase 77b): cooked as a model file is, its
+/// textures compressed as the options say.
+fn cook_generated_model(
+    context: &CookContext<'_>,
+    name: &str,
+    bytes: &[u8],
+) -> Result<CookedEntry, String> {
+    let mut model =
+        ackee_asset::load_gltf_slice(name, bytes).map_err(|e| format!("`{name}`: {e}"))?;
+    ackee_asset::cooked::cook_model_textures_on(
+        &mut model,
+        context.options.compress_textures,
+        context.options.tool_device,
+        context.options.verify_gpu,
+    )
+    .map_err(|e| format!("`{name}`: {e}"))?;
+    Ok(CookedEntry {
+        name: name.to_owned(),
+        kind: CookKind::Model,
+        source_size: bytes.len() as u64,
+        data: ackee_asset::cooked::encode_model(&model),
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (0, 0),
+    })
+}
+
 fn navigation_maps(
     options: &CookOptions,
     names: &[String],
@@ -1999,6 +2078,8 @@ fn navigation_maps(
         let desc = scene.environment.navigation.clone()?;
         let mut world = ackee_ecs::World::new();
         world.insert_resource(crate::navigation::DeferNavigation);
+        // Every cell's content, not only what streams in at the start (Phase 77c).
+        world.insert_resource(crate::world_grid::SpawnWhole);
         if let Err(error) = crate::game::spawn_scene(&mut world, &scene, root) {
             ackee_core::log::warn!(%error, scene = %name, "cannot spawn a scene to bake its navigation");
             return None;
@@ -2518,6 +2599,10 @@ fn collect(
             // ships beside the pack as a module, an animation graph is one of a character's
             // assets and belongs in it.
             skipped.push((name, "graphs ship as modules beside the pack"));
+        } else if ackee_scene::far_field::is_partition_output(&name) {
+            // A partition the world editor wrote beside its scene (Phase 77): the cook builds
+            // its own from the scene, so the pack always holds the scene's.
+            skipped.push((name, "partitions are built by the cook from their scenes"));
         } else if entry.file_type()?.is_dir() {
             if dir == root && file_name == "saves" {
                 skipped.push((name, "save games stay on disk"));

@@ -4418,3 +4418,85 @@ No slower than the 2026-10-12 figures above (1.53 ms, 10.34 ms and 1.62 ms media
 the day-to-day spread this bench has shown; the zoomed-out view stays in budget at the tail.
 Building the whole drawing took 11–15 ms, comparing a dirty map 0.07–0.09 ms and one touched
 tile 0.005–0.008 ms, as before.
+
+## The deferred pipeline (Phase 72)
+
+The deferred opaque path beside clustered forward ([ADR 0069](adr/0069-a-deferred-pipeline-beside-the-forward-one.md)),
+measured 2026-10-26 on the RTX 4070 and the Ryzen 5 7600 under Vulkan, with four other build
+agents compiling on the same machine: the GPU pass times (from timestamps, means over the timed
+frames) are the numbers to read, and the frame times beside them carry the CPU's noise. Debug
+profile, which is optimized (`opt-level` 3 with debug info).
+
+### The night-city stand-in
+
+`cargo run -p ackee_render --example night_city -- --lights N [--width W --height H]`: eight by
+eight blocks of four buildings each, 9 to 48 m tall, with lit windows (an emissive map), 256
+grime decals on the streets, a dim sun and N seeded point and spot lights (a quarter spots)
+along the streets, shadows, ambient occlusion and TAA. Deferred's G-buffer, surface (decals and
+weather) and lighting passes against forward's forward pass, which draws its own depth:
+
+| Size | Lights (shading the frame) | Forward pass | G-buffer + surface + lighting | Ratio | Forward inside deferred | Frame, forward | Frame, deferred |
+|---|---|---|---|---|---|---|---|
+| 1080p | 1,000 (831) | 2.331 ms | 0.106 + 0.057 + 0.324 = 0.487 ms | 0.21× | 0.109 ms | 6.71 ms (149 fps) | 4.16 ms (240 fps) |
+| 1080p | 2,000 (1,669) | 3.936 ms | 0.109 + 0.063 + 0.715 = 0.887 ms | 0.23× | 0.175 ms | 14.55 ms (69 fps) | 14.60 ms (68 fps) |
+| 1080p | 4,000 (3,334) | 5.380 ms | 0.107 + 0.058 + 0.582 = 0.747 ms | 0.14× | 0.245 ms | 14.81 ms (68 fps) | 7.51 ms (133 fps) |
+| 1440p | 2,000 (1,669) | 6.191 ms | 0.266 + 0.291 + 1.095 = 1.652 ms | 0.27× | 0.351 ms | 19.88 ms (50 fps) | 12.78 ms (78 fps) |
+| 4K | 2,000 (1,669) | 12.341 ms | 0.377 + 0.246 + 1.393 = 2.016 ms | 0.16× | 0.829 ms | 26.23 ms (38 fps) | 16.94 ms (59 fps) |
+| 4K | 4,000 (3,334) | 17.874 ms | 0.389 + 0.253 + 1.706 = 2.348 ms | 0.13× | 1.186 ms | 30.77 ms (33 fps) | 24.00 ms (42 fps) |
+
+D8's bar (0.85× or less at 2,000 and 4,000 lights, within ±10% at 1,000) is met by a wide margin
+against forward as it ships, and the margin is overdraw: the city's buildings are drawn in no
+particular order, and forward runs the lighting loop for every fragment its own depth test lets
+through. Against forward drawn over the pre-pass's depth (`depth_reuse`, `--depth-reuse`), which
+shades each pixel once as deferred does, the two are level at 1080p and 2,000 lights: forward's
+pass 0.543 ms, deferred's three 0.552 ms (1.02×). So the case for deferred over a forward that
+reuses its depth is not here yet: the lights the clusters hand both are the same, and the
+G-buffer's write and read cost what the shorter material shader saves. The frame at 1080p and
+2,000 lights: SSIM 0.9986 and a mean error of 0.663 levels between the two.
+
+`many_lights` (1,000 lights at 1080p, a simple scene): forward pass 2.096 ms against 0.083 +
+0.038 + 1.503 = 1.624 ms (0.77×); frames 4.15 ms (241 fps) and 3.61 ms (277 fps).
+
+### The villa
+
+The parity replay (`tour.ron`), 420 frames with the last 300 timed, through the player:
+
+| Size | Forward | Deferred |
+|---|---|---|
+| 1080p | 7.23 ms (138 fps) | 6.16 ms (162 fps) |
+| native 4K | 16.87 ms (59 fps) | 14.63 ms (68 fps) |
+
+Deferred is 13% faster at 4K, inside D8's +15%.
+
+### Bandwidth
+
+The G-buffer is 24 bytes a pixel (five `R32Uint` targets and an `Rg11b10Ufloat` one, which the
+RTX 4070 renders to): 49.8 MB at 1080p, 88.5 MB at 1440p, 199 MB at native 4K, transient and
+pooled, so a forward frame allocates none. With the pre-pass's depth read twice and the HDR
+target written, about 70 bytes a pixel move: 145 MB a frame at 1080p, 258 MB at 1440p and 580 MB
+at 4K, which at 60 fps at 4K is 34.8 GB/s, 6.9% of the RTX 4070's 504 GB/s. The measured
+G-buffer, surface and lighting passes at 4K come to 2.0-2.3 ms on the city.
+
+### Deferred against forward on the parity samples
+
+`ackee parity --pipeline deferred`: every row below byte-identical C++ against Rust and dynamic
+against packaged. Against the forward frames, `examples/compare_frames.rs`, with the reflections
+reading the G-buffer (D5; the villa and the showroom trace screen-space reflections, which now
+see the G-buffer's normals):
+
+| Row | SSIM | Mean error (levels) | |
+|---|---|---|---|
+| lights | 0.9997 | 0.094 | |
+| gi | 0.9994 | 0.114 | |
+| villa | 0.9987 | 0.303 | |
+| character | 0.9996 | 0.161 | |
+| showroom | 0.9982 | 0.475 | |
+| terrain | 0.9998 | 0.002 | the terrain is drawn forward inside deferred |
+| portrait | 1.0000 | 0 | hair: the frame falls back to forward |
+| warehouse | 0.9083 | 2.54 | fails: single-sided pipes seen from behind |
+
+The warehouse's open pipe ends are single-sided, and the pre-pass draws both faces, so over its
+depth a pipe seen from behind is drawn rather than seen through: what `depth_reuse` does to a
+forward frame (forward with depth reuse is 2.2 levels from forward on the same frame). A
+deferred-only pre-pass that culls single-sided back faces would fix it; it is left open.
+

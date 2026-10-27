@@ -66,3 +66,7 @@ Clustered forward shading (`crates/ackee_render/src/clustered/`).
 - **Later:** spot and point shadows (the shadow atlas) and GPU particles lit by clusters reuse the
   same lists. (*Update:* both landed later in Phase 7: spot and point shadow maps render in
   the `spot and point shadows` pass, and `lit_particles.wgsl` walks the same cluster lists.)
+- **Later:** a deferred opaque path beside this one, on the Full tier, chosen per project, camera
+  or player and walking the same cluster lists from a compute lighting pass:
+  [ADR 0069](0069-a-deferred-pipeline-beside-the-forward-one.md) (Phase 72). Forward stays the
+  default.

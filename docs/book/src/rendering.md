@@ -2263,6 +2263,85 @@ PNG sequences only for now. The readback gives the display-referred frame the po
 produced, so an EXR of it would be a PNG with more bytes in it; real EXR wants the HDR target
 read back before tonemapping, which is a change to the renderer rather than to this loop.
 
+## The deferred pipeline
+
+The renderer is clustered forward: every opaque surface is lit where it is drawn, in one long
+material shader ([ADR 0017](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0017-clustered-forward-shading.md)).
+On the Full tier a project, a camera or a player can choose a second, **deferred** opaque path
+instead ([ADR 0069](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0069-a-deferred-pipeline-beside-the-forward-one.md)):
+the surfaces are written to a G-buffer over the pre-pass's depth, the decals and the weather are
+applied over it, and one compute pass lights every pixel through the same cluster lists and the
+same lighting functions. Everything around the opaque scene is shared: the pre-pass, the
+shadows, GI, reflections, the sky, what blends, the post chain and the UI.
+
+### Choosing it
+
+The first of these that says wins:
+
+1. the `render_pipeline` graphics setting: `ctx.set_graphics("render_pipeline", 1.0)` for
+   deferred, `0.0` for forward, `f32::NAN` to hand the choice back;
+2. the active camera's `pipeline` (`camera: Some((pipeline: Some(Deferred)))` in a scene, or
+   `Camera::pipeline` in code);
+3. the project's `[render]` section, copied into `game.toml` by `ackee package`:
+
+   ```toml
+   [render]
+   pipeline = "deferred"   # "forward" is the default
+   ```
+
+   `ACKEE_RENDER_PIPELINE=deferred` goes over it for one run, and `ackee parity --pipeline
+   deferred` runs the parity table that way;
+4. forward.
+
+`render_pipeline_active` (read only) is what the last frame drew with, and
+`render_pipeline_available_deferred` is whether this machine can draw deferred at all (the Full
+tier). The editor's scene view has a Forward / Deferred / Project toggle beside its view menu,
+and MCP's `render.pipeline` reads and sets it; `render.stats` names the pipeline and what the
+deferred one drew.
+
+A frame that asks for deferred and cannot take it draws forward, for itself alone, and says why
+in `render.stats` and the Problems panel: the Downlevel tier (which draws forward only), a debug
+view (the debug views draw forward in either pipeline), an orthographic camera, hair or virtual
+geometry in the frame, a morphing draw on the vertex path, or Ray Reconstruction.
+
+### What it draws, and what it draws forward
+
+The G-buffer is 24 bytes a pixel: base colour and the material's occlusion; the shading normal
+(every normal map, detail normal, skin pore and wrinkle) with its roughness; the geometry normal;
+metallic and the dielectric specular; the shading model (Standard, Toon, Skin, Eye, Unlit), the
+material's slot, the snow; three parameters per model (a clearcoat, toon's facet lean and rim
+curvature, skin's specular occlusion, the eye's scatter weight, the translucency); and the
+emissive light. The screen-space and ray-traced reflections run after the decals and the weather
+are applied to it and read its normals, so a puddle's ripples and a decal's dents show in them
+(`ACKEE_DEFERRED_PREPASS_NORMALS=1` gives them the pre-pass's normals instead, for comparing).
+Toon shading survives the trip because the two terms that need screen
+derivatives are worked out in the G-buffer pass, where the derivatives are.
+
+A material the G-buffer cannot carry is drawn by the forward shader after the lighting, over
+the same depth, and is listed in the Problems panel and `render.stats` with the reason:
+anisotropy, transmission and volume, iridescence, a sheen map, and the eye's tearline and
+occlusion shells. Everything that blends draws as it always has. The opaque paths that have no
+G-buffer entry point yet (the terrain, foliage, vertex-animation crowds and impostors) are drawn
+forward inside deferred the same way, so a deferred frame never loses a surface. Everything is
+drawn over the pre-pass's depth, as `depth_reuse` draws a forward frame, so a single-sided surface
+seen from behind is drawn rather than seen through: give such a mesh both faces, or keep forward.
+
+### The G-buffer's debug views
+
+In a frame drawn deferred, the view menu's *G-buffer (deferred)* entries, `Renderer::
+set_gbuffer_view` and MCP's `render.debug_view` show a channel in place of the lit frame: base
+colour, shading normal, geometry normal, roughness, metallic, specular, shading model, material
+slot, emissive and occlusion.
+
+### When to use it
+
+Forward is the default. Deferred is for many lights over dense geometry, where forward runs its
+lighting loop inside a long material shader for every fragment its depth test lets through: on
+the engine's night-city stand-in with 2,000 lights at 1080p its G-buffer, decal and lighting
+passes take a quarter of forward's forward pass, and the villa at 4K is 13% faster. A forward
+frame that reuses the pre-pass's depth (`depth_reuse`) shades each pixel once too, and there the
+two cost the same. The measurements are in `docs/perf.md` (*The deferred pipeline*).
+
 ## GPU tiers
 
 The renderer sorts GPUs into two tiers:

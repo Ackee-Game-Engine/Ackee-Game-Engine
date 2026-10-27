@@ -1,0 +1,9 @@
+// An instance of the water graph: a greener, shallower lagoon with finer, faster ripples.
+(
+    parent: Some("materials/water.matgraph.ron"),
+    parameters: {
+        "Tiling": Scalar(5.0),
+        "SpeedA": Vector((0.05, 0.02, 0.0, 0.0)),
+        "Shallow": Vector((0.08, 0.3, 0.24, 1.0)),
+    },
+)

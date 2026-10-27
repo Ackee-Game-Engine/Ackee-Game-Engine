@@ -333,3 +333,15 @@ frames = 300
 replay = "harbour_assets/replays/swim.ron"
 simulate_frames = 480
 package = true
+
+# Phase 74's material graphs: a dissolve (a masked graph, an instance and an instance of an
+# instance with a static switch off, burnt away by a global parameter gameplay sets, its shadow
+# with it), and panning water (a graph's normals panned by the game's time). At frame 70 the
+# dissolve is part way through and the ripples have moved.
+[[sample]]
+name = "dissolve"
+frames = 70
+
+[[sample]]
+name = "panning_water"
+frames = 150

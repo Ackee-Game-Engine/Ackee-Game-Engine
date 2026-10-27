@@ -81,6 +81,8 @@ members = [
     "samples/buggy_rust",
     "samples/highlands_rust",
     "samples/harbour_rust",
+    "samples/dissolve_rust",
+    "samples/panning_water_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",

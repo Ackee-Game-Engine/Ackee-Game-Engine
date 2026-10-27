@@ -178,6 +178,21 @@ server never takes hold of a window unless the project says it may. `ackee mcp -
 `ackee edit --mcp --allow`) replaces it for one run. See
 [AI assistants](../assistants.md).
 
+### `[source_control]`
+
+Which source control the editor shows status from and takes locks through (Phase 84b).
+
+```toml
+[source_control]
+provider = "auto"          # "git", "perforce" or "none"; auto finds .git or a P4CONFIG file
+checkout_on_edit = false   # lock (Git LFS) or `p4 edit` a file before the editor writes it
+git = "git"                # the programs, when not the ones on the path
+p4 = "p4"
+```
+
+Checking out on edit is off by default, since a lock reaches the team's server. See
+[Pipeline scripting and source control](../pipeline.md).
+
 ### `[crash]`
 
 Where the game's crash reports go: a Sentry DSN, from sentry.io, a self-hosted Sentry or

@@ -83,6 +83,12 @@ fn is_default_net(net: &crate::NetSection) -> bool {
 pub struct LauncherServer {
     /// The local address and port to listen on, such as `0.0.0.0:7777`.
     pub listen: String,
+    /// Where its status endpoint listens (Phase 88b), such as `0.0.0.0:7778`; none serves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The fleet manager it reports to (Phase 88b): `agones`, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<String>,
 }
 
 /// The project's `[physics]` settings the player needs.
@@ -434,6 +440,8 @@ r.ray_tracing = \"off\"
         server.net.snapshot_rate = 15;
         server.server = Some(LauncherServer {
             listen: "0.0.0.0:7777".into(),
+            status: Some("0.0.0.0:7778".into()),
+            fleet: None,
         });
         let text = server.to_toml();
         assert!(

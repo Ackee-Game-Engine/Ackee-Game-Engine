@@ -393,6 +393,7 @@ dependencies = [
  "ackee_crowd",
  "ackee_destruction",
  "ackee_ecs",
+ "ackee_fx",
  "ackee_gameplay",
  "ackee_geometry",
  "ackee_gpu_jobs",
@@ -430,6 +431,27 @@ dependencies = [
  "tracing-subscriber",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "ackee_fx"
+version = "0.1.0"
+dependencies = [
+ "ackee_asset",
+ "ackee_core",
+ "ackee_curve",
+ "ackee_ecs",
+ "ackee_gpu_jobs",
+ "ackee_graph",
+ "ackee_material",
+ "ackee_render",
+ "ackee_scene",
+ "bytemuck",
+ "naga",
+ "pollster",
+ "ron",
+ "serde",
+ "wgpu",
 ]
 
 [[package]]
@@ -2452,6 +2474,13 @@ name = "find-msvc-tools"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e0f1c7c3a72c66fd80abe965175f7523475c0489a87d3ff9d6e8c87d87a9d2d"
+
+[[package]]
+name = "fire_smoke_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
 
 [[package]]
 name = "fixed_decimal"

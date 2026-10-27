@@ -1,0 +1,58 @@
+// The smoke's drift (Phase 76b): a CPU module, run for each smoke particle every fixed step
+// through the graph VM. A swirl that turns with the particle's height and its own random number
+// pushes it sideways, the air slows it a little, and a puff above four metres is gone.
+(
+    version: 1,
+    kind: FunctionLibrary,
+    functions: [
+        (
+            name: "Update",
+            inputs: [
+                (name: "position", type: "vec3"),
+                (name: "velocity", type: "vec3"),
+                (name: "random", type: "f32"),
+                (name: "delta", type: "f32"),
+            ],
+            outputs: [
+                (name: "velocity", type: "vec3"),
+                (name: "kill", type: "bool"),
+            ],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry"),
+                (id: 2, key: "math.Break.vec3"),
+                (id: 3, key: "math.Multiply.f32", pins: {"B": 2.5}),
+                (id: 4, key: "math.Add.f32"),
+                (id: 5, key: "math.Sin.f32"),
+                (id: 6, key: "math.Cos.f32"),
+                (id: 7, key: "math.Make.vec3"),
+                (id: 8, key: "math.Multiply.f32", pins: {"B": 0.8}),
+                (id: 9, key: "math.Scale.vec3"),
+                (id: 10, key: "math.Add.vec3"),
+                (id: 11, key: "math.Scale.vec3", pins: {"Scale": 0.995}),
+                (id: 12, key: "math.Greater.f32", pins: {"B": 4.0}),
+                (id: 13, key: "function.Return"),
+            ],
+            links: [
+                (from: (1, "then"), to: (13, "exec")),
+                (from: (1, "position"), to: (2, "Value")),
+                (from: (2, "Y"), to: (3, "A")),
+                (from: (3, "Result"), to: (4, "A")),
+                (from: (1, "random"), to: (4, "B")),
+                (from: (4, "Result"), to: (5, "Value")),
+                (from: (4, "Result"), to: (6, "Value")),
+                (from: (5, "Result"), to: (7, "X")),
+                (from: (6, "Result"), to: (7, "Z")),
+                (from: (1, "delta"), to: (8, "A")),
+                (from: (7, "Result"), to: (9, "Value")),
+                (from: (8, "Result"), to: (9, "Scale")),
+                (from: (1, "velocity"), to: (10, "A")),
+                (from: (9, "Result"), to: (10, "B")),
+                (from: (10, "Result"), to: (11, "Value")),
+                (from: (11, "Result"), to: (13, "velocity")),
+                (from: (2, "Y"), to: (12, "A")),
+                (from: (12, "Result"), to: (13, "kill")),
+            ],
+        ),
+    ],
+)

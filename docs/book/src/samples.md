@@ -30,6 +30,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Harbour (water) | `samples/harbour_rust` | `samples/harbour_cpp` | A harbour of boxes and water: an ocean inside and beyond a breakwater whose waves follow the weather, a river running down its channel into it, two boats moored on rope, a dinghy to push, a sailor who walks off the quay and swims, and a storm the harbour master calls in that raises the sea |
 | Platformer (2D) | `samples/platformer_rust` | `samples/platformer_cpp` | A level of tiles painted by rule, a skeletal hero who runs and jumps as a 2D character and takes coins by emptying their tiles, a crate and 2D lights (see [2D](two-d.md)) |
 | Reach (graph probe) | `samples/reach_rust` | `samples/reach_cpp` | A probe that spawns and parents a child, pushes a crate and reads a ray's hit, the crate's velocity and position and its children into globals; `samples/reach_graph` does the same in a graph, and the three reports must agree (see [Visual scripting](visual-scripting.md)) |
+| Fire and smoke (effects) | `samples/fire_smoke_rust` | `samples/fire_smoke_cpp` | A camp fire that is one effect of module stacks: flames whose particles light the stones round them through the clustered lights, smoke a CPU module swirls through the graph VM on the fixed step, and embers with a GPU module, with a stoker throwing a shower on the beat (see [Particles](particles.md)) |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
@@ -780,6 +781,28 @@ byte, so what is committed is what the pipeline makes.
 
 Components: `Orbit`, `Turntable`.
 Assets: `samples/import_gallery_assets`.
+
+## Fire and smoke
+
+```bash
+target/debug/ackee run samples/fire_smoke_rust
+```
+
+Nothing to press. A camp fire burns at dusk between three stones. It is one entity naming one
+effect, `effects/fire.fx.ron`, of three emitters built from module stacks (Phase 76):
+
+- **flames**, rising additive billboards whose size follows a smooth curve and whose colour runs
+  through a gradient; a `Light` module makes six of them point lights through the clustered
+  lights, so the stones flicker with the fire;
+- **smoke**, lit puffs that `modules/drift.graph.ron`, a CPU module, swirls each fixed step
+  through the graph VM: where the smoke goes is the same in Rust and C++ and is hashed in the
+  report;
+- **embers**, sparks streaked by their velocity, with `modules/embers.matgraph.ron`, a GPU
+  module the material compiler turns into a kernel when the effect loads (the effects debugger
+  shows its size; drawing GPU modules in the renderer's particle pass is still to come).
+
+A `Stoker` throws 24 embers at the start of every second. The report carries the particle hashes
+of `Fire`, `Fire/smoke` and `Fire/embers`; `samples/parity.toml` runs it in both languages.
 
 ## Breachline
 

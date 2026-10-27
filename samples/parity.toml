@@ -345,3 +345,12 @@ frames = 70
 [[sample]]
 name = "panning_water"
 frames = 150
+
+# Phase 76's effect graphs: a camp fire whose flames, smoke and embers are module stacks in one
+# effect (fire_smoke_assets/effects/fire.fx.ron). The smoke is swirled by a CPU module run through
+# the graph VM on the fixed step, so the report's particle hashes ("Fire", "Fire/smoke",
+# "Fire/embers") are the same in both languages; the flames light the stones through the
+# clustered lights, and a Stoker throws embers on the beat. At frame 90 the third shower is up.
+[[sample]]
+name = "fire_smoke"
+frames = 90

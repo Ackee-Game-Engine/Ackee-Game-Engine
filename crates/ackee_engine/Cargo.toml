@@ -30,6 +30,7 @@ ackee_physics.workspace = true
 ackee_ragdoll.workspace = true
 ackee_terrain.workspace = true
 ackee_terragen.workspace = true
+ackee_pcg.workspace = true
 ackee_water.workspace = true
 ackee_destruction.workspace = true
 ackee_synth.workspace = true

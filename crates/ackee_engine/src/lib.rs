@@ -59,6 +59,7 @@ pub mod impostors;
 #[cfg(windows)]
 mod key_labels_windows;
 pub mod level_streaming;
+pub mod procedural;
 pub mod lightning;
 pub mod limits;
 pub mod local_players;
@@ -151,6 +152,7 @@ pub use ackee_report as report;
 pub use ackee_scene as scene;
 pub use ackee_script_host as script_host;
 pub use ackee_terragen as terragen;
+pub use ackee_pcg as pcg;
 pub use ackee_terrain as terrain;
 pub use ackee_vfs as vfs;
 pub use ackee_water as water_core;

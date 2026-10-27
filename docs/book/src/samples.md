@@ -179,6 +179,15 @@ underfoot and the height of the ground below it, both read with the terrain quer
 grass, or rock for the gravelly dirt of the upper slopes — and `IslandCamera` keeps itself above
 `terrain_height_at` so a hill never comes between it and the walker.
 
+**The far field (Phase 77).** `samples/terrain_assets/far_field.ron` is a second scene, a
+4 × 4 km world of 256 m cells built from the island's art by
+`cargo run -p ackee_engine --example make_far_field`: ground squares, cliffs, rocks with
+impostors, boulders, lighthouses whose lamps are on a `night` data layer, and 10,240 palms and
+bushes painted as instanced foliage. Its ground and props stream in a `main` grid layer within
+640 m and its boulders in a `detail` layer within 192 m, and everything farther is drawn as HLOD
+(see [Long views](far-field.md)). It has no gameplay of its own: open it in the editor's World
+panel, or fly over it with `cargo run --release -p ackee_engine --example far_field_bench`.
+
 Since Phase 71 the island is dressed with Blender art (`tools/blender_art/island`): the four
 splat layers wear procedural materials (rippled coral sand, coastal turf, gravelly earth and
 lichened volcanic rock, each with normal and roughness maps), the palms are Blender palms with two

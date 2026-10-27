@@ -70,6 +70,12 @@ struct Material {
     // does not stream, else (slot + 1) << 5 | the level its texture's first level is. Read
     // only by texture_feedback_map.
     streams: array<vec4<u32>, 3>,
+#ifdef MATERIAL_GRAPH
+    // A graph material's parameter block (Phase 74: ackee_material::ParameterBlock, a value per
+    // scalar or vector parameter) and the global parameters it reads, as slot + 1.
+    graph: array<vec4<f32>, 32>,
+    graph_globals: array<vec4<u32>, 2>,
+#endif
 };
 
 // What a material is a surface of (SurfaceKind in faces.rs). A face's maps ride in the slots

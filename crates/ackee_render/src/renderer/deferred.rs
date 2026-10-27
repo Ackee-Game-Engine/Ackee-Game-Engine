@@ -191,6 +191,7 @@ impl DeferredGpu {
                     skinned,
                     double_sided: true,
                     morphing: false,
+                    graph: 0,
                 };
                 let entry = match (template, early_feedback) {
                     (MaterialTemplate::Masked, false) => "fs_gbuffer_masked",
@@ -277,6 +278,7 @@ impl DeferredGpu {
             skinned: false,
             double_sided: true,
             morphing: false,
+            graph: 0,
         });
         let mut meshlet = HashMap::new();
         let mut meshlet_tasks = HashMap::new();
@@ -563,6 +565,11 @@ impl DeferredGpu {
         key.reuse_key().and_then(|reused| self.gbuffer.get(&reused))
     }
 
+    /// Adds a material graph's G-buffer pipeline (Phase 74), under a key carrying the graph.
+    pub(super) fn insert_gbuffer(&mut self, key: PipelineKey, pipeline: wgpu::RenderPipeline) {
+        self.gbuffer.insert(key, pipeline);
+    }
+
     /// The G-buffer pipeline a meshlet bucket's key draws through, on the mesh-shader path
     /// (`tasks`) or the vertex one.
     pub(super) fn meshlet_pipeline(
@@ -813,4 +820,100 @@ impl DeferredGpu {
             size,
         );
     }
+}
+
+/// One G-buffer pipeline for `key` from `module` (`forward.wgsl` built with `DEFERRED`), as
+/// [`DeferredGpu::new`] builds a template's: for a material graph's own copy of the shader
+/// (Phase 74, `renderer/graphs.rs`).
+pub(super) fn gbuffer_pipeline(
+    device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
+    module: &wgpu::ShaderModule,
+    layouts: &DeferredLayouts<'_>,
+    key: PipelineKey,
+    early_feedback: bool,
+) -> wgpu::RenderPipeline {
+    let emissive_format = emissive_format(device);
+    let groups: Vec<Option<&wgpu::BindGroupLayout>> = match key.skinned {
+        true => vec![
+            Some(layouts.frame),
+            Some(layouts.material),
+            Some(layouts.object),
+            Some(layouts.skin),
+        ],
+        false => vec![
+            Some(layouts.frame),
+            Some(layouts.material),
+            Some(layouts.object),
+        ],
+    };
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ackee material graph g-buffer layout"),
+        bind_group_layouts: &groups,
+        immediate_size: 0,
+    });
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &VERTEX_ATTRIBUTES,
+    };
+    let skin_vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<SkinVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &SKIN_ATTRIBUTES,
+    };
+    let buffers = match key.skinned {
+        true => vec![Some(vertex_layout), Some(skin_vertex_layout)],
+        false => vec![Some(vertex_layout)],
+    };
+    let target = |format| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    let targets = [
+        target(GBUFFER_FORMAT),
+        target(GBUFFER_FORMAT),
+        target(GBUFFER_FORMAT),
+        target(GBUFFER_FORMAT),
+        target(GBUFFER_FORMAT),
+        target(emissive_format),
+    ];
+    let entry = match (key.template, early_feedback) {
+        (MaterialTemplate::Masked, false) => "fs_gbuffer_masked",
+        (MaterialTemplate::Masked, true) => "fs_gbuffer_masked_early",
+        (MaterialTemplate::Unlit, false) => "fs_gbuffer_unlit",
+        (MaterialTemplate::Unlit, true) => "fs_gbuffer_unlit_early",
+        (_, false) => "fs_gbuffer",
+        (_, true) => "fs_gbuffer_early",
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ackee material graph g-buffer pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(if key.skinned { "vs_skinned" } else { "vs_main" }),
+            compilation_options: Default::default(),
+            buffers: &buffers,
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        multiview_mask: None,
+        cache,
+    })
 }

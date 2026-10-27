@@ -58,6 +58,22 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/forward_shading.wgsl"),
     ),
     (
+        "common/gbuffer.wgsl",
+        include_str!("shaders/common/gbuffer.wgsl"),
+    ),
+    (
+        "deferred_surface.wgsl",
+        include_str!("shaders/deferred_surface.wgsl"),
+    ),
+    (
+        "deferred_lighting.wgsl",
+        include_str!("shaders/deferred_lighting.wgsl"),
+    ),
+    (
+        "deferred_normals.wgsl",
+        include_str!("shaders/deferred_normals.wgsl"),
+    ),
+    (
         "common/foliage.wgsl",
         include_str!("shaders/common/foliage.wgsl"),
     ),

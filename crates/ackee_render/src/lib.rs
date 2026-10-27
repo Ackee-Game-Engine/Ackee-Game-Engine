@@ -28,6 +28,7 @@ mod components;
 pub mod ddgi;
 pub mod debug_lines;
 pub mod decals;
+pub mod deferred;
 mod device_health;
 pub mod device_memory;
 mod dlss_device;
@@ -130,6 +131,7 @@ pub use components::{
     horizon_fade,
 };
 pub use debug_lines::DebugLine;
+pub use deferred::{DeferredFallback, DeferredStats, GBufferView, RenderPipeline};
 pub use dlss_device::allow_dlss;
 pub use dynamic_resolution::{DynamicResolution, FrameTiming, ResolutionController};
 pub use environment::DOWNLEVEL_MAX_BACKDROP_SIZE;
@@ -183,9 +185,9 @@ pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLEC
 pub use renderer::set_parallel_pipelines;
 pub use renderer::{
     ALLOCATION_KINDS, AllocatorReport, GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture,
-    KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassView, Readback,
-    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, allocation_kind,
-    file_allocations, read_texture, read_texture_async,
+    KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassTexels,
+    PassView, Readback, Renderer, RendererInfo, TextureOptions, TextureStreamingStats,
+    allocation_kind, file_allocations, read_texture, read_texture_async,
 };
 pub use renderer::{
     DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,

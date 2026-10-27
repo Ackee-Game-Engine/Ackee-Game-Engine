@@ -123,7 +123,14 @@ const MAP_CLEARCOAT: u32 = 32u;
 const MAP_SHEEN: u32 = 64u;
 const MAP_LAYERS: u32 = 128u;
 
+#ifdef MATERIAL_TABLE
+// The deferred lighting pass (deferred_lighting.wgsl): the material of the pixel being shaded,
+// copied out of the frame's material table by its slot, so every function below answers there
+// as it does in the forward pass.
+var<private> material: Material;
+#else
 @group(1) @binding(0) var<uniform> material: Material;
+#endif
 @group(1) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(1) @binding(2) var material_sampler: sampler;
 // Linear: tangent-space normal (glTF: +Y along the bitangent). Only X and Y are read, so

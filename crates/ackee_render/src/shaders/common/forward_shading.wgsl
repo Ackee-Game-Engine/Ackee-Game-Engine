@@ -229,7 +229,36 @@ fn texture_feedback(pixel: vec2<f32>) {
 
 // Lit shading. Back faces (of double-sided materials) shade with the normal flipped.
 // `screen_ao` darkens ambient light (screen-space ambient occlusion; 1 for none).
-fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
+// The surface a template material resolves to at a fragment, before the decals (72b): every
+// map sampled, the parallax, the normal and detail maps, skin's pores and wrinkles, the eye's
+// iris and the teeth. What both pipelines start from: `shade_lit` lights it here, and the
+// deferred pipeline's G-buffer pass (`surface_inputs` below, under `DEFERRED`) packs it.
+// Phase 74's material graphs are to fill the same struct.
+struct MaterialSurface {
+    uv: vec2<f32>,
+    geometry_normal: vec3<f32>,
+    base_tangent: vec3<f32>,
+    base_bitangent: vec3<f32>,
+    to_eye: vec3<f32>,
+    albedo: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    // The occlusion map's red, before its strength.
+    occlusion_map: f32,
+    normal: vec3<f32>,
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    emissive_map: vec3<f32>,
+    coat: vec2<f32>,
+    sheen: vec4<f32>,
+    layer_map: vec4<f32>,
+    kind: u32,
+    cavity: f32,
+    ambient_occlusion: f32,
+    scatter: f32,
+};
+
+fn material_surface(in: VertexOut, front_facing: bool) -> MaterialSurface {
     texture_feedback(in.clip_position.xy);
     // The surface's own frame, before any map has touched it. Parallax needs it to know which
     // way the eye is going across the relief, and it has to happen before anything is sampled
@@ -266,8 +295,6 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
 
     var metallic = material.params.x * metallic_roughness.b;
     var roughness = max(material_roughness_factor() * metallic_roughness.g, 0.04);
-    // Written so a white occlusion map gives exactly 1.
-    let occlusion = (1.0 + (occlusion_map - 1.0) * material.params.w) * screen_ao;
 
     var n = geometry_normal;
     // The tangent frame, which the normal map and the anisotropic lobe both need.
@@ -405,13 +432,6 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         let back = smoothstep(material.character_extra.x, material.character_extra.y, in.uv.y);
         albedo = vec4<f32>(albedo.rgb * (1.0 - material.character.w * back), albedo.a);
         metallic = 0.0;
-    } else if kind == SURFACE_EYE_OCCLUSION {
-        // A shell over the eye that only darkens. It writes no colour at all and an alpha that
-        // is how much of the eye behind it to take away, so ordinary alpha blending leaves
-        // `dst * (1 - a)`: a multiply, from a pass that has no multiply blend in it. The lid's
-        // contact shadow is a soft thing that a shadow map at this scale never resolves, and
-        // this is what stands in for it.
-        return vec4<f32>(0.0, 0.0, 0.0, clamp(material.character.w * (1.0 - occlusion_map) * albedo.a, 0.0, 1.0));
     } else if kind == SURFACE_TEARLINE {
         // The wet strip where the lid meets the eye: a specular highlight and nothing else, so
         // it has no albedo to contribute and is as smooth as water is.
@@ -419,6 +439,59 @@ fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
         metallic = 0.0;
         roughness = 0.03;
     }
+    var out: MaterialSurface;
+    out.uv = uv;
+    out.geometry_normal = geometry_normal;
+    out.base_tangent = base_tangent;
+    out.base_bitangent = base_bitangent;
+    out.to_eye = to_eye;
+    out.albedo = albedo;
+    out.metallic = metallic;
+    out.roughness = roughness;
+    out.occlusion_map = occlusion_map;
+    out.normal = n;
+    out.tangent = tangent;
+    out.bitangent = bitangent;
+    out.emissive_map = emissive_map;
+    out.coat = coat;
+    out.sheen = sheen;
+    out.layer_map = layer_map;
+    out.kind = kind;
+    out.cavity = cavity;
+    out.ambient_occlusion = ambient_occlusion;
+    out.scatter = scatter;
+    return out;
+}
+
+fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
+    let surface_in = material_surface(in, front_facing);
+    let kind = surface_in.kind;
+    if kind == SURFACE_EYE_OCCLUSION {
+        // A shell over the eye that only darkens. It writes no colour at all and an alpha that
+        // is how much of the eye behind it to take away, so ordinary alpha blending leaves
+        // `dst * (1 - a)`: a multiply, from a pass that has no multiply blend in it. The lid's
+        // contact shadow is a soft thing that a shadow map at this scale never resolves, and
+        // this is what stands in for it.
+        return vec4<f32>(0.0, 0.0, 0.0, clamp(material.character.w * (1.0 - surface_in.occlusion_map) * surface_in.albedo.a, 0.0, 1.0));
+    }
+    let uv = surface_in.uv;
+    let geometry_normal = surface_in.geometry_normal;
+    let to_eye = surface_in.to_eye;
+    var albedo = surface_in.albedo;
+    var metallic = surface_in.metallic;
+    var roughness = surface_in.roughness;
+    // Written so a white occlusion map gives exactly 1.
+    let occlusion = (1.0 + (surface_in.occlusion_map - 1.0) * material.params.w) * screen_ao;
+    var n = surface_in.normal;
+    let tangent = surface_in.tangent;
+    let bitangent = surface_in.bitangent;
+    let emissive_map = surface_in.emissive_map;
+    let coat = surface_in.coat;
+    let sheen = surface_in.sheen;
+    let layer_map = surface_in.layer_map;
+    let cavity = surface_in.cavity;
+    let ambient_occlusion = surface_in.ambient_occlusion;
+    let scatter = surface_in.scatter;
 
 #ifdef TIER_FULL
     // The decals whose box holds this fragment, painted onto it before anything is lit: a
@@ -851,3 +924,200 @@ fn fs_unlit_early(in: VertexOut) -> @location(0) vec4<f32> {
 fn fs_overdraw(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.1, 0.05, 0.02, 1.0);
 }
+
+#ifdef DEFERRED
+#include "common/gbuffer.wgsl"
+// ----- the deferred pipeline's G-buffer pass (Phase 72, ADR 0069) -----------------------------
+//
+// Built only into the deferred pipeline's own copy of this shader (`deferred.rs`): the forward
+// pipelines never see `DEFERRED`, so nothing here can move a forward pixel.
+//
+// `surface_inputs` is the first half of `shade_lit`: the material resolved into a surface,
+// every map, the parallax, the detail normal, skin's pores and wrinkles and the eye's iris,
+// and the derivatives toon needs, stopping where the decals begin. The decals and the weather
+// are the surface pass's (deferred_surface.wgsl) and everything after them is the lighting
+// pass's (deferred_lighting.wgsl).
+
+struct GBufferOut {
+    @location(0) gb0: u32,
+    @location(1) gb1: u32,
+    @location(2) gb2: u32,
+    @location(3) gb3: u32,
+    @location(4) gb4: u32,
+    @location(5) emissive: vec4<f32>,
+};
+
+struct SurfaceInputs {
+    surface: GSurface,
+    emissive: vec3<f32>,
+    alpha: f32,
+};
+
+// The material's surface at a fragment, packed for the G-buffer: `material_surface`, which
+// `shade_lit` lights in the forward pipeline, with toon's derivatives and the shading model.
+fn surface_inputs(in: VertexOut, front_facing: bool) -> SurfaceInputs {
+    let m = material_surface(in, front_facing);
+    let kind = m.kind;
+    var model = MODEL_STANDARD;
+    if kind == SURFACE_SKIN {
+        model = MODEL_SKIN;
+    } else if kind == SURFACE_EYE {
+        model = MODEL_EYE;
+    }
+    // Toon's two screen-derivative terms, where the derivatives are: the normal's lean against
+    // its facet (which gates the shadow) and how fast the geometry normal turns across a pixel
+    // (which gates the rim). The lighting pass bands every light with them as forward does.
+    let toon = toon_on() && kind == SURFACE_STANDARD && material.character_extra.w < 0.5;
+    var lean = 0.0;
+    var curvature = 0.0;
+    if toon {
+        lean = toon_facet_lean(in.world_position, m.geometry_normal);
+        curvature = length(dpdx(m.geometry_normal)) + length(dpdy(m.geometry_normal));
+        model = MODEL_TOON;
+    }
+    // The appearance override's tint. Forward lays it over the weathered surface; here it goes
+    // on before the surface pass's weather, which only a tinted, weathered surface can tell.
+    let albedo = vec4<f32>(apply_appearance(m.albedo.rgb, in.appearance), m.albedo.a);
+
+    var out: SurfaceInputs;
+    var s: GSurface;
+    s.albedo = albedo.rgb;
+    // Without the screen's occlusion: the lighting pass multiplies that in, as forward does.
+    s.occlusion = 1.0 + (m.occlusion_map - 1.0) * material.params.w;
+    s.normal = m.normal;
+    // The roughness as the material has it, and specular anti-aliasing's kernel, here where
+    // the derivatives are: the lighting pass widens the roughness of the direct light by it and
+    // shades the ambient with the roughness as it is, as forward does.
+    s.roughness = m.roughness;
+    s.kernel = gb_specular_kernel(m.normal);
+    s.geometry_normal = m.geometry_normal;
+    s.metallic = m.metallic;
+    // The dielectric F0 (`material_f0`'s scalar part), with skin's cavity in it: the specular
+    // colour comes back from the material table.
+    s.specular = material.sheen.w * material.layers.w * m.cavity;
+    s.p0 = 0.0;
+    s.p1 = 0.0;
+    if model == MODEL_STANDARD {
+        s.p0 = m.coat.x;
+        s.p1 = m.coat.y;
+    } else if model == MODEL_TOON {
+        s.p0 = lean;
+        s.p1 = curvature / GB_CURVATURE_RANGE;
+    } else if model == MODEL_SKIN {
+        s.p0 = m.ambient_occlusion;
+    } else if model == MODEL_EYE {
+        s.p1 = m.scatter;
+    }
+    // Light through the thin parts, as the transmittance forward's `translucency` takes from
+    // the thickness.
+    s.p2 = exp(-max(material_thickness(m.layer_map) * material_thickness_scale(), 0.0) * 4.0);
+    s.model = model;
+    s.flags = select(0u, GB_FLAG_VIEW_MODEL, material_is_view_model())
+        | select(GB_FLAG_BACK_FACE, 0u, front_facing);
+    s.snow = 0.0;
+    s.slot = material.maps.z;
+    out.surface = s;
+    out.emissive = material_emissive_factor() * m.emissive_map;
+    out.alpha = albedo.a;
+    return out;
+}
+
+fn gbuffer_out(s: GSurface, emissive: vec3<f32>) -> GBufferOut {
+    var out: GBufferOut;
+    out.gb0 = gb_pack_0(s);
+    out.gb1 = gb_pack_1(s);
+    out.gb2 = gb_pack_2(s);
+    out.gb3 = gb_pack_3(s);
+    out.gb4 = gb_pack_4(s);
+    out.emissive = vec4<f32>(emissive, 1.0);
+    return out;
+}
+
+// An unlit surface: its base colour and emissive, which the lighting pass adds and leaves.
+fn unlit_inputs(in: VertexOut) -> GBufferOut {
+    texture_feedback(in.clip_position.xy);
+    let albedo = material_albedo(in.uv, in.uv1);
+    let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
+    var s: GSurface;
+    s.albedo = apply_appearance(albedo.rgb, in.appearance);
+    s.occlusion = 1.0;
+    s.normal = normalize(in.world_normal);
+    s.roughness = 1.0;
+    s.kernel = 0.0;
+    s.geometry_normal = s.normal;
+    s.metallic = 0.0;
+    s.specular = 0.0;
+    s.p0 = 0.0;
+    s.p1 = 0.0;
+    s.p2 = 0.0;
+    s.model = MODEL_UNLIT;
+    s.flags = 0u;
+    s.snow = 0.0;
+    s.slot = material.maps.z;
+    return gbuffer_out(s, material_emissive_factor() * emissive_map);
+}
+
+@fragment
+fn fs_gbuffer(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    material_screen_gradients(in.uv, in.uv1);
+    let inputs = surface_inputs(in, front_facing);
+    if !lod_keeps(in) {
+        discard;
+    }
+    return gbuffer_out(inputs.surface, inputs.emissive);
+}
+
+@fragment
+fn fs_gbuffer_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    material_screen_gradients(in.uv, in.uv1);
+    let inputs = surface_inputs(in, front_facing);
+    if inputs.alpha < material.alpha.x || !lod_keeps(in) {
+        discard;
+    }
+    return gbuffer_out(inputs.surface, inputs.emissive);
+}
+
+@fragment
+fn fs_gbuffer_unlit(in: VertexOut) -> GBufferOut {
+    material_screen_gradients(in.uv, in.uv1);
+    let out = unlit_inputs(in);
+    if !lod_keeps(in) {
+        discard;
+    }
+    return out;
+}
+
+#ifdef EARLY_FEEDBACK
+// The same, with the depth test forced first for texture streaming's feedback writes, as the
+// forward pass's `_early` entry points are.
+@fragment @early_depth_test(force)
+fn fs_gbuffer_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    material_screen_gradients(in.uv, in.uv1);
+    let inputs = surface_inputs(in, front_facing);
+    if !lod_keeps(in) {
+        discard;
+    }
+    return gbuffer_out(inputs.surface, inputs.emissive);
+}
+
+@fragment @early_depth_test(force)
+fn fs_gbuffer_masked_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    material_screen_gradients(in.uv, in.uv1);
+    let inputs = surface_inputs(in, front_facing);
+    if inputs.alpha < material.alpha.x || !lod_keeps(in) {
+        discard;
+    }
+    return gbuffer_out(inputs.surface, inputs.emissive);
+}
+
+@fragment @early_depth_test(force)
+fn fs_gbuffer_unlit_early(in: VertexOut) -> GBufferOut {
+    material_screen_gradients(in.uv, in.uv1);
+    let out = unlit_inputs(in);
+    if !lod_keeps(in) {
+        discard;
+    }
+    return out;
+}
+#endif
+#endif

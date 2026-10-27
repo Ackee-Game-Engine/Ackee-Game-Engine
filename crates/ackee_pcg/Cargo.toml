@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 ackee_asset.workspace = true
 ackee_core.workspace = true
+ackee_geometry.workspace = true
 ackee_gpu_jobs.workspace = true
 ackee_scene.workspace = true
 ackee_terragen.workspace = true

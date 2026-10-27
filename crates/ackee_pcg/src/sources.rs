@@ -92,8 +92,8 @@ impl Ground for Heightfield {
 }
 
 /// A spline as a graph reads it: its pieces (from one control point to the next) as
-/// polylines in world metres. Phase 51's terrain splines (roads, paths, rivers) are one;
-/// Phase 78's level-design spline entity is to be another once both are merged.
+/// polylines in world metres. Phase 51's terrain splines (roads, paths, rivers) are one,
+/// Phase 78's level-design spline (`ackee_geometry::spline::Spline`) another.
 pub trait SplinePath {
     fn pieces(&self) -> Vec<Vec<[f32; 3]>>;
 }
@@ -101,6 +101,24 @@ pub trait SplinePath {
 impl SplinePath for ackee_terragen::spline::Spline {
     fn pieces(&self) -> Vec<Vec<[f32; 3]>> {
         ackee_terragen::spline::Spline::pieces(self)
+    }
+}
+
+/// Samples per piece of a level-design spline: its Bézier segments become polylines this fine.
+const LEVEL_SPLINE_SAMPLES: usize = 16;
+
+impl SplinePath for ackee_geometry::spline::Spline {
+    fn pieces(&self) -> Vec<Vec<[f32; 3]>> {
+        (0..self.segments())
+            .map(|segment| {
+                (0..=LEVEL_SPLINE_SAMPLES)
+                    .map(|i| {
+                        let p = self.point(segment, i as f64 / LEVEL_SPLINE_SAMPLES as f64);
+                        [p.x as f32, p.y as f32, p.z as f32]
+                    })
+                    .collect()
+            })
+            .collect()
     }
 }
 

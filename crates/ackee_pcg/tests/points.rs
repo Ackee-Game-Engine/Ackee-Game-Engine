@@ -396,3 +396,25 @@ fn a_graph_and_what_it_names_load_from_beside_it() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(matches!(graph.nodes[0].op, Op::Spline { .. }));
 }
+
+/// Phase 78's level-design spline is a source too: one polyline per Bézier segment, from
+/// control point to control point.
+#[test]
+fn a_level_design_spline_is_a_source() {
+    use ackee_core::math::DVec3;
+    use ackee_geometry::spline::{Spline, SplinePoint};
+    use ackee_pcg::sources::SplinePath;
+
+    let points = vec![
+        SplinePoint::at(DVec3::new(0.0, 0.0, 0.0)),
+        SplinePoint::at(DVec3::new(10.0, 0.0, 0.0)),
+        SplinePoint::at(DVec3::new(10.0, 0.0, 10.0)),
+    ];
+    let spline = Spline::new(points, false).unwrap();
+    let pieces = spline.pieces();
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[0].first(), Some(&[0.0, 0.0, 0.0]));
+    assert_eq!(pieces[0].last(), Some(&[10.0, 0.0, 0.0]));
+    assert_eq!(pieces[1].first(), Some(&[10.0, 0.0, 0.0]));
+    assert_eq!(pieces[1].last(), Some(&[10.0, 0.0, 10.0]));
+}

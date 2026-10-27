@@ -14,6 +14,11 @@
 // the depth again, so the guide pass can tell the pixels these draws won from the ones a later
 // pass drew over. Only the permutation of the pipelines a frame with Ray Reconstruction uses is
 // built that way; every other frame draws with the four targets it always had.
+//
+// Built with `OBJECT_IDS` (Phase 81c) it is also the object id pass an offline capture asks
+// for: the same vertex stages, and a fragment stage writing the object's index + 1 into one
+// R32Uint target over the pre-pass's depth, so a pixel holds the object the pre-pass kept
+// there and 0 where none was drawn. Only an offline capture builds it.
 
 #define SKINNING
 #define SKIN_PREVIOUS
@@ -37,6 +42,11 @@ struct MotionView {
 };
 
 @group(0) @binding(0) var<uniform> view: MotionView;
+
+#ifdef OBJECT_IDS
+// The object the vertex stage is drawing, for the id it hands the fragment stage.
+var<private> object_index: u32;
+#endif
 
 #ifdef TIER_FULL
 @group(2) @binding(1) var<storage, read> previous_models: array<mat4x4<f32>>;
@@ -79,6 +89,10 @@ struct MotionOut {
     // Where the point is, for a graph material's mask and normal (Phase 74).
     @location(9) world_position: vec3<f32>,
 #endif
+#ifdef OBJECT_IDS
+    // The object's index + 1 (Phase 81c). Its own location, clear of a graph's world position.
+    @location(10) @interpolate(flat) object_id: u32,
+#endif
 };
 
 fn motion_out(
@@ -109,6 +123,9 @@ fn motion_out(
     out.appearance = object_appearance(object);
     // The frame's dither phase rides in the offset: the view uniform is the vertex stage's.
     out.coverage = object_coverage(object) + vec2<f32>(0.0, view.wind_time.z);
+#ifdef OBJECT_IDS
+    out.object_id = object_index + 1u;
+#endif
     return out;
 }
 
@@ -136,6 +153,9 @@ fn vs_motion(
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
+#ifdef OBJECT_IDS
+    object_index = instance;
+#endif
     let local = vec4<f32>(position, 1.0);
     // The unskinned path is the one that sways (common/object.wgsl), and it sways twice: this
     // frame's time for where the vertex is and last frame's for where it was.
@@ -170,6 +190,9 @@ fn vs_motion_skinned(
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
+#ifdef OBJECT_IDS
+    object_index = instance;
+#endif
     let local = vec4<f32>(position, 1.0);
     let deform = skin_deform(influences);
     let previous_deform = previous_skin_deform(influences);
@@ -201,6 +224,9 @@ fn vs_motion_morphed(
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
+#ifdef OBJECT_IDS
+    object_index = instance;
+#endif
     let delta = morph_delta(morph_row);
     let previous_delta = previous_morph_delta(morph_row);
     let local = vec4<f32>(position + delta.position, 1.0);
@@ -228,6 +254,9 @@ fn vs_motion_skinned_morphed(
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
+#ifdef OBJECT_IDS
+    object_index = instance;
+#endif
     let delta = morph_delta(morph_row);
     let previous_delta = previous_morph_delta(morph_row);
     let deform = skin_deform(influences);
@@ -262,6 +291,9 @@ fn vs_motion_posed(
     @builtin(instance_index) instance: u32,
 ) -> MotionOut {
     let object = objects[instance];
+#ifdef OBJECT_IDS
+    object_index = instance;
+#endif
     return motion_out(
         object,
         object.model * vec4<f32>(position, 1.0),
@@ -424,3 +456,25 @@ fn fs_motion_masked(in: MotionOut, @builtin(front_facing) front_facing: bool) ->
     }
     return motion_targets(in, front_facing);
 }
+
+#ifdef OBJECT_IDS
+// The object id pass (Phase 81c): drawn over the pre-pass's depth with an equal-or-nearer test
+// and no depth write, discarding what the pre-pass discarded, so the id is the surface's the
+// pre-pass kept.
+@fragment
+fn fs_object_id(in: MotionOut) -> @location(0) u32 {
+    if !motion_lod_keeps(in) {
+        discard;
+    }
+    return in.object_id;
+}
+
+@fragment
+fn fs_object_id_masked(in: MotionOut) -> @location(0) u32 {
+    material_screen_gradients(in.uv, in.uv1);
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x || !motion_lod_keeps(in) {
+        discard;
+    }
+    return in.object_id;
+}
+#endif

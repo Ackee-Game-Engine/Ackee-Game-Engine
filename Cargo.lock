@@ -157,6 +157,7 @@ name = "ackee_anim"
 version = "0.1.0"
 dependencies = [
  "ackee_asset",
+ "ackee_curve",
  "glam 0.33.7",
  "ron",
  "serde",
@@ -269,6 +270,7 @@ dependencies = [
  "ackee_import",
  "ackee_mcp",
  "ackee_project",
+ "exr",
  "serde",
  "serde_json",
 ]
@@ -290,6 +292,14 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "glam 0.33.7",
+]
+
+[[package]]
+name = "ackee_curve"
+version = "0.1.0"
+dependencies = [
+ "ron",
+ "serde",
 ]
 
 [[package]]
@@ -409,6 +419,7 @@ dependencies = [
  "ackee_voice",
  "ackee_water",
  "cpal",
+ "exr",
  "image",
  "pollster",
  "ron",
@@ -740,6 +751,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_2d",
  "ackee_core",
+ "ackee_curve",
  "ackee_destruction",
  "ackee_ecs",
  "ackee_gameplay",

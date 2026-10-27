@@ -127,6 +127,199 @@ fn render_plays_a_sequence_to_its_end() {
     );
 }
 
+/// A cutscene for the movie render (Phase 81c): a dolly on a rail looking at the floor's centre,
+/// two shots, a lamp coming up and a fade in.
+fn movie_project(dir: &Path) -> PathBuf {
+    let out = ackee(&["new", "film", "--lang", "graph"], dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("film");
+    std::fs::write(
+        project.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Dolly"), transform: (translation: (0.0, 1.5, 4.0)),
+     camera: Some((fov_degrees: 50.0, clear_color: (0.02, 0.02, 0.03, 1.0))),
+     cine_camera: Some((
+        rail: Some((points: [(-3.0, 1.5, 4.0), (0.0, 1.8, 4.5), (3.0, 1.5, 4.0)])),
+        look_at: Some((target: "Floor")),
+     ))),
+    (name: Some("Wide"), transform: (translation: (0.0, 6.0, 6.0), look_at: Some((0.0, 0.0, 0.0))),
+     camera: Some((fov_degrees: 70.0))),
+    (name: Some("Floor"), mesh: Some(Plane(uv_repeat: 1.0)), transform: (scale: (8.0, 1.0, 8.0))),
+    (name: Some("Box"), mesh: Some(Cube), transform: (translation: (1.5, 0.5, 0.0))),
+    (name: Some("Lamp"), transform: (translation: (0.0, 2.0, 0.5)),
+     point_light: Some((intensity: 0.0, range: 12.0))),
+])"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join("cutscenes")).unwrap();
+    std::fs::write(
+        project.join("cutscenes/reveal.sequence.ron"),
+        r#"(
+    shots: [
+        (name: "Dolly", start: 0.0, end: 0.1, camera: "Dolly"),
+        (name: "Wide", start: 0.1, end: 0.2, camera: "Wide"),
+    ],
+    curves: [(target: "Dolly", component: "CineCamera", field: "rail_position",
+        curve: [(time: 0.0, value: 0.0, mode: Linear), (time: 0.2, value: 1.0, mode: Linear)])],
+    properties: [(target: "Lamp", component: "PointLight", field: "intensity", keys: [
+        (time: 0.0, value: 0.0), (time: 0.2, value: 40.0),
+    ])],
+    fades: [(time: 0.0, to: 1.0), (time: 0.0, seconds: 0.1, to: 0.0)],
+)"#,
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[game]\nscene = \"level.ron\"\n"),
+    )
+    .unwrap();
+    project
+}
+
+/// Every file a render wrote, by name, with its bytes.
+fn rendered(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn a_movie_render_is_the_same_bytes_twice_in_either_pipeline() {
+    let dir = scratch("render_movie");
+    let real_player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    if !real_player.is_file() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_GPU").is_none(),
+            "ackee render needs ackee_player beside ackee: `cargo build -p ackee_player`"
+        );
+        eprintln!("skipping: build ackee_player to render");
+        return;
+    }
+    movie_project(&dir);
+    let render = |out: &str, pipeline: &str, extra: &[&str]| {
+        let frames = dir.join(out);
+        let started = std::time::Instant::now();
+        let output = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["render", "film", "--out"])
+            .arg(&frames)
+            .args([
+                "--sequence",
+                "cutscenes/reveal.sequence.ron",
+                "--size",
+                "96x64",
+            ])
+            .args(["--samples", "2", "--passes", "all", "--burn-in"])
+            .args(extra)
+            .current_dir(&dir)
+            .env("ACKEE_PLAYER", &real_player)
+            .env("ACKEE_RENDER_PIPELINE", pipeline)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        eprintln!(
+            "{out} ({pipeline}): {:.2} s\n{}",
+            started.elapsed().as_secs_f64(),
+            text(&output)
+        );
+        rendered(&frames)
+    };
+    for pipeline in ["forward", "deferred"] {
+        let first = render(&format!("{pipeline}_a"), pipeline, &["--exr", "half"]);
+        let second = render(&format!("{pipeline}_b"), pipeline, &["--exr", "half"]);
+        // 0.2 s at 60 a second and the frame showing the last key: 13 PNGs, 13 EXRs and the
+        // object ids' names.
+        let names: Vec<&str> = first.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.len(), 27, "{names:?}");
+        assert!(names.contains(&"object_ids.json"));
+        // The same bytes, file for file.
+        assert_eq!(first.len(), second.len());
+        for ((name, a), (other, b)) in first.iter().zip(&second) {
+            assert_eq!(name, other);
+            assert!(a == b, "{pipeline}: {name} differs between two renders");
+        }
+        // The passes are there and say what the scene is.
+        let exr = dir.join(format!("{pipeline}_a")).join("frame_00012.exr");
+        let image = exr::prelude::read_all_flat_layers_from_file(&exr).unwrap();
+        let layer = &image.layer_data[0];
+        let channel = |name: &str| {
+            layer
+                .channel_data
+                .list
+                .iter()
+                .find(|c| c.name.to_string() == name)
+                .unwrap_or_else(|| panic!("{pipeline}: no `{name}` channel"))
+        };
+        let (w, h) = (layer.size.0, layer.size.1);
+        let centre = (h / 2) * w + w / 2;
+        // The wide shot looks down at the floor's centre from 6 m up and 6 m back.
+        let z = channel("Z")
+            .sample_data
+            .value_by_flat_index(centre)
+            .to_f32();
+        assert!(z > 5.0 && z < 12.0, "{pipeline}: Z {z}");
+        let up = channel("normal.Y")
+            .sample_data
+            .value_by_flat_index(centre)
+            .to_f32();
+        assert!(up > 0.9, "{pipeline}: the floor faces up, {up}");
+        let names: serde_json::Value = serde_json::from_slice(
+            &first
+                .iter()
+                .find(|(n, _)| n == "object_ids.json")
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+        let named: Vec<&str> = names
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(named.contains(&"Floor"), "{pipeline}: {named:?}");
+        let id = match &channel("id").sample_data {
+            exr::prelude::FlatSamples::U32(ids) => ids[centre],
+            other => panic!("{pipeline}: ids are {other:?}"),
+        };
+        assert_eq!(
+            names[id.to_string()].as_str(),
+            Some("Floor"),
+            "{pipeline}: the centre pixel's id"
+        );
+    }
+    // Full float, and one shot alone: the frames showing 0.1 s up to 0.2 s, frame i showing
+    // the sequence at (i + 1) / 60 s.
+    let wide = render("wide", "forward", &["--exr", "float", "--shot", "Wide"]);
+    let pngs: Vec<&str> = wide
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| n.ends_with(".png"))
+        .collect();
+    assert_eq!(pngs.first(), Some(&"frame_00005.png"), "{pngs:?}");
+    assert_eq!(pngs.last(), Some(&"frame_00010.png"), "{pngs:?}");
+    let image =
+        exr::prelude::read_all_flat_layers_from_file(dir.join("wide").join("frame_00005.exr"))
+            .unwrap();
+    let red = image.layer_data[0]
+        .channel_data
+        .list
+        .iter()
+        .find(|c| c.name.to_string() == "R")
+        .unwrap();
+    assert!(matches!(red.sample_data, exr::prelude::FlatSamples::F32(_)));
+}
+
 /// The module `ackee_test_runs_tests_in_processes_of_their_own` tests: two tests that save into
 /// a slot of the same name and read their own marker back, and one that fails with a message
 /// full of what JSON has to escape.

@@ -122,6 +122,125 @@ the sequence's length unless `--frames` says otherwise:
 ackee render samples/villa_rust --sequence cutscenes/tour.sequence.ron --out frames --samples 8
 ```
 
+## Cinematics
+
+Phase 81 adds what a cutscene or a trailer is cut from ([ADR 0118](../../adr/0118-cinematics.md)).
+
+### Curves, shots, sub-sequences, fades and takes
+
+```ron
+// cutscenes/reveal.sequence.ron
+(
+    shots: [
+        (name: "Approach", start: 0.0, end: 4.0, camera: "Dolly"),
+        (name: "Reveal", start: 4.0, end: 7.0, camera: "Crane"),
+    ],
+    curves: [
+        // A number keyed with tangents: Auto (smooth, no overshoot), Flat, Linear, Step, Free.
+        (target: "Dolly", component: "CineCamera", field: "rail_position", curve: [
+            (time: 0.0, value: 0.0, mode: Flat), (time: 4.0, value: 1.0, mode: Flat),
+        ]),
+        // One number of a vector (0 to 3), or a rotation's angle about X, Y or Z in degrees.
+        (target: "Gate", component: "Transform", field: "rotation", channel: Some(1), curve: [
+            (time: 4.0, value: 0.0), (time: 6.0, value: 95.0, mode: Linear),
+        ]),
+    ],
+    subsequences: [(time: 4.0, sequence: "cutscenes/birds.sequence.ron", start: 1.0, length: 3.0)],
+    fades: [(time: 0.0, to: 1.0), (time: 0.0, seconds: 1.0, to: 0.0), (time: 6.0, seconds: 1.0, to: 1.0)],
+    takes: [(time: 4.5, target: "Guard", take: "takes/wave.take.ron")],
+    captions: [(time: 4.2, speaker: Some("Guard"), text: "guard.halt", seconds: 2.0)],
+)
+```
+
+| Track | What it does |
+|---|---|
+| `curves` | A number keyed with a curve and its tangents (Phase 80d's): a field, or one channel of it |
+| `shots` | Named stretches, each cutting to its camera at its start; a movie render names them in its burn-ins and can render one alone |
+| `subsequences` | A stretch of another sequence (`start`, `length`; 0 to its end) played from `time` |
+| `fades` | The whole frame faded to `color` (black by default): each key from where the last left it to `to` over `seconds` |
+| `takes` | A `*.take.ron` posing a character from `time` for its length, over what its animator does |
+
+A sub-sequence is played into its parent when the parent starts: its keys move to where it is
+placed, only the moments inside its stretch happen, and its tracks write only inside it. The
+parent's keys come before a sub-sequence's on the same tick. Sub-sequences nest eight deep; one
+inside itself is refused.
+
+### The Sequencer
+
+The Sequencer tab shows each kind on its own row. Curve tracks draw their curve faintly along
+the row; pick one (its name or a key) to edit it in the curve editor the Animation tab's Pose
+view uses -- drag keys in time and value, double-click to add, right-click to remove, and set
+each key's tangent. **Curve** adds a curve track for the selected entity's field (with a
+channel, one number of it). Shots, cuts, sub-sequences, fades, takes and captions are blocks
+as long as they last: drag one to move it, pick one to edit its fields. **Shot**, **Fade in**,
+**Fade out**, **Sub-sequence** and **Take** add one at the playhead. Scrubbing shows the
+sequence as it plays, sub-sequences and curves included.
+
+### Cinematic cameras
+
+A `cine_camera` section rigs a camera as a film crew would:
+
+```ron
+(name: Some("Dolly"), camera: Some((physical: Some((focal_length: 50.0, aperture: 2.0)))),
+ cine_camera: Some((
+    rail: Some((points: [(-6.0, 1.6, 8.0), (0.0, 1.8, 9.0), (6.0, 1.6, 8.0)])),
+    crane: Some((height: 1.2, arm: 2.5, lift: 10.0)),
+    look_at: Some((target: "Hero", offset: (0.0, 1.6, 0.0), lag: 0.3)),
+    focus: Some((target: "Hero", lag: 0.2)),
+    shake: Some((duration: 0.0, frequency: 1.5, rotation: (0.3, 0.4, 0.1), seed: 3)),
+ ))),
+```
+
+The rail is walked by distance, so `rail_position` keyed from 0 to 1 at an even rate moves the
+camera at an even speed. A crane stands on the rail's point (or its `base`) and swings its arm
+by `crane_yaw`, `crane_lift` and `crane_arm`. Look-at turns the camera toward its target with
+lag; focus puts the lens's focus at the target's distance along the view (a physical camera's,
+Phase 19, so depth of field follows the actor). The handheld shake is held for as long as the
+rig runs, scaled by `shake_scale`. All six numbers are the `CineCamera` component's fields, so
+sequences key them with property or curve tracks; lenses are the camera's own
+(`Camera.focal_length`, `aperture`, `focus_distance`).
+
+### The movie render
+
+```sh
+ackee render samples/villa_rust --sequence cutscenes/reveal.sequence.ron --out frames \
+    --samples 16 --exr half --passes depth,normals,motion,id --burn-in --fps 24
+```
+
+Each frame is the average of `--samples` real steps of the game, jittered inside their pixels:
+that is the anti-aliasing and the motion blur. Beside each PNG, `--exr half` (or `float`) writes
+an OpenEXR with the scene's linear light before the post chain (`R`, `G`, `B`, `A`), the
+finished frame in linear light (`display.R`, `display.G`, `display.B`) and the passes asked
+for, read at the shutter's centre: `Z` (metres along the view, always full float; 1e10 where
+nothing was drawn), `normal.X/Y/Z` (world space; the G-buffer's in a deferred frame),
+`motion.X/Y` (pixels over the frame, y down) and `id` (each object's id, the hash of its path;
+`object_ids.json` names them). `--burn-in` draws the sequence's name, the shot, the lens, the
+frame and the timecode into the PNGs. `--shot Reveal` renders one shot. The same sequence
+renders to the same bytes every time, in the forward and the deferred pipeline alike.
+
+Object ids are drawn for meshes on the vertex path on the Full tier; virtual geometry,
+terrain, foliage, hair and particles are 0.
+
+### The take recorder
+
+```sh
+ackee run --simulate --replay replays/chase.ron --record-take cutscenes/chase.sequence.ron \
+    --take-targets Player,Drone
+```
+
+records a run into a sequence: every tick, where each target is (every named top-level entity
+without `--take-targets`) and which camera shows the frame. Each transform that moved is keyed
+on every tick, on the sequence's own clock, so the sequence plays the run back exactly wherever
+nothing else moves those entities -- and a replay makes the run itself exact. Edit it in the
+Sequencer like any other: add shots, cut it into a trailer, key a camera over it.
+
+### Captions on the timeline
+
+Captions (Phase 59e) sit on their own row as blocks as long as they show. Add one at the
+playhead with who speaks and the line (or its string key), drag it to retime it, pick it to
+change the speaker, the line or its seconds. They show as gameplay's `caption_show` shows them,
+so a cutscene's lines are captioned with its sounds, in the player's language.
+
 ## Montages
 
 A montage plays a one-shot -- an attack, a reload, a wave -- into a named slot of a character's

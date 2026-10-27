@@ -273,6 +273,12 @@ pub(crate) struct ScreenSpace {
     /// guides need ([`crate::ray_reconstruction`]). Made the first time a frame asks for them
     /// ([`ScreenSpace::ensure_guide_pipelines`]) and dropped with the others on a rebuild.
     guide_motion: Option<[[wgpu::RenderPipeline; 5]; 2]>,
+    /// The object id pass's pipelines (Phase 81c): `motion.wgsl` built with `OBJECT_IDS`,
+    /// into one R32Uint target over the pre-pass's depth. Made the first time an offline
+    /// capture asks for ids ([`ScreenSpace::ensure_object_ids`]), dropped on a rebuild.
+    object_id_pipelines: Option<[[wgpu::RenderPipeline; 5]; 2]>,
+    /// The object id target and its size, made with the pipelines.
+    object_id_target: Option<(u32, u32, wgpu::TextureView)>,
     ao: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -561,6 +567,8 @@ impl ScreenSpace {
             taa_layout,
             motion: pipelines.motion,
             guide_motion: None,
+            object_id_pipelines: None,
+            object_id_target: None,
             ao: pipelines.ao,
             contact: pipelines.contact,
             blur: pipelines.blur,
@@ -622,6 +630,7 @@ impl ScreenSpace {
         self.motion = pipelines.motion;
         // Built from the old shaders; the next frame that wants them builds them from these.
         self.guide_motion = None;
+        self.object_id_pipelines = None;
         self.ao = pipelines.ao;
         self.blur = pipelines.blur;
         self.taa = pipelines.taa;
@@ -1108,6 +1117,7 @@ impl ScreenSpace {
             &self.morph_layouts,
             &vertex,
             &motion_targets(self.packed_depth),
+            MotionPipelineKind::Motion,
             cache,
             &[(masked, path)],
         )
@@ -1160,6 +1170,89 @@ impl ScreenSpace {
         self.guide_motion
             .as_ref()
             .map(|pipelines| &pipelines[usize::from(masked)][path as usize])
+    }
+
+    /// Builds the object id pass's pipelines from `source` (`motion.wgsl` with `OBJECT_IDS`)
+    /// and its target at the pre-pass's size, unless they are already there (Phase 81c).
+    pub fn ensure_object_ids(
+        &mut self,
+        device: &wgpu::Device,
+        source: &str,
+        material_layout: &wgpu::BindGroupLayout,
+        vertex: &MotionVertexLayouts<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) {
+        if self.object_id_pipelines.is_none() {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ackee object id shader"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            });
+            let targets = [Some(wgpu::ColorTargetState {
+                format: OBJECT_ID_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })];
+            self.object_id_pipelines = Some(motion_like_pipelines(
+                device,
+                &module,
+                [
+                    &self.view_layout,
+                    material_layout,
+                    &self.object_layout,
+                    &self.skin_layout,
+                ],
+                &self.morph_layouts,
+                vertex,
+                &targets,
+                MotionPipelineKind::ObjectIds,
+                cache,
+            ));
+        }
+        let Some((width, height)) = self.target_size() else {
+            return;
+        };
+        if self
+            .object_id_target
+            .as_ref()
+            .is_some_and(|(w, h, _)| (*w, *h) == (width, height))
+        {
+            return;
+        }
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee object ids"),
+                size: wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: OBJECT_ID_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        self.object_id_target = Some((width, height, view));
+    }
+
+    /// The object id pass's pipeline for a draw, once [`ScreenSpace::ensure_object_ids`] has
+    /// built it.
+    pub fn object_id_pipeline(
+        &self,
+        masked: bool,
+        path: MotionPath,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.object_id_pipelines
+            .as_ref()
+            .map(|pipelines| &pipelines[usize::from(masked)][path as usize])
+    }
+
+    /// The object id target, where it is made at the pre-pass's size.
+    pub fn object_id_view(&self) -> Option<&wgpu::TextureView> {
+        let (width, height, view) = self.object_id_target.as_ref()?;
+        (self.target_size() == Some((*width, *height))).then_some(view)
     }
 
     /// Whether the guide pipelines exist, for the test that nothing of Ray Reconstruction is
@@ -1701,6 +1794,45 @@ fn motion_pipelines(
     targets: &[Option<wgpu::ColorTargetState>],
     cache: Option<&wgpu::PipelineCache>,
 ) -> [[wgpu::RenderPipeline; 5]; 2] {
+    motion_like_pipelines(
+        device,
+        motion_shader,
+        layouts,
+        morph,
+        vertex,
+        targets,
+        MotionPipelineKind::Motion,
+        cache,
+    )
+}
+
+/// The object id target's format (Phase 81c).
+pub(crate) const OBJECT_ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+
+/// Which pipelines [`motion_like_pipelines`] builds from the pre-pass's vertex stages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MotionPipelineKind {
+    /// The pre-pass: its fragment stages, writing the depth.
+    Motion,
+    /// The object id pass (Phase 81c): its own fragment stages, over the pre-pass's depth
+    /// without writing it.
+    ObjectIds,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the layouts, vertex formats and targets the pre-pass is built against"
+)]
+fn motion_like_pipelines(
+    device: &wgpu::Device,
+    motion_shader: &wgpu::ShaderModule,
+    [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
+    morph: &[wgpu::BindGroupLayout; 2],
+    vertex: &MotionVertexLayouts<'_>,
+    targets: &[Option<wgpu::ColorTargetState>],
+    kind: MotionPipelineKind,
+    cache: Option<&wgpu::PipelineCache>,
+) -> [[wgpu::RenderPipeline; 5]; 2] {
     let paths = [
         MotionPath::Static,
         MotionPath::Skinned,
@@ -1715,10 +1847,11 @@ fn motion_pipelines(
     let mut built = motion_pipeline_set(
         device,
         motion_shader,
-        layouts,
+        [view, material, object, skin],
         morph,
         vertex,
         targets,
+        kind,
         cache,
         &wanted,
     )
@@ -1739,6 +1872,7 @@ pub(crate) fn motion_pipeline_set(
     morph: &[wgpu::BindGroupLayout; 2],
     vertex: &MotionVertexLayouts<'_>,
     targets: &[Option<wgpu::ColorTargetState>],
+    kind: MotionPipelineKind,
     cache: Option<&wgpu::PipelineCache>,
     wanted: &[(bool, MotionPath)],
 ) -> Vec<wgpu::RenderPipeline> {
@@ -1818,18 +1952,22 @@ pub(crate) fn motion_pipeline_set(
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_write_enabled: Some(kind == MotionPipelineKind::Motion),
+                depth_compare: Some(match kind {
+                    MotionPipelineKind::Motion => wgpu::CompareFunction::Less,
+                    MotionPipelineKind::ObjectIds => wgpu::CompareFunction::LessEqual,
+                }),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: motion_shader,
-                entry_point: Some(if masked {
-                    "fs_motion_masked"
-                } else {
-                    "fs_motion"
+                entry_point: Some(match (kind, masked) {
+                    (MotionPipelineKind::Motion, true) => "fs_motion_masked",
+                    (MotionPipelineKind::Motion, false) => "fs_motion",
+                    (MotionPipelineKind::ObjectIds, true) => "fs_object_id_masked",
+                    (MotionPipelineKind::ObjectIds, false) => "fs_object_id",
                 }),
                 compilation_options: Default::default(),
                 targets,

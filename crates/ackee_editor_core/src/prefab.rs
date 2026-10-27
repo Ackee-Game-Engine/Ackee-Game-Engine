@@ -148,6 +148,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         state_machine: differs(&template.state_machine, &edited.state_machine),
         abilities: differs(&template.abilities, &edited.abilities),
         camera_rig: differs(&template.camera_rig, &edited.camera_rig),
+        cine_camera: differs(&template.cine_camera, &edited.cine_camera),
         pawn: differs(&template.pawn, &edited.pawn),
         room: differs(&template.room, &edited.room),
         portal: differs(&template.portal, &edited.portal),

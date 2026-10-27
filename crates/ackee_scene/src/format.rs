@@ -1368,6 +1368,10 @@ pub struct EntityDesc {
     /// A gameplay camera rig (Phase 87c, see [`crate::gameplay::CameraRigDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_rig: Option<crate::gameplay::CameraRigDesc>,
+    /// A cinematic camera rig: a rail, a crane, look-at, focus and a handheld shake (Phase
+    /// 81b, see [`ackee_gameplay::cine::CineRigDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cine_camera: Option<ackee_gameplay::cine::CineRigDesc>,
     /// A pawn a player possesses as the scene starts (Phase 87d, see
     /// [`crate::gameplay::PawnDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4574,6 +4578,11 @@ pub struct PropertyTrack {
     pub field: String,
     /// In time order (sorted when the clip is played).
     pub keys: Vec<PropertyKey>,
+    /// Where a sub-sequence put the track (Phase 81a): the parent's seconds it writes between,
+    /// set only when [`SequenceDesc::flatten`] brings a sub-sequence's tracks in. Never in a
+    /// file.
+    #[serde(skip)]
+    pub window: Option<[f32; 2]>,
 }
 
 /// A field's value at a time, and how it eases to the next key.
@@ -4685,7 +4694,109 @@ pub struct SequenceDesc {
     /// `caption_show` shows them, so a cutscene's lines are captioned with its sounds.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub captions: Vec<CaptionKey>,
+    /// Numbers keyed with curves and their tangents (Phase 81a), as a take's controls and a
+    /// clip's float curves are: a field, or one number of a vector, a colour or a rotation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<CurveTrack>,
+    /// Shots (Phase 81a): named stretches of the timeline, each from a camera. A shot cuts to
+    /// its camera at its start; a movie render names it in a burn-in and can render it alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<ShotDesc>,
+    /// Other sequences played inside this one (Phase 81a), each a stretch of the other's
+    /// timeline placed on this one's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subsequences: Vec<SubSequenceKey>,
+    /// Fades to and from a colour over the whole frame (Phase 81a).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fades: Vec<FadeKey>,
+    /// Takes (Phase 80d's `*.take.ron`) posing characters (Phase 81a).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<TakeKey>,
 }
+
+/// A number keyed with a curve (Phase 81a): the field `component.field` of the entity at
+/// `target`, or one number of it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CurveTrack {
+    /// The entity, by path from the scene's top.
+    pub target: String,
+    pub component: String,
+    pub field: String,
+    /// Which number of a vector or a colour the curve keys (0 to 3: x, y, z, w or red, green,
+    /// blue, alpha), or of a rotation (0 to 2: its angles about X, Y and Z in degrees, applied
+    /// in that order). `None` keys a number field whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    /// Seconds from the sequence's start.
+    pub curve: ackee_curve::Curve,
+    /// Where a sub-sequence put the track (see [`PropertyTrack::window`]). Never in a file.
+    #[serde(skip)]
+    pub window: Option<[f32; 2]>,
+}
+
+/// A shot (Phase 81a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShotDesc {
+    pub name: String,
+    pub start: f32,
+    pub end: f32,
+    /// The camera entity, by path.
+    pub camera: String,
+}
+
+/// A stretch of another sequence played inside this one (Phase 81a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubSequenceKey {
+    /// When it starts on this sequence's timeline.
+    pub time: f32,
+    /// The `*.sequence.ron` file, relative to the asset directory.
+    pub sequence: String,
+    /// Where in the other sequence it starts, seconds.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub start: f32,
+    /// How much of it plays, seconds; 0 plays it to its end.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+}
+
+/// A fade over the whole frame (Phase 81a): from wherever the fade is at `time` to `to` over
+/// `seconds`, 0 clear and 1 all colour.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FadeKey {
+    pub time: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub seconds: f32,
+    pub to: f32,
+    /// Linear RGB; black when left out.
+    #[serde(default, skip_serializing_if = "is_black")]
+    pub color: [f32; 3],
+}
+
+fn is_black(color: &[f32; 3]) -> bool {
+    *color == [0.0; 3]
+}
+
+/// A take posing a character from `time` (Phase 81a): every joint the take keys, over what the
+/// character's animator does, for the take's length or `length`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TakeKey {
+    pub time: f32,
+    /// The character, by path.
+    pub target: String,
+    /// The `*.take.ron` file, relative to the asset directory.
+    pub take: String,
+    /// Seconds; 0 for the take's own length.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+    /// The parent's second a sub-sequence's stretch ends at, past which the take stops
+    /// posing (set by [`SequenceDesc::flatten`]). Never in a file.
+    #[serde(skip)]
+    pub until: Option<f32>,
+}
+
+/// How deep sub-sequences may nest in one another.
+pub const SUBSEQUENCE_DEPTH: usize = 8;
 
 /// A caption a sequence shows (Phase 59e).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4714,8 +4825,167 @@ impl SequenceDesc {
             .chain(self.audio.iter().map(|k| k.time))
             .chain(self.particles.iter().map(|k| k.time))
             .chain(self.events.iter().map(|k| k.time))
-            .chain(self.captions.iter().map(|k| k.time));
+            .chain(self.captions.iter().map(|k| k.time))
+            .chain(
+                self.curves
+                    .iter()
+                    .flat_map(|t| t.curve.keys.iter().map(|k| k.time)),
+            )
+            .chain(self.shots.iter().map(|s| s.end.max(s.start)))
+            .chain(self.subsequences.iter().map(|k| k.time + k.length.max(0.0)))
+            .chain(self.fades.iter().map(|k| k.time + k.seconds.max(0.0)))
+            .chain(self.takes.iter().map(|k| k.time + k.length.max(0.0)));
         keys.fold(0.0, f32::max)
+    }
+
+    /// The sequence with its sub-sequences played into it and its shots made camera cuts:
+    /// what plays. `load` reads a sequence file by the path a [`SubSequenceKey`] names.
+    ///
+    /// A sub-sequence's keys move to where it starts on this timeline and only those inside
+    /// the stretch it plays are kept; its property and curve tracks write only inside that
+    /// stretch ([`PropertyTrack::window`]); its shots are this sequence's shots too. Its own
+    /// sub-sequences are flattened first, at most [`SUBSEQUENCE_DEPTH`] deep, and a sequence
+    /// inside itself is an error. Keys of this sequence come before a sub-sequence's on the
+    /// same tick, sub-sequences in the order they are listed.
+    pub fn flatten(
+        &self,
+        load: &mut dyn FnMut(&str) -> Result<SequenceDesc, String>,
+    ) -> Result<SequenceDesc, String> {
+        self.flatten_inside(load, &mut Vec::new())
+    }
+
+    fn flatten_inside(
+        &self,
+        load: &mut dyn FnMut(&str) -> Result<SequenceDesc, String>,
+        stack: &mut Vec<String>,
+    ) -> Result<SequenceDesc, String> {
+        let mut out = self.clone();
+        out.subsequences.clear();
+        // A shot cuts to its camera at its start, after the cuts the camera track keys there.
+        let mut shots: Vec<&ShotDesc> = self.shots.iter().collect();
+        shots.sort_by(|a, b| a.start.total_cmp(&b.start));
+        out.camera.extend(shots.into_iter().map(|shot| CameraCut {
+            time: shot.start,
+            camera: shot.camera.clone(),
+            blend: 0.0,
+        }));
+        for key in &self.subsequences {
+            if stack.contains(&key.sequence) {
+                return Err(format!("`{}` plays inside itself", key.sequence));
+            }
+            if stack.len() >= SUBSEQUENCE_DEPTH {
+                return Err(format!(
+                    "sub-sequences nest more than {SUBSEQUENCE_DEPTH} deep at `{}`",
+                    key.sequence
+                ));
+            }
+            stack.push(key.sequence.clone());
+            let child = load(&key.sequence)?.flatten_inside(load, stack)?;
+            stack.pop();
+            let from = key.start.max(0.0);
+            let length = match key.length > 0.0 {
+                true => key.length,
+                false => (child.duration() - from).max(0.0),
+            };
+            let (until, shift) = (from + length, key.time - from);
+            let window = [key.time, key.time + length];
+            let inside = |t: f32| t >= from && t <= until;
+            let narrow = |own: Option<[f32; 2]>| match own {
+                Some([a, b]) => Some([(a + shift).max(window[0]), (b + shift).min(window[1])]),
+                None => Some(window),
+            };
+            for track in child.properties {
+                let mut track = track;
+                for k in &mut track.keys {
+                    k.time += shift;
+                }
+                track.window = narrow(track.window);
+                out.properties.push(track);
+            }
+            for track in child.curves {
+                let mut track = track;
+                for k in &mut track.curve.keys {
+                    k.time += shift;
+                }
+                track.window = narrow(track.window);
+                out.curves.push(track);
+            }
+            macro_rules! moments {
+                ($list:ident) => {
+                    out.$list
+                        .extend(
+                            child
+                                .$list
+                                .into_iter()
+                                .filter(|k| inside(k.time))
+                                .map(|mut k| {
+                                    k.time += shift;
+                                    k
+                                }),
+                        );
+                };
+            }
+            moments!(camera);
+            moments!(animation);
+            moments!(audio);
+            moments!(particles);
+            moments!(events);
+            moments!(captions);
+            moments!(fades);
+            out.takes.extend(
+                child
+                    .takes
+                    .into_iter()
+                    .filter(|k| inside(k.time))
+                    .map(|mut k| {
+                        k.time += shift;
+                        // A take runs no further than the stretch it is in.
+                        k.until = Some(k.until.map_or(window[1], |u| (u + shift).min(window[1])));
+                        k
+                    }),
+            );
+            out.shots
+                .extend(child.shots.into_iter().filter_map(|mut shot| {
+                    let start = (shot.start + shift).max(window[0]);
+                    let end = (shot.end + shift).min(window[1]);
+                    (end > start).then(|| {
+                        shot.start = start;
+                        shot.end = end;
+                        shot
+                    })
+                }));
+        }
+        Ok(out)
+    }
+
+    /// How far the frame is faded at `time`, 0 to 1, and to what colour: each fade key moves
+    /// from where the last left the fade to its `to` over its seconds.
+    pub fn fade_at(&self, time: f32) -> (f32, [f32; 3]) {
+        let mut keys: Vec<&FadeKey> = self.fades.iter().collect();
+        keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let (mut level, mut color) = (0.0f32, [0.0f32; 3]);
+        for key in keys {
+            if key.time > time {
+                break;
+            }
+            let f = match key.seconds > 0.0 {
+                true => ((time - key.time) / key.seconds).clamp(0.0, 1.0),
+                false => 1.0,
+            };
+            // The colour is the key's from its start: fading from black to white goes through
+            // white at the level the black had reached.
+            color = key.color;
+            level += (key.to.clamp(0.0, 1.0) - level) * f;
+        }
+        (level, color)
+    }
+
+    /// The shot at `time`: the last one started by then and not yet ended.
+    pub fn shot_at(&self, time: f32) -> Option<&ShotDesc> {
+        self.shots
+            .iter()
+            .filter(|s| s.start <= time && time < s.end)
+            .max_by(|a, b| a.start.total_cmp(&b.start))
     }
 
     /// Reads a sequence file.
@@ -6224,6 +6494,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         state_machine,
         abilities,
         camera_rig,
+        cine_camera,
         pawn,
         room,
         portal,
@@ -7705,6 +7976,7 @@ mod tests {
             state_machine: Some(Default::default()),
             abilities: Some(vec!["abilities/dash.ability.ron".into()]),
             camera_rig: Some(Default::default()),
+            cine_camera: Some(Default::default()),
             pawn: Some(Default::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),

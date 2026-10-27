@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use ackee_ecs::{Component, Entity, World};
 use ackee_reflect::{PropertyValue, TypeDesc};
-use ackee_scene::format::{PropertyClip, PropertyTrack};
+use ackee_scene::format::{Ease, PropertyClip, PropertyTrack};
 use ackee_scene::reflected::EngineComponents;
 use ackee_scene::{Name, hierarchy};
 use ackee_script_host::ScriptHost;
@@ -138,6 +138,13 @@ pub fn evaluate(track: &PropertyTrack, time: f32, ty: &TypeDesc) -> Option<Prope
     // The last key at or before `time`.
     let i = keys.partition_point(|k| k.time <= time).saturating_sub(1);
     let (a, b) = (&keys[i], &keys[i + 1]);
+    // A time on a key reads the key itself, bit for bit, rather than the blend's start: what
+    // makes a recorded take (Phase 81d), keyed every tick, play back exactly -- a rotation
+    // blended from itself would come back renormalised. A curve ease is left to its curve,
+    // which need not start at the key.
+    if time == a.time && !matches!(a.ease, Ease::Curve(_)) {
+        return a.value.to_value(ty);
+    }
     let gap = b.time - a.time;
     let f = if gap > 0.0 {
         (time - a.time) / gap
@@ -211,6 +218,34 @@ pub fn write_field(
         return host
             .write_field(world, entity, component, field, value)
             .map_err(|e| e.to_string());
+    }
+    // A transform's parts are written as they are (Phase 81d). Through the reflected mirror
+    // every write renormalises the rotation -- a translation's too -- which moves a recorded
+    // take's rotations by a bit and stops it playing back exactly; a rotation that is not of
+    // unit length is still normalised.
+    if component == "Transform"
+        && let Some(transform) = world.get_mut::<ackee_scene::Transform>(entity)
+    {
+        use ackee_core::math::{Quat, Vec3};
+        match (field, &value) {
+            ("translation", PropertyValue::Vec3(v)) => {
+                transform.translation = Vec3::from_array(*v);
+                return Ok(());
+            }
+            ("scale", PropertyValue::Vec3(v)) => {
+                transform.scale = Vec3::from_array(*v);
+                return Ok(());
+            }
+            ("rotation", PropertyValue::Quat(q)) => {
+                let q = Quat::from_array(*q);
+                transform.rotation = match (q.length_squared() - 1.0).abs() <= 1e-5 {
+                    true => q,
+                    false => q.normalize(),
+                };
+                return Ok(());
+            }
+            _ => {}
+        }
     }
     let registry = world
         .resource::<EngineComponents>()
@@ -317,6 +352,7 @@ mod tests {
                     ease: ease.clone(),
                 })
                 .collect(),
+            window: None,
         }
     }
 

@@ -540,6 +540,13 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Cinematic Camera",
+                    &mut desc.cine_camera,
+                    !inherited(|t| t.cine_camera.is_some()),
+                    crate::gameplay::cine_camera_ui,
+                );
+                optional(
+                    ui,
                     "Pawn",
                     &mut desc.pawn,
                     !inherited(|t| t.pawn.is_some()),
@@ -3309,7 +3316,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 52] = [
+        let engine: [(&str, bool, AddComponent); 53] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3418,6 +3425,9 @@ fn add_component_menu(
             }),
             ("Camera Rig", desc.camera_rig.is_some(), |d| {
                 d.camera_rig = Some(Default::default())
+            }),
+            ("Cinematic Camera", desc.cine_camera.is_some(), |d| {
+                d.cine_camera = Some(Default::default())
             }),
             ("Pawn", desc.pawn.is_some(), |d| {
                 d.pawn = Some(Default::default())

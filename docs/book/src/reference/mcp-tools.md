@@ -634,7 +634,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor \| blockout \| spline \| vertex_paint \| procedural \| world_partition \| grid_layer \| data_layer \| painted_foliage \| foliage_volume | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| cine_camera \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor \| blockout \| spline \| vertex_paint \| procedural \| world_partition \| grid_layer \| data_layer \| painted_foliage \| foliage_volume | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -3741,4 +3741,88 @@ Permission: `edit`
 | `entity` | int | required | The volume entity's scene id |
 
 Returns: `placed`, and the file's instance count by type afterwards.
+
+## `cinematics`
+
+### `cinematics.sequence`
+
+A `*.sequence.ron` as the Sequencer shows it: its length, shots, camera cuts, curve tracks, sub-sequences, fades, takes and captions.
+
+Its length is what plays, with its sub-sequences played into it. With `time`, also the shot, camera and fade at that time, as a movie render's burn-in names them.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.sequence.ron`, relative to the asset root |
+| `time` | number | optional | Seconds into the sequence |
+
+Returns: `duration`, `shots` (name, start, end, camera), `cuts`, `curves` (target, component, field, channel, keys), `properties`, `subsequences`, `fades`, `takes`, `captions` (time, seconds, speaker, text); with `time`, `at` (shot, camera, fade).
+
+### `cinematics.edit`
+
+Adds, moves or removes a shot, camera cut, sub-sequence, fade, take, caption or curve key of a sequence, as one undo step.
+
+`add` takes the kind's fields: a shot `name`, `time` (start), `seconds` (length) and `camera`; a cut `time`, `camera` and `seconds` (blend); a sub-sequence `time` and `file`; a fade `time`, `seconds` and `to`; a take `time`, `target` and `file`; a caption `time`, `seconds`, `text` and `speaker`; a curve key `index` (the curve track), `time` and `value`. `move` and `remove` name an entry by `kind` and `index` (as `cinematics.sequence` lists them); `move` takes the new `time`.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.sequence.ron`, relative to the asset root |
+| `action` | add \| move \| remove | required | What to do |
+| `kind` | shot \| cut \| subsequence \| fade \| take \| caption \| curve_key | required | What it is done to |
+| `index` | int | optional | The entry, for move and remove |
+| `time` | number | optional | Seconds |
+| `seconds` | number | optional | A length, a blend or a fade |
+| `name` | string | optional | A shot's name |
+| `camera` | string | optional | A camera entity's path |
+| `target` | string | optional | A take's character, by path |
+| `file` | string | optional | A sub-sequence's or a take's file |
+| `text` | string | optional | A caption's line or string key |
+| `speaker` | string | optional | Who speaks a caption |
+| `to` | number | optional | A fade's level, 0 clear to 1 |
+| `value` | number | optional | A curve key's value |
+
+Returns: `moment`: the kind and index of what was added or moved, and the sequence as `cinematics.sequence` reads it.
+
+### `cinematics.render`
+
+`ackee render --sequence`: the movie render, with EXR frames, passes and burn-ins, into a folder of the project.
+
+Each frame is accumulated from `samples` jittered sub-frames (anti-aliasing and motion blur). `exr` writes OpenEXR frames (`half` or `float`) with the scene's linear light, the finished frame and the `passes` asked for (depth, normals, motion, id); `burn_in` draws the title, shot, lens, frame and timecode into the PNGs; `shot` renders one shot. Two renders of the same sequence are the same bytes.
+
+Permission: `run`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sequence` | path | required | The `*.sequence.ron`, relative to the asset root |
+| `out` | path | required | The folder for the frames, relative to the project |
+| `frames` | int | optional | Frames; the sequence's length |
+| `samples` | int | optional | Sub-frames a frame (default 1) |
+| `size` | string | optional | `WxH` (default 1920x1080) |
+| `fps` | number | optional | Frames a second (default 60) |
+| `exr` | half \| float | optional | EXR precision |
+| `passes` | string | optional | `depth,normals,motion,id` or `all`, with `exr` |
+| `burn_in` | bool | optional | Burn-ins on the PNGs |
+| `shot` | string | optional | Only this shot |
+
+Returns: `ok`, `files` (how many of each kind were written) and `output` (the last lines, with the frame time in ms and fps).
+
+### `cinematics.record_take`
+
+Runs the game without a window (from a replay, which makes it exact) and records where things went into a `*.sequence.ron` that plays it back.
+
+Every tick, the take recorder keeps the targets' transforms (every named top-level entity, or `targets`) and the active camera; the sequence keys each transform that moved on every tick and cuts where the camera changed, and plays back exactly where nothing else moves those entities.
+
+Permission: `run`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `out` | path | required | The `*.sequence.ron` to write, relative to the asset root |
+| `replay` | path | optional | An input recording to replay |
+| `frames` | int | optional | Frames to run (default 600) |
+| `targets` | array<string> | optional | The entities to record, by path |
+
+Returns: `ok`, `ticks`, `tracks` (each target and field) and `cuts`.
 

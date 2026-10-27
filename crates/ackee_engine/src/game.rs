@@ -165,6 +165,9 @@ pub mod labels {
     /// Fixed update, after the property clips and before gameplay: sequences' moments and
     /// tracks (Phase 42b).
     pub const SEQUENCES: &str = "sequences";
+    /// Update, after gameplay and before the captions: the fade a sequence left drawn over the
+    /// frame (Phase 81a).
+    pub const SEQUENCE_FADE: &str = "sequence fade";
     /// Fixed update, before the animation: advances the weather and the time of day, and
     /// writes the wind every soft body reads.
     pub const WEATHER: &str = "weather";
@@ -176,6 +179,12 @@ pub mod labels {
     pub const GAMEPLAY_FRAMEWORKS: &str = "gameplay_frameworks";
     /// Fixed update, after the physics: gameplay camera rigs and the director (Phase 87c).
     pub const GAMEPLAY_CAMERAS: &str = "gameplay cameras";
+    /// Fixed update, after the gameplay cameras: cinematic rigs on rails and cranes, aimed
+    /// and focused at their targets (Phase 81b).
+    pub const CINE_CAMERAS: &str = "cine cameras";
+    /// Fixed update, after the cinematic cameras: the take recorder keeps where its targets
+    /// ended the tick (Phase 81d).
+    pub const TAKE_RECORDER: &str = "take recorder";
     /// 2D physics' fixed step (Phase 58b).
     pub const PHYSICS_2D: &str = "physics_2d";
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
@@ -819,6 +828,22 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::FixedUpdate,
+            // Cinematic cameras (Phase 81b): after the gameplay rigs, so a cinematic camera
+            // aims at where its target ended up this step. Exclusive: it moves a camera and
+            // reads any entity by path.
+            system(crate::cine_cameras::update_cine_cameras)
+                .label(CINE_CAMERAS)
+                .after(GAMEPLAY_CAMERAS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // The take recorder (Phase 81d): where its targets and the camera ended the tick.
+            system(crate::take_recorder::record_take)
+                .label(TAKE_RECORDER)
+                .after(CINE_CAMERAS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
             system(crate::soft_bodies::update_soft_bodies)
                 .after(DESTRUCTION)
                 .resource_mut::<Renderer>(),
@@ -928,10 +953,18 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // A sequence's fade over the frame (Phase 81a), under the captions.
+            system(crate::sequences::draw_fade)
+                .label(SEQUENCE_FADE)
+                .after(SCRIPTS),
+        )
+        .add_system(
+            Stage::Update,
             // Accessibility (Phase 59e): the player's filter and UI scale, and captions drawn
             // after gameplay's own UI.
             system(crate::accessibility::update_accessibility)
                 .after(SCRIPTS)
+                .after(SEQUENCE_FADE)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -3685,6 +3718,10 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(rig) = &desc.camera_rig {
         let _ = world.insert(entity, crate::gameplay_cameras::CameraRig::new(rig.clone()));
+    }
+    // A cinematic camera rig (Phase 81b).
+    if let Some(rig) = &desc.cine_camera {
+        let _ = world.insert(entity, crate::cine_cameras::CineCamera::new(rig.clone()));
     }
     if let Some(perception) = &desc.perception {
         let _ = world.insert(

@@ -774,7 +774,7 @@ impl Plan<'_> {
 
 // ----- Running a child -------------------------------------------------------------------------
 
-fn ackee_command() -> Result<Command, ToolError> {
+pub(crate) fn ackee_command() -> Result<Command, ToolError> {
     let ackee = ackee_executable().ok_or_else(|| {
         ToolError::new("the `ackee` tool is not beside this server, so nothing can be run")
     })?;
@@ -782,7 +782,10 @@ fn ackee_command() -> Result<Command, ToolError> {
 }
 
 /// Runs a command to the end, streaming its output as progress.
-fn stream(command: Command, ctx: &CallCtx<'_>) -> Result<(bool, Vec<String>), ToolError> {
+pub(crate) fn stream(
+    command: Command,
+    ctx: &CallCtx<'_>,
+) -> Result<(bool, Vec<String>), ToolError> {
     let mut job = BuildJob::spawn(command)
         .map_err(|error| ToolError::new(format!("cannot start it: {error}")))?;
     let mut lines = Vec::new();

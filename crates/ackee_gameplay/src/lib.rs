@@ -14,6 +14,9 @@
 //! - [`cameras`]: gameplay camera rigs as data, shakes, modifiers and blends between targets.
 //! - [`rules`]: a thin reference match: players, teams, scores, respawns and phases.
 //!
+//! Phase 81b adds [`cine`]: cinematic camera rigs (rails, cranes, look-at, handheld shakes)
+//! and focus that follows a target.
+//!
 //! This crate is data and rules only: no world, no clock, no network. The engine holds the
 //! components, steps them on the fixed tick, saves and replicates them; every language reads
 //! what the engine computed, so the arithmetic happens in one place.
@@ -21,6 +24,7 @@
 pub mod abilities;
 pub mod attributes;
 pub mod cameras;
+pub mod cine;
 pub mod effects;
 pub mod rules;
 pub mod smart_objects;

@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 ackee_asset.workspace = true
+ackee_curve.workspace = true
 glam.workspace = true
 ron.workspace = true
 serde.workspace = true

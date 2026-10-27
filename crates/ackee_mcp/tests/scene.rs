@@ -1063,6 +1063,7 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         state_machine,
         abilities,
         camera_rig,
+        cine_camera,
         pawn,
         tilemap,
         physics_2d,

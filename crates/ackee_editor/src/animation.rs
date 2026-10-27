@@ -23,7 +23,7 @@ use ackee_engine::anim::motion_assets::{
     ChooserRow, ChooserTable, ChooserValue, Compare, Condition, DatabaseEntry, MotionDatabaseAsset,
 };
 use ackee_engine::anim::motion_matching::CHANNELS;
-use ackee_engine::anim::{Control, Take, TangentMode};
+use ackee_engine::anim::{Control, Take};
 use ackee_engine::animators::{AnimFrame, AnimationDebugger};
 use ackee_engine::asset::animation::{AnimationClip, Skeleton};
 use ackee_engine::core::math::Vec3;
@@ -1069,39 +1069,23 @@ fn pose(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, panel: &mut
     if let Some(control) = &control
         && panel.take.track(control).is_some()
     {
+        let length = panel.take.length;
         let track = panel.take.track_mut(control);
+        // Phase 81a's curve editor, shared with the sequencer: each channel drawn as its
+        // curve, keys dragged in time and value, and the picked key's tangent below it.
         for (axis, curve) in ["x", "y", "z"].iter().zip(track.curves_mut()) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(*axis);
-                for key in &mut curve.keys {
-                    ui.label(format!("{:.2}s = {:.3}", key.time, key.value));
-                    egui::ComboBox::from_id_salt(format!("tan{axis}{}", key.time))
-                        .selected_text(format!("{:?}", key.mode))
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                TangentMode::Auto,
-                                TangentMode::Flat,
-                                TangentMode::Linear,
-                                TangentMode::Step,
-                                TangentMode::Free,
-                            ] {
-                                ui.selectable_value(&mut key.mode, mode, format!("{mode:?}"));
-                            }
-                        });
-                    if key.mode == TangentMode::Free {
-                        ui.add(
-                            egui::DragValue::new(&mut key.in_tangent)
-                                .speed(0.05)
-                                .prefix("in "),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut key.out_tangent)
-                                .speed(0.05)
-                                .prefix("out "),
-                        );
-                    }
-                }
-            });
+            ui.label(*axis);
+            let picked = egui::Id::new(("pose key", *axis));
+            let mut selected: Option<usize> = ui.data(|d| d.get_temp(picked)).flatten();
+            crate::curve_widget::tangent_curve(
+                ui,
+                ("pose", *axis),
+                curve,
+                (0.0, length),
+                &mut selected,
+            );
+            crate::curve_widget::tangent_keys(ui, ("pose keys", *axis), curve, selected);
+            ui.data_mut(|d| d.insert_temp(picked, selected));
         }
     }
     ui.horizontal(|ui| {

@@ -101,6 +101,7 @@ pub const SECTIONS: &[&str] = &[
     "state_machine",
     "abilities",
     "camera_rig",
+    "cine_camera",
     "pawn",
     "room",
     "portal",

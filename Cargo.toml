@@ -20,6 +20,7 @@ members = [
     "crates/ackee_steam",
     "crates/ackee_asset",
     "crates/ackee_anim",
+    "crates/ackee_curve",
     "crates/ackee_character",
     "crates/ackee_geometry",
     "crates/ackee_bake",
@@ -144,6 +145,7 @@ ackee_render = { path = "crates/ackee_render" }
 ackee_upscale = { path = "crates/ackee_upscale" }
 ackee_asset = { path = "crates/ackee_asset" }
 ackee_anim = { path = "crates/ackee_anim" }
+ackee_curve = { path = "crates/ackee_curve" }
 ackee_character = { path = "crates/ackee_character" }
 ackee_geometry = { path = "crates/ackee_geometry" }
 ackee_bake = { path = "crates/ackee_bake" }

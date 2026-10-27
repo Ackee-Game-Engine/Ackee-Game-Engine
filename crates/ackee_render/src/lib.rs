@@ -191,6 +191,7 @@ pub use renderer::{
     PassView, Readback, Renderer, RendererInfo, TextureOptions, TextureStreamingStats,
     allocation_kind, file_allocations, read_texture, read_texture_async,
 };
+pub use renderer::{CapturePassSet, CapturePasses};
 pub use renderer::{
     DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
     WIND_REFERENCE_SPEED, WindFrame,

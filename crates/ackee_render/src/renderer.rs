@@ -15,7 +15,9 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::caps::{RenderCaps, Tier};
+pub use capture_passes::{CapturePassSet, CapturePasses};
 
+mod capture_passes;
 mod deferred;
 mod frame_debugger;
 mod memory;
@@ -4195,6 +4197,10 @@ pub(crate) struct RenderFrame {
     pass_inspect: Option<crate::graph::PassInspect>,
     frame_passes: Vec<crate::graph::PassInfo>,
     pass_capture: Option<crate::graph::PassCapture>,
+    /// The passes an offline capture reads beside each frame (Phase 81c), and the entity of
+    /// each object the last frame drew, by object index, for its object ids.
+    capture_passes: CapturePassSet,
+    capture_object_entities: Vec<Option<Entity>>,
     renderdoc_requested: bool,
     renderdoc_capturing: bool,
     shader_sources: ShaderSources,
@@ -5859,6 +5865,8 @@ impl Renderer {
                 pass_inspect: None,
                 frame_passes: Vec::new(),
                 pass_capture: None,
+                capture_passes: CapturePassSet::default(),
+                capture_object_entities: Vec::new(),
                 renderdoc_requested: false,
                 renderdoc_capturing: false,
                 shader_sources,
@@ -9122,6 +9130,28 @@ impl RenderFrame {
     /// The deferred pipeline's GPU half (ADR 0069), built the first frame that asks for it, as
     /// the outline pass is. False where it cannot be built on this device, which is reported
     /// once; the frames that ask then draw forward.
+    /// Builds the object id pass (Phase 81c) the first frame a capture asks for ids: the
+    /// pre-pass's shader with `OBJECT_IDS`, and its target at the pre-pass's size.
+    fn ensure_object_ids(&mut self) {
+        let mut defines = shader_defines(&self.caps);
+        defines.push("OBJECT_IDS");
+        match self.shader_sources.build("motion.wgsl", &defines) {
+            Ok(source) => {
+                let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+                self.screen_space.ensure_object_ids(
+                    &self.device,
+                    &source,
+                    &self.material_layout,
+                    &motion_vertex_layouts(),
+                    cache,
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, "the object id pass does not build");
+            }
+        }
+    }
+
     fn ensure_deferred(&mut self) -> bool {
         if self.deferred_gpu.is_some() {
             return true;
@@ -15604,7 +15634,9 @@ impl RenderFrame {
             // pass's depth collision (Phase 41c).
             || content.particles.iter().any(|e| e.desc.soft > 0.0)
             || (self.particle_compute.is_some()
-                && crate::particles::depth_collides(&content.particles));
+                && crate::particles::depth_collides(&content.particles))
+            // An offline capture reading its passes (Phase 81c).
+            || self.capture_passes.any();
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -15612,6 +15644,11 @@ impl RenderFrame {
         if pre_pass {
             self.screen_space
                 .ensure_targets(&self.device, self.width, self.height);
+        }
+        // The object id pass's pipelines and target, the first frame a capture asks for ids
+        // (Phase 81c). The Full tier's objects are one array, which the ids index.
+        if pre_pass && self.capture_passes.object_ids && self.caps.tier == Tier::Full {
+            self.ensure_object_ids();
         }
         // Soft particles read the pre-pass's depth (Phase 41b); without one they are bound a
         // stand-in and the view uniform says they are not soft this frame.
@@ -17189,6 +17226,17 @@ impl RenderFrame {
         };
         self.objects
             .upload(&self.device, &self.queue, object_layout, &objects);
+        // Which entity each object is, for a capture's object ids (Phase 81c): laid out as the
+        // objects are, with the shadow casters and tints standing in as nothing.
+        if self.capture_passes.object_ids {
+            self.capture_object_entities = forward
+                .iter()
+                .map(|d| d.entity)
+                .chain(shadow_casters.iter().flatten().map(|_| None))
+                .chain(tint_models.iter().map(|_| None))
+                .chain(virtual_placed.iter().map(|&(entity, _)| entity))
+                .collect();
+        }
         if pre_pass {
             let history = &self.screen_space.history;
             let previous_view_proj = history.view_proj.unwrap_or(view_proj);
@@ -18485,6 +18533,7 @@ impl RenderFrame {
             ref queue,
             ref mut graph_pool,
             ref pass_inspect,
+            capture_passes,
             ref mut ui,
             ref post,
             ref upscale,
@@ -19543,6 +19592,105 @@ impl RenderFrame {
                         hair.record_motion(&mut pass, hair_grooms);
                     },
                 );
+            }
+            // An offline capture's object ids (Phase 81c): the vertex path's opaque draws again
+            // over the pre-pass's depth, each writing its object's index + 1.
+            if let Some(ids_view) = screen_space
+                .object_id_view()
+                .filter(|_| capture_passes.object_ids)
+            {
+                let ids = graph.import("object ids", ids_view);
+                let id_batches = &forward_batches;
+                graph.add_pass("object ids", &[scene_depth, velocity], &[ids], move |ctx| {
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee object ids"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.view(ids),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: screen_space.depth_buffer_view(),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    for (i, b) in id_batches.iter().enumerate() {
+                        let (key, material, handle, skin, posed, morph) = b.key;
+                        if key.template == MaterialTemplate::Transparent {
+                            continue;
+                        }
+                        let masked = key.template == MaterialTemplate::Masked;
+                        let path = match (key.skinned, key.morphing, posed.is_some()) {
+                            (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
+                            (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                            (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                            (false, false, true) => crate::screen_space::MotionPath::Posed,
+                            (false, false, false) => crate::screen_space::MotionPath::Static,
+                        };
+                        let Some(pipeline) = screen_space.object_id_pipeline(masked, path) else {
+                            continue;
+                        };
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &screen_space.view_group, &[]);
+                        let material = materials.get(material).expect("filtered above");
+                        pass.set_bind_group(1, &material.bind_group, &[]);
+                        let (group, offsets, instance) =
+                            screen_space.object_group(objects, b.first);
+                        pass.set_bind_group(2, group, &offsets);
+                        let mesh = meshes.get(handle).expect("filtered above");
+                        if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                            continue;
+                        }
+                        if let Some(skin) = skin.filter(|_| !key.morphing) {
+                            pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
+                            let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                        }
+                        if let (true, Some(group), Some(morph), Some(table)) = (
+                            key.morphing,
+                            screen_space.morph_group(handle.to_bits(), key.skinned),
+                            morph,
+                            mesh.vertex_morphs.as_ref(),
+                        ) {
+                            match (key.skinned, skin) {
+                                (true, Some(skin)) => {
+                                    pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                                }
+                                _ => pass.set_bind_group(3, group, &[morph, morph]),
+                            }
+                            if key.skinned
+                                && let Some(buffer) = mesh.skin_buffer.as_ref()
+                            {
+                                pass.set_vertex_buffer(1, buffer.slice(..));
+                            }
+                            pass.set_vertex_buffer(
+                                morph_row_slot(key.skinned),
+                                table.rows.slice(..),
+                            );
+                        }
+                        if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
+                            let stride = crate::skinning::POSITION_STRIDE;
+                            pass.set_vertex_buffer(
+                                1,
+                                skinning
+                                    .previous_positions(range.warm)
+                                    .slice(u64::from(range.current) * stride..),
+                            );
+                        }
+                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                    }
+                });
             }
             // In a deferred frame the traced and screen-space reflections run after the G-buffer's
             // decals and weather instead, reading its normals (D5, below).

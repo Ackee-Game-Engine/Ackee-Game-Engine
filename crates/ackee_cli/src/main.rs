@@ -22,7 +22,7 @@
 //! ackee parity [name...] [--samples dir] [--out dir]
 //! ackee perf [project-dir] (--replay r.ron | --sequence s.ron) [--baseline b.json]
 //! ackee trace info|export|compare <file.ackt>...
-//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
+//! ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
 //! ```
 
@@ -229,13 +229,14 @@ USAGE:
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
-    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
-              [--module built-module]...
+    ackee mcp [--stdio] [project-dir] [--scene level.ron]
+              [--allow read,edit,code,build,run,live,network] [--module built-module]...
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
         Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
         assets, write gameplay, build it, run replays and read logs. --allow replaces the
         permissions the server is given (the default is everything but `live`
-        and `network`).
+        and `network`). --stdio says so explicitly, as batch scripts and the Python
+        package (tools/python) start it.
     ackee mcp --attach [project-dir]
         The same, but against the editor already open on the project (`ackee edit --mcp`):
         this passes stdin and stdout to it, so the assistant drives the window someone is
@@ -692,8 +693,17 @@ fn run_server(
 }
 
 fn cmd_mcp(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--attach"], &["--scene", "--allow", "--module"])?;
+    // `--stdio` says what the plain command already does (serve on stdin and stdout), so a
+    // batch script's command line reads as what it is (Phase 84a).
+    let parsed = parse(
+        args,
+        &["--attach", "--stdio"],
+        &["--scene", "--allow", "--module"],
+    )?;
     let dir = parsed.project_dir()?;
+    if parsed.has("--attach") && parsed.has("--stdio") {
+        return Err("--attach relays to a running editor; --stdio serves headless".into());
+    }
     if parsed.has("--attach") {
         for option in ["--scene", "--allow", "--module"] {
             if parsed.value(option).is_some() {

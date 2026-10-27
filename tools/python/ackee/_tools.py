@@ -1717,6 +1717,41 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": True,
         "params": {"out": True, "replay": False, "frames": False, "targets": False},
     },
+    "effects.read": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"path": True},
+    },
+    "effects.edit": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "action": True, "emitter": True, "stage": False, "index": False, "to": False, "module": False},
+    },
+    "effects.convert": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True},
+    },
+    "effects.preview": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"path": True, "time": False, "tier": False},
+    },
+    "effects.compile_module": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"graph": True, "function": False},
+    },
 }
 
 
@@ -2704,7 +2739,7 @@ class SceneTools:
     def set_section(
         self,
         entity: int,
-        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "cine_camera", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint", "procedural", "world_partition", "grid_layer", "data_layer", "painted_foliage", "foliage_volume"],
+        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "effect", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "cine_camera", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint", "procedural", "world_partition", "grid_layer", "data_layer", "painted_foliage", "foliage_volume"],
         *,
         value: Any = UNSET,
         merge: bool = UNSET,
@@ -8052,6 +8087,161 @@ class CinematicsTools:
             ),
         )
 
+class EffectsTools:
+    """The ``effects.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def read(self, path: str) -> Any:
+        """A `*.fx.ron` (or a `*.particles.ron`, read as the effect it converts to) as the
+        effect editor shows it: each emitter's spawn, update and render stacks, module by
+        module, with the stacks' problems and what the effect can reach.
+
+        Each module is given by `name` and `text`, its value as the file writes it
+        (`Rate(30.0)`, `Gravity((0.0, -9.8, 0.0))`). `summary` counts the emitters, modules,
+        CPU and GPU modules and grids, and the most particles and lights the effect can have
+        alive.
+
+        Calls ``effects.read``. Needs ``read``.
+
+        Args:
+            path: The `*.fx.ron` or `*.particles.ron`, relative to the asset root
+
+        Returns: `emitters` (name, spawn, update, render: each a list of name and text),
+        `problems`, `budget` and `summary`.
+        """
+        return self._client.call("effects.read", pack(("path", path)))
+
+    def edit(
+        self,
+        path: str,
+        action: Literal["add_module", "remove_module", "move_module", "set_module", "add_emitter", "remove_emitter"],
+        emitter: str,
+        *,
+        stage: Literal["spawn", "update", "render"] = UNSET,
+        index: int = UNSET,
+        to: int = UNSET,
+        module: str = UNSET,
+    ) -> Any:
+        """Adds, removes, moves or replaces a module of an emitter's stack, or adds or removes
+        an emitter, as one undo step. A file that does not exist yet is made.
+
+        `add_module` takes `emitter`, `module` (its text, as `effects.read` gives it), and
+        optionally `stage` (a CPU module's: spawn or update; every other module has its own)
+        and `index`. `remove_module`, `move_module` and `set_module` name a module by
+        `emitter`, `stage` and `index`; `move_module` takes `to`, `set_module` the new
+        `module`. `add_emitter` takes `emitter` (its name) and starts it from the default
+        emitter's core modules; `remove_emitter` takes `emitter`.
+
+        Calls ``effects.edit``. Needs ``edit``.
+
+        Args:
+            path: The `*.fx.ron`, relative to the asset root
+            action: What to do
+            emitter: The emitter, by name
+            stage: The stack
+            index: The module's place in its stack
+            to: Where a moved module goes
+            module: A module's text: `Rate(30.0)`
+
+        Returns: `at` (stage and index of the module added, moved or set) and the effect as
+        `effects.read` reads it.
+        """
+        return self._client.call(
+            "effects.edit",
+            pack(
+                ("path", path),
+                ("action", action),
+                ("emitter", emitter),
+                ("stage", stage),
+                ("index", index),
+                ("to", to),
+                ("module", module),
+            ),
+        )
+
+    def convert(self, path: str) -> Any:
+        """Writes a `*.particles.ron` as a `*.fx.ron` beside it, one emitter of module stacks
+        that lowers back to the same description, so it runs and renders exactly as before.
+
+        The particles file is left as it is; anything naming it keeps working. The result
+        says whether the conversion lowers back bit for bit (it always should).
+
+        Calls ``effects.convert``. Needs ``edit``.
+
+        Args:
+            path: The `*.particles.ron`, relative to the asset root
+
+        Returns: `effect` (the new file, relative to the asset root), `identical` and the
+        effect as `effects.read` reads it.
+        """
+        return self._client.call("effects.convert", pack(("path", path)))
+
+    def preview(
+        self,
+        path: str,
+        *,
+        time: float = UNSET,
+        tier: Literal["full", "downlevel"] = UNSET,
+    ) -> Any:
+        """Runs an effect on its own to `time` seconds, exactly as playing it does, and gives
+        the effects debugger's numbers: each emitter's live particles, capacity, CPU cost
+        and GPU module size, and the budget warnings.
+
+        The run is seeded and stepped at 1/60 s with its CPU modules on the fixed step, so
+        the same time always gives the same numbers. `tier` picks the lowering (`downlevel`
+        keeps a grid emitter's reduced CPU particles). CPU times are this machine's, given
+        in ms with the fps they would allow.
+
+        Calls ``effects.preview``. Needs ``read``.
+
+        Args:
+            path: The `*.fx.ron` or `*.particles.ron`, relative to the asset root
+            time: Seconds after the start (default 1)
+            tier: The tier it is lowered for (default full)
+
+        Returns: `time`, `timeline`, `emitters` (name, live, capacity, cpu_ms, fps,
+        gpu_instructions, lights), `warnings`, `errors` (modules that did not compile) and
+        `bounds` (min and max of the live particles).
+        """
+        return self._client.call(
+            "effects.preview",
+            pack(
+                ("path", path),
+                ("time", time),
+                ("tier", tier),
+            ),
+        )
+
+    def compile_module(self, graph: str, *, function: str = UNSET) -> Any:
+        """Compiles a custom module as an effect would: a function of a `*.graph.ron` for the
+        CPU (through the graph VM), or a `*.matgraph.ron` of Function Inputs and Outputs for
+        the GPU (through the material compiler, validated by naga).
+
+        A GPU module gives its outputs, its kernel's naga instruction estimate and the
+        kernel's WGSL line count; a module that reads what a particle does not have (a
+        texture, the frame) is refused with the reason.
+
+        Calls ``effects.compile_module``. Needs ``read``.
+
+        Args:
+            graph: The module, relative to the asset root
+            function: A CPU module's function (default `Update`)
+
+        Returns: `kind` (cpu or gpu), `ok`, and for a GPU module `outputs`, `instructions`
+        and `kernel_lines`; `error` when it does not compile.
+        """
+        return self._client.call(
+            "effects.compile_module",
+            pack(
+                ("graph", graph),
+                ("function", function),
+            ),
+        )
+
 
 class Tools:
     """Every area, as attributes: ``tools.scene``, ``tools.assets``, ..."""
@@ -8093,7 +8283,8 @@ class Tools:
         self.world = WorldTools(client)
         self.foliage = FoliageTools(client)
         self.cinematics = CinematicsTools(client)
+        self.effects = EffectsTools(client)
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "material", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui", "world", "foliage", "cinematics",)
+AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "material", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui", "world", "foliage", "cinematics", "effects",)

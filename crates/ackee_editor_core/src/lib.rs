@@ -20,6 +20,7 @@ pub mod camera;
 pub mod character_creator;
 pub mod curves;
 mod editor;
+pub mod effect_editor;
 pub mod extensions;
 pub mod foliage_paint;
 pub mod geometry;

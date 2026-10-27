@@ -17,6 +17,7 @@ mod console;
 mod content;
 mod curve_widget;
 mod debugger;
+mod effects;
 mod extension_ui;
 mod frame_debugger;
 mod gameplay;

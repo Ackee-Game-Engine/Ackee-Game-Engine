@@ -143,6 +143,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
 
     let mut action = None;
     let mut command = None;
+    // Source control (Phase 84b): each tile's badge, from status read on a worker thread.
+    let badges = crate::pipeline::badges(editor, &dir, &visible);
+    let vcs = editor.source_control().is_some();
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -179,6 +182,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     let response = tile(ui, entry, selected, &mut state.thumbnails).on_hover_text(
                         format!("{}\n{}{}", entry.name, entry.kind.label(), hint(entry.kind)),
                     );
+                    let response = match badges.get(&entry.path) {
+                        Some(badge) => crate::pipeline::paint_badge(ui, response, badge),
+                        None => response,
+                    };
                     let toggle = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                     if response.clicked() && entry.kind != AssetKind::Folder {
                         command = Some(match toggle {
@@ -196,7 +203,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     }
                     let many = state.content_selected.len();
                     response.context_menu(|ui| {
-                        if let Some(chosen) = asset_menu(ui, entry, many) {
+                        if let Some(chosen) = asset_menu(ui, entry, many, vcs) {
                             command = Some(chosen);
                         }
                     });
@@ -315,10 +322,17 @@ enum AssetCommand {
     FixRedirects,
     /// Keep the search and filters as a collection that runs them again.
     SaveSearch,
+    /// Check out, lock, unlock or refresh through Git or Perforce (Phase 84b).
+    SourceControl(PathBuf, crate::pipeline::VcsAction),
 }
 
 /// The right-click menu of a tile. `many` is how many assets are ctrl-click selected.
-fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry, many: usize) -> Option<AssetCommand> {
+fn asset_menu(
+    ui: &mut egui::Ui,
+    entry: &AssetEntry,
+    many: usize,
+    vcs: bool,
+) -> Option<AssetCommand> {
     let mut chosen = None;
     let mut item = |ui: &mut egui::Ui, label: &str, command: AssetCommand| {
         if ui.button(label).clicked() {
@@ -402,6 +416,17 @@ fn asset_menu(ui: &mut egui::Ui, entry: &AssetEntry, many: usize) -> Option<Asse
     if let Some(kind) = new_graph_menu(ui) {
         chosen = Some(AssetCommand::NewGraph(kind));
     }
+    if vcs && entry.kind != AssetKind::Folder {
+        ui.separator();
+        ui.menu_button("Source Control", |ui| {
+            for (label, vcs_action) in crate::pipeline::VCS_ACTIONS {
+                if ui.button(*label).clicked() {
+                    chosen = Some(AssetCommand::SourceControl(entry.path.clone(), *vcs_action));
+                    ui.close();
+                }
+            }
+        });
+    }
     chosen
 }
 
@@ -449,6 +474,9 @@ fn run(
     let root = editor.asset_root().to_path_buf();
     match command {
         AssetCommand::Open(entry) => open(editor, state, entry),
+        AssetCommand::SourceControl(path, vcs_action) => {
+            crate::pipeline::source_control_command(editor, state, dir, &path, vcs_action);
+        }
         AssetCommand::Select(path) => crate::asset::select(editor, state, path),
         AssetCommand::Reimport(path) => {
             if let Some(file) = state.report(editor.reimport_model(&path)) {

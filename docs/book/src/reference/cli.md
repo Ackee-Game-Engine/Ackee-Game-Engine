@@ -428,9 +428,12 @@ Serves the Model Context Protocol, so an assistant can work on the project. See
 [MCP tools](mcp-tools.md) for everything it offers.
 
 ```text
-ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
 ackee mcp --attach [project-dir]
 ```
+
+`--stdio` says what the plain command does; batch scripts and the Python package
+(`ackee.headless`, see [Pipeline scripting](../pipeline.md)) start the server with it.
 
 The protocol goes over stdin and stdout; the server's own logs go to stderr. `--scene` opens
 a scene other than the project's startup one. `--allow` replaces `[mcp] allow` from

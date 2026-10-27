@@ -59,6 +59,8 @@ pub enum Tab {
     Problems,
     /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
     Library,
+    /// Source control and batch actions (Phase 84).
+    Pipeline,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -74,7 +76,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -100,6 +102,7 @@ impl Tab {
         Self::Problems,
         Self::FindInGraphs,
         Self::LevelDesign,
+        Self::Pipeline,
     ];
 
     pub fn title(self) -> &'static str {
@@ -127,6 +130,7 @@ impl Tab {
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
             Self::Library => "Library",
+            Self::Pipeline => "Pipeline",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
             Self::FindInGraphs => "Find in Graphs",
@@ -3469,6 +3473,7 @@ impl TabViewer for Panels<'_> {
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
             Tab::Library => crate::library::show(ui, self.editor, self.ui),
+            Tab::Pipeline => crate::pipeline::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }

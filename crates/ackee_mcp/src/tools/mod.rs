@@ -12,6 +12,7 @@ pub mod gameplay;
 pub mod graph;
 pub mod live;
 pub mod nav;
+pub mod pipeline;
 pub mod project;
 pub mod rooms;
 pub mod run;
@@ -19,6 +20,7 @@ pub mod scene;
 pub mod sky;
 pub mod terrain;
 pub mod two_d;
+pub mod vcs;
 pub mod water;
 pub mod weather_map;
 
@@ -58,7 +60,9 @@ pub fn add_all(
         ))
         .add(Box::new(console::ConsoleTools::new(session.clone())))
         .add(Box::new(live::LiveTools::new(session.clone())))
-        .add(Box::new(audio::AudioTools::new(session)));
+        .add(Box::new(audio::AudioTools::new(session.clone())))
+        .add(Box::new(pipeline::PipelineTools::new(session.clone())))
+        .add(Box::new(vcs::VcsTools::new(session)));
 }
 
 use crate::toolset::ToolError;
@@ -88,6 +92,8 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(console::TOOLS)
         .chain(live::TOOLS)
         .chain(audio::TOOLS)
+        .chain(pipeline::TOOLS)
+        .chain(vcs::TOOLS)
         .collect()
 }
 

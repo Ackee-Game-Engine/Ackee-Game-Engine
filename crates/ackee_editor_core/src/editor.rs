@@ -725,6 +725,8 @@ pub struct Editor {
     pub(crate) asset_db: Option<crate::asset_db::AssetDatabase>,
     /// What the level-design tools have built (Phase 78, see `crate::level_design`).
     pub(crate) level_design: crate::level_design::LevelDesignState,
+    /// Git or Perforce, and the content browser's status (Phase 84b, `crate::source_control`).
+    pub(crate) source_control: crate::source_control::Workspace,
 }
 
 impl std::fmt::Debug for Editor {
@@ -844,6 +846,7 @@ impl Editor {
             sources: Default::default(),
             asset_db: None,
             level_design: Default::default(),
+            source_control: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1556,7 +1559,10 @@ impl Editor {
             .ok_or("this scene has no file yet; use Save As")?;
         self.finish_terrain_stroke();
         self.save_terrains()?;
+        let existed = path.exists();
+        self.check_out_for_write(&path)?;
         self.save_levels(&path)?;
+        self.after_write(&path, existed);
         self.saved_state = self.history.state_id();
         ackee_engine::core::log::info!(path = %path.display(), "saved scene");
         // The asset database's rules run on save (Phase 73e), not only at the next poll.
@@ -1732,11 +1738,16 @@ impl Editor {
             return self.apply_import(record, *present);
         }
         if let Edit::Rename { from, to } = edit {
+            self.check_out_for_write(&self.asset_root.join(from))?;
             let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
             return ackee_engine::assetdb::ops::move_file(&self.asset_root, &name(from), &name(to));
         }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
+            let existed = full.exists();
+            if existed {
+                self.check_out_for_write(&full)?;
+            }
             match after {
                 Some(text) => {
                     if let Some(parent) = full.parent() {
@@ -1745,6 +1756,7 @@ impl Editor {
                     }
                     std::fs::write(&full, text)
                         .map_err(|e| format!("cannot write `{}`: {e}", full.display()))?;
+                    self.after_write(&full, existed);
                 }
                 None => {
                     if full.exists() {

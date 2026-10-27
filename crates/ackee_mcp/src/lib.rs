@@ -24,6 +24,8 @@
 //! - [`tools`]: the engine's own tool sets, one module per area.
 //! - [`testing`]: a scripted client and a demo tool set, shared by the tests and the fuzzers.
 //! - [`fuzzing`]: fuzz targets for the decoder and for a whole `tools/call`.
+//! - [`python`]: the Python package's typed wrappers, generated from the description table
+//!   (Phase 84a).
 //!
 //! The editor core the tool sets wrap is not `Send`, so one dispatcher thread owns
 //! everything; there is no async runtime and no `unsafe`.
@@ -39,6 +41,7 @@ pub mod jsonrpc;
 pub mod logging;
 pub mod paths;
 pub mod progress;
+pub mod python;
 pub mod scaffold;
 pub mod server;
 pub mod session;

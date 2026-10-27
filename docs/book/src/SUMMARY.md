@@ -74,6 +74,7 @@
 - [Vehicles](vehicles.md)
 - [Logs, crash reports and telemetry](crash-reports.md)
 - [AI assistants](assistants.md)
+- [Pipeline scripting and source control](pipeline.md)
 
 # Reference
 

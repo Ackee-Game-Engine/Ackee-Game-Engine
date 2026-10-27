@@ -20,6 +20,7 @@ pub mod character_creator;
 pub mod curves;
 mod editor;
 pub mod extensions;
+pub mod foliage_paint;
 pub mod geometry;
 pub mod gizmos;
 pub mod graph_arrange;
@@ -60,6 +61,7 @@ pub mod terrain_stack;
 pub mod tile_painter;
 pub mod water;
 pub mod weather_tools;
+pub mod world_view;
 
 pub use camera::{EditorCamera, ViewAngle};
 pub use character_creator::{CreatorSession, CreatorState};

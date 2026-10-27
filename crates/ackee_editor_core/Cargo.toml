@@ -15,6 +15,7 @@ ackee_character.workspace = true
 ackee_editor_api.workspace = true
 ackee_core.workspace = true
 ackee_engine.workspace = true
+ackee_geometry.workspace = true
 ackee_gpu_jobs.workspace = true
 bytemuck.workspace = true
 ackee_import.workspace = true

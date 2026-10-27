@@ -723,6 +723,8 @@ pub struct Editor {
     /// The asset database (Phase 73): the registry of the asset directory, refreshed by the
     /// file watcher, and what the content browser asks of it (see `crate::asset_db`).
     pub(crate) asset_db: Option<crate::asset_db::AssetDatabase>,
+    /// What the level-design tools have built (Phase 78, see `crate::level_design`).
+    pub(crate) level_design: crate::level_design::LevelDesignState,
 }
 
 impl std::fmt::Debug for Editor {
@@ -841,6 +843,7 @@ impl Editor {
             geometry: Default::default(),
             sources: Default::default(),
             asset_db: None,
+            level_design: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1763,6 +1766,7 @@ impl Editor {
             }
             return Ok(());
         }
+        self.ensure_level_files(edit);
         edit.apply(&mut self.document)?;
         self.apply_to_world(edit);
         self.reindex();
@@ -1982,6 +1986,11 @@ impl Editor {
         if edit.is_noop() {
             return Ok(());
         }
+        // Blockouts, splines and paint build their meshes into the edit (Phase 78).
+        let edit = self.derive_level_design(edit)?;
+        if edit.is_noop() {
+            return Ok(());
+        }
         self.apply_edit(&edit)?;
         self.history.push(edit, label, merge_key);
         Ok(())
@@ -1989,7 +1998,7 @@ impl Editor {
 
     /// Applies `edit` as one step of a larger change. On failure, undoes the steps so far.
     pub(crate) fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
-        let edit = edit.keeping_headers();
+        let edit = self.derive_level_design(edit.keeping_headers())?;
         if edit.is_noop() {
             return Ok(());
         }
@@ -2019,6 +2028,7 @@ impl Editor {
     pub fn end_interaction(&mut self) {
         self.finish_terrain_stroke();
         self.history.seal();
+        self.sweep_level_files();
     }
 
     pub fn undo(&mut self) -> Result<(), String> {

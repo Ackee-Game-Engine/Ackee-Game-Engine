@@ -1,6 +1,8 @@
 # ADR 0036: A cluster DAG, streamed by the page and cut by the GPU
 
-- **Status:** Accepted; amended 2026-10-03 (Phase 28g: mesh shaders for the hardware raster)
+- **Status:** Accepted; amended 2026-10-03 (Phase 28g: mesh shaders for the hardware raster);
+  extended 2026-10-27 by [ADR 0122](0122-virtual-geometry-breadth.md) (Phase 86: several and
+  cut-out materials, wind, canopies, a 64-bit compute rasterizer, displacement)
 - **Date:** 2026-09-18
 
 ## Context

@@ -486,6 +486,8 @@ fn declarations(ui: &mut egui::Ui, tab: &mut GraphTab) {
                 },
             );
         }
+        // A material graph's compile status, parameters and live preview (Phase 74).
+        GraphKind::Material => super::material::material_card(ui, tab),
         _ => {}
     }
 }

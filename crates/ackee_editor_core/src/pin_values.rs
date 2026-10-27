@@ -197,6 +197,7 @@ pub fn is_asset_of(path: &Path, ty: AssetType) -> bool {
         AssetType::PropertyClip => ends(&[ackee_engine::scene::format::PROPERTY_CLIP_SUFFIX]),
         AssetType::AnimationGraph => ends(&[ackee_engine::graph::ANIMATION_GRAPH_EXTENSION]),
         AssetType::SynthGraph => ends(&[ackee_engine::graph::SYNTH_GRAPH_EXTENSION]),
+        AssetType::MaterialGraph => ends(&[ackee_engine::graph::MATERIAL_GRAPH_EXTENSION]),
         AssetType::FacePerformance => ends(&[ackee_engine::anim::face::FACECAP_SUFFIX]),
         AssetType::BehaviourTree => {
             ends(&[ackee_engine::graph::behaviour::BEHAVIOUR_GRAPH_EXTENSION])

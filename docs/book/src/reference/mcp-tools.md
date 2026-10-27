@@ -1490,7 +1490,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour \| state_machine | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour \| state_machine \| material | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -2139,6 +2139,78 @@ Permission: `edit`
 | `graph` | path | optional | The graph to work on; the open one when left out |
 
 Returns: the path written.
+
+## `material`
+
+### `material.add_node`
+
+Places a node in a material graph (`*.matgraph.ron`).
+
+The key is a material node's, with or without its `material.` prefix: `TextureSample`, `Noise`, `Panner`, `Fresnel`, `ScalarParameter`... `graph.catalog` on a material graph lists them all.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `key` | string | required | The node, such as `Noise` |
+| `pos` | array<number> | optional | Where on the canvas, as [x, y] |
+| `settings` | any | optional | Settings the node starts with, such as a parameter's `name` and `default` |
+
+Returns: the new node's id.
+
+### `material.connect`
+
+Wires an output of one material node to an input of another, in either order.
+
+Any width wires to any: a scalar is widened and a vector keeps its leading components. An input holds one wire, so wiring replaces its.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `a` | object | required | One pin |
+| `b` | object | required | The other |
+
+Returns: the wire that was made.
+
+### `material.compile`
+
+Compiles a material graph to WGSL for both tiers, as the cook does.
+
+Static switches take their defaults unless `switches` sets them. The answer says, per tier, whether it compiled (and why not: the Downlevel tier's texture budget, a node only the Full tier has), its domain, its parameters and textures, and the naga instruction estimate.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `switches` | any | optional | Static switches by name, as {"name": true} |
+| `wgsl` | bool | optional | Include the generated WGSL (the Full tier's) |
+
+Returns: per tier, `ok`, the error or the domain, parameters, textures and instructions.
+
+### `material.preview`
+
+Draws the material, or one node's value, on a sphere, cube or plane, and saves the picture.
+
+Drawn by the CPU reference evaluator under a fixed light, as the editor's preview is: a node's value shows as grey (a scalar) or colour (a vector). The picture is written to `out` (a PNG under the project) when given.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `mesh` | sphere \| cube \| plane | optional | What to draw it on; a sphere when left out |
+| `node` | int | optional | Show this node's value instead |
+| `pin` | string | optional | Its output; the first when left out |
+| `time` | number | optional | The game's time, in seconds |
+| `size` | int | optional | The picture's side, in pixels (64) |
+| `out` | path | optional | A PNG to write the picture to |
+
+Returns: the picture's size, how much of it the mesh covers and the mask cut, its mean colour, and the file written.
 
 ## `character`
 

@@ -223,10 +223,17 @@ animation graph has **exactly one** event graph and **exactly one** Output Pose 
 | `anim.StateMachine` | State Machine | — | `machine`: the name of one of the asset's state machines |
 | `anim.MotionMatch` | Motion Match | `Velocity` ((0,0)), `Facing` ((0,0)), `FromController` (false), `Interval` (0.1), `Bias` (0.1), `Blend` (0.2) | `clips`: `[clip]` or `[{clip, looping}]`; empty is every clip |
 | `anim.RagdollBlend` | Ragdoll Blend | `Pose`, `Weight` (0.0) | — |
+| `anim.MotionMatchDatabase` | Motion Match Database | `Database` (`""`: a `*.mmdb.ron` or `*.chooser.ron`), then as Motion Match | — |
+| `anim.AimOffset` | Aim Offset | `Base` (pose), `Point` ((0,0)), `Reference` (`""`), `Weight` (1.0) | `samples`: `[{clip, position}]` with a `(yaw, pitch)` position |
+| `anim.DistanceMatch` | Distance Match | `Clip` (`""`), `Distance` (0.0), `Start` (false) | — |
+| `anim.OrientationWarp` | Orientation Warp | `Source` (pose), `Angle` (0.0), `Weight` (1.0) | — |
+| `anim.SlopeWarp` | Slope Warp | `Source` (pose), `Normal` ((0,1,0)), `Weight` (1.0) | — |
 | `anim.RestPose` | Rest Pose | — | — |
 | `anim.Output` | Output Pose | `exec`, `Pose` | — |
 
-Every one but `Output Pose` is a **pure** node with one `Pose` output. An unconnected pose input
+The last five are Phase 80's; [The Animator's Desk](animators-desk.md) has what they are for,
+with notify states, curves, chain retargeting and the animation debugger. Every one but `Output
+Pose` is a **pure** node with one `Pose` output. An unconnected pose input
 is the rest pose. `Rest Pose` calls nothing at all — the rest pose is the arena's handle 0.
 
 A 2D blend space blends barycentrically inside the Delaunay triangle containing the point and

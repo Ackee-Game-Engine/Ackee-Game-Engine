@@ -368,6 +368,96 @@ pub fn animation_nodes() -> &'static [AnimationNode] {
             ],
             impure: false,
         },
+        // Phase 80c: motion matching from a database file, or from the one a chooser table
+        // picks by the graph's parameters.
+        AnimationNode {
+            key: "anim.MotionMatchDatabase",
+            title: "Motion Match Database",
+            category: ANIMATION,
+            native: Some("anim.motion_match_database"),
+            settings: &[],
+            pins: &[
+                // A `*.mmdb.ron` or a `*.chooser.ron` the character lists.
+                named("Database", ""),
+                AnimPin {
+                    name: "Velocity",
+                    value: AnimValue::Vec2([0.0, 0.0]),
+                },
+                AnimPin {
+                    name: "Facing",
+                    value: AnimValue::Vec2([0.0, 0.0]),
+                },
+                AnimPin {
+                    name: "FromController",
+                    value: AnimValue::Bool(false),
+                },
+                weight("Interval", 0.1),
+                weight("Bias", 0.1),
+                weight("Blend", 0.2),
+            ],
+            impure: false,
+        },
+        // Phase 80f: the smaller items.
+        AnimationNode {
+            key: "anim.AimOffset",
+            title: "Aim Offset",
+            category: BLENDING,
+            native: Some("anim.aim_offset"),
+            settings: &[AnimSetting {
+                name: "samples",
+                what: SettingKind::Samples2D,
+            }],
+            pins: &[
+                pose("Base"),
+                AnimPin {
+                    name: "Point",
+                    value: AnimValue::Vec2([0.0, 0.0]),
+                },
+                // The clip whose first frame is the pose looking straight ahead.
+                named("Reference", ""),
+                weight("Weight", 1.0),
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.DistanceMatch",
+            title: "Distance Match",
+            category: ANIMATION,
+            native: Some("anim.distance_match"),
+            settings: &[],
+            pins: &[
+                named("Clip", ""),
+                // Metres left to go for a stop, metres come for a start.
+                weight("Distance", 0.0),
+                AnimPin {
+                    name: "Start",
+                    value: AnimValue::Bool(false),
+                },
+            ],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.OrientationWarp",
+            title: "Orientation Warp",
+            category: RIG,
+            native: Some("anim.orientation_warp"),
+            settings: &[],
+            pins: &[pose("Source"), weight("Angle", 0.0), weight("Weight", 1.0)],
+            impure: false,
+        },
+        AnimationNode {
+            key: "anim.SlopeWarp",
+            title: "Slope Warp",
+            category: RIG,
+            native: Some("anim.slope_warp"),
+            settings: &[],
+            pins: &[
+                pose("Source"),
+                point("Normal", [0.0, 1.0, 0.0]),
+                weight("Weight", 1.0),
+            ],
+            impure: false,
+        },
         AnimationNode {
             key: "anim.RestPose",
             title: "Rest Pose",

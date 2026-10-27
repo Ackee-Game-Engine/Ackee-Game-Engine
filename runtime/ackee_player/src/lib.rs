@@ -70,7 +70,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
                      [--connect host:port [--token TOKEN] | --listen addr:port [--token-key FILE]... [--audience HEX] [--insecure]]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
@@ -215,6 +215,9 @@ struct Args {
     console_replay: Option<PathBuf>,
     /// `--console-record`: where the console's lines are written at the end.
     console_record: Option<PathBuf>,
+    /// `--anim-trace`: the animation debugger's record of the run, written at the end (Phase
+    /// 80e), for the editor's Animation panel to scrub.
+    anim_trace: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -348,6 +351,7 @@ fn parse_args() -> Result<Args, String> {
             "--cvar" => args.cvars.push(value("--cvar")?),
             "--cvar-profile" => args.cvar_profile = Some(value("--cvar-profile")?),
             "--trace" => args.trace = Some(value("--trace")?.into()),
+            "--anim-trace" => args.anim_trace = Some(value("--anim-trace")?.into()),
             "--perf-report" => args.perf_report = Some(value("--perf-report")?.into()),
             "--console-replay" => args.console_replay = Some(value("--console-replay")?.into()),
             "--console-record" => args.console_record = Some(value("--console-record")?.into()),
@@ -1418,6 +1422,17 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // The drop-down console (Phase 85c): a development build's window, or any run
             // replaying or recording console lines. Never in a shipping build.
             install_console(&mut app, &args, &debug, headless)?;
+            if let Some(path) = args.anim_trace.clone() {
+                ackee_engine::animators::set_recording(app.world_mut(), true);
+                app.add_shutdown_system(move |world| {
+                    match ackee_engine::animators::write_trace(world, &path) {
+                        Ok(ticks) => {
+                            println!("wrote {ticks} ticks of animation to {}", path.display())
+                        }
+                        Err(e) => eprintln!("error: {e}"),
+                    }
+                });
+            }
             if let Some(path) = args.trace.clone() {
                 ackee_engine::core::trace::set_recording(true);
                 app.add_shutdown_system(move |_| match ackee_engine::core::trace::save(&path) {

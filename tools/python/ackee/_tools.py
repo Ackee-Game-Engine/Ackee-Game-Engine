@@ -1444,6 +1444,27 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"paths": True},
     },
+    "animation.clips": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"path": True, "clip": False},
+    },
+    "animation.chain_map": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"source": True, "target": True},
+    },
+    "animation.debug": {
+        "permission": "live",
+        "requires": ["live"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"tick": False, "name": False},
+    },
 }
 
 
@@ -6648,6 +6669,83 @@ class VcsTools:
         """
         return self._client.call("vcs.checkout", pack(("paths", paths)))
 
+class AnimationTools:
+    """The ``animation.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def clips(self, path: str, *, clip: str = UNSET) -> Any:
+        """Each clip of a character with its length, events, sync markers, notify windows and
+        float curves.
+
+        Reads the `*.character.ron` and the models it plays (its own and its `animations`
+        libraries). Notify windows fire `<name>:begin`, `<name>:tick` and `<name>:end`
+        events in a game; curves are read from the graph's last tick. `clip` narrows the
+        answer to one clip.
+
+        Calls ``animation.clips``. Needs ``read``.
+
+        Args:
+            path: The `*.character.ron`, relative to the asset root
+            clip: Only this clip
+
+        Returns: `clips`: each `name`, `duration`, `events` and `markers` (time and name),
+        `windows` (begin, end and name) and `curves` (name and keys); and the character's
+        `chain_map`, `motion_databases` and `layers`.
+        """
+        return self._client.call("animation.clips", pack(("path", path), ("clip", clip)))
+
+    def chain_map(self, source: str, target: str) -> Any:
+        """A chain map between two models' skeletons, found from their shapes: roots, legs,
+        spines, necks and tails paired for retargeting.
+
+        What the Animation panel's Retarget view proposes. Any skeleton, quadrupeds
+        included; legs get IK goals. Nothing is written: save the returned text as a
+        `*.chainmap.ron` and name it in the character's `chain_map` for its foreign clip
+        libraries to be retargeted by it.
+
+        Calls ``animation.chain_map``. Needs ``read``.
+
+        Args:
+            source: The model whose clips are retargeted, relative to the asset root
+            target: The model that plays them
+
+        Returns: `map` (the chain map as `*.chainmap.ron` text), `chains` (each name, source
+        and target ends, IK), and `problems` (empty when both skeletons can play it).
+        """
+        return self._client.call(
+            "animation.chain_map",
+            pack(
+                ("source", source),
+                ("target", target),
+            ),
+        )
+
+    def debug(self, *, tick: int = UNSET, name: str = UNSET) -> Any:
+        """Each character's graph state, blend weights, notifies and motion-matching choices on
+        a tick of the game being played.
+
+        The debugger records every animation graph once a fixed tick while the editor's
+        Animation panel records or after the first call of this tool, keeping the last
+        minute. `tick` scrubs back to a tick it holds; `name` narrows the answer to one
+        character.
+
+        Calls ``animation.debug``. Needs ``live``.
+
+        Args:
+            tick: A tick the debugger holds; the latest when left out
+            name: Only the character of this name
+
+        Returns: `tick`, `timeline` (the first and last ticks held) and `characters`: each
+        `name`, `graph`, `machines` (state, time in it, weights), `clips` (what plays each,
+        time, weight), `matches` (clip, searched, switched, the cheapest `candidates` with
+        their costs by channel), `events`, `curves` and `parameters`.
+        """
+        return self._client.call("animation.debug", pack(("tick", tick), ("name", name)))
+
 
 class Tools:
     """Every area, as attributes: ``tools.scene``, ``tools.assets``, ..."""
@@ -6682,7 +6780,8 @@ class Tools:
         self.history = HistoryTools(client)
         self.batch = BatchTools(client)
         self.vcs = VcsTools(client)
+        self.animation = AnimationTools(client)
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs",)
+AREAS = ("project", "assets", "scene", "sky", "terrain", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation",)

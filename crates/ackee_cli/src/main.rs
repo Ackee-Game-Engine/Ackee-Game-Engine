@@ -68,6 +68,7 @@ USAGE:
               [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
+              [--anim-trace run.animtrace]                   (the animation debugger's record)
         Build, then run the project's scene (or demo cube) in the player. While it
         runs, `ackee build` in another terminal hot-reloads the change. --simulate runs
         it without a window or a GPU, which is what an automated run wants. --listen hosts
@@ -469,6 +470,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--token",
             "--token-key",
             "--audience",
+            "--anim-trace",
         ],
     )?;
     if parsed.has("--server") && parsed.value("--connect").is_some() {
@@ -601,6 +603,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         "--record",
         "--report",
         "--profile",
+        "--anim-trace",
     ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);

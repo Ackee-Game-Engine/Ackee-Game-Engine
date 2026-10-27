@@ -5951,13 +5951,17 @@ fn attach_character_runtime(
     if let Some(file) = graph_file {
         let morph_names = model_morph_names(world, entity, character);
         let libraries = clip_libraries(world, asset, asset_root);
-        let set = std::sync::Arc::new(crate::animation_graph::build_clip_set(
+        // Phase 80: the chain map, the motion-matching databases, correctives and layers.
+        let animator =
+            std::sync::Arc::new(crate::animators::load_animator_assets(asset, asset_root));
+        let set = std::sync::Arc::new(crate::animation_graph::build_clip_set_with(
             skeleton.clone(),
             clips,
             morph_names.len(),
             asset,
             &libraries,
             profile.as_ref(),
+            &animator,
         ));
         match crate::animation_graph::cached_program(world, &asset_root.join(&file)) {
             Ok(program) => {
@@ -5968,6 +5972,7 @@ fn attach_character_runtime(
                     set,
                 );
                 graph.root_motion = asset.root_motion;
+                graph.set_animator_assets(animator, morph_names);
                 let _ = world.insert(entity, graph);
             }
             Err(error) => ackee_core::log::error!(%error, "cannot load an animation graph"),

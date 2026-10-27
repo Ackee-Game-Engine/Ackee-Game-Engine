@@ -31,11 +31,13 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::blend_space::{weights_1d, weights_2d};
 use crate::constraints::{ConstraintKind, aim, chain_between, constrain, spline_ik};
+use crate::curve::FloatCurve;
 use crate::fbik::{Effector, EffectorGoal, FullBodyRig, Goal};
 use crate::ik::{ModelPose, SpringChain};
 use crate::inertialize::Inertializer;
 use crate::montage::{Montage, MontageEnd, MontageResult};
-use crate::motion_matching::MotionDatabase;
+use crate::motion_matching::{Candidate, MotionDatabase};
+use crate::notify::{NotifyPhase, NotifyState, notify_name};
 use crate::pose::{Pose, RootMotion};
 use crate::state_machine::{Blending, MachineState, StateMachineDef};
 use crate::sync::{SyncMarker, SyncTrack, advance_segments, foot_markers};
@@ -121,6 +123,43 @@ pub enum PoseExpr {
         bias: f32,
         /// Seconds a switch inertializes over.
         blend: f32,
+    },
+    /// An aim offset (Phase 80f): single-frame poses placed by yaw and pitch (`positions`,
+    /// as a 2D blend space places clips), blended at `point` and added over `base` relative
+    /// to the first frame of `reference`, the pose looking straight ahead.
+    AimOffset {
+        node: u32,
+        base: PoseHandle,
+        clips: Vec<Arc<str>>,
+        positions: Vec<[f32; 2]>,
+        point: [f32; 2],
+        reference: Arc<str>,
+        weight: f32,
+    },
+    /// Distance matching (Phase 80f): `clip` played at the time its root has travelled
+    /// `distance` (`start`), or has `distance` left to travel (a stop), never going back; the
+    /// root's travel stays out of the pose, since the character is moved by gameplay.
+    DistanceMatch {
+        node: u32,
+        clip: Arc<str>,
+        distance: f32,
+        start: bool,
+    },
+    /// Orientation warping (Phase 80f): the hips turned `angle` radians about the vertical
+    /// and the torso turned back, so the legs follow the movement and the chest the aim.
+    OrientationWarp {
+        node: u32,
+        source: PoseHandle,
+        angle: f32,
+        weight: f32,
+    },
+    /// Slope warping (Phase 80f): the feet put on the slope with `normal` (the character's
+    /// space) and the pelvis lowered for the downhill leg.
+    SlopeWarp {
+        node: u32,
+        source: PoseHandle,
+        normal: Vec3,
+        weight: f32,
     },
     /// Full-body IK (Phase 65b): `source` corrected so that each effector given (in the
     /// character's model space, with its weight) is reached, the body moving and the spine
@@ -336,6 +375,10 @@ pub struct ClipSet {
     markers: BTreeMap<String, SyncTrack>,
     /// The joint whose travel is root motion, if root motion is on.
     pub root_joint: Option<usize>,
+    /// Each clip's notify states (Phase 80a), by begin time.
+    notify_states: BTreeMap<String, Vec<NotifyState>>,
+    /// Each clip's float curves (Phase 80a), by name.
+    curves: BTreeMap<String, Vec<FloatCurve>>,
 }
 
 impl ClipSet {
@@ -354,7 +397,59 @@ impl ClipSet {
             events: BTreeMap::new(),
             markers: BTreeMap::new(),
             root_joint: None,
+            notify_states: BTreeMap::new(),
+            curves: BTreeMap::new(),
         }
+    }
+
+    /// Sets a clip's notify states (Phase 80a), sorted by when they begin; none takes them
+    /// away. A window is cut off at the clip's end, so a clip held on its last frame closes
+    /// it. States that are not windows ([`NotifyState::problem`]) are left out.
+    pub fn set_notify_states(&mut self, clip: &str, mut states: Vec<NotifyState>) {
+        let duration = self.clip(clip).map(|c| c.duration.max(0.0));
+        states.retain(|s| s.problem().is_none());
+        if let Some(duration) = duration {
+            for state in &mut states {
+                state.end = state.end.min(duration);
+            }
+        }
+        states.sort_by(|a, b| a.begin.total_cmp(&b.begin).then(a.name.cmp(&b.name)));
+        if states.is_empty() {
+            self.notify_states.remove(clip);
+        } else {
+            self.notify_states.insert(clip.to_owned(), states);
+        }
+    }
+
+    /// A clip's notify states.
+    pub fn notify_states(&self, clip: &str) -> &[NotifyState] {
+        self.notify_states.get(clip).map_or(&[], Vec::as_slice)
+    }
+
+    /// Sets a clip's float curves (Phase 80a), by name; none takes them away.
+    pub fn set_curves(&mut self, clip: &str, mut curves: Vec<FloatCurve>) {
+        curves.retain(|c| !c.name.is_empty() && !c.keys.is_empty());
+        curves.sort_by(|a, b| a.name.cmp(&b.name));
+        if curves.is_empty() {
+            self.curves.remove(clip);
+        } else {
+            self.curves.insert(clip.to_owned(), curves);
+        }
+    }
+
+    /// A clip's float curves.
+    pub fn curves(&self, clip: &str) -> &[FloatCurve] {
+        self.curves.get(clip).map_or(&[], Vec::as_slice)
+    }
+
+    /// A clip's events.
+    pub fn clip_events(&self, clip: &str) -> &[ClipEvent] {
+        self.events(clip)
+    }
+
+    /// Whether a clip has notify states or curves, which the evaluation follows tick by tick.
+    fn authored(&self, clip: &str) -> bool {
+        self.notify_states.contains_key(clip) || self.curves.contains_key(clip)
     }
 
     /// Sets a clip's events, sorted by time.
@@ -446,12 +541,103 @@ struct GroupPhase {
 /// What a motion-matching node is playing.
 #[derive(Debug, Clone, PartialEq)]
 struct MatchSlot {
+    /// Which database it searches, by address: a node handed another database (a chooser
+    /// changed its mind) starts over in it.
+    database: usize,
     /// An index into the database's clips.
     clip: usize,
     time: f32,
     since_search: f32,
     seen: u64,
     inertia: Inertializer,
+}
+
+/// What plays a clip, so its notify states are followed from one tick to the next: a clip
+/// node, one clip of a blend space, a montage (by id) or a motion-matching node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ClipOwner {
+    Clip(u32),
+    BlendSpace(u32, u32),
+    Montage(u32),
+    MotionMatch(u32),
+}
+
+/// Which of a clip's notify states an owner has open.
+#[derive(Debug, Clone, PartialEq)]
+struct NotifySlot {
+    clip: Arc<str>,
+    open: Vec<bool>,
+    seen: u64,
+}
+
+fn fresh_slot(clip: &Arc<str>, states: usize) -> NotifySlot {
+    NotifySlot {
+        clip: clip.clone(),
+        open: vec![false; states],
+        seen: 0,
+    }
+}
+
+/// Fires the end of every state `slot` has open.
+fn close_notifies(e: &mut Evaluation<'_>, slot: &NotifySlot) {
+    let states = e.set.notify_states(&slot.clip);
+    for (state, _) in states.iter().zip(&slot.open).filter(|(_, open)| **open) {
+        e.events.push(FiredEvent {
+            clip: slot.clip.clone(),
+            name: notify_name(&state.name, NotifyPhase::End),
+        });
+    }
+}
+
+/// What the animation debugger (Phase 80e) is shown of one tick of a graph: every clip
+/// sampled and how much of it shows, each state machine's state and blend, each
+/// motion-matching node's choice with the candidates it weighed, the events and notifies
+/// fired, and the curves' values. Recorded only with [`GraphState::record_debug`] on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AnimDebug {
+    pub clips: Vec<ClipDebug>,
+    pub machines: Vec<MachineDebug>,
+    pub matches: Vec<MatchDebug>,
+    pub events: Vec<FiredEvent>,
+    pub curves: BTreeMap<String, f32>,
+}
+
+/// A clip sampled on a tick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipDebug {
+    pub owner: ClipOwner,
+    pub clip: Arc<str>,
+    /// Seconds into the clip.
+    pub time: f32,
+    /// How much of the final pose the clip can reach.
+    pub weight: f32,
+}
+
+/// A state machine on a tick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MachineDebug {
+    pub node: u32,
+    pub machine: Arc<str>,
+    pub state: String,
+    pub time_in_state: f32,
+    /// The states shown, with their weights: one at 1 unless a transition is blending.
+    pub weights: Vec<(String, f32)>,
+}
+
+/// A motion-matching node on a tick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchDebug {
+    pub node: u32,
+    /// The clip it plays after the tick, and where.
+    pub clip: String,
+    pub time: f32,
+    /// Whether it searched this tick, and whether it switched to what it found.
+    pub searched: bool,
+    pub switched: bool,
+    /// The best candidates of the search, cheapest first (empty on a tick it did not search).
+    pub candidates: Vec<Candidate>,
+    /// Each candidate's clip by name.
+    pub candidate_clips: Vec<String>,
 }
 
 /// What a graph instance keeps between ticks.
@@ -475,6 +661,13 @@ pub struct GraphState {
     /// Whether rig nodes write down what they did (Phase 65c's debugger).
     pub record_rig: bool,
     rig_steps: Vec<RigStep>,
+    /// The notify states each clip's player has open (Phase 80a).
+    notifies: BTreeMap<ClipOwner, NotifySlot>,
+    /// Whether each tick is written down for the animation debugger (Phase 80e).
+    pub record_debug: bool,
+    debug: AnimDebug,
+    /// Each distance-matched clip's root travel, measured once (Phase 80f).
+    travel: BTreeMap<Arc<str>, Arc<crate::extras::TravelCurve>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -488,6 +681,9 @@ struct SpringSlot {
 pub struct TickOutput {
     pub root_motion: RootMotion,
     pub events: Vec<FiredEvent>,
+    /// The clips' float curves (Phase 80a): each the mean of the clips carrying it, weighted
+    /// by how much of each the pose shows. Empty for clips without curves.
+    pub curves: BTreeMap<String, f32>,
 }
 
 struct Evaluation<'a> {
@@ -499,6 +695,9 @@ struct Evaluation<'a> {
     world: Mat4,
     rest: Pose,
     events: Vec<FiredEvent>,
+    /// Each curve's weighted sum and its weights.
+    curves: BTreeMap<String, (f32, f32)>,
+    debug: Option<AnimDebug>,
 }
 
 impl GraphState {
@@ -534,6 +733,8 @@ impl GraphState {
             world,
             rest: Pose::rest(&set.skeleton, set.morphs),
             events: Vec::new(),
+            curves: BTreeMap::new(),
+            debug: self.record_debug.then(AnimDebug::default),
         };
         let (pose, root_motion) = self.pose(&mut evaluation, arena.output, 1.0, 0);
         // What was not reached this tick is forgotten, so it starts over when it returns
@@ -544,13 +745,114 @@ impl GraphState {
         self.groups.retain(|_, group| group.seen == tick);
         self.matches.retain(|_, slot| slot.seen == tick);
         self.springs.retain(|_, slot| slot.seen == tick);
+        // A notify state whose player was not reached ends: the machine left its state, the
+        // montage was interrupted.
+        if !self.notifies.is_empty() {
+            let gone: Vec<ClipOwner> = self
+                .notifies
+                .iter()
+                .filter(|(_, slot)| slot.seen != tick)
+                .map(|(owner, _)| *owner)
+                .collect();
+            for owner in gone {
+                if let Some(slot) = self.notifies.remove(&owner) {
+                    close_notifies(&mut evaluation, &slot);
+                }
+            }
+        }
+        let curves: BTreeMap<String, f32> = std::mem::take(&mut evaluation.curves)
+            .into_iter()
+            .filter(|(_, (_, weight))| *weight > 0.0)
+            .map(|(name, (sum, weight))| (name, sum / weight))
+            .collect();
+        if let Some(mut debug) = evaluation.debug.take() {
+            debug.events = evaluation.events.clone();
+            debug.curves = curves.clone();
+            self.debug = debug;
+        }
         (
             pose,
             TickOutput {
                 root_motion,
                 events: evaluation.events,
+                curves,
             },
         )
+    }
+
+    /// What the last tick looked like to the animation debugger (Phase 80e); empty unless
+    /// [`GraphState::record_debug`] was on for it.
+    pub fn debug(&self) -> &AnimDebug {
+        &self.debug
+    }
+
+    /// Follows a clip played from `from` to `to` by `owner` this tick: its notify states
+    /// begin, tick and end, its curves are added in by `weight`, and the debugger is told.
+    #[allow(clippy::too_many_arguments)]
+    fn played(
+        &mut self,
+        e: &mut Evaluation<'_>,
+        owner: ClipOwner,
+        clip: &Arc<str>,
+        from: f32,
+        to: f32,
+        wrapped: bool,
+        weight: f32,
+    ) {
+        if let Some(debug) = &mut e.debug {
+            debug.clips.push(ClipDebug {
+                owner,
+                clip: clip.clone(),
+                time: to,
+                weight,
+            });
+        }
+        if !e.set.authored(clip) && !self.notifies.contains_key(&owner) {
+            return;
+        }
+        let set = e.set;
+        if weight > 0.0 {
+            for curve in set.curves(clip) {
+                let entry = e.curves.entry(curve.name.clone()).or_insert((0.0, 0.0));
+                entry.0 += weight * curve.keys.evaluate(to);
+                entry.1 += weight;
+            }
+        }
+        let states = set.notify_states(clip);
+        let tick = self.tick;
+        let mut slot = match self.notifies.remove(&owner) {
+            Some(slot) if slot.clip == *clip => slot,
+            Some(other) => {
+                // The owner plays another clip now (motion matching switched): what the
+                // last one had open ends first.
+                close_notifies(e, &other);
+                fresh_slot(clip, states.len())
+            }
+            None => fresh_slot(clip, states.len()),
+        };
+        slot.seen = tick;
+        if states.is_empty() {
+            return;
+        }
+        slot.open.resize(states.len(), false);
+        let events = &mut e.events;
+        crate::notify::step(
+            states,
+            &mut slot.open,
+            from,
+            to,
+            wrapped,
+            weight > 0.0,
+            |index, phase| {
+                events.push(FiredEvent {
+                    clip: clip.clone(),
+                    name: notify_name(&states[index].name, phase),
+                });
+            },
+        );
+        if slot.open.iter().any(|&open| open) {
+            self.notifies.insert(owner, slot);
+        }
     }
 
     /// What each rig node did on the last tick, in the order they ran; empty unless
@@ -736,6 +1038,8 @@ impl GraphState {
                 if weight > 0.0 {
                     fire(e, &clip, from, to, duration, looping && speed > 0.0);
                 }
+                let wrapped = looping && speed > 0.0 && to < from;
+                self.played(e, ClipOwner::Clip(node), &clip, from, to, wrapped, weight);
                 let mut pose = Pose::sample(&set.skeleton, set.morphs, source, to);
                 let motion = root_motion(set, source, &mut pose, from, to, looping);
                 (pose, motion)
@@ -783,6 +1087,9 @@ impl GraphState {
                     if weight * w > 0.0 {
                         fire(e, clip, t0, t1, duration, speed > 0.0);
                     }
+                    let owner = ClipOwner::BlendSpace(node, index as u32);
+                    let wrapped = speed > 0.0 && t1 < t0;
+                    self.played(e, owner, clip, t0, t1, wrapped, weight * w);
                     let mut pose = Pose::sample(&set.skeleton, set.morphs, source, t1);
                     let motion = root_motion(set, source, &mut pose, t0, t1, true);
                     total += w;
@@ -862,10 +1169,11 @@ impl GraphState {
                 play.elapsed += e.delta;
                 let blend = play.weight_at(duration);
                 play.weight = blend;
+                let clip_name: Arc<str> = Arc::from(play.montage.clip.as_str());
                 if blend * weight > 0.0 {
-                    let clip_name: Arc<str> = Arc::from(play.montage.clip.as_str());
                     fire(e, &clip_name, from, to, duration, false);
                 }
+                let owner = ClipOwner::Montage(play.id);
                 let over = Pose::sample(&set.skeleton, set.morphs, clip, to);
                 let mask = match set.skeleton.joint_index(&mask_root) {
                     Some(root) => JointMask::subtree(&set.skeleton, root),
@@ -873,7 +1181,8 @@ impl GraphState {
                 };
                 pose.blend_masked(&over, blend, &mask);
                 let stopped = play.stopping.is_some() && blend <= 0.0;
-                if to >= duration || stopped {
+                let ended = to >= duration || stopped;
+                if ended {
                     let id = play.id;
                     self.montages.remove(&name);
                     self.montage_ends.push(MontageEnd {
@@ -885,6 +1194,153 @@ impl GraphState {
                         },
                     });
                 }
+                self.played(e, owner, &clip_name, from, to, false, blend * weight);
+                (pose, motion)
+            }
+            PoseExpr::AimOffset {
+                node: _,
+                base,
+                clips,
+                positions,
+                point,
+                reference,
+                weight: share,
+            } => {
+                let (mut pose, motion) = self.pose(e, base, weight, depth + 1);
+                let set = e.set;
+                let weights = weights_2d(&positions, point);
+                let mut blended: Option<Pose> = None;
+                let mut total = 0.0;
+                for (clip, &w) in clips.iter().zip(&weights) {
+                    let Some(source) = set.clip(clip).filter(|_| w > 0.0) else {
+                        continue;
+                    };
+                    let sample = Pose::sample(&set.skeleton, set.morphs, source, 0.0);
+                    total += w;
+                    match &mut blended {
+                        None => blended = Some(sample),
+                        Some(b) => b.blend(&sample, w / total),
+                    }
+                }
+                let centre = set.clip(&reference).map_or_else(
+                    || e.rest.clone(),
+                    |c| Pose::sample(&set.skeleton, set.morphs, c, 0.0),
+                );
+                if let Some(over) = blended {
+                    pose.add(&over, &centre, share.clamp(0.0, 1.0));
+                }
+                (pose, motion)
+            }
+            PoseExpr::DistanceMatch {
+                node,
+                clip,
+                distance,
+                start,
+            } => {
+                let set = e.set;
+                let Some(source) = set.clip(&clip) else {
+                    return (e.rest.clone(), RootMotion::default());
+                };
+                let root = set.root_joint.unwrap_or(0);
+                let curve = self
+                    .travel
+                    .entry(clip.clone())
+                    .or_insert_with(|| {
+                        Arc::new(crate::extras::TravelCurve::of(
+                            &set.skeleton,
+                            source,
+                            root,
+                            60.0,
+                        ))
+                    })
+                    .clone();
+                let wanted = match start {
+                    true => curve.time_at_distance(distance),
+                    false => curve.time_with_remaining(distance),
+                };
+                let from = self.playback_time(node, wanted);
+                let to = wanted.max(from).min(source.duration.max(0.0));
+                self.playback.insert(
+                    node,
+                    Playback {
+                        time: to,
+                        seen: self.tick,
+                    },
+                );
+                if weight > 0.0 {
+                    fire(e, &clip, from, to, source.duration.max(0.0), false);
+                }
+                self.played(e, ClipOwner::Clip(node), &clip, from, to, false, weight);
+                let mut pose = Pose::sample(&set.skeleton, set.morphs, source, to);
+                // The travel stays out of the pose and is not handed on: gameplay moves the
+                // character, and the clip follows how far it has to go.
+                let _ = root_motion_at(&set.skeleton, root, source, &mut pose, to, to, false);
+                (pose, RootMotion::default())
+            }
+            PoseExpr::OrientationWarp {
+                node,
+                source,
+                angle,
+                weight: share,
+            } => {
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let skeleton = &e.set.skeleton;
+                let before = self.before(skeleton, &pose);
+                let Some(rig) = self.full_body(skeleton) else {
+                    return (pose, motion);
+                };
+                crate::extras::orientation_warp(
+                    skeleton,
+                    &mut pose.joints,
+                    rig.hips,
+                    &rig.torso,
+                    angle,
+                    share.clamp(0.0, 1.0),
+                );
+                let step = RigStep {
+                    node,
+                    kind: "Orientation Warp",
+                    ..Default::default()
+                };
+                self.record(skeleton, step, before, &pose);
+                (pose, motion)
+            }
+            PoseExpr::SlopeWarp {
+                node,
+                source,
+                normal,
+                weight: share,
+            } => {
+                let (mut pose, motion) = self.pose(e, source, weight, depth + 1);
+                let skeleton = &e.set.skeleton;
+                let before = self.before(skeleton, &pose);
+                let Some(rig) = self.full_body(skeleton) else {
+                    return (pose, motion);
+                };
+                let legs: Vec<crate::ik::TwoBoneChain> = rig
+                    .legs
+                    .iter()
+                    .flatten()
+                    .map(|leg| crate::ik::TwoBoneChain {
+                        root: leg.upper,
+                        mid: leg.lower,
+                        end: leg.end,
+                    })
+                    .collect();
+                crate::extras::slope_warp(
+                    skeleton,
+                    &mut pose.joints,
+                    rig.hips,
+                    &legs,
+                    normal,
+                    share.clamp(0.0, 1.0),
+                );
+                let step = RigStep {
+                    node,
+                    kind: "Slope Warp",
+                    ..Default::default()
+                };
+                self.record(skeleton, step, before, &pose);
                 (pose, motion)
             }
             PoseExpr::FullBodyIk {
@@ -1151,6 +1607,20 @@ impl GraphState {
                 if let Some(slot) = self.machines.get_mut(&node) {
                     slot.inertia = inertia;
                 }
+                if let Some(debug) = &mut e.debug {
+                    let name = |index: usize| def.states.get(index).cloned().unwrap_or_default();
+                    debug.machines.push(MachineDebug {
+                        node,
+                        machine: machine.clone(),
+                        state: name(state.current),
+                        time_in_state: state.time_in_state,
+                        weights: shown
+                            .weights()
+                            .into_iter()
+                            .map(|(index, w)| (name(index), w))
+                            .collect(),
+                    });
+                }
                 output
             }
             PoseExpr::MotionMatch {
@@ -1281,12 +1751,14 @@ impl GraphState {
         }
         let tick = self.tick;
         let delta = e.delta;
+        let address = std::ptr::from_ref(db) as usize;
         let resumed = self
             .matches
             .remove(&node)
-            .filter(|slot| slot.seen + 1 == tick);
+            .filter(|slot| slot.seen + 1 == tick && slot.database == address);
         let fresh = resumed.is_none();
         let mut slot = resumed.unwrap_or(MatchSlot {
+            database: address,
             clip: 0,
             time: 0.0,
             since_search: 0.0,
@@ -1318,7 +1790,10 @@ impl GraphState {
 
         // A search, now and then, and a switch if it found something clearly better.
         let mut switch = None;
+        let mut searched = false;
+        let mut candidates = Vec::new();
         if fresh || ended || slot.since_search >= interval {
+            searched = true;
             slot.since_search = 0.0;
             let current = if fresh {
                 None
@@ -1328,6 +1803,9 @@ impl GraphState {
             let moving = current.map_or([0.0, 0.0], |f| db.root_velocity[f]);
             let trajectory = db.desired_trajectory(moving, velocity, facing, MATCH_HALFLIFE);
             let query = db.query(current, &trajectory);
+            if e.debug.is_some() {
+                candidates = db.candidates(&query, 8, |_| true);
+            }
             if let Some((best, cost)) = db.search(&query) {
                 let keep = current.is_some_and(|current| {
                     let same_clip = db.frames[best].clip == db.frames[current].clip;
@@ -1345,29 +1823,52 @@ impl GraphState {
                 let frame = db.frames[best];
                 slot.clip = frame.clip as usize;
                 slot.time = frame.time;
-                let first = self.match_sample(e, db, slot.clip, frame.time, frame.time, 0.0);
+                let first = self.match_sample(e, node, db, slot.clip, frame.time, frame.time, 0.0);
                 slot.inertia.output(first, delta)
             }
             Some(best) => {
-                let riding = self.match_sample(e, db, slot.clip, from, to, weight);
+                let riding = self.match_sample(e, node, db, slot.clip, from, to, weight);
                 let shown = slot.inertia.output(riding, delta);
                 let frame = db.frames[best];
                 slot.clip = frame.clip as usize;
                 slot.time = frame.time;
                 let (duration, looping) = length(slot.clip);
                 let before = advance(frame.time, -delta, duration, looping);
-                let target = self.match_sample(e, db, slot.clip, before, frame.time, 0.0);
+                let target = self.match_sample(e, node, db, slot.clip, before, frame.time, 0.0);
                 slot.inertia.start(&shown, target, blend, delta);
                 shown
             }
             None => {
                 slot.time = to;
-                let riding = self.match_sample(e, db, slot.clip, from, to, weight);
+                let riding = self.match_sample(e, node, db, slot.clip, from, to, weight);
                 slot.inertia.output(riding, delta)
             }
         };
         slot.inertia.shown(&output);
         slot.seen = tick;
+        if let Some(debug) = &mut e.debug {
+            debug.matches.push(MatchDebug {
+                node,
+                clip: db
+                    .clips
+                    .get(slot.clip)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default(),
+                time: slot.time,
+                searched,
+                switched: switch.is_some(),
+                candidate_clips: candidates
+                    .iter()
+                    .map(|c| {
+                        db.clips
+                            .get(c.clip as usize)
+                            .map(|clip| clip.name.clone())
+                            .unwrap_or_default()
+                    })
+                    .collect(),
+                candidates,
+            });
+        }
         self.matches.insert(node, slot);
         output
     }
@@ -1375,9 +1876,11 @@ impl GraphState {
     /// A database clip from `from` to `to`, its root's travel taken out of the pose (and
     /// handed on as root motion if root motion is on), firing its events if `weight` says
     /// it is seen.
+    #[allow(clippy::too_many_arguments)]
     fn match_sample(
-        &self,
+        &mut self,
         e: &mut Evaluation<'_>,
+        node: u32,
         db: &MotionDatabase,
         clip: usize,
         from: f32,
@@ -1396,6 +1899,21 @@ impl GraphState {
         if weight > 0.0 && !set.events(&entry.name).is_empty() {
             let name: Arc<str> = Arc::from(entry.name.as_str());
             fire(e, &name, from, to, duration, entry.looping);
+        }
+        // A sample taken only to inertialize towards is not played: its notifies wait for
+        // the tick that plays it.
+        if weight > 0.0 && (e.debug.is_some() || set.authored(&entry.name)) {
+            let name: Arc<str> = Arc::from(entry.name.as_str());
+            let wrapped = entry.looping && to < from;
+            self.played(
+                e,
+                ClipOwner::MotionMatch(node),
+                &name,
+                from,
+                to,
+                wrapped,
+                weight,
+            );
         }
         let mut pose = Pose::sample(&set.skeleton, set.morphs, source, to);
         let motion = root_motion_at(
@@ -1450,10 +1968,16 @@ impl GraphState {
                 self.remaining(e, *a, depth + 1),
                 self.remaining(e, *b, depth + 1),
             ),
-            PoseExpr::Layer { base, .. } | PoseExpr::Additive { base, .. } => {
-                self.remaining(e, *base, depth + 1)
+            PoseExpr::Layer { base, .. }
+            | PoseExpr::Additive { base, .. }
+            | PoseExpr::AimOffset { base, .. } => self.remaining(e, *base, depth + 1),
+            PoseExpr::DistanceMatch { node, clip, .. } => {
+                let duration = e.set.clip(clip).map_or(0.0, |c| c.duration);
+                (duration - self.playback_time(*node, 0.0)).max(0.0)
             }
             PoseExpr::Slot { source, .. }
+            | PoseExpr::OrientationWarp { source, .. }
+            | PoseExpr::SlopeWarp { source, .. }
             | PoseExpr::FullBodyIk { source, .. }
             | PoseExpr::SplineIk { source, .. }
             | PoseExpr::Aim { source, .. }

@@ -5,6 +5,7 @@
 //! The `ackee_editor` crate puts an egui interface on top. Keeping the logic here means it
 //! is tested without a window and builds with the same Rust version as the runtime.
 
+pub mod animators;
 mod asset_commands;
 pub mod asset_db;
 pub mod asset_inspector;

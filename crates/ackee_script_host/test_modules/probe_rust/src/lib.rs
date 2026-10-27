@@ -1108,6 +1108,7 @@ ackee::module!(
         Patient,
         Medic,
         Waiter,
+        Notifier,
         Diver,
         Shipper,
         Heard,
@@ -1173,6 +1174,7 @@ ackee::module!(
         Patient,
         Medic,
         Waiter,
+        Notifier,
         Diver,
         Shipper,
         Heard,
@@ -4121,3 +4123,50 @@ pub struct Waiter {
 }
 
 impl Behaviour for Waiter {}
+
+/// Phase 80a: hears a character's notify states through the event calls ABI 1.14 already has,
+/// a fixed tick at a time. `CppNotifier` does exactly the same, so the two write the same log on
+/// the same ticks.
+#[derive(Component, Debug, Default)]
+pub struct Notifier {
+    /// Ticks `listen` has run.
+    #[property]
+    ticks: i32,
+    /// Every beginning and end heard, as `tick name;`.
+    #[property]
+    log: AString,
+    /// Ticks heard inside a window, over every window.
+    #[property]
+    inside: i32,
+    /// Windows open now: beginnings less ends.
+    #[property]
+    open: i32,
+}
+
+#[ackee::functions]
+impl Notifier {
+    /// Reads this tick's events: beginnings and ends into the log, ticks counted.
+    #[function]
+    fn listen(&mut self, ctx: &mut Context<'_>) {
+        self.ticks += 1;
+        let me = ctx.entity();
+        let mut log = self.log.as_str().to_owned();
+        for event in ctx.animation_events(me) {
+            if event.name.ends_with(":tick") {
+                self.inside += 1;
+                continue;
+            }
+            if event.name.ends_with(":begin") {
+                self.open += 1;
+            } else if event.name.ends_with(":end") {
+                self.open -= 1;
+            } else {
+                continue;
+            }
+            log.push_str(&format!("{} {};", self.ticks, event.name));
+        }
+        self.log.set(&log);
+    }
+}
+
+impl Behaviour for Notifier {}

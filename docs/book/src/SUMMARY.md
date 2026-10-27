@@ -38,6 +38,7 @@
 - [Streaming worlds](streaming.md)
 - [Rigs and IK](rigs-and-ik.md)
 - [Full-body IK and rig nodes](full-body-ik.md)
+- [The Animator's Desk](animators-desk.md)
 - [Faces and capture](faces-and-capture.md)
 - [Hair and cloth](hair-and-cloth.md)
 - [The character creator](character-creator.md)

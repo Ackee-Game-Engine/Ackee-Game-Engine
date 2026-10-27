@@ -1084,6 +1084,37 @@ impl ScreenSpace {
         &self.motion[usize::from(masked)][path as usize]
     }
 
+    /// One of a material graph's pre-pass pipelines (Phase 74): `module` is its own copy of
+    /// `motion.wgsl`, built with `MATERIAL_GRAPH`, against the pre-pass's own layouts.
+    pub(crate) fn graph_motion_pipeline(
+        &self,
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        material_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
+        masked: bool,
+        path: MotionPath,
+    ) -> wgpu::RenderPipeline {
+        let vertex = crate::renderer::motion_vertex_layouts();
+        motion_pipeline_set(
+            device,
+            module,
+            [
+                &self.view_layout,
+                material_layout,
+                &self.object_layout,
+                &self.skin_layout,
+            ],
+            &self.morph_layouts,
+            &vertex,
+            &motion_targets(self.packed_depth),
+            cache,
+            &[(masked, path)],
+        )
+        .pop()
+        .expect("one pipeline")
+    }
+
     /// Builds the pre-pass pipelines that also write DLSS Ray Reconstruction's guides, unless
     /// they are built. `source` is `motion.wgsl` preprocessed with `RR_GUIDES` beside the
     /// tier's defines.
@@ -1664,12 +1695,53 @@ impl Pipelines {
 fn motion_pipelines(
     device: &wgpu::Device,
     motion_shader: &wgpu::ShaderModule,
-    [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
+    layouts: [&wgpu::BindGroupLayout; 4],
     morph: &[wgpu::BindGroupLayout; 2],
     vertex: &MotionVertexLayouts<'_>,
     targets: &[Option<wgpu::ColorTargetState>],
     cache: Option<&wgpu::PipelineCache>,
 ) -> [[wgpu::RenderPipeline; 5]; 2] {
+    let paths = [
+        MotionPath::Static,
+        MotionPath::Skinned,
+        MotionPath::Posed,
+        MotionPath::Morphed,
+        MotionPath::MorphSkinned,
+    ];
+    let wanted: Vec<(bool, MotionPath)> = [false, true]
+        .into_iter()
+        .flat_map(|masked| paths.map(|path| (masked, path)))
+        .collect();
+    let mut built = motion_pipeline_set(
+        device,
+        motion_shader,
+        layouts,
+        morph,
+        vertex,
+        targets,
+        cache,
+        &wanted,
+    )
+    .into_iter();
+    [false, true].map(|_| std::array::from_fn(|_| built.next().expect("ten pipelines")))
+}
+
+/// The pre-pass's pipelines for the `(masked, path)` pairs `wanted`, in that order: what
+/// [`motion_pipelines`] builds all ten of, and a material graph (Phase 74) the few it draws.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the layouts, vertex formats and targets the pre-pass is built against"
+)]
+pub(crate) fn motion_pipeline_set(
+    device: &wgpu::Device,
+    motion_shader: &wgpu::ShaderModule,
+    [view, material, object, skin]: [&wgpu::BindGroupLayout; 4],
+    morph: &[wgpu::BindGroupLayout; 2],
+    vertex: &MotionVertexLayouts<'_>,
+    targets: &[Option<wgpu::ColorTargetState>],
+    cache: Option<&wgpu::PipelineCache>,
+    wanted: &[(bool, MotionPath)],
+) -> Vec<wgpu::RenderPipeline> {
     let attributes = [
         vertex.position,
         vertex.normal,
@@ -1766,16 +1838,10 @@ fn motion_pipelines(
             cache,
         })
     };
-    [false, true].map(|masked| {
-        [
-            MotionPath::Static,
-            MotionPath::Skinned,
-            MotionPath::Posed,
-            MotionPath::Morphed,
-            MotionPath::MorphSkinned,
-        ]
-        .map(|path| motion_pipeline(masked, path))
-    })
+    wanted
+        .iter()
+        .map(|&(masked, path)| motion_pipeline(masked, path))
+        .collect()
 }
 
 /// The pre-pass's seven colour targets where it also writes DLSS Ray Reconstruction's guides:

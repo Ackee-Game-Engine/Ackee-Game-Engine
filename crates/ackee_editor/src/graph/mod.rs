@@ -5,6 +5,7 @@
 //! [`ackee_editor_core::graph_editor::GraphDocument`], so every change undoes.
 
 mod canvas;
+mod material;
 mod panel;
 
 use std::collections::{BTreeSet, HashMap};

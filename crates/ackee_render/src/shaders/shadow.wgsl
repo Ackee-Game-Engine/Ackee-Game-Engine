@@ -49,6 +49,10 @@ struct MaskedOut {
     // The object's appearance coverage (object_coverage), with the frame's dither phase added
     // to its offset here, where the light's uniform is visible: zero for a draw without one.
     @location(2) @interpolate(flat) coverage: vec2<f32>,
+#ifdef MATERIAL_GRAPH
+    // Where the point is, for a graph material's mask (Phase 74).
+    @location(3) world_position: vec3<f32>,
+#endif
 };
 
 fn shadow_coverage(object: Object) -> vec2<f32> {
@@ -70,6 +74,9 @@ fn vs_shadow_masked(
     out.uv = uv;
     out.uv1 = uv1;
     out.coverage = shadow_coverage(object);
+#ifdef MATERIAL_GRAPH
+    out.world_position = world;
+#endif
     return out;
 }
 
@@ -88,6 +95,9 @@ fn vs_shadow_masked_skinned(
     out.uv = uv;
     out.uv1 = uv1;
     out.coverage = shadow_coverage(object);
+#ifdef MATERIAL_GRAPH
+    out.world_position = (object.model * deform * vec4<f32>(position, 1.0)).xyz;
+#endif
     return out;
 }
 
@@ -185,10 +195,35 @@ fn shadow_coverage_keeps(in: MaskedOut) -> bool {
     return coverage_keeps(ordered_dither(in.clip_position.xy), 1.0, in.coverage, 0.0);
 }
 
+#ifdef MATERIAL_GRAPH
+#define GRAPH_DEPTH_PASS
+#include "common/material_graph_prelude.wgsl"
+#include "generated/material_graph.wgsl"
+#endif
+
 @fragment
 fn fs_shadow_masked(in: MaskedOut) {
     material_screen_gradients(in.uv, in.uv1);
+#ifdef MATERIAL_GRAPH
+    // A graph material's mask (Phase 74), at the point as the light sees it: the pass has no
+    // normal or eye, so those read straight up and head on.
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let coverage = graph_opacity_mask(gm_context(
+        in.clip_position,
+        in.world_position,
+        up,
+        in.uv,
+        in.uv1,
+        up,
+        vec3<f32>(0.0, 0.0, 1.0),
+        in.world_position + up,
+        0.0,
+        vec2<f32>(1.0),
+    ));
+    if coverage < material.alpha.x || !shadow_coverage_keeps(in) {
+#else
     if material_albedo(in.uv, in.uv1).a < material.alpha.x || !shadow_coverage_keeps(in) {
+#endif
         discard;
     }
 }

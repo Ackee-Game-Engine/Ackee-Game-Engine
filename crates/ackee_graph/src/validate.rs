@@ -203,6 +203,45 @@ impl GraphAsset {
                     out.push(Diagnostic::error(asset(), problem));
                 }
             }
+            GraphKind::Material => {
+                if self.event_graphs.len() != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "a material graph has one graph of values, not {}",
+                            self.event_graphs.len()
+                        ),
+                    ));
+                }
+                if !self.variables.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a material graph takes its values through parameter nodes, and has no \
+                         variables, functions or macros",
+                    ));
+                }
+                let nodes = || self.event_graphs.iter().flat_map(|g| &g.nodes);
+                let outputs = nodes()
+                    .filter(|n| {
+                        crate::registry::MaterialDomain::of_output(&n.key)
+                            .is_some_and(|d| d != crate::registry::MaterialDomain::Function)
+                    })
+                    .count();
+                let function_outputs = nodes()
+                    .filter(|n| n.key == "material.FunctionOutput")
+                    .count();
+                if outputs > 1 || (outputs == 1 && function_outputs > 0) {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a material graph ends in one output node (Surface, Decal, Light \
+                         Function, Fog Density, Post Process or UI), or is a function with \
+                         Function Outputs",
+                    ));
+                }
+            }
             GraphKind::Synth => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(

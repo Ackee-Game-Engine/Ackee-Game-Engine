@@ -4479,6 +4479,8 @@ struct RenderAssetCache {
     face_performances: HashMap<PathBuf, std::sync::Arc<ackee_anim::face::FacePerformance>>,
     /// Modification times of loaded files, for hot reload.
     watched: HashMap<PathBuf, Option<SystemTime>>,
+    /// Compiled material graphs and the ones registered with the renderer (Phase 74).
+    material_graphs: crate::material_graphs::GraphCache,
 }
 
 /// Textures and meshes by the file each was read from.
@@ -6459,10 +6461,51 @@ fn shared_material(
     handle
 }
 
+/// Renderer parameters for a material: a graph material's where the scene material is an
+/// instance of a material graph (Phase 74), else the template's ([`build_template_desc`]),
+/// drawn through its graph where `ACKEE_MATERIALS_AS_GRAPHS=1` asks.
+fn build_material_desc(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    scene: Option<&SceneMaterial>,
+    model: Option<&Path>,
+    slot: ModelMaterial,
+) -> MaterialDesc {
+    if let Some(material) = scene.filter(|m| m.parent.is_some())
+        && let Some(mut plan) = crate::material_graphs::graph_material(
+            &mut cache.material_graphs,
+            renderer,
+            asset_root,
+            material,
+        )
+    {
+        cache.watch(&asset_root.join(&plan.graph));
+        for (slot, file, srgb) in plan.textures.clone() {
+            let space = if srgb {
+                ColorSpace::Srgb
+            } else {
+                ColorSpace::Linear
+            };
+            let texture = material_file_texture(cache, renderer, &asset_root.join(&file), space);
+            plan.set_texture(slot, texture);
+        }
+        return plan.desc;
+    }
+    let desc = build_template_desc(cache, renderer, asset_root, scene, model, slot);
+    if crate::material_graphs::templates_as_graphs()
+        && let Some(graph) =
+            crate::material_graphs::template_as_graph(&mut cache.material_graphs, renderer, &desc)
+    {
+        return graph;
+    }
+    desc
+}
+
 /// Renderer parameters from scene material parameters (texture files relative to
 /// `asset_root`) or, without them, the glTF material of `model`. Maps the scene doesn't name
 /// come from the glTF material.
-fn build_material_desc(
+fn build_template_desc(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     asset_root: &Path,

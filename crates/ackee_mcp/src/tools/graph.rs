@@ -32,6 +32,7 @@ const KINDS: &[&str] = &[
     "animation",
     "behaviour",
     "state_machine",
+    "material",
 ];
 const POS: ParamType = ParamType::Array(&ParamType::Number);
 const IDS: ParamType = ParamType::Array(&ParamType::COUNT);
@@ -810,6 +811,107 @@ pub const TOOLS: &[ToolDesc] = &[
         read_only: false,
         long_running: false,
     },
+    // ----- Material graphs (Phase 74) ------------------------------------------------------
+    ToolDesc {
+        name: "material.add_node",
+        title: "Add a material node",
+        summary: "Places a node in a material graph (`*.matgraph.ron`).",
+        details: "The key is a material node's, with or without its `material.` prefix: \
+                  `TextureSample`, `Noise`, `Panner`, `Fresnel`, `ScalarParameter`... \
+                  `graph.catalog` on a material graph lists them all.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            Param::required("key", ParamType::Text, "The node, such as `Noise`"),
+            Param::optional("pos", POS, "Where on the canvas, as [x, y]"),
+            Param::optional(
+                "settings",
+                ParamType::Any,
+                "Settings the node starts with, such as a parameter's `name` and `default`",
+            ),
+        ],
+        result: "the new node's id.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "material.connect",
+        title: "Wire two material pins",
+        summary: "Wires an output of one material node to an input of another, in either order.",
+        details: "Any width wires to any: a scalar is widened and a vector keeps its leading \
+                  components. An input holds one wire, so wiring replaces its.",
+        permission: Permission::Edit,
+        params: &[
+            GRAPH,
+            SECTION,
+            Param::required("a", ParamType::Object(PIN), "One pin"),
+            Param::required("b", ParamType::Object(PIN), "The other"),
+        ],
+        result: "the wire that was made.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "material.compile",
+        title: "Compile a material graph",
+        summary: "Compiles a material graph to WGSL for both tiers, as the cook does.",
+        details: "Static switches take their defaults unless `switches` sets them. The answer \
+                  says, per tier, whether it compiled (and why not: the Downlevel tier's \
+                  texture budget, a node only the Full tier has), its domain, its parameters \
+                  and textures, and the naga instruction estimate.",
+        permission: Permission::Read,
+        params: &[
+            GRAPH,
+            Param::optional(
+                "switches",
+                ParamType::Any,
+                "Static switches by name, as {\"name\": true}",
+            ),
+            Param::optional(
+                "wgsl",
+                ParamType::Bool,
+                "Include the generated WGSL (the Full tier's)",
+            ),
+        ],
+        result: "per tier, `ok`, the error or the domain, parameters, textures and instructions.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "material.preview",
+        title: "Preview a material graph",
+        summary: "Draws the material, or one node's value, on a sphere, cube or plane, and \
+                  saves the picture.",
+        details: "Drawn by the CPU reference evaluator under a fixed light, as the editor's \
+                  preview is: a node's value shows as grey (a scalar) or colour (a vector). \
+                  The picture is written to `out` (a PNG under the project) when given.",
+        permission: Permission::Read,
+        params: &[
+            GRAPH,
+            Param::optional(
+                "mesh",
+                ParamType::Enum(&["sphere", "cube", "plane"]),
+                "What to draw it on; a sphere when left out",
+            ),
+            Param::optional("node", ParamType::COUNT, "Show this node's value instead"),
+            Param::optional(
+                "pin",
+                ParamType::Text,
+                "Its output; the first when left out",
+            ),
+            Param::optional("time", ParamType::Number, "The game's time, in seconds"),
+            Param::optional(
+                "size",
+                ParamType::COUNT,
+                "The picture's side, in pixels (64)",
+            ),
+            Param::optional("out", ParamType::Path, "A PNG to write the picture to"),
+        ],
+        result: "the picture's size, how much of it the mesh covers and the mask cut, its \
+                 mean colour, and the file written.",
+        read_only: true,
+        long_running: false,
+    },
 ];
 
 /// A function's parameter, for a signature.
@@ -1053,6 +1155,13 @@ impl ToolSet for GraphTools {
             "graph.arrange" => return self.arrange(args),
             "graph.split_pin" => return self.split_pin(args),
             "graph.find" => return self.find(args),
+            "material.add_node" => return self.material_add_node(args),
+            "material.connect" => {
+                self.material_document(args)?;
+                return self.connect(args);
+            }
+            "material.compile" => return self.material_compile(args),
+            "material.preview" => return self.material_preview(args),
             _ => {}
         }
         // The rest need only the document.
@@ -1485,6 +1594,7 @@ impl GraphTools {
             Some("behaviour") => GraphKind::Behaviour,
             Some("state_machine") => GraphKind::StateMachine,
             Some("types") => GraphKind::Types,
+            Some("material") => GraphKind::Material,
             Some(other) => return Err(ToolError::new(format!("`{other}` is not a kind"))),
         };
         let path = self.session.borrow().project_path(&relative)?;
@@ -1497,6 +1607,7 @@ impl GraphTools {
                     GraphKind::Animation => "animation graph",
                     GraphKind::Behaviour => "behaviour graph",
                     GraphKind::StateMachine => "state graph",
+                    GraphKind::Material => "material graph",
                     _ => "graph",
                 },
                 kind.extension()
@@ -1792,6 +1903,215 @@ impl GraphTools {
     }
 }
 
+// ----- Material graphs (Phase 74) -----------------------------------------------------------
+
+impl GraphTools {
+    /// The material graph a `material.*` call works on, refusing any other kind of graph.
+    fn material_document(&mut self, args: &Args) -> Result<&mut GraphDocument, ToolError> {
+        let document = self.document(args)?;
+        if !document.asset().is_material() {
+            return Err(ToolError::new(
+                "not a material graph: `material.*` works on `*.matgraph.ron` files",
+            ));
+        }
+        Ok(document)
+    }
+
+    fn material_add_node(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        let key = args.text("key")?;
+        let key = match key.strip_prefix("material.") {
+            Some(_) => key.to_owned(),
+            None => format!("material.{key}"),
+        };
+        if ackee_engine::graph::material_node(&key).is_none() {
+            return Err(ToolError::new(format!("no material node `{key}`")));
+        }
+        let pos = pos_of(args, "pos")?;
+        let settings = settings_of(args)?;
+        let document = self.material_document(args)?;
+        let section = section_of(document, None)?;
+        let id = failed(document.add_node(&section, &key, pos, settings))?;
+        document.end_interaction();
+        Ok(ToolOutput::json(json!({ "node": id.0, "key": key })))
+    }
+
+    /// Compiles the open material graph's current state for both tiers.
+    fn material_compile(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        let asset_root = self.session.borrow().asset_root().to_owned();
+        let mut switches = BTreeMap::new();
+        if let Some(Value::Object(set)) = args.value("switches")? {
+            for (name, on) in set {
+                switches.insert(name.clone(), on.as_bool().unwrap_or(false));
+            }
+        }
+        let want_wgsl = args.bool("wgsl", false)?;
+        let asset = self.material_document(args)?.asset().clone();
+        let loader = |path: &str| {
+            ackee_engine::graph::GraphAsset::load(&asset_root.join(path)).map_err(|e| e.to_string())
+        };
+        let mut tiers = serde_json::Map::new();
+        for (name, tier) in [
+            ("full", ackee_engine::materials::Tier::Full),
+            ("downlevel", ackee_engine::materials::Tier::Downlevel),
+        ] {
+            let compiled = ackee_engine::materials::compile_material(
+                &asset,
+                ackee_engine::materials::CompileOptions {
+                    tier,
+                    switches: &switches,
+                    loader: &loader,
+                },
+            );
+            let entry = match compiled {
+                Ok(compiled) => {
+                    let program = &compiled.program;
+                    let mut entry = json!({
+                        "ok": true,
+                        "domain": program.domain.label(),
+                        "instructions": compiled.instructions,
+                        "values": program.instructions.len(),
+                        "parameters": program.parameters.iter().map(|p| json!({
+                            "name": p.name,
+                            "vector": p.vector,
+                            "default": p.default,
+                        })).collect::<Vec<_>>(),
+                        "textures": program.textures.iter().map(|t| json!({
+                            "name": t.name,
+                            "slot": ackee_engine::materials::TEXTURE_SLOTS[usize::from(t.slot)],
+                            "srgb": t.srgb,
+                            "sampled": t.sampled,
+                        })).collect::<Vec<_>>(),
+                        "globals": program.globals,
+                    });
+                    if want_wgsl && tier == ackee_engine::materials::Tier::Full {
+                        entry["wgsl"] = json!(ackee_engine::materials::wgsl::generate(program));
+                    }
+                    entry
+                }
+                Err(error) => json!({
+                    "ok": false,
+                    "error": error.message,
+                    "node": error.at.as_ref().map(|(_, node)| node.0),
+                }),
+            };
+            tiers.insert(name.to_owned(), entry);
+        }
+        Ok(ToolOutput::json(Value::Object(tiers)))
+    }
+
+    /// Draws the open material graph, or one node's value, on the CPU.
+    fn material_preview(&mut self, args: &Args) -> Result<ToolOutput, ToolError> {
+        use ackee_engine::materials::preview::{
+            PreviewMesh, preview_surface, preview_value, program_for_node,
+        };
+        let (asset_root, out) = {
+            let session = self.session.borrow();
+            let out = match args.opt_text("out")? {
+                Some(relative) => Some(session.project_path(relative)?),
+                None => None,
+            };
+            (session.asset_root().to_owned(), out)
+        };
+        let mesh = match args.opt_text("mesh")? {
+            Some(name) => PreviewMesh::parse(name)
+                .ok_or_else(|| ToolError::new(format!("no preview mesh `{name}`")))?,
+            None => PreviewMesh::Sphere,
+        };
+        let size = args.opt_int("size")?.unwrap_or(64).clamp(8, 512) as u32;
+        let time = args.opt_number("time")?.unwrap_or(0.0) as f32;
+        let node = args.opt_int("node")?.map(|n| NodeId(n.max(0) as u32));
+        let pin = args.opt_text("pin")?.map(str::to_owned);
+        let asset = self.material_document(args)?.asset().clone();
+        let switches = BTreeMap::new();
+        let loader = |path: &str| {
+            ackee_engine::graph::GraphAsset::load(&asset_root.join(path)).map_err(|e| e.to_string())
+        };
+        let options = ackee_engine::materials::CompileOptions {
+            tier: ackee_engine::materials::Tier::Full,
+            switches: &switches,
+            loader: &loader,
+        };
+        let textures = |program: &ackee_engine::materials::Program| {
+            let mut bindings = ackee_engine::materials::Bindings::default();
+            for texture in &program.textures {
+                let Some(file) = &texture.default else {
+                    continue;
+                };
+                if let Ok(image) = ackee_engine::asset::load_image(asset_root.join(file)) {
+                    bindings.textures[usize::from(texture.slot)] =
+                        Some(ackee_engine::materials::CpuTexture::from_rgba8(
+                            image.width,
+                            image.height,
+                            &image.rgba8,
+                            texture.srgb,
+                        ));
+                }
+            }
+            bindings
+        };
+        let image = match node {
+            Some(node) => {
+                let pin = match pin {
+                    Some(pin) => pin,
+                    None => {
+                        let found = asset.event_graphs[0]
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == node)
+                            .ok_or_else(|| ToolError::new(format!("no node {}", node.0)))?;
+                        let entry = ackee_engine::graph::material_node(&found.key)
+                            .ok_or_else(|| ToolError::new("not a material node"))?;
+                        let (_, outputs) =
+                            ackee_engine::graph::material_pins(entry, &found.settings);
+                        outputs
+                            .first()
+                            .map(|(name, _)| name.clone())
+                            .ok_or_else(|| ToolError::new("the node has no output"))?
+                    }
+                };
+                let (program, value) = program_for_node(&asset, node, &pin, options)
+                    .map_err(|e| ToolError::new(e.to_string()))?;
+                preview_value(&program, value, &textures(&program), mesh, size, time)
+            }
+            None => {
+                let program = ackee_engine::materials::compile(&asset, options)
+                    .map_err(|e| ToolError::new(e.to_string()))?;
+                if program.domain != ackee_engine::graph::MaterialDomain::Surface {
+                    return Err(ToolError::new(
+                        "only a surface graph previews as a whole: name a `node` to see a \
+                         value",
+                    ));
+                }
+                preview_surface(&program, &textures(&program), mesh, size, time)
+            }
+        };
+        let pixels = (image.width * image.height) as f64;
+        let mean: Vec<f64> = (0..3)
+            .map(|c| image.rgba8.chunks(4).map(|p| f64::from(p[c])).sum::<f64>() / pixels / 255.0)
+            .collect();
+        if let Some(path) = &out {
+            let picture = ackee_engine::asset::ImageData {
+                width: image.width,
+                height: image.height,
+                rgba8: image.rgba8.clone(),
+            };
+            picture
+                .save_png(path)
+                .map_err(|e| ToolError::new(format!("cannot write `{}`: {e}", path.display())))?;
+        }
+        Ok(ToolOutput::json(compact([
+            ("size", json!(image.width)),
+            ("covered", json!(image.covered)),
+            ("cut", json!(image.cut)),
+            ("mean", json!(mean)),
+            (
+                "file",
+                maybe(out.map(|p| p.to_string_lossy().replace('\\', "/"))),
+            ),
+        ])))
+    }
+}
+
 // ----- Describing ---------------------------------------------------------------------------
 
 fn describe(
@@ -1816,6 +2136,7 @@ fn describe(
                 GraphKind::Animation => "animation",
                 GraphKind::Behaviour => "behaviour",
                 GraphKind::Synth => "synth",
+                GraphKind::Material => "material",
                 GraphKind::StateMachine => "state_machine",
                 GraphKind::Types => "types",
             }),

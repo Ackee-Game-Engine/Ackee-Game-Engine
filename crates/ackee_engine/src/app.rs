@@ -390,6 +390,8 @@ impl App {
 
         if self.world.resource::<Renderer>().is_some() {
             ackee_core::profile_scope!("render");
+            // The game's time for material graphs (Phase 74), at the frame it is drawn.
+            crate::material_graphs::feed_material_time(&mut self.world);
             let _memory = crate::memory_report::RENDER.enter();
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;

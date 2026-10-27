@@ -37,6 +37,11 @@ pub const ANIMATION_GRAPH_EXTENSION: &str = ".animgraph.ron";
 /// thread, not module components.
 pub const SYNTH_GRAPH_EXTENSION: &str = ".synth.ron";
 
+/// The file name suffix of material graphs (Phase 74): surfaces, decals, light functions,
+/// fog densities, post-process effects, UI draws and material functions, which
+/// `ackee_material` compiles to WGSL. Not module components.
+pub const MATERIAL_GRAPH_EXTENSION: &str = ".matgraph.ron";
+
 /// Identifies a node or comment within one graph (an event graph, function or macro). Ids
 /// are never reused while the graph is edited, so undo, links and breakpoints can hold them.
 #[derive(
@@ -78,6 +83,10 @@ pub enum GraphKind {
     /// conditions and timers, and utility scoring, and the functions its states and
     /// transitions call, run once per entity per fixed tick.
     StateMachine,
+    /// A material graph (`*.matgraph.ron`, Phase 74): value nodes wired output to input, which
+    /// `ackee_material` compiles to the WGSL that fills the renderer's surface inputs. Never
+    /// compiled to bytecode.
+    Material,
 }
 
 impl GraphKind {
@@ -87,6 +96,7 @@ impl GraphKind {
             Self::Animation => ANIMATION_GRAPH_EXTENSION,
             Self::Behaviour => crate::behaviour::BEHAVIOUR_GRAPH_EXTENSION,
             Self::Synth => SYNTH_GRAPH_EXTENSION,
+            Self::Material => MATERIAL_GRAPH_EXTENSION,
             Self::StateMachine => crate::state_graph::STATE_GRAPH_EXTENSION,
             _ => GRAPH_EXTENSION,
         }
@@ -100,6 +110,8 @@ impl GraphKind {
             Some(Self::Behaviour)
         } else if name.ends_with(SYNTH_GRAPH_EXTENSION) {
             Some(Self::Synth)
+        } else if name.ends_with(MATERIAL_GRAPH_EXTENSION) {
+            Some(Self::Material)
         } else if name.ends_with(crate::state_graph::STATE_GRAPH_EXTENSION) {
             Some(Self::StateMachine)
         } else if name.ends_with(GRAPH_EXTENSION) {
@@ -1099,6 +1111,10 @@ impl GraphAsset {
 
     pub fn is_synth(&self) -> bool {
         self.kind == GraphKind::Synth
+    }
+
+    pub fn is_material(&self) -> bool {
+        self.kind == GraphKind::Material
     }
 
     pub fn is_state_machine(&self) -> bool {

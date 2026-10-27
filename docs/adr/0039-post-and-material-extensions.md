@@ -87,3 +87,15 @@ was spent here.
 - **A height map that displaces real geometry.** Correct, and it needs tessellation the Downlevel
   tier has no answer for; parallax is the approximation that costs texture fetches instead of
   triangles.
+
+## Amendment (2026-10-27): material graphs beside the layers
+
+Phase 74 adds material graphs ([ADR 0117](0117-material-graphs.md)). A graph fills a fixed
+`SurfaceInputs` (base colour, normal, roughness, metallic, occlusion, emissive, opacity and mask,
+subsurface colour, clear coat, anisotropy, a bounded offset), and the material's
+`material_surface` adapter hands that to the same layered shading this ADR describes. The decision
+here stands for the layers: a graph's clear coat and anisotropy turn on the matching layer flags,
+and the shading branches on them as it does for a template. What changes is the "pipeline per
+combination" alternative rejected above. A graph *is* a pipeline set of its own, built when it is
+registered, because its code differs. Instances of a graph share it, as layer combinations share
+a template's.

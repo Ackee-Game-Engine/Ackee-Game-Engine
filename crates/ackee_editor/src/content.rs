@@ -444,6 +444,7 @@ fn new_graph_menu(ui: &mut egui::Ui) -> Option<ackee_engine::graph::GraphKind> {
             GraphKind::Behaviour,
             GraphKind::StateMachine,
             GraphKind::Synth,
+            GraphKind::Material,
         ] {
             if ui
                 .button(ackee_editor_core::graph_editor::kind_label(kind))
@@ -925,7 +926,8 @@ pub(crate) fn dialog(
                                     AssetKind::Scene
                                     | AssetKind::Graph
                                     | AssetKind::AnimationGraph
-                                    | AssetKind::SynthGraph => {
+                                    | AssetKind::SynthGraph
+                                    | AssetKind::MaterialGraph => {
                                         open(editor, state, entry);
                                     }
                                     _ => state.content_dir = file.parent().map(Path::to_path_buf),
@@ -1170,9 +1172,10 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
         }
         // Both graph kinds go to the graph editor: an animation graph is the same document
         // with pose pins.
-        AssetKind::Graph | AssetKind::AnimationGraph | AssetKind::SynthGraph => {
-            state.pending = Some(PendingAction::OpenGraph(entry.path))
-        }
+        AssetKind::Graph
+        | AssetKind::AnimationGraph
+        | AssetKind::SynthGraph
+        | AssetKind::MaterialGraph => state.pending = Some(PendingAction::OpenGraph(entry.path)),
         AssetKind::CharacterRecipe => {
             state.pending = Some(PendingAction::OpenCreator(Some(entry.path)))
         }
@@ -1239,6 +1242,7 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
         AssetKind::Graph => (Icon::Graph, theme::GRAPH),
         AssetKind::AnimationGraph => (Icon::Graph, Color32::from_rgb(230, 150, 210)),
         AssetKind::SynthGraph => (Icon::Sound, Color32::from_rgb(150, 220, 170)),
+        AssetKind::MaterialGraph => (Icon::Graph, Color32::from_rgb(240, 200, 120)),
         AssetKind::Rig => (Icon::Person, Color32::from_rgb(200, 180, 140)),
         AssetKind::Retarget => (Icon::Person, Color32::from_rgb(190, 170, 200)),
         AssetKind::FaceCapture => (Icon::File, Color32::from_rgb(240, 170, 190)),
@@ -1265,9 +1269,10 @@ fn hint(kind: AssetKind) -> &'static str {
         AssetKind::Ragdoll => "\nName it in an entity's ragdoll field",
         AssetKind::Terrain => "\nName it in an entity's terrain field",
         AssetKind::Foliage => "\nName it in a terrain manifest's grass or trees",
-        AssetKind::Graph | AssetKind::AnimationGraph | AssetKind::SynthGraph => {
-            "\nDouble-click to open in the graph editor"
-        }
+        AssetKind::Graph
+        | AssetKind::AnimationGraph
+        | AssetKind::SynthGraph
+        | AssetKind::MaterialGraph => "\nDouble-click to open in the graph editor",
         AssetKind::Character => "\nDouble-click to inspect and preview it",
         AssetKind::CharacterRecipe => "\nDouble-click to open it in the character creator",
         AssetKind::FaceCapture => "\nDouble-click to play it on the model preview",

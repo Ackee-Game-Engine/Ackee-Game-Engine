@@ -342,6 +342,16 @@ pub(crate) fn load_module(
                 )],
             });
         }
+        if asset.kind == GraphKind::Material {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "a material graph is a material, not a module component: name it \
+                     `{stem}{}`",
+                    ackee_graph::MATERIAL_GRAPH_EXTENSION
+                )],
+            });
+        }
         if asset.kind == GraphKind::Synth {
             return Err(ScriptError::GraphInvalid {
                 path,
@@ -362,6 +372,7 @@ pub(crate) fn load_module(
         | GraphKind::Animation
         | GraphKind::Behaviour
         | GraphKind::Synth
+        | GraphKind::Material
         | GraphKind::StateMachine => stem.to_owned(),
     };
     let mut registry = registry(host, world, name);
@@ -400,6 +411,7 @@ pub(crate) fn load_module(
             | GraphKind::Animation
             | GraphKind::Behaviour
             | GraphKind::Synth
+            | GraphKind::Material
             | GraphKind::StateMachine
             | GraphKind::Types => {}
         }

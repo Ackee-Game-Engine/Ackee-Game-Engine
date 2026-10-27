@@ -1,0 +1,9 @@
+[project]
+name = "panning_water_cpp"
+language = "cpp"
+
+[game]
+scene = "../panning_water_assets/level.ron"
+
+[window]
+title = "Ackee Panning Water (C++)"

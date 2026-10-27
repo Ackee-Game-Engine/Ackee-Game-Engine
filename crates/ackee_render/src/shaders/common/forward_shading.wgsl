@@ -258,6 +258,108 @@ struct MaterialSurface {
     scatter: f32,
 };
 
+#ifdef MATERIAL_GRAPH
+#include "common/material_graph_prelude.wgsl"
+#include "generated/material_graph.wgsl"
+
+// A graph material's point as the graph reads it (Phase 74): what every lit pass's vertex stage
+// hands the fragment stage, the geometry normal facing the eye, and the eye in the surface's
+// tangent frame, worked out as `material_surface` below works them out for a template.
+fn graph_context(in: VertexOut, front_facing: bool) -> GraphContext {
+    let geometry_normal = normalize(select(-in.world_normal, in.world_normal, front_facing));
+    let base_tangent = normalize(in.world_tangent.xyz - geometry_normal * dot(geometry_normal, in.world_tangent.xyz));
+    let base_bitangent = cross(geometry_normal, base_tangent) * in.world_tangent.w;
+    let to_eye = normalize(frame.camera_position.xyz - in.world_position);
+    let view_tangent = vec3<f32>(
+        dot(to_eye, base_tangent),
+        dot(to_eye, base_bitangent),
+        dot(to_eye, geometry_normal),
+    );
+    let view_depth = dot(in.world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
+    return gm_context(
+        in.clip_position,
+        in.world_position,
+        geometry_normal,
+        in.uv,
+        in.uv1,
+        to_eye,
+        view_tangent,
+        frame.camera_position.xyz,
+        view_depth,
+        vec2<f32>(1.0) / frame.screen.xy,
+    );
+}
+
+// A graph material's surface (Phase 74, ADR 0117): the graph's `SurfaceInputs` made into the
+// `MaterialSurface` a template resolves to, so `shade_lit` lights it in forward and the
+// G-buffer pass packs it in deferred, exactly as either does a template's. The normal leaves
+// tangent space as a template's normal map does, and an unwired normal is the geometry's own,
+// untouched; the roughness keeps the template's floor.
+fn material_surface(in: VertexOut, front_facing: bool) -> MaterialSurface {
+    texture_feedback(in.clip_position.xy);
+    let c = graph_context(in, front_facing);
+    let s = graph_surface(c);
+    let geometry_normal = c.geometry_normal;
+    let base_tangent = normalize(in.world_tangent.xyz - geometry_normal * dot(geometry_normal, in.world_tangent.xyz));
+    let base_bitangent = cross(geometry_normal, base_tangent) * in.world_tangent.w;
+    var n = geometry_normal;
+    var tangent = base_tangent;
+    var bitangent = base_bitangent;
+    if GRAPH_HAS_NORMAL {
+        let t = tangent;
+        let b = bitangent;
+        let scaled = s.normal;
+        n = normalize(t * scaled.x + b * scaled.y + n * scaled.z);
+        tangent = normalize(t - n * dot(n, t));
+        bitangent = cross(n, tangent) * in.world_tangent.w;
+    }
+    // The layers a graph wires are its own; the rest read as a template without them does.
+    var coat = material_clearcoat(in.uv, in.uv1);
+    if GRAPH_HAS_CLEAR_COAT {
+        coat = vec2<f32>(clamp(s.clear_coat, 0.0, 1.0), clamp(s.clear_coat_roughness, 0.0, 1.0));
+    }
+    var layer_map = vec4<f32>(1.0);
+    if GRAPH_HAS_ANISOTROPY {
+        layer_map.a = s.anisotropy;
+    }
+    var out: MaterialSurface;
+    out.uv = in.uv;
+    out.geometry_normal = geometry_normal;
+    out.base_tangent = base_tangent;
+    out.base_bitangent = base_bitangent;
+    out.to_eye = c.to_eye;
+    out.albedo = vec4<f32>(s.base_color, select(s.opacity, s.opacity_mask, GRAPH_MASKED));
+    out.metallic = s.metallic;
+    out.roughness = max(s.roughness, 0.04);
+    out.occlusion_map = s.occlusion;
+    out.normal = n;
+    out.tangent = tangent;
+    out.bitangent = bitangent;
+    out.emissive_map = s.emissive;
+    out.coat = coat;
+    out.sheen = material_sheen(in.uv, in.uv1);
+    out.layer_map = layer_map;
+    out.kind = surface_kind();
+    out.cavity = 1.0;
+    out.ambient_occlusion = 1.0;
+    out.scatter = 1.0;
+    return out;
+}
+
+// An unlit graph's colour and emissive, where a template's are its base colour and emissive maps.
+struct GraphUnlit {
+    albedo: vec4<f32>,
+    emissive: vec3<f32>,
+};
+
+fn graph_unlit(in: VertexOut) -> GraphUnlit {
+    let s = graph_surface(graph_context(in, true));
+    var out: GraphUnlit;
+    out.albedo = vec4<f32>(s.base_color, select(s.opacity, s.opacity_mask, GRAPH_MASKED));
+    out.emissive = s.emissive;
+    return out;
+}
+#else
 fn material_surface(in: VertexOut, front_facing: bool) -> MaterialSurface {
     texture_feedback(in.clip_position.xy);
     // The surface's own frame, before any map has touched it. Parallax needs it to know which
@@ -462,6 +564,7 @@ fn material_surface(in: VertexOut, front_facing: bool) -> MaterialSurface {
     out.scatter = scatter;
     return out;
 }
+#endif
 
 fn shade_lit(in: VertexOut, front_facing: bool, screen_ao: f32) -> vec4<f32> {
     let surface_in = material_surface(in, front_facing);
@@ -855,8 +958,14 @@ fn fs_masked(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 fn fs_unlit(in: VertexOut) -> @location(0) vec4<f32> {
     material_screen_gradients(in.uv, in.uv1);
     texture_feedback(in.clip_position.xy);
+#ifdef MATERIAL_GRAPH
+    let unlit = graph_unlit(in);
+    let albedo = unlit.albedo;
+    let emissive_map = unlit.emissive;
+#else
     let albedo = material_albedo(in.uv, in.uv1);
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
+#endif
     if frame.debug.x == 24u || frame.debug.x == 25u {
         // An unlit surface catches no light: in the lighting views it is plain grey.
         return vec4<f32>(vec3<f32>(0.5), albedo.a);
@@ -902,8 +1011,14 @@ fn fs_masked_early(in: VertexOut, @builtin(front_facing) front_facing: bool) -> 
 fn fs_unlit_early(in: VertexOut) -> @location(0) vec4<f32> {
     material_screen_gradients(in.uv, in.uv1);
     texture_feedback(in.clip_position.xy);
+#ifdef MATERIAL_GRAPH
+    let unlit = graph_unlit(in);
+    let albedo = unlit.albedo;
+    let emissive_map = unlit.emissive;
+#else
     let albedo = material_albedo(in.uv, in.uv1);
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
+#endif
     if frame.debug.x == 24u || frame.debug.x == 25u {
         return vec4<f32>(vec3<f32>(0.5), albedo.a);
     }
@@ -947,7 +1062,7 @@ struct GBufferOut {
     @location(5) emissive: vec4<f32>,
 };
 
-struct SurfaceInputs {
+struct GBufferInputs {
     surface: GSurface,
     emissive: vec3<f32>,
     alpha: f32,
@@ -955,7 +1070,7 @@ struct SurfaceInputs {
 
 // The material's surface at a fragment, packed for the G-buffer: `material_surface`, which
 // `shade_lit` lights in the forward pipeline, with toon's derivatives and the shading model.
-fn surface_inputs(in: VertexOut, front_facing: bool) -> SurfaceInputs {
+fn surface_inputs(in: VertexOut, front_facing: bool) -> GBufferInputs {
     let m = material_surface(in, front_facing);
     let kind = m.kind;
     var model = MODEL_STANDARD;
@@ -979,7 +1094,7 @@ fn surface_inputs(in: VertexOut, front_facing: bool) -> SurfaceInputs {
     // on before the surface pass's weather, which only a tinted, weathered surface can tell.
     let albedo = vec4<f32>(apply_appearance(m.albedo.rgb, in.appearance), m.albedo.a);
 
-    var out: SurfaceInputs;
+    var out: GBufferInputs;
     var s: GSurface;
     s.albedo = albedo.rgb;
     // Without the screen's occlusion: the lighting pass multiplies that in, as forward does.
@@ -1036,8 +1151,14 @@ fn gbuffer_out(s: GSurface, emissive: vec3<f32>) -> GBufferOut {
 // An unlit surface: its base colour and emissive, which the lighting pass adds and leaves.
 fn unlit_inputs(in: VertexOut) -> GBufferOut {
     texture_feedback(in.clip_position.xy);
+#ifdef MATERIAL_GRAPH
+    let unlit = graph_unlit(in);
+    let albedo = unlit.albedo;
+    let emissive_map = unlit.emissive;
+#else
     let albedo = material_albedo(in.uv, in.uv1);
     let emissive_map = material_map(emissive_texture, MAP_EMISSIVE, in.uv, in.uv1).rgb;
+#endif
     var s: GSurface;
     s.albedo = apply_appearance(albedo.rgb, in.appearance);
     s.occlusion = 1.0;

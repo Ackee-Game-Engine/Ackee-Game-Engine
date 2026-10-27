@@ -99,6 +99,9 @@ struct EngineParameters {
     /// The texture mip bias, in mip levels: `log2(render / output)` while an upscaler draws
     /// below the output's size, and zero otherwise.
     mip_bias: f32,
+    /// The game's time in seconds, which a material graph's Time node reads (Phase 74). No
+    /// template shader reads it.
+    time: f32,
 }
 
 impl EngineParameters {
@@ -106,7 +109,7 @@ impl EngineParameters {
     /// multiplied by to move the mip by the bias. Exactly one at a bias of zero, and the
     /// shaders skip the multiply then, so a frame with no upscaler samples what it always did.
     fn packed(self) -> [f32; 4] {
-        [self.mip_bias, self.mip_bias.exp2(), 0.0, 0.0]
+        [self.mip_bias, self.mip_bias.exp2(), self.time, 0.0]
     }
 }
 
@@ -124,7 +127,10 @@ impl MaterialParameterTable {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             values: UNSET_PARAMETERS,
-            engine: EngineParameters { mip_bias: 0.0 },
+            engine: EngineParameters {
+                mip_bias: 0.0,
+                time: 0.0,
+            },
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee material parameters"),
                 size: size_of::<ParametersUniform>() as u64,
@@ -157,6 +163,15 @@ impl MaterialParameterTable {
         let bias = if bias.is_finite() { bias } else { 0.0 };
         if self.engine.mip_bias != bias {
             self.engine.mip_bias = bias;
+            self.dirty = true;
+        }
+    }
+
+    /// Sets the game's time a material graph's Time node reads.
+    pub fn set_time(&mut self, seconds: f32) {
+        let seconds = if seconds.is_finite() { seconds } else { 0.0 };
+        if self.engine.time != seconds {
+            self.engine.time = seconds;
             self.dirty = true;
         }
     }

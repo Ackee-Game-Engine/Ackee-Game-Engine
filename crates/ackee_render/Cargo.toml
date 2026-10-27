@@ -67,6 +67,9 @@ glam.workspace = true
 naga = { workspace = true, features = ["hlsl-out", "spv-out"] }
 # `tests/gpu_breadcrumbs.rs` reads the crash report a lost device leaves (Phase 85e).
 serde_json.workspace = true
+# `tests/graph_materials.rs` compiles material graphs to draw (Phase 74). The renderer itself
+# takes a graph's generated WGSL and never compiles one.
+ackee_material.workspace = true
 
 [lints]
 workspace = true

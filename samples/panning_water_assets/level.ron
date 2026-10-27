@@ -1,0 +1,59 @@
+// The panning water sample (Phase 74), shared by samples/panning_water_rust and _cpp.
+//
+// A pool and a lagoon beside it, both drawn by one material graph
+// (materials/water.matgraph.ron): the pool names the graph itself, the lagoon is an instance
+// with its own tiling, speed and colour. The ripples pan with the game's time; a buoy bobs in
+// each (the `Buoy` component) and the low sun's highlight runs across the moving normals.
+(
+    environment: (
+        exposure: 1.0,
+        bloom_threshold: 1.4,
+        bloom_intensity: 0.2,
+        ambient_occlusion: Some((radius: 0.4, intensity: 1.0)),
+        seed: 75,
+    ),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-30.0, 150.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.9, 0.78), intensity: 1.2, ambient: (0.06, 0.07, 0.09))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 3.2, 7.5), look_at: Some((0.0, 0.0, -1.0))),
+            camera: Some((fov_degrees: 58.0, far: 120.0, clear_color: (0.35, 0.45, 0.6, 1.0))),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.6, 0.0), scale: (30.0, 1.0, 30.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.3, 0.27, 0.22, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("Pool"),
+            transform: (translation: (-2.6, -0.05, -1.0), scale: (5.0, 1.0, 7.0)),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((parent: Some("materials/water.matgraph.ron"))),
+        ),
+        (
+            name: Some("Lagoon"),
+            transform: (translation: (2.6, -0.05, -1.0), scale: (5.0, 1.0, 7.0)),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((asset: Some("materials/lagoon.material.ron"))),
+        ),
+        (
+            name: Some("Pool buoy"),
+            transform: (translation: (-2.6, 0.1, 0.0), scale: (0.4, 0.4, 0.4)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.9, 0.2, 0.1, 1.0), roughness: 0.4)),
+            components: [(type: "Buoy", properties: {"height": 0.1, "seconds": 2.5})],
+        ),
+        (
+            name: Some("Lagoon buoy"),
+            transform: (translation: (2.6, 0.1, -0.5), scale: (0.4, 0.4, 0.4)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.95, 0.85, 0.2, 1.0), roughness: 0.4)),
+            components: [(type: "Buoy", properties: {"height": 0.14, "seconds": 3.1})],
+        ),
+    ],
+)

@@ -75,6 +75,10 @@ struct MotionOut {
     // Reconstruction's albedo guide.
     @location(7) @interpolate(flat) appearance: vec4<f32>,
     @location(8) @interpolate(flat) coverage: vec2<f32>,
+#ifdef MATERIAL_GRAPH
+    // Where the point is, for a graph material's mask and normal (Phase 74).
+    @location(9) world_position: vec3<f32>,
+#endif
 };
 
 fn motion_out(
@@ -99,6 +103,9 @@ fn motion_out(
     out.normal = normal;
     out.tangent = tangent;
     out.fade = fade;
+#ifdef MATERIAL_GRAPH
+    out.world_position = world.xyz;
+#endif
     out.appearance = object_appearance(object);
     // The frame's dither phase rides in the offset: the view uniform is the vertex stage's.
     out.coverage = object_coverage(object) + vec2<f32>(0.0, view.wind_time.z);
@@ -288,6 +295,34 @@ struct MotionTargets {
 #endif
 };
 
+#ifdef MATERIAL_GRAPH
+#define GRAPH_DEPTH_PASS
+#include "common/material_graph_prelude.wgsl"
+#include "generated/material_graph.wgsl"
+
+// A graph material's point as the pre-pass knows it. The pass binds no frame, so the eye is
+// taken to be straight along the normal: a mask or a normal that turns on the view direction
+// (a Fresnel) reads it head on here.
+fn motion_graph_context(in: MotionOut, front_facing: bool) -> GraphContext {
+    var n = normalize(in.normal);
+    if !front_facing {
+        n = -n;
+    }
+    return gm_context(
+        in.clip_position,
+        in.world_position,
+        n,
+        in.uv,
+        in.uv1,
+        n,
+        vec3<f32>(0.0, 0.0, 1.0),
+        in.world_position + n,
+        in.current.w,
+        vec2<f32>(1.0),
+    );
+}
+#endif
+
 // The shading normal, with the material's normal map applied the way the forward shader does.
 fn motion_normal(in: MotionOut, front_facing: bool) -> vec3<f32> {
     var n = normalize(in.normal);
@@ -320,11 +355,28 @@ fn motion_targets(in: MotionOut, front_facing: bool) -> MotionTargets {
         depth = clamp(in.current.z / in.current.w, 0.0, 1.0);
     }
     out.depth = pack_depth(depth);
+#ifdef MATERIAL_GRAPH
+    // A graph material's normal and roughness are its graph's, as the forward pass shades them.
+    let graph = graph_surface(motion_graph_context(in, front_facing));
+    let roughness = max(graph.roughness, 0.04);
+    var shading_normal = normalize(in.normal);
+    if !front_facing {
+        shading_normal = -shading_normal;
+    }
+    if GRAPH_HAS_NORMAL {
+        let t = normalize(in.tangent.xyz - shading_normal * dot(shading_normal, in.tangent.xyz));
+        let b = cross(shading_normal, t) * in.tangent.w;
+        shading_normal = gm_tangent_normal(graph.normal, shading_normal, t, b);
+    }
+    out.normal = vec4<f32>(
+        octahedral_encode(shading_normal),
+#else
     // The map is white where the material has none, so this is the factor either way.
     let roughness = material_roughness_factor()
         * material_map(metallic_roughness_texture, MAP_METALLIC_ROUGHNESS, in.uv, in.uv1).g;
     out.normal = vec4<f32>(
         octahedral_encode(motion_normal(in, front_facing)),
+#endif
         clamp(roughness, 0.0, 1.0),
         // The alpha is the diffusion profile this surface scatters with, as index + 1: the
         // subsurface blur reads it to know which pixels share a profile. At a point, because
@@ -362,7 +414,12 @@ fn fs_motion(in: MotionOut, @builtin(front_facing) front_facing: bool) -> Motion
 @fragment
 fn fs_motion_masked(in: MotionOut, @builtin(front_facing) front_facing: bool) -> MotionTargets {
     material_screen_gradients(in.uv, in.uv1);
+#ifdef MATERIAL_GRAPH
+    if graph_opacity_mask(motion_graph_context(in, front_facing)) < material.alpha.x
+        || !motion_lod_keeps(in) {
+#else
     if material_albedo(in.uv, in.uv1).a < material.alpha.x || !motion_lod_keeps(in) {
+#endif
         discard;
     }
     return motion_targets(in, front_facing);

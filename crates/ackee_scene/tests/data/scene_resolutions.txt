@@ -2,6 +2,7 @@ blaster_assets/level.ron 6 cc5105c467707509
 breachline_assets/level.ron 523 f275e0bed6723af0
 character_assets/level.ron 6 25997f2ba031dc69
 demo_assets/level.ron 25 3d7638c290c74e7c
+dissolve_assets/level.ron 7 5a783326ff42a9c7
 gallery_assets/level.ron 8 9429d7adad262a56
 gi_assets/level.ron 20 ae846e790462a368
 graph_interop_assets/level.ron 8 83190e434b97c108
@@ -13,6 +14,7 @@ lights_assets/level.ron 687 b652bc678201117a
 nav_tower_assets/level.ron 41 b1f6c9af723c7aa5
 net_arena_assets/level.ron 25 80cf1bee572dcb7c
 net_arena_assets/level_split.ron 9 f9d0edfb4b463c7d
+panning_water_assets/level.ron 7 2acc462fef958af7
 platformer_assets/level.ron 6 ea6b799fcd641821
 portrait_assets/level.ron 17 9c2a659d5671445c
 ragdoll_playground_assets/level.ron 25 15e9cf313311a15d

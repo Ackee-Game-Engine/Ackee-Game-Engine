@@ -18,6 +18,7 @@ use crate::caps::{RenderCaps, Tier};
 
 mod deferred;
 mod frame_debugger;
+mod graphs;
 mod memory;
 mod texture_residency;
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
@@ -60,6 +61,7 @@ use crate::voxel::{
 };
 pub use ackee_scene::format::MaterialTemplate;
 pub use frame_debugger::{PassBuffer, PassImage, PassTexels, PassView};
+pub use graphs::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, GraphShader};
 pub use memory::{
     ALLOCATION_KINDS, AllocatorReport, GpuMemoryReport, KindUsage, allocation_kind,
     file_allocations,
@@ -592,6 +594,14 @@ pub struct MaterialDesc {
     /// its normal and the blue is its region mask, so three maps and three masks cost one
     /// binding.
     pub wrinkle_texture: Option<MaterialTexture>,
+    /// A material graph's surface instead of the template's (Phase 74): the graph registered
+    /// with [`Renderer::register_material_graph`] and its parameter block. The texture fields
+    /// above are then the graph's texture parameters, slot for slot, and the template, the
+    /// alpha cutoff and the flags still say how it blends, casts and weathers. What lighting
+    /// reads from the uniform -- the occlusion strength, the emissive factor and strength, the
+    /// index of refraction -- multiplies the graph's values as it does a template's maps, so a
+    /// graph that wants its own sets them to one.
+    pub graph: Option<GraphMaterial>,
 }
 
 impl Default for MaterialDesc {
@@ -638,6 +648,7 @@ impl Default for MaterialDesc {
             region_texture: None,
             micro_texture: None,
             wrinkle_texture: None,
+            graph: None,
         }
     }
 }
@@ -1552,6 +1563,9 @@ struct PipelineKey {
     /// no targets is never this, which is what keeps every pipeline it has ever used exactly
     /// the pipeline it used before there was a vertex morph path at all.
     morphing: bool,
+    /// The material graph whose pipelines draw it (Phase 74, [`GraphId`]), or zero for a
+    /// template material.
+    graph: u16,
 }
 
 impl PipelineKey {
@@ -1573,6 +1587,7 @@ impl PipelineKey {
                     skinned,
                     double_sided,
                     morphing: false,
+                    graph: 0,
                 },
             )
         })
@@ -1593,16 +1608,18 @@ impl PipelineKey {
             skinned: self.skinned,
             double_sided: true,
             morphing: false,
+            graph: self.graph,
         })
     }
 
     /// Opaque draws are sorted by this.
-    fn order(self) -> (u8, bool, bool, bool) {
+    fn order(self) -> (u8, bool, bool, bool, u16) {
         (
             self.template as u8,
             self.skinned,
             self.morphing,
             self.double_sided,
+            self.graph,
         )
     }
 
@@ -1612,6 +1629,7 @@ impl PipelineKey {
     fn takes_meshlets(self) -> bool {
         !self.skinned
             && !self.morphing
+            && self.graph == 0
             && matches!(
                 self.template,
                 MaterialTemplate::Lit | MaterialTemplate::Unlit | MaterialTemplate::Masked
@@ -1671,7 +1689,9 @@ impl Draw {
     /// has an appearance override, whose dither the shadow views need a fragment stage for.
     /// The GPU-driven path emits its vertices and picks its casters without a material to ask.
     fn needs_vertex_path(&self) -> bool {
-        self.sway
+        // A graph material's pipelines are the vertex path's (renderer/graphs.rs).
+        self.key.graph != 0
+            || self.sway
             || !self.cast_shadows
             || self.view_model
             || self.appearance != crate::appearance::ObjectAppearance::default()
@@ -1681,6 +1701,10 @@ impl Draw {
     /// material's cutoff, and an override's dither), 2 an opaque material under an override's
     /// opacity (the dither alone).
     fn shadow_mode(&self) -> u8 {
+        // A masked graph casts through its own pipeline, which runs its mask.
+        if self.key.graph != 0 && self.key.template == MaterialTemplate::Masked {
+            return graphs::GRAPH_SHADOW_MODE;
+        }
         match (
             self.key.template == MaterialTemplate::Masked,
             self.appearance.dithered(),
@@ -1838,6 +1862,8 @@ pub(crate) struct FrameSettings {
     foliage_sway: crate::foliage::FoliageSways,
     /// The material parameters' values; their slots stay with their names.
     parameters: crate::parameters::MaterialParameterValues,
+    /// The game's time a material graph's Time node reads ([`Renderer::set_material_time`]).
+    material_time: f32,
     precipitation: Option<PrecipitationFrame>,
     clouds: Option<crate::clouds::CloudsFrame>,
     /// The grade, shared with the renderer's own until the schedule sets another.
@@ -4278,6 +4304,8 @@ pub(crate) struct RenderFrame {
     pipeline_choice: crate::deferred::PipelineChoice,
     gbuffer_view: crate::deferred::GBufferView,
     deferred_gpu: Option<deferred::DeferredGpu>,
+    /// The material graphs' shaders and the pipelines not in the scene's maps (Phase 74).
+    material_graphs: graphs::GraphPipelines,
     /// Whether building it failed on this device (reported once; the frames draw forward).
     deferred_failed: bool,
     /// Whether asking for deferred on the Downlevel tier has been reported.
@@ -5696,6 +5724,7 @@ impl Renderer {
             previous_wind_seconds: 0.0,
             foliage_sway: Default::default(),
             parameters: crate::parameters::UNSET_PARAMETERS,
+            material_time: 0.0,
             precipitation: precipitation.frame(),
             clouds: clouds.frame(),
             grading: Default::default(),
@@ -5928,6 +5957,7 @@ impl Renderer {
                 pipeline_choice: Default::default(),
                 gbuffer_view: Default::default(),
                 deferred_gpu: None,
+                material_graphs: Default::default(),
                 deferred_failed: false,
                 deferred_downlevel_reported: false,
                 deferred_reported: Vec::new(),
@@ -8008,6 +8038,9 @@ impl RenderFrame {
         self.clouds.set(overhead);
         // The frame group names the cloud shadow map, and the map is a new texture now.
         self.rebuild_frame_bind_group();
+        // The graphs' pipelines went with the scene's, and are built again from the new sources
+        // for the tier (renderer/graphs.rs).
+        self.rebuild_graph_pipelines();
         tracing::info!("shaders reloaded");
         Ok(())
     }
@@ -9196,6 +9229,8 @@ impl RenderFrame {
         }
         self.deferred_gpu = Some(gpu);
         self.deferred_failed = false;
+        // And the graphs' G-buffer pipelines, now there is a deferred pipeline to hold them.
+        self.build_graph_gbuffers();
         true
     }
 
@@ -12860,7 +12895,8 @@ impl Renderer {
             .maps()
             .map(|map| map.filter(|m| self.assets.textures.contains(m.texture)));
         let views: [&wgpu::TextureView; MATERIAL_MAPS] = std::array::from_fn(|i| {
-            let fallback = if i == 1 {
+            // A graph's texture parameter with no file reads white in every slot.
+            let fallback = if i == 1 && desc.graph.is_none() {
                 self.assets.flat_normal_texture
             } else {
                 self.assets.white_texture
@@ -12921,201 +12957,218 @@ impl Renderer {
         if desc.surface_kind == crate::faces::SurfaceKind::Skin && desc.skin.lobe_mix > 0.0 {
             layer_flags |= LAYER_DUAL_LOBE;
         }
+        // A graph's slots hold its own textures, not layers: its layers are the clear coat and
+        // the anisotropy it wires (renderer/graphs.rs).
+        if let Some(graph) = &desc.graph {
+            layer_flags = 0;
+            if graph.clear_coat {
+                layer_flags |= LAYER_CLEARCOAT;
+            }
+            if graph.anisotropy {
+                layer_flags |= LAYER_ANISOTROPY;
+            }
+        }
+        let template_uniform = MaterialUniform {
+            base_color: desc.base_color,
+            params: [
+                desc.metallic.clamp(0.0, 1.0),
+                desc.roughness.clamp(0.04, 1.0),
+                desc.normal_scale,
+                desc.occlusion_strength.clamp(0.0, 1.0),
+            ],
+            emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
+            maps: [u32::from(maps[1].is_some()), uv1_maps, slot, 0],
+            alpha: [
+                desc.alpha_cutoff,
+                f32::from(u8::from(desc.view_model)),
+                0.0,
+                0.0,
+            ],
+            parameters: [
+                crate::parameters::slot_code(desc.base_color_parameter),
+                crate::parameters::slot_code(desc.roughness_parameter),
+                crate::parameters::slot_code(desc.emissive_parameter),
+                // The diffusion profile, as index + 1 so that zero is "this surface
+                // does not scatter". The pre-pass writes it into its normal target,
+                // which is how the blur knows where to run.
+                crate::parameters::slot_code(subsurface),
+            ],
+            layers: [
+                e.clearcoat.clamp(0.0, 1.0),
+                e.clearcoat_roughness.clamp(0.0, 1.0),
+                // Vellus hair is a soft wide lobe, not a fabric's tight one.
+                match fuzz {
+                    true => FUZZ_ROUGHNESS,
+                    false => e.sheen_roughness.clamp(0.0, 1.0),
+                },
+                e.specular.clamp(0.0, 1.0),
+            ],
+            sheen: {
+                // Peach fuzz is the sheen lobe with a grazing bias on it, so skin
+                // writes its weight where a sheen colour would have gone. It is
+                // colourless: the hair is unpigmented and takes the light's own colour.
+                let colour = match fuzz {
+                    true => [desc.skin.fuzz.clamp(0.0, 1.0); 3],
+                    false => e.sheen_color,
+                };
+                [colour[0], colour[1], colour[2], e.dielectric_f0()]
+            },
+            specular: [
+                e.specular_color[0],
+                e.specular_color[1],
+                e.specular_color[2],
+                e.emissive_strength,
+            ],
+            anisotropy: [
+                e.anisotropy.clamp(-1.0, 1.0),
+                e.anisotropy_rotation,
+                e.transmission.clamp(0.0, 1.0),
+                e.thickness.max(0.0),
+            ],
+            volume: [
+                attenuation[0],
+                attenuation[1],
+                attenuation[2],
+                f32::from(u8::from(attenuation != [0.0; 3])),
+            ],
+            iridescence: [
+                e.iridescence.clamp(0.0, 1.0),
+                e.iridescence_ior.max(1.0),
+                e.iridescence_thickness_min,
+                e.iridescence_thickness_max,
+            ],
+            transform: [
+                transform.scale[0],
+                transform.scale[1],
+                transform.offset[0],
+                transform.offset[1],
+            ],
+            subsurface: {
+                let profile = desc.subsurface.unwrap_or_default();
+                [
+                    profile.transmission_tint[0],
+                    profile.transmission_tint[1],
+                    profile.transmission_tint[2],
+                    profile.thickness_scale,
+                ]
+            },
+            surface: [
+                // Parallax costs nothing without a height map to walk.
+                match desc.height_texture.is_some() {
+                    true => desc.height_scale.max(0.0),
+                    false => 0.0,
+                },
+                desc.detail_scale.max(1e-3),
+                match desc.detail_normal_texture.is_some() {
+                    true => desc.detail_strength.clamp(0.0, 1.0),
+                    false => 0.0,
+                },
+                // The weather, in one number: how much darker the wet goes, or a
+                // negative for a surface it does not touch at all. A face is never
+                // weathered whatever it asked for -- skin under rain is a thing the
+                // skin shading does, not a thing a wet pavement does -- and the shader
+                // enforces that as well, so neither side can forget. Nor is a view model:
+                // the surface state under it is whatever the gun is poking through, and
+                // snow settling on a rifle's receiver indoors is not weather.
+                match desc.weather
+                    && !desc.view_model
+                    && desc.surface_kind == crate::faces::SurfaceKind::Standard
+                {
+                    true => desc.porosity.clamp(0.0, 1.0),
+                    false => -1.0,
+                },
+            ],
+            skin_lobes: [
+                desc.skin.lobe_ratio.clamp(0.05, 8.0),
+                desc.skin.lobe_mix.clamp(0.0, 1.0),
+                desc.skin.micro_tiling.max(1e-3),
+                match desc.micro_texture.is_some() {
+                    true => desc.skin.micro_strength.clamp(0.0, 1.0),
+                    false => 0.0,
+                },
+            ],
+            skin_detail: [
+                desc.skin.cavity_strength.clamp(0.0, 1.0),
+                desc.skin.specular_occlusion.clamp(0.0, 1.0),
+                desc.skin.fuzz.clamp(0.0, 1.0),
+                desc.skin.fuzz_bias.max(0.0),
+            ],
+            skin_regions: match desc.region_texture.is_some() {
+                true => desc.skin.region_roughness,
+                // No mask is every region at once, which has to come out as the
+                // roughness the material already had rather than as four of them
+                // multiplied together.
+                false => [1.0; 4],
+            },
+            // The weights are this frame's and are written again each frame the morphs
+            // that drive them move; what is built here is the material at rest.
+            skin_wrinkles: [
+                0.0,
+                0.0,
+                0.0,
+                match desc.wrinkle_texture.is_some() {
+                    true => desc.skin.wrinkle_strength.max(0.0),
+                    false => 0.0,
+                },
+            ],
+            eye_iris: [
+                desc.eye.iris_depth.max(0.0),
+                desc.eye.cornea_ior.max(1.0),
+                desc.eye.iris_radius.max(1e-4),
+                desc.eye.limbus_width.max(0.0),
+            ],
+            eye_pupil: [
+                desc.eye.iris_centre[0],
+                desc.eye.iris_centre[1],
+                // As the material at rest: a frame with an eye in it writes the pupil
+                // the light asked for over this.
+                desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
+                desc.eye.caustic.max(0.0),
+            ],
+            character: [
+                desc.surface_kind.code(),
+                desc.skin.micro_fade.max(1e-3),
+                match desc.micro_texture.is_some() {
+                    true => desc.eye.veins.clamp(0.0, 1.0),
+                    false => 0.0,
+                },
+                match desc.surface_kind {
+                    crate::faces::SurfaceKind::EyeOcclusion => {
+                        desc.eye.occlusion_strength.clamp(0.0, 1.0)
+                    }
+                    _ => desc.teeth.back_darkening.clamp(0.0, 1.0),
+                },
+            ],
+            character_extra: [
+                desc.teeth.gradient[0],
+                desc.teeth.gradient[1],
+                desc.eye.texture_pupil.clamp(1e-3, 1.0),
+                // 1 for a material that keeps its physical shading in a toon scene;
+                // zero, as it always was, for one that follows the scene.
+                f32::from(u8::from(!desc.toon)),
+            ],
+            streams,
+            transform_extra: [
+                transform.rotation.sin(),
+                transform.rotation.cos(),
+                // The flags count, they are not bits: `f32::from_bits(2)` is a
+                // subnormal, and a GPU that flushes subnormals to zero reads it as no
+                // layers at all. Every flag fits exactly in a float as a number.
+                layer_flags as f32,
+                0.0,
+            ],
+        };
+        // A graph material's parameter block follows the template's uniform (Phase 74).
+        let mut contents = bytemuck::bytes_of(&template_uniform).to_vec();
+        if let Some(graph) = &desc.graph {
+            contents.extend_from_slice(bytemuck::bytes_of(&graph.uniform()));
+        }
         let uniform = self
             .assets
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ackee material uniforms"),
-                contents: bytemuck::bytes_of(&MaterialUniform {
-                    base_color: desc.base_color,
-                    params: [
-                        desc.metallic.clamp(0.0, 1.0),
-                        desc.roughness.clamp(0.04, 1.0),
-                        desc.normal_scale,
-                        desc.occlusion_strength.clamp(0.0, 1.0),
-                    ],
-                    emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
-                    maps: [u32::from(maps[1].is_some()), uv1_maps, slot, 0],
-                    alpha: [
-                        desc.alpha_cutoff,
-                        f32::from(u8::from(desc.view_model)),
-                        0.0,
-                        0.0,
-                    ],
-                    parameters: [
-                        crate::parameters::slot_code(desc.base_color_parameter),
-                        crate::parameters::slot_code(desc.roughness_parameter),
-                        crate::parameters::slot_code(desc.emissive_parameter),
-                        // The diffusion profile, as index + 1 so that zero is "this surface
-                        // does not scatter". The pre-pass writes it into its normal target,
-                        // which is how the blur knows where to run.
-                        crate::parameters::slot_code(subsurface),
-                    ],
-                    layers: [
-                        e.clearcoat.clamp(0.0, 1.0),
-                        e.clearcoat_roughness.clamp(0.0, 1.0),
-                        // Vellus hair is a soft wide lobe, not a fabric's tight one.
-                        match fuzz {
-                            true => FUZZ_ROUGHNESS,
-                            false => e.sheen_roughness.clamp(0.0, 1.0),
-                        },
-                        e.specular.clamp(0.0, 1.0),
-                    ],
-                    sheen: {
-                        // Peach fuzz is the sheen lobe with a grazing bias on it, so skin
-                        // writes its weight where a sheen colour would have gone. It is
-                        // colourless: the hair is unpigmented and takes the light's own colour.
-                        let colour = match fuzz {
-                            true => [desc.skin.fuzz.clamp(0.0, 1.0); 3],
-                            false => e.sheen_color,
-                        };
-                        [colour[0], colour[1], colour[2], e.dielectric_f0()]
-                    },
-                    specular: [
-                        e.specular_color[0],
-                        e.specular_color[1],
-                        e.specular_color[2],
-                        e.emissive_strength,
-                    ],
-                    anisotropy: [
-                        e.anisotropy.clamp(-1.0, 1.0),
-                        e.anisotropy_rotation,
-                        e.transmission.clamp(0.0, 1.0),
-                        e.thickness.max(0.0),
-                    ],
-                    volume: [
-                        attenuation[0],
-                        attenuation[1],
-                        attenuation[2],
-                        f32::from(u8::from(attenuation != [0.0; 3])),
-                    ],
-                    iridescence: [
-                        e.iridescence.clamp(0.0, 1.0),
-                        e.iridescence_ior.max(1.0),
-                        e.iridescence_thickness_min,
-                        e.iridescence_thickness_max,
-                    ],
-                    transform: [
-                        transform.scale[0],
-                        transform.scale[1],
-                        transform.offset[0],
-                        transform.offset[1],
-                    ],
-                    subsurface: {
-                        let profile = desc.subsurface.unwrap_or_default();
-                        [
-                            profile.transmission_tint[0],
-                            profile.transmission_tint[1],
-                            profile.transmission_tint[2],
-                            profile.thickness_scale,
-                        ]
-                    },
-                    surface: [
-                        // Parallax costs nothing without a height map to walk.
-                        match desc.height_texture.is_some() {
-                            true => desc.height_scale.max(0.0),
-                            false => 0.0,
-                        },
-                        desc.detail_scale.max(1e-3),
-                        match desc.detail_normal_texture.is_some() {
-                            true => desc.detail_strength.clamp(0.0, 1.0),
-                            false => 0.0,
-                        },
-                        // The weather, in one number: how much darker the wet goes, or a
-                        // negative for a surface it does not touch at all. A face is never
-                        // weathered whatever it asked for -- skin under rain is a thing the
-                        // skin shading does, not a thing a wet pavement does -- and the shader
-                        // enforces that as well, so neither side can forget. Nor is a view model:
-                        // the surface state under it is whatever the gun is poking through, and
-                        // snow settling on a rifle's receiver indoors is not weather.
-                        match desc.weather
-                            && !desc.view_model
-                            && desc.surface_kind == crate::faces::SurfaceKind::Standard
-                        {
-                            true => desc.porosity.clamp(0.0, 1.0),
-                            false => -1.0,
-                        },
-                    ],
-                    skin_lobes: [
-                        desc.skin.lobe_ratio.clamp(0.05, 8.0),
-                        desc.skin.lobe_mix.clamp(0.0, 1.0),
-                        desc.skin.micro_tiling.max(1e-3),
-                        match desc.micro_texture.is_some() {
-                            true => desc.skin.micro_strength.clamp(0.0, 1.0),
-                            false => 0.0,
-                        },
-                    ],
-                    skin_detail: [
-                        desc.skin.cavity_strength.clamp(0.0, 1.0),
-                        desc.skin.specular_occlusion.clamp(0.0, 1.0),
-                        desc.skin.fuzz.clamp(0.0, 1.0),
-                        desc.skin.fuzz_bias.max(0.0),
-                    ],
-                    skin_regions: match desc.region_texture.is_some() {
-                        true => desc.skin.region_roughness,
-                        // No mask is every region at once, which has to come out as the
-                        // roughness the material already had rather than as four of them
-                        // multiplied together.
-                        false => [1.0; 4],
-                    },
-                    // The weights are this frame's and are written again each frame the morphs
-                    // that drive them move; what is built here is the material at rest.
-                    skin_wrinkles: [
-                        0.0,
-                        0.0,
-                        0.0,
-                        match desc.wrinkle_texture.is_some() {
-                            true => desc.skin.wrinkle_strength.max(0.0),
-                            false => 0.0,
-                        },
-                    ],
-                    eye_iris: [
-                        desc.eye.iris_depth.max(0.0),
-                        desc.eye.cornea_ior.max(1.0),
-                        desc.eye.iris_radius.max(1e-4),
-                        desc.eye.limbus_width.max(0.0),
-                    ],
-                    eye_pupil: [
-                        desc.eye.iris_centre[0],
-                        desc.eye.iris_centre[1],
-                        // As the material at rest: a frame with an eye in it writes the pupil
-                        // the light asked for over this.
-                        desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
-                        desc.eye.caustic.max(0.0),
-                    ],
-                    character: [
-                        desc.surface_kind.code(),
-                        desc.skin.micro_fade.max(1e-3),
-                        match desc.micro_texture.is_some() {
-                            true => desc.eye.veins.clamp(0.0, 1.0),
-                            false => 0.0,
-                        },
-                        match desc.surface_kind {
-                            crate::faces::SurfaceKind::EyeOcclusion => {
-                                desc.eye.occlusion_strength.clamp(0.0, 1.0)
-                            }
-                            _ => desc.teeth.back_darkening.clamp(0.0, 1.0),
-                        },
-                    ],
-                    character_extra: [
-                        desc.teeth.gradient[0],
-                        desc.teeth.gradient[1],
-                        desc.eye.texture_pupil.clamp(1e-3, 1.0),
-                        // 1 for a material that keeps its physical shading in a toon scene;
-                        // zero, as it always was, for one that follows the scene.
-                        f32::from(u8::from(!desc.toon)),
-                    ],
-                    streams,
-                    transform_extra: [
-                        transform.rotation.sin(),
-                        transform.rotation.cos(),
-                        // The flags count, they are not bits: `f32::from_bits(2)` is a
-                        // subnormal, and a GPU that flushes subnormals to zero reads it as no
-                        // layers at all. Every flag fits exactly in a float as a number.
-                        layer_flags as f32,
-                        0.0,
-                    ],
-                }),
+                contents: &contents,
                 // Written to after creation as well as at it: an eye's pupil and a face's
                 // wrinkles are what the frame is doing, not what the material was made with.
                 // Copied into the deferred pipeline's material table (ADR 0069).
@@ -13416,6 +13469,7 @@ impl RenderFrame {
             previous_wind_seconds,
             foliage_sway,
             parameters,
+            material_time,
             precipitation,
             clouds,
             grading,
@@ -13483,6 +13537,7 @@ impl RenderFrame {
         self.previous_wind_seconds = previous_wind_seconds;
         self.foliage_sway = foliage_sway;
         self.parameters.set_values(&parameters);
+        self.parameters.set_time(material_time);
         self.precipitation.set_frame(&self.queue, precipitation);
         self.clouds.set(clouds);
         // The grade and the surface state upload here, with the frame, where their setters
@@ -16609,6 +16664,12 @@ impl RenderFrame {
                     skinned: skin.is_some() && !from_copy,
                     double_sided: desc.double_sided,
                     morphing: morph_index.is_some(),
+                    // A graph's pipelines are built for the draws that do not morph in the
+                    // vertex shader; one that does keeps its template's.
+                    graph: match morph_index {
+                        None => desc.graph.map_or(0, |g| g.id.index()),
+                        Some(_) => 0,
+                    },
                 },
                 model: *model,
                 skin_offset: (skin.is_some() && !from_copy)
@@ -18616,6 +18677,7 @@ impl RenderFrame {
             ref dynamic,
             ref outline_gpu,
             ref deferred_gpu,
+            ref material_graphs,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
@@ -18891,10 +18953,23 @@ impl RenderFrame {
             let mut current = None;
             for b in &shadow_batches[index] {
                 let (masked, skinned, morphing, material, handle, skin, posed, morph) = b.key;
-                if current != Some((masked, skinned, morphing)) {
-                    pass.set_pipeline(scene.shadow(masked, skinned, morphing));
+                // A masked graph's own pipeline, by its graph (renderer/graphs.rs).
+                let graph = match masked {
+                    graphs::GRAPH_SHADOW_MODE => material
+                        .and_then(|m| materials.get(m))
+                        .and_then(|m| m.desc.graph)
+                        .map(|g| g.id.index()),
+                    _ => None,
+                };
+                if current != Some((masked, skinned, morphing, graph)) {
+                    let graph_pipeline =
+                        graph.and_then(|g| material_graphs.shadows.get(&(g, skinned)));
+                    pass.set_pipeline(match graph_pipeline {
+                        Some(pipeline) => pipeline,
+                        None => scene.shadow(masked.min(1), skinned, morphing),
+                    });
                     pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
-                    current = Some((masked, skinned, morphing));
+                    current = Some((masked, skinned, morphing, graph));
                 }
                 let mesh = meshes.get(handle).expect("filtered above");
                 if let Some(material) = material {
@@ -19386,11 +19461,16 @@ impl RenderFrame {
                                 (false, false, true) => crate::screen_space::MotionPath::Posed,
                                 (false, false, false) => crate::screen_space::MotionPath::Static,
                             };
-                            pass.set_pipeline(match guides {
-                                true => screen_space
+                            let graph_motion = material_graphs
+                                .motion
+                                .get(&(key.graph, path as u8))
+                                .filter(|_| !guides);
+                            pass.set_pipeline(match (guides, graph_motion) {
+                                (false, Some(pipeline)) => pipeline,
+                                (true, _) => screen_space
                                     .guide_motion_pipeline(masked, path)
                                     .expect("built with the guide targets"),
-                                false => screen_space.motion_pipeline(masked, path),
+                                (false, None) => screen_space.motion_pipeline(masked, path),
                             });
                             pass.set_bind_group(0, &screen_space.view_group, &[]);
                             // Every draw, not only the masked ones: the normal and roughness
@@ -22385,7 +22465,7 @@ fn create_skin_buffer(
 }
 
 /// What the depth and motion pre-pass reads from mesh vertex buffers.
-fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
+pub(crate) fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
     MotionVertexLayouts {
         vertex_stride: size_of::<Vertex>() as u64,
         position: VERTEX_ATTRIBUTES[0],

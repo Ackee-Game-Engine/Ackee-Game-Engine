@@ -34,6 +34,9 @@ pub enum AssetKind {
     AnimationGraph,
     /// A synth graph (`*.synth.ron`, Phase 64): a sound made of signal nodes.
     SynthGraph,
+    /// A material graph (`*.matgraph.ron`, Phase 74): a surface, decal, light function, fog
+    /// density, post-process effect, UI draw or material function made of value nodes.
+    MaterialGraph,
     /// A `*.rig.ron`: the chains inverse kinematics and look-at work on.
     Rig,
     /// A `*.retarget.ron`: which joint plays which humanoid role.
@@ -73,6 +76,7 @@ impl AssetKind {
             Self::Graph => "Graph",
             Self::AnimationGraph => "Animation graph",
             Self::SynthGraph => "Synth graph",
+            Self::MaterialGraph => "Material graph",
             Self::Rig => "Rig",
             Self::Retarget => "Retarget profile",
             Self::FaceCapture => "Facial performance",
@@ -159,6 +163,13 @@ pub fn classify(path: &Path) -> AssetKind {
                 .ends_with(ackee_engine::graph::SYNTH_GRAPH_EXTENSION) =>
         {
             AssetKind::SynthGraph
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::graph::MATERIAL_GRAPH_EXTENSION) =>
+        {
+            AssetKind::MaterialGraph
         }
         "ron"
             if path

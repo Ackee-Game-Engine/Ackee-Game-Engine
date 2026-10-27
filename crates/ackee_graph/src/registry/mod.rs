@@ -31,6 +31,7 @@ mod builtins;
 mod check;
 mod collections;
 mod dispatch;
+mod material;
 mod math;
 mod reference;
 mod structs;
@@ -80,6 +81,11 @@ pub(crate) fn ease_pin() -> PinDef {
 }
 pub use crate::types::is_collection_name;
 pub use dispatch::{ENTITY_COMPONENT, NET_COMPONENT};
+pub use material::{
+    ANY_DOMAIN, BLEND_MODES, CUSTOM_TYPES, DomainMask, MaterialDomain, MaterialNode, MaterialPin,
+    MaterialSetting, MaterialSettingKind, POST_STAGES, SHADING_MODELS, custom_input, material_node,
+    material_nodes, material_pins, setting_names,
+};
 pub use math::{MathFn, MathOp};
 pub use reference::{node_reference, node_reference_path};
 pub(crate) use structs::make_node;
@@ -232,6 +238,8 @@ pub enum AssetType {
     Effect,
     /// A data table (`*.table.ron`, Phase 54).
     Table,
+    /// A material graph (`*.matgraph.ron`, Phase 74).
+    MaterialGraph,
 }
 
 impl AssetType {
@@ -254,6 +262,7 @@ impl AssetType {
             Self::Forecast => "forecast",
             Self::Effect => "effect",
             Self::Table => "data table",
+            Self::MaterialGraph => "material graph",
         }
     }
 }
@@ -498,6 +507,8 @@ pub enum NodeOp {
     MacroExit,
     /// A signal node of a synth graph: `ackee_synth` builds it, never the bytecode compiler.
     Synth,
+    /// A node of a material graph: `ackee_material` compiles it to WGSL, never to bytecode.
+    Material,
     GetVariable(String),
     SetVariable(String),
     GetLocal(String),
@@ -958,6 +969,7 @@ impl NodeRegistry {
             GraphKind::Animation
             | GraphKind::Behaviour
             | GraphKind::Synth
+            | GraphKind::Material
             | GraphKind::StateMachine => {}
             GraphKind::Types => {
                 // Qualified with the module, as a C++ or Rust module's types are.
@@ -1099,7 +1111,11 @@ impl NodeRegistry {
 
     /// The definition of `node` where it sits.
     pub fn resolve(&self, node: &Node, ctx: &GraphContext<'_>) -> Result<NodeDef, ResolveError> {
-        if let Some(def) = self.fixed.get(&node.key).filter(|_| !ctx.asset.is_synth()) {
+        if let Some(def) = self
+            .fixed
+            .get(&node.key)
+            .filter(|_| !ctx.asset.is_synth() && !ctx.asset.is_material())
+        {
             return Ok(def.clone());
         }
         let (family, rest) = node.key.split_once('.').ok_or(ResolveError::Unknown)?;
@@ -1110,6 +1126,9 @@ impl NodeRegistry {
             // Signal nodes exist only in synth graphs, and only they.
             "synth" if ctx.asset.is_synth() => synth::node(rest, &node.settings),
             _ if ctx.asset.is_synth() => Err(ResolveError::Unknown),
+            // Material nodes likewise: a material graph holds them and nothing else.
+            "material" if ctx.asset.is_material() => material::node(rest, &node.settings),
+            _ if ctx.asset.is_material() => Err(ResolveError::Unknown),
             "event" if rest == "RepNotify" => builtins::rep_notify(&node.settings, ctx),
             "event" if rest.starts_with("Emit.") => {
                 dispatch::emit_node(self, &rest["Emit.".len()..], ctx)
@@ -1591,6 +1610,21 @@ impl NodeRegistry {
         // A synth graph holds signal nodes and nothing else.
         if ctx.asset.is_synth() {
             for entry in synth::synth_nodes() {
+                let node = Node::new(crate::asset::NodeId(0), entry.key, [0.0, 0.0]);
+                if let Ok(def) = self.resolve(&node, ctx) {
+                    out.push(CatalogEntry {
+                        key: def.key,
+                        title: def.title,
+                        category: def.category,
+                        settings: node.settings,
+                    });
+                }
+            }
+            return out;
+        }
+        // And a material graph holds material nodes.
+        if ctx.asset.is_material() {
+            for entry in material::material_nodes() {
                 let node = Node::new(crate::asset::NodeId(0), entry.key, [0.0, 0.0]);
                 if let Ok(def) = self.resolve(&node, ctx) {
                     out.push(CatalogEntry {

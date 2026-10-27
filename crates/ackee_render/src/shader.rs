@@ -58,6 +58,10 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         include_str!("shaders/common/forward_shading.wgsl"),
     ),
     (
+        "common/material_graph_prelude.wgsl",
+        include_str!("shaders/common/material_graph_prelude.wgsl"),
+    ),
+    (
         "common/gbuffer.wgsl",
         include_str!("shaders/common/gbuffer.wgsl"),
     ),
@@ -402,6 +406,25 @@ impl ShaderSources {
     /// Preprocesses the shader `name` with `defines`.
     pub fn build(&self, name: &str, defines: &[&str]) -> Result<String, ShaderError> {
         preprocess(name, &|file| self.load(file), defines)
+    }
+
+    /// Preprocesses the shader `name` with `defines` and files that exist only for this build,
+    /// by name: a graph material's generated code (`generated/material_graph.wgsl`, Phase 74),
+    /// which the shaders that draw it include under `MATERIAL_GRAPH`.
+    pub fn build_with(
+        &self,
+        name: &str,
+        defines: &[&str],
+        files: &[(&str, &str)],
+    ) -> Result<String, ShaderError> {
+        preprocess(
+            name,
+            &|file| match files.iter().find(|(n, _)| *n == file) {
+                Some((_, text)) => Ok((*text).to_owned()),
+                None => self.load(file),
+            },
+            defines,
+        )
     }
 }
 

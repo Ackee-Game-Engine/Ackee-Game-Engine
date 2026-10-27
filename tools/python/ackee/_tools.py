@@ -1031,6 +1031,34 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"graph": False},
     },
+    "material.add_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"graph": False, "key": True, "pos": False, "settings": False},
+    },
+    "material.connect": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"graph": False, "section": False, "a": True, "b": True},
+    },
+    "material.compile": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"graph": False, "switches": False, "wgsl": False},
+    },
+    "material.preview": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"graph": False, "mesh": False, "node": False, "pin": False, "time": False, "size": False, "out": False},
+    },
     "character.import_report": {
         "permission": "read",
         "requires": ["read"],
@@ -4480,7 +4508,7 @@ class GraphTools:
         self,
         path: str,
         *,
-        kind: Literal["component", "function_library", "macro_library", "types", "animation", "behaviour", "state_machine"] = UNSET,
+        kind: Literal["component", "function_library", "macro_library", "types", "animation", "behaviour", "state_machine", "material"] = UNSET,
     ) -> Any:
         """Writes a new graph asset and opens it.
 
@@ -5712,6 +5740,155 @@ class GraphTools:
         Returns: one entry per node the instance ran, oldest first.
         """
         return self._client.call("graph.trace", pack(("entity", entity), ("component", component)))
+
+class MaterialTools:
+    """The ``material.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def add_node(
+        self,
+        key: str,
+        *,
+        graph: str = UNSET,
+        pos: list[float] = UNSET,
+        settings: Any = UNSET,
+    ) -> Any:
+        """Places a node in a material graph (`*.matgraph.ron`).
+
+        The key is a material node's, with or without its `material.` prefix:
+        `TextureSample`, `Noise`, `Panner`, `Fresnel`, `ScalarParameter`... `graph.catalog`
+        on a material graph lists them all.
+
+        Calls ``material.add_node``. Needs ``edit``.
+
+        Args:
+            key: The node, such as `Noise`
+            graph: The graph to work on; the open one when left out
+            pos: Where on the canvas, as [x, y]
+            settings: Settings the node starts with, such as a parameter's `name` and
+                `default`
+
+        Returns: the new node's id.
+        """
+        return self._client.call(
+            "material.add_node",
+            pack(
+                ("graph", graph),
+                ("key", key),
+                ("pos", pos),
+                ("settings", settings),
+            ),
+        )
+
+    def connect(
+        self,
+        a: dict[str, Any],
+        b: dict[str, Any],
+        *,
+        graph: str = UNSET,
+        section: str = UNSET,
+    ) -> Any:
+        """Wires an output of one material node to an input of another, in either order.
+
+        Any width wires to any: a scalar is widened and a vector keeps its leading
+        components. An input holds one wire, so wiring replaces its.
+
+        Calls ``material.connect``. Needs ``edit``.
+
+        Args:
+            a: One pin
+            b: The other
+            graph: The graph to work on; the open one when left out
+            section: `event:<name>`, `function:<name>` or `macro:<name>`; the first event
+                graph when left out
+
+        Returns: the wire that was made.
+        """
+        return self._client.call(
+            "material.connect",
+            pack(
+                ("graph", graph),
+                ("section", section),
+                ("a", a),
+                ("b", b),
+            ),
+        )
+
+    def compile(self, *, graph: str = UNSET, switches: Any = UNSET, wgsl: bool = UNSET) -> Any:
+        """Compiles a material graph to WGSL for both tiers, as the cook does.
+
+        Static switches take their defaults unless `switches` sets them. The answer says,
+        per tier, whether it compiled (and why not: the Downlevel tier's texture budget, a
+        node only the Full tier has), its domain, its parameters and textures, and the naga
+        instruction estimate.
+
+        Calls ``material.compile``. Needs ``read``.
+
+        Args:
+            graph: The graph to work on; the open one when left out
+            switches: Static switches by name, as {"name": true}
+            wgsl: Include the generated WGSL (the Full tier's)
+
+        Returns: per tier, `ok`, the error or the domain, parameters, textures and
+        instructions.
+        """
+        return self._client.call(
+            "material.compile",
+            pack(
+                ("graph", graph),
+                ("switches", switches),
+                ("wgsl", wgsl),
+            ),
+        )
+
+    def preview(
+        self,
+        *,
+        graph: str = UNSET,
+        mesh: Literal["sphere", "cube", "plane"] = UNSET,
+        node: int = UNSET,
+        pin: str = UNSET,
+        time: float = UNSET,
+        size: int = UNSET,
+        out: str = UNSET,
+    ) -> Any:
+        """Draws the material, or one node's value, on a sphere, cube or plane, and saves the
+        picture.
+
+        Drawn by the CPU reference evaluator under a fixed light, as the editor's preview
+        is: a node's value shows as grey (a scalar) or colour (a vector). The picture is
+        written to `out` (a PNG under the project) when given.
+
+        Calls ``material.preview``. Needs ``read``.
+
+        Args:
+            graph: The graph to work on; the open one when left out
+            mesh: What to draw it on; a sphere when left out
+            node: Show this node's value instead
+            pin: Its output; the first when left out
+            time: The game's time, in seconds
+            size: The picture's side, in pixels (64)
+            out: A PNG to write the picture to
+
+        Returns: the picture's size, how much of it the mesh covers and the mask cut, its
+        mean colour, and the file written.
+        """
+        return self._client.call(
+            "material.preview",
+            pack(
+                ("graph", graph),
+                ("mesh", mesh),
+                ("node", node),
+                ("pin", pin),
+                ("time", time),
+                ("size", size),
+                ("out", out),
+            ),
+        )
 
 class CharacterTools:
     """The ``character.*`` tools."""
@@ -7679,6 +7856,7 @@ class Tools:
         self.code = CodeTools(client)
         self.api = ApiTools(client)
         self.graph = GraphTools(client)
+        self.material = MaterialTools(client)
         self.character = CharacterTools(client)
         self.creator = CreatorTools(client)
         self.game = GameTools(client)

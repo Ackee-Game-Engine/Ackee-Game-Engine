@@ -114,6 +114,7 @@ pub const SECTIONS: &[&str] = &[
     "lens_flare",
     "vat_crowd",
     "impostor",
+    "procedural",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

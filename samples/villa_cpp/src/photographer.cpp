@@ -42,6 +42,13 @@ public:
         // And a third of a stop open as the shot moves into the villa's shadow.
         set_camera_exposure_compensation(entity(), 0.33f * travel);
         set_global("focus", static_cast<double>(focus));
+
+        // The graphics option (Phase 72f): P switches the pipeline between forward and
+        // deferred (`render_pipeline`, ADR 0069), where the machine can draw deferred.
+        if (key_pressed(ackee::Key::P) && graphics("render_pipeline_available_deferred") > 0.5f) {
+            const bool deferred = graphics("render_pipeline") > 0.5f;
+            set_graphics("render_pipeline", deferred ? 0.0f : 1.0f);
+        }
     }
 
 private:

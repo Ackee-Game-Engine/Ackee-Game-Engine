@@ -96,6 +96,15 @@ impl Behaviour for Photographer {
         // dial a camera operator turns rather than a change in the light.
         ctx.set_camera_exposure_compensation(entity, 0.33 * travel);
         ctx.set_global("focus", f64::from(focus));
+
+        // The graphics option (Phase 72f): P switches the pipeline the opaque scene is drawn
+        // with between forward and deferred (`render_pipeline`, ADR 0069), where the machine
+        // can draw deferred. A replay never presses it, so a recorded run draws what the
+        // project says.
+        if ctx.key_pressed(Key::P) && ctx.graphics("render_pipeline_available_deferred") > 0.5 {
+            let deferred = ctx.graphics("render_pipeline") > 0.5;
+            ctx.set_graphics("render_pipeline", if deferred { 0.0 } else { 1.0 });
+        }
     }
 }
 

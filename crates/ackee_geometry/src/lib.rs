@@ -39,6 +39,7 @@
 
 pub mod blockout;
 pub mod dag;
+pub mod displace;
 pub mod exact;
 pub mod format;
 pub mod micromap;

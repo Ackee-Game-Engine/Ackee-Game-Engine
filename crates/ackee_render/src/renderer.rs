@@ -4947,6 +4947,8 @@ impl Renderer {
         // is easy to miss: every other axis here narrows to a feature the device was given.
         caps.gpu_driven &= RenderCaps::gpu_driven_limits(&device.limits());
         caps.mesh_shaders &= caps.gpu_driven;
+        caps.wide_atomics &=
+            caps.gpu_driven && device_features.contains(RenderCaps::WIDE_ATOMIC_FEATURES);
         // DLSS as the adapter allows it, narrowed to what the device was created with: the
         // questions `detect` asked of the adapter, then, on Vulkan, whether the instance and
         // device carry NGX's extensions (`dlss_device`).
@@ -5270,10 +5272,17 @@ impl Renderer {
                     label: Some("ackee virtual software shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+                let wide_module = shaders.virtual_software_wide.as_ref().map(|source| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual software wide shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+                });
                 VirtualSoftware::new(
                     &device,
                     &SoftwareShaders {
                         module: &module,
+                        wide_module: wide_module.as_ref(),
                         visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
                         depth_format: DEPTH_FORMAT,
                     },
@@ -6221,6 +6230,7 @@ fn tier_caps(detected: RenderCaps, tier: Tier) -> Result<RenderCaps, String> {
             bindless_materials: false,
             gpu_driven: false,
             mesh_shaders: false,
+            wide_atomics: false,
             dlss: false,
             ray_reconstruction: false,
             mega_geometry: false,
@@ -7608,10 +7618,18 @@ impl RenderFrame {
                     label: Some("ackee virtual software shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+            let wide_module = shaders.virtual_software_wide.as_ref().map(|source| {
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual software wide shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+            });
             software.rebuild_pipelines(
                 &self.device,
                 &SoftwareShaders {
                     module: &module,
+                    wide_module: wide_module.as_ref(),
                     visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
                     depth_format: DEPTH_FORMAT,
                 },
@@ -15190,6 +15208,26 @@ impl Renderer {
             meshlets.set_mesh_row_width(&frame.device, width);
         }
     }
+
+    /// Which atomics virtual geometry's compute rasterizer writes a pixel with (Phase 86e):
+    /// one 64-bit word where the device has them ([`crate::RenderCaps::wide_atomics`]), or the
+    /// two 32-bit passes whatever it has. Both draw the same pixels; this is for measuring
+    /// them against each other and for the tests that hold them to it.
+    pub fn set_virtual_software_atomics(&mut self, atomics: crate::SoftwareAtomics) {
+        if let Some(software) = self.frame.sync_mut().virtual_software.as_mut() {
+            software.set_atomics(atomics);
+        }
+    }
+
+    /// Whether the compute rasterizer's next frame writes 64-bit words: the device has them
+    /// and nothing asked for the two passes.
+    pub fn virtual_software_is_wide(&self) -> bool {
+        self.frame
+            .sync()
+            .virtual_software
+            .as_ref()
+            .is_some_and(VirtualSoftware::is_wide)
+    }
 }
 
 impl RenderFrame {
@@ -22239,8 +22277,15 @@ async fn request_device(
         | RenderCaps::RAY_QUERY_FEATURES
         | RenderCaps::BINDLESS_FEATURES
         | RenderCaps::MESH_SHADER_FEATURES
+        // Virtual geometry's compute rasterizer in one pass (Phase 86e).
+        | RenderCaps::WIDE_ATOMIC_FEATURES
         | wgpu::Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS;
     let features = adapter.features() & wanted;
+    // Both halves of the 64-bit atomics or neither, as the ray-query pair below.
+    let features = match features.contains(RenderCaps::WIDE_ATOMIC_FEATURES) {
+        true => features,
+        false => features - RenderCaps::WIDE_ATOMIC_FEATURES,
+    };
     // Ray queries and bindless materials go together: the geometry arena is what a BLAS is
     // built from and the material table is what a hit reads, so half of the pair is no use.
     // Asking for neither on an adapter that has only one keeps the device as it was.
@@ -22945,6 +22990,8 @@ struct BuiltShaders {
     /// Its raster through mesh shaders, built only where the device has them.
     virtual_mesh: Option<String>,
     virtual_software: Option<String>,
+    /// The same with `SOFTWARE_WIDE`, where the device has 64-bit atomics (Phase 86e).
+    virtual_software_wide: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
     /// Whether the forward shaders have the entry points that force the depth test first
@@ -23197,6 +23244,14 @@ impl BuiltShaders {
             virtual_software: caps
                 .gpu_driven
                 .then(|| sources.build("virtual_software.wgsl", defines))
+                .transpose()?,
+            virtual_software_wide: (caps.gpu_driven && caps.wide_atomics)
+                .then(|| {
+                    sources.build(
+                        "virtual_software.wgsl",
+                        &with_defines(defines, &["SOFTWARE_WIDE"]),
+                    )
+                })
                 .transpose()?,
             packed_depth,
             early_feedback: define_list.contains(&"EARLY_FEEDBACK"),

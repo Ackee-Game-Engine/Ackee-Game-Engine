@@ -216,6 +216,7 @@ pub use virtual_geometry::{
     MAX_VIRTUAL_MATERIALS, PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh,
     VirtualRasterPath, VirtualSettings,
 };
+pub use virtual_software::SoftwareAtomics;
 pub use visibility::Visibility;
 pub use wind_volume::{WIND_VOLUME_CELLS, WIND_VOLUME_SPACING, WindVolumeFrame};
 

@@ -972,3 +972,116 @@ fn the_wind_leans_a_model_into_the_frame_and_it_is_drawn() {
     }
 }
 
+/// The compute rasterizer in one pass of 64-bit atomics (Phase 86e) draws exactly the pixels
+/// its two 32-bit passes draw: one word holds the depth's complement above the id's, so
+/// `atomicMax` keeps the nearest depth and, on a tie, the lower id, which is the rule the two
+/// passes keep. Byte for byte, on every raster the camera's other bins can take, and both a
+/// fraction of a level from the hardware drawing the small bin itself.
+#[test]
+fn the_one_pass_compute_rasterizer_draws_what_the_two_passes_draw() {
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    if !renderer.caps().wide_atomics {
+        eprintln!("skipping: the device has no 64-bit atomics");
+        return;
+    }
+    // A field of spheres far enough off that most of their clusters are a few pixels across.
+    let mut mesh = Mesh::default();
+    let ball = {
+        let mut ball = Mesh::default();
+        let (rings, segments) = (32u32, 48u32);
+        for ring in 0..=rings {
+            let phi = ring as f32 / rings as f32 * std::f32::consts::PI;
+            for segment in 0..segments {
+                let theta = segment as f32 / segments as f32 * std::f32::consts::TAU;
+                let n = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+                ball.vertices.push(Vertex {
+                    position: (n * 0.5).to_array(),
+                    normal: n.to_array(),
+                    uv: [segment as f32 / segments as f32, ring as f32 / rings as f32],
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                    uv1: [0.0, 0.0],
+                });
+            }
+        }
+        for ring in 0..rings {
+            for segment in 0..segments {
+                let next = (segment + 1) % segments;
+                let (a, b) = (ring * segments + segment, ring * segments + next);
+                let (c, d) = (
+                    (ring + 1) * segments + segment,
+                    (ring + 1) * segments + next,
+                );
+                ball.indices.extend_from_slice(&[a, c, d, a, d, b]);
+            }
+        }
+        ball
+    };
+    place(&mut mesh, &ball, Quat::IDENTITY, Vec3::ZERO);
+    let material = renderer.create_material(MaterialDesc {
+        base_color: [0.7, 0.68, 0.62, 1.0],
+        ..Default::default()
+    });
+    let asset = upload(
+        &mut renderer,
+        "small_clusters",
+        &[Part { mesh, material: 0 }],
+        Vec::new(),
+        None,
+    );
+    let mut models = Vec::new();
+    for x in 0..8 {
+        for z in 0..6 {
+            models.push((
+                Transform::from_xyz(x as f32 * 1.4 - 4.9, 0.0, -(z as f32) * 1.6),
+                Model::Virtual(asset, material),
+            ));
+        }
+    }
+    let world = scene(
+        &models,
+        Vec3::new(0.0, 1.5, 6.0),
+        Vec3::new(0.0, 0.0, -4.0),
+        false,
+    );
+    let draw = |renderer: &mut Renderer, software: bool, atomics| {
+        renderer.set_virtual_software_atomics(atomics);
+        renderer.set_virtual_geometry(VirtualSettings {
+            software_raster: software,
+            ..renderer.virtual_geometry_settings()
+        });
+        settle(renderer, &world)
+    };
+    for raster in rasters(&renderer) {
+        set_raster(&mut renderer, raster);
+        let wide = draw(&mut renderer, true, ackee_render::SoftwareAtomics::Auto);
+        assert!(
+            renderer.virtual_software_is_wide(),
+            "the one pass was not taken"
+        );
+        let small = renderer.stats().vg_clusters_software;
+        assert!(
+            small > 100,
+            "{raster:?}: only {small} clusters went to the compute rasterizer"
+        );
+        let narrow = draw(&mut renderer, true, ackee_render::SoftwareAtomics::Narrow);
+        assert!(!renderer.virtual_software_is_wide());
+        let hardware = draw(&mut renderer, false, ackee_render::SoftwareAtomics::Auto);
+        save(&format!("software_wide_{raster:?}"), &wide);
+        save(&format!("software_narrow_{raster:?}"), &narrow);
+        save(&format!("software_hardware_{raster:?}"), &hardware);
+        assert!(
+            wide.rgba8 == narrow.rgba8,
+            "{raster:?}: the one-pass compute rasterizer's frame is not the two passes' ({:.4} \
+             levels apart)",
+            compare(&wide, &narrow, 0).0
+        );
+        let (mean, _) = compare(&wide, &hardware, 24);
+        assert!(
+            mean < 1.0,
+            "{raster:?}: the compute rasterizer and the hardware one differ by {mean:.3} levels"
+        );
+    }
+}

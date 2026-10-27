@@ -2184,6 +2184,33 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(asset, label = "Wrinkle map")]
     pub wrinkle_map: Option<String>,
+    /// A material graph (`*.matgraph.ron`, Phase 74) or another material file
+    /// (`*.material.ron`) this material is an instance of. With a parent, the template and
+    /// its maps and factors above are not read: the graph says what the surface is, and
+    /// `parameters` override its parameters -- and the parent's overrides, through any depth
+    /// of parents. The flags above (`double_sided`, `cast_shadows`, `weather`, `porosity`,
+    /// `sway`, `view_model`, `toon`) still apply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Parent material")]
+    pub parent: Option<String>,
+    /// Values for the graph's parameters, by name: a scalar, a vector, a texture file or a
+    /// static switch. Only read where `parent` is set.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[reflect(skip)]
+    pub parameters: BTreeMap<String, GraphParameter>,
+}
+
+/// A material instance's value for one of its graph's parameters (Phase 74c).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GraphParameter {
+    /// A scalar parameter's value.
+    Scalar(f32),
+    /// A vector parameter's (a colour is linear RGBA).
+    Vector([f32; 4]),
+    /// A texture parameter's file, relative to the asset root.
+    Texture(String),
+    /// A static switch, which picks a branch when the material is cooked.
+    Switch(bool),
 }
 
 /// How many wrinkle maps one skin material blends: the rows of a single wrinkle texture.
@@ -2698,6 +2725,8 @@ impl Default for MaterialDesc {
             region_map: None,
             micro_map: None,
             wrinkle_map: None,
+            parent: None,
+            parameters: BTreeMap::new(),
         }
     }
 }

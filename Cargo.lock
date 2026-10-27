@@ -387,6 +387,7 @@ dependencies = [
  "ackee_geometry",
  "ackee_gpu_jobs",
  "ackee_graph",
+ "ackee_material",
  "ackee_nav",
  "ackee_net",
  "ackee_physics",
@@ -500,6 +501,20 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "ackee_material"
+version = "0.1.0"
+dependencies = [
+ "ackee_graph",
+ "ackee_scene",
+ "bytemuck",
+ "naga",
+ "pollster",
+ "ron",
+ "serde",
+ "wgpu",
 ]
 
 [[package]]
@@ -660,6 +675,7 @@ dependencies = [
  "ackee_core",
  "ackee_ecs",
  "ackee_geometry",
+ "ackee_material",
  "ackee_report",
  "ackee_scene",
  "ackee_terrain",
@@ -1986,6 +2002,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.5",
+]
+
+[[package]]
+name = "dissolve_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]
@@ -4629,6 +4652,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "panning_water_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
 ]
 
 [[package]]

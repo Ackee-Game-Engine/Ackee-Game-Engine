@@ -13851,6 +13851,34 @@ impl Renderer {
             .chain(discs)
             .filter(|light| !light.is_dark())
             .collect();
+        // Light from effects (Phase 76e): the nearest of every lit emitter's particles, within
+        // the particle light budget, as point lights through the same clusters.
+        let lit_emitters = world
+            .query_ref::<(
+                Entity,
+                &crate::particles::ParticleEmitter,
+                &crate::particles::ParticleLights,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .map(|(_, emitter, lights)| (emitter, lights));
+        let eye = camera.as_ref().map_or(Vec3::ZERO, |(t, _)| t.translation);
+        local_lights.extend(
+            crate::particles::particle_lights(
+                lit_emitters,
+                eye,
+                crate::particles::PARTICLE_LIGHT_BUDGET,
+            )
+            .into_iter()
+            .map(|l| LocalLight {
+                kind: LightKind::Point,
+                position: l.position,
+                color: l.color,
+                intensity: l.intensity / (4.0 * std::f32::consts::PI),
+                range: l.range,
+                ..Default::default()
+            })
+            .filter(|light| !light.is_dark()),
+        );
         let aspect = render_size.0 as f32 / render_size.1 as f32;
         let camera_2d = world
             .query_ref::<(

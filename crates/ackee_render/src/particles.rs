@@ -188,6 +188,9 @@ pub struct ParticleEmitter {
     /// The entity and the index among its emitters a frame's copy was made from, so that a
     /// depth hit the GPU read back finds its way home (Phase 41c).
     pub(crate) owner: Option<(ackee_ecs::Entity, u32)>,
+    /// Every particle is stepped on the CPU, whatever the description says: an effect's CPU
+    /// update module moves them, so they cannot be placed in closed form (Phase 76b).
+    pub scripted: bool,
 }
 
 impl Component for ParticleEmitter {}
@@ -224,6 +227,7 @@ impl ParticleEmitter {
             desc,
             next_id: 0,
             owner: None,
+            scripted: false,
         }
     }
 
@@ -266,6 +270,7 @@ impl ParticleEmitter {
             trail_texture: self.trail_texture,
             next_id: self.next_id,
             owner: self.owner,
+            scripted: self.scripted,
         }
     }
 
@@ -297,10 +302,15 @@ impl ParticleEmitter {
     /// Emits `count` particles at once at `position`, each also going `velocity`: a
     /// sub-emitter fired.
     pub fn emit_at(&mut self, position: Vec3, velocity: Vec3, count: u32) {
-        let at = Transform::from_translation(position);
+        self.emit_from(&Transform::from_translation(position), velocity, count);
+    }
+
+    /// Emits `count` particles at once from `at` (its rotation turns the emitter's direction),
+    /// each also going `velocity`: a data channel's event (Phase 76d), or a sub-emitter fired.
+    pub fn emit_from(&mut self, at: &Transform, velocity: Vec3, count: u32) {
         let room = (self.desc.max_particles as usize).saturating_sub(self.particles.len());
         for _ in 0..(count as usize).min(room) {
-            let mut particle = self.spawn(&at);
+            let mut particle = self.spawn(at);
             particle.velocity += velocity;
             if let Some((_, v)) = particle.stepped.as_mut() {
                 *v += velocity;
@@ -709,7 +719,7 @@ impl ParticleEmitter {
             age: 0.0,
             lifetime,
             rotation,
-            stepped: is_stepped(&self.desc).then_some((position, velocity)),
+            stepped: (self.scripted || is_stepped(&self.desc)).then_some((position, velocity)),
             from: position,
             stuck: false,
             id,
@@ -935,6 +945,90 @@ fn respond(
     }
     particle.from = at;
     (at, velocity)
+}
+
+/// Light from an emitter's particles (Phase 76e): point lights through the clustered lights,
+/// at most `max_lights` of the emitter's particles at once, each coloured by its particle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleLights {
+    /// Linear RGB, times the particle's colour.
+    pub color: [f32; 3],
+    /// Lumens of one particle at full alpha.
+    pub intensity: f32,
+    /// Metres the light reaches.
+    pub range: f32,
+    pub max_lights: u32,
+    /// Scale each light by its particle's alpha.
+    pub fade_with_alpha: bool,
+}
+
+impl Component for ParticleLights {}
+
+/// The most particle lights a frame gives the clustered lights, across every emitter: the
+/// nearest to the camera are kept.
+pub const PARTICLE_LIGHT_BUDGET: usize = 64;
+
+/// One particle's light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleLight {
+    pub position: Vec3,
+    /// Linear RGB.
+    pub color: [f32; 3],
+    /// Lumens.
+    pub intensity: f32,
+    pub range: f32,
+}
+
+/// An emitter's lights: `max_lights` of its live particles spread evenly through them in birth
+/// order (so a steady fire keeps lights across its whole column rather than only its newest
+/// embers), each at the particle with its colour and alpha.
+pub fn emitter_lights(emitter: &ParticleEmitter, lights: &ParticleLights) -> Vec<ParticleLight> {
+    let live = emitter.particles.len();
+    let take = (lights.max_lights as usize).min(live);
+    if take == 0 || lights.intensity <= 0.0 {
+        return Vec::new();
+    }
+    let instances: Vec<ParticleInstance> = emitter.instances().collect();
+    (0..take)
+        .map(|k| {
+            let index = k * live / take;
+            let instance = &instances[index];
+            let [r, g, b, a] = instance.color;
+            let fade = if lights.fade_with_alpha {
+                a.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            ParticleLight {
+                position: Vec3::from(instance.center),
+                color: [
+                    lights.color[0] * r.max(0.0),
+                    lights.color[1] * g.max(0.0),
+                    lights.color[2] * b.max(0.0),
+                ],
+                intensity: lights.intensity * fade,
+                range: lights.range,
+            }
+        })
+        .filter(|l| l.intensity > 0.0)
+        .collect()
+}
+
+/// Every lit emitter's lights, the nearest `budget` to `camera` kept (ties by the order they
+/// were found, which is entity order).
+pub fn particle_lights<'a>(
+    emitters: impl Iterator<Item = (&'a ParticleEmitter, &'a ParticleLights)>,
+    camera: Vec3,
+    budget: usize,
+) -> Vec<ParticleLight> {
+    let mut all: Vec<(f32, usize, ParticleLight)> = emitters
+        .flat_map(|(emitter, lights)| emitter_lights(emitter, lights))
+        .enumerate()
+        .map(|(i, l)| (l.position.distance_squared(camera), i, l))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    all.truncate(budget);
+    all.into_iter().map(|(.., l)| l).collect()
 }
 
 /// Depth hits the compute pass records in a frame at most; more wait for a later frame, where

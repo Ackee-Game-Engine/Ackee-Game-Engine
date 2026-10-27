@@ -78,6 +78,10 @@ pub struct WindowConfig {
     /// The monitor it opens on, as a place in the platform's list (`[window] monitor`); `None`
     /// is wherever the platform puts a new window. A monitor that is not there is `None`.
     pub monitor: Option<u32>,
+    /// `[render] pipeline` (ADR 0069): `forward` or `deferred`, the project's choice, which a
+    /// camera and the `render_pipeline` graphics setting go over. `None` is forward. Every
+    /// renderer an app makes takes it, headless and windowed alike.
+    pub render_pipeline: Option<String>,
 }
 
 /// The window's dynamic resolution: the GPU time a frame may take and the render scales
@@ -117,6 +121,7 @@ impl Default for WindowConfig {
             pipelined_rendering: true,
             mode: WindowMode::Windowed,
             monitor: None,
+            render_pipeline: None,
         }
     }
 }

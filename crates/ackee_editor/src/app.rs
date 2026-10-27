@@ -80,11 +80,15 @@ pub enum Tab {
     UiDesigner,
     /// Point-graph volumes: their graphs on a canvas, live regeneration, hand edits (Phase 79c).
     Procedural,
+    /// Making, changing and packaging a first game, step by step with the book (Phase 91c).
+    GettingStarted,
+    /// The starter templates to make a game from, and the engine's samples (Phase 91c).
+    Samples,
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 31] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -114,6 +118,8 @@ impl Tab {
         Self::Animation,
         Self::UiDesigner,
         Self::Procedural,
+        Self::GettingStarted,
+        Self::Samples,
     ];
 
     pub fn title(self) -> &'static str {
@@ -150,6 +156,8 @@ impl Tab {
             Self::LevelDesign => "Level Design",
             Self::UiDesigner => "UI Designer",
             Self::Procedural => "Procedural",
+            Self::GettingStarted => "Getting Started",
+            Self::Samples => "Templates & Samples",
         }
     }
 }
@@ -507,6 +515,8 @@ pub struct UiState {
     pub asset: crate::asset::AssetPanel,
     /// The Library tab's searches, results and downloads.
     pub library: crate::library::LibraryPanel,
+    /// The Templates & Samples panel (Phase 91c).
+    pub help: crate::help::HelpPanel,
     /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
     pub sky: crate::sky::SkyPanel,
     pub hierarchy_filter: String,
@@ -776,6 +786,7 @@ impl EditorApp {
                 asset_selection: None,
                 asset: Default::default(),
                 library: Default::default(),
+                help: Default::default(),
                 sky: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
@@ -2493,6 +2504,23 @@ impl EditorApp {
         });
         crate::extension_ui::tools_menu(ui, &mut self.editor);
         ui.menu_button("Help", |ui| {
+            // Phase 91c: the first steps, the templates and the book.
+            if ui.button("Getting Started").clicked() {
+                self.show_tab(Tab::GettingStarted);
+            }
+            if ui.button("Templates & Samples").clicked() {
+                self.show_tab(Tab::Samples);
+            }
+            if ui.button("The Ackee Book").clicked() {
+                crate::help::open(
+                    ui.ctx(),
+                    crate::help::BookLink {
+                        page: "introduction.md",
+                        anchor: "",
+                    },
+                );
+            }
+            ui.separator();
             if ui.button("About Ackee Editor").clicked() {
                 self.ui.dialog = Some(Dialog::About);
             }
@@ -3519,6 +3547,27 @@ impl TabViewer for Panels<'_> {
             Tab::FindInGraphs => crate::graph_find::show(ui, self.editor, self.ui),
             Tab::Extension(index) => crate::extension_ui::panel(ui, self.editor, *index),
             Tab::Procedural => crate::procedural::panel(ui, self.editor, self.ui),
+            Tab::GettingStarted => crate::help::getting_started(ui, self.editor, self.ui),
+            Tab::Samples => crate::help::templates_and_samples(ui, self.editor, self.ui),
+        }
+    }
+
+    /// Every panel's tab says what it is for and opens its page in the book (Phase 91c).
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        if let Some(hover) = crate::help::tab_hover(*tab) {
+            response.clone().on_hover_text(hover);
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
+        if let Some(topic) = crate::help::tab_topic(*tab)
+            && ui
+                .button(format!("{} in the Book", tab.title()))
+                .on_hover_text(topic.summary)
+                .clicked()
+        {
+            crate::help::open(ui.ctx(), topic.link);
+            ui.close();
         }
     }
 

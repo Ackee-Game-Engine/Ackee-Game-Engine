@@ -5,6 +5,7 @@ shadow cascades [record shadows] reads (visible meshlets, posed geometry) writes
 coloured shadows [record gi and fog] reads () writes (coloured shadows)
 particle simulation [record gi and fog] reads () writes (particle instances)
 forward pass [record forward] reads (cascade shadow maps, spot and point shadow maps, light clusters, posed geometry, coloured shadows, particle instances, visible meshlets) writes (hdr scene, ackee depth)
+water spectrum [record forward] reads (hdr scene) writes (hdr scene)
 water [record forward] reads (hdr scene, ackee depth) writes (hdr scene)
 post-processing [record output] reads (hdr scene) writes (output)
 ui [record ui] reads () writes (output)

@@ -44,8 +44,10 @@
 //! [`capture::ReplayServices`] answers the same calls from it, with no store, and says where a
 //! run asked something else. A session captured against Steam replays in CI byte for byte.
 
+pub mod anti_cheat;
 pub mod capture;
 pub mod controllers;
+pub mod eos;
 pub mod steam;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -170,6 +170,7 @@ pub(super) fn send_commands(world: &mut World, session: &mut ServerSession) {
         };
         for command in &commands {
             let bytes = encode(id, command);
+            session.record_reliable(Channel::ReliableOrdered, &bytes);
             for &peer in &clients {
                 if !session.snapshots.is_relevant(peer, id) {
                     continue;

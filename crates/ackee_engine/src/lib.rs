@@ -40,6 +40,7 @@ pub mod dev_console;
 mod display;
 #[cfg(windows)]
 mod display_windows;
+pub mod effects;
 pub mod engine_components;
 pub mod env_query;
 mod error;
@@ -148,6 +149,7 @@ pub const AUDIO_DEVICES: bool = cfg!(feature = "audio-devices");
 
 pub use ackee_core as core;
 pub use ackee_ecs as ecs;
+pub use ackee_fx as fx;
 pub use ackee_graph as graph;
 pub use ackee_material as materials;
 pub use ackee_nav as nav;

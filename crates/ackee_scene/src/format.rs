@@ -1262,6 +1262,12 @@ pub struct EntityDesc {
     pub camera_2d: Option<Camera2dDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub particles: Option<ParticlesDesc>,
+    /// An effect (Phase 76): a `*.fx.ron` of emitters built from module stacks, or a
+    /// `*.particles.ron` read as the one-emitter effect it converts to. Its first emitter is
+    /// this entity's, seeded as `particles` would be; the others are children named
+    /// `<entity>/<emitter>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
     /// A ribbon left behind where the entity has been: a sword's swing, a car's lights
     /// (Phase 41e).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6463,6 +6469,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         sprite,
         camera_2d,
         particles,
+        effect,
         trail,
         property_animation,
         animator,

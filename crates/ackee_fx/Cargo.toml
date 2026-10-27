@@ -1,0 +1,31 @@
+[package]
+name = "ackee_fx"
+description = "Effect graphs (Phase 76): `*.fx.ron` emitters as spawn, update and render module stacks, custom modules written as graphs (CPU through the graph VM, GPU through the material compiler), smoke grids, data channels and the effects debugger's numbers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_curve.workspace = true
+ackee_gpu_jobs.workspace = true
+ackee_graph.workspace = true
+ackee_material.workspace = true
+ackee_scene.workspace = true
+bytemuck.workspace = true
+naga.workspace = true
+ron.workspace = true
+serde.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+ackee_core.workspace = true
+ackee_ecs.workspace = true
+ackee_asset.workspace = true
+ackee_render.workspace = true
+pollster.workspace = true
+
+[lints]
+workspace = true

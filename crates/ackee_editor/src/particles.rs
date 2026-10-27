@@ -47,11 +47,14 @@ pub struct ParticlePanel {
     /// The half-size of the world square the preview shows, grown to fit and never shrunk
     /// while the same emitter is open, so the picture does not breathe.
     pub extent: f32,
+    /// An effect (`*.fx.ron`, Phase 76) open in the tab in place of a particles file.
+    pub effect: Option<crate::effects::EffectPanel>,
 }
 
 impl ParticlePanel {
     pub fn is_dirty(&self) -> bool {
-        self.source.is_some() && self.desc != self.saved
+        (self.source.is_some() && self.desc != self.saved)
+            || self.effect.as_ref().is_some_and(|e| e.is_dirty())
     }
 
     fn start(&mut self, editor: &Editor, source: ParticleSource, desc: ParticlesDesc) {
@@ -62,6 +65,7 @@ impl ParticlePanel {
             desc,
             axis: self.axis,
             extent: 1.0,
+            effect: None,
         };
     }
 
@@ -69,6 +73,18 @@ impl ParticlePanel {
     pub fn open_file(&mut self, editor: &Editor, path: &Path) -> Result<(), String> {
         let path =
             ackee_project::normalize(path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        if path
+            .to_string_lossy()
+            .ends_with(ackee_engine::fx::EFFECT_EXTENSION)
+        {
+            let effect = crate::effects::EffectPanel::open(editor, &path)?;
+            *self = Self {
+                axis: self.axis,
+                effect: Some(effect),
+                ..Default::default()
+            };
+            return Ok(());
+        }
         let desc = editor.load_particles_file(&path)?;
         self.start(editor, ParticleSource::File(path), desc);
         Ok(())
@@ -105,6 +121,10 @@ impl ParticlePanel {
 }
 
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    if state.particles.effect.is_some() {
+        crate::effects::show(ui, editor, state);
+        return;
+    }
     let Some(source) = state.particles.source.clone() else {
         widgets::empty_state(
             ui,

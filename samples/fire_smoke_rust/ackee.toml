@@ -1,0 +1,9 @@
+[project]
+name = "fire_smoke_rust"
+language = "rust"
+
+[game]
+scene = "../fire_smoke_assets/level.ron"
+
+[window]
+title = "Ackee Fire and Smoke (Rust)"

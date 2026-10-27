@@ -1211,7 +1211,9 @@ pub(crate) fn open(editor: &mut Editor, state: &mut UiState, entry: AssetEntry) 
             None => state.error("select an entity to assign the texture to"),
         },
         AssetKind::Material => state.pending = Some(PendingAction::OpenMaterial(entry.path)),
-        AssetKind::Particles => state.pending = Some(PendingAction::OpenParticles(entry.path)),
+        AssetKind::Particles | AssetKind::Effect => {
+            state.pending = Some(PendingAction::OpenParticles(entry.path))
+        }
         AssetKind::Sequence => state.pending = Some(PendingAction::OpenSequence(entry.path)),
         _ => {}
     }
@@ -1232,7 +1234,7 @@ pub(crate) fn look(kind: AssetKind) -> (Icon, Color32) {
         AssetKind::Ragdoll => (Icon::Person, Color32::from_rgb(210, 160, 120)),
         AssetKind::Terrain => (Icon::Mountain, Color32::from_rgb(140, 190, 110)),
         AssetKind::Foliage => (Icon::Particles, Color32::from_rgb(110, 170, 90)),
-        AssetKind::Particles => (Icon::Spark, Color32::from_rgb(250, 190, 90)),
+        AssetKind::Particles | AssetKind::Effect => (Icon::Spark, Color32::from_rgb(250, 190, 90)),
         AssetKind::Sequence => (Icon::Play, Color32::from_rgb(150, 200, 250)),
         AssetKind::Texture => (Icon::Image, Color32::from_rgb(240, 150, 110)),
         AssetKind::Sound => (Icon::Sound, Color32::from_rgb(110, 210, 220)),

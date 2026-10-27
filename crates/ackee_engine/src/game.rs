@@ -229,6 +229,10 @@ pub mod labels {
     pub const VAT_CROWDS: &str = "vat crowds";
     /// Update, after the particles: particles hit the physics scene (Phase 41c).
     pub const PARTICLE_COLLISION: &str = "particle_collision";
+    /// Update, after the particles: effects' CPU modules run on the fixed step (Phase 76b).
+    pub const EFFECT_MODULES: &str = "effect modules";
+    /// Update, after the CPU modules: data channels burst their events (Phase 76d).
+    pub const EFFECT_CHANNELS: &str = "effect channels";
     /// Update, after the sockets: entity trails follow where their entities now are (Phase
     /// 41e).
     pub const TRAILS: &str = "trails";
@@ -1078,12 +1082,41 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // Effects' CPU modules (Phase 76b), after the update that aged and emitted the
+            // particles and before anything collides them: each emitter's modules see only that
+            // emitter, so the walk splits over threads.
+            parallel_system(
+                SystemAccess::new()
+                    .writes::<ParticleEmitter>()
+                    .writes::<crate::effects::CpuModules>()
+                    .resource::<Time>(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    let seconds = view.resource::<Time>().map_or(0.0, Time::delta_secs);
+                    crate::effects::update_cpu_modules(view, seconds);
+                },
+            )
+            .label(EFFECT_MODULES)
+            .after(ANIMATION),
+        )
+        .add_system(
+            Stage::Update,
+            // Data channels (Phase 76d): this frame's events burst from their pools.
+            system(|world: &mut World| {
+                let seconds = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+                crate::effects::drain_channels(world, seconds);
+            })
+            .label(EFFECT_CHANNELS)
+            .after(EFFECT_MODULES),
+        )
+        .add_system(
+            Stage::Update,
             // Exclusive: the physics is a resource the parallel particle walk cannot hold
             // (Phase 41c). After the update that moved the particles.
             // The renderer too: the depth hits it read back are applied first (Phase 41c).
             system(collide_particles)
                 .label(PARTICLE_COLLISION)
                 .after(ANIMATION)
+                .after(EFFECT_CHANNELS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -1522,7 +1555,7 @@ const SUB_EMITTER_DEPTH: u32 = 3;
 /// An emitter for `desc`, its texture loaded and its sub-emitters read from their
 /// `*.particles.ron` files (Phase 41c). A sub-emitter file that does not load is logged and
 /// left out.
-fn build_emitter(
+pub(crate) fn build_emitter(
     world: &mut World,
     asset_root: &Path,
     desc: ackee_scene::format::ParticlesDesc,
@@ -4069,6 +4102,13 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let seed = (u64::from(seed) << 32) | u64::from(entity.index());
         let emitter = build_emitter(world, asset_root, particles.clone(), seed, 0);
         let _ = world.insert(entity, emitter);
+    }
+    // An effect (Phase 76): seeded as `particles` above would be, so a converted emitter runs
+    // bit for bit as it did.
+    if let Some(effect) = &desc.effect {
+        let seed = world.resource::<SceneEnvironment>().map_or(1, |e| e.0.seed);
+        let seed = (u64::from(seed) << 32) | u64::from(entity.index());
+        crate::effects::attach_effect(world, entity, asset_root, effect, seed);
     }
     if let Some(animation) = &desc.property_animation {
         let path = asset_root.join(&animation.clip);

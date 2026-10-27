@@ -737,6 +737,9 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Particles => ron::from_str::<ackee_engine::scene::format::ParticlesDesc>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid particles: {e}"))),
+        AssetKind::Effect => ackee_engine::fx::EffectDesc::parse(text)
+            .map(drop)
+            .or_else(|e| refuse(format!("invalid effect: {e}"))),
         AssetKind::Sequence => ron::from_str::<ackee_engine::scene::format::SequenceDesc>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid sequence: {e}"))),

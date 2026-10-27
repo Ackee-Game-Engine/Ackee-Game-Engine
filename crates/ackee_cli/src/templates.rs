@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::paths::{forward_slashes, normalize};
+use ackee_project::starter::{MCP_CONFIG, RUST_CARGO};
 use ackee_project::{Language, is_identifier};
 
 /// Creates `<parent>/<name>` from the template for `language`.
@@ -89,38 +90,6 @@ fn manifest(name: &str, language: &str) -> String {
          [demo]\ncomponents = [\"Rotator\"]\n"
     )
 }
-
-/// What an assistant reads to find the project's MCP server. Claude Code picks this up
-/// from the project directory on its own; Claude Desktop and Cursor take the same
-/// `mcpServers` entry in their own configuration, with the project's path in place of `.`.
-const MCP_CONFIG: &str = r#"{
-  "mcpServers": {
-    "ackee": {
-      "command": "ackee",
-      "args": ["mcp", "."]
-    }
-  }
-}
-"#;
-
-const RUST_CARGO: &str = r#"[package]
-name = "{name}"
-version = "0.1.0"
-# Ackee gameplay modules require Rust edition 2024 or newer.
-edition = "2024"
-rust-version = "1.96"
-publish = false
-
-[lib]
-# rlib too, so `ackee package --static` can link the module into a player.
-crate-type = ["cdylib", "rlib"]
-
-[dependencies]
-ackee = { path = "{engine}/sdk/rust/ackee" }
-
-# A standalone workspace, so the project builds on its own.
-[workspace]
-"#;
 
 const RUST_LIB: &str = r#"//! {name}: an Ackee gameplay module.
 

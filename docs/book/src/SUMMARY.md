@@ -44,6 +44,7 @@
 - [The character creator](character-creator.md)
 - [Terrain](terrain.md)
 - [Procedural terrain](terrain-generation.md)
+- [Point graphs](point-graphs.md)
 - [Water](water.md)
 - [Navigation](navigation.md)
 - [Weather and time of day](weather.md)

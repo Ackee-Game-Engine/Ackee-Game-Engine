@@ -13,6 +13,7 @@ pub mod gameplay;
 pub mod graph;
 pub mod live;
 pub mod nav;
+pub mod pcg;
 pub mod pipeline;
 pub mod project;
 pub mod rooms;
@@ -48,6 +49,7 @@ pub fn add_all(
         .add(Box::new(scene::SceneTools::new(session.clone())))
         .add(Box::new(sky::SkyTools::new(session.clone())))
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
+        .add(Box::new(pcg::PcgTools::new(session.clone())))
         .add(Box::new(water::WaterTools::new(session.clone())))
         .add(Box::new(weather_map::WeatherMapTools::new(session.clone())))
         .add(Box::new(two_d::TilemapTools::new(session.clone())))
@@ -83,6 +85,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(scene::TOOLS)
         .chain(sky::TOOLS)
         .chain(terrain::TOOLS)
+        .chain(pcg::TOOLS)
         .chain(water::TOOLS)
         .chain(weather_map::TOOLS)
         .chain(two_d::TOOLS)

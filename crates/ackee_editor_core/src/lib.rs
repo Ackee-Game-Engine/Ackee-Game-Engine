@@ -44,6 +44,7 @@ pub mod pipeline;
 pub mod placement;
 pub mod prefab;
 pub mod prefab_edit;
+pub mod procedural;
 pub mod ragdoll;
 pub mod reference_view;
 pub mod rig_debugger;

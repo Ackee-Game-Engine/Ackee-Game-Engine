@@ -78,11 +78,13 @@ pub enum Tab {
     /// UI layouts (`*.ui.ron`) laid out as the game draws them, at resolutions and UI scales,
     /// in the pseudo-locale and with gamepad navigation (Phase 82b).
     UiDesigner,
+    /// Point-graph volumes: their graphs on a canvas, live regeneration, hand edits (Phase 79c).
+    Procedural,
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -111,6 +113,7 @@ impl Tab {
         Self::Pipeline,
         Self::Animation,
         Self::UiDesigner,
+        Self::Procedural,
     ];
 
     pub fn title(self) -> &'static str {
@@ -146,6 +149,7 @@ impl Tab {
             Self::Extension(_) => "Extension",
             Self::LevelDesign => "Level Design",
             Self::UiDesigner => "UI Designer",
+            Self::Procedural => "Procedural",
         }
     }
 }
@@ -443,6 +447,8 @@ pub struct UiState {
     pub ragdoll_panel: Option<(Entity, PathBuf, ackee_engine::ragdoll::RagdollAsset)>,
     /// The terrain panel's brush and forms; brushes paint in the viewport while it's on.
     pub terrain: crate::terrain::TerrainPanel,
+    /// The Procedural panel's open graph and selection (Phase 79c).
+    pub procedural: crate::procedural::ProceduralPanel,
     /// The Tiles panel's tool and palette; its tools paint in the viewport while it's on.
     pub tiles: crate::tiles::TilesPanel,
     /// The Level Design panel's tools (Phase 78); they paint and scatter in the viewport.
@@ -743,6 +749,7 @@ impl EditorApp {
                 ragdoll_preview: None,
                 ragdoll_panel: None,
                 terrain: Default::default(),
+                procedural: Default::default(),
                 tiles: Default::default(),
                 level_design: Default::default(),
                 ui_designer: Default::default(),
@@ -1268,6 +1275,8 @@ impl EditorApp {
             self.ui.content_listing = None;
         }
         self.poll_bake();
+        // Live point-graph volumes regenerate when their graph or box changes (Phase 79c).
+        crate::procedural::tick(&mut self.editor, &mut self.ui);
         if let Some(job) = &mut self.ui.build {
             for event in job.poll() {
                 match event {
@@ -3509,6 +3518,7 @@ impl TabViewer for Panels<'_> {
             Tab::Graph(id) => crate::graph::show(ui, self.editor, self.ui, *id),
             Tab::FindInGraphs => crate::graph_find::show(ui, self.editor, self.ui),
             Tab::Extension(index) => crate::extension_ui::panel(ui, self.editor, *index),
+            Tab::Procedural => crate::procedural::panel(ui, self.editor, self.ui),
         }
     }
 

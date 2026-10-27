@@ -261,6 +261,7 @@ pub mod labels {
     pub const ENGINE_REQUESTS: &str = "engine requests";
     /// Update: gives new scene entities their network ids.
     pub const NET_IDS: &str = "net ids";
+    pub const PROCEDURAL: &str = "procedural";
     /// Update: skeletal animation, sprite animation and particles.
     pub const ANIMATION: &str = "animation and particles";
     /// Update, after the animation: puts socketed children on their parents' joints.
@@ -970,6 +971,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(process_requests)
                 .label(ENGINE_REQUESTS)
                 .after(PRELOADS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
+            // Runtime procedural volumes make and drop their cells around the streaming sources
+            // (Phase 79d), within each one's budget: after the requests that spawn, so the
+            // sources stand where this frame put them.
+            system(crate::procedural::update_procedural)
+                .label(PROCEDURAL)
+                .after(ENGINE_REQUESTS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -3653,6 +3664,17 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             entity,
             crate::level_streaming::StreamingVolume::from_desc(volume),
         );
+    }
+    // A runtime point-graph volume (Phase 79d); a stored one's output is its children.
+    if let Some(procedural) = desc.procedural.as_ref().filter(|p| p.runtime) {
+        match crate::procedural::ProceduralVolume::load(procedural, asset_root) {
+            Ok(volume) => {
+                let _ = world.insert(entity, volume);
+            }
+            Err(error) => {
+                ackee_core::log::error!(%error, graph = %procedural.graph, "cannot read a procedural volume's graph");
+            }
+        }
     }
     // Rooms and portals, which the renderer culls with (ADR 0064).
     if let Some(room) = &desc.room {

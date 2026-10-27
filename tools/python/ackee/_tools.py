@@ -485,6 +485,69 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": True,
         "params": {"entity": True, "scatter": True, "text": False, "place_props": False, "keep_clear": False},
     },
+    "pcg.nodes": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {},
+    },
+    "pcg.create": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "starter": False, "seed": False, "cell": False},
+    },
+    "pcg.describe": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"path": True},
+    },
+    "pcg.add_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "op": True, "id": False, "inputs": False},
+    },
+    "pcg.set_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "id": True, "op": False, "inputs": False, "output": False},
+    },
+    "pcg.remove_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "id": True},
+    },
+    "pcg.run": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": True,
+        "params": {"path": True, "area": True, "seed": False, "ground": False, "device": False, "verify": False, "sample": False},
+    },
+    "pcg.add_volume": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"graph": True, "name": False, "position": False, "half_extents": False, "seed": False, "runtime": False, "live": False},
+    },
+    "pcg.regenerate": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": True,
+        "params": {"entity": True, "forget_edits": False},
+    },
     "water.create": {
         "permission": "edit",
         "requires": ["edit"],
@@ -2495,7 +2558,7 @@ class SceneTools:
     def set_section(
         self,
         entity: int,
-        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint"],
+        section: Literal["name", "mesh", "material", "camera", "directional_light", "point_light", "spot_light", "rect_light", "disc_light", "light_probes", "reflection_probe", "render_volume", "sky_atmosphere", "fog_volume", "decal", "terrain", "streaming_source", "rigid_body", "collider", "joint", "character_controller", "sprite", "camera_2d", "particles", "trail", "property_animation", "animator", "character", "socket", "hair", "cloth", "ragdoll", "replicated", "wind_zone", "nav_link", "nav_area", "reverb_zone", "streaming_volume", "blackboard", "behaviour", "perception", "perceivable", "vehicle", "water_body", "buoyancy", "swimmer", "weather_volume", "storm_cell", "wind_motor", "tags", "attributes", "smart_object", "state_machine", "abilities", "camera_rig", "pawn", "room", "portal", "tilemap", "physics_2d", "light_2d", "skeleton_2d", "world_canvas", "destructible", "soft_body", "lens_flare", "vat_crowd", "impostor", "blockout", "spline", "vertex_paint", "procedural"],
         *,
         value: Any = UNSET,
         merge: bool = UNSET,
@@ -3290,6 +3353,252 @@ class TerrainTools:
                 ("text", text),
                 ("place_props", place_props),
                 ("keep_clear", keep_clear),
+            ),
+        )
+
+class PcgTools:
+    """The ``pcg.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def nodes(self) -> Any:
+        """Lists every node a point graph can use, with its default settings.
+
+        A node's settings are written as a `*.pcg.ron` writes them, e.g. `Surface(radius:
+        4.0)`; `pcg.add_node` and `pcg.set_node` take them so.
+
+        Calls ``pcg.nodes``. Needs ``read``.
+
+        Returns: one entry per node kind: its name, what it does, its default settings, how
+        many inputs it reads and whether the GPU runs it.
+        """
+        return self._client.call("pcg.nodes", pack())
+
+    def create(
+        self,
+        path: str,
+        *,
+        starter: bool = UNSET,
+        seed: int = UNSET,
+        cell: float = UNSET,
+    ) -> Any:
+        """Writes a new point graph file, empty or with a starter scatter in it.
+
+        Calls ``pcg.create``. Needs ``edit``.
+
+        Args:
+            path: Where to write it, under the asset directory (`pcg/forest.pcg.ron`)
+            starter: Start with a ground scatter that spawns rocks (true by default)
+            seed: The graph's own seed
+            cell: Metres along a side of a cell (64 by default)
+
+        Returns: the graph as `pcg.describe` gives it.
+        """
+        return self._client.call(
+            "pcg.create",
+            pack(
+                ("path", path),
+                ("starter", starter),
+                ("seed", seed),
+                ("cell", cell),
+            ),
+        )
+
+    def describe(self, path: str) -> Any:
+        """Reads a point graph: its nodes, their settings and what each reads.
+
+        Calls ``pcg.describe``. Needs ``read``.
+
+        Args:
+            path: The graph, under the asset directory
+
+        Returns: the seed, the cell size, the output node and each node's id, kind,
+        settings, inputs and whether the GPU runs it, in an order where each comes after
+        what it reads.
+        """
+        return self._client.call("pcg.describe", pack(("path", path)))
+
+    def add_node(self, path: str, op: str, *, id: str = UNSET, inputs: list[str] = UNSET) -> Any:
+        """Adds a node to a point graph and writes the graph.
+
+        The graph is checked before it is written: an input that is not a node, too many or
+        too few inputs, or a cycle is refused and the file is unchanged.
+
+        Calls ``pcg.add_node``. Needs ``edit``.
+
+        Args:
+            path: The graph
+            op: Its settings as a graph file writes them: `Thin`, `Prune(radius: 2.0)`
+            id: Its id (one is made from its kind when not given)
+            inputs: The ids of the nodes it reads, in order
+
+        Returns: the new node's id and the graph as `pcg.describe` gives it.
+        """
+        return self._client.call(
+            "pcg.add_node",
+            pack(
+                ("path", path),
+                ("op", op),
+                ("id", id),
+                ("inputs", inputs),
+            ),
+        )
+
+    def set_node(
+        self,
+        path: str,
+        id: str,
+        *,
+        op: str = UNSET,
+        inputs: list[str] = UNSET,
+        output: bool = UNSET,
+    ) -> Any:
+        """Changes a node's settings or what it reads, and writes the graph.
+
+        Calls ``pcg.set_node``. Needs ``edit``.
+
+        Args:
+            path: The graph
+            id: The node's id
+            op: Its new settings
+            inputs: The ids of the nodes it reads, in order
+            output: Make it the graph's output (what a subgraph gives back)
+
+        Returns: the graph as `pcg.describe` gives it.
+        """
+        return self._client.call(
+            "pcg.set_node",
+            pack(
+                ("path", path),
+                ("id", id),
+                ("op", op),
+                ("inputs", inputs),
+                ("output", output),
+            ),
+        )
+
+    def remove_node(self, path: str, id: str) -> Any:
+        """Removes a node and every wire to it, and writes the graph.
+
+        Calls ``pcg.remove_node``. Needs ``edit``.
+
+        Args:
+            path: The graph
+            id: The node's id
+
+        Returns: the graph as `pcg.describe` gives it.
+        """
+        return self._client.call("pcg.remove_node", pack(("path", path), ("id", id)))
+
+    def run(
+        self,
+        path: str,
+        area: list[float],
+        *,
+        seed: int = UNSET,
+        ground: float = UNSET,
+        device: Literal["auto", "cpu", "gpu"] = UNSET,
+        verify: bool = UNSET,
+        sample: int = UNSET,
+    ) -> Any:
+        """Runs a point graph over an area and says what it places.
+
+        Over level ground at `ground` metres. The output's hash is the same on every machine
+        for a graph and seed; `verify` runs it on the GPU and the CPU and fails on any byte
+        of difference.
+
+        Calls ``pcg.run``. Needs ``read``; streams progress and can be cancelled.
+
+        Args:
+            path: The graph
+            area: World metres as [min x, min z, max x, max z]
+            seed: The run's seed (the graph's own by default)
+            ground: The ground's height in metres
+            device: Where the point-wise nodes run
+            verify: Run on both and compare
+            sample: How many instances to return (10 by default)
+
+        Returns: the cells, the instances placed of each prefab and mesh, the output's hash,
+        where it ran, the time, and the first `sample` instances.
+        """
+        return self._client.call(
+            "pcg.run",
+            pack(
+                ("path", path),
+                ("area", area),
+                ("seed", seed),
+                ("ground", ground),
+                ("device", device),
+                ("verify", verify),
+                ("sample", sample),
+            ),
+        )
+
+    def add_volume(
+        self,
+        graph: str,
+        *,
+        name: str = UNSET,
+        position: list[float] = UNSET,
+        half_extents: list[float] = UNSET,
+        seed: int = UNSET,
+        runtime: bool = UNSET,
+        live: bool = UNSET,
+    ) -> Any:
+        """Adds an entity that runs a point graph inside its box.
+
+        A stored volume's output is written as its children by `pcg.regenerate`; a `runtime`
+        one is generated by the game around its streaming sources.
+
+        Calls ``pcg.add_volume``. Needs ``edit``.
+
+        Args:
+            graph: The graph, under the asset directory
+            name: The entity's name
+            position: Its centre, as [x, y, z]
+            half_extents: Its box's half extents, as [x, y, z]
+            seed: Its own seed
+            runtime: Generated by the game at run time
+            live: Regenerated by the editor whenever it changes (true by default)
+
+        Returns: the new entity's scene id.
+        """
+        return self._client.call(
+            "pcg.add_volume",
+            pack(
+                ("graph", graph),
+                ("name", name),
+                ("position", position),
+                ("half_extents", half_extents),
+                ("seed", seed),
+                ("runtime", runtime),
+                ("live", live),
+            ),
+        )
+
+    def regenerate(self, entity: int, *, forget_edits: bool = UNSET) -> Any:
+        """Runs a volume's graph again and writes its output as its children.
+
+        Children moved or deleted by hand since the last generation are remembered in the
+        volume's `edits` and stay so; children without a key are kept.
+
+        Calls ``pcg.regenerate``. Needs ``edit``; streams progress and can be cancelled.
+
+        Args:
+            entity: The volume's scene id
+            forget_edits: Drop the hand edits first, putting back what the graph makes
+
+        Returns: the cells, the instances written, the hand edits kept, the edits whose
+        point the graph no longer makes, the time and the output's hash.
+        """
+        return self._client.call(
+            "pcg.regenerate",
+            pack(
+                ("entity", entity),
+                ("forget_edits", forget_edits),
             ),
         )
 
@@ -7069,6 +7378,7 @@ class Tools:
         self.scene = SceneTools(client)
         self.sky = SkyTools(client)
         self.terrain = TerrainTools(client)
+        self.pcg = PcgTools(client)
         self.water = WaterTools(client)
         self.weather = WeatherTools(client)
         self.tilemap = TilemapTools(client)
@@ -7098,4 +7408,4 @@ class Tools:
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui",)
+AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui",)

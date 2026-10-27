@@ -117,6 +117,7 @@ pub const SECTIONS: &[&str] = &[
     "blockout",
     "spline",
     "vertex_paint",
+    "procedural",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

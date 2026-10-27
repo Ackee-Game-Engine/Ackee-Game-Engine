@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/boulder.glb",
+        source_hash: "e96eaa6b77488dac",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

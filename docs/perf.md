@@ -262,6 +262,42 @@ streaming in — it is just as long once the walker has stopped and no tiles are
 not been tracked down; the Downlevel tier's reference backend is Vulkan, and GL is its fallback
 for machines without one.
 
+### Again, with Blender art (Phase 71d)
+
+Phase 71 dressed the island (`tools/blender_art/island`): the four splat layers wear 512-texel
+procedural albedo, normal and ORM maps where they had 128-texel colour noise; the palms are
+Blender palms with two coarser levels and an octahedral impostor past 160 m; a sea-grape bush
+layer is scattered from the grass's density map; and 88 rocks, nine cliffs, six pieces of
+driftwood, a jetty, a lighthouse and a ruin stand on the ground, the rocks and cliffs with two
+generated levels each. The commands are the ones above, through the release player and the
+sample's release module:
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p terrain_rust
+target/release/ackee_player --module target/release/terrain_rust.dll \
+    --scene samples/terrain_assets/level.ron --input samples/terrain_assets/input.ron \
+    --replay samples/terrain_assets/replays/walk.ron --mute --no-hot-reload \
+    --headless-size 1920x1080 --frames 720 --frame-times 120 --screenshot beach.png
+# The meadows: replays/inland.ron, --frames 4000 --frame-times 3600.
+```
+
+Measured 2026-10-26 on Windows 11 with the NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, one run each, **on a loaded machine**: four other agents were building the engine,
+and Windows reported the processor 58–79 % busy around the runs.
+
+| View | Mean | Median | 99th percentile | Worst |
+|---|---|---|---|---|
+| Beach (600 frames after 120) | 3.93 ms (255 fps) | 3.71 ms | 5.26 ms (190 fps) | 126.17 ms |
+| Meadows (400 frames after 3600) | 4.75 ms (211 fps) | 4.69 ms | 5.79 ms (173 fps) | 6.57 ms |
+
+**Still well inside the 16.6 ms (60 fps) target**, at about a third of it on the 99th percentile.
+It is three times the undressed island's 1.22 and 1.71 ms of 2026-09-16, which is not a fair
+comparison twice over: those were taken on a quiet machine forty phases ago, and the frame here
+pays for the bigger textures, the bushes, the denser palms' geometry and the hundred-odd dressing
+entities the main thread extracts each frame. The beach's one 126 ms frame is a single hitch,
+the worst of 600 and well clear of the 99th percentile; it was not tracked down (a shared CPU
+while the walk streams tiles and their foliage patches in is the likely cause). A quiet-machine run is what would split the CPU's share from the GPU's.
+
 ## Dynamic global illumination at 1080p (Phase 13)
 
 Target: dynamic GI costs at most 3 ms a frame at 1920×1080 on the reference RTX 4070.
@@ -458,6 +494,41 @@ Still inside the budget. The trace costs three times what it does in the showroo
 costs half: a ray in the market meets lit, textured geometry and runs the whole clustered light
 loop at the hit, where the showroom's rays mostly meet a mirror or a wall — the shading at a hit
 is what this pass spends its time on, not the traversal.
+
+### The night market with Blender art, reflections on (Phase 71e)
+
+Phase 71 rebuilt the market's stalls, lanterns, lamps, signs, cables and street in Blender
+(`tools/blender_art/market`), with the same 500 lights, the crowd of 5,000 and the probe volume
+baked again. The measurement above was taken again the same way, on a copy of the scene with
+`reflections: (mode: Auto, resolution: Half, distance: 60.0)` added to its environment, through
+the release player with `--frames 900 --frame-times 600` (and `--profile` for the passes, averaged
+over the frames after 540), on 2026-10-26 with the processor 67–74 % busy with four other builds.
+The scene now has the crowd of 5,000 in it, which the first measurement's did not.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Ray traced | 41.08 ms (24 fps) | 39.15 ms | 73.86 ms (14 fps) |
+| As the sample ships (no reflections) | 36.83 ms (27 fps) | 36.27 ms | 62.80 ms (16 fps) |
+
+| Pass | Reflections on | As it ships |
+|---|---|---|
+| ray-traced reflections | 1.157 ms | |
+| build acceleration structures | 0.101 ms | |
+| **the traced path** | **1.26 ms** | |
+| reflections (screen space, still run for the rays it skips) | 0.210 ms | |
+| forward pass | 10.92 ms | 10.84 ms |
+| depth and motion | 0.69 ms | 0.69 ms |
+| **GPU total** | **14.43 ms (69 fps)** | **12.78 ms (78 fps)** |
+
+**The traced path is 1.26 ms, still inside its 2.5 ms budget, and nearly twice the 0.67 ms of
+the primitives' market.** The build is as cheap as it was (0.10 ms: the lanterns and stall parts
+are instances of a few meshes); the trace costs twice as much because its rays now meet textured
+canvas, paper, timber and setts and run the clustered light loop through 500 lights at each hit,
+and because the half-resolution buffer is fuller: the awnings and the lanterns' paper fill the top
+of the frame where the old scene had sky. The frame is the crowd's, as Phase 67's section below
+says: the GPU's 12.8–14.4 ms is a third of a frame whose CPU side is the 5,000 agents' step, and
+with four builds sharing the processor the means sit 7 ms above that section's quiet-machine
+29.97 ms.
 
 ### What the probes saved
 
@@ -4613,3 +4684,23 @@ busy machine: mean 2.48 ms (403.6 fps), median 2.35 ms (426.0 fps), 99th percent
 (252.8 fps), worst 4.55 ms (219.9 fps). The longest CPU scopes a frame: `frame` 1.60 ms, `render`
 0.88 ms, `finish encoder` 0.75 ms, `scripts` 0.25 ms; GPU passes: forward 0.34 ms, meshlet cull
 0.12 ms, post-processing 0.11 ms, shadow cascades 0.05 ms.
+
+## Ackee Blaster with Blender sprites (Phase 71f)
+
+Blaster's sprites are rendered in Blender now (`tools/blender_art/blaster`): a 1280 × 720 nebula,
+eight-frame sheets of 128-texel frames for the asteroids and the pickup, the ship's four frames,
+a ten-frame fireball behind each explosion and a new smoke flipbook. The recorded session through
+the release player:
+
+```bash
+target/release/ackee_player --module target/release/blaster_rust.dll \
+    --scene samples/blaster_assets/level.ron --input samples/blaster_assets/input.ron \
+    --replay samples/blaster_assets/replays/play.ron --mute --no-hot-reload \
+    --headless-size 1920x1080 --frames 900 --frame-times 300 --screenshot blaster.png
+```
+
+Measured 2026-10-26, Vulkan, Full tier, one run, with the processor 68–74 % busy with four other
+builds: **1.33 ms (754 fps) at the mean**, 1.20 ms at the median, **3.14 ms (318 fps) at the 99th
+percentile**, 6.50 ms at the worst, over the 600 frames after 300. A 2D game of a few dozen
+sprites and particle emitters is nowhere near any budget; its sheets are 12.1 MiB of texture
+memory loose.

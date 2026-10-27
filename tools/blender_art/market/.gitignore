@@ -1,0 +1,3 @@
+# The Blender build writes the import sources here; tools/blender_art/market/build.py makes them
+# again in seconds, so only the imported models in samples/lights_assets are committed.
+export/

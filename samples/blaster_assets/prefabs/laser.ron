@@ -1,7 +1,16 @@
-// A laser bolt. Its HDR color (above 1) makes it glow through bloom.
+// A laser bolt. Its HDR color (above 1) makes it glow through bloom; the bolt is rendered white
+// in Blender (tools/blender_art/blaster), four frames of it pulsing, so the tint is its colour.
 (
     name: Some("Laser"),
-    sprite: Some((texture: Some("textures/laser.png"), size: (0.3, 1.2), color: (2.2, 0.6, 2.4, 1.0), layer: 4)),
+    sprite: Some((
+        texture: Some("textures/laser.png"),
+        size: (0.3, 1.2),
+        color: (2.2, 0.6, 2.4, 1.0),
+        layer: 4,
+        sheet: (4, 1),
+        animations: [(name: "Pulse", first: 0, last: 3, fps: 20.0)],
+        play: Some("Pulse"),
+    )),
     rigid_body: Some((kind: Kinematic)),
     collider: Some((shape: Ball(radius: 0.35), sensor: true)),
     // A short ribbon behind the bolt, the bolt's colour fading out (Phase 41).

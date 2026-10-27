@@ -1,9 +1,10 @@
-// Grass on the island's meadows: scattered from the density map, never stored.
+// Grass on the island's meadows: scattered from the density map, never stored. The tufts
+// are made in Blender (tools/blender_art/island/plants.py).
 (
     version: 1,
     lods: [
-        (mesh: "models/grass_tuft.gltf", distance: 30.0),
-        (mesh: "models/grass_tuft_far.gltf", distance: 60.0),
+        (mesh: "models/grass_tuft.glb", distance: 30.0),
+        (mesh: "models/grass_tuft_far.glb", distance: 60.0),
     ],
     density: 3.0,
     scale: (0.7, 1.35),

@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/grass_tuft.glb",
+        source_hash: "64fca4d098496f5d",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

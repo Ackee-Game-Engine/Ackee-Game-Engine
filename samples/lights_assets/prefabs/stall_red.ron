@@ -1,26 +1,20 @@
-// A market stall: a back wall, a counter with goods, corner posts and an awning. Its front faces
-// +Z; place it facing the aisle. Children are relative to the stall.
+// A market stall, modelled in Blender (tools/blender_art/market): a timber frame with a back of
+// boards and shelves, a counter, a striped red awning, crates, produce and a charcoal grill.
+// Its front faces +Z; place it facing the aisle. Children are relative to the stall. Nothing solid
+// at a shopper's height leaves |x| <= 2.5, -1.6 <= z <= 1.7, which the crowd keeps out of.
 (
     name: Some("Stall"),
     children: [
-        (name: Some("Back wall"), mesh: Some(Cube), transform: (translation: (0.0, 1.4, -1.4), scale: (5.0, 2.8, 0.2)),
-         material: Some((base_color: (0.34, 0.24, 0.16, 1.0), roughness: 0.9))),
-        (name: Some("Counter"), mesh: Some(Cube), transform: (translation: (0.0, 0.5, 1.0), scale: (4.4, 1.0, 0.8)),
-         material: Some((base_color: (0.45, 0.32, 0.2, 1.0), roughness: 0.8))),
-        (name: Some("Awning"), mesh: Some(Cube), transform: (translation: (0.0, 3.05, 0.1), rotation: (-8.0, 0.0, 0.0), scale: (5.4, 0.12, 3.6)),
-         material: Some((base_color: (0.62, 0.1, 0.08, 1.0), roughness: 0.85))),
-        (name: Some("Post"), mesh: Some(Cube), transform: (translation: (-2.4, 1.45, 1.6), scale: (0.14, 2.9, 0.14)),
-         material: Some((base_color: (0.25, 0.18, 0.12, 1.0), roughness: 0.9))),
-        (name: Some("Post"), mesh: Some(Cube), transform: (translation: (2.4, 1.45, 1.6), scale: (0.14, 2.9, 0.14)),
-         material: Some((base_color: (0.25, 0.18, 0.12, 1.0), roughness: 0.9))),
-        (name: Some("Goods"), mesh: Some(Sphere), transform: (translation: (-1.2, 1.2, 1.0), scale: (0.4, 0.4, 0.4)),
-         material: Some((base_color: (0.9, 0.45, 0.1, 1.0), roughness: 0.5))),
-        (name: Some("Goods"), mesh: Some(Sphere), transform: (translation: (-0.7, 1.15, 1.1), scale: (0.3, 0.3, 0.3)),
-         material: Some((base_color: (0.85, 0.75, 0.2, 1.0), roughness: 0.5))),
-        (name: Some("Goods"), mesh: Some(Cube), transform: (translation: (0.6, 1.2, 0.95), rotation: (0.0, 25.0, 0.0), scale: (0.6, 0.4, 0.4)),
-         material: Some((base_color: (0.7, 0.7, 0.72, 1.0), metallic: 1.0, roughness: 0.3))),
-        (name: Some("Goods"), mesh: Some(Sphere), transform: (translation: (1.5, 1.18, 1.05), scale: (0.36, 0.36, 0.36)),
-         material: Some((base_color: (0.3, 0.6, 0.15, 1.0), roughness: 0.6))),
+        (name: Some("Frame"), mesh: Some(Gltf("models/stall_frame.glb")),
+         material: Some((asset: Some("materials/stall_wood.material.ron")))),
+        (name: Some("Awning"), mesh: Some(Gltf("models/stall_awning.glb")),
+         material: Some((asset: Some("materials/awning_red.material.ron")))),
+        (name: Some("Crates"), mesh: Some(Gltf("models/crates.glb")),
+         material: Some((asset: Some("materials/pine.material.ron")))),
+        (name: Some("Produce"), mesh: Some(Gltf("models/produce.glb")),
+         material: Some((asset: Some("materials/produce.material.ron")))),
+        (name: Some("Grill"), mesh: Some(Gltf("models/grill.glb")),
+         material: Some((asset: Some("materials/lamp.material.ron")))),
         // A grill at the end of the counter (Phase 41): smoke from a flipbook, lit by the
         // lanterns and softened where it meets the awning, and embers that rise on the heat
         // and leave short trails.

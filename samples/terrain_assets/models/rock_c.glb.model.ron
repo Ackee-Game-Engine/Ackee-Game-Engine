@@ -1,0 +1,29 @@
+(
+    virtual: false,
+    lods: [
+        (
+            screen_size: 0.5,
+            imported: true,
+        ),
+        (
+            model: Some("models/rock_c_LOD1.glb"),
+            screen_size: 0.35355338,
+            imported: true,
+        ),
+        (
+            model: Some("models/rock_c_LOD2.glb"),
+            screen_size: 0.25,
+            imported: true,
+        ),
+    ],
+    import: Some((
+        source: "../../../tools/blender_art/island/export/rock_c.glb",
+        source_hash: "65fbcedfd29adc12",
+        preset: Some("island_prop"),
+        scale: 1.0,
+        lods: Some((
+            count: 2,
+            ratio: 0.5,
+        )),
+    )),
+)

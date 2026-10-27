@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/market/export/cables.glb",
+        source_hash: "4b61faa76f749db4",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

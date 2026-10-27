@@ -1,8 +1,10 @@
 """Generates the night market sample's scene and sky.
 
-Writes `level.ron` (the ground, two rows of stalls, 480 lanterns on strings over the aisle,
-20 stall lamps, the moon, the camera, a light probe volume and a crowd of 5,000 shoppers) and `sky/night.hdr` (an
-equirectangular night sky with a moon). The prefabs in `prefabs/` are written by hand.
+Writes `level.ron` (the cobbled square, two rows of stalls with their signs, 480 lanterns on
+strings over the aisle with the cables they hang from, 20 stall lamps, the moon, the camera, a
+light probe volume and a crowd of 5,000 shoppers) and `sky/night.hdr` (an equirectangular night
+sky with a moon). The prefabs in `prefabs/` and the material files in `materials/` are written by
+hand; the models are made in Blender by `tools/blender_art/market` (Phase 71).
 
 Run from anywhere with Python 3; the output is deterministic. After changing the scene, bake the
 lighting again: `target/debug/ackee bake samples/lights_rust`.
@@ -18,6 +20,7 @@ LANTERNS_PER_STRING = 20
 STALLS_PER_SIDE = 10
 LANTERN_PREFABS = ["prefabs/lantern_warm.ron", "prefabs/lantern_red.ron", "prefabs/lantern_teal.ron"]
 STALL_PREFABS = ["prefabs/stall_red.ron", "prefabs/stall_teal.ron", "prefabs/stall_gold.ron"]
+SIGNS = ["noodles", "fish", "tea", "fruit", "lanterns", "spices"]
 SHOPPERS = 5000
 
 
@@ -57,8 +60,10 @@ def level():
         '        (name: Some("Camera"), transform: (translation: (-2.5, 3.2, 35.9)), camera: Some((far: 200.0, '
         "clear_color: (0.0, 0.0, 0.0, 1.0))), "
         'components: [(type: "CameraOrbit", properties: { "center": [0.0, 1.4, 0.0], "radius": 36.0, "height": 1.8, "start_degrees": -4.0, "degrees_per_second": 2.0 })]),',
-        '        (name: Some("Ground"), transform: (scale: (80.0, 1.0, 80.0)), mesh: Some(Plane(uv_repeat: 20.0)), '
-        "material: Some((base_color: (0.3, 0.29, 0.28, 1.0), roughness: 0.75))),",
+        '        (name: Some("Ground"), mesh: Some(Gltf("models/street.glb")), '
+        'material: Some((asset: Some("materials/cobbles.material.ron")))),',
+        '        (mesh: Some(Gltf("models/cables.glb")), material: Some((asset: Some("materials/cable.material.ron")))),',
+        '        (mesh: Some(Gltf("models/festoon.glb")), material: Some((asset: Some("materials/festoon.material.ron")))),',
         '        (name: Some("Light probes"), transform: (translation: (0.0, 2.1, 0.0)), '
         'light_probes: Some((size: (15.0, 4.6, 64.0), spacing: 2.0, samples: 192, bounces: 2, file: "lighting/market.probes"))),',
     ]
@@ -72,6 +77,11 @@ def level():
             lines.append(entity([
                 f'name: Some("Stall {lamp + 1}")',
                 f'prefab: Some("{prefab}")',
+                f"transform: (translation: {vec(side * 6.0, 0.0, z)}, rotation: (0.0, {number(yaw)}, 0.0))",
+            ]))
+            lines.append(entity([
+                'mesh: Some(Gltf("models/signboard.glb"))',
+                f'material: Some((asset: Some("materials/sign_{SIGNS[(lamp * 7 + 3) % len(SIGNS)]}.material.ron")))',
                 f"transform: (translation: {vec(side * 6.0, 0.0, z)}, rotation: (0.0, {number(yaw)}, 0.0))",
             ]))
             lamp += 1

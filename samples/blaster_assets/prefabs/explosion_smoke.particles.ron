@@ -1,5 +1,6 @@
 // The smoke an explosion's sparks leave where they burn out (Phase 41): one puff a spark, the
-// first dozen only, played from a flipbook as it swells, rises a little and thins.
+// first dozen only, played from a flipbook as it swells, rises a little and thins. The flipbook is
+// a puff of smoke rendered in Blender (tools/blender_art/blaster).
 (
     rate: 0.0,
     burst: 0,
@@ -17,7 +18,7 @@
     alpha_curve: Some((keys: [(t: 0.0, value: 0.0), (t: 0.12, value: 1.0), (t: 1.0, value: 0.0)])),
     rotation: (-40.0, 40.0),
     rotation_curve: Some((keys: [(t: 0.0, value: 0.0), (t: 1.0, value: 35.0)])),
-    texture: Some("textures/smoke_sheet.tga"),
+    texture: Some("textures/smoke_sheet.png"),
     flipbook: Some((columns: 4, rows: 2, blend: true)),
     additive: false,
     emitting: false,

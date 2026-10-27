@@ -2,9 +2,19 @@
 // smoke have faded (Phase 41). The sparks are stretched along their flight, go from white hot
 // through orange to red as they cool, shrink on a curve and leave short trails; each of the
 // first dozen to burn out leaves a puff of smoke (`explosion_smoke.particles.ron`), a flipbook
-// that swells and thins.
+// that swells and thins. Behind them a fireball rendered in Blender (tools/blender_art/blaster)
+// swells, cools and breaks up, once, and rests on the sheet's empty frames.
 (
     name: Some("Explosion"),
+    sprite: Some((
+        texture: Some("textures/explosion.png"),
+        size: (3.0, 3.0),
+        color: (1.6, 1.4, 1.2, 1.0),
+        layer: 3,
+        sheet: (5, 2),
+        animations: [(name: "Burst", first: 0, last: 9, fps: 16.0, looping: false)],
+        play: Some("Burst"),
+    )),
     particles: Some((
         rate: 0.0,
         burst: 60,

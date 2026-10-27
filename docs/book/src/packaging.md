@@ -93,6 +93,13 @@ players join it with `blaster_rust --connect host:7777`. The server loads the sa
 and pack, so one folder serves both. `--server` can't be combined with `--static`: the server
 loads the module as a library.
 
+For Linux hosts and containers, `ackee package --server --target linux` writes the server alone
+to `dist/<name>_server_linux/`: the Linux server and module, the pack, a `server.toml` with a
+status endpoint, a `Dockerfile`, a systemd unit and an Agones fleet (Phase 88b; see
+[Networking](networking.md#dedicated-servers-in-production)). The server (`--server-exe`) and a
+Rust or C++ module (`--server-module`) are built for `x86_64-unknown-linux-gnu` on Linux or in
+WSL first; a graph game packages from any machine.
+
 For shipping, use release builds of the tools, so the player itself is optimized:
 
 ```bash

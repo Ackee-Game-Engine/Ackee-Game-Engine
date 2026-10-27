@@ -77,7 +77,9 @@ stay environment variables: they belong to a run of a tool, not to a running eng
 The new ones: `r.gpu_breadcrumbs` ([Profiling](profiling.md#gpu-crash-breadcrumbs)),
 `a.master_volume` and `a.max_voices`, `net.lag_ms`, `net.jitter_ms` and `net.loss` (simulated
 conditions on the packets a session receives, from the next session started),
-`net.allow_cheats`, the `trace.*` variables and `console.key`.
+`net.allow_cheats`, the `trace.*` variables and `console.key`; and Phase 88's
+`net.compression`, `net.adaptive_budget` and `net.parallel_snapshots_from` (see
+[Networking](networking.md#replication-at-scale)).
 
 A shipped game is a shipping build unless its `[debug]` says it is a test build:
 

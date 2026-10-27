@@ -7879,4 +7879,4 @@ class Tools:
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui", "world", "foliage",)
+AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "material", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui", "world", "foliage",)

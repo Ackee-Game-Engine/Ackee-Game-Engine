@@ -6487,7 +6487,13 @@ fn build_material_desc(
             } else {
                 ColorSpace::Linear
             };
-            let texture = material_file_texture(cache, renderer, &asset_root.join(&file), space);
+            let texture = material_file_texture(
+                cache,
+                renderer,
+                &asset_root.join(&file),
+                Path::new(&file),
+                space,
+            );
             plan.set_texture(slot, texture);
         }
         return plan.desc;

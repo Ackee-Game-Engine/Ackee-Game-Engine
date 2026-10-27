@@ -149,10 +149,27 @@ impl PaintedFoliage {
 
     /// The file's text: one instance a line, so a stroke's diff is the lines it placed.
     pub fn to_ron(&self) -> String {
-        let config = ron::ser::PrettyConfig::new()
-            .struct_names(false)
-            .compact_arrays(true);
-        ron::ser::to_string_pretty(self, config).expect("painted foliage always serializes")
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        let mut out = String::from("(\n    types: [\n");
+        for kind in &self.types {
+            let text = ron::ser::to_string_pretty(kind, config.clone())
+                .expect("a foliage type always serializes");
+            for line in text.lines() {
+                out.push_str("        ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.pop();
+            out.push_str(",\n");
+        }
+        out.push_str("    ],\n    instances: [\n");
+        for instance in &self.instances {
+            out.push_str("        ");
+            out.push_str(&ron::to_string(instance).expect("an instance always serializes"));
+            out.push_str(",\n");
+        }
+        out.push_str("    ],\n)\n");
+        out
     }
 
     /// The type named `name`.

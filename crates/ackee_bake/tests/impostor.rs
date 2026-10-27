@@ -485,7 +485,7 @@ fn silhouette(source: &ImpostorSource, layout: ImpostorLayout, i: u32, j: u32) -
     let res = layout.resolution;
     let mut covered = vec![false; (res * res) as usize];
     for mesh in &source.meshes {
-        for t in mesh.indices.chunks_exact(3) {
+        for t in mesh.indices.as_chunks::<3>().0 {
             let p = [t[0], t[1], t[2]].map(|k| {
                 let d = mesh.positions[k as usize] - center;
                 // Texel space: x right, y down, 0..res across the sphere's diameter.

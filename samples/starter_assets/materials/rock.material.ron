@@ -1,0 +1,9 @@
+// Weathered granite with lichen.
+// The starter pack (Phase 91d), CC0; the maps are made by tools/blender_art/starter/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/rock_albedo.png"),
+    metallic: 0.0,
+    roughness: 0.88,
+    normal_map: Some("textures/rock_normal.png"),
+)

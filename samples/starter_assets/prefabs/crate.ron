@@ -1,0 +1,10 @@
+// A wooden crate, a metre on a side, that stays where it is put: cover, a step, a wall of them.
+// The starter pack (Phase 91d), CC0. Give an instance `rigid_body: Some((kind: Dynamic))` to make
+// it one that can be pushed.
+(
+    name: Some("Crate"),
+    rigid_body: Some((kind: Fixed)),
+    tags: Some(["Solid"]),
+    collider: Some((shape: Cuboid(half_extents: (0.5, 0.5, 0.5)), friction: 0.8)),
+    children: [(mesh: Some(Gltf("models/crate.glb")), material: Some((asset: Some("materials/wood.material.ron"))))],
+)

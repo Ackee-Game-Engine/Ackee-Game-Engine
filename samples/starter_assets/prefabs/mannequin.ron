@@ -1,0 +1,10 @@
+// The starter pack's mannequin, 1.8 metres tall, standing idle; its clips are Idle, Walk, Run,
+// Attack and Hit. Its origin is the middle of the figure, 0.9 metres up, which is where a
+// character controller's capsule puts it: give an instance a `collider` (a capsule, half height
+// 0.5 and radius 0.4) and a `character_controller` to walk it. The starter pack (Phase 91d), CC0.
+(
+    name: Some("Mannequin"),
+    mesh: Some(Gltf("models/mannequin.glb")),
+    material: Some((asset: Some("materials/hero.material.ron"))),
+    animator: Some((clip: Some("Idle"))),
+)

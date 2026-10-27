@@ -1,0 +1,7 @@
+// The second player's mannequin in co-op: an orange suit.
+// The starter pack (Phase 91d), CC0; the maps are made by tools/blender_art/starter/textures.py.
+(
+    base_color: (0.85, 0.45, 0.15, 1.0),
+    metallic: 0.0,
+    roughness: 0.55,
+)

@@ -1,0 +1,20 @@
+// Green sparkles where a pickup was taken. The starter pack, CC0.
+(
+    particles: Some((
+        rate: 0.0,
+        burst: 36,
+        max_particles: 36,
+        lifetime: (0.4, 0.9),
+        speed: (1.5, 3.5),
+        direction: (0.0, 1.0, 0.0),
+        spread_degrees: 70.0,
+        gravity: (0.0, -5.0, 0.0),
+        drag: 1.0,
+        size: (0.18, 0.02),
+        color_start: (0.6, 3.0, 1.4, 1.0),
+        color_end: (0.2, 1.2, 0.5, 0.0),
+        additive: true,
+        duration: Some(0.01),
+        despawn_when_done: true,
+    )),
+)

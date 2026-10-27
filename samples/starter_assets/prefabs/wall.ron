@@ -1,0 +1,10 @@
+// A modular brick wall, four metres long, three tall and half a metre thick, for blocking out a
+// level: lay them end to end four metres apart. Its origin is at the middle of its foot. The
+// starter pack (Phase 91d), CC0.
+(
+    name: Some("Wall"),
+    tags: Some(["Solid"]),
+    // The collider is centred on the foot and reaches as far below the ground as above it.
+    collider: Some((shape: Cuboid(half_extents: (2.0, 3.0, 0.25)))),
+    children: [(mesh: Some(Gltf("models/wall.glb")), material: Some((asset: Some("materials/brick.material.ron"))))],
+)

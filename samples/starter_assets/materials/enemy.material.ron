@@ -1,0 +1,8 @@
+// The templates' enemies: a dark red hide.
+// The starter pack (Phase 91d), CC0; the maps are made by tools/blender_art/starter/textures.py.
+(
+    base_color: (0.42, 0.08, 0.08, 1.0),
+    metallic: 0.0,
+    roughness: 0.6,
+    emissive: (0.25, 0.02, 0.0),
+)

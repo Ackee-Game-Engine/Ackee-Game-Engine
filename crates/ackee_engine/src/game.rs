@@ -5172,12 +5172,15 @@ fn model_micromaps(
 /// geometry, or where the file will not decode — all of which are "draw it the ordinary way"
 /// rather than errors, so a scene is never blank because of them.
 ///
-/// The materials handed over are empty: a cluster's material index then falls back to the one
-/// its entity names, which is the only material a single-material model has. Per-material
-/// virtual models wait for the pass that bins a frame by material.
+/// A model of one material hands over none: every cluster then draws with the material its
+/// entity names, which is the only material such a model has. A model of several hands over
+/// its materials by the index its clusters carry (Phase 86a), and its entity's own material
+/// stands for its first primitive's, as the vertex path draws the first primitive with the
+/// entity's material and the others with the model's.
 fn virtual_mesh(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
+    asset_root: &Path,
     model: &Path,
 ) -> Option<Handle<ackee_render::VirtualMesh>> {
     if let Some(handle) = cache.virtual_meshes.get(model) {
@@ -5206,7 +5209,35 @@ fn virtual_mesh(
     let proxy = load_model(cache, model)
         .map(|model| model.primitives[0].mesh.clone())
         .map(|mesh| renderer.upload_mesh(&mesh));
-    let handle = renderer.upload_virtual_mesh(&name, &header, Vec::new(), proxy)?;
+    let slots = load_model(cache, model)
+        .filter(|data| data.materials.len() > 1)
+        .map(|data| {
+            let first = data.primitives.first().and_then(|p| p.material);
+            let count = data
+                .materials
+                .len()
+                .min(ackee_render::MAX_VIRTUAL_MATERIALS);
+            (first, count)
+        });
+    let (materials, entity_slot) = match slots {
+        Some((first, count)) => {
+            let materials = (0..count)
+                .map(|slot| {
+                    shared_material(
+                        cache,
+                        renderer,
+                        asset_root,
+                        None,
+                        Some(model),
+                        ModelMaterial::of_slot(first, Some(slot)),
+                    )
+                })
+                .collect();
+            (materials, Some(first.unwrap_or(0) as u32))
+        }
+        None => (Vec::new(), None),
+    };
+    let handle = renderer.upload_virtual_model(&name, &header, materials, entity_slot, proxy)?;
     cache.virtual_meshes.insert(model.to_owned(), handle);
     Some(handle)
 }
@@ -5569,7 +5600,7 @@ fn attach_mesh(
     // it falls through to the vertex path below and draws its source mesh, which is the same
     // picture at a cost the phase exists to avoid.
     if let MeshDesc::Virtual(path) = mesh
-        && let Some(asset) = virtual_mesh(&mut cache, renderer, &asset_root.join(path))
+        && let Some(asset) = virtual_mesh(&mut cache, renderer, asset_root, &asset_root.join(path))
     {
         let model_path = asset_root.join(path);
         let material = shared_material(

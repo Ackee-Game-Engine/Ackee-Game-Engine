@@ -51,11 +51,17 @@ struct VirtualCull {
     // x and y: the pyramid's top level in texels, z: its level count, w: unused
     pyramid: vec4<f32>,
     // Where the shared blocks of the control buffer are. x: the first request word, y: request
-    // pairs there is room for, z: the first claim word, w: unused. Shared rather than per view
-    // because only the camera view asks for pages, and the claims are told apart by their tag.
+    // pairs there is room for, z: the first claim word, w: this view's first material-bin
+    // entry. The requests and claims are shared rather than per view because only the camera
+    // view asks for pages, and the claims are told apart by their tag.
     blocks: vec4<u32>,
     // What the pyramid's depths were rendered with.
     pyramid_view_proj: mat4x4<f32>,
+    // The frame's wind (xy the direction, z the speed, w the gust).
+    wind: vec4<f32>,
+    // x: the time a swaying material leans at, y: `SWAY_AMPLITUDE`, z: 1 for a shadow view,
+    // w: unused (Phase 86).
+    wind_time: vec4<f32>,
 };
 
 // Control words, per view, at `cull.offsets.x`. See `CONTROL_*` in virtual_cull.rs.
@@ -65,6 +71,8 @@ const VG_CONTROL_SOFTWARE: u32 = 2u;
 const VG_CONTROL_DRAWN: u32 = 3u;
 const VG_CONTROL_WANTED: u32 = 4u;
 const VG_CONTROL_OVERFLOW: u32 = 5u;
+// Clusters in the material bin: the cut-out and two-sided ones (Phase 86a).
+const VG_CONTROL_MATERIAL: u32 = 6u;
 // A word per wave for the candidates it holds, then one per wave for the workgroups the next
 // dispatch needs. Must match `MAX_WAVES` and the offsets in virtual_cull.rs.
 const VG_CONTROL_WAVE: u32 = 8u;
@@ -198,12 +206,26 @@ fn vg_push(wave: u32, pair: VirtualPair) {
     );
 }
 
-// Puts a cluster in one of the two rasterizer bins, by how large it is on the screen.
-fn vg_draw(pair: VirtualPair, screen_radius: f32) {
+// Puts a cluster in one of the three rasterizer bins: a cut-out or two-sided material's
+// clusters into the material bin, which is drawn a material at a time with that material bound
+// (Phase 86a), and the rest into the hardware or the software bin by how large they are on the
+// screen. A shadow view draws both faces of everything, so only a cut-out slot sends a cluster
+// to its material bin there.
+fn vg_draw(pair: VirtualPair, screen_radius: f32, instance: VirtualInstance, slot: u32) {
+    if cull.wind_time.z != 0.0 && vg_slot_has(instance.slots.w, slot) {
+        // A material that casts no shadow, in a shadow view.
+        return;
+    }
     atomicAdd(&vg_control[vg_control_word(VG_CONTROL_DRAWN)], 1u);
-    let software = screen_radius < cull.limits.y;
-    let counter = select(VG_CONTROL_HARDWARE, VG_CONTROL_SOFTWARE, software);
-    let base = select(cull.offsets.z, cull.offsets.w, software);
+    let material = vg_slot_has(instance.slots.x, slot)
+        || (cull.wind_time.z == 0.0 && vg_slot_has(instance.slots.y, slot));
+    let software = !material && screen_radius < cull.limits.y;
+    var counter = select(VG_CONTROL_HARDWARE, VG_CONTROL_SOFTWARE, software);
+    var base = select(cull.offsets.z, cull.offsets.w, software);
+    if material {
+        counter = VG_CONTROL_MATERIAL;
+        base = cull.blocks.w;
+    }
     let at = atomicAdd(&vg_control[vg_control_word(counter)], 1u);
     if at >= cull.flags.w {
         atomicAdd(&vg_control[vg_control_word(VG_CONTROL_OVERFLOW)], 1u);
@@ -238,7 +260,12 @@ fn cs_vg_instance_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // cluster in it.
     let center = (instance.bounds_min.xyz + instance.bounds_max.xyz) * 0.5;
     let radius = length(instance.bounds_max.xyz - center);
-    let sphere = vg_world_sphere(model, vg_model_scale(model), center, radius);
+    var sphere = vg_world_sphere(model, vg_model_scale(model), center, radius);
+    if instance.slots.z != 0u {
+        // Something of it sways: the bounds go where the wind takes them (Phase 86b).
+        let factor = vg_sway_factor(model, cull.wind, cull.wind_time.x, cull.wind_time.y);
+        sphere = vg_sway_sphere(model, sphere, cull.wind, factor);
+    }
     if !vg_in_frustum(cull.planes, sphere) {
         return;
     }
@@ -265,7 +292,16 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
     let camera = cull.camera.xyz;
     let pixels = cull.camera.w;
 
-    let sphere = vg_world_sphere(model, scale, cluster.center, cluster.radius);
+    let slot = vg_slot(cluster);
+    var sphere = vg_world_sphere(model, scale, cluster.center, cluster.radius);
+    if vg_slot_has(instance.slots.z, slot) {
+        // A swaying material's cluster is wherever the wind has leant it this frame, which is
+        // a bounded distance from where it was cooked (Phase 86b). The LOD sphere is left where
+        // it is: it decides how fine to draw, not whether, and moving it for one slot and not
+        // another would let two clusters of one group disagree.
+        let factor = vg_sway_factor(model, cull.wind, cull.wind_time.x, cull.wind_time.y);
+        sphere = vg_sway_sphere(model, sphere, cull.wind, factor);
+    }
     if !vg_in_frustum(cull.planes, sphere) {
         return;
     }
@@ -276,7 +312,11 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
         // Fine enough to draw. The cone and the depth pyramid only ever drop a cluster that is
         // being drawn: a coarse cluster that is expanded has children facing other ways and in
         // front of other things.
+        // Not a cut-out or two-sided material's, whose back faces show (as the meshlet path's
+        // `cone_cullable`).
+        let shows_back = vg_slot_has(instance.slots.x | instance.slots.y, slot);
         if cull.counts.w == 1u
+            && !shows_back
             && cluster.cone_cutoff < 1.0
             && vg_cone_culled(
                 normalize((model * vec4<f32>(cluster.cone_axis, 0.0)).xyz),
@@ -290,7 +330,7 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
         if vg_occluded(sphere, camera) {
             return;
         }
-        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z));
+        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z), instance, slot);
         return;
     }
     // Too coarse. A cluster the pyramid has hidden takes its subtree with it, which is the
@@ -300,7 +340,7 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if cluster.group == VG_NO_GROUP {
         // Level 0: there is nothing finer, however large the error projects.
-        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z));
+        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z), instance, slot);
         return;
     }
     let group = vg_groups[cluster.group];
@@ -314,7 +354,7 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if !resident {
         atomicAdd(&vg_control[vg_control_word(VG_CONTROL_WANTED)], 1u);
-        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z));
+        vg_draw(pair, vg_screen_radius(sphere, camera, pixels, cull.limits.z), instance, slot);
         return;
     }
     // Every cluster this group produced would push these same children, so the first one here

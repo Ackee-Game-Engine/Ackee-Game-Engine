@@ -33,6 +33,9 @@ struct SoftwareUniform {
     /// x: where the id words start, which is one word a pixel past the depths. y: pixels on
     /// the screen. Called `blocks` and not `layout` because `layout` is reserved in WGSL.
     blocks: [u32; 4],
+    /// The frame's wind, and x: this frame's sway time, y: `SWAY_AMPLITUDE` (Phase 86b).
+    wind: [f32; 4],
+    wind_time: [f32; 4],
 }
 
 /// What one frame's software raster came to.
@@ -191,6 +194,7 @@ impl VirtualSoftware {
         screen: (u32, u32),
         bin: (u32, u32),
         view_proj: &Mat4,
+        wind: &crate::virtual_cull::VirtualWind,
         draws: bool,
     ) -> SoftwareFrame {
         if !draws {
@@ -210,6 +214,8 @@ impl VirtualSoftware {
                 view_proj: view_proj.to_cols_array_2d(),
                 bin: [bin.0, bin.1, screen.0.max(1), screen.1.max(1)],
                 blocks: [self.pixel_capacity, pixels, 0, 0],
+                wind: wind.wind,
+                wind_time: [wind.seconds, wind.amplitude, 0.0, 0.0],
             }),
         );
         // One workgroup per cluster; the count is the traversal's, copied in when the passes
@@ -468,7 +474,7 @@ mod tests {
 
     #[test]
     fn the_gpu_struct_is_the_size_the_shader_reads() {
-        assert_eq!(size_of::<SoftwareUniform>(), 96);
+        assert_eq!(size_of::<SoftwareUniform>(), 128);
         assert_eq!(size_of::<SoftwareUniform>() % 16, 0);
     }
 }

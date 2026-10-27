@@ -213,8 +213,8 @@ pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
 pub use vat::{GpuVat, VatImpostor, VatInstance, VatRenderer};
 pub use virtual_geometry::{
-    PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
-    VirtualSettings,
+    MAX_VIRTUAL_MATERIALS, PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh,
+    VirtualRasterPath, VirtualSettings,
 };
 pub use visibility::Visibility;
 pub use wind_volume::{WIND_VOLUME_CELLS, WIND_VOLUME_SPACING, WindVolumeFrame};

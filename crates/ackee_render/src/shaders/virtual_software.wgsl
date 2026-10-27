@@ -37,6 +37,9 @@ struct VirtualSoftware {
     // depths. y: pixels on the screen, zw: unused. Named for the blocks of the buffer rather
     // than its layout, because `layout` is a reserved word in WGSL.
     blocks: vec4<u32>,
+    // The frame's wind, and x: this frame's sway time, y: `SWAY_AMPLITUDE` (Phase 86b).
+    wind: vec4<f32>,
+    wind_time: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> soft: VirtualSoftware;
@@ -108,11 +111,19 @@ fn vs_project(entry: u32, triangle: u32) -> VsTriangle {
     }
     let base = vs_page_base(cluster);
     let corners = vs_triangle(base, cluster, triangle);
-    let model = vs_objects[vs_instances[pair.x].data.x].model;
+    let instance = vs_instances[pair.x];
+    let model = vs_objects[instance.data.x].model;
+    // A swaying material leans as the hardware raster leans it (Phase 86b).
+    let sways = vg_slot_has(instance.slots.z, vg_slot(cluster));
+    let factor = vg_sway_factor(model, soft.wind, soft.wind_time.x, soft.wind_time.y);
     var screen: array<vec3<f32>, 3>;
     for (var corner = 0u; corner < 3u; corner++) {
-        let clip = soft.view_proj * model
-            * vec4<f32>(vs_position(base, cluster, corners[corner]), 1.0);
+        let position = vs_position(base, cluster, corners[corner]);
+        var clip = soft.view_proj * model * vec4<f32>(position, 1.0);
+        if sways {
+            let placed = model * vec4<f32>(position, 1.0);
+            clip = soft.view_proj * vec4<f32>(vg_sway(model, placed.xyz, soft.wind, factor), placed.w);
+        }
         if clip.w <= 1e-6 {
             return out;
         }

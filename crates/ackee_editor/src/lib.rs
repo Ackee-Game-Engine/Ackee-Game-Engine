@@ -35,6 +35,7 @@ mod model;
 mod network;
 mod palette;
 mod particles;
+mod pipeline;
 mod place;
 mod prefs;
 mod problems;

@@ -733,6 +733,15 @@ pub fn load_post_effect(asset_root: &Path, path: &str) -> Result<(PostEffectDesc
     let text = ackee_vfs::read_to_string(asset_root.join(path))
         .map_err(|e| format!("cannot read `{path}`: {e}"))?;
     let desc = PostEffectDesc::parse(&text).map_err(|e| format!("`{path}`: {e}"))?;
+    // A material graph as the shader (Phase 74d): compiled to the effect it is.
+    if desc.shader.ends_with(ackee_graph::MATERIAL_GRAPH_EXTENSION) {
+        let names: Vec<&str> = desc.parameters.iter().map(|(n, _)| n.as_str()).collect();
+        let shader = crate::material_graphs::post_effect(asset_root, &desc.shader, &names)
+            .map_err(|e| format!("`{path}`: {e}"))?;
+        ackee_render::post_effects::validate_post_effect(&shader)
+            .map_err(|e| format!("`{}`: {e}", desc.shader))?;
+        return Ok((desc, shader));
+    }
     let shader = ackee_vfs::read_to_string(asset_root.join(&desc.shader))
         .map_err(|e| format!("`{path}`: cannot read `{}`: {e}", desc.shader))?;
     ackee_render::post_effects::validate_post_effect(&shader)

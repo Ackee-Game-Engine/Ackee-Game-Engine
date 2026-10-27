@@ -1516,9 +1516,41 @@ fn cook_one(
                     .into_iter()
                     .chain(material.diffusion_files())
                     .flatten()
+                    // A material instance's parent and its texture parameters (Phase 74).
+                    .chain(material.parent.as_deref())
+                    .chain(
+                        material
+                            .parameters
+                            .values()
+                            .filter_map(|value| match value {
+                                ackee_scene::format::GraphParameter::Texture(file) => {
+                                    Some(file.as_str())
+                                }
+                                _ => None,
+                            }),
+                    )
                     .collect(),
             )?;
             (CookKind::Material, bytes, true)
+        }
+        // A material graph (Phase 74): compiled for both tiers when it is cooked, so a graph
+        // that cannot be drawn fails the cook with its node and reason, not the game at start.
+        "ron" if name.ends_with(ackee_graph::MATERIAL_GRAPH_EXTENSION) => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            let text = utf8(name, &bytes)?;
+            let asset = ackee_graph::GraphAsset::parse(text, path).map_err(|e| e.to_string())?;
+            if !asset.is_material() {
+                return Err(format!("`{name}` is not a material graph"));
+            }
+            crate::material_graphs::compile_graph(&asset, &Default::default(), &|p| {
+                crate::material_graphs::load_graph(root, p)
+            })
+            .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Data, bytes, true)
         }
         "ron" if name.starts_with("prefabs/") => {
             let probe = SceneFile {

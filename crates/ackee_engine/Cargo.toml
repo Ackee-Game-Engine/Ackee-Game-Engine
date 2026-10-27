@@ -23,6 +23,7 @@ ackee_core.workspace = true
 ackee_project.workspace = true
 ackee_ecs.workspace = true
 ackee_graph.workspace = true
+ackee_material.workspace = true
 ackee_nav.workspace = true
 ackee_net.workspace = true
 ackee_platform_services.workspace = true

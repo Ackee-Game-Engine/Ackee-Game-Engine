@@ -1,0 +1,20 @@
+// The scripted screens' main menu: back does not close it.
+(
+    screen: (input_context: "menu", back: false),
+    root: (
+        kind: Overlay,
+        slot: (anchor: (0.0, 0.0, 1.0, 1.0)),
+        children: [
+            (
+                id: "buttons",
+                kind: VStack(spacing: 10.0),
+                slot: (anchor: (0.5, 0.5, 0.5, 0.5), pivot: (0.5, 0.5), size: (320.0, 160.0)),
+                children: [
+                    (id: "play", kind: Button(label: "Play"), slot: (size: (0.0, 40.0))),
+                    (id: "options", kind: Button(label: "Options"), slot: (size: (0.0, 40.0))),
+                    (id: "quit", kind: Button(label: "Quit"), slot: (size: (0.0, 40.0))),
+                ],
+            ),
+        ],
+    ),
+)

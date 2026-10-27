@@ -1120,7 +1120,8 @@ ackee::module!(
         PassesQuietly,
         SavesFirst,
         SavesSecond,
-        OwnsTheFakedDlc
+        OwnsTheFakedDlc,
+        Layouts
     ]
 );
 
@@ -1185,7 +1186,8 @@ ackee::module!(
         PassesQuietly,
         SavesFirst,
         SavesSecond,
-        OwnsTheFakedDlc
+        OwnsTheFakedDlc,
+        Layouts
     ]
 );
 
@@ -4121,3 +4123,242 @@ pub struct Waiter {
 }
 
 impl Behaviour for Waiter {}
+
+/// UI layouts (Phase 82): a layout laid out at a screen size after some seconds of its
+/// animations, a scripted run of a layout's widgets, and a scripted stack of screens.
+/// `CppLayouts` in the C++ probe does the same; the rectangles must match the engine's
+/// (`ackee_scene::ui_layout`) to the bit, and the logs and draws must match each other.
+#[derive(Component, Debug, Default)]
+pub struct Layouts {
+    #[property]
+    rects: AString,
+    #[property]
+    log: AString,
+}
+
+/// The rectangles as the layout tests compare them: each node's number and copy, its
+/// rectangle's and clip's bits, and its opacity's.
+fn describe_placed(placed: &[ackee::layout::Placed]) -> String {
+    let mut out = String::new();
+    for p in placed {
+        out += &format!(
+            "{}.{}:{:08x},{:08x},{:08x},{:08x}",
+            p.node,
+            p.copy,
+            p.rect[0].to_bits(),
+            p.rect[1].to_bits(),
+            p.rect[2].to_bits(),
+            p.rect[3].to_bits()
+        );
+        if let Some(c) = p.clip {
+            out += &format!(
+                "/{:08x},{:08x},{:08x},{:08x}",
+                c[0].to_bits(),
+                c[1].to_bits(),
+                c[2].to_bits(),
+                c[3].to_bits()
+            );
+        }
+        out += &format!("@{:08x};", p.opacity.to_bits());
+    }
+    out
+}
+
+/// The values, as the scripted runs log them.
+fn describe_values(values: &ackee::layout::Values) -> String {
+    values
+        .iter()
+        .map(|(k, v)| format!("{k}={}", ackee::layout::format_value(v, "")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The middle of a node, laid out on the screen.
+fn centre_of(ui: &ackee::layout::Ui, screen: Vec2, id: &str) -> Option<Vec2> {
+    let node = ui.layout.find(id)?;
+    let placed = ui.lay_out(screen);
+    let p = placed.iter().find(|p| p.node == node)?;
+    let half_w = p.rect[2] * 0.5;
+    let half_h = p.rect[3] * 0.5;
+    Some(Vec2::new(p.rect[0] + half_w, p.rect[1] + half_h))
+}
+
+#[ackee::functions]
+impl Layouts {
+    /// Lays `source` out on a screen `width` by `height` UI units with a safe area 3% in from
+    /// the sides and 4% from the top and bottom, after going to its `open` state (if it has
+    /// one), starting every animation in name order and moving on `seconds` in sixtieths.
+    #[function]
+    fn lay_out(
+        &mut self,
+        _ctx: &mut Context<'_>,
+        source: &str,
+        width: f32,
+        height: f32,
+        seconds: f32,
+    ) {
+        use ackee::layout::{Animator, Frame, Layout};
+        let layout = match Layout::parse(source) {
+            Ok(layout) => layout,
+            Err(error) => {
+                self.rects = AString::from(format!("error: {error}").as_str());
+                return;
+            }
+        };
+        let mut animator = Animator::default();
+        if layout.states.contains_key("open") {
+            animator.go_to(&layout, "open");
+        }
+        for name in layout.animations.keys() {
+            animator.play(&layout, name);
+        }
+        let steps = (seconds * 60.0).round() as i32;
+        for _ in 0..steps {
+            animator.update(1.0 / 60.0);
+        }
+        let frame = Frame {
+            screen: [width, height],
+            safe: [width * 0.03, height * 0.04, width * 0.03, height * 0.04],
+        };
+        let placed = ackee::layout::lay_out(&layout, &frame, &layout.preview, &animator);
+        self.rects = AString::from(describe_placed(&placed).as_str());
+    }
+
+    /// Twelve frames of scripted input on `source`'s widgets, starting from its preview
+    /// values: what fired, where the focus is and the values, frame by frame.
+    #[function]
+    fn draw(&mut self, ctx: &mut Context<'_>, source: &str) {
+        use ackee::layout::Ui;
+        use ackee::widgets::WidgetInput;
+        let mut ui = match Ui::parse(source) {
+            Ok(ui) => ui,
+            Err(error) => {
+                self.log = AString::from(format!("error: {error}").as_str());
+                return;
+            }
+        };
+        ui.values = ui.layout.preview.clone();
+        let screen = ctx.ui_screen_size();
+        let mut log = String::new();
+        for frame in 0..12 {
+            let mut input = WidgetInput::default();
+            match frame {
+                1 | 5 => input.down = true,
+                2 | 7 => input.accept = true,
+                3 | 6 => input.right = true,
+                4 => {
+                    input.mouse = centre_of(&ui, screen, "play");
+                    input.click = true;
+                    input.held = true;
+                }
+                8 => {
+                    input.mouse = centre_of(&ui, screen, "scroll");
+                    input.wheel = -1.0;
+                }
+                9 => {
+                    input.mouse = centre_of(&ui, screen, "name");
+                    input.click = true;
+                    input.held = true;
+                    input.typed = "Ada".into();
+                }
+                10 => {
+                    input.mouse = centre_of(&ui, screen, "name");
+                    input.erase = true;
+                }
+                11 => input.back = true,
+                _ => {}
+            }
+            if frame == 7 {
+                ui.theme = "contrast".into();
+            }
+            ui.update(1.0 / 60.0);
+            let back = ui.draw_with(ctx, input);
+            log += &format!(
+                "{frame}:{}|focus={}|{}{};",
+                ui.events().join(","),
+                ui.widgets.focus,
+                describe_values(&ui.values),
+                if back { "|back" } else { "" }
+            );
+        }
+        self.log = AString::from(log.as_str());
+    }
+
+    /// A scripted stack of screens: a menu that opens options and, on quit, a modal
+    /// confirmation. Frame by frame, the stack, what fired on the top screen and what closed.
+    #[function]
+    fn screens(&mut self, ctx: &mut Context<'_>, menu: &str, options: &str, confirm: &str) {
+        use ackee::layout::{Screens, Ui};
+        use ackee::widgets::WidgetInput;
+        let parse = |text: &str| Ui::parse(text).ok();
+        let (Some(menu_ui), Some(_), Some(_)) = (parse(menu), parse(options), parse(confirm))
+        else {
+            self.log = AString::from("error: a screen's layout");
+            return;
+        };
+        let screen = ctx.ui_screen_size();
+        let mut screens = Screens::default();
+        screens.push(ctx, "menu", menu_ui);
+        let mut log = String::new();
+        for frame in 0..12 {
+            let mut input = WidgetInput::default();
+            match frame {
+                1 => {
+                    input.mouse = screens
+                        .top()
+                        .and_then(|top| centre_of(&top.ui, screen, "options"));
+                    input.click = true;
+                    input.held = true;
+                }
+                2 | 9 => input.down = true,
+                3 => {
+                    // Where the menu's quit button is, under the options: the menu must not
+                    // hear it.
+                    input.mouse = screens
+                        .get_mut("menu")
+                        .and_then(|menu| centre_of(&menu.ui, screen, "quit"));
+                    input.click = true;
+                    input.held = true;
+                }
+                4 | 11 => input.back = true,
+                5 | 7 => {
+                    input.mouse = screens
+                        .top()
+                        .and_then(|top| centre_of(&top.ui, screen, "quit"));
+                    input.click = true;
+                    input.held = true;
+                }
+                6 | 10 => input.accept = true,
+                _ => {}
+            }
+            let closed = screens.draw_with(ctx, input);
+            let fired = screens
+                .top()
+                .map(|top| top.ui.events().join(","))
+                .unwrap_or_default();
+            log += &format!(
+                "{frame}:{}|{fired}|{}",
+                screens.names().join(">"),
+                closed.as_deref().unwrap_or("-")
+            );
+            // The game's side: what the menus' buttons do.
+            let has = |id: &str| fired.split(',').any(|f| f == id);
+            if has("options") {
+                screens.push(ctx, "options", parse(options).expect("parsed above"));
+            }
+            if has("quit") {
+                screens.push(ctx, "confirm", parse(confirm).expect("parsed above"));
+            }
+            if has("no") || has("yes") {
+                screens.pop(ctx);
+                if has("yes") {
+                    log += "|quit";
+                }
+            }
+            log += ";";
+        }
+        self.log = AString::from(log.as_str());
+    }
+}
+
+impl Behaviour for Layouts {}

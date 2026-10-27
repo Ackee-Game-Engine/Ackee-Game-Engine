@@ -53,6 +53,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppGamer",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
+            "probe_cpp20.CppLayouts",
             "probe_cpp20.CppLifeline",
             "probe_cpp20.CppListener",
             "probe_cpp20.CppMechanic",
@@ -105,6 +106,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppGamer",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
+            "probe_cpp23.CppLayouts",
             "probe_cpp23.CppLifeline",
             "probe_cpp23.CppListener",
             "probe_cpp23.CppMechanic",
@@ -1110,5 +1112,27 @@ fn rust_and_cpp_ui_draw_the_same_pixels() {
             cpp_over.rgba8 == over.rgba8,
             "{target}: the untested canvas differs from Rust's"
         );
+    }
+}
+
+/// UI layouts (Phase 82) from C++: the engine's rectangles, the widget run and the screens the
+/// Rust probe makes (`layouts_lay_out_the_same`).
+#[test]
+fn cpp_layouts_lay_out_the_same() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let type_name = format!("{target}.CppLayouts");
+        for check in [
+            common::check_layouts as fn(&mut ScriptHost, &mut World, &str),
+            common::check_layout_draws,
+            common::check_screens,
+        ] {
+            let mut world = World::new();
+            let mut host = ScriptHost::new();
+            host.load_module(&mut world, module_path(&bin, target))
+                .unwrap();
+            check(&mut host, &mut world, &type_name);
+            host.unload_all(&mut world);
+        }
     }
 }

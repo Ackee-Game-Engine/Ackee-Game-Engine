@@ -1,0 +1,21 @@
+// The scripted screens' modal confirmation: it dims the menu under it.
+(
+    screen: (modal: true, dim: (0.0, 0.0, 0.0, 0.5)),
+    styles: { "ask": (size: Some(24.0), align: Some(Center)) },
+    root: (
+        kind: Panel,
+        padding: (16.0, 16.0, 16.0, 16.0),
+        slot: (anchor: (0.5, 0.5, 0.5, 0.5), pivot: (0.5, 0.5), size: (400.0, 140.0)),
+        children: [
+            (kind: Text(text: "Quit to the desktop?"), style: "ask", slot: (anchor: (0.0, 0.0, 1.0, 0.0), size: (0.0, 40.0))),
+            (
+                kind: HStack(spacing: 12.0),
+                slot: (anchor: (0.0, 1.0, 1.0, 1.0), pivot: (0.0, 1.0), size: (0.0, 44.0)),
+                children: [
+                    (id: "no", kind: Button(label: "No"), slot: (fill: 1.0)),
+                    (id: "yes", kind: Button(label: "Yes"), slot: (fill: 1.0)),
+                ],
+            ),
+        ],
+    ),
+)

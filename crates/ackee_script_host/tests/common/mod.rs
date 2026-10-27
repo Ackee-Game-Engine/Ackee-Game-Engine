@@ -11,6 +11,7 @@ mod frameworks;
 mod front_of_house;
 mod full_body;
 mod inventory;
+mod layouts;
 mod pads;
 mod players;
 mod reactivity;
@@ -43,6 +44,8 @@ pub use front_of_house::{FrontOfHouse, check_front_of_house};
 pub use full_body::check_full_body;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
+#[allow(unused_imports)]
+pub use layouts::{check_layout_draws, check_layouts, check_screens};
 #[allow(unused_imports)]
 pub use pads::check_pads;
 #[allow(unused_imports)]

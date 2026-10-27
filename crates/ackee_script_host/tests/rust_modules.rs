@@ -52,6 +52,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",
+            "probe_rust.Layouts",
             "probe_rust.Lifeline",
             "probe_rust.Listener",
             "probe_rust.Mechanic",
@@ -1269,6 +1270,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Gamer",
             "probe_rust.Heard",
             "probe_rust.Inventory",
+            "probe_rust.Layouts",
             "probe_rust.Lifeline",
             "probe_rust.Listener",
             "probe_rust.Mechanic",
@@ -2124,5 +2126,26 @@ fn a_tables_row_type_is_checked_against_the_reflected_struct() {
         ackee_scene::gameplay::table_cell(&mut world, "tables/bad.table.ron", "rookie", "speed"),
         Some(ackee_gameplay::tables::Cell::Float(2.0))
     );
+    host.unload_all(&mut world);
+}
+
+/// UI layouts (Phase 82) from Rust: every layout at every resolution, UI scale and moment of
+/// its animations laid out to the engine's bits, a scripted run of a layout's widgets and a
+/// scripted stack of screens. The C++ half is `cpp_layouts_lay_out_the_same`.
+#[test]
+fn layouts_lay_out_the_same() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_layouts(&mut host, &mut world, "probe_rust.Layouts");
+    host.unload_all(&mut world);
+    let mut world = World::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_layout_draws(&mut host, &mut world, "probe_rust.Layouts");
+    host.unload_all(&mut world);
+    let mut world = World::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_screens(&mut host, &mut world, "probe_rust.Layouts");
     host.unload_all(&mut world);
 }

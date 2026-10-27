@@ -3006,3 +3006,133 @@ Permission: `live`
 
 Returns: `frame`, `voices`, `buses`, `snapshots`, `rays`, `real`, `virtual`, `cost_ms_per_second` and `timeline` (its first and last frames).
 
+## `ui`
+
+### `ui.layouts`
+
+Every *.ui.ron under the asset directory, with its node count and problems.
+
+Layouts are the files the editor's UI designer edits and both SDKs draw (`ackee::layout`, `ackee/layout.hpp`).
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: layouts: [{path, nodes, problems}]; a file that does not read has its error instead.
+
+### `ui.layout`
+
+A layout's nodes as a tree, each with where it is laid out on a screen.
+
+Each node has its `id`, `kind` (its name and fields, as the file has them), `slot`, `style` and bindings, and `rect` (x, y, width, height in UI units) laid out for a `width` by `height` pixel window at `ui_scale` (1280 by 720 at 1 when left out) with the layout's preview values: what the game draws there. A node hidden by its values has no `rect`; one its parent repeats has the first copy's.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `width` | int | optional | Window width in pixels |
+| `height` | int | optional | Window height in pixels |
+| `ui_scale` | number | optional | The UI scale, 0.5 to 2 |
+
+Returns: `root` (the tree), `screen` (its size in UI units), `styles`, `themes`, `animations`, `states` and `problems`.
+
+### `ui.create`
+
+Writes a new *.ui.ron from a template: empty, menu or hud.
+
+`menu` is a centred panel with a title and Play, Options and Quit buttons in a column; `hud` a score in a safe zone; `empty` an overlay over the screen. An existing file is left alone.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `template` | empty \| menu \| hud | optional | What to start from (empty when left out) |
+
+Returns: the new layout's `path` and its nodes' ids.
+
+### `ui.add_node`
+
+A widget, text, image or container added under a parent node.
+
+`kind` is a kind's name (Overlay, HStack, VStack, Grid, Scroll, SafeZone, SizeBox, Spacer, Rect, Panel, Text, Image, Button, Toggle, Slider, Cycle, List, Tabs, TextField) with placeholder contents, which `node` (the node's fields as the file has them, e.g. `{"kind": {"Button": {"label": "Play"}}, "slot": {"size": [0, 48]}}`) then replaces field by field. The parent is a node's id, the root when left out; `index` is the place among its children, the end when left out. The id is made unique when it is taken.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `kind` | string | required | The kind's name, e.g. Button |
+| `id` | string | optional | The new node's id |
+| `parent` | string | optional | The parent's id; the root when left out |
+| `index` | int | optional | Its place among the parent's children |
+| `node` | any | optional | Fields to set, as the file has them |
+
+Returns: the node's `id`, its `path` and the layout's node count.
+
+### `ui.set_node`
+
+Sets a node's fields: its kind, slot, style, bindings, padding or id.
+
+`node` holds the fields to change, as the file has them; `slot` is merged field by field (`{"slot": {"pos": [10, 20]}}` keeps its anchors), everything else is replaced. Children are left as they are.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `id` | string | required | The node's id |
+| `node` | any | required | The fields to set |
+
+Returns: the node as it now is.
+
+### `ui.move_node`
+
+Moves a node, with its children, under another parent or to another place.
+
+`parent` is the new parent's id (the root when left out) and `index` its place there (the end when left out). A node cannot go inside itself.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `id` | string | required | The node's id |
+| `parent` | string | optional | The new parent's id |
+| `index` | int | optional | Its place among the children |
+
+Returns: the node's new `path`.
+
+### `ui.remove_node`
+
+Takes a node and its children out of a layout.
+
+Animations and states that move the node are refused afterwards as problems, so they have to go first.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `id` | string | required | The node's id |
+
+Returns: how many nodes were removed and how many the layout has.
+
+### `ui.set_style`
+
+Writes a named style, or a theme's override of it, or removes one.
+
+`style` holds the fields (`size`, `color` and `fill` as four numbers, `align` Left, Center or Right, `radius`); null removes the style. With `theme` the style is that theme's override, made with the theme if it is not there.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `name` | string | required | The style's name |
+| `theme` | string | optional | A theme to set it in |
+| `style` | any | optional | The style's fields; null removes it |
+
+Returns: the style as the base and the theme now have it.
+

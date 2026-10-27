@@ -1410,6 +1410,18 @@ pub struct EntityDesc {
     /// [`crate::render_extras::ImpostorDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub impostor: Option<crate::render_extras::ImpostorDesc>,
+    /// A blockout shape the editor builds the mesh and collider from (Phase 78a, see
+    /// [`crate::level_design::BlockoutDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blockout: Option<crate::level_design::BlockoutDesc>,
+    /// A spline the editor bends a mesh along and places instances on (Phase 78b, see
+    /// [`crate::level_design::SplineDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spline: Option<crate::level_design::SplineDesc>,
+    /// Vertex colour painted on this instance of its model (Phase 78c, see
+    /// [`crate::level_design::VertexPaintDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertex_paint: Option<crate::level_design::VertexPaintDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -6075,7 +6087,10 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         soft_body,
         lens_flare,
         vat_crowd,
-        impostor
+        impostor,
+        blockout,
+        spline,
+        vertex_paint
     );
     for component in &instance.components {
         match merged
@@ -7548,6 +7563,9 @@ mod tests {
             lens_flare: Some(Default::default()),
             vat_crowd: Some(Default::default()),
             impostor: Some(Default::default()),
+            blockout: Some(Default::default()),
+            spline: Some(Default::default()),
+            vertex_paint: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

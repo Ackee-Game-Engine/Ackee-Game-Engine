@@ -12,6 +12,7 @@ pub mod format;
 pub mod gameplay;
 pub mod hierarchy;
 pub mod ids;
+pub mod level_design;
 pub mod locale_format;
 pub mod navigation;
 pub mod night;

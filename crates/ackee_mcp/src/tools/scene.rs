@@ -114,6 +114,9 @@ pub const SECTIONS: &[&str] = &[
     "lens_flare",
     "vat_crowd",
     "impostor",
+    "blockout",
+    "spline",
+    "vertex_paint",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[

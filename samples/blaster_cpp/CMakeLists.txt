@@ -17,3 +17,6 @@ ackee_add_module(blaster_cpp SOURCES
     src/laser.cpp
     src/spawner.cpp
     src/hud.cpp)
+
+# The HUD's layout (Phase 82), which the Rust module includes too: `hud_layout.hpp`.
+ackee_embed_text(blaster_cpp FILE ../blaster_assets/ui/hud.ui.ron NAME hud_layout)

@@ -709,6 +709,8 @@ pub struct Editor {
     /// The stack files open for editing (generator graphs, scatters, rules, splines), by
     /// full path.
     pub(crate) terrain_files: HashMap<PathBuf, crate::terrain_files::OpenTerrainFile>,
+    /// What each procedural volume's last generation made (Phase 79c).
+    pub(crate) procedural: crate::procedural::ProceduralCache,
     /// The brush's decal, while it is shown, and the ring image it paints.
     pub(crate) terrain_brush_decal: Option<Entity>,
     pub(crate) terrain_brush_image: Option<u32>,
@@ -834,6 +836,7 @@ impl Editor {
             terrain_layer: None,
             terrain_contexts: HashMap::new(),
             terrain_files: HashMap::new(),
+            procedural: Default::default(),
             terrain_brush_decal: None,
             terrain_brush_image: None,
             preview: None,

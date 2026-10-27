@@ -38,6 +38,7 @@ mod particles;
 mod place;
 mod prefs;
 mod problems;
+mod procedural;
 mod profiler;
 mod sequencer;
 mod settings;

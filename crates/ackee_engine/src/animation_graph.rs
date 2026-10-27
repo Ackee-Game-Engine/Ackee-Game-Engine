@@ -81,6 +81,12 @@ pub const HANDLED_NATIVES: &[&str] = &[
     "anim.constraint",
     "anim.spring",
     "anim.output",
+    // Phase 80c and 80f.
+    "anim.motion_match_database",
+    "anim.aim_offset",
+    "anim.distance_match",
+    "anim.orientation_warp",
+    "anim.slope_warp",
 ];
 
 /// The rate a motion-matching database samples its clips at, frames per second.
@@ -204,6 +210,16 @@ pub struct AnimationGraph {
     /// [`MONTAGE_RESULTS_KEPT`], so a character playing one-shots all game keeps a bounded
     /// record.
     montage_results: BTreeMap<u32, ackee_anim::MontageResult>,
+    /// The clips' float curves on the last tick (Phase 80a).
+    curves: BTreeMap<String, f32>,
+    /// What the character file names for Phase 80: databases, choosers, correctives, layers.
+    animator: Arc<crate::animators::AnimatorAssets>,
+    /// The layers linked now (Phase 80f).
+    layers: ackee_anim::LinkedLayers,
+    /// The model's morph target names, which corrective shapes name theirs from.
+    morph_names: Vec<String>,
+    /// Each chooser table's choice as of the last tick: the database and its tags.
+    chosen: BTreeMap<String, (String, Vec<String>)>,
 }
 
 /// How many ended montages a graph remembers. Ids only grow, so the oldest go first; asked
@@ -264,7 +280,99 @@ impl AnimationGraph {
             events: Vec::new(),
             reported: false,
             montage_results: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            animator: Arc::default(),
+            layers: ackee_anim::LinkedLayers::default(),
+            morph_names: Vec::new(),
+            chosen: BTreeMap::new(),
         }
+    }
+
+    /// Gives the graph what the character file names for Phase 80 (databases and choosers
+    /// for its Motion Match Database nodes, corrective shapes, linked layers) and the model's
+    /// morph target names, which the corrective shapes are found by.
+    pub fn set_animator_assets(
+        &mut self,
+        assets: Arc<crate::animators::AnimatorAssets>,
+        morph_names: Vec<String>,
+    ) {
+        self.animator = assets;
+        self.morph_names = morph_names;
+    }
+
+    /// The clips' float curves as of the last tick, by name (Phase 80a).
+    pub fn curves(&self) -> &BTreeMap<String, f32> {
+        &self.curves
+    }
+
+    /// One float curve's value as of the last tick; `None` when no clip playing carries it.
+    pub fn curve(&self, name: &str) -> Option<f32> {
+        self.curves.get(name).copied()
+    }
+
+    /// Links one of the character file's layers (Phase 80f): its clips play instead of the
+    /// ones they substitute from the next tick, over any linked before. False for a layer the
+    /// file has not got.
+    pub fn link_layer(&mut self, name: &str) -> bool {
+        let Some(clips) = self.animator.layers.get(name).cloned() else {
+            return false;
+        };
+        self.layers.link(name, clips);
+        true
+    }
+
+    /// Links a layer of substitutions given here rather than in the file.
+    pub fn link_layer_clips(&mut self, name: &str, clips: BTreeMap<String, String>) {
+        self.layers.link(name, clips);
+    }
+
+    /// Unlinks a layer; whether it was linked.
+    pub fn unlink_layer(&mut self, name: &str) -> bool {
+        self.layers.unlink(name)
+    }
+
+    /// The layers linked, oldest first.
+    pub fn linked_layers(&self) -> Vec<&str> {
+        self.layers.names()
+    }
+
+    /// Whether each tick is written down for the animation debugger (Phase 80e).
+    pub fn set_record_debug(&mut self, record: bool) {
+        self.state.record_debug = record;
+    }
+
+    /// What the last tick looked like to the animation debugger.
+    pub fn debug(&self) -> &ackee_anim::AnimDebug {
+        self.state.debug()
+    }
+
+    /// Each chooser's choice, from the parameters as they stand.
+    fn choose(&mut self) {
+        if self.animator.choosers.is_empty() {
+            return;
+        }
+        use ackee_anim::motion_assets::ChooserValue;
+        let program = self.program.clone();
+        let instance = &self.instance;
+        let lookup = |name: &str| {
+            Some(match instance.variable(&program, name)? {
+                Value::Bool(v) => ChooserValue::Bool(*v),
+                Value::F32(v) => ChooserValue::Number(*v),
+                Value::I32(v) | Value::Enum(v) => ChooserValue::Number(*v as f32),
+                Value::String(v) | Value::Asset(v) => ChooserValue::Text(v.to_string()),
+                _ => return None,
+            })
+        };
+        let mut chosen = BTreeMap::new();
+        for (path, table) in &self.animator.choosers {
+            if let Some(choice) = table.choose(lookup) {
+                chosen.insert(
+                    path.clone(),
+                    (choice.database.to_owned(), choice.tags.to_vec()),
+                );
+            }
+        }
+        self.chosen = chosen;
     }
 
     /// Plays a montage into a slot of the graph (Phase 42d), from `section` if it names one,
@@ -275,6 +383,8 @@ impl AnimationGraph {
         montage: ackee_anim::Montage,
         section: Option<&str>,
     ) -> u32 {
+        let mut montage = montage;
+        montage.clip = self.layers.resolve(&montage.clip).to_owned();
         let id = self.state.play_montage(slot, montage, section);
         self.collect_montage_ends();
         id
@@ -410,6 +520,7 @@ impl AnimationGraph {
     fn tick(&mut self, step: f32, world: ackee_core::math::Mat4) -> Result<(), RuntimeError> {
         self.arena.clear();
         self.machine_nodes.clear();
+        self.choose();
         let program = self.program.clone();
         let mut host = ArenaHost {
             arena: &mut self.arena,
@@ -418,6 +529,9 @@ impl AnimationGraph {
             databases: &mut self.databases,
             match_joints: self.match_joints,
             velocity: self.velocity,
+            layers: &self.layers,
+            animator: &self.animator,
+            chosen: &self.chosen,
         };
         let result = vm::evaluate(&program, &mut self.instance, &mut host, step);
         if let Err(error) = result {
@@ -430,6 +544,20 @@ impl AnimationGraph {
         self.pose = pose;
         self.root = output.root_motion;
         self.events = output.events;
+        self.curves = output.curves;
+        if !self.animator.correctives.is_empty() {
+            let weights = ackee_anim::extras::corrective_weights(
+                &self.animator.correctives,
+                &self.clips.skeleton,
+                &self.pose.joints,
+                &self.morph_names,
+            );
+            for (index, weight) in weights {
+                if let Some(slot) = self.pose.morphs.get_mut(index) {
+                    *slot = weight;
+                }
+            }
+        }
         self.collect_montage_ends();
         self.ragdoll_weight = self.arena.ragdoll_weight;
         Ok(())
@@ -489,6 +617,10 @@ struct ArenaHost<'a> {
     match_joints: Option<MatchJoints>,
     /// The entity's velocity on the ground, in its own space.
     velocity: [f32; 2],
+    /// The layers linked, whose clips the graph's clip names resolve to (Phase 80f).
+    layers: &'a ackee_anim::LinkedLayers,
+    animator: &'a crate::animators::AnimatorAssets,
+    chosen: &'a BTreeMap<String, (String, Vec<String>)>,
 }
 
 /// The joints motion matching describes a frame by: the root-motion joint (or the hips), the
@@ -587,6 +719,61 @@ impl ArenaHost<'_> {
     }
 }
 
+impl ArenaHost<'_> {
+    /// A clip name as the linked layers have it.
+    fn clip_name(&self, name: Arc<str>) -> Arc<str> {
+        if self.layers.is_empty() {
+            return name;
+        }
+        match self.layers.resolve(&name) {
+            resolved if resolved == &*name => name,
+            resolved => Arc::from(resolved),
+        }
+    }
+
+    /// The database a Motion Match Database node names (a `*.mmdb.ron`, or a `*.chooser.ron`
+    /// whose choice is taken), with the chosen tags' clips only, built the first time.
+    fn named_database(&mut self, native: &str, path: &str) -> Result<Arc<MotionDatabase>, String> {
+        let (database, tags) = match self.chosen.get(path) {
+            Some((database, tags)) => (database.as_str(), tags.clone()),
+            None if path.ends_with(ackee_anim::motion_assets::CHOOSER_SUFFIX) => {
+                return Err(format!(
+                    "`{native}`: the chooser `{path}` picks nothing, or the character does not \
+                     list it in `motion_databases`"
+                ));
+            }
+            None => (path, Vec::new()),
+        };
+        let asset = self.animator.databases.get(database).ok_or_else(|| {
+            format!("`{native}`: the character does not list `{database}` in `motion_databases`")
+        })?;
+        let key = format!("mmdb:{database}|{}", tags.join(","));
+        if let Some(found) = self.databases.get(&key) {
+            return Ok(found.clone());
+        }
+        let allowed = asset.allowed(&tags);
+        let clips: Vec<DatabaseClip> = asset
+            .clip_list()
+            .into_iter()
+            .zip(allowed)
+            .filter(|(_, ok)| *ok)
+            .map(|(clip, _)| clip)
+            .collect();
+        let joints = self.match_joints.ok_or_else(|| {
+            format!("`{native}` needs a skeleton whose hips and feet can be told apart")
+        })?;
+        let built = Arc::new(MotionDatabase::build(
+            self.clips,
+            joints,
+            &clips,
+            asset.rate,
+            asset.weights.into(),
+        ));
+        self.databases.insert(key, built.clone());
+        Ok(built)
+    }
+}
+
 fn wrong(native: &str, what: &str) -> String {
     format!("`{native}` was given {what}")
 }
@@ -636,7 +823,7 @@ impl Host for ArenaHost<'_> {
         let handle = match name {
             "anim.clip" => self.arena.push(PoseExpr::Clip {
                 node,
-                clip: text(name, args, 1)?,
+                clip: self.clip_name(text(name, args, 1)?),
                 speed: number(name, args, 2)?,
                 looping: flag(name, args, 3)?,
                 start: number(name, args, 4)?,
@@ -646,6 +833,7 @@ impl Host for ArenaHost<'_> {
                 let clips: Vec<Arc<str>> = items(name, args, 1)?
                     .iter()
                     .filter_map(|v| v.as_str().map(Arc::from))
+                    .map(|clip| self.clip_name(clip))
                     .collect();
                 let positions: Vec<f32> = items(name, args, 2)?
                     .iter()
@@ -667,6 +855,7 @@ impl Host for ArenaHost<'_> {
                 let clips: Vec<Arc<str>> = items(name, args, 1)?
                     .iter()
                     .filter_map(|v| v.as_str().map(Arc::from))
+                    .map(|clip| self.clip_name(clip))
                     .collect();
                 let positions: Vec<[f32; 2]> = items(name, args, 2)?
                     .iter()
@@ -708,6 +897,65 @@ impl Host for ArenaHost<'_> {
                     blend: number(name, args, 8)?,
                 })
             }
+            "anim.motion_match_database" => {
+                let path = text(name, args, 1)?;
+                let database = self.named_database(name, &path)?;
+                let from_controller = flag(name, args, 4)?;
+                self.arena.push(PoseExpr::MotionMatch {
+                    node,
+                    database,
+                    velocity: if from_controller {
+                        self.velocity
+                    } else {
+                        vec2(name, args, 2)?
+                    },
+                    facing: vec2(name, args, 3)?,
+                    interval: number(name, args, 5)?,
+                    bias: number(name, args, 6)?,
+                    blend: number(name, args, 7)?,
+                })
+            }
+            "anim.aim_offset" => {
+                let clips: Vec<Arc<str>> = items(name, args, 1)?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(Arc::from))
+                    .map(|clip| self.clip_name(clip))
+                    .collect();
+                let positions: Vec<[f32; 2]> = items(name, args, 2)?
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Vec2(point) => Some(*point),
+                        _ => None,
+                    })
+                    .collect();
+                self.arena.push(PoseExpr::AimOffset {
+                    node,
+                    base: handle(name, args, 3)?,
+                    clips,
+                    positions,
+                    point: vec2(name, args, 4)?,
+                    reference: self.clip_name(text(name, args, 5)?),
+                    weight: number(name, args, 6)?,
+                })
+            }
+            "anim.distance_match" => self.arena.push(PoseExpr::DistanceMatch {
+                node,
+                clip: self.clip_name(text(name, args, 1)?),
+                distance: number(name, args, 2)?,
+                start: flag(name, args, 3)?,
+            }),
+            "anim.orientation_warp" => self.arena.push(PoseExpr::OrientationWarp {
+                node,
+                source: handle(name, args, 1)?,
+                angle: number(name, args, 2)?,
+                weight: number(name, args, 3)?,
+            }),
+            "anim.slope_warp" => self.arena.push(PoseExpr::SlopeWarp {
+                node,
+                source: handle(name, args, 1)?,
+                normal: vec3(name, args, 2)?,
+                weight: number(name, args, 3)?,
+            }),
             "anim.blend" => self.arena.push(PoseExpr::Blend {
                 a: handle(name, args, 1)?,
                 b: handle(name, args, 2)?,
@@ -907,6 +1155,30 @@ pub fn build_clip_set(
     libraries: &[(Arc<Skeleton>, Arc<Vec<AnimationClip>>)],
     profile: Option<&RetargetProfile>,
 ) -> ClipSet {
+    build_clip_set_with(
+        skeleton,
+        clips,
+        morphs,
+        asset,
+        libraries,
+        profile,
+        &crate::animators::AnimatorAssets::default(),
+    )
+}
+
+/// [`build_clip_set`] with what the character names for Phase 80: libraries with other
+/// skeletons retargeted by its chain map where it has one (any skeleton, quadrupeds
+/// included), the mirrored clips its motion-matching databases ask for, and its notify states
+/// and float curves.
+pub fn build_clip_set_with(
+    skeleton: Arc<Skeleton>,
+    clips: Arc<Vec<AnimationClip>>,
+    morphs: usize,
+    asset: &CharacterAsset,
+    libraries: &[(Arc<Skeleton>, Arc<Vec<AnimationClip>>)],
+    profile: Option<&RetargetProfile>,
+    animator: &crate::animators::AnimatorAssets,
+) -> ClipSet {
     let target_profile = match profile {
         Some(profile) => profile.clone(),
         None => RetargetProfile::detect(&skeleton),
@@ -916,6 +1188,22 @@ pub fn build_clip_set(
         if same_skeleton(&skeleton, source_skeleton) {
             all.extend(source_clips.iter().cloned());
             continue;
+        }
+        if let Some(map) = &animator.chain_map {
+            match ackee_anim::ChainRetargeter::new(source_skeleton, &skeleton, map) {
+                Ok(retargeter) => {
+                    all.extend(
+                        source_clips
+                            .iter()
+                            .map(|clip| retargeter.retarget_clip(clip, RETARGET_RATE)),
+                    );
+                    continue;
+                }
+                Err(error) => ackee_core::log::warn!(
+                    %error,
+                    "the chain map does not fit a clip library; it is retargeted by humanoid roles",
+                ),
+            }
         }
         let source_profile = RetargetProfile::detect(source_skeleton);
         for clip in source_clips.iter() {
@@ -933,7 +1221,10 @@ pub fn build_clip_set(
             }
         }
     }
+    let mirrored = crate::animators::mirrored_clips(&skeleton, &all, animator);
+    all.extend(mirrored);
     let mut set = ClipSet::new(skeleton.clone(), Arc::new(all), morphs);
+    crate::animators::author_clip_set(&mut set, asset);
     for (clip, events) in &asset.events {
         set.set_events(
             clip,
@@ -1019,6 +1310,8 @@ pub fn update_animation_graphs(world: &mut World) {
     // Entity order, so the events of two characters reach the queue in the same order however
     // the world stores them.
     entities.sort_unstable_by_key(|entity| entity.to_bits());
+    let recording = crate::animators::recording(world);
+    let mut traces = Vec::new();
 
     let mut results: Vec<TickResult> = Vec::with_capacity(entities.len());
     for &entity in &entities {
@@ -1028,6 +1321,7 @@ pub fn update_animation_graphs(world: &mut World) {
             continue;
         };
         graph.observe(transform.as_ref(), step);
+        graph.state.record_debug = recording;
         if let Err(error) = graph.tick(step, matrix)
             && !graph.reported
         {
@@ -1056,6 +1350,27 @@ pub fn update_animation_graphs(world: &mut World) {
                 })
                 .collect(),
         });
+        if recording && let Some(graph) = world.get::<AnimationGraph>(entity) {
+            let name = world
+                .get::<ackee_scene::Name>(entity)
+                .map_or_else(String::new, |n| n.0.clone());
+            let parameters = graph
+                .parameters()
+                .into_iter()
+                .map(|(k, v)| (k, format!("{v:?}")))
+                .collect();
+            traces.push(crate::animators::character_trace(
+                entity,
+                &name,
+                &graph.path,
+                graph.debug(),
+                parameters,
+            ));
+        }
+    }
+    if recording && let Some(debugger) = world.resource_mut::<crate::animators::AnimationDebugger>()
+    {
+        debugger.push(traces);
     }
 
     let mut fired: Vec<AnimationEvent> = Vec::new();

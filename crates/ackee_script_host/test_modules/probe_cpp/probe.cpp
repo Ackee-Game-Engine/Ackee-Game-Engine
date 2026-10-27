@@ -2535,3 +2535,42 @@ public:
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(read), ACKEE_FUNCTION(shake))
 };
 ACKEE_REGISTER(CppGamer);
+
+// Phase 80a: hears a character's notify states through the event calls ABI 1.14 already has, a
+// fixed tick at a time, exactly as `Notifier` in the Rust probe does.
+class CppNotifier : public ackee::Component {
+    ACKEE_COMPONENT(CppNotifier)
+public:
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+    ACKEE_PROPERTY(ackee::String, log);
+    ACKEE_PROPERTY(std::int32_t, inside) = 0;
+    ACKEE_PROPERTY(std::int32_t, open) = 0;
+
+    void listen() {
+        ticks = ticks + 1;
+        const ackee::Entity me = entity();
+        std::string written(log.get().view());
+        const auto ends_with = [](const std::string& text, std::string_view suffix) {
+            return text.size() >= suffix.size() &&
+                   text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        for (const ackee::AnimationEvent& event : animation_events(me)) {
+            if (ends_with(event.name, ":tick")) {
+                inside = inside + 1;
+                continue;
+            }
+            if (ends_with(event.name, ":begin")) {
+                open = open + 1;
+            } else if (ends_with(event.name, ":end")) {
+                open = open - 1;
+            } else {
+                continue;
+            }
+            written += std::to_string(ticks) + " " + event.name + ";";
+        }
+        log = written;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(listen))
+};
+ACKEE_REGISTER(CppNotifier);

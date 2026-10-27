@@ -541,6 +541,9 @@ struct GroupPhase {
 /// What a motion-matching node is playing.
 #[derive(Debug, Clone, PartialEq)]
 struct MatchSlot {
+    /// Which database it searches, by address: a node handed another database (a chooser
+    /// changed its mind) starts over in it.
+    database: usize,
     /// An index into the database's clips.
     clip: usize,
     time: f32,
@@ -633,6 +636,8 @@ pub struct MatchDebug {
     pub switched: bool,
     /// The best candidates of the search, cheapest first (empty on a tick it did not search).
     pub candidates: Vec<Candidate>,
+    /// Each candidate's clip by name.
+    pub candidate_clips: Vec<String>,
 }
 
 /// What a graph instance keeps between ticks.
@@ -1746,12 +1751,14 @@ impl GraphState {
         }
         let tick = self.tick;
         let delta = e.delta;
+        let address = std::ptr::from_ref(db) as usize;
         let resumed = self
             .matches
             .remove(&node)
-            .filter(|slot| slot.seen + 1 == tick);
+            .filter(|slot| slot.seen + 1 == tick && slot.database == address);
         let fresh = resumed.is_none();
         let mut slot = resumed.unwrap_or(MatchSlot {
+            database: address,
             clip: 0,
             time: 0.0,
             since_search: 0.0,
@@ -1850,6 +1857,15 @@ impl GraphState {
                 time: slot.time,
                 searched,
                 switched: switch.is_some(),
+                candidate_clips: candidates
+                    .iter()
+                    .map(|c| {
+                        db.clips
+                            .get(c.clip as usize)
+                            .map(|clip| clip.name.clone())
+                            .unwrap_or_default()
+                    })
+                    .collect(),
                 candidates,
             });
         }

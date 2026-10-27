@@ -508,6 +508,7 @@ pub fn bake(
         root_motion: false,
         recipe: Some(recipe_file),
         shapes: Some(format!("{stem}{}", crate::arkit::SHAPES_SUFFIX)),
+        ..Default::default()
     };
     files.insert(
         format!("{stem}{}", ackee_scene::character::CHARACTER_SUFFIX),

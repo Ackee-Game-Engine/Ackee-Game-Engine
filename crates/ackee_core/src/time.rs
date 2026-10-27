@@ -30,6 +30,9 @@ pub struct Time {
     /// drag doesn't produce one enormous step.
     max_delta: Duration,
     paused: bool,
+    /// The engine's own hold on the clock (Phase 77c): a streaming grid waiting for a cell
+    /// that is due. Separate from [`Time::paused`], which is the game's.
+    held: bool,
     scale: f32,
     /// Real time run (unpaused) at the current scale, and the game time handed out for it. Each
     /// frame's scaled delta is the difference between the scaled total and what was already
@@ -50,6 +53,7 @@ impl Default for Time {
             frame: 0,
             max_delta: Duration::from_millis(250),
             paused: false,
+            held: false,
             scale: 1.0,
             scaled_run: Duration::ZERO,
             scaled_issued: Duration::ZERO,
@@ -72,7 +76,7 @@ impl Time {
         let real = delta.min(self.max_delta);
         self.real_delta = real;
         self.real_elapsed += real;
-        self.delta = if self.paused {
+        self.delta = if self.paused || self.held {
             Duration::ZERO
         } else if self.scale == 1.0 {
             real
@@ -142,6 +146,19 @@ impl Time {
     /// Stops or restarts the game's clock from the next update on. The real clock runs on.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+    }
+
+    /// Whether the engine is holding the game's clock (Phase 77c): as [`Time::paused`] does,
+    /// the game's delta is zero and the fixed step runs no steps, but the game's own pause is
+    /// left as it was, so a hold never unpauses a paused game nor pauses one the game resumes.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Holds or releases the game's clock from the next update on: the engine's, never the
+    /// game's (a streaming grid waiting for a due cell on a slow disk).
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
     }
 
     /// How fast the game's clock runs against the real one: 1 is real time, 0.5 half speed.
@@ -459,5 +476,22 @@ mod tests {
         time.reset_scale_and_pause();
         assert!(!time.paused());
         assert_eq!(time.scale(), 1.0);
+    }
+
+    #[test]
+    fn a_hold_stops_the_clock_and_leaves_the_pause_alone() {
+        let mut time = Time::default();
+        time.set_held(true);
+        time.update_with_delta(Duration::from_millis(16));
+        assert_eq!(time.delta(), Duration::ZERO);
+        assert_eq!(time.real_delta(), Duration::from_millis(16));
+        assert!(time.held() && !time.paused());
+        time.set_paused(true);
+        time.set_held(false);
+        time.update_with_delta(Duration::from_millis(16));
+        assert_eq!(time.delta(), Duration::ZERO, "the game's pause still holds");
+        time.set_paused(false);
+        time.update_with_delta(Duration::from_millis(16));
+        assert_eq!(time.delta(), Duration::from_millis(16));
     }
 }

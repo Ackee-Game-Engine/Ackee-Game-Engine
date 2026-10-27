@@ -12,10 +12,11 @@
 //! popping against each other. Materials keep them apart inside the DAG
 //! ([`ackee_geometry::dag`]), which is all the separation a draw needs.
 
+use ackee_geometry::displace::{Displacement, displace};
 use ackee_geometry::{Mesh, Part, Vertex, VirtualGeometry};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
-use crate::mesh::{MeshData, ModelData, Primitive};
+use crate::mesh::{ImageData, MeshData, ModelData, Primitive};
 
 /// Builds the cluster DAG over every static primitive of a model, or `None` when it has none:
 /// an empty file, or one that is entirely skinned.
@@ -37,6 +38,55 @@ pub fn build(model: &ModelData) -> Option<VirtualGeometry> {
         })
         .collect();
     ackee_geometry::build(&parts)
+}
+
+/// [`build`] with displacement baked into the triangles first (Phase 86f, ADR 0122): every
+/// static primitive subdivided and pushed along its normal by `height`'s red channel at its
+/// first UV set (`ackee_geometry::displace`), so the DAG draws the relief as geometry -- real
+/// silhouettes and self-occlusion -- for what parallax costs, measured on the island's rock.
+/// The displacement's scale and edge length are in the model's own units, after its node
+/// transforms.
+pub fn build_displaced(
+    model: &ModelData,
+    displacement: &Displacement,
+    height: &ImageData,
+) -> Option<VirtualGeometry> {
+    let parts: Vec<Part> = model
+        .primitives
+        .iter()
+        .filter(|primitive| !primitive.mesh.is_skinned())
+        .map(|primitive| Part {
+            mesh: displace(
+                &placed(
+                    &primitive.mesh,
+                    Mat4::from_cols_array_2d(&primitive.transform),
+                ),
+                displacement,
+                |uv| sample_height(height, uv),
+            ),
+            material: primitive.material.unwrap_or(0) as u32,
+        })
+        .collect();
+    ackee_geometry::build(&parts)
+}
+
+/// A height map's red channel at a UV, filtered bilinearly and wrapped, 0 to 1.
+pub fn sample_height(height: &ImageData, uv: Vec2) -> f32 {
+    if height.width == 0 || height.height == 0 {
+        return 0.5;
+    }
+    let (w, h) = (height.width as f32, height.height as f32);
+    let x = (uv.x * w - 0.5).rem_euclid(w);
+    let y = (uv.y * h - 0.5).rem_euclid(h);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |x: f32, y: f32| {
+        let (x, y) = (x as u32 % height.width, y as u32 % height.height);
+        f32::from(height.pixel(x, y)[0]) / 255.0
+    };
+    let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1.0, y0) * fx;
+    let bottom = at(x0, y0 + 1.0) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0) * fx;
+    top * (1.0 - fy) + bottom * fy
 }
 
 /// The proxy: a cut of the DAG as an ordinary model, for everything that cannot walk one.
@@ -125,6 +175,39 @@ fn placed(mesh: &MeshData, transform: Mat4) -> Mesh {
 mod tests {
     use super::*;
     use crate::mesh::Primitive;
+
+    /// A displaced model's DAG holds the subdivided triangles, and its bounds have grown by the
+    /// relief: a flat plane under a height of one all over rises by half the scale.
+    #[test]
+    fn a_displaced_model_clusters_its_relief() {
+        let plane = ModelData {
+            primitives: vec![Primitive::new(
+                MeshData::plane(2.0, 1.0),
+                Some(0),
+                Mat4::IDENTITY.to_cols_array_2d(),
+            )],
+            ..Default::default()
+        };
+        let white = ImageData {
+            width: 2,
+            height: 2,
+            rgba8: vec![255; 16],
+        };
+        let settings = Displacement {
+            max_edge: 0.1,
+            max_levels: 6,
+            scale: 0.4,
+        };
+        let flat = build(&plane).expect("a DAG");
+        let raised = build_displaced(&plane, &settings, &white).expect("a DAG");
+        assert!(raised.source_triangles > flat.source_triangles * 100);
+        assert!(
+            (raised.bounds_max[1] - 0.2).abs() < 1e-4,
+            "{:?}",
+            raised.bounds_max
+        );
+        assert!((sample_height(&white, Vec2::new(0.3, 0.7)) - 1.0).abs() < 1e-6);
+    }
 
     /// A sphere of enough triangles to need several levels.
     fn model(primitives: usize) -> ModelData {

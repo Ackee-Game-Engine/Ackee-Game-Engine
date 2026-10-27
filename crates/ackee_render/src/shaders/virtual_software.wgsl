@@ -19,6 +19,14 @@
 // the same depth goes to the lower one — which is a rule rather than a race, and gives the same
 // frame every run.
 //
+// # One pass, where the device has a 64-bit atomic (Phase 86e)
+//
+// Built with `SOFTWARE_WIDE` on a device with `SHADER_INT64_ATOMIC_MIN_MAX`, the pixel is one
+// 64-bit word: the depth's complement above the id's, and `atomicMax` keeps the nearest depth
+// and, on a tie, the lower id -- the same rule the two passes keep, in one pass and one walk of
+// the triangles. Zero, which a cleared buffer holds, is "nothing here": a depth's complement is
+// never zero, since a depth in [0, 1] is never all ones.
+//
 // # Depth the hardware agrees with
 //
 // The merged pixels go into the same visibility buffer and the same depth buffer the hardware
@@ -37,6 +45,9 @@ struct VirtualSoftware {
     // depths. y: pixels on the screen, zw: unused. Named for the blocks of the buffer rather
     // than its layout, because `layout` is a reserved word in WGSL.
     blocks: vec4<u32>,
+    // The frame's wind, and x: this frame's sway time, y: `SWAY_AMPLITUDE` (Phase 86b).
+    wind: vec4<f32>,
+    wind_time: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> soft: VirtualSoftware;
@@ -46,14 +57,24 @@ struct VirtualSoftware {
 @group(0) @binding(4) var<storage, read> vs_instances: array<VirtualInstance>;
 @group(0) @binding(5) var<storage, read> vs_objects: array<VirtualObject>;
 @group(0) @binding(6) var<storage, read> vs_lists: array<VirtualPair>;
+#ifdef SOFTWARE_WIDE
+// A 64-bit word a pixel: the depth's complement, then the id's.
+@group(0) @binding(7) var<storage, read_write> vs_wide: array<atomic<u64>>;
+#else
 // The depths, then the ids: one buffer, because a compute stage is only promised eight storage
 // buffers and this pass wants every one of them.
 @group(0) @binding(7) var<storage, read_write> vs_pixels: array<atomic<u32>>;
+#endif
 
 // The same buffer again, read-only, for the merge — which is a fragment stage, and a fragment
-// stage may not hold a writable storage buffer.
+// stage may not hold a writable storage buffer. A wide word reads as its two halves, the low
+// one first.
 @group(1) @binding(0) var<uniform> merge: VirtualSoftware;
+#ifdef SOFTWARE_WIDE
+@group(1) @binding(1) var<storage, read> vm_wide: array<vec2<u32>>;
+#else
 @group(1) @binding(1) var<storage, read> vm_pixels: array<u32>;
+#endif
 @group(1) @binding(2) var<storage, read> vm_lists: array<VirtualPair>;
 
 // Threads per workgroup, which is also how many triangles of a cluster are walked at once. Must
@@ -108,11 +129,19 @@ fn vs_project(entry: u32, triangle: u32) -> VsTriangle {
     }
     let base = vs_page_base(cluster);
     let corners = vs_triangle(base, cluster, triangle);
-    let model = vs_objects[vs_instances[pair.x].data.x].model;
+    let instance = vs_instances[pair.x];
+    let model = vs_objects[instance.data.x].model;
+    // A swaying material leans as the hardware raster leans it (Phase 86b).
+    let sways = vg_slot_has(instance.slots.z, vg_slot(cluster));
+    let factor = vg_sway_factor(model, soft.wind, soft.wind_time.x, soft.wind_time.y);
     var screen: array<vec3<f32>, 3>;
     for (var corner = 0u; corner < 3u; corner++) {
-        let clip = soft.view_proj * model
-            * vec4<f32>(vs_position(base, cluster, corners[corner]), 1.0);
+        let position = vs_position(base, cluster, corners[corner]);
+        var clip = soft.view_proj * model * vec4<f32>(position, 1.0);
+        if sways {
+            let placed = model * vec4<f32>(position, 1.0);
+            clip = soft.view_proj * vec4<f32>(vg_sway(model, placed.xyz, soft.wind, factor), placed.w);
+        }
         if clip.w <= 1e-6 {
             return out;
         }
@@ -180,6 +209,12 @@ fn vs_raster(entry: u32, triangle: u32, write_id: bool) {
             }
             let bits = bitcast<u32>(depth);
             let pixel = u32(y) * soft.bin.z + u32(x);
+#ifdef SOFTWARE_WIDE
+            // The nearest depth wins, and of two at one depth the lower id: the complements
+            // turn both into "the larger word wins".
+            let word = (u64(~bits) << 32u) | u64(~vs_pack(entry, triangle));
+            atomicMax(&vs_wide[pixel], word);
+#else
             if !write_id {
                 atomicMin(&vs_pixels[pixel], bits);
                 continue;
@@ -189,10 +224,27 @@ fn vs_raster(entry: u32, triangle: u32, write_id: bool) {
             if atomicLoad(&vs_pixels[pixel]) == bits {
                 atomicMin(&vs_pixels[soft.blocks.x + pixel], vs_pack(entry, triangle));
             }
+#endif
         }
     }
 }
 
+#ifdef SOFTWARE_WIDE
+// The one pass: every triangle of every cluster in the bin, a workgroup a cluster. The buffer
+// was cleared to zero by a copy-engine clear before it.
+@compute @workgroup_size(VS_WORKGROUP)
+fn cs_vg_soft_wide(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local: vec3<u32>,
+) {
+    if group.x >= soft.bin.y {
+        return;
+    }
+    for (var triangle = local.x; triangle < 128u; triangle += VS_WORKGROUP) {
+        vs_raster(group.x, triangle, true);
+    }
+}
+#else
 @compute @workgroup_size(VS_WORKGROUP)
 fn cs_vg_soft_clear(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= soft.blocks.y {
@@ -229,6 +281,7 @@ fn cs_vg_soft_id(
         vs_raster(group.x, triangle, true);
     }
 }
+#endif
 
 // ----- the merge ---------------------------------------------------------------------------
 
@@ -249,14 +302,24 @@ struct MergeOut {
 @fragment
 fn fs_vg_merge(@builtin(position) position: vec4<f32>) -> MergeOut {
     let pixel = u32(position.y) * merge.bin.z + u32(position.x);
+#ifdef SOFTWARE_WIDE
+    let word = vm_wide[pixel];
+    if word.y == 0u {
+        discard;
+    }
+    let id = ~word.x;
+    let depth_bits = ~word.y;
+#else
     let id = vm_pixels[merge.blocks.x + pixel];
     if id == VS_NO_ID {
         discard;
     }
+    let depth_bits = vm_pixels[pixel];
+#endif
     let entry = (id >> 7u) - 1u;
     let pair = vm_lists[merge.bin.x + entry];
     var out: MergeOut;
     out.seen = vec2<u32>(vg_pack_id(pair.y, id & 0x7fu), pair.x);
-    out.depth = bitcast<f32>(vm_pixels[pixel]);
+    out.depth = bitcast<f32>(depth_bits);
     return out;
 }

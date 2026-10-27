@@ -21,6 +21,11 @@
 //!
 //! `WGPU_BACKEND=dx12` (with DXC: `ACKEE_DXC_DIR`) measures D3D12. A device without mesh
 //! shaders measures the vertex path alone.
+//!
+//! `--software` measures the compute rasterizer instead (Phase 86e, ADR 0122): on each raster
+//! the camera's other bins can take, the small bin drawn by the hardware, by the compute
+//! rasterizer's two 32-bit passes, and by its one pass of 64-bit atomics where the device has
+//! them. `virtual software` and `virtual merge` are its passes.
 
 use std::time::{Duration, Instant};
 
@@ -29,8 +34,8 @@ use ackee_core::profile;
 use ackee_ecs::World;
 use ackee_geometry::{Mesh, Part, Vertex};
 use ackee_render::{
-    Camera, DirectionalLight, MaterialDesc, PostSettings, Renderer, VirtualMeshRenderer,
-    VirtualRasterPath, VirtualSettings,
+    Camera, DirectionalLight, MaterialDesc, PostSettings, Renderer, SoftwareAtomics,
+    VirtualMeshRenderer, VirtualRasterPath, VirtualSettings,
 };
 use ackee_scene::Transform;
 
@@ -42,6 +47,7 @@ struct Options {
     near: usize,
     far: usize,
     rings: usize,
+    software: bool,
 }
 
 fn options() -> Options {
@@ -53,6 +59,7 @@ fn options() -> Options {
         near: 16,
         far: 64,
         rings: 316,
+        software: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -69,6 +76,7 @@ fn options() -> Options {
             "--near" => options.near = number(),
             "--far" => options.far = number(),
             "--rings" => options.rings = number(),
+            "--software" => options.software = true,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -137,9 +145,13 @@ fn statue(renderer: &mut Renderer, rings: usize) -> ackee_core::Handle<ackee_ren
         .expect("a GPU-driven renderer")
 }
 
+/// How the small bin is drawn: by the hardware, or by the compute rasterizer with these atomics.
+type Small = Option<SoftwareAtomics>;
+
 /// What one raster measured.
 struct Measured {
     raster: VirtualRasterPath,
+    small: Small,
     frame: Duration,
     passes: Vec<(String, Duration)>,
     clusters: u32,
@@ -160,12 +172,15 @@ fn measure(
     renderer: &mut Renderer,
     world: &World,
     raster: VirtualRasterPath,
+    small: Small,
     options: &Options,
 ) -> Measured {
     renderer.set_virtual_geometry(VirtualSettings {
         raster,
+        software_raster: small.is_some(),
         ..renderer.virtual_geometry_settings()
     });
+    renderer.set_virtual_software_atomics(small.unwrap_or_default());
     // A pipeline that failed to build draws nothing and times as fast as anything: a validation
     // error anywhere in the measurement fails it rather than printing a number.
     let scope = renderer
@@ -186,6 +201,8 @@ fn measure(
         renderer.finish_virtual_streaming();
     }
     profile::set_capacity(options.frames + 8);
+    // The frames of the measurement before this one are not this one's.
+    profile::clear();
     profile::set_enabled(true);
     let mut times = Vec::with_capacity(options.frames);
     for index in 0..options.frames {
@@ -226,6 +243,7 @@ fn measure(
     times.sort();
     Measured {
         raster,
+        small,
         frame: times[times.len() / 2],
         passes: passes
             .into_iter()
@@ -309,41 +327,68 @@ fn main() {
     );
     let mut rasters = vec![VirtualRasterPath::Vertex];
     if mesh_shaders {
-        rasters.extend([VirtualRasterPath::Mesh, VirtualRasterPath::MeshAmplified]);
+        rasters.push(VirtualRasterPath::Mesh);
+        if !options.software {
+            rasters.push(VirtualRasterPath::MeshAmplified);
+        }
     }
+    let smalls: Vec<Small> = match options.software {
+        false => vec![None],
+        true => {
+            let mut smalls = vec![None, Some(SoftwareAtomics::Narrow)];
+            if renderer.caps().wide_atomics {
+                smalls.push(Some(SoftwareAtomics::Auto));
+            }
+            smalls
+        }
+    };
     // Twice round, so a raster measured first is not the one that paid for a cold GPU.
     let mut results: Vec<Measured> = Vec::new();
     for round in 0..2 {
         for &raster in &rasters {
-            let measured = measure(&mut renderer, &world, raster, &options);
-            if round == 1 {
-                results.push(measured);
+            for &small in &smalls {
+                let measured = measure(&mut renderer, &world, raster, small, &options);
+                if round == 1 {
+                    results.push(measured);
+                }
             }
         }
     }
     let wanted = [
         "GPU virtual raster",
+        "GPU virtual software",
+        "GPU virtual merge",
         "GPU shadow cascades",
         "GPU virtual resolve",
     ];
     for measured in &results {
+        let small = match measured.small {
+            None => "small bin by the hardware".to_owned(),
+            Some(SoftwareAtomics::Narrow) => "small bin in compute, two 32-bit passes".to_owned(),
+            Some(SoftwareAtomics::Auto) => "small bin in compute, one 64-bit pass".to_owned(),
+        };
         println!(
-            "{:?}: frame (median) {}; {} clusters, {} in the cascades",
+            "{:?}, {small}: frame (median) {}; {} clusters, {} in the cascades",
             measured.raster,
             both(measured.frame),
             measured.clusters,
             measured.shadow_clusters
         );
         let mut both_passes = Duration::ZERO;
+        let mut camera = Duration::ZERO;
         for name in wanted {
             if let Some((_, time)) = measured.passes.iter().find(|(n, _)| n == name) {
                 println!("  {name:<20} {}", both(*time));
                 if name != "GPU virtual resolve" {
                     both_passes += *time;
                 }
+                if name != "GPU virtual resolve" && name != "GPU shadow cascades" {
+                    camera += *time;
+                }
             }
         }
         println!("  {:<20} {}", "raster + cascades", both(both_passes));
+        println!("  {:<20} {}", "camera's raster", both(camera));
         if std::env::var_os("ACKEE_BENCH_ALL_PASSES").is_some() {
             for (name, time) in &measured.passes {
                 println!("    {name:<30} {}", both(*time));

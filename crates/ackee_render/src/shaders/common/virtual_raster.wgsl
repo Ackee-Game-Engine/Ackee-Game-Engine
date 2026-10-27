@@ -25,6 +25,10 @@ struct VirtualRaster {
     jittered: mat4x4<f32>,
     current: mat4x4<f32>,
     previous: mat4x4<f32>,
+    // The frame's wind (xy the direction, z the speed, w the gust), and x: this frame's sway
+    // time, y: last frame's, z: `SWAY_AMPLITUDE`, which a swaying material leans by (Phase 86b).
+    wind: vec4<f32>,
+    wind_time: vec4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> vg_raster: VirtualRaster;
@@ -65,6 +69,76 @@ fn vg_vertex(base: u32, cluster: Cluster, local: u32) -> VgVertex {
     );
     v.uv1 = vec2<f32>(bitcast<f32>(vg_pages[at + 12u]), bitcast<f32>(vg_pages[at + 13u]));
     return v;
+}
+
+// Where a vertex of a cluster lands in the world: placed by its object, and leant by the wind
+// at `seconds` when its material slot sways (Phase 86b), as the vertex path's `wind_sway` leans
+// it.
+fn vg_world(object: VirtualObject, sways: bool, position: vec3<f32>, seconds: f32) -> vec4<f32> {
+    let placed = object.model * vec4<f32>(position, 1.0);
+    if !sways {
+        return placed;
+    }
+    let factor = vg_sway_factor(object.model, vg_raster.wind, seconds, vg_raster.wind_time.z);
+    return vec4<f32>(vg_sway(object.model, placed.xyz, vg_raster.wind, factor), placed.w);
+}
+
+// Where a vertex of a cluster lands in a view. A material that does not sway is placed by the
+// product of the two matrices, as it always was, so its bits are the ones it always had.
+fn vg_clip(
+    view_proj: mat4x4<f32>,
+    object: VirtualObject,
+    sways: bool,
+    position: vec3<f32>,
+    seconds: f32,
+) -> vec4<f32> {
+    if !sways {
+        return view_proj * object.model * vec4<f32>(position, 1.0);
+    }
+    return view_proj * vg_world(object, true, position, seconds);
+}
+
+// Whether a cut-out material covers a point: its alpha (or a graph's opacity mask) against its
+// cutoff, as the vertex path's masked passes test it. Shared by the material bin's vertex and
+// mesh rasters (Phase 86a).
+fn vg_covers(
+    clip_position: vec4<f32>,
+    world_position: vec3<f32>,
+    uv: vec2<f32>,
+    uv1: vec2<f32>,
+) -> bool {
+    material_screen_gradients(uv, uv1);
+#ifdef MATERIAL_GRAPH
+    // The point as a depth pass knows it: no normal and no eye, so those read straight up and
+    // head on, as a graph's shadow does (shadow.wgsl).
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let coverage = graph_opacity_mask(gm_context(
+        clip_position,
+        world_position,
+        up,
+        uv,
+        uv1,
+        up,
+        vec3<f32>(0.0, 0.0, 1.0),
+        world_position + up,
+        0.0,
+        vec2<f32>(1.0),
+    ));
+    return coverage >= material.alpha.x;
+#else
+    return material_albedo(uv, uv1).a >= material.alpha.x;
+#endif
+}
+
+// Whether an appearance override's dither keeps a cell.
+fn vg_dither_keeps(clip_position: vec4<f32>, coverage: vec2<f32>) -> bool {
+    return coverage.x <= 0.0
+        || coverage_keeps(ordered_dither(clip_position.xy), 1.0, coverage, 0.0);
+}
+
+// Whether a bin entry's cluster leans in the wind.
+fn vg_sways(instance: VirtualInstance, cluster: Cluster) -> bool {
+    return vg_slot_has(instance.slots.z, vg_slot(cluster));
 }
 
 // A triangle's three local vertex indices, out of the packed table in its page.

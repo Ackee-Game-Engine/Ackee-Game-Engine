@@ -776,6 +776,62 @@ fn foliage_grows_around_the_camera_and_draws() {
     assert_eq!(again, instances);
 }
 
+/// A tree layer drawn as virtual geometry (Phase 86d): the foliage file's `virtual_geometry`
+/// makes its first level a cluster DAG, and the trees are offered to the traversal rather than
+/// drawn by the foliage cull.
+#[test]
+fn a_tree_layer_drawn_as_virtual_geometry_offers_its_trees_to_the_traversal() {
+    use ackee_engine::terrain_foliage::update_terrain_foliage;
+    use ackee_engine::terrain_streaming::stream_terrain;
+
+    let renderer = match pollster::block_on(Renderer::headless(64, 64)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    if !renderer.caps().gpu_driven {
+        eprintln!("skipping: virtual geometry needs the Full tier");
+        return;
+    }
+    let dir = support::scratch("terrain", "virtual_trees");
+    wooded_terrain(&dir);
+    std::fs::write(
+        dir.join("foliage/tree.foliage.ron"),
+        r#"(version: 1, lods: [(mesh: "foliage/cube.gltf", distance: 200.0)], cull_distance: 200.0, shadows: true, virtual_geometry: true)"#,
+    )
+    .unwrap();
+    let level = dir.join("view.ron");
+    std::fs::write(
+        &level,
+        r#"(entities: [
+            (transform: (translation: (-16.0, 30.0, -15.99), look_at: Some((-16.0, 0.0, -16.0))), camera: Some(())),
+            (directional_light: Some(())),
+            (name: Some("Woods"), terrain: Some((asset: "terrain/woods.terrain.ron", world_size: 64.0, height_scale: 20.0))),
+        ])"#,
+    )
+    .unwrap();
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+    load_scene_file(&mut world, &level).unwrap();
+    for _ in 0..41 {
+        stream_terrain(&mut world);
+        update_terrain_foliage(&mut world);
+    }
+    let mut renderer = world.remove_resource::<Renderer>().unwrap();
+    for _ in 0..4 {
+        renderer.render_world(&world).unwrap();
+    }
+    let stats = renderer.stats();
+    assert_eq!(
+        stats.vg_instances, 2,
+        "the two painted trees were not offered to the traversal: {stats:?}"
+    );
+    world.insert_resource(renderer);
+}
+
 const HILLS: &str = r#"(
     entities: [
         (

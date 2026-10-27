@@ -124,6 +124,8 @@ its reason:
 A graph material's draws take the vertex path, as a swaying material's already do. The GPU-driven
 meshlet and mesh-shader paths and virtual geometry's resolve shade with the templates' shaders.
 Building graph variants of them is follow-up work. A morphing draw keeps its template's pipeline.
+(Phase 86, ADR 0122: virtual geometry now draws a graph material through its graph — its
+resolve, its pre-pass, and a masked graph's raster and cascade.)
 
 ## Consequences
 

@@ -54,9 +54,61 @@ struct VirtualInstance {
     // z: how many roots, w: where its claims start
     data: vec4<u32>,
     // x: the asset, for a page request, y: the asset's first page-table entry,
-    // z: the asset's first group, w: the material bucket its pixels are shaded in
+    // z: the asset's first group, w: the material bucket its first slot's pixels are shaded in
     asset: vec4<u32>,
+    // The material bucket each of the model's material slots is shaded in (Phase 86a): slot
+    // `s` is the 16 bits at `(s % 2) * 16` of word `s / 2`. See `vg_bucket`.
+    buckets: vec4<u32>,
+    // A bit per material slot. x: cut out (a masked material, alpha-tested in the raster),
+    // y: drawn from both sides, z: leans in the wind, w: casts no shadow.
+    slots: vec4<u32>,
 };
+
+// Material slots a virtual model has at most. A cluster whose material index is past the last
+// is drawn with the last. Must match `MAX_VIRTUAL_MATERIALS` in virtual_geometry.rs.
+const VG_MAX_SLOTS: u32 = 8u;
+
+// Which of its model's material slots a cluster is drawn with.
+fn vg_slot(cluster: Cluster) -> u32 {
+    return min(cluster.material, VG_MAX_SLOTS - 1u);
+}
+
+// The material bucket a slot of an instance is shaded in.
+fn vg_bucket(instance: VirtualInstance, slot: u32) -> u32 {
+    return (instance.buckets[slot / 2u] >> ((slot % 2u) * 16u)) & 0xffffu;
+}
+
+// Whether a slot's bit of a slot mask is set.
+fn vg_slot_has(mask: u32, slot: u32) -> bool {
+    return ((mask >> slot) & 1u) != 0u;
+}
+
+// How far a swaying material leans this frame, per metre of height above its object's
+// origin: `wind_sway` in common/object.wgsl, split so the traversal can bound it. `wind` is the
+// frame's (xy the direction, z the speed, w the gust); `seconds` the time to sway at;
+// `amplitude` `SWAY_AMPLITUDE`. The arithmetic is `wind_sway`'s, in its order.
+fn vg_sway_factor(model: mat4x4<f32>, wind: vec4<f32>, seconds: f32, amplitude: f32) -> f32 {
+    // WIND_REFERENCE_SPEED, WIND_MAX_SCALE and SWAY_HZ, as common/object.wgsl has them.
+    let scale = clamp(wind.z / 10.0, 0.0, 2.0) * (1.0 + wind.w);
+    let origin = model[3];
+    let phase = dot(origin.xz, vec2<f32>(0.37, 0.23));
+    return sin(seconds * 0.6 * 6.2831855 + phase) * amplitude * scale;
+}
+
+// A world-space point of a swaying material, leant by `factor` (`vg_sway_factor`).
+fn vg_sway(model: mat4x4<f32>, world: vec3<f32>, wind: vec4<f32>, factor: f32) -> vec3<f32> {
+    let height = max(world.y - model[3].y, 0.0);
+    return world + vec3<f32>(wind.x, 0.0, wind.y) * (factor * height);
+}
+
+// A world-space sphere around everything a swaying sphere's points can lean to. The centre
+// leans as a point does, and since the lean is the factor times a height clamped at zero, no
+// point of the sphere leans more than `|factor| * radius` further than the centre does (the
+// wind's direction is unit length). Exact, so a swaying model is culled no more loosely than
+// it has to be.
+fn vg_sway_sphere(model: mat4x4<f32>, sphere: vec4<f32>, wind: vec4<f32>, factor: f32) -> vec4<f32> {
+    return vec4<f32>(vg_sway(model, sphere.xyz, wind, factor), sphere.w * (1.0 + abs(factor)));
+}
 
 // An object's placement, as the frame's object buffer holds it. Declared here rather than
 // taken from `common/object.wgsl` because virtual geometry's passes bind it in a group of
@@ -108,12 +160,13 @@ fn vg_model_scale(model: mat4x4<f32>) -> f32 {
     ));
 }
 
-// Whether a world-space sphere is inside, or crossing, all six planes.
+// Whether a world-space sphere is inside, or crossing, all six planes. The planes are not
+// normalized (`Frustum::planes`), so the radius is scaled by each normal's length.
 fn vg_in_frustum(planes: array<vec4<f32>, 6>, sphere: vec4<f32>) -> bool {
     var inside = true;
     for (var p = 0u; p < 6u; p++) {
         let plane = planes[p];
-        inside = inside && dot(plane.xyz, sphere.xyz) + plane.w >= -sphere.w;
+        inside = inside && dot(plane.xyz, sphere.xyz) + plane.w >= -sphere.w * length(plane.xyz);
     }
     return inside;
 }

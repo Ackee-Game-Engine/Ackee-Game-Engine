@@ -101,6 +101,7 @@ fn layer(
             wind_strength: 0.0,
             wind_frequency: 1.0,
             impostor,
+            virtual_geometry: None,
         }],
     })
 }

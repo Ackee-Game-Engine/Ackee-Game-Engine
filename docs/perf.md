@@ -4858,3 +4858,50 @@ frame-stepped flight (2 m a frame for 1,600 frames, the grid holding its clock w
 put the HLOD run at 6.44 ms mean (155 fps), 5.55 ms median (180 fps) and 12.96 ms (77 fps) at
 the 99th percentile with the CPU at 73–77%. Not measured here: the Veilwood with HLOD (Fogbound's scene),
 and the 6 GB card that decides Phase 77's done-when.
+
+## Virtual geometry everywhere (Phase 86)
+
+Measured 2026-10-27 on the Ryzen 5 7600 and RTX 4070, 1920 × 1080, GPU time per frame from the
+profiler's timestamps (the medians of 240–300 frames after a warm-up), dev profile, **while other
+agents' builds held the CPU**, so the CPU frame times are the machine's as much as the engine's.
+ADR 0122 has the reasoning.
+
+**Canopies** (`cargo run -p ackee_render --example canopy_bench`): the island's palm, 20,000
+over 900 m², the camera two metres up at a corner, four cascades.
+
+| | Vulkan | D3D12 |
+|---|---|---|
+| Foliage: three levels, 77a's impostor from 160 m | 1.684–1.775 ms (563–594 fps) | 1.914–1.930 ms (518–522 fps) |
+| Clusters to 450 m, material bin by vertex shader | 1.854 ms (539 fps) | 2.026 ms (494 fps) |
+| Clusters to 450 m, material bin by mesh shader | 1.540–1.562 ms (640–649 fps) | 1.609 ms (622 fps) |
+| Clusters to 190 m, impostors past | 1.961–2.082 ms (480–510 fps) | 2.189–2.362 ms (423–457 fps) |
+| The foliage layer as virtual geometry | 1.539 ms (650 fps) | 1.609 ms (622 fps) |
+
+3,963 palms in reach drew 55,086 clusters. The CPU's median frame was 1.0–1.5 ms longer with
+clusters than with the foliage layer.
+
+**The compute rasterizer** (`virtual_raster_bench --software`, ADR 0036's stress scene,
+52,159 clusters): the camera's raster, its small bin drawn three ways.
+
+| Raster, small bin | Vulkan | D3D12 |
+|---|---|---|
+| Vertex, by the hardware | 0.861 ms (1,162 fps) | 0.793 ms (1,261 fps) |
+| Vertex, two 32-bit compute passes | 1.085 ms (922 fps) | 1.199 ms (834 fps) |
+| Vertex, one 64-bit compute pass | 0.571 ms (1,753 fps) | 0.603 ms (1,658 fps) |
+| Mesh, by the hardware (the default) | 0.379 ms (2,639 fps) | 0.378 ms (2,644 fps) |
+| Mesh, two 32-bit compute passes | 1.087 ms (920 fps) | 1.184 ms (844 fps) |
+| Mesh, one 64-bit compute pass | 0.563 ms (1,776 fps) | 0.629 ms (1,589 fps) |
+
+**Displacement** (`cargo run -p ackee_render --example displacement_bench`): four subdivision
+levels and 6 cm of relief from the albedo's luminance.
+
+| | Rock, Vulkan | Rock, D3D12 | Ground, Vulkan | Ground, D3D12 |
+|---|---|---|---|---|
+| Normal map | 0.649 ms (1,540 fps) | 0.810 ms (1,235 fps) | 0.570 ms (1,753 fps) | 0.710 ms (1,408 fps) |
+| Parallax occlusion | 0.721 ms (1,388 fps) | 0.884 ms (1,131 fps) | 0.664 ms (1,505 fps) | 0.791 ms (1,264 fps) |
+| Displaced mesh | 2.145 ms (466 fps) | 2.404 ms (416 fps) | 3.693 ms (271 fps) | 4.208 ms (238 fps) |
+| Displaced clusters | 0.746 ms (1,341 fps) | 0.924 ms (1,082 fps) | 0.605 ms (1,653 fps) | 0.711 ms (1,406 fps) |
+
+The rock's displaced DAG is 1.31 million triangles, 42,093 clusters and 917 pages (119 MB),
+cooked in 43 s; the ground's 2.10 million, 66,988 clusters and 1,442 pages (187 MB), in 82 s.
+Not measured: the Veilwood (Fogbound's) and the 4–8 GB lab cards.

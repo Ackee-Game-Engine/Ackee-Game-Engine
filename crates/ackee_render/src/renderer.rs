@@ -4561,6 +4561,9 @@ pub(crate) struct RenderFrame {
     /// What the compute rasterizer came to this frame.
     virtual_software_frame: SoftwareFrame,
     virtual_buckets: Vec<Handle<Material>>,
+    /// How each of those buckets is drawn into the visibility buffer and the cascades
+    /// (Phase 86a): cut out, two-sided, and by which material graph.
+    virtual_bucket_rasters: Vec<crate::virtual_raster::BucketRaster>,
     /// What the traversal came to this frame, from the preparation to the recording.
     virtual_frame: VirtualFrame,
     /// How virtual geometry picks its cut and how many pages it keeps, from the scene.
@@ -4944,6 +4947,8 @@ impl Renderer {
         // is easy to miss: every other axis here narrows to a feature the device was given.
         caps.gpu_driven &= RenderCaps::gpu_driven_limits(&device.limits());
         caps.mesh_shaders &= caps.gpu_driven;
+        caps.wide_atomics &=
+            caps.gpu_driven && device_features.contains(RenderCaps::WIDE_ATOMIC_FEATURES);
         // DLSS as the adapter allows it, narrowed to what the device was created with: the
         // questions `detect` asked of the adapter, then, on Vulkan, whether the instance and
         // device carry NGX's extensions (`dlss_device`).
@@ -5267,10 +5272,17 @@ impl Renderer {
                     label: Some("ackee virtual software shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+                let wide_module = shaders.virtual_software_wide.as_ref().map(|source| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual software wide shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+                });
                 VirtualSoftware::new(
                     &device,
                     &SoftwareShaders {
                         module: &module,
+                        wide_module: wide_module.as_ref(),
                         visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
                         depth_format: DEPTH_FORMAT,
                     },
@@ -5558,6 +5570,7 @@ impl Renderer {
             })
         };
         let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
+        foliage.virtual_layers = caps.gpu_driven;
         let build_terrain = || {
             terrain.build_pipelines(
                 &device,
@@ -6042,6 +6055,7 @@ impl Renderer {
                 virtual_raster_frame: RasterFrame::default(),
                 virtual_software_frame: SoftwareFrame::default(),
                 virtual_buckets: Vec::new(),
+                virtual_bucket_rasters: Vec::new(),
                 virtual_frame: VirtualFrame::default(),
                 virtual_settings: VirtualSettings::default(),
                 meshlet_frame: MeshletFrame::default(),
@@ -6217,6 +6231,7 @@ fn tier_caps(detected: RenderCaps, tier: Tier) -> Result<RenderCaps, String> {
             bindless_materials: false,
             gpu_driven: false,
             mesh_shaders: false,
+            wide_atomics: false,
             dlss: false,
             ray_reconstruction: false,
             mega_geometry: false,
@@ -7604,10 +7619,18 @@ impl RenderFrame {
                     label: Some("ackee virtual software shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+            let wide_module = shaders.virtual_software_wide.as_ref().map(|source| {
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual software wide shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+            });
             software.rebuild_pipelines(
                 &self.device,
                 &SoftwareShaders {
                     module: &module,
+                    wide_module: wide_module.as_ref(),
                     visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
                     depth_format: DEPTH_FORMAT,
                 },
@@ -7953,6 +7976,8 @@ impl RenderFrame {
             self.foliage_layers.reset();
         }
         self.foliage.set_pipelines(foliage_pipelines);
+        // A layer drawn as virtual geometry is the traversal's where there is one (Phase 86d).
+        self.foliage.virtual_layers = self.caps.gpu_driven;
         self.vat.set_inputs(
             &foliage_inputs(
                 &shaders,
@@ -10956,6 +10981,24 @@ impl Renderer {
         materials: Vec<Handle<Material>>,
         proxy: Option<Handle<GpuMesh>>,
     ) -> Option<Handle<VirtualMesh>> {
+        self.upload_virtual_model(name, header, materials, None, proxy)
+    }
+
+    /// [`Renderer::upload_virtual_mesh`] for a model of several materials (Phase 86a):
+    /// `materials` are the model's, by the material index its clusters carry, and the entity's
+    /// own material stands for index `entity_slot` whatever `materials` holds there -- the
+    /// model's first primitive's, as the vertex path's entity draws that primitive with its own
+    /// material and the model's other primitives with theirs. Up to
+    /// [`crate::MAX_VIRTUAL_MATERIALS`] slots are drawn; a cluster past the last is drawn with
+    /// the last.
+    pub fn upload_virtual_model(
+        &mut self,
+        name: &str,
+        header: &ackee_geometry::GeometryHeader,
+        materials: Vec<Handle<Material>>,
+        entity_slot: Option<u32>,
+        proxy: Option<Handle<GpuMesh>>,
+    ) -> Option<Handle<VirtualMesh>> {
         if !self.gpu_driven() || !self.assets.virtual_streamer {
             return None;
         }
@@ -10970,12 +11013,9 @@ impl Renderer {
                 header: Box::new(header.clone()),
                 placed,
             });
-        Some(self.assets.virtual_meshes.insert(VirtualMesh::new(
-            header.clone(),
-            placed,
-            materials,
-            proxy,
-        )))
+        let mut mesh = VirtualMesh::new(header.clone(), placed, materials, proxy);
+        mesh.set_entity_slot(entity_slot);
+        Some(self.assets.virtual_meshes.insert(mesh))
     }
 
     /// A loaded virtual geometry asset: its clusters, levels and pages, for the inspector and
@@ -14317,7 +14357,7 @@ impl Renderer {
             }
         }
         let mut virtual_room_culled = Vec::new();
-        let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
+        let mut virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
             .query_ref::<(
                 Entity,
                 &Transform,
@@ -14353,6 +14393,28 @@ impl Renderer {
                 kept
             })
             .collect();
+        // Foliage layers drawn as virtual geometry (Phase 86d): their instances within reach
+        // are virtual models for the frame, after the entities', set by set in the world's
+        // order. The traversal culls them; the foliage cull leaves the layer alone.
+        if self.gpu_driven() {
+            let scalability = &settings.scalability;
+            for (_, foliage) in world
+                .query_ref::<(Entity, &crate::foliage::FoliageRenderer)>()
+                .filter(|(e, _)| !self.assets.hidden.contains(e))
+            {
+                let Some(set) = self.assets.foliage_sets.get(foliage.foliage) else {
+                    continue;
+                };
+                let instances = set.virtual_instances(
+                    view.position,
+                    |distance| scalability.cull_distance(distance),
+                    |position| scalability.keeps_foliage(position),
+                );
+                virtual_meshes.extend(instances.into_iter().map(|(model, asset, material)| {
+                    (None, model, VirtualMeshRenderer { asset, material })
+                }));
+            }
+        }
         // Mesh particles (Phase 41d): every live particle of an emitter that has a mesh, as
         // that mesh, culled by the rooms as the emitter is.
         let particle_meshes: Vec<(Mat4, MeshRenderer, crate::Appearance)> = world
@@ -14887,6 +14949,7 @@ impl RenderFrame {
                 cone_culling: true,
                 perspective: true,
                 requests_pages: true,
+                shadow: false,
             },
             None,
         )];
@@ -14921,6 +14984,7 @@ impl RenderFrame {
                     // page it has not got should draw a coarser cluster rather than pull the
                     // streamer away from what is on the screen.
                     requests_pages: false,
+                    shadow: true,
                 },
                 None,
             ));
@@ -14936,8 +15000,9 @@ impl RenderFrame {
             .as_ref()
             .map_or(0, MeshletRenderer::pyramid_generation);
         views[0].1 = pyramid;
+        let wind = self.virtual_wind();
         let culler = self.virtual_culler.as_mut().expect("checked above");
-        let frame = culler.prepare(&self.device, &self.queue, draws, &views, waves);
+        let frame = culler.prepare(&self.device, &self.queue, draws, &views, waves, &wind);
         let generation = culler.generation();
         if let (Some(culler), Some(resident), Some(pyramid_view)) = (
             self.virtual_culler.as_mut(),
@@ -14959,12 +15024,24 @@ impl RenderFrame {
         frame
     }
 
+    /// The frame's wind as virtual geometry leans a swaying material by (Phase 86b): the
+    /// vertex path's, this frame's and last frame's.
+    fn virtual_wind(&self) -> crate::virtual_cull::VirtualWind {
+        crate::virtual_cull::VirtualWind {
+            wind: self.wind.packed(),
+            seconds: self.wind.seconds,
+            previous_seconds: self.previous_wind_seconds,
+            amplitude: SWAY_AMPLITUDE,
+        }
+    }
+
     /// Lays out the frame's visibility buffer and the resolve passes over it.
     fn prepare_virtual_raster(
         &mut self,
         view_projs: &[Mat4],
         motion: &MotionMatrices,
     ) -> RasterFrame {
+        let wind = self.virtual_wind();
         let (Some(rasterer), Some(culler), Some(resident)) = (
             self.virtual_rasterer.as_mut(),
             self.virtual_culler.as_ref(),
@@ -14978,17 +15055,24 @@ impl RenderFrame {
             &self.device,
             self.virtual_settings.raster.resolve(self.caps.mesh_shaders),
         );
-        let bins: Vec<(u32, u32)> = (0..self.virtual_frame.views)
-            .map(|view| (culler.bin_offsets(view).0, culler.bin_capacity()))
+        let bins: Vec<(u32, u32, u32)> = (0..self.virtual_frame.views)
+            .map(|view| {
+                (
+                    culler.bin_offsets(view).0,
+                    culler.material_bin_offset(view),
+                    culler.bin_capacity(),
+                )
+            })
             .collect();
         let frame = rasterer.prepare(
             &self.device,
             &self.queue,
             (self.width, self.height),
-            self.virtual_buckets.len() as u32,
+            &self.virtual_bucket_rasters,
             &bins,
             view_projs,
             motion,
+            &wind,
             draws,
         );
         if !frame.is_empty() {
@@ -15013,6 +15097,7 @@ impl RenderFrame {
     /// hardware is unambiguously good at and where a visibility id has nothing to say — so the
     /// shadow views keep drawing both of their bins the ordinary way.
     fn prepare_virtual_software(&mut self, view_proj: &Mat4) -> SoftwareFrame {
+        let wind = self.virtual_wind();
         let (Some(software), Some(culler), Some(resident)) = (
             self.virtual_software.as_mut(),
             self.virtual_culler.as_ref(),
@@ -15029,6 +15114,7 @@ impl RenderFrame {
             (self.width, self.height),
             (culler.bin_offsets(0).1, culler.bin_capacity()),
             view_proj,
+            &wind,
             draws,
         );
         if !frame.is_empty() {
@@ -15146,6 +15232,26 @@ impl Renderer {
         if let Some(meshlets) = frame.meshlets.as_mut() {
             meshlets.set_mesh_row_width(&frame.device, width);
         }
+    }
+
+    /// Which atomics virtual geometry's compute rasterizer writes a pixel with (Phase 86e):
+    /// one 64-bit word where the device has them ([`crate::RenderCaps::wide_atomics`]), or the
+    /// two 32-bit passes whatever it has. Both draw the same pixels; this is for measuring
+    /// them against each other and for the tests that hold them to it.
+    pub fn set_virtual_software_atomics(&mut self, atomics: crate::SoftwareAtomics) {
+        if let Some(software) = self.frame.sync_mut().virtual_software.as_mut() {
+            software.set_atomics(atomics);
+        }
+    }
+
+    /// Whether the compute rasterizer's next frame writes 64-bit words: the device has them
+    /// and nothing asked for the two passes.
+    pub fn virtual_software_is_wide(&self) -> bool {
+        self.frame
+            .sync()
+            .virtual_software
+            .as_ref()
+            .is_some_and(VirtualSoftware::is_wide)
     }
 }
 
@@ -17110,9 +17216,12 @@ impl RenderFrame {
             rasterer.set_dithered(virtual_dithered);
         }
         // One resolve pass per material, so the buckets are the distinct materials the
-        // frame's virtual models name. The CPU knows them — a virtual model names one — which
-        // is why there is no list built on the GPU here.
+        // frame's virtual models' material slots name (Phase 86a). The CPU knows them — a
+        // model's slots are its own — which is why there is no list built on the GPU here.
+        // A slot whose material is not loaded falls back to the entity's, as a missing slot
+        // always has.
         let mut virtual_buckets: Vec<Handle<Material>> = Vec::new();
+        let mut virtual_bucket_rasters: Vec<crate::virtual_raster::BucketRaster> = Vec::new();
         let virtual_draws: Vec<VirtualDraw> = content
             .virtual_meshes
             .iter()
@@ -17124,21 +17233,54 @@ impl RenderFrame {
                     .map(|mesh| (mesh, renderer.material))
             })
             .enumerate()
-            .map(|(index, (mesh, material))| {
+            .map(|(index, (mesh, entity_material))| {
                 let placed = mesh.placed();
-                let bucket = match virtual_buckets.iter().position(|&m| m == material) {
-                    Some(at) => at as u32,
-                    None => {
-                        virtual_buckets.push(material);
-                        virtual_buckets.len() as u32 - 1
+                let mut buckets = [0u32; 4];
+                let mut slots = crate::virtual_cull::SlotFlags::default();
+                for slot in 0..mesh.material_slots() {
+                    let material = Some(mesh.material(slot, entity_material))
+                        .filter(|&m| self.drawn.materials.contains(m))
+                        .unwrap_or(entity_material);
+                    let bucket = match virtual_buckets.iter().position(|&m| m == material) {
+                        Some(at) => at as u32,
+                        None => {
+                            let desc = self.drawn.materials.get(material).map(|m| *m.desc());
+                            virtual_buckets.push(material);
+                            virtual_bucket_rasters.push(crate::virtual_raster::BucketRaster {
+                                masked: desc
+                                    .is_some_and(|d| d.template == MaterialTemplate::Masked),
+                                two_sided: desc.is_some_and(|d| d.double_sided),
+                                graph: desc
+                                    .and_then(|d| d.graph)
+                                    .map_or(0, |graph| graph.id.index()),
+                            });
+                            virtual_buckets.len() as u32 - 1
+                        }
+                    };
+                    buckets[slot as usize / 2] |= (bucket & 0xffff) << ((slot % 2) * 16);
+                    let bit = 1u32 << slot;
+                    let raster = virtual_bucket_rasters[bucket as usize];
+                    let desc = self.drawn.materials.get(material).map(|m| *m.desc());
+                    if raster.masked {
+                        slots.masked |= bit;
                     }
-                };
+                    if raster.two_sided {
+                        slots.two_sided |= bit;
+                    }
+                    if desc.is_some_and(|d| d.sway) {
+                        slots.sway |= bit;
+                    }
+                    if desc.is_some_and(|d| !d.cast_shadows) {
+                        slots.no_shadow |= bit;
+                    }
+                }
                 VirtualDraw {
                     object: (virtual_object_base + index) as u32,
                     bounds: mesh.bounds(),
                     asset: placed.asset,
                     group_offset: placed.group_offset,
-                    material_bucket: bucket,
+                    buckets,
+                    slots,
                     group_count: placed.group_count,
                     page_offset: placed.page_offset,
                     root_offset: placed.root_offset,
@@ -17147,6 +17289,7 @@ impl RenderFrame {
             })
             .collect();
         self.virtual_buckets = virtual_buckets;
+        self.virtual_bucket_rasters = virtual_bucket_rasters;
 
         // RTX Mega Geometry: where the device can and it is on, each virtual model within reach
         // is offered to the cluster pool first, which answers with the cluster BLAS its ray
@@ -17813,6 +17956,7 @@ impl RenderFrame {
             vg_clusters_coarse: virtual_counts.wanted,
             vg_clusters_hardware: virtual_counts.hardware,
             vg_clusters_software: virtual_counts.software,
+            vg_clusters_material: virtual_counts.material,
             vg_raster_mesh: virtual_raster_path != crate::RasterPath::Vertex,
             vg_raster_amplified: virtual_raster_path == crate::RasterPath::MeshAmplified,
             vg_shadow_clusters: virtual_counts.shadow,
@@ -18907,8 +19051,17 @@ impl RenderFrame {
                 .filter(|_| !rasterer.dithered())
                 .zip(virtual_culler.as_ref());
             let bins = if software.is_some() { 1 } else { 2 };
+            let virtual_graphs = &material_graphs.virtual_geometry;
             graph.add_pass("virtual raster", &[], &[seen, depth], move |ctx| {
-                rasterer.record_raster(ctx.encoder, ctx.view(depth), frame_bind_group, bins);
+                rasterer.record_raster(
+                    ctx.encoder,
+                    ctx.view(depth),
+                    frame_bind_group,
+                    bins,
+                    virtual_buckets,
+                    materials,
+                    virtual_graphs,
+                );
             });
             if let Some((software, culler)) = software {
                 // Declared rather than a texture: the pixels live in a storage buffer. It is
@@ -18960,6 +19113,7 @@ impl RenderFrame {
                     frame_bind_group,
                     virtual_buckets,
                     materials,
+                    virtual_graphs,
                 );
             });
         }
@@ -19077,7 +19231,13 @@ impl RenderFrame {
                 virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty()),
                 index < cascades.len(),
             ) {
-                rasterer.record_shadow(&mut pass, index as u32 + 1);
+                rasterer.record_shadow(
+                    &mut pass,
+                    index as u32 + 1,
+                    virtual_buckets,
+                    materials,
+                    &material_graphs.virtual_geometry,
+                );
             }
             // The cascades and, after them, the rain occlusion map: every orthographic view
             // the terrain and the foliage picked nodes for. A spot or point layer did not ask
@@ -19594,6 +19754,7 @@ impl RenderFrame {
                                 &virtual_raster_frame,
                                 virtual_buckets,
                                 materials,
+                                &material_graphs.virtual_geometry,
                             );
                         }
                         terrain.draw_motion(
@@ -21330,8 +21491,11 @@ impl RenderFrame {
                 .as_ref()
                 .filter(|_| !self.virtual_raster_frame.is_empty())
             {
-                let counters: Vec<(u64, u64)> = (0..self.virtual_raster_frame.views)
-                    .map(|view| culler.bin_counters(view))
+                let counters: Vec<(u64, u64, u64)> = (0..self.virtual_raster_frame.views)
+                    .map(|view| {
+                        let (hardware, software) = culler.bin_counters(view);
+                        (hardware, software, culler.material_counter(view))
+                    })
                     .collect();
                 rasterer.record_counts(&mut encoder, culler.control(), &counters);
             }
@@ -22138,8 +22302,15 @@ async fn request_device(
         | RenderCaps::RAY_QUERY_FEATURES
         | RenderCaps::BINDLESS_FEATURES
         | RenderCaps::MESH_SHADER_FEATURES
+        // Virtual geometry's compute rasterizer in one pass (Phase 86e).
+        | RenderCaps::WIDE_ATOMIC_FEATURES
         | wgpu::Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS;
     let features = adapter.features() & wanted;
+    // Both halves of the 64-bit atomics or neither, as the ray-query pair below.
+    let features = match features.contains(RenderCaps::WIDE_ATOMIC_FEATURES) {
+        true => features,
+        false => features - RenderCaps::WIDE_ATOMIC_FEATURES,
+    };
     // Ray queries and bindless materials go together: the geometry arena is what a BLAS is
     // built from and the material table is what a hit reads, so half of the pair is no use.
     // Asking for neither on an adapter that has only one keeps the device as it was.
@@ -22844,6 +23015,8 @@ struct BuiltShaders {
     /// Its raster through mesh shaders, built only where the device has them.
     virtual_mesh: Option<String>,
     virtual_software: Option<String>,
+    /// The same with `SOFTWARE_WIDE`, where the device has 64-bit atomics (Phase 86e).
+    virtual_software_wide: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
     /// Whether the forward shaders have the entry points that force the depth test first
@@ -23096,6 +23269,14 @@ impl BuiltShaders {
             virtual_software: caps
                 .gpu_driven
                 .then(|| sources.build("virtual_software.wgsl", defines))
+                .transpose()?,
+            virtual_software_wide: (caps.gpu_driven && caps.wide_atomics)
+                .then(|| {
+                    sources.build(
+                        "virtual_software.wgsl",
+                        &with_defines(defines, &["SOFTWARE_WIDE"]),
+                    )
+                })
                 .transpose()?,
             packed_depth,
             early_feedback: define_list.contains(&"EARLY_FEEDBACK"),

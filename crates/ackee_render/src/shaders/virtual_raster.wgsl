@@ -77,10 +77,17 @@ fn vs_vg_raster(
     let base = vg_page_base(cluster);
     let corners = vg_triangle(base, cluster, triangle);
     let v = vg_vertex(base, cluster, corners[vertex % 3u]);
-    let object = vg_objects[vg_instances[pair.x].data.x];
+    let instance = vg_instances[pair.x];
+    let object = vg_objects[instance.data.x];
 
     var out: RasterOut;
-    out.clip_position = frame.view_proj * object.model * vec4<f32>(v.position, 1.0);
+    out.clip_position = vg_clip(
+        frame.view_proj,
+        object,
+        vg_sways(instance, cluster),
+        v.position,
+        vg_raster.wind_time.x,
+    );
     out.id = vg_pack_id(pair.y, triangle);
     out.instance = pair.x;
     out.coverage = vg_object_coverage(object) + vec2<f32>(0.0, f32(frame.debug.y));
@@ -162,12 +169,13 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     }
     let instance = vg_instances[seen.y];
     // A pass shades one material; the pixels of the others are somebody else's. A frame with
-    // one material in it shades every pixel in one pass and skips the test.
-    if vg_raster.bin.w == 0u && instance.asset.w != vg_raster.bin.z {
-        discard;
-    }
+    // one material in it shades every pixel in one pass and skips the test. Which material a
+    // pixel is depends on its cluster's material slot (Phase 86a), tested below.
     let index = vg_unpack_cluster(seen.x);
     let cluster = vg_clusters[index];
+    if vg_raster.bin.w == 0u && vg_bucket(instance, vg_slot(cluster)) != vg_raster.bin.z {
+        discard;
+    }
     let object = vg_objects[instance.data.x];
 
     let base = vg_page_base(cluster);
@@ -175,10 +183,12 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     let v0 = vg_vertex(base, cluster, corners[0]);
     let v1 = vg_vertex(base, cluster, corners[1]);
     let v2 = vg_vertex(base, cluster, corners[2]);
+    let sways = vg_sways(instance, cluster);
+    let now = vg_raster.wind_time.x;
     let world = array<vec4<f32>, 3>(
-        object.model * vec4<f32>(v0.position, 1.0),
-        object.model * vec4<f32>(v1.position, 1.0),
-        object.model * vec4<f32>(v2.position, 1.0),
+        vg_world(object, sways, v0.position, now),
+        vg_world(object, sways, v1.position, now),
+        vg_world(object, sways, v2.position, now),
     );
     let clip = array<vec4<f32>, 3>(
         frame.view_proj * world[0],
@@ -289,10 +299,10 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
         discard;
     }
     let instance = vg_instances[seen.y];
-    if vg_raster.bin.w == 0u && instance.asset.w != vg_raster.bin.z {
+    let cluster = vg_clusters[vg_unpack_cluster(seen.x)];
+    if vg_raster.bin.w == 0u && vg_bucket(instance, vg_slot(cluster)) != vg_raster.bin.z {
         discard;
     }
-    let cluster = vg_clusters[vg_unpack_cluster(seen.x)];
     let object = vg_objects[instance.data.x];
 
     let base = vg_page_base(cluster);
@@ -305,10 +315,12 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
         vec4<f32>(v1.position, 1.0),
         vec4<f32>(v2.position, 1.0),
     );
+    let sways = vg_sways(instance, cluster);
+    let now = vg_raster.wind_time.x;
     let world = array<vec4<f32>, 3>(
-        object.model * local[0],
-        object.model * local[1],
-        object.model * local[2],
+        vg_world(object, sways, v0.position, now),
+        vg_world(object, sways, v1.position, now),
+        vg_world(object, sways, v2.position, now),
     );
     // The same matrix the raster drew with, so the pixel lands where the visibility buffer
     // says it did — jitter and all.
@@ -335,12 +347,23 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
     // velocity its own rather than the camera's.
     let world_here = here.x * world[0] + here.y * world[1] + here.z * world[2];
     let local_here = here.x * local[0] + here.y * local[1] + here.z * local[2];
-    let now = vg_raster.current * world_here;
-    let before = vg_raster.previous * (vg_previous[instance.data.x] * local_here);
+    var previous_world = vg_previous[instance.data.x] * local_here;
+    if sways {
+        // Where the wind had the same point last frame, by last frame's matrix and sway time:
+        // the waving is motion, as the vertex path's pre-pass has it.
+        var last: VirtualObject;
+        last.model = vg_previous[instance.data.x];
+        let then = vg_raster.wind_time.y;
+        previous_world = here.x * vg_world(last, true, v0.position, then)
+            + here.y * vg_world(last, true, v1.position, then)
+            + here.z * vg_world(last, true, v2.position, then);
+    }
+    let current = vg_raster.current * world_here;
+    let before = vg_raster.previous * previous_world;
     let drawn = vg_raster.jittered * world_here;
 
     var out: VgMotionTargets;
-    out.velocity = vec4<f32>(now.xy / now.w - before.xy / before.w, 0.0, 1.0);
+    out.velocity = vec4<f32>(current.xy / current.w - before.xy / before.w, 0.0, 1.0);
     out.frag_depth = drawn.z / drawn.w;
     out.depth = pack_depth(out.frag_depth);
 
@@ -411,8 +434,15 @@ fn vg_shadow_position(vertex: u32, slot: u32) -> vec4<f32> {
     let base = vg_page_base(cluster);
     let corners = vg_triangle(base, cluster, triangle);
     let v = vg_vertex(base, cluster, corners[vertex % 3u]);
-    let object = vg_objects[vg_instances[pair.x].data.x];
-    return vg_raster.view_proj * object.model * vec4<f32>(v.position, 1.0);
+    let instance = vg_instances[pair.x];
+    let object = vg_objects[instance.data.x];
+    return vg_clip(
+        vg_raster.view_proj,
+        object,
+        vg_sways(instance, cluster),
+        v.position,
+        vg_raster.wind_time.x,
+    );
 }
 
 // A cascade's depth for a frame with a virtual model under an appearance override's opacity:
@@ -441,6 +471,119 @@ fn vs_vg_shadow_dithered(
 fn fs_vg_shadow_dithered(in: VgShadowOut) {
     if in.coverage.x > 0.0
         && !coverage_keeps(ordered_dither(in.clip_position.xy), 1.0, in.coverage, 0.0) {
+        discard;
+    }
+}
+
+// ----- the material bin (Phase 86a) ----------------------------------------------------------
+
+// The clusters of a cut-out or two-sided material, which the traversal keeps in a bin of their
+// own: drawn a material bucket at a time with the material bound, so a cut-out material's
+// coverage can be tested where the visibility buffer is written, and a two-sided one's back
+// faces kept. Every pass walks the whole bin and keeps only its own bucket's clusters, which
+// costs the vertex stage a bucket's worth of early exits per other bucket; a scene's cut-out
+// and two-sided materials are few.
+struct RasterMaterialOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) @interpolate(flat) id: u32,
+    @location(1) @interpolate(flat) instance: u32,
+    // The appearance coverage, as `RasterOut` carries it.
+    @location(2) @interpolate(flat) coverage: vec2<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) uv1: vec2<f32>,
+    // Where the point is, for a graph material's mask.
+    @location(5) world_position: vec3<f32>,
+};
+
+fn vg_material_degenerate() -> RasterMaterialOut {
+    var out: RasterMaterialOut;
+    out.clip_position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.id = 0u;
+    out.instance = 0u;
+    return out;
+}
+
+// A material-bin vertex, placed by `view_proj` (the camera's or a cascade's), with `phase`
+// added to the dither's offset.
+fn vg_material_vertex(vertex: u32, slot: u32, view_proj: mat4x4<f32>, phase: f32) -> RasterMaterialOut {
+    if slot >= vg_raster.bin.y {
+        return vg_material_degenerate();
+    }
+    let pair = vg_lists[vg_raster.bin.x + slot];
+    let cluster = vg_clusters[pair.y];
+    let instance = vg_instances[pair.x];
+    let material_slot = vg_slot(cluster);
+    let triangle = vertex / 3u;
+    // This pass draws one bucket's clusters of the bin.
+    if triangle >= cluster.triangle_count
+        || vg_bucket(instance, material_slot) != vg_raster.bin.w {
+        return vg_material_degenerate();
+    }
+    let base = vg_page_base(cluster);
+    let corners = vg_triangle(base, cluster, triangle);
+    let v = vg_vertex(base, cluster, corners[vertex % 3u]);
+    let object = vg_objects[instance.data.x];
+    let world = vg_world(
+        object,
+        vg_slot_has(instance.slots.z, material_slot),
+        v.position,
+        vg_raster.wind_time.x,
+    );
+    var out: RasterMaterialOut;
+    out.clip_position = view_proj * world;
+    out.id = vg_pack_id(pair.y, triangle);
+    out.instance = pair.x;
+    out.coverage = vg_object_coverage(object) + vec2<f32>(0.0, phase);
+    out.uv = v.uv;
+    out.uv1 = v.uv1;
+    out.world_position = world.xyz;
+    return out;
+}
+
+@vertex
+fn vs_vg_raster_material(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> RasterMaterialOut {
+    return vg_material_vertex(vertex, slot, frame.view_proj, f32(frame.debug.y));
+}
+
+@vertex
+fn vs_vg_shadow_material(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) slot: u32,
+) -> RasterMaterialOut {
+    // A cascade's dither is a still pattern, as `vs_vg_shadow_dithered`'s is.
+    return vg_material_vertex(vertex, slot, vg_raster.view_proj, 0.0);
+}
+
+fn vg_material_covers(in: RasterMaterialOut) -> bool {
+    return vg_covers(in.clip_position, in.world_position, in.uv, in.uv1);
+}
+
+fn vg_material_dither_keeps(in: RasterMaterialOut) -> bool {
+    return vg_dither_keeps(in.clip_position, in.coverage);
+}
+
+@fragment
+fn fs_vg_raster_masked(in: RasterMaterialOut) -> @location(0) vec2<u32> {
+    if !vg_material_covers(in) || !vg_material_dither_keeps(in) {
+        discard;
+    }
+    return vec2<u32>(in.id, in.instance);
+}
+
+@fragment
+fn fs_vg_raster_two_sided(in: RasterMaterialOut) -> @location(0) vec2<u32> {
+    if !vg_material_dither_keeps(in) {
+        discard;
+    }
+    return vec2<u32>(in.id, in.instance);
+}
+
+@fragment
+fn fs_vg_shadow_masked(in: RasterMaterialOut) {
+    if !vg_material_covers(in) || !vg_material_dither_keeps(in) {
         discard;
     }
 }

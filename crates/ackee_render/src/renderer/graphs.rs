@@ -11,7 +11,9 @@
 //! A graph material is otherwise a material like any other: the same bind group, its textures
 //! in the template's slots and its parameter block after the template's uniform
 //! ([`GraphMaterial`]). Its draws take the vertex path (as a swaying material's do), since the
-//! GPU-driven meshlet path and virtual geometry's resolve shade with the templates' shaders.
+//! GPU-driven meshlet path shades with the templates' shaders. Virtual geometry draws a graph
+//! material through the graph (Phase 86a): its resolve, its pre-pass, and a masked graph's
+//! raster and cascade, built here beside the rest.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -106,6 +108,8 @@ pub(super) struct GraphPipelines {
     pub shadows: HashMap<(u16, bool), wgpu::RenderPipeline>,
     /// The pre-pass's, by `(graph, path)`.
     pub motion: HashMap<(u16, u8), wgpu::RenderPipeline>,
+    /// Virtual geometry's, by graph (Phase 86a), where the device draws virtual geometry.
+    pub virtual_geometry: HashMap<u16, crate::virtual_raster::VirtualGraphPipelines>,
     /// How many pipelines the graphs have built, all told.
     pub built: usize,
     /// How long building them took, in seconds.
@@ -427,6 +431,8 @@ impl RenderFrame {
             }
         }
         self.material_graphs.built += built;
+        let virtual_geometry = self.build_graph_virtual(index)?;
+        self.material_graphs.built += virtual_geometry;
         let gbuffer = self.build_graph_gbuffer(index)?;
         self.material_graphs.built += gbuffer;
         self.material_graphs.seconds += started.elapsed().as_secs_f64();
@@ -507,6 +513,64 @@ impl RenderFrame {
         Ok(built)
     }
 
+    /// The virtual geometry pipelines of graph `index` (Phase 86a), where the device draws
+    /// virtual geometry: the resolve and the pre-pass, and a masked graph's raster and cascade.
+    /// Answers how many it built.
+    pub(super) fn build_graph_virtual(&mut self, index: usize) -> Result<usize, String> {
+        let template = self.material_graphs.shaders[index].template;
+        if template == MaterialTemplate::Transparent {
+            return Ok(0);
+        }
+        // The rasterer outlives a switch to the Downlevel tier, whose shaders it cannot take.
+        let Some(rasterer) = self
+            .virtual_rasterer
+            .as_ref()
+            .filter(|_| self.caps.gpu_driven)
+        else {
+            return Ok(0);
+        };
+        let graph = index as u16 + 1;
+        let name = self.material_graphs.shaders[index].name.clone();
+        let generated = self.graph_source(index)?.to_owned();
+        let files = [(GENERATED, generated.as_str())];
+        let defines = shader_defines(&self.caps);
+        let build = |extra: &[&'static str]| {
+            self.shader_sources
+                .build_with(
+                    "virtual_raster.wgsl",
+                    &with_defines(&defines, extra),
+                    &files,
+                )
+                .map_err(|e| format!("material graph `{name}`: {e}"))
+        };
+        // The resolve reads the frame as the forward pass does; the pre-pass and a masked
+        // graph's raster and cascade bind none, so their copy is built as a depth pass is.
+        let resolve_source = build(&["MATERIAL_GRAPH"])?;
+        let depth_source = build(&["MATERIAL_GRAPH", "GRAPH_DEPTH_PASS"])?;
+        let device = &self.device;
+        let _serial = super::SerialPipelines::begin();
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = |label: &str, source: String| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+            })
+        };
+        let resolve = module("ackee material graph virtual resolve", resolve_source);
+        let depth = module("ackee material graph virtual depth", depth_source);
+        let masked = template == MaterialTemplate::Masked;
+        let pipelines = rasterer.graph_pipelines(device, &resolve, &depth, masked);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(format!(
+                "material graph `{name}`'s virtual geometry pipelines do not build: {error}"
+            ));
+        }
+        self.material_graphs
+            .virtual_geometry
+            .insert(graph, pipelines);
+        Ok(2 + 3 * usize::from(masked))
+    }
+
     /// Builds every graph's G-buffer pipelines: once the deferred pipeline exists.
     pub(super) fn build_graph_gbuffers(&mut self) {
         for index in 0..self.material_graphs.shaders.len() {
@@ -521,6 +585,7 @@ impl RenderFrame {
     pub(super) fn rebuild_graph_pipelines(&mut self) {
         self.material_graphs.shadows.clear();
         self.material_graphs.motion.clear();
+        self.material_graphs.virtual_geometry.clear();
         self.material_graphs.built = 0;
         for index in 0..self.material_graphs.shaders.len() {
             if let Err(error) = self.build_graph_pipelines(index) {

@@ -120,9 +120,13 @@ fn create(world: &mut World, entity: Entity, file: &str, root: &Path) -> Result<
         .collect();
     let mut foliage = TerrainFoliage::default();
     foliage.trees = layers;
-    crate::terrain_foliage::create_foliage_renderer(world, entity, &mut foliage, |world, mesh| {
-        crate::game::foliage_lod(world, root, mesh)
-    });
+    crate::terrain_foliage::create_foliage_renderer(
+        world,
+        entity,
+        &mut foliage,
+        root,
+        |world, mesh| crate::game::foliage_lod(world, root, mesh),
+    );
     let _ = world.insert(entity, foliage);
     upload(world, entity, file, root)
 }

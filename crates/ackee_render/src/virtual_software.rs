@@ -10,6 +10,10 @@
 //! 4. **merge** — a full-screen pass that writes those pixels into the visibility buffer with
 //!    `frag_depth`, so the depth test decides between them and what the hardware bin drew.
 //!
+//! Where the device has a 64-bit atomic ([`crate::RenderCaps::wide_atomics`], Phase 86e) the
+//! depth and the id go into one word and the clear, depth and id passes are one copy-engine
+//! clear and one walk ([`SoftwareAtomics`]); the merge reads the word.
+//!
 //! Off by default, and a setting rather than a capability: the traversal fills the small bin
 //! either way, and with the rasterizer off the hardware pipeline draws it as a second indirect
 //! draw. That is what makes the two comparable — the same clusters, the same frame, two ways of
@@ -33,6 +37,20 @@ struct SoftwareUniform {
     /// x: where the id words start, which is one word a pixel past the depths. y: pixels on
     /// the screen. Called `blocks` and not `layout` because `layout` is reserved in WGSL.
     blocks: [u32; 4],
+    /// The frame's wind, and x: this frame's sway time, y: `SWAY_AMPLITUDE` (Phase 86b).
+    wind: [f32; 4],
+    wind_time: [f32; 4],
+}
+
+/// Which atomics the compute rasterizer writes a pixel with (Phase 86e).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoftwareAtomics {
+    /// One 64-bit `atomicMax` a pixel where the device has it, two 32-bit passes elsewhere.
+    #[default]
+    Auto,
+    /// The two 32-bit passes whatever the device has: the depth, then the id where the depth
+    /// won.
+    Narrow,
 }
 
 /// What one frame's software raster came to.
@@ -59,6 +77,10 @@ pub(crate) struct VirtualSoftware {
     depth: wgpu::ComputePipeline,
     ids: wgpu::ComputePipeline,
     merge: wgpu::RenderPipeline,
+    /// The one-pass raster and its merge, where the device has 64-bit atomics.
+    wide: Option<(wgpu::ComputePipeline, wgpu::RenderPipeline)>,
+    /// Which the frame draws with.
+    atomics: SoftwareAtomics,
     uniform: wgpu::Buffer,
     /// The depths, then the ids: two words a pixel in one buffer.
     pixels: wgpu::Buffer,
@@ -81,6 +103,9 @@ struct BuiltFor {
 /// What the pipelines are built from.
 pub(crate) struct SoftwareShaders<'a> {
     pub module: &'a wgpu::ShaderModule,
+    /// `virtual_software.wgsl` built with `SOFTWARE_WIDE`, where the device has 64-bit
+    /// atomics.
+    pub wide_module: Option<&'a wgpu::ShaderModule>,
     pub visibility_format: wgpu::TextureFormat,
     pub depth_format: wgpu::TextureFormat,
 }
@@ -109,15 +134,61 @@ impl VirtualSoftware {
                 cache,
             })
         };
+        let merge_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ackee virtual software merge"),
+                bind_group_layouts: &[None, Some(&merge_layout)],
+                immediate_size: 0,
+            });
+        let merge_with = |module: &wgpu::ShaderModule| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ackee virtual software merge"),
+                layout: Some(&merge_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_vg_merge"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: shaders.depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_vg_merge"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: shaders.visibility_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache,
+            })
+        };
+        let wide = shaders.wide_module.map(|module| {
+            (
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("ackee virtual software wide"),
+                    layout: Some(&compute_pipeline_layout),
+                    module,
+                    entry_point: Some("cs_vg_soft_wide"),
+                    compilation_options: Default::default(),
+                    cache,
+                }),
+                merge_with(module),
+            )
+        });
         let merge = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ackee virtual software merge"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("ackee virtual software merge"),
-                    bind_group_layouts: &[None, Some(&merge_layout)],
-                    immediate_size: 0,
-                }),
-            ),
+            layout: Some(&merge_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: shaders.module,
                 entry_point: Some("vs_vg_merge"),
@@ -151,6 +222,8 @@ impl VirtualSoftware {
             depth: pipeline("cs_vg_soft_depth", "ackee virtual software depth"),
             ids: pipeline("cs_vg_soft_id", "ackee virtual software ids"),
             merge,
+            wide,
+            atomics: SoftwareAtomics::Auto,
             uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee virtual software"),
                 size: size_of::<SoftwareUniform>() as u64,
@@ -179,7 +252,26 @@ impl VirtualSoftware {
         shaders: &SoftwareShaders<'_>,
         cache: Option<&wgpu::PipelineCache>,
     ) {
+        let atomics = self.atomics;
         *self = Self::new(device, shaders, cache);
+        self.atomics = atomics;
+    }
+
+    /// Which atomics the rasterizer writes with from the next frame on.
+    pub fn set_atomics(&mut self, atomics: SoftwareAtomics) {
+        self.atomics = atomics;
+    }
+
+    /// The one-pass pipelines, when the frame draws with them.
+    fn wide(&self) -> Option<&(wgpu::ComputePipeline, wgpu::RenderPipeline)> {
+        self.wide
+            .as_ref()
+            .filter(|_| self.atomics == SoftwareAtomics::Auto)
+    }
+
+    /// Whether the frame's raster is the one-pass, 64-bit one.
+    pub fn is_wide(&self) -> bool {
+        self.wide().is_some()
     }
 
     /// Lays out the frame: the buffer, the bin it draws and the matrix it draws with.
@@ -191,6 +283,7 @@ impl VirtualSoftware {
         screen: (u32, u32),
         bin: (u32, u32),
         view_proj: &Mat4,
+        wind: &crate::virtual_cull::VirtualWind,
         draws: bool,
     ) -> SoftwareFrame {
         if !draws {
@@ -210,6 +303,8 @@ impl VirtualSoftware {
                 view_proj: view_proj.to_cols_array_2d(),
                 bin: [bin.0, bin.1, screen.0.max(1), screen.1.max(1)],
                 blocks: [self.pixel_capacity, pixels, 0, 0],
+                wind: wind.wind,
+                wind_time: [wind.seconds, wind.amplitude, 0.0, 0.0],
             }),
         );
         // One workgroup per cluster; the count is the traversal's, copied in when the passes
@@ -317,6 +412,18 @@ impl VirtualSoftware {
         // One workgroup per cluster. A buffer a pass writes cannot be what it dispatches from,
         // so the traversal's counter is copied into the indirect arguments first.
         encoder.copy_buffer_to_buffer(control, counter, &self.dispatch, 0, 4);
+        if let Some((raster, _)) = self.wide() {
+            // A word a pixel, zero for nothing: a clear and one walk.
+            encoder.clear_buffer(&self.pixels, 0, Some(u64::from(frame.pixels) * 8));
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ackee virtual software wide"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(raster);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups_indirect(&self.dispatch, 0);
+            return;
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ackee virtual software clear"),
@@ -382,7 +489,7 @@ impl VirtualSoftware {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.merge);
+        pass.set_pipeline(self.wide().map_or(&self.merge, |(_, merge)| merge));
         pass.set_bind_group(1, group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -468,7 +575,7 @@ mod tests {
 
     #[test]
     fn the_gpu_struct_is_the_size_the_shader_reads() {
-        assert_eq!(size_of::<SoftwareUniform>(), 96);
+        assert_eq!(size_of::<SoftwareUniform>(), 128);
         assert_eq!(size_of::<SoftwareUniform>() % 16, 0);
     }
 }

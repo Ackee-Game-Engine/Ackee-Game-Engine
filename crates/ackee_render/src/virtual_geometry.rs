@@ -55,6 +55,11 @@ pub const NOT_RESIDENT: u32 = u32::MAX;
 /// scenes have no virtual geometry at all and should not pay a megabyte for the possibility.
 const MIN_SLOTS: u32 = 8;
 
+/// Material slots a virtual model has at most (Phase 86a). A cluster whose material index is
+/// past the last is drawn with the last; must match `VG_MAX_SLOTS` in
+/// `common/virtual_geometry.wgsl`.
+pub const MAX_VIRTUAL_MATERIALS: usize = 8;
+
 /// Which page of which asset. The asset is an index into `PageStreamer`'s own list, which is
 /// also what a cluster's page index is relative to.
 pub type PageId = (u32, u32);
@@ -124,6 +129,14 @@ pub struct VirtualMesh {
     /// The materials its clusters' material indices select from, from the model the DAG was
     /// built out of. A cluster whose index reaches past this uses the entity's own material.
     materials: Vec<Handle<Material>>,
+    /// The material index the entity's own material stands for, whatever `materials` says:
+    /// the model's first primitive's, as the vertex path's entity draws that primitive with the
+    /// entity's material and the others with the model's (Phase 86a). `None` leaves every
+    /// index to `materials`.
+    entity_slot: Option<u32>,
+    /// Slots its clusters use: one past the highest material index, at most
+    /// [`MAX_VIRTUAL_MATERIALS`].
+    slots: u32,
     /// The proxy mesh cooked beside the asset: a cut of the DAG as one ordinary mesh.
     ///
     /// A ray has no cluster DAG to walk — an acceleration structure is built from triangles in
@@ -140,7 +153,16 @@ impl VirtualMesh {
         materials: Vec<Handle<Material>>,
         proxy: Option<Handle<crate::renderer::GpuMesh>>,
     ) -> Self {
+        let slots = header
+            .clusters
+            .iter()
+            .map(|cluster| cluster.material + 1)
+            .max()
+            .unwrap_or(1)
+            .clamp(1, MAX_VIRTUAL_MATERIALS as u32);
         Self {
+            entity_slot: None,
+            slots,
             bounds: Aabb {
                 min: header.bounds_min.into(),
                 max: header.bounds_max.into(),
@@ -197,10 +219,24 @@ impl VirtualMesh {
     /// The engine material a cluster of this asset is drawn with, falling back to the one the
     /// entity names for an asset whose materials did not load.
     pub fn material(&self, index: u32, entity: Handle<Material>) -> Handle<Material> {
+        if self.entity_slot == Some(index) {
+            return entity;
+        }
         self.materials
             .get(index as usize)
             .copied()
             .unwrap_or(entity)
+    }
+
+    /// Material slots its clusters are drawn with: one past their highest material index, at
+    /// most [`MAX_VIRTUAL_MATERIALS`].
+    pub fn material_slots(&self) -> u32 {
+        self.slots
+    }
+
+    /// Says which material index the entity's own material stands for.
+    pub(crate) fn set_entity_slot(&mut self, slot: Option<u32>) {
+        self.entity_slot = slot;
     }
 }
 

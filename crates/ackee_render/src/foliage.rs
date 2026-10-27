@@ -56,6 +56,14 @@ pub struct FoliageLayerDesc {
     pub wind_frequency: f32,
     /// Drawn as an impostor in the distance; `None` for meshes all the way out.
     pub impostor: Option<FoliageImpostor>,
+    /// Drawn as virtual geometry instead (Phase 86d, ADR 0122): every instance out to
+    /// `cull_distance` is this cluster DAG with the first level's material, its cut chosen per
+    /// instance on the GPU, and the level meshes and the impostor are not drawn. It sways by
+    /// its material's `sway`, as a virtual model does, not by `wind_strength`. Measured faster
+    /// than the levels and the impostor for a wood of palms on the RTX 4070 (`docs/perf.md`).
+    /// Where the device cannot draw virtual geometry the layer is drawn by its levels as if
+    /// this were `None`.
+    pub virtual_geometry: Option<Handle<crate::VirtualMesh>>,
 }
 
 /// A layer's impostor (Phase 51g): drawn instead of its meshes from `distance` out to the
@@ -315,6 +323,9 @@ pub(crate) struct FoliageFrame {
 
 /// The renderer's foliage pipelines and layouts.
 pub(crate) struct FoliageGpu {
+    /// Whether a layer with `virtual_geometry` is the traversal's (the device draws virtual
+    /// geometry) rather than its levels' (Phase 86d).
+    pub virtual_layers: bool,
     wind_layout: wgpu::BindGroupLayout,
     /// The wind volume every layer's group binds on the Full tier, and its window this frame.
     wind_volume: (wgpu::TextureView, [f32; 4]),
@@ -462,6 +473,7 @@ impl FoliageGpu {
             })
         });
         Self {
+            virtual_layers: false,
             wind_layout,
             wind_volume: (crate::wind_volume::still_air(device), [0.0; 4]),
             cull_layout,
@@ -917,7 +929,8 @@ impl FoliageGpu {
                 .enumerate()
             {
                 let lods = layer_desc.lods.len().min(MAX_FOLIAGE_LODS);
-                if lods == 0 {
+                // A layer drawn as virtual geometry is the traversal's (`virtual_instances`).
+                if lods == 0 || (layer_desc.virtual_geometry.is_some() && self.virtual_layers) {
                     continue;
                 }
                 let direction = wind.direction.normalize_or(Vec3::X);
@@ -1553,6 +1566,50 @@ pub(crate) fn set_patch(
             radius,
         },
     );
+}
+
+impl GpuFoliage {
+    /// The instances of the set's layers drawn as virtual geometry (Phase 86d) within their
+    /// reach of `camera`: each a model matrix, the cluster DAG and the material it draws with.
+    /// `reach` turns a layer's cull distance into the frame's, and `keeps` thins the instances
+    /// as the foliage cull does, so a virtual layer obeys the scalability settings a mesh layer
+    /// does. In patch-key order, so the frame's instance list does not depend on a hash map.
+    pub(crate) fn virtual_instances(
+        &self,
+        camera: Vec3,
+        reach: impl Fn(f32) -> f32,
+        keeps: impl Fn([f32; 3]) -> bool,
+    ) -> Vec<(Mat4, Handle<crate::VirtualMesh>, Handle<Material>)> {
+        let mut out = Vec::new();
+        let mut keys: Vec<u64> = self.patches.keys().copied().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let patch = &self.patches[&key];
+            let Some(layer) = self.desc.layers.get(patch.layer) else {
+                continue;
+            };
+            let (Some(asset), Some(lod)) = (layer.virtual_geometry, layer.lods.first()) else {
+                continue;
+            };
+            let reach = reach(layer.cull_distance);
+            if patch.center.distance(camera) - patch.radius > reach {
+                continue;
+            }
+            for instance in &patch.instances {
+                let position = Vec3::from_slice(&instance.placement[..3]);
+                if position.distance(camera) > reach || !keeps(position.to_array()) {
+                    continue;
+                }
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(instance.placement[3]),
+                    Quat::from_array(instance.rotation),
+                    position,
+                );
+                out.push((model, asset, lod.material));
+            }
+        }
+        out
+    }
 }
 
 pub(crate) fn remove_patch(foliage: &mut GpuFoliage, key: u64) -> bool {

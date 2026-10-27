@@ -97,6 +97,11 @@ pub struct RenderCaps {
     /// feature, and limits at least as high as wgpu's recommended minimums.
     /// `ACKEE_MESH_SHADERS=off` clears it.
     pub mesh_shaders: bool,
+    /// Shaders can `atomicMax` a 64-bit word in a storage buffer (`SHADER_INT64` and
+    /// `SHADER_INT64_ATOMIC_MIN_MAX`), which virtual geometry's compute rasterizer writes a
+    /// pixel's depth and id with in one pass rather than two (Phase 86e). Needs
+    /// [`RenderCaps::gpu_driven`].
+    pub wide_atomics: bool,
     /// NVIDIA DLSS can run here: asked for when the renderer was made ([`crate::allow_dlss`]
     /// or `ACKEE_DLSS=on`; off otherwise), the Full tier, an NVIDIA adapter on the Vulkan or D3D12
     /// backend, a loadable `ackee_ngx` shim of interface 1 or later, and on Vulkan a device
@@ -163,6 +168,11 @@ impl RenderCaps {
     /// shaders has it — it is the geometry-shader feature on Vulkan, and always there on D3D12.
     pub const MESH_SHADER_FEATURES: wgpu::Features =
         wgpu::Features::EXPERIMENTAL_MESH_SHADER.union(wgpu::Features::PRIMITIVE_INDEX);
+
+    /// What an adapter must have for [`RenderCaps::wide_atomics`]: 64-bit integers in shaders,
+    /// and `atomicMin` and `atomicMax` on them in storage buffers.
+    pub const WIDE_ATOMIC_FEATURES: wgpu::Features =
+        wgpu::Features::SHADER_INT64.union(wgpu::Features::SHADER_INT64_ATOMIC_MIN_MAX);
 
     /// What an adapter must have for [`RenderCaps::bindless_materials`]: an array of textures
     /// in a binding, indexed by a value that differs between the lanes of a wave, with holes
@@ -494,6 +504,7 @@ impl RenderCaps {
             mesh_shaders: detected.mesh_shaders
                 && !Self::gpu_driven_forced_off()
                 && !Self::mesh_shaders_forced_off(),
+            wide_atomics: detected.wide_atomics && !Self::gpu_driven_forced_off(),
             // The adapter's part; the renderer narrows it by the device's extensions.
             // Only where DLSS was asked for is the shim loaded to answer.
             dlss: detected.tier == Tier::Full
@@ -575,6 +586,11 @@ impl RenderCaps {
                 && indirect_draws
                 && features.contains(Self::MESH_SHADER_FEATURES)
                 && Self::mesh_shader_limits(limits),
+            wide_atomics: full
+                && compute_shaders
+                && storage_buffers
+                && indirect_draws
+                && features.contains(Self::WIDE_ATOMIC_FEATURES),
             // The parts say nothing of the vendor or the shim, which [`RenderCaps::detect`]
             // asks the adapter about.
             dlss: false,

@@ -398,8 +398,9 @@ material says is whether the wind moves it at all.
 
 A swaying material stays on the classic vertex path: skinned and morphing meshes do not sway
 (a cloak is already being moved by cloth and a skeleton), and a swaying mesh is not drawn by
-the [GPU-driven path](gpu-driven.md) or as [virtual geometry](virtual-geometry.md). A banner is
-a handful of triangles, so that costs nothing worth measuring. Both tiers sway alike.
+the [GPU-driven path](gpu-driven.md). [Virtual geometry](virtual-geometry.md) sways it exactly
+as the vertex path does. A banner is a handful of triangles, so that costs nothing worth
+measuring. Both tiers sway alike.
 
 ### First-person view models
 
@@ -844,8 +845,8 @@ The graph panel shows each tier's compile result and a naga instruction estimate
 draws the material on a sphere, cube or plane, or the selected node's value, using the CPU
 evaluator. `material.compile` and `material.preview` give the same over MCP.
 
-A graph material's draws take the vertex path. The GPU-driven meshlet path and virtual geometry
-keep their templates' shading.
+A graph material's draws take the vertex path. The GPU-driven meshlet path keeps its template's
+shading; [virtual geometry](virtual-geometry.md) draws a graph material through its graph.
 
 ### Templates are graphs too
 

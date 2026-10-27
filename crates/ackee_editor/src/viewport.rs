@@ -753,6 +753,7 @@ fn scene_pane(
     let brushing = measuring
         || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered)
         || crate::tiles::viewport(ui, editor, state, &painter, rect, hovered)
+        || (overlays && crate::level_design::viewport(ui, editor, state, &painter, rect, hovered))
         || (overlays
             && show.gizmos
             && crate::water::viewport(ui, editor, state, &painter, rect, hovered));

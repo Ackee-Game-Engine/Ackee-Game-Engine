@@ -574,6 +574,27 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.impostor.is_some()),
                     impostor_ui,
                 );
+                optional(
+                    ui,
+                    "Blockout",
+                    &mut desc.blockout,
+                    !inherited(|t| t.blockout.is_some()),
+                    crate::level_design::blockout_ui,
+                );
+                optional(
+                    ui,
+                    "Spline",
+                    &mut desc.spline,
+                    !inherited(|t| t.spline.is_some()),
+                    |ui, section| crate::level_design::spline_ui(ui, section, &root),
+                );
+                optional(
+                    ui,
+                    "Vertex Paint",
+                    &mut desc.vertex_paint,
+                    !inherited(|t| t.vertex_paint.is_some()),
+                    crate::level_design::vertex_paint_ui,
+                );
                 let request = &mut vat_request;
                 optional(
                     ui,
@@ -820,6 +841,7 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Wind Zone" | "Wind Motor" => (Icon::Wind, theme::BLUE),
         "Weather Volume" | "Storm Cell" => (Icon::Wind, Color32::from_rgb(0xAA, 0x8C, 0xFF)),
         "Reverb Zone" => (Icon::Sound, Color32::from_rgb(0x78, 0xC8, 0xB4)),
+        "Blockout" | "Spline" | "Vertex Paint" => (Icon::Cube, theme::ACCENT),
         _ => (Icon::Box, theme::TEXT_SECONDARY),
     }
 }
@@ -3287,7 +3309,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 50] = [
+        let engine: [(&str, bool, AddComponent); 52] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3411,6 +3433,21 @@ fn add_component_menu(
             }),
             ("Crowd", desc.vat_crowd.is_some(), |d| {
                 d.vat_crowd = Some(Default::default())
+            }),
+            ("Blockout", desc.blockout.is_some(), |d| {
+                d.blockout = Some(Default::default())
+            }),
+            ("Spline", desc.spline.is_some(), |d| {
+                d.spline = Some(ackee_engine::scene::level_design::SplineDesc {
+                    points: vec![
+                        Default::default(),
+                        ackee_engine::scene::level_design::SplinePointDesc {
+                            position: [0.0, 0.0, -5.0],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                })
             }),
             ("Impostor", desc.impostor.is_some(), |d| {
                 d.impostor = Some(Default::default())

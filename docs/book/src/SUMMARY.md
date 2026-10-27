@@ -60,6 +60,7 @@
 # Tools
 
 - [The editor](editor.md)
+- [Level design](level-design.md)
 - [Importing assets](importing.md)
 - [Hot reload](hot-reload.md)
 - [Profiling](profiling.md)

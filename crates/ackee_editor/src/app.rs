@@ -67,6 +67,9 @@ pub enum Tab {
     FindInGraphs,
     /// An editor extension's panel, by its place in `Editor::extension_panels` (Phase 47e).
     Extension(u32),
+    /// Blockouts, splines, vertex paint, the scatter brush, pivots and prefabs from the
+    /// level (Phase 78).
+    LevelDesign,
 }
 
 impl Tab {
@@ -96,6 +99,7 @@ impl Tab {
         Self::Debugger,
         Self::Problems,
         Self::FindInGraphs,
+        Self::LevelDesign,
     ];
 
     pub fn title(self) -> &'static str {
@@ -127,6 +131,7 @@ impl Tab {
             Self::Graph(_) => "Graph",
             Self::FindInGraphs => "Find in Graphs",
             Self::Extension(_) => "Extension",
+            Self::LevelDesign => "Level Design",
         }
     }
 }
@@ -422,6 +427,8 @@ pub struct UiState {
     pub terrain: crate::terrain::TerrainPanel,
     /// The Tiles panel's tool and palette; its tools paint in the viewport while it's on.
     pub tiles: crate::tiles::TilesPanel,
+    /// The Level Design panel's tools (Phase 78); they paint and scatter in the viewport.
+    pub level_design: crate::level_design::LevelDesignPanel,
     /// The water tools in the viewport: dragging an outline's handles, painting flow.
     pub water: crate::water::WaterTool,
     /// The Character tab's creator session and its fields.
@@ -715,6 +722,7 @@ impl EditorApp {
                 ragdoll_panel: None,
                 terrain: Default::default(),
                 tiles: Default::default(),
+                level_design: Default::default(),
                 water: Default::default(),
                 character: Default::default(),
                 model: Default::default(),
@@ -2992,6 +3000,7 @@ impl EditorApp {
                     self.ui.snapping = !snapping;
                 }
                 crate::level::snap_sizes(ui, &mut self.ui.snap);
+                crate::level::snap_presets(ui, &mut self.ui);
                 // The rest are icons: the toolbar has to leave the middle to Play.
                 if widgets::tool_button(
                     ui,
@@ -3454,6 +3463,7 @@ impl TabViewer for Panels<'_> {
             Tab::Audio => crate::audio::show(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
             Tab::Tiles => crate::tiles::panel(ui, self.editor, self.ui),
+            Tab::LevelDesign => crate::level_design::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),

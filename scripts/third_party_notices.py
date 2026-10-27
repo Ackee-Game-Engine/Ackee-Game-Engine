@@ -87,6 +87,14 @@ COMPONENTS = [
         "text": "licenses/components/Minimal-AgX.txt",
     },
     {
+        "name": "libvorbis 1.3.7's encoder, by the Xiph.Org Foundation",
+        "where": "crates/ackee_audio (encode.rs): sounds encoded to Ogg Vorbis at cook, through "
+        "zvidlib-vorbis-encoder, a Rust port of it",
+        "in": {"game", "engine"},
+        "licence": "BSD-3-Clause",
+        "text": "licenses/components/libvorbis.txt",
+    },
+    {
         "name": "Hanken Grotesk (font)",
         "where": "crates/ackee_editor/fonts: the editor's interface text",
         "in": {"engine"},

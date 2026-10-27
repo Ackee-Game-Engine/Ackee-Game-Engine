@@ -173,8 +173,11 @@ USAGE:
         Read a translator's PO or XLIFF file into strings/<locale>.ron, the locale its
         header names: each translation in it replaces the table's.
     ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify] [--full]
+               [--small-textures]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
+        --small-textures is [cook] small_textures for this cook: BC4 and BC1 wherever
+        they hold the texture.
         The cook is incremental: what each asset cooked to is kept in a derived-data cache
         (target/ackee-cook-cache/ddc, and [cook] shared_cache behind it) under a key of
         everything it read, so only what changed is cooked again; --full cooks everything.
@@ -1343,11 +1346,19 @@ fn cmd_strings(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_cook(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--gpu", "--cpu", "--verify", "--full"], &["--out"])?;
+    let parsed = parse(
+        args,
+        &["--gpu", "--cpu", "--verify", "--full", "--small-textures"],
+        &["--out"],
+    )?;
     let mut project = Project::load(&parsed.project_dir()?)?;
     apply_tool_flags(&parsed, &mut project)?;
     if parsed.has("--full") {
         project.manifest.cook.incremental = false;
+    }
+    // `[cook] small_textures` for this cook (Phase 75a): BC4 and BC1 where they hold.
+    if parsed.has("--small-textures") {
+        project.manifest.cook.small_textures = true;
     }
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),

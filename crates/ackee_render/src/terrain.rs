@@ -1228,6 +1228,7 @@ impl LayerTextureKind for TextureKind {
             normal: self == TextureKind::Normal,
             data: self == TextureKind::Orm,
             sprite: false,
+            mask: false,
         }
     }
 
@@ -1366,6 +1367,9 @@ impl LayerArray {
             // they are here because a cooked texture can have them.
             (TextureEncoding::Bc6h, _) => F::Bc6hRgbUfloat,
             (TextureEncoding::Rgba16f, _) => F::Rgba16Float,
+            (TextureEncoding::Bc1, TextureKind::Albedo) => F::Bc1RgbaUnormSrgb,
+            (TextureEncoding::Bc1, _) => F::Bc1RgbaUnorm,
+            (TextureEncoding::Bc4, _) => F::Bc4RUnorm,
         }
     }
 

@@ -63,12 +63,14 @@ const COLOR: TextureUsage = TextureUsage {
     normal: false,
     data: false,
     sprite: false,
+    mask: false,
 };
 const NORMAL: TextureUsage = TextureUsage {
     color: false,
     normal: true,
     data: false,
     sprite: false,
+    mask: false,
 };
 
 /// A cook on the GPU, or `None` with a message where the block encoders do not build on this

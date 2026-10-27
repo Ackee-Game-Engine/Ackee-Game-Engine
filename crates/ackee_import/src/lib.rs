@@ -580,13 +580,7 @@ fn beside_the_model(source: &mut SourceModel, settings: &ImportSettings, stem: &
     };
     let mut levels = std::mem::take(&mut source.lods);
     if let Some(auto) = settings.lods.filter(|auto| auto.count > 0) {
-        if skinned {
-            extras.warnings.push(
-                "the model is skinned, and the simplifier keeps no skin weights, so no levels \
-                 of detail are generated"
-                    .into(),
-            );
-        } else if !levels.is_empty() {
+        if !levels.is_empty() {
             extras.warnings.push(
                 "the source carries its own levels of detail (`_LOD1` onwards), so none are \
                  generated"

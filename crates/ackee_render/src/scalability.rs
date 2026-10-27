@@ -58,6 +58,40 @@ pub struct Scalability {
     pub texture_budget_mb: u32,
 }
 
+/// What a texture group (Phase 75c, `[texture_groups]` in `ackee.toml`) asks of one material
+/// texture's upload under the current preset ([`crate::Renderer::upload_texture_data_in_group`]).
+/// The default is an ungrouped texture's: exactly what an upload did before groups.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureGroupLimits {
+    /// The largest side, replacing `texture_quality`'s own limit (larger or smaller); `None`
+    /// keeps it. The device's limit always holds.
+    pub max_size: Option<u32>,
+    /// How many more top levels to leave out once the size limit is met.
+    pub lod_bias: u32,
+    /// The texture streamer's weight for the texture against an ungrouped one's 1.
+    pub priority: f32,
+}
+
+impl Default for TextureGroupLimits {
+    fn default() -> Self {
+        Self {
+            max_size: None,
+            lod_bias: 0,
+            priority: 1.0,
+        }
+    }
+}
+
+impl TextureGroupLimits {
+    /// The streamer's integer weight: sixteenths of the priority, at least one.
+    pub(crate) fn stream_weight(&self) -> u32 {
+        match self.priority.is_finite() && self.priority > 0.0 {
+            true => ((self.priority * 16.0).round() as u32).clamp(1, 1 << 16),
+            false => 16,
+        }
+    }
+}
+
 /// The largest `texture_budget_mb`: a terabyte, which is no budget at all.
 pub const MAX_TEXTURE_BUDGET_MB: u32 = 1 << 20;
 

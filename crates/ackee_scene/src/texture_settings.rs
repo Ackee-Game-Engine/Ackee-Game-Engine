@@ -33,7 +33,7 @@ use crate::format::{SceneError, is_default};
 pub const TEXTURE_SETTINGS_SUFFIX: &str = ".texture.ron";
 
 /// A texture's settings file. See the [module](self) for an example.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextureSettings {
     /// The largest the texture may be on either side, per tier. A larger texture loses its
@@ -59,7 +59,20 @@ pub struct TextureSettings {
     /// detail, smoothness) is `(r: Green, g: InvertedAlpha, b: Red, a: One)`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channels: Option<ChannelMap>,
+    /// The alpha cutoff of the masked material the texture is drawn with (Phase 75b): every
+    /// mip level keeps the share of texels at or over it that the full-size texture has, so a
+    /// tree or a fence keeps its density at distance instead of thinning out. Usually the
+    /// material's `alpha_cutoff`, 0.5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_coverage: Option<f32>,
+    /// The texture group the texture belongs to (Phase 75c), overriding the folder rules of
+    /// `[texture_groups]` in `ackee.toml`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
+
+// `alpha_coverage` is checked to be a number between 0 and 1, so equality is an equivalence.
+impl Eq for TextureSettings {}
 
 /// A size limit for each tier, in texels on the longer side. `None` is no limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -103,6 +116,15 @@ pub enum TextureCompression {
     Bc6h,
     /// Every level as it is: four bytes a texel, or eight for a high dynamic range source.
     None,
+    /// Opaque colour, half a byte a texel (Phase 75a). Alpha is lost.
+    Bc1,
+    /// One linear channel, red, half a byte a texel (Phase 75a): a mask, an occlusion or a
+    /// height map. It samples as (r, 0, 0, 1), so only for slots that read red.
+    Bc4,
+    /// The smallest format that holds the texture (Phase 75a): BC4 where every material slot
+    /// using it reads red alone (occlusion, height), BC1 for an opaque colour or data map that
+    /// BC1 holds within 35 dB, and otherwise what `Auto` picks.
+    Small,
 }
 
 /// How each mip level is made from the one above.
@@ -114,6 +136,9 @@ pub enum MipFilter {
     /// The top-left texel of the 2×2, unchanged: pixel art, masks and ids, where an average
     /// is a value nobody painted.
     Nearest,
+    /// A Kaiser-windowed sinc (Phase 75b): sharper levels than the box's, which blurs, and a
+    /// normal map's vectors made unit length again at every level.
+    Kaiser,
 }
 
 /// Where each of a texture's channels comes from.
@@ -213,6 +238,25 @@ impl TextureSettings {
             return Err(
                 "`compression` is `Bc5`, which holds two linear channels, but `color_space` \
                  is `Srgb`"
+                    .into(),
+            );
+        }
+        if let Some(cutoff) = self.alpha_coverage
+            && !(cutoff > 0.0 && cutoff <= 1.0)
+        {
+            return Err(format!(
+                "`alpha_coverage` is {cutoff}; it is an alpha cutoff, above 0 and at most 1"
+            ));
+        }
+        if self.group.as_deref().is_some_and(|g| g.trim().is_empty()) {
+            return Err("`group` is empty; name a group of `[texture_groups]`".into());
+        }
+        if self.compression == TextureCompression::Bc4
+            && self.color_space == TextureColorSpace::Srgb
+        {
+            return Err(
+                "`compression` is `Bc4`, which holds one linear channel, but `color_space` is \
+                 `Srgb`"
                     .into(),
             );
         }

@@ -23,10 +23,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ackee_editor_core::Editor;
 use ackee_editor_core::asset_inspector::{
-    AssetProblem, Channel, ModelAsset, TextureInfo, TierCost, encoding_label, human_bytes,
+    AssetProblem, Channel, LevelInfo, ModelAsset, TextureInfo, TierCost, encoding_label,
+    human_bytes,
 };
 use ackee_editor_core::assets::{AssetKind, classify};
 use ackee_editor_core::material_editor::{MaterialPreview, PreviewShape, PreviewView};
+use ackee_engine::asset::TextureEncoding;
 use ackee_engine::scene::format::{ModelSettings, ShapeDesc};
 use ackee_engine::scene::texture_settings::{
     Channel as SourceChannel, ChannelMap, MipFilter, TextureColorSpace, TextureCompression,
@@ -66,6 +68,12 @@ enum ImageState {
     Ready(Option<egui::TextureHandle>),
 }
 
+/// A cooked texture's encoding and levels, for the texture viewer (Phase 75f).
+type CookedLevels = (TextureEncoding, Vec<LevelInfo>);
+
+/// What the texture viewer shows: the channel, the mip level and whether as cooked.
+type ViewWanted = (Channel, usize, bool);
+
 /// The asset inspector's and the Preview tab's state.
 #[derive(Default)]
 pub struct AssetPanel {
@@ -84,9 +92,16 @@ pub struct AssetPanel {
     /// The level of detail the preview draws.
     pub lod: usize,
     pub channel: Channel,
+    /// The texture viewer's mip level and whether it shows the texture as cooked (Phase 75f):
+    /// block-compressed and decoded as a GPU samples it, rather than the source.
+    pub mip: usize,
+    pub cooked: bool,
+    /// The cooked texture's levels, for the viewer's list: encoding and each level's size.
+    levels: Option<(PathBuf, TextureStamp, CookedLevels)>,
+    pending_levels: Option<(PathBuf, TextureStamp, Receiver<CookedLevels>)>,
     /// The HDRI lighting the preview (relative to the asset root); the scene's sky without.
     pub hdri: Option<String>,
-    image: Option<(PathBuf, Channel, TextureStamp, ImageState)>,
+    image: Option<(PathBuf, ViewWanted, TextureStamp, ImageState)>,
     /// The problems the last walk of the asset directory found.
     pub problems: Vec<AssetProblem>,
     scan: Option<Receiver<Vec<AssetProblem>>>,
@@ -847,7 +862,9 @@ fn texture(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, path: &P
             let used = if info.usage.normal {
                 "a normal map"
             } else if info.usage.data {
-                "a data map (roughness, metalness, occlusion or height)"
+                "a data map (roughness or metalness)"
+            } else if info.usage.mask {
+                "a one-channel map (occlusion or height)"
             } else {
                 "a colour map"
             };
@@ -1120,6 +1137,9 @@ fn texture_settings_card(
                             (TextureCompression::Bc7, "BC7"),
                             (TextureCompression::Bc5, "BC5 (normal maps)"),
                             (TextureCompression::Bc6h, "BC6H (HDR)"),
+                            (TextureCompression::Small, "Smallest that holds it"),
+                            (TextureCompression::Bc1, "BC1 (opaque colour)"),
+                            (TextureCompression::Bc4, "BC4 (one channel)"),
                             (TextureCompression::None, "None"),
                         ],
                     );
@@ -1131,9 +1151,51 @@ fn texture_settings_card(
                         &mut form.mip_filter,
                         &[
                             (MipFilter::Box, "Box (average)"),
+                            (MipFilter::Kaiser, "Kaiser (sharper; normals renormalised)"),
                             (MipFilter::Nearest, "Nearest (masks, pixel art)"),
                         ],
                     );
+                    ui.end_row();
+                    ui.label("Keep alpha coverage");
+                    let mut keep = form.alpha_coverage.is_some();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .checkbox(&mut keep, "")
+                            .on_hover_text(
+                                "For masked foliage and fences: every mip level keeps as many \
+                                 texels over the cutoff as the full size has, so it does not \
+                                 thin out at distance",
+                            )
+                            .changed()
+                        {
+                            form.alpha_coverage = keep.then_some(0.5);
+                        }
+                        if let Some(cutoff) = &mut form.alpha_coverage {
+                            ui.add(
+                                egui::DragValue::new(cutoff)
+                                    .range(0.01..=1.0)
+                                    .speed(0.01)
+                                    .prefix("cutoff "),
+                            );
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Texture group");
+                    let mut group = form.group.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut group)
+                                .hint_text("by its folder")
+                                .desired_width(140.0),
+                        )
+                        .on_hover_text(
+                            "A group of [texture_groups] in ackee.toml, over the one its \
+                             folder puts it in",
+                        )
+                        .changed()
+                    {
+                        form.group = (!group.trim().is_empty()).then(|| group.trim().to_owned());
+                    }
                     ui.end_row();
                     ui.label("DirectX normal map");
                     ui.checkbox(&mut form.flip_green, "Turn green over")
@@ -1430,17 +1492,56 @@ fn model_preview(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, pa
     }
 }
 
-/// A texture a channel at a time, decoded (and scaled to fit the viewer) on a worker.
+/// A texture a channel at a time, decoded (and scaled to fit the viewer) on a worker; or, as
+/// cooked (Phase 75f), one mip level at a time in the block format the cook gives it.
 fn texture_preview(ui: &mut egui::Ui, state: &mut UiState, path: &Path) {
     let width = ui.available_width();
-    ui.horizontal(|ui| {
+    if let Some((seen, at, receiver)) = &state.asset.pending_levels
+        && let Ok(cooked) = receiver.try_recv()
+    {
+        state.asset.levels = Some((seen.clone(), *at, cooked));
+        state.asset.pending_levels = None;
+    }
+    let levels = state
+        .asset
+        .levels
+        .as_ref()
+        .filter(|(seen, at, _)| seen == path && *at == texture_stamp(path))
+        .map(|(_, _, (encoding, levels))| (*encoding, levels.clone()));
+    ui.horizontal_wrapped(|ui| {
         widgets::segmented(
             ui,
             &mut state.asset.channel,
             &Channel::ALL.map(|c| (c, c.label())),
         );
+        ui.add_space(6.0);
+        ui.checkbox(&mut state.asset.cooked, "As cooked")
+            .on_hover_text(
+                "The texture as the cook stores it: its block format decoded as the GPU \
+                 samples it, a mip level at a time",
+            );
+        if state.asset.cooked {
+            let count = levels.as_ref().map_or(1, |(_, levels)| levels.len().max(1));
+            state.asset.mip = state.asset.mip.min(count - 1);
+            ui.add(egui::Slider::new(&mut state.asset.mip, 0..=count - 1).text("level"));
+            if let Some((encoding, levels)) = &levels
+                && let Some(level) = levels.get(state.asset.mip)
+            {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} x {} · {}",
+                        encoding.label(),
+                        level.width,
+                        level.height,
+                        human_bytes(level.bytes as u64)
+                    ))
+                    .size(11.5)
+                    .color(theme::TEXT_TERTIARY),
+                );
+            }
+        }
     });
-    let wanted = state.asset.channel;
+    let wanted = (state.asset.channel, state.asset.mip, state.asset.cooked);
     // The picture is the texture as its settings make it, so it is drawn again when they
     // change: a flipped green or moved channels show here before anything is cooked.
     let stamp = texture_stamp(path);
@@ -1452,19 +1553,32 @@ fn texture_preview(ui: &mut egui::Ui, state: &mut UiState, path: &Path) {
     if stale {
         let (sender, receiver) = channel();
         let (file, ctx) = (path.to_path_buf(), ui.ctx().clone());
+        let (levels_sender, levels_receiver) = channel();
+        let cooked_wanted = wanted.2;
         std::thread::spawn(move || {
-            let settings = match ackee_editor_core::asset_inspector::read_texture_settings(&file) {
+            use ackee_editor_core::asset_inspector as inspector;
+            let settings = match inspector::read_texture_settings(&file) {
                 Some(Ok(settings)) => settings,
                 _ => TextureSettings::default(),
             };
-            let image = ackee_editor_core::asset_inspector::processed_texture(
-                &file,
-                &settings,
-                CHANNEL_VIEW,
-            )
-            .ok()
-            .map(|data| {
-                let isolated = ackee_editor_core::asset_inspector::isolate_channel(&data, wanted);
+            let (channel_shown, mip, cooked) = wanted;
+            let shown = match cooked {
+                false => inspector::processed_texture(&file, &settings, CHANNEL_VIEW).ok(),
+                true => inspector::cooked_levels(
+                    &file,
+                    &settings,
+                    inspector::usage_by_name(&file),
+                    CHANNEL_VIEW,
+                )
+                .ok()
+                .map(|texture| {
+                    let _ =
+                        levels_sender.send((texture.encoding, inspector::level_infos(&texture)));
+                    inspector::level_view(&texture, mip, Channel::Rgba)
+                }),
+            };
+            let image = shown.map(|data| {
+                let isolated = inspector::isolate_channel(&data, channel_shown);
                 egui::ColorImage::from_rgba_unmultiplied(
                     [isolated.width as usize, isolated.height as usize],
                     &isolated.rgba8,
@@ -1473,6 +1587,9 @@ fn texture_preview(ui: &mut egui::Ui, state: &mut UiState, path: &Path) {
             let _ = sender.send(image);
             ctx.request_repaint();
         });
+        if cooked_wanted {
+            state.asset.pending_levels = Some((path.to_path_buf(), stamp, levels_receiver));
+        }
         state.asset.image = Some((
             path.to_path_buf(),
             wanted,

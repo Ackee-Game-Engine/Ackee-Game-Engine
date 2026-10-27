@@ -38,6 +38,7 @@
 pub mod launcher;
 pub mod layers;
 pub mod parity;
+pub mod texture_groups;
 
 use std::path::{Path, PathBuf};
 
@@ -128,6 +129,10 @@ pub struct Manifest {
     /// (Phase 84b).
     #[serde(default)]
     pub source_control: SourceControlSection,
+    /// `[texture_groups]`: groups of textures with sizes, biases and streaming priorities per
+    /// graphics preset (Phase 75c).
+    #[serde(default)]
+    pub texture_groups: texture_groups::TextureGroupsSection,
 }
 
 /// `[source_control]` in `ackee.toml` (Phase 84b).
@@ -171,8 +176,8 @@ impl Default for SourceControlSection {
 /// require_licence = true      # an asset from outside the project (a Library download)
 ///                             # must say its licence
 ///
-/// [assets.texture_groups]     # limits by folder, the longest folder deciding (Phase 75c
-/// "ui" = 2048                 # will bring real texture groups)
+/// [assets.texture_groups]     # largest sizes by folder, the longest folder deciding; the
+/// "ui" = 2048                 # runtime groups are `[texture_groups]` (Phase 75c)
 ///
 /// [assets.naming]
 /// lowercase = true
@@ -369,6 +374,11 @@ pub struct CookSection {
     /// A cache directory shared with other machines -- a network drive -- read when the
     /// project's own cache misses and written after a cook. Relative to the project.
     pub shared_cache: Option<String>,
+    /// Give every material texture whose settings say `compression: Auto` (or that has none)
+    /// the smallest format that holds it (Phase 75a): BC4 for a map read from red alone, BC1
+    /// for an opaque colour or data map that BC1 holds within 35 dB, and BC7 or BC5 for the
+    /// rest. Off by default, so a project's cooked textures stay what they were until it asks.
+    pub small_textures: bool,
 }
 
 impl Default for CookSection {
@@ -381,6 +391,7 @@ impl Default for CookSection {
             stream_min_size: 256,
             incremental: true,
             shared_cache: None,
+            small_textures: false,
         }
     }
 }
@@ -1656,6 +1667,7 @@ impl Manifest {
             ));
         }
         manifest.net.validate()?;
+        texture_groups::validate(&manifest.texture_groups)?;
         if manifest.project.language == Language::Graph {
             if manifest.graphs.is_empty() {
                 return Err("a graph project lists its graph modules under [[graphs]]".into());

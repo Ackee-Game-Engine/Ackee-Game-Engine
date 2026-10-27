@@ -3,7 +3,8 @@
 //! `ackee cook` stores material textures in this form. Color and data maps become BC7,
 //! normal maps BC5 (X and Y only; shaders rebuild Z), high dynamic range pictures BC6H, and
 //! anything else, or anything whose size isn't a multiple of 4, stays RGBA8 (or half floats)
-//! with its mip chain. GPUs without BC support get the levels decoded on the CPU
+//! with its mip chain. A texture whose settings ask for the smallest format (Phase 75a) can be
+//! BC4 (one channel, read as red) or BC1 (opaque colour), half the size of BC7. GPUs without BC support get the levels decoded on the CPU
 //! ([`CookedTexture::decode_level`] and [`CookedTexture::decode_level_rgba16f`]).
 
 use std::borrow::Cow;
@@ -30,6 +31,10 @@ pub enum TextureEncoding {
     Bc6h,
     /// Uncompressed half floats, linear light, 8 bytes per texel.
     Rgba16f,
+    /// BC1: opaque RGB, half a byte per texel (Phase 75a).
+    Bc1,
+    /// BC4: one channel, red, half a byte per texel (Phase 75a). Sampled as (r, 0, 0, 1).
+    Bc4,
 }
 
 impl TextureEncoding {
@@ -39,6 +44,21 @@ impl TextureEncoding {
             Self::Bc7 => Some(CompressionVariant::BC7(BC7Settings::alpha_basic())),
             Self::Bc5 => Some(CompressionVariant::BC5),
             Self::Bc6h => Some(CompressionVariant::BC6H(BC6HSettings::basic())),
+            Self::Bc1 => Some(CompressionVariant::BC1),
+            Self::Bc4 => Some(CompressionVariant::BC4),
+        }
+    }
+
+    /// The name settings files, reports and the texture viewer use.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rgba8 => "RGBA8",
+            Self::Bc7 => "BC7",
+            Self::Bc5 => "BC5",
+            Self::Bc6h => "BC6H",
+            Self::Rgba16f => "RGBA16F",
+            Self::Bc1 => "BC1",
+            Self::Bc4 => "BC4",
         }
     }
 
@@ -70,10 +90,15 @@ pub struct TextureUsage {
     pub color: bool,
     /// A normal map.
     pub normal: bool,
-    /// A metallic-roughness or occlusion map (linear).
+    /// A metallic-roughness map, or anything else read as linear data in more than one
+    /// channel.
     pub data: bool,
     /// A sprite, particle or UI image, which loads its first level only.
     pub sprite: bool,
+    /// An occlusion or height map: linear data a slot reads from red alone (Phase 75a). It
+    /// cooks as `data` does unless its settings ask for the smallest format, which for a
+    /// texture used only this way is BC4.
+    pub mask: bool,
 }
 
 impl TextureUsage {
@@ -83,12 +108,18 @@ impl TextureUsage {
             normal: self.normal || other.normal,
             data: self.data || other.data,
             sprite: self.sprite || other.sprite,
+            mask: self.mask || other.mask,
         }
     }
 
     /// Whether a material samples the texture (and so it's worth cooking).
     pub fn is_material(self) -> bool {
-        self.color || self.normal || self.data
+        self.color || self.normal || self.data || self.mask
+    }
+
+    /// Whether every use reads the red channel alone, so BC4 holds all of it.
+    pub fn is_red_only(self) -> bool {
+        self.mask && !self.color && !self.normal && !self.data && !self.sprite
     }
 
     /// The color space mips are averaged in.
@@ -105,7 +136,8 @@ impl TextureUsage {
     /// stay exact), sizes that aren't multiples of 4, or when compression is off.
     pub fn encoding(self, width: u32, height: u32, compress: bool) -> TextureEncoding {
         let blocks = width.is_multiple_of(4) && height.is_multiple_of(4);
-        if !compress || !blocks || self.sprite || (self.normal && (self.color || self.data)) {
+        let other = self.color || self.data || self.mask;
+        if !compress || !blocks || self.sprite || (self.normal && other) {
             TextureEncoding::Rgba8
         } else if self.normal {
             TextureEncoding::Bc5
@@ -166,36 +198,26 @@ impl CookedTexture {
         processing: &TextureProcessing,
         compress: bool,
     ) -> Self {
-        let remapped;
-        let source = match processing.channels.is_some() || processing.flip_green {
-            true => {
-                remapped = source.remap(processing.channels, processing.flip_green);
-                &remapped
-            }
-            false => source,
-        };
-        let skip = levels_over(source.width, source.height, processing.max_size);
-        let (width, height) = mip_size(source.width, source.height, skip);
-        let encoding = choose_encoding(source, usage, processing, (width, height), compress);
-        // BC5 has no sRGB form, and two channels are never a colour: a map sent to it is data.
-        let space = match (processing.color_space, encoding) {
-            (Some(space), _) => space,
-            (None, TextureEncoding::Bc5) => ColorSpace::Linear,
-            (None, _) => usage.color_space(),
-        };
-        let filter = processing.mip_filter;
+        let source = remapped(source, processing);
+        let source = source.as_ref();
+        let (skip, (width, height), planned, space) =
+            Self::plan(source, usage, processing, compress);
+        let options = mip_options(usage, processing, planned.encoding);
+        let mut encoding = planned.encoding;
         let levels = if !source.is_high_precision() && !encoding.is_float() {
-            source
-                .to_rgba8(space)
-                .mip_chain_with(space, filter)
+            let chain = source.to_rgba8(space).mip_chain_options(space, &options);
+            encoding = planned.settle(&chain[skip]);
+            chain
                 .iter()
                 .skip(skip)
                 .map(|level| encode_level(level, encoding))
                 .collect()
         } else {
-            source
-                .float_level(space)
-                .chain(filter)
+            let chain = float_chain(source.float_level(space), &options);
+            if planned.fallback.is_some() {
+                encoding = planned.settle(&chain[skip].to_rgba8(space));
+            }
+            chain
                 .iter()
                 .skip(skip)
                 .map(|level| match encoding.is_float() {
@@ -291,16 +313,18 @@ impl CookedTexture {
         usage: TextureUsage,
         processing: &TextureProcessing,
         compress: bool,
-    ) -> (usize, (u32, u32), TextureEncoding, ColorSpace) {
+    ) -> (usize, (u32, u32), Planned, ColorSpace) {
         let skip = levels_over(source.width, source.height, processing.max_size);
         let (width, height) = mip_size(source.width, source.height, skip);
-        let encoding = choose_encoding(source, usage, processing, (width, height), compress);
-        let space = match (processing.color_space, encoding) {
+        let planned = choose_encoding(source, usage, processing, (width, height), compress);
+        // BC5 and BC4 have no sRGB form, and two channels (or one) are never a colour: a map
+        // sent to either is data.
+        let space = match (processing.color_space, planned.encoding) {
             (Some(space), _) => space,
-            (None, TextureEncoding::Bc5) => ColorSpace::Linear,
+            (None, TextureEncoding::Bc5 | TextureEncoding::Bc4) => ColorSpace::Linear,
             (None, _) => usage.color_space(),
         };
-        (skip, (width, height), encoding, space)
+        (skip, (width, height), planned, space)
     }
 
     /// [`Self::cook_source`] on a GPU the caller holds, with no fallback: the GPU half of
@@ -313,26 +337,30 @@ impl CookedTexture {
         compress: bool,
     ) -> Result<Self, String> {
         let source = remapped(source, processing);
-        let (skip, (width, height), encoding, space) =
+        let (skip, (width, height), planned, space) =
             Self::plan(&source, usage, processing, compress);
-        let filter = processing.mip_filter;
+        let options = mip_options(usage, processing, planned.encoding);
+        let mut encoding = planned.encoding;
         let levels = if !source.is_high_precision() && !encoding.is_float() {
             let top = source.to_rgba8(space);
-            let chain = match filter {
-                crate::texture::MipFilter::Box => {
-                    crate::gpu_tools::mip_chain_with_jobs(jobs, &top, space)?
-                }
-                _ => top.mip_chain_with(space, filter),
+            // The GPU's mips are the integer box filter's; the rest are the CPU's.
+            let chain = match options.filter == crate::texture::MipFilter::Box && options.is_plain()
+            {
+                true => crate::gpu_tools::mip_chain_with_jobs(jobs, &top, space)?,
+                false => top.mip_chain_options(space, &options),
             };
+            encoding = planned.settle(&chain[skip]);
             chain
                 .iter()
                 .skip(skip)
                 .map(|level| encode_level_on(jobs, level, encoding))
                 .collect::<Result<_, _>>()?
         } else {
-            source
-                .float_level(space)
-                .chain(filter)
+            let chain = float_chain(source.float_level(space), &options);
+            if planned.fallback.is_some() {
+                encoding = planned.settle(&chain[skip].to_rgba8(space));
+            }
+            chain
                 .iter()
                 .skip(skip)
                 .map(|level| match encoding.is_float() {
@@ -367,7 +395,9 @@ impl CookedTexture {
         if device == ToolDevice::Cpu && !verify {
             return Ok((cpu(), Ran::Cpu { reason: None }));
         }
-        let encoding = Self::plan(&remapped(source, processing), usage, processing, compress).2;
+        let encoding = Self::plan(&remapped(source, processing), usage, processing, compress)
+            .2
+            .encoding;
         let gpu =
             |jobs: &mut GpuJobs| Self::cook_source_gpu(jobs, source, usage, processing, compress);
         let equivalence = match encoding.is_block_compressed() {
@@ -541,6 +571,12 @@ impl CookedTexture {
         if self.encoding == TextureEncoding::Bc5 {
             for texel in rgba8.as_chunks_mut::<4>().0 {
                 texel[2] = 255;
+                texel[3] = 255;
+            }
+        }
+        // BC4 samples as (r, 0, 0, 1) on a GPU; the crate's decoder leaves alpha at zero.
+        if self.encoding == TextureEncoding::Bc4 {
+            for texel in rgba8.as_chunks_mut::<4>().0 {
                 texel[3] = 255;
             }
         }
@@ -816,27 +852,135 @@ fn choose_encoding(
     processing: &TextureProcessing,
     (width, height): (u32, u32),
     compress: bool,
-) -> TextureEncoding {
+) -> Planned {
     let blocks = compress && width.is_multiple_of(4) && height.is_multiple_of(4);
     let or_plain = |encoding: TextureEncoding| match (blocks, encoding.is_float()) {
         (true, _) => encoding,
         (false, true) => TextureEncoding::Rgba16f,
         (false, false) => TextureEncoding::Rgba8,
     };
+    let auto = || {
+        let picture = usage.color && !usage.normal && !usage.data && !usage.mask && !usage.sprite;
+        if source.is_float() && picture && source.is_opaque() {
+            or_plain(TextureEncoding::Bc6h)
+        } else {
+            usage.encoding(width, height, compress)
+        }
+    };
+    let settled = |encoding| Planned {
+        encoding,
+        fallback: None,
+    };
     match processing.compression {
-        TextureCompression::Auto => {
-            let picture = usage.color && !usage.normal && !usage.data && !usage.sprite;
-            if source.is_float() && picture && source.is_opaque() {
-                or_plain(TextureEncoding::Bc6h)
+        TextureCompression::Auto => settled(auto()),
+        // The smallest format the texture's use and texels allow: BC4 for a map every use
+        // reads red from, BC1 for an opaque eight-bit colour or data map if it passes
+        // [`BC1_MIN_PSNR`] (settled once its top level is made), and otherwise what `Auto`
+        // gives.
+        TextureCompression::Small => {
+            let fallback = auto();
+            if !fallback.is_block_compressed() || fallback.is_float() {
+                settled(fallback)
+            } else if usage.is_red_only() {
+                settled(TextureEncoding::Bc4)
+            } else if fallback == TextureEncoding::Bc7 && source.is_opaque() {
+                Planned {
+                    encoding: TextureEncoding::Bc1,
+                    fallback: Some(fallback),
+                }
             } else {
-                usage.encoding(width, height, compress)
+                settled(fallback)
             }
         }
-        TextureCompression::Bc7 => or_plain(TextureEncoding::Bc7),
-        TextureCompression::Bc5 => or_plain(TextureEncoding::Bc5),
-        TextureCompression::Bc6h => or_plain(TextureEncoding::Bc6h),
-        TextureCompression::Uncompressed if source.is_float() => TextureEncoding::Rgba16f,
-        TextureCompression::Uncompressed => TextureEncoding::Rgba8,
+        TextureCompression::Bc7 => settled(or_plain(TextureEncoding::Bc7)),
+        TextureCompression::Bc5 => settled(or_plain(TextureEncoding::Bc5)),
+        TextureCompression::Bc6h => settled(or_plain(TextureEncoding::Bc6h)),
+        TextureCompression::Bc1 => settled(or_plain(TextureEncoding::Bc1)),
+        TextureCompression::Bc4 => settled(or_plain(TextureEncoding::Bc4)),
+        TextureCompression::Uncompressed if source.is_float() => settled(TextureEncoding::Rgba16f),
+        TextureCompression::Uncompressed => settled(TextureEncoding::Rgba8),
+    }
+}
+
+/// How a texture's mip chain is made: its settings' filter and alpha cutoff, and, under the
+/// Kaiser filter, a normal map's vectors renormalised at every level (Phase 75b). A texture
+/// with no settings gets the plain box chain it always had.
+fn mip_options(
+    usage: TextureUsage,
+    processing: &TextureProcessing,
+    encoding: TextureEncoding,
+) -> crate::mips::MipOptions {
+    let normal_map = encoding == TextureEncoding::Bc5
+        || (usage.normal && !usage.color && !usage.data && !usage.mask);
+    crate::mips::MipOptions {
+        filter: processing.mip_filter,
+        normals: processing.mip_filter == crate::texture::MipFilter::Kaiser && normal_map,
+        alpha_coverage: processing.alpha_coverage,
+    }
+}
+
+/// A floating-point chain made as `options` say: the plain box or nearest chain, or
+/// [`crate::mips::chain`]'s.
+fn float_chain(top: FloatLevel, options: &crate::mips::MipOptions) -> Vec<FloatLevel> {
+    match options.is_plain() {
+        true => top.chain(options.filter),
+        false => crate::mips::chain(top, options),
+    }
+}
+
+/// How close BC1 must come to a texture's top level, in dB over its red, green and blue
+/// bytes, for [`TextureCompression::Small`] to keep it (Phase 75a). BC7 on the same texels is
+/// typically 42 to 48 dB and BC1 35 to 40 on painted or scanned game textures (BC1 is what
+/// Unreal gives opaque colour by default); a map of fine colour noise, which BC1's four
+/// colours a block cannot follow, falls well under this and keeps BC7.
+pub const BC1_MIN_PSNR: f64 = 35.0;
+
+/// The encoding [`choose_encoding`] plans, and the one it falls back to if a trial fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Planned {
+    encoding: TextureEncoding,
+    /// Set while the encoding is BC1 on trial: what the texture gets if BC1 falls short of
+    /// [`BC1_MIN_PSNR`] on its top level.
+    fallback: Option<TextureEncoding>,
+}
+
+impl Planned {
+    /// The encoding, once the top level the cooked texture starts at is known.
+    fn settle(self, top: &ImageData) -> TextureEncoding {
+        match self.fallback {
+            Some(fallback) if bc1_psnr(top) < BC1_MIN_PSNR => fallback,
+            _ => self.encoding,
+        }
+    }
+}
+
+/// BC1's peak signal-to-noise ratio on `level`'s colour, in dB: infinite when exact.
+pub fn bc1_psnr(level: &ImageData) -> f64 {
+    let blocks = encode_level(level, TextureEncoding::Bc1);
+    let trial = CookedTexture {
+        width: level.width,
+        height: level.height,
+        encoding: TextureEncoding::Bc1,
+        levels: vec![blocks],
+    };
+    let decoded = trial.decode_level(0);
+    let (mut sum, mut count) = (0.0f64, 0usize);
+    for (a, b) in decoded
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(level.rgba8.as_chunks::<4>().0)
+    {
+        for c in 0..3 {
+            let d = (f64::from(a[c]) - f64::from(b[c])) / 255.0;
+            sum += d * d;
+            count += 1;
+        }
+    }
+    match sum {
+        0.0 => f64::INFINITY,
+        sum => 10.0 * (count as f64 / sum).log10(),
     }
 }
 

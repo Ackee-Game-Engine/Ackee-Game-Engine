@@ -6,6 +6,7 @@
 pub mod animation;
 pub mod animation_compression;
 pub mod atmosphere;
+pub mod compact_vertex;
 pub mod cooked;
 mod cooked_texture;
 pub mod environment;
@@ -22,6 +23,7 @@ pub mod lut;
 mod mesh;
 pub mod meshlets;
 pub mod micromap;
+pub mod mips;
 pub mod probes;
 pub mod skin_sections;
 pub mod sky;
@@ -31,12 +33,13 @@ mod source_image;
 mod tangents;
 pub mod test_human;
 mod texture;
+pub mod udim;
 pub mod vat;
 pub mod virtual_geometry;
 
 pub use cooked_texture::{
-    CookedTexture, DEFAULT_STREAM_MIN_SIZE, GPU_BLOCK_PSNR, MipSource, STREAM_TAIL_SIZE,
-    StreamedTexture, TextureData, TextureEncoding, TextureUsage,
+    BC1_MIN_PSNR, CookedTexture, DEFAULT_STREAM_MIN_SIZE, GPU_BLOCK_PSNR, MipSource,
+    STREAM_TAIL_SIZE, StreamedTexture, TextureData, TextureEncoding, TextureUsage, bc1_psnr,
 };
 pub use extensions::{MaterialExtensions, TextureTransform};
 pub use gltf_export::export_glb;

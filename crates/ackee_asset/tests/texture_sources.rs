@@ -16,18 +16,21 @@ const COLOR: TextureUsage = TextureUsage {
     normal: false,
     data: false,
     sprite: false,
+    mask: false,
 };
 const NORMAL: TextureUsage = TextureUsage {
     color: false,
     normal: true,
     data: false,
     sprite: false,
+    mask: false,
 };
 const DATA: TextureUsage = TextureUsage {
     color: false,
     normal: false,
     data: true,
     sprite: false,
+    mask: false,
 };
 
 /// A smooth, slightly noisy picture, `width` × `height`.

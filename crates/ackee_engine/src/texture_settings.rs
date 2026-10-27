@@ -41,15 +41,20 @@ pub fn processing(settings: &TextureSettings) -> TextureProcessing {
             CompressionSetting::Bc5 => TextureCompression::Bc5,
             CompressionSetting::Bc6h => TextureCompression::Bc6h,
             CompressionSetting::None => TextureCompression::Uncompressed,
+            CompressionSetting::Bc1 => TextureCompression::Bc1,
+            CompressionSetting::Bc4 => TextureCompression::Bc4,
+            CompressionSetting::Small => TextureCompression::Small,
         },
         mip_filter: match settings.mip_filter {
             MipFilterSetting::Box => MipFilter::Box,
             MipFilterSetting::Nearest => MipFilter::Nearest,
+            MipFilterSetting::Kaiser => MipFilter::Kaiser,
         },
         flip_green: settings.flip_green,
         channels: settings
             .channels
             .map(|c| [channel(c.r), channel(c.g), channel(c.b), channel(c.a)]),
+        alpha_coverage: settings.alpha_coverage,
     }
 }
 
@@ -67,6 +72,93 @@ pub fn color_space(settings: &TextureSettings) -> Option<ColorSpace> {
 pub struct LoadedTexture {
     pub data: TextureData,
     pub color_space: ColorSpace,
+    /// The texture group its settings file names (Phase 75c), over the folder rules.
+    pub group: Option<String>,
+}
+
+/// A UDIM set (Phase 75d, [`ackee_asset::udim`]) loaded as its atlas, with the layout its
+/// material's texture transform is made from. From a pack, the atlas the cook made and the
+/// layout beside it; from the asset directory, the tiles found next to the pattern, packed
+/// here and processed as the settings file of the pattern says
+/// (`hero.<UDIM>.png.texture.ron`), uncompressed, as [`load_material_texture`] does.
+pub fn load_udim_texture(
+    pattern: &Path,
+    slot: ColorSpace,
+    downlevel: bool,
+) -> Result<(LoadedTexture, ackee_asset::udim::UdimLayout), AssetError> {
+    use ackee_asset::udim;
+    let unsupported = |reason: String| AssetError::Unsupported {
+        path: pattern.to_owned(),
+        reason,
+    };
+    let layout_file = udim::layout_name(&pattern.to_string_lossy());
+    if let Ok(text) = ackee_vfs::read_to_string(Path::new(&layout_file)) {
+        let layout = udim::UdimLayout::parse(&text)
+            .ok_or_else(|| unsupported(format!("`{layout_file}` is not a UDIM layout")))?;
+        return Ok((load_material_texture(pattern, slot, downlevel)?, layout));
+    }
+    let tiles = udim::find_tiles(pattern, |tile: &Path| ackee_vfs::is_file(tile));
+    let tiles = tiles
+        .into_iter()
+        .map(|tile| {
+            let path = udim::tile_path(pattern, tile);
+            let bytes = ackee_vfs::read(&path).map_err(|source| AssetError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            Ok((tile, SourceImage::decode(&path, &bytes)?))
+        })
+        .collect::<Result<Vec<_>, AssetError>>()?;
+    let (atlas, layout) = udim::pack(&tiles).map_err(unsupported)?;
+    let settings = TextureSettings::load_for(pattern).unwrap_or_else(|error| {
+        ackee_core::log::error!(%error, "ignoring a texture's settings file");
+        TextureSettings::default()
+    });
+    let usage = match slot {
+        ColorSpace::Srgb => TextureUsage {
+            color: true,
+            ..Default::default()
+        },
+        ColorSpace::Linear => TextureUsage {
+            data: true,
+            ..Default::default()
+        },
+    };
+    let texture = CookedTexture::cook_source(&atlas, usage, &processing(&settings), false);
+    let data = match (settings.max_size.downlevel, downlevel) {
+        (Some(limit), true) => TextureData::Cooked(texture.limited_to(limit).into_owned()),
+        _ => TextureData::Cooked(texture),
+    };
+    Ok((
+        LoadedTexture {
+            data,
+            color_space: color_space(&settings).unwrap_or(slot),
+            group: settings.group.clone(),
+        },
+        layout,
+    ))
+}
+
+/// The limits a material texture at `relative` (to the asset root) is uploaded under at
+/// `texture_quality`, from the group its settings name or the one whose folder holds it;
+/// `None` for a texture in no group, which uploads as every texture did before groups.
+pub fn group_limits(
+    groups: &ackee_project::texture_groups::TextureGroupsSection,
+    relative: &Path,
+    named: Option<&str>,
+    texture_quality: u32,
+) -> Option<ackee_render::TextureGroupLimits> {
+    if groups.is_empty() {
+        return None;
+    }
+    let path = relative.to_string_lossy();
+    let (_, group) = ackee_project::texture_groups::group_for(groups, &path, named)?;
+    let limits = group.limits(texture_quality);
+    Some(ackee_render::TextureGroupLimits {
+        max_size: limits.max_size,
+        lod_bias: limits.lod_bias,
+        priority: limits.priority,
+    })
 }
 
 /// Loads a texture a material slot of `slot` colour space uses, with its settings file
@@ -136,6 +228,7 @@ pub fn load_material_texture(
     Ok(LoadedTexture {
         data,
         color_space: color_space(&settings).unwrap_or(slot),
+        group: settings.group.clone(),
     })
 }
 

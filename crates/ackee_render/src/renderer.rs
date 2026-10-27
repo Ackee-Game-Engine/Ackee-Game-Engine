@@ -12244,7 +12244,7 @@ impl Renderer {
         // texture already carries the smaller versions of itself, so the top levels are simply
         // not uploaded and the first one that fits becomes level zero. The scalability's
         // `texture_quality` caps it further, the same way (ADR 0071).
-        let limit = self.material_texture_limit();
+        let limit = self.material_texture_limit_for(texture.width, texture.height);
         let dropped = levels_over_limit(texture.width, texture.height, texture.levels.len(), limit);
         if dropped > 0 {
             let (width, height) = (texture.width, texture.height);
@@ -12262,13 +12262,15 @@ impl Renderer {
                 // A chain that stops before a level that fits (a cooked texture with only some
                 // of its mips): decode what is left and shrink it the way a raw image is.
                 let smallest = texture.decode_level(texture.levels.len() - 1);
-                return self.upload_texture_with(
-                    &smallest,
-                    TextureOptions {
-                        color_space,
-                        mipmaps: true,
-                    },
-                );
+                return self.with_bias_spent(|renderer| {
+                    renderer.upload_texture_with(
+                        &smallest,
+                        TextureOptions {
+                            color_space,
+                            mipmaps: true,
+                        },
+                    )
+                });
             }
             let trimmed = CookedTexture {
                 width: kept.0,
@@ -12276,7 +12278,8 @@ impl Renderer {
                 encoding: texture.encoding,
                 levels: texture.levels[dropped..].to_vec(),
             };
-            return self.upload_cooked_whole(&trimmed, color_space);
+            return self
+                .with_bias_spent(|renderer| renderer.upload_cooked_whole(&trimmed, color_space));
         }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.assets.caps.compressed_textures;
@@ -12292,6 +12295,18 @@ impl Renderer {
             TextureEncoding::Bc5 if compressed => {
                 (wgpu::TextureFormat::Bc5RgUnorm, texture.levels.concat())
             }
+            TextureEncoding::Bc1 if compressed => (
+                if srgb {
+                    wgpu::TextureFormat::Bc1RgbaUnormSrgb
+                } else {
+                    wgpu::TextureFormat::Bc1RgbaUnorm
+                },
+                texture.levels.concat(),
+            ),
+            // One linear channel: BC4 has no sRGB form either.
+            TextureEncoding::Bc4 if compressed => {
+                (wgpu::TextureFormat::Bc4RUnorm, texture.levels.concat())
+            }
             // Linear light, whatever the slot's colour space: neither format has an sRGB form.
             TextureEncoding::Bc6h if compressed => {
                 (wgpu::TextureFormat::Bc6hRgbUfloat, texture.levels.concat())
@@ -12304,7 +12319,10 @@ impl Renderer {
                     .collect(),
             ),
             TextureEncoding::Rgba8 => (rgba8_format(color_space), texture.levels.concat()),
-            TextureEncoding::Bc7 | TextureEncoding::Bc5 => (
+            TextureEncoding::Bc7
+            | TextureEncoding::Bc5
+            | TextureEncoding::Bc1
+            | TextureEncoding::Bc4 => (
                 rgba8_format(color_space),
                 (0..texture.levels.len())
                     .flat_map(|level| texture.decode_level(level).rgba8)
@@ -12341,7 +12359,7 @@ impl Renderer {
         // averaging each 2x2 block, until both sides fit what the device allows -- and, for a
         // material map (one with mips), what the scalability's `texture_quality` allows.
         let limit = match options.mipmaps {
-            true => self.material_texture_limit(),
+            true => self.material_texture_limit_for(image.width, image.height),
             false => self.assets.caps.max_texture_size,
         };
         if !fits_texture_limit(image.width, image.height, limit) {
@@ -12354,7 +12372,7 @@ impl Renderer {
                 fitted.width,
                 fitted.height,
             );
-            return self.upload_texture_with(&fitted, options);
+            return self.with_bias_spent(|renderer| renderer.upload_texture_with(&fitted, options));
         }
         let levels = if options.mipmaps {
             image.mip_chain(options.color_space)
@@ -12402,13 +12420,62 @@ impl Renderer {
     }
 
     /// The largest a material texture is uploaded at: the device's limit, under the
-    /// scalability's `texture_quality`.
+    /// scalability's `texture_quality` -- or, for a texture in a group (Phase 75c), the group's
+    /// size for the preset where it gives one.
     fn material_texture_limit(&self) -> u32 {
         let device = self.assets.caps.max_texture_size;
-        match self.assets.settings.scalability.max_texture_size() {
+        let group = self.assets.streaming.group.and_then(|group| group.max_size);
+        match group.or(self.assets.settings.scalability.max_texture_size()) {
             Some(cap) => cap.min(device),
             None => device,
         }
+    }
+
+    /// [`Self::material_texture_limit`] for a `width` × `height` texture, with its group's
+    /// `lod_bias` taken off: the size of the level that many below the first that fits.
+    fn material_texture_limit_for(&self, width: u32, height: u32) -> u32 {
+        let limit = self.material_texture_limit();
+        let bias = self
+            .assets
+            .streaming
+            .group
+            .map_or(0, |group| group.lod_bias);
+        if bias == 0 {
+            return limit;
+        }
+        let mut size = width.max(height).max(1);
+        while size > limit.max(1) {
+            size = (size / 2).max(1);
+        }
+        (size >> bias.min(31)).max(1)
+    }
+
+    /// Runs `upload` on a texture already brought down to its group's level: the size limit
+    /// still holds, but the group's `lod_bias` has been taken and is not taken again.
+    fn with_bias_spent<T>(&mut self, upload: impl FnOnce(&mut Self) -> T) -> T {
+        let group = self.assets.streaming.group;
+        if let Some(limits) = &mut self.assets.streaming.group {
+            limits.lod_bias = 0;
+        }
+        let out = upload(self);
+        self.assets.streaming.group = group;
+        out
+    }
+
+    /// [`Self::upload_texture_data`] for a material texture in a texture group (Phase 75c):
+    /// the group's size for the current preset in place of `texture_quality`'s, its
+    /// `lod_bias` more top levels left out, and its priority with the texture streamer.
+    /// [`TextureGroupLimits::default`] is exactly [`Self::upload_texture_data`].
+    pub fn upload_texture_data_in_group(
+        &mut self,
+        texture: &TextureData,
+        options: TextureOptions,
+        group: crate::TextureGroupLimits,
+    ) -> Handle<GpuTexture> {
+        let previous = self.assets.streaming.group.replace(group);
+        let handle = self.upload_texture_data(texture, options);
+        self.assets.streaming.group = previous;
+        handle
     }
 
     /// Creates a sampled texture from every mip level's bytes, level 0 first.

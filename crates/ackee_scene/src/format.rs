@@ -1653,6 +1653,12 @@ pub struct ModelSettings {
     /// gameplay that looks them up by name. An import owns this list as it owns `colliders`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sockets: Vec<ModelSocket>,
+    /// Smaller vertices (Phase 75e): the cook puts the model's normals and tangents onto
+    /// octahedral 16-bit grids, its texture coordinates into half floats and its skin weights
+    /// into 16 bits (`ackee_asset::compact_vertex`), the precision of the 28-byte vertex.
+    /// Off, the model cooks byte for byte as it always has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_vertices: bool,
 }
 
 /// One collider a model brings with it ([`ModelSettings::colliders`]).
@@ -1854,6 +1860,10 @@ pub enum ColliderImport {
     Convex,
     /// The model's own triangles, for static level geometry.
     Mesh,
+    /// The model cut into convex pieces (Phase 75f, V-HACD): up to sixteen hulls written
+    /// beside it as `<model>_UCX0.glb` onwards, the way Unreal's `UCX_` meshes are. A concave
+    /// prop that a dynamic body must be, or one too detailed to collide with as triangles.
+    Decompose,
 }
 
 /// Levels of detail an import generates.

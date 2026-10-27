@@ -43,7 +43,7 @@ pub fn is_texture_file(path: &std::path::Path) -> bool {
 /// The default is a texture with no settings at all, which cooks exactly as textures always
 /// have: [`crate::CookedTexture::cook_source`] with the default settings and an eight-bit
 /// source is [`crate::CookedTexture::cook`], byte for byte.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextureProcessing {
     /// The largest the top level may be on either side. A larger texture loses its top mip
     /// levels until it fits, so what is left is exactly the chain it would have had.
@@ -58,7 +58,15 @@ pub struct TextureProcessing {
     /// Where each output channel (red, green, blue, alpha) comes from, for a map packed in
     /// another order than the one the slot reads.
     pub channels: Option<[ChannelSource; 4]>,
+    /// The alpha cutoff of the masked material the texture is for (Phase 75b): every mip
+    /// level keeps the share of texels at or over it that the top level has, so foliage keeps
+    /// its density at distance. `None` averages alpha like any other channel.
+    pub alpha_coverage: Option<f32>,
 }
+
+// A cutoff is a finite number between 0 and 1 (settings files are checked), so equality is
+// an equivalence.
+impl Eq for TextureProcessing {}
 
 impl TextureProcessing {
     /// Whether this is a texture with nothing said about it.
@@ -79,6 +87,15 @@ pub enum TextureCompression {
     Bc6h,
     /// Every level as it is: RGBA8, or half floats for a high dynamic range source.
     Uncompressed,
+    /// Opaque colour in half a byte a texel (Phase 75a).
+    Bc1,
+    /// One channel, red, in half a byte a texel (Phase 75a): a map every slot that uses it
+    /// reads red from.
+    Bc4,
+    /// The smallest format the texture allows (Phase 75a): BC4 for a map every use reads red
+    /// from (occlusion, height), BC1 for an opaque colour or data map whose top level BC1
+    /// holds within [`crate::BC1_MIN_PSNR`], and otherwise `Auto`'s.
+    Small,
 }
 
 /// How each mip level is made from the one above it.
@@ -90,6 +107,9 @@ pub enum MipFilter {
     /// The top-left texel of the 2×2, as it is: pixel art, masks and ids, where an average
     /// is a value nobody painted.
     Nearest,
+    /// A Kaiser-windowed sinc (Phase 75b, [`crate::mips`]): sharper levels than the box's,
+    /// colour in linear light, and a normal map's vectors made unit length at every level.
+    Kaiser,
 }
 
 /// Where an output channel's value comes from.
@@ -175,12 +195,40 @@ impl ImageData {
 
     /// [`ImageData::mip_chain`] with a choice of filter.
     pub fn mip_chain_with(&self, space: ColorSpace, filter: MipFilter) -> Vec<ImageData> {
+        self.mip_chain_options(
+            space,
+            &crate::mips::MipOptions {
+                filter,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// [`ImageData::mip_chain`] made as `options` say (Phase 75b). Plain options are the
+    /// eight-bit integer box or nearest chain, byte for byte; anything else is built in
+    /// floating point from this level ([`crate::mips::chain`]) and each level rounded once.
+    /// The top level is this image either way.
+    pub fn mip_chain_options(
+        &self,
+        space: ColorSpace,
+        options: &crate::mips::MipOptions,
+    ) -> Vec<ImageData> {
+        if !options.is_plain() {
+            let top = crate::SourceImage::from(self.clone()).float_level(space);
+            let mut levels = crate::mips::chain(top, options)
+                .iter()
+                .map(|level| level.to_rgba8(space))
+                .collect::<Vec<_>>();
+            levels[0] = self.clone();
+            return levels;
+        }
+        let filter = options.filter;
         let mut levels = vec![self.clone()];
         while let Some(last) = levels.last()
             && (last.width > 1 || last.height > 1)
         {
             let next = match filter {
-                MipFilter::Box => last.downsample(space),
+                MipFilter::Box | MipFilter::Kaiser => last.downsample(space),
                 MipFilter::Nearest => last.downsample_nearest(),
             };
             levels.push(next);

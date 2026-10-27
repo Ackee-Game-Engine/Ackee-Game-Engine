@@ -267,7 +267,7 @@ impl FloatLevel {
                     MipFilter::Nearest => {
                         self.texel(columns[0].min(self.width - 1), rows[0].min(self.height - 1))
                     }
-                    MipFilter::Box => {
+                    MipFilter::Box | MipFilter::Kaiser => {
                         let mut sum = [0.0f32; 4];
                         for row in rows {
                             for column in columns {

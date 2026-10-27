@@ -85,7 +85,49 @@ pub(crate) fn plan(
             }
             vec![mesh_shape(convex, "_collision".into(), merged(&baked))]
         }
+        ColliderImport::Decompose => decomposed(model),
     }
+}
+
+/// The model's convex pieces, each a hull file of its own (`_UCX0` onwards).
+fn decomposed(model: &ModelData) -> Vec<Planned> {
+    let whole = merged(model);
+    let Some(primitive) = whole.primitives.first() else {
+        return Vec::new();
+    };
+    let vertices: Vec<Vec3> = primitive
+        .mesh
+        .positions
+        .iter()
+        .map(|&p| Vec3::from_array(p))
+        .collect();
+    let indices: Vec<[u32; 3]> = primitive.mesh.indices.as_chunks::<3>().0.to_vec();
+    let hulls = ackee_physics::convex_decomposition(
+        &vertices,
+        &indices,
+        &ackee_physics::DecompositionSettings::default(),
+    );
+    hulls
+        .into_iter()
+        .enumerate()
+        .map(|(index, (points, triangles))| {
+            let mesh = MeshData {
+                normals: vec![[0.0, 1.0, 0.0]; points.len()],
+                positions: points.iter().map(|p| p.to_array()).collect(),
+                indices: triangles.into_iter().flatten().collect(),
+                ..Default::default()
+            };
+            let hull = ModelData {
+                primitives: vec![Primitive::new(
+                    mesh,
+                    None,
+                    Mat4::IDENTITY.to_cols_array_2d(),
+                )],
+                ..Default::default()
+            };
+            mesh_shape(true, format!("_UCX{index}"), hull)
+        })
+        .collect()
 }
 
 fn mesh_desc(convex: bool, mesh: String) -> ShapeDesc {

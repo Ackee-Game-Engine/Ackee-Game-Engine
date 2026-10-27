@@ -113,6 +113,88 @@ fn a_headless_session_says_it_has_no_renderer() {
     assert!(message.contains("game.screenshot"), "{message}");
 }
 
+/// `render.pipeline` and `render.debug_view` (ADR 0069): refused without a renderer, and with
+/// one, each reads what is in force and sets what it names, by name.
+#[test]
+fn the_pipeline_and_the_debug_views_are_read_and_set_by_name() {
+    use ackee_engine::render::Renderer;
+    let (_dir, session, mut harness) = harness("render_pipeline");
+    for tool in ["render.pipeline", "render.debug_view"] {
+        let message = failed(&harness.call(tool, json!({})));
+        assert!(message.contains("no renderer"), "{tool}: {message}");
+    }
+    let renderer = match pollster::block_on(Renderer::headless(64, 64)) {
+        Ok(renderer) => renderer,
+        Err(error) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: {error}");
+            return;
+        }
+        Err(error) => panic!("no renderer: {error}"),
+    };
+    let full = renderer.deferred_available();
+    ackee_engine::render::insert_renderer(session.borrow_mut().editor_mut().world_mut(), renderer);
+
+    let read = harness.call("render.pipeline", json!({}));
+    let read = ok(&read);
+    assert_eq!(read["setting"], serde_json::Value::Null);
+    assert_eq!(read["deferredAvailable"], full);
+    let set = harness.call("render.pipeline", json!({ "pipeline": "deferred" }));
+    assert_eq!(ok(&set)["setting"], "deferred");
+    {
+        let mut session = session.borrow_mut();
+        let world = session.editor_mut().world_mut();
+        world
+            .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))
+            .expect("a frame draws");
+    }
+    let stats = harness.call("render.stats", json!({}));
+    let stats = ok(&stats);
+    assert!(stats["deferred"]["asked"].as_bool().expect("a switch"));
+    let pipeline = stats["pipeline"].as_str().expect("named").to_owned();
+    assert!(
+        pipeline == "forward" || pipeline == "deferred",
+        "{pipeline}"
+    );
+    let after = harness.call("render.pipeline", json!({}));
+    assert_eq!(ok(&after)["active"], pipeline.as_str());
+    if !full {
+        assert_eq!(pipeline, "forward", "deferred drew below the Full tier");
+    }
+    let back = harness.call("render.pipeline", json!({ "pipeline": "default" }));
+    assert_eq!(ok(&back)["setting"], serde_json::Value::Null);
+    // A pipeline the engine does not have is refused, not taken for forward.
+    let answer = harness.request(
+        "tools/call",
+        json!({ "name": "render.pipeline", "arguments": { "pipeline": "visibility" } }),
+    );
+    assert!(
+        answer["error"].is_object() || answer["result"]["isError"] == true,
+        "{answer}"
+    );
+
+    let views = harness.call("render.debug_view", json!({}));
+    let views = ok(&views);
+    assert_eq!(views["debugView"], "Lit");
+    assert_eq!(views["gbufferView"], "none");
+    assert!(
+        views["gbufferViews"]
+            .as_array()
+            .expect("names")
+            .iter()
+            .any(|name| name == "gbuffer_base_color")
+    );
+    let set = harness.call("render.debug_view", json!({ "view": "gbuffer_roughness" }));
+    assert_eq!(ok(&set)["gbufferView"], "gbuffer_roughness");
+    assert_eq!(ok(&set)["debugView"], "Lit");
+    let set = harness.call("render.debug_view", json!({ "view": "Normals" }));
+    assert_eq!(ok(&set)["debugView"], "Normals");
+    assert_eq!(ok(&set)["gbufferView"], "none");
+    let set = harness.call("render.debug_view", json!({ "view": "none" }));
+    assert_eq!(ok(&set)["debugView"], "Lit");
+    let message = failed(&harness.call("render.debug_view", json!({ "view": "bogus" })));
+    assert!(message.contains("bogus"), "{message}");
+}
+
 #[test]
 fn a_run_that_cannot_happen_comes_back_as_a_failed_tool() {
     let (_dir, _session, mut harness) = harness("run_missing");
@@ -196,6 +278,8 @@ fn every_run_argument_is_read_by_its_handler() {
     harness.call("logs.read", json!({ "limit": 5, "contains": "x" }));
     harness.call("logs.clear", json!({}));
     harness.call("render.stats", json!({}));
+    harness.call("render.pipeline", json!({ "pipeline": "default" }));
+    harness.call("render.debug_view", json!({ "view": "none" }));
     assert_eq!(harness.server.unread_arguments(), Vec::<String>::new());
 }
 

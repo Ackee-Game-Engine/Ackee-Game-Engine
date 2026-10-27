@@ -2415,6 +2415,36 @@ Permission: `build`. Streams progress and can be cancelled
 
 Returns: whether it succeeded and what it printed.
 
+## `render`
+
+### `render.pipeline`
+
+Reads, or sets, the pipeline that draws the opaque scene: forward or deferred.
+
+ADR 0069. `pipeline` sets the `render_pipeline` graphics setting, which goes over the active camera's and the project's choice; `default` hands it back. Deferred draws on the Full tier only, and a frame that cannot take it draws forward and says why. Only a session with a renderer has one.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `pipeline` | forward \| deferred \| default | optional | The pipeline to ask for, or `default` for the camera's and the project's |
+
+Returns: the setting, the project's choice, what the last frame drew and why a deferred frame fell back, whether deferred is available, and the materials a deferred frame draws forward with the reason for each.
+
+### `render.debug_view`
+
+Reads, or sets, what the viewport shows in place of the lit frame.
+
+The renderer's debug views by name (`Normals`, `Overdraw`, `Light clusters`, ...) in either pipeline, and the deferred pipeline's G-buffer views (`gbuffer_base_color`, `gbuffer_shading_normal`, ...; ADR 0069), which show in a frame drawn deferred. `none` shows the lit frame.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `view` | string | optional | A debug view's label, a G-buffer view's name, or `none` |
+
+Returns: the debug view and the G-buffer view in force, and every name either takes.
+
 ## `logs`
 
 ### `logs.read`

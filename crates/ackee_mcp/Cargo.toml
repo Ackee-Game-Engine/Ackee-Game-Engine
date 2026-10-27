@@ -23,5 +23,9 @@ serde_json.workspace = true
 # The PNG `sky.preview` answers with (Phase 50g); the import tests write their images with it.
 image.workspace = true
 
+[dev-dependencies]
+# A headless renderer for the `render.*` tools' behaviour tests.
+pollster.workspace = true
+
 [lints]
 workspace = true

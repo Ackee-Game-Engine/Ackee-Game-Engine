@@ -1,0 +1,20 @@
+// The scripted screens' options, at the screen's left, so the menu's buttons show beside it.
+(
+    screen: (input_context: "options"),
+    preview: { "volume": Number(0.8) },
+    root: (
+        kind: Panel,
+        padding: (20.0, 20.0, 20.0, 20.0),
+        slot: (anchor: (0.0, 0.0, 0.0, 1.0), size: (360.0, 0.0)),
+        children: [
+            (
+                kind: VStack(spacing: 8.0),
+                slot: (anchor: (0.0, 0.0, 1.0, 1.0)),
+                children: [
+                    (id: "subtitles", kind: Toggle(label: "Subtitles", value: "subtitles"), slot: (size: (0.0, 36.0))),
+                    (id: "volume", kind: Slider(label: "Volume", value: "volume"), slot: (size: (0.0, 36.0))),
+                ],
+            ),
+        ],
+    ),
+)

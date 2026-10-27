@@ -1380,6 +1380,11 @@ class Component;
 class TransformRef;
 class Widgets;
 struct WidgetInput;
+// UI layouts (`layout.hpp`, Phase 82) draw through the component they are given.
+namespace layout {
+class Ui;
+class Screens;
+} // namespace layout
 
 namespace detail {
 struct ComponentAccess;
@@ -1420,6 +1425,8 @@ protected:
     // The widget kit (`widgets.hpp`) draws and reads input through the component it is given.
     friend class Widgets;
     friend struct WidgetInput;
+    friend class layout::Ui;
+    friend class layout::Screens;
 
     [[nodiscard]] Entity entity() const { return Entity{context().entity}; }
     /// Seconds since the game started.

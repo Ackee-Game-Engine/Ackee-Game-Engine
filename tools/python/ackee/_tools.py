@@ -1479,6 +1479,62 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"tick": False, "name": False},
     },
+    "ui.layouts": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {},
+    },
+    "ui.layout": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {"path": True, "width": False, "height": False, "ui_scale": False},
+    },
+    "ui.create": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "template": False},
+    },
+    "ui.add_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "kind": True, "id": False, "parent": False, "index": False, "node": False},
+    },
+    "ui.set_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "id": True, "node": True},
+    },
+    "ui.move_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "id": True, "parent": False, "index": False},
+    },
+    "ui.remove_node": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "id": True},
+    },
+    "ui.set_style": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"path": True, "name": True, "theme": False, "style": False},
+    },
 }
 
 
@@ -6797,6 +6853,212 @@ class AnimationTools:
         """
         return self._client.call("animation.debug", pack(("tick", tick), ("name", name)))
 
+class UiTools:
+    """The ``ui.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def layouts(self) -> Any:
+        """Every *.ui.ron under the asset directory, with its node count and problems.
+
+        Layouts are the files the editor's UI designer edits and both SDKs draw
+        (`ackee::layout`, `ackee/layout.hpp`).
+
+        Calls ``ui.layouts``. Needs ``read``.
+
+        Returns: layouts: [{path, nodes, problems}]; a file that does not read has its error
+        instead.
+        """
+        return self._client.call("ui.layouts", pack())
+
+    def layout(
+        self,
+        path: str,
+        *,
+        width: int = UNSET,
+        height: int = UNSET,
+        ui_scale: float = UNSET,
+    ) -> Any:
+        """A layout's nodes as a tree, each with where it is laid out on a screen.
+
+        Each node has its `id`, `kind` (its name and fields, as the file has them), `slot`,
+        `style` and bindings, and `rect` (x, y, width, height in UI units) laid out for a
+        `width` by `height` pixel window at `ui_scale` (1280 by 720 at 1 when left out) with
+        the layout's preview values: what the game draws there. A node hidden by its values
+        has no `rect`; one its parent repeats has the first copy's.
+
+        Calls ``ui.layout``. Needs ``read``.
+
+        Args:
+            path: The layout under the asset directory, e.g. ui/menu.ui.ron
+            width: Window width in pixels
+            height: Window height in pixels
+            ui_scale: The UI scale, 0.5 to 2
+
+        Returns: `root` (the tree), `screen` (its size in UI units), `styles`, `themes`,
+        `animations`, `states` and `problems`.
+        """
+        return self._client.call(
+            "ui.layout",
+            pack(
+                ("path", path),
+                ("width", width),
+                ("height", height),
+                ("ui_scale", ui_scale),
+            ),
+        )
+
+    def create(self, path: str, *, template: Literal["empty", "menu", "hud"] = UNSET) -> Any:
+        """Writes a new *.ui.ron from a template: empty, menu or hud.
+
+        `menu` is a centred panel with a title and Play, Options and Quit buttons in a
+        column; `hud` a score in a safe zone; `empty` an overlay over the screen. An
+        existing file is left alone.
+
+        Calls ``ui.create``. Needs ``edit``.
+
+        Args:
+            path: The layout under the asset directory, e.g. ui/menu.ui.ron
+            template: What to start from (empty when left out)
+
+        Returns: the new layout's `path` and its nodes' ids.
+        """
+        return self._client.call("ui.create", pack(("path", path), ("template", template)))
+
+    def add_node(
+        self,
+        path: str,
+        kind: str,
+        *,
+        id: str = UNSET,
+        parent: str = UNSET,
+        index: int = UNSET,
+        node: Any = UNSET,
+    ) -> Any:
+        """A widget, text, image or container added under a parent node.
+
+        `kind` is a kind's name (Overlay, HStack, VStack, Grid, Scroll, SafeZone, SizeBox,
+        Spacer, Rect, Panel, Text, Image, Button, Toggle, Slider, Cycle, List, Tabs,
+        TextField) with placeholder contents, which `node` (the node's fields as the file
+        has them, e.g. `{"kind": {"Button": {"label": "Play"}}, "slot": {"size": [0, 48]}}`)
+        then replaces field by field. The parent is a node's id, the root when left out;
+        `index` is the place among its children, the end when left out. The id is made
+        unique when it is taken.
+
+        Calls ``ui.add_node``. Needs ``edit``.
+
+        Args:
+            path: The layout under the asset directory, e.g. ui/menu.ui.ron
+            kind: The kind's name, e.g. Button
+            id: The new node's id
+            parent: The parent's id; the root when left out
+            index: Its place among the parent's children
+            node: Fields to set, as the file has them
+
+        Returns: the node's `id`, its `path` and the layout's node count.
+        """
+        return self._client.call(
+            "ui.add_node",
+            pack(
+                ("path", path),
+                ("kind", kind),
+                ("id", id),
+                ("parent", parent),
+                ("index", index),
+                ("node", node),
+            ),
+        )
+
+    def set_node(self, path: str, id: str, node: Any) -> Any:
+        """Sets a node's fields: its kind, slot, style, bindings, padding or id.
+
+        `node` holds the fields to change, as the file has them; `slot` is merged field by
+        field (`{"slot": {"pos": [10, 20]}}` keeps its anchors), everything else is
+        replaced. Children are left as they are.
+
+        Calls ``ui.set_node``. Needs ``edit``.
+
+        Args:
+            path: The layout under the asset directory, e.g. ui/menu.ui.ron
+            id: The node's id
+            node: The fields to set
+
+        Returns: the node as it now is.
+        """
+        return self._client.call("ui.set_node", pack(("path", path), ("id", id), ("node", node)))
+
+    def move_node(self, path: str, id: str, *, parent: str = UNSET, index: int = UNSET) -> Any:
+        """Moves a node, with its children, under another parent or to another place.
+
+        `parent` is the new parent's id (the root when left out) and `index` its place there
+        (the end when left out). A node cannot go inside itself.
+
+        Calls ``ui.move_node``. Needs ``edit``.
+
+        Args:
+            path: The layout under the asset directory, e.g. ui/menu.ui.ron
+            id: The node's id
+            parent: The new parent's id
+            index: Its place among the children
+
+        Returns: the node's new `path`.
+        """
+        return self._client.call(
+            "ui.move_node",
+            pack(
+                ("path", path),
+                ("id", id),
+                ("parent", parent),
+                ("index", index),
+            ),
+        )
+
+    def remove_node(self, path: str, id: str) -> Any:
+        """Takes a node and its children out of a layout.
+
+        Animations and states that move the node are refused afterwards as problems, so they
+        have to go first.
+
+        Calls ``ui.remove_node``. Needs ``edit``.
+
+        Args:
+            path: The layout under the asset directory, e.g. ui/menu.ui.ron
+            id: The node's id
+
+        Returns: how many nodes were removed and how many the layout has.
+        """
+        return self._client.call("ui.remove_node", pack(("path", path), ("id", id)))
+
+    def set_style(self, path: str, name: str, *, theme: str = UNSET, style: Any = UNSET) -> Any:
+        """Writes a named style, or a theme's override of it, or removes one.
+
+        `style` holds the fields (`size`, `color` and `fill` as four numbers, `align` Left,
+        Center or Right, `radius`); null removes the style. With `theme` the style is that
+        theme's override, made with the theme if it is not there.
+
+        Calls ``ui.set_style``. Needs ``edit``.
+
+        Args:
+            path: The layout under the asset directory, e.g. ui/menu.ui.ron
+            name: The style's name
+            theme: A theme to set it in
+            style: The style's fields; null removes it
+
+        Returns: the style as the base and the theme now have it.
+        """
+        return self._client.call(
+            "ui.set_style",
+            pack(
+                ("path", path),
+                ("name", name),
+                ("theme", theme),
+                ("style", style),
+            ),
+        )
+
 
 class Tools:
     """Every area, as attributes: ``tools.scene``, ``tools.assets``, ..."""
@@ -6832,7 +7094,8 @@ class Tools:
         self.batch = BatchTools(client)
         self.vcs = VcsTools(client)
         self.animation = AnimationTools(client)
+        self.ui = UiTools(client)
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation",)
+AREAS = ("project", "assets", "scene", "sky", "terrain", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui",)

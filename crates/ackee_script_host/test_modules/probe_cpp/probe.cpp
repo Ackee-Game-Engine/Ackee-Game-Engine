@@ -2574,3 +2574,239 @@ public:
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(listen))
 };
 ACKEE_REGISTER(CppNotifier);
+
+#include <bit>
+
+// UI layouts (Phase 82), like `Layouts` in the Rust probe: a layout laid out at a screen size after
+// some seconds of its animations, a scripted run of its widgets, and a scripted stack of screens.
+// The rectangles must match the engine's to the bit, and the logs and draws the Rust probe's.
+namespace layouts_probe {
+
+inline std::uint32_t bits(float f) { return std::bit_cast<std::uint32_t>(f); }
+
+inline std::string describe_placed(const std::vector<ackee::layout::Placed>& placed) {
+    std::string out;
+    for (const ackee::layout::Placed& p : placed) {
+        out += std::format("{}.{}:{:08x},{:08x},{:08x},{:08x}", p.node, p.copy, bits(p.rect.v[0]), bits(p.rect.v[1]),
+                           bits(p.rect.v[2]), bits(p.rect.v[3]));
+        if (p.clip) {
+            out += std::format("/{:08x},{:08x},{:08x},{:08x}", bits(p.clip->v[0]), bits(p.clip->v[1]),
+                               bits(p.clip->v[2]), bits(p.clip->v[3]));
+        }
+        out += std::format("@{:08x};", bits(p.opacity));
+    }
+    return out;
+}
+
+inline std::string describe_values(const ackee::layout::Values& values) {
+    std::string out;
+    bool first = true;
+    for (const auto& [k, v] : values) {
+        if (!first) {
+            out += ',';
+        }
+        first = false;
+        out += k + "=" + ackee::layout::format_value(v, "");
+    }
+    return out;
+}
+
+inline std::string join(const std::vector<std::string>& parts, std::string_view by) {
+    std::string out;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) {
+            out += by;
+        }
+        out += parts[i];
+    }
+    return out;
+}
+
+inline std::optional<ackee::Vec2> centre_of(const ackee::layout::Ui& ui, ackee::Vec2 screen, std::string_view id) {
+    const std::optional<std::size_t> node = ui.layout.find(id);
+    if (!node) {
+        return std::nullopt;
+    }
+    for (const ackee::layout::Placed& p : ui.lay_out(screen)) {
+        if (p.node == *node) {
+            const float half_w = p.rect.v[2] * 0.5f;
+            const float half_h = p.rect.v[3] * 0.5f;
+            return ackee::Vec2{p.rect.v[0] + half_w, p.rect.v[1] + half_h};
+        }
+    }
+    return std::nullopt;
+}
+
+inline bool has(std::string_view fired, std::string_view id) {
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t comma = fired.find(',', start);
+        const std::string_view part = fired.substr(start, comma == std::string_view::npos ? fired.npos : comma - start);
+        if (part == id) {
+            return true;
+        }
+        if (comma == std::string_view::npos) {
+            return false;
+        }
+        start = comma + 1;
+    }
+}
+
+} // namespace layouts_probe
+
+class CppLayouts : public ackee::Component {
+    ACKEE_COMPONENT(CppLayouts)
+public:
+    ACKEE_PROPERTY(ackee::String, rects);
+    ACKEE_PROPERTY(ackee::String, log);
+
+    void lay_out(std::string_view source, float width, float height, float seconds) {
+        using namespace ackee::layout;
+        Error error;
+        const std::optional<Layout> layout = Layout::parse(source, &error);
+        if (!layout) {
+            rects = std::format("error: line {}: {}", error.line, error.message);
+            return;
+        }
+        Animator animator;
+        if (layout->states.contains("open")) {
+            animator.go_to(*layout, "open");
+        }
+        for (const auto& [name, animation] : layout->animations) {
+            (void)animation;
+            animator.play(*layout, name);
+        }
+        const int steps = static_cast<int>(std::round(seconds * 60.0f));
+        for (int i = 0; i < steps; ++i) {
+            animator.update(1.0f / 60.0f);
+        }
+        Frame frame;
+        frame.screen[0] = width;
+        frame.screen[1] = height;
+        frame.safe[0] = width * 0.03f;
+        frame.safe[1] = height * 0.04f;
+        frame.safe[2] = width * 0.03f;
+        frame.safe[3] = height * 0.04f;
+        rects = layouts_probe::describe_placed(ackee::layout::lay_out(*layout, frame, layout->preview, animator));
+    }
+
+    void draw(std::string_view source) {
+        using namespace ackee::layout;
+        using layouts_probe::centre_of;
+        Error error;
+        std::optional<Ui> parsed = Ui::parse(source, &error);
+        if (!parsed) {
+            log = std::format("error: line {}: {}", error.line, error.message);
+            return;
+        }
+        Ui& ui = *parsed;
+        ui.values = ui.layout.preview;
+        const ackee::Vec2 screen = ui_screen_size();
+        std::string out;
+        for (int frame = 0; frame < 12; ++frame) {
+            ackee::WidgetInput input;
+            switch (frame) {
+            case 1:
+            case 5: input.down = true; break;
+            case 2:
+            case 7: input.accept = true; break;
+            case 3:
+            case 6: input.right = true; break;
+            case 4:
+                input.mouse = centre_of(ui, screen, "play");
+                input.click = input.held = true;
+                break;
+            case 8:
+                input.mouse = centre_of(ui, screen, "scroll");
+                input.wheel = -1.0f;
+                break;
+            case 9:
+                input.mouse = centre_of(ui, screen, "name");
+                input.click = input.held = true;
+                input.typed = "Ada";
+                break;
+            case 10:
+                input.mouse = centre_of(ui, screen, "name");
+                input.erase = true;
+                break;
+            case 11: input.back = true; break;
+            default: break;
+            }
+            if (frame == 7) {
+                ui.theme = "contrast";
+            }
+            ui.update(1.0f / 60.0f);
+            const bool back = ui.draw_with(*this, std::move(input));
+            out += std::format("{}:{}|focus={}|{}{};", frame, layouts_probe::join(ui.events(), ","), ui.widgets.focus,
+                               layouts_probe::describe_values(ui.values), back ? "|back" : "");
+        }
+        log = out;
+    }
+
+    void screens(std::string_view menu, std::string_view options, std::string_view confirm) {
+        using namespace ackee::layout;
+        using layouts_probe::centre_of;
+        using layouts_probe::has;
+        std::optional<Ui> menu_ui = Ui::parse(menu);
+        if (!menu_ui || !Ui::parse(options) || !Ui::parse(confirm)) {
+            log = std::string("error: a screen's layout");
+            return;
+        }
+        const ackee::Vec2 screen = ui_screen_size();
+        Screens stack;
+        stack.push(*this, "menu", std::move(*menu_ui));
+        std::string out;
+        for (int frame = 0; frame < 12; ++frame) {
+            ackee::WidgetInput input;
+            switch (frame) {
+            case 1:
+                input.mouse = stack.top() ? centre_of(stack.top()->ui, screen, "options") : std::nullopt;
+                input.click = input.held = true;
+                break;
+            case 2:
+            case 9: input.down = true; break;
+            case 3: {
+                // Where the menu's quit button is, under the options: the menu must not hear it.
+                Screen* under = stack.get("menu");
+                input.mouse = under ? centre_of(under->ui, screen, "quit") : std::nullopt;
+                input.click = input.held = true;
+                break;
+            }
+            case 4:
+            case 11: input.back = true; break;
+            case 5:
+            case 7:
+                input.mouse = stack.top() ? centre_of(stack.top()->ui, screen, "quit") : std::nullopt;
+                input.click = input.held = true;
+                break;
+            case 6:
+            case 10: input.accept = true; break;
+            default: break;
+            }
+            const std::optional<std::string> closed = stack.draw_with(*this, std::move(input));
+            const std::string fired = stack.top() ? layouts_probe::join(stack.top()->ui.events(), ",") : std::string();
+            out += std::format("{}:{}|{}|{}", frame, layouts_probe::join(stack.names(), ">"), fired,
+                               closed ? *closed : std::string("-"));
+            // The game's side: what the menus' buttons do.
+            if (has(fired, "options")) {
+                stack.push(*this, "options", std::move(*Ui::parse(options)));
+            }
+            if (has(fired, "quit")) {
+                stack.push(*this, "confirm", std::move(*Ui::parse(confirm)));
+            }
+            if (has(fired, "no") || has(fired, "yes")) {
+                stack.pop(*this);
+                if (has(fired, "yes")) {
+                    out += "|quit";
+                }
+            }
+            out += ";";
+        }
+        log = out;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(lay_out, ackee::params("source", "width", "height", "seconds")),
+                    ACKEE_FUNCTION(draw, ackee::params("source")),
+                    ACKEE_FUNCTION(screens, ackee::params("menu", "options", "confirm")))
+};
+ACKEE_REGISTER(CppLayouts);

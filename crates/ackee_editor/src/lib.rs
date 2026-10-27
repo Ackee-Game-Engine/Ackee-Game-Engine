@@ -50,6 +50,7 @@ pub mod theme;
 mod thumbnails;
 mod tiles;
 mod timeline;
+mod ui_designer;
 mod viewport;
 mod water;
 mod weather_map;

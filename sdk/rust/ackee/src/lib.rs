@@ -55,6 +55,7 @@ mod functions;
 mod gameplay;
 mod hierarchy;
 mod key;
+pub mod layout;
 pub mod mathf;
 mod media;
 mod music;

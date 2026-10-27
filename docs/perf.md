@@ -4813,3 +4813,21 @@ depth a pipe seen from behind is drawn rather than seen through: what `depth_reu
 forward frame (forward with depth reuse is 2.2 levels from forward on the same frame). A
 deferred-only pre-pass that culls single-sided back faces would fix it; it is left open.
 
+
+## UI layouts (Phase 82)
+
+What laying a layout out costs on the CPU (`ackee_scene`'s ignored test `what_laying_out_costs`,
+`cargo test -p ackee_scene --release --lib what_laying_out_costs -- --ignored --nocapture`): the
+mean of 20,000 runs of the engine's copy on the Ryzen 5 7600, in release, at 1920×1080 with the
+layout's preview values and its animations 0.2 s in, **not on a quiet machine** (other agents
+were compiling). The SDKs lay out with the same operations, so they cost about the same; the
+widget kit's draws after it are what they were.
+
+| Layout | Nodes placed | Time |
+|---|---|---|
+| `parity.ui.ron` (every kind, stacks, a grid, a scroll area, a size box, two animations) | 29 | 0.0020 ms |
+| Ackee Blaster's HUD (`hud.ui.ron`) | 9 | 0.0005 ms |
+
+A screen of layouts is a few microseconds of a 16.7 ms (60 fps) frame: the parity layout could be
+laid out about 8,500 times a frame, Blaster's HUD about 31,000 times. Laying out again every
+frame, rather than keeping a retained tree, costs nothing worth saving.

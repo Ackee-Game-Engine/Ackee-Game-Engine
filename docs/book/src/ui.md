@@ -302,6 +302,105 @@ commands from the same input: a test runs every widget through the same script i
 languages and compares the draws, and another types, selects, copies, pastes, undoes and
 composes Japanese through an IME in a text field the same way in Rust, C++20 and C++23.
 
+## Layouts and the UI designer
+
+A layout (`*.ui.ron`, Phase 82) is a menu or a HUD as data: a tree of nodes made in the
+editor's **UI Designer** tab, laid out each frame and drawn as the widget kit's calls, so it is
+still immediate mode underneath. Both SDKs read it (Rust's `ackee::layout`, C++'s
+`ackee/layout.hpp`) and lay it out to the same bits at every resolution and UI scale.
+
+Each node is placed in its parent by its **slot**: `anchor` (min x, min y, max x, max y, as
+fractions of the parent), `pivot`, `pos` and `size`, as a Unity `RectTransform` is. Where an
+axis's two anchors meet, `size` is the node's size; where they differ the node stretches between
+them and `size` is added (`(0, 1, 1, 1)` with a size of `(-20, 40)` is a bar 40 tall across the
+bottom, 10 in from each side). Containers place their children themselves:
+
+| Kind | Children |
+|---|---|
+| `Overlay` | by their own anchors |
+| `HStack`, `VStack` | side by side or one under another, `spacing` apart, `reverse` for right to left or bottom to top; a child's `size` along the stack is its length, or `fill` shares out what is left by weight; across the stack it stretches unless it has a size, when its min anchor places it |
+| `Grid` | in cells of `cell`, `columns` to a row, `spacing` apart, `reverse` from the right |
+| `Scroll` | one under another, clipped, scrolled by the number its `value` names (the wheel moves it) |
+| `SafeZone` | inside the screen's safe area |
+| `SizeBox` | as an overlay, the node's own size clamped to `min` and `max` and fitted to `aspect` |
+
+Leaves are `Rect` (the style's fill, rounded by its radius), `Panel`, `Text` (`text`, or a string
+table `key`), `Image`, `Spacer` and every kit widget: `Button`, `Toggle`, `Slider`, `Cycle`,
+`List`, `Tabs` and `TextField`. `padding` insets a node's children. Styles are named under
+`styles` (`size`, `color`, `fill`, `align`, `radius`), and a theme under `themes` overrides them
+field by field and may replace the kit's colours (`kit`).
+
+Values bind by name, and the game sets them each frame:
+
+- text reads `{name}`, with `{score:05}` padding a number with zeros to five characters,
+  `{name:8}` with spaces and `{hp:.1}` giving one decimal;
+- `visible: "game_over"` shows a node while the value is true, `"!alive"` while it is false;
+- `opacity: "fade"` fades a node and its children by the value;
+- `repeat: "lives"` lays a node's children out the value's number of times;
+- a widget reads and writes its `value` (a toggle's bool, a slider's number from 0 to 1, a
+  cycle's, list's or tabs' index, a text field's text).
+
+A button pressed, or a widget changed, fires its node's id.
+
+```rust
+// Rust
+use ackee::layout::Ui;
+
+const HUD: &str = include_str!("../../assets/ui/hud.ui.ron");
+
+let ui = self.ui.get_or_insert_with(|| Ui::parse(HUD).expect("the HUD reads"));
+ui.set("score", score);
+ui.set("lives", lives);
+ui.set("game_over", game_over);
+ui.show(ctx); // a HUD: drawn without taking input
+```
+
+```cpp
+// C++: CMakeLists.txt has ackee_embed_text(my_game FILE assets/ui/menu.ui.ron NAME menu_layout)
+#include <ackee/ackee.hpp>
+#include "menu_layout.hpp"
+
+if (!ui_) ui_ = ackee::layout::Ui::parse(menu_layout);
+ui_->set("volume", volume);
+const bool back = ui_->draw(*this);
+if (ui_->fired("play")) start();
+```
+
+Until the ABI can read a file from the assets, a module carries its layout's text:
+`include_str!` in Rust, and CMake's `ackee_embed_text`, which writes it into a header, in C++.
+A change made in the designer therefore needs the module built again.
+
+**Animation.** A layout's `animations` move a node's `X`, `Y`, `Width`, `Height`, `Opacity` or
+`Scale` from a value to a value, after a `delay`, over a `duration`, by an easing curve
+(`ease: "CubicOut"`, any of `ackee::ease`'s), and may loop: `ui.play("intro")` starts one and
+`ui.update(dt)` moves them on. Its `states` set properties, and `ui.go_to("open")` tweens every
+property any state sets to the new state's value (or back to rest) by the layout's `transition`.
+
+**Screens.** `Screens` is a stack of layouts. Every screen draws, bottom first, but only the top
+one takes the input; back (Escape, the pad's east button) closes it unless its layout's `screen`
+says `back: false`; a `modal: true` screen dims the screens under it; and `input_context` names
+an input context made active while the screen is open. What the buttons do is the game's:
+
+```rust
+if let Some(top) = screens.top() && top.ui.fired("options") {
+    screens.push(ctx, "options", Ui::parse(OPTIONS)?);
+}
+screens.draw(ctx);
+```
+
+**The designer.** The UI Designer tab opens a layout under the asset directory (or makes one from
+the `empty`, `menu` or `hud` template), shows the tree and a palette of kinds on the left, the
+preview in the middle and the selected node's fields on the right. The preview is drawn with the
+engine's copy of the layout code at a window size from 1024×768 to 3840×2160 (21:9, 16:10 and
+a portrait phone among them) and a UI scale from 0.5 to 2, with a safe area, a theme, a state or
+an animation scrubbed to a time; in the pseudo-locale every text is accented and 40% longer, and
+a text that no longer fits its node is outlined in red and listed. The gamepad arrows step the
+focus through the widgets in the order the kit visits them. A click selects a node; dragging it
+moves it, its corner handle sizes it, and the blue markers on its parent drag its anchors without
+moving it (as do the anchor presets). Arrows nudge the selection, Shift by ten. Save refuses a
+layout with a problem: an id used twice, or a style, an animation's node or a curve that is not
+there. The MCP server edits layouts the same way (`ui.*`).
+
 ## Order
 
 Shapes draw in the order they are submitted, after the 3D or 2D scene and its post-processing.

@@ -21,6 +21,7 @@ pub mod scene;
 pub mod sky;
 pub mod terrain;
 pub mod two_d;
+pub mod ui;
 pub mod vcs;
 pub mod water;
 pub mod weather_map;
@@ -64,7 +65,8 @@ pub fn add_all(
         .add(Box::new(audio::AudioTools::new(session.clone())))
         .add(Box::new(pipeline::PipelineTools::new(session.clone())))
         .add(Box::new(vcs::VcsTools::new(session.clone())))
-        .add(Box::new(animation::AnimationTools::new(session)));
+        .add(Box::new(animation::AnimationTools::new(session.clone())))
+        .add(Box::new(ui::UiTools::new(session)));
 }
 
 use crate::toolset::ToolError;
@@ -97,6 +99,7 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(pipeline::TOOLS)
         .chain(vcs::TOOLS)
         .chain(animation::TOOLS)
+        .chain(ui::TOOLS)
         .collect()
 }
 

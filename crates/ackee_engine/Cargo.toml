@@ -47,6 +47,9 @@ ron.workspace = true
 pollster.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The movie render's EXR frames (Phase 81c): the version `image` already builds, without
+# its thread pool, so a frame is written the same bytes every time.
+exr = { version = "1.74", default-features = false }
 winit.workspace = true
 
 # The microphone, for voice chat (`voice_chat.rs`, Phase 61c). Already in the build through

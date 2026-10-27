@@ -69,6 +69,8 @@ USAGE:
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
               [--anim-trace run.animtrace]                   (the animation debugger's record)
+              [--record-take take.sequence.ron [--take-targets A,B/C]]
+                                                             (gameplay recorded into a sequence)
         Build, then run the project's scene (or demo cube) in the player. While it
         runs, `ackee build` in another terminal hot-reloads the change. --simulate runs
         it without a window or a GPU, which is what an automated run wants. --listen hosts
@@ -86,7 +88,8 @@ USAGE:
         Blender's Ackee add-on (written to <project>/.ackee/livelink.json) for this
         session, as the Live link preference does for every session.
     ackee render [project-dir] --out <dir> [--replay input.ron | --sequence s.sequence.ron]
-                 [--frames N] [--size WxH] [--samples N]
+                 [--frames N] [--size WxH] [--samples N] [--fps N] [--shot NAME]
+                 [--exr half|float] [--passes depth,normals,motion,id] [--burn-in]
         Render a replay or a sequence offline, one PNG a frame, as fast or as slowly as it
         takes (a sequence's frames default to its length at 60 a second): no
         window, no frame budget, and none of the temporal filtering a game leans on.
@@ -94,6 +97,12 @@ USAGE:
         both the anti-aliasing and the motion blur -- a shutter open for the whole frame
         is several steps of it averaged together. One sample is the frame the player
         would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
+        A movie render (Phase 81c): --exr writes an OpenEXR a frame beside each PNG
+        (the scene's linear light, the finished frame, and the --passes: depth in
+        metres, world normals, motion in pixels and object ids, named in
+        object_ids.json); --burn-in draws the title, shot, lens, frame and timecode
+        into the PNGs; --fps sets the frame rate; --shot renders one shot of the
+        sequence. The same sequence renders to the same bytes every time.
         Nothing here reads a clock, so two runs write the same files.
     ackee import <model.glb | character.character.ron> [--json]
     ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--scale S]
@@ -471,6 +480,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--token-key",
             "--audience",
             "--anim-trace",
+            "--record-take",
+            "--take-targets",
         ],
     )?;
     if parsed.has("--server") && parsed.value("--connect").is_some() {
@@ -608,6 +619,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         "--report",
         "--profile",
         "--anim-trace",
+        "--record-take",
+        "--take-targets",
     ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
@@ -752,7 +765,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
 fn cmd_render(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--release"],
+        &["--release", "--burn-in"],
         &[
             "--out",
             "--replay",
@@ -760,11 +773,35 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "--frames",
             "--size",
             "--samples",
+            "--exr",
+            "--passes",
+            "--fps",
+            "--shot",
         ],
     )?;
     if parsed.value("--replay").is_some() && parsed.value("--sequence").is_some() {
         return Err("ackee render takes a replay or a sequence, not both".to_owned());
     }
+    if parsed.value("--shot").is_some() && parsed.value("--sequence").is_none() {
+        return Err("--shot names a shot of a --sequence".to_owned());
+    }
+    // The movie render's options (Phase 81c), checked before anything is built.
+    if let Some(exr) = parsed.value("--exr")
+        && ackee_engine::movie::ExrPrecision::named(exr).is_none()
+    {
+        return Err(format!("--exr is half or float, not `{exr}`"));
+    }
+    if let Some(passes) = parsed.value("--passes") {
+        ackee_engine::movie::parse_passes(passes)?;
+    }
+    let fps: f32 = match parsed.value("--fps") {
+        Some(value) => value
+            .parse()
+            .ok()
+            .filter(|fps: &f32| fps.is_finite() && *fps > 0.0)
+            .ok_or_else(|| format!("--fps wants a rate, not `{value}`"))?,
+        None => 60.0,
+    };
     let out = parsed
         .value("--out")
         .ok_or("ackee render needs --out <dir> to write the frames into")?;
@@ -803,8 +840,11 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         "--headless-size",
         parsed.value("--size").unwrap_or("1920x1080"),
     ]);
-    // A sequence plays to its end unless --frames says otherwise: its length at 60 a second,
-    // and the frame that shows its last key.
+    // A sequence plays to its end unless --frames says otherwise: its length at the rate (60
+    // a second unless --fps says), and the frame that shows its last key. A shot is its own
+    // stretch: the frames before it are drawn and not kept.
+    let mut first_frame = 0u64;
+    let mut title = project.manifest.project.name.clone();
     let sequence_frames = match (parsed.value("--sequence"), &project.manifest.game) {
         (Some(path), Some(game)) => {
             let assets = project
@@ -814,7 +854,36 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_else(|| project.dir.clone());
             let desc = ackee_engine::scene::format::SequenceDesc::load(&assets.join(path))?;
-            Some(((desc.duration() * 60.0).ceil() as u32 + 1).to_string())
+            let desc = desc.flatten(&mut |p| {
+                ackee_engine::scene::format::SequenceDesc::load(&assets.join(p))
+            })?;
+            title = std::path::Path::new(path)
+                .file_name()
+                .map(|n| {
+                    n.to_string_lossy()
+                        .trim_end_matches(".sequence.ron")
+                        .to_owned()
+                })
+                .unwrap_or(title);
+            match parsed.value("--shot") {
+                Some(name) => {
+                    let shot = desc.shots.iter().find(|s| s.name == name).ok_or_else(|| {
+                        let names: Vec<&str> = desc.shots.iter().map(|s| s.name.as_str()).collect();
+                        format!("no shot `{name}`; the sequence has: {}", names.join(", "))
+                    })?;
+                    // Frame `i` shows the sequence at `(i + 1) / fps`: the shot is the frames
+                    // from the one reaching its start up to the one before its end.
+                    let at = |t: f32| (f64::from(t) * f64::from(fps) - 1e-3).ceil().max(0.0) as u64;
+                    first_frame = at(shot.start).saturating_sub(1);
+                    title = format!("{title} {name}");
+                    Some(
+                        (at(shot.end).saturating_sub(1))
+                            .max(first_frame + 1)
+                            .to_string(),
+                    )
+                }
+                None => Some(((desc.duration() * fps).ceil() as u32 + 1).to_string()),
+            }
         }
         (Some(_), None) => return Err("a sequence needs a project with a [game] scene".into()),
         _ => None,
@@ -834,6 +903,21 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     }
     if let Some(sequence) = parsed.value("--sequence") {
         command.args(["--sequence", sequence]);
+    }
+    if let Some(exr) = parsed.value("--exr") {
+        command.args(["--capture-exr", exr]);
+    }
+    if let Some(passes) = parsed.value("--passes") {
+        command.args(["--capture-passes", passes]);
+    }
+    if parsed.has("--burn-in") {
+        command.args(["--capture-burn-in", &title]);
+    }
+    if parsed.value("--fps").is_some() {
+        command.args(["--capture-fps", &fps.to_string()]);
+    }
+    if first_frame > 0 {
+        command.args(["--capture-from", &first_frame.to_string()]);
     }
     let status = command
         .status()

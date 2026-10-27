@@ -73,6 +73,9 @@ const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]..
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
+                     [--capture dir [--capture-samples N] [--capture-exr half|float] [--capture-passes depth,normals,motion,id]
+                      [--capture-burn-in TITLE] [--capture-fps FPS] [--capture-from FRAME]]   (ackee render)
+                     [--record-take take.sequence.ron [--take-targets A,B/C]]   (the take recorder)
                      [--connect host:port [--token TOKEN] | --listen addr:port [--token-key FILE]... [--audience HEX] [--insecure]]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
@@ -110,6 +113,20 @@ struct Args {
     capture: Option<PathBuf>,
     /// Sub-frames accumulated into each captured frame.
     capture_samples: Option<u32>,
+    /// The movie render (Phase 81c): EXR frames beside the PNGs, at this precision.
+    capture_exr: Option<ackee_engine::movie::ExrPrecision>,
+    /// The passes read beside each captured frame.
+    capture_passes: ackee_engine::render::CapturePassSet,
+    /// Burn-ins on the captured PNGs, under this title.
+    capture_burn_in: Option<String>,
+    /// Frames a second a capture steps by (default 60).
+    capture_fps: Option<f32>,
+    /// The first captured frame written (a shot's start); earlier ones are drawn, not kept.
+    capture_from: u64,
+    /// The take recorder (Phase 81d): the sequence file the run is recorded into.
+    record_take: Option<PathBuf>,
+    /// The entities it records, by path; every named top-level entity without it.
+    take_targets: Option<Vec<String>>,
     hot_reload: bool,
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
@@ -258,6 +275,45 @@ fn parse_args() -> Result<Args, String> {
                     value
                         .parse()
                         .map_err(|_| format!("--capture-samples wants a number, not `{value}`"))?,
+                );
+            }
+            "--capture-exr" => {
+                let value = value("--capture-exr")?;
+                args.capture_exr = Some(
+                    ackee_engine::movie::ExrPrecision::named(&value)
+                        .ok_or_else(|| format!("--capture-exr is half or float, not `{value}`"))?,
+                );
+            }
+            "--capture-passes" => {
+                args.capture_passes =
+                    ackee_engine::movie::parse_passes(&value("--capture-passes")?)?;
+            }
+            "--capture-burn-in" => args.capture_burn_in = Some(value("--capture-burn-in")?),
+            "--capture-fps" => {
+                let value = value("--capture-fps")?;
+                args.capture_fps = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|fps: &f32| fps.is_finite() && *fps > 0.0)
+                        .ok_or_else(|| format!("--capture-fps wants a rate, not `{value}`"))?,
+                );
+            }
+            "--capture-from" => {
+                let value = value("--capture-from")?;
+                args.capture_from = value
+                    .parse()
+                    .map_err(|_| format!("--capture-from wants a frame, not `{value}`"))?;
+            }
+            "--record-take" => args.record_take = Some(value("--record-take")?.into()),
+            "--take-targets" => {
+                args.take_targets = Some(
+                    value("--take-targets")?
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 );
             }
             "--no-hot-reload" => args.hot_reload = false,
@@ -1568,6 +1624,24 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 .add_startup_system(move |world| spawn_demo_scene(world, &components));
         }
     }
+    // The take recorder (Phase 81d): from once the scene is in, written when the run ends.
+    if let Some(path) = args.record_take.clone() {
+        let targets = args.take_targets.clone();
+        app.add_startup_system(move |world| ackee_engine::take_recorder::start(world, targets));
+        app.add_shutdown_system(move |world| {
+            let Some(take) = ackee_engine::take_recorder::stop(world) else {
+                return;
+            };
+            match std::fs::write(&path, take.to_ron()) {
+                Ok(()) => println!(
+                    "recorded a take of {} ticks into {}",
+                    take.ticks,
+                    path.display()
+                ),
+                Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+            }
+        });
+    }
     if args.close_on_escape {
         app.add_system(close_on_escape);
     }
@@ -1638,7 +1712,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         println!("simulated {frames} frames");
         return Ok(());
     }
-    if let Some(directory) = args.capture {
+    if let Some(directory) = args.capture.clone() {
         // A capture is a screenshot run that keeps every frame, at whatever resolution and
         // however many samples someone is willing to wait for.
         let (width, height) = args.headless_size.unwrap_or((1920, 1080));
@@ -1646,6 +1720,14 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         let samples = args.capture_samples.unwrap_or(1).max(1);
         std::fs::create_dir_all(&directory)
             .map_err(|e| format!("cannot make {}: {e}", directory.display()))?;
+        let movie = args.capture_exr.is_some()
+            || args.capture_passes.any()
+            || args.capture_burn_in.is_some()
+            || args.capture_fps.is_some()
+            || args.capture_from > 0;
+        if movie {
+            return capture_movie(app, &args, &directory, (width, height), frames, samples);
+        }
         let mut written = 0u64;
         app.run_capture(width, height, frames, samples, |frame, image| {
             let path = directory.join(format!("frame_{frame:05}.png"));
@@ -1759,6 +1841,67 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             app.run().map_err(|e| e.to_string())
         }
     }
+}
+
+/// The movie render (Phase 81c): PNGs with any burn-ins, and EXRs with the passes asked for,
+/// from `--capture-from` on; and the object ids' names beside them.
+fn capture_movie(
+    app: ackee_engine::App,
+    args: &Args,
+    directory: &std::path::Path,
+    (width, height): (u32, u32),
+    frames: u64,
+    samples: u32,
+) -> Result<(), String> {
+    use ackee_engine::movie;
+    let options = movie::MovieOptions {
+        samples,
+        fps: args.capture_fps.unwrap_or(60.0),
+        exr: args.capture_exr,
+        passes: args.capture_passes,
+        burn_in: args.capture_burn_in.clone(),
+    };
+    let mut ids = movie::ObjectIds::default();
+    let mut written = 0u64;
+    let started = std::time::Instant::now();
+    app.run_movie(width, height, frames, &options, &mut ids, |frame| {
+        if frame.info.index < args.capture_from {
+            return Ok(());
+        }
+        let fail = |e: String| ackee_engine::EngineError::Message(e);
+        let index = frame.info.index;
+        let png = directory.join(format!("frame_{index:05}.png"));
+        match &options.burn_in {
+            Some(title) => {
+                let mut image = frame.display.clone();
+                movie::burn_in(&mut image, title, &frame.info);
+                image.save_png(&png)
+            }
+            None => frame.display.save_png(&png),
+        }
+        .map_err(|e| fail(format!("cannot write {}: {e}", png.display())))?;
+        if let Some(precision) = options.exr {
+            let exr = directory.join(format!("frame_{index:05}.exr"));
+            movie::write_exr(&exr, &frame, precision).map_err(fail)?;
+        }
+        written += 1;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    if options.passes.object_ids {
+        let names = directory.join("object_ids.json");
+        std::fs::write(&names, ids.to_json())
+            .map_err(|e| format!("cannot write {}: {e}", names.display()))?;
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    println!(
+        "rendered {written} frames at {width}x{height}, {samples} samples each, into {} \
+         ({:.1} ms, {:.2} fps a frame)",
+        directory.display(),
+        seconds * 1000.0 / written.max(1) as f64,
+        written.max(1) as f64 / seconds.max(1e-9),
+    );
+    Ok(())
 }
 
 fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {

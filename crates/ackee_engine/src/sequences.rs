@@ -12,15 +12,23 @@
 //! What a sequence leaves when it stops, at its end or part way, is its `stop` setting's:
 //! `Keep` leaves everything as it last set it, `Restore` puts back every field and camera it
 //! touched as they were before it started.
+//!
+//! Phase 81a added what a cutscene is cut from: curve tracks (a number keyed with tangents,
+//! as 80d's takes are), shots (each a cut to its camera), sub-sequences (played into the
+//! sequence when it starts, [`SequenceDesc::flatten`]), fades over the frame ([`ScreenFade`],
+//! drawn by [`draw_fade`]) and takes posing characters.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ackee_anim::pose_keys::Take;
+use ackee_core::math::{EulerRot, Quat};
 use ackee_ecs::{Entity, World};
 use ackee_reflect::PropertyValue;
 use ackee_render::Camera;
-use ackee_scene::format::{ParticleAction, SequenceDesc, SequenceStop};
+use ackee_render::animation::Animator;
+use ackee_scene::format::{CurveTrack, ParticleAction, SequenceDesc, SequenceStop};
 use ackee_scene::{Name, Transform, hierarchy};
 use ackee_script_host::ScriptHost;
 
@@ -54,6 +62,23 @@ pub struct PlayingSequence {
     cameras: Vec<(Entity, bool)>,
     blend: Option<Blend>,
     warned: HashSet<String>,
+    /// Takes read so far, by path; `None` for one that would not read.
+    takes: HashMap<String, Option<Arc<Take>>>,
+    /// The characters a take posed on the last tick, whose overrides go when it ends.
+    posing: Vec<Entity>,
+}
+
+/// How far a sequence has faded the frame and to what colour (Phase 81a), drawn over the
+/// frame by [`draw_fade`]. Left as the last fade set it when its sequence ends with `Keep`
+/// (a cutscene that fades out stays out), taken away with `Restore`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScreenFade {
+    /// 0 clear, 1 all colour.
+    pub amount: f32,
+    /// Linear RGB.
+    pub color: [f32; 3],
+    /// The sequence that set it.
+    pub sequence: u32,
 }
 
 /// The sequences playing in a world, and the handles of those that ended on the last tick.
@@ -88,8 +113,25 @@ pub fn play(world: &mut World, path: &str) -> Result<u32, String> {
     Ok(play_desc(world, desc, &full))
 }
 
-/// Starts a sequence already read.
-pub fn play_desc(world: &mut World, mut desc: SequenceDesc, path: &Path) -> u32 {
+/// Starts a sequence already read. Its sub-sequences are read from the asset directory and
+/// played into it ([`SequenceDesc::flatten`]); one that cannot be is left out, with an error.
+pub fn play_desc(world: &mut World, desc: SequenceDesc, path: &Path) -> u32 {
+    let mut desc = match desc.subsequences.is_empty() && desc.shots.is_empty() {
+        true => desc,
+        false => {
+            let root = asset_root(world, path);
+            let mut load = |relative: &str| SequenceDesc::load(&root.join(relative));
+            match desc.flatten(&mut load) {
+                Ok(flat) => flat,
+                Err(error) => {
+                    ackee_core::log::error!(%error, sequence = %path.display(), "a sub-sequence is left out");
+                    let mut flat = desc;
+                    flat.subsequences.clear();
+                    flat.flatten(&mut load).unwrap_or_default()
+                }
+            }
+        }
+    };
     for track in &mut desc.properties {
         track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
     }
@@ -109,8 +151,93 @@ pub fn play_desc(world: &mut World, mut desc: SequenceDesc, path: &Path) -> u32 
         cameras: Vec::new(),
         blend: None,
         warned: HashSet::new(),
+        takes: HashMap::new(),
+        posing: Vec::new(),
     });
     handle
+}
+
+/// Where a sequence's files are found: the game's asset directory, or beside the sequence.
+fn asset_root(world: &World, path: &Path) -> PathBuf {
+    match world.resource::<crate::game::GameAssets>() {
+        Some(assets) => assets.root.clone(),
+        None => path.parent().map(Path::to_path_buf).unwrap_or_default(),
+    }
+}
+
+/// The time a track that a sub-sequence placed is written at on a step from `from` to `now`:
+/// `now` inside its window, the window's end on the step that leaves it, and not at all
+/// before it or after. A track of the sequence's own is written every step.
+pub fn window_time(window: Option<[f32; 2]>, from: f32, now: f32) -> Option<f32> {
+    let Some([start, end]) = window else {
+        return Some(now);
+    };
+    if now < start {
+        None
+    } else if now <= end {
+        Some(now)
+    } else if from < end {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+/// A number written into one channel of a field's value: a number field whole, one number of
+/// a vector or colour, or one angle (degrees, X then Y then Z) of a rotation. `None` when the
+/// channel does not fit the field.
+pub fn with_channel(value: PropertyValue, channel: Option<u8>, x: f32) -> Option<PropertyValue> {
+    use PropertyValue as V;
+    let c = channel.map(usize::from);
+    Some(match (value, c) {
+        (V::F32(_), None) => V::F32(x),
+        (V::F64(_), None) => V::F64(f64::from(x)),
+        (V::I32(_), None) => V::I32(x.round() as i32),
+        (V::U32(_), None) => V::U32(x.round().max(0.0) as u32),
+        (V::Vec2(mut v), Some(c)) if c < 2 => {
+            v[c] = x;
+            V::Vec2(v)
+        }
+        (V::Vec3(mut v), Some(c)) if c < 3 => {
+            v[c] = x;
+            V::Vec3(v)
+        }
+        (V::Vec4(mut v), Some(c)) if c < 4 => {
+            v[c] = x;
+            V::Vec4(v)
+        }
+        (V::Color(mut v), Some(c)) if c < 4 => {
+            v[c] = x;
+            V::Color(v)
+        }
+        (V::Quat(q), Some(c)) if c < 3 => {
+            let (a, b, z) = Quat::from_array(q).normalize().to_euler(EulerRot::XYZ);
+            let mut angles = [a, b, z];
+            angles[c] = x.to_radians();
+            V::Quat(Quat::from_euler(EulerRot::XYZ, angles[0], angles[1], angles[2]).to_array())
+        }
+        _ => return None,
+    })
+}
+
+/// Writes a curve track's value at `time` into its field.
+pub fn write_curve(
+    world: &mut World,
+    host: Option<&ScriptHost>,
+    track: &CurveTrack,
+    time: f32,
+) -> Result<(), String> {
+    let entity =
+        find_path(world, &track.target).ok_or_else(|| format!("no entity `{}`", track.target))?;
+    let now = read_field(world, host, entity, &track.component, &track.field)
+        .ok_or_else(|| format!("no field `{}.{}`", track.component, track.field))?;
+    let value = with_channel(now, track.channel, track.curve.evaluate(time)).ok_or_else(|| {
+        format!(
+            "channel {:?} does not fit `{}.{}`",
+            track.channel, track.component, track.field
+        )
+    })?;
+    write_field(world, host, entity, &track.component, &track.field, value)
 }
 
 /// Stops a sequence, leaving what its `stop` setting says. Whether it was playing.
@@ -421,6 +548,9 @@ fn advance(
     let duration = desc.duration();
     let now = to.min(duration);
     for track in &desc.properties {
+        let Some(at) = window_time(track.window, from, now) else {
+            continue;
+        };
         let result = (|| {
             let entity = find_path(world, &track.target)
                 .ok_or_else(|| format!("no entity `{}`", track.target))?;
@@ -432,7 +562,7 @@ fn advance(
                 &track.field,
             )
             .ok_or_else(|| format!("no field `{}.{}`", track.component, track.field))?;
-            let value = evaluate(track, now, &ty).ok_or_else(|| {
+            let value = evaluate(track, at, &ty).ok_or_else(|| {
                 format!(
                     "a key of `{}.{}` does not fit it",
                     track.component, track.field
@@ -451,10 +581,137 @@ fn advance(
             said(sequence, reason);
         }
     }
+    // Curve tracks after them, so a curve keying one number of a vector a property track also
+    // keys has the last word on that number.
+    for track in &desc.curves {
+        let Some(at) = window_time(track.window, from, now) else {
+            continue;
+        };
+        if let Err(reason) = write_curve(world, host.as_deref(), track, at) {
+            said(sequence, reason);
+        }
+    }
+    pose_takes(world, sequence, &desc, from, now);
+    if !desc.fades.is_empty() {
+        let (amount, color) = desc.fade_at(now);
+        world.insert_resource(ScreenFade {
+            amount,
+            color,
+            sequence: sequence.handle,
+        });
+    }
 
     blend_camera(world, sequence, now);
     sequence.time = now;
     to >= duration
+}
+
+/// Poses the characters the sequence's takes cover at `now`, and lets go of those a take
+/// posed last tick and no longer does.
+fn pose_takes(
+    world: &mut World,
+    sequence: &mut PlayingSequence,
+    desc: &SequenceDesc,
+    from: f32,
+    now: f32,
+) {
+    let mut posing = Vec::new();
+    for key in &desc.takes {
+        if now < key.time {
+            continue;
+        }
+        let take = match sequence.takes.get(&key.take) {
+            Some(take) => take.clone(),
+            None => {
+                let root = asset_root(world, &sequence.path);
+                let path = root.join(&key.take);
+                let read = ackee_vfs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| Take::parse(&text, &path));
+                let take = match read {
+                    Ok(take) => Some(Arc::new(take)),
+                    Err(error) => {
+                        if sequence.warned.insert(format!("take {}", key.take)) {
+                            ackee_core::log::warn!(sequence = %sequence.path.display(), %error, "a take did not read");
+                        }
+                        None
+                    }
+                };
+                sequence.takes.insert(key.take.clone(), take.clone());
+                take
+            }
+        };
+        let Some(take) = take else {
+            continue;
+        };
+        let length = match key.length > 0.0 {
+            true => key.length,
+            false => take.length,
+        };
+        let mut end = key.time + length.max(0.0);
+        if let Some(until) = key.until {
+            end = end.min(until);
+        }
+        let Some(at) = window_time(Some([key.time, end]), from, now) else {
+            continue;
+        };
+        let Some(entity) = find_path(world, &key.target) else {
+            if sequence
+                .warned
+                .insert(format!("no character `{}`", key.target))
+            {
+                ackee_core::log::warn!(sequence = %sequence.path.display(), target = %key.target, "a take's character is missing");
+            }
+            continue;
+        };
+        let Some(animator) = world.get_mut::<Animator>(entity) else {
+            if sequence
+                .warned
+                .insert(format!("no animator `{}`", key.target))
+            {
+                ackee_core::log::warn!(sequence = %sequence.path.display(), target = %key.target, "a take's character has no animator");
+            }
+            continue;
+        };
+        let skeleton = animator.skeleton().clone();
+        let base = take
+            .base
+            .as_ref()
+            .and_then(|name| animator.clips().iter().find(|c| c.name == *name))
+            .cloned();
+        let pose = take.pose_at(&skeleton, base.as_ref(), None, at - key.time);
+        for (joint, local) in pose.into_iter().enumerate() {
+            animator.override_joint(joint, local, 1.0);
+        }
+        // Posed through the window's end on the step that leaves it, then let go.
+        if now <= end {
+            posing.push(entity);
+        }
+    }
+    for entity in std::mem::take(&mut sequence.posing) {
+        if !posing.contains(&entity)
+            && let Some(animator) = world.get_mut::<Animator>(entity)
+        {
+            animator.clear_overrides();
+        }
+    }
+    sequence.posing = posing;
+}
+
+/// Update: draws the fade a sequence left over the whole frame, under the captions.
+pub fn draw_fade(world: &mut World) {
+    let Some(fade) = world.resource::<ScreenFade>().copied() else {
+        return;
+    };
+    if fade.amount <= 0.0 {
+        return;
+    }
+    let Some(canvas) = world.resource_mut::<ackee_scene::ui::UiCanvas>() else {
+        return;
+    };
+    let [width, height] = canvas.screen_size();
+    let [r, g, b] = fade.color;
+    canvas.rect([0.0, 0.0, width, height], [r, g, b, fade.amount.min(1.0)]);
 }
 
 /// Keeps what a `Restore` sequence will put back: every field its property tracks touch, and
@@ -475,6 +732,22 @@ fn remember(world: &World, host: Option<&ScriptHost>, sequence: &mut PlayingSequ
             continue;
         }
         if let Some(value) = read_field(world, host, entity, &track.component, &track.field) {
+            sequence
+                .saved
+                .push((entity, track.component.clone(), track.field.clone(), value));
+        }
+    }
+    for track in &sequence.desc.curves {
+        let Some(entity) = find_path(world, &track.target) else {
+            continue;
+        };
+        let already = sequence
+            .saved
+            .iter()
+            .any(|(e, c, f, _)| *e == entity && *c == track.component && *f == track.field);
+        if !already
+            && let Some(value) = read_field(world, host, entity, &track.component, &track.field)
+        {
             sequence
                 .saved
                 .push((entity, track.component.clone(), track.field.clone(), value));
@@ -567,6 +840,18 @@ fn blend_camera(world: &mut World, sequence: &mut PlayingSequence, time: f32) {
 /// A sequence stopped: its blend camera goes, and a `Restore` sequence puts back what it
 /// touched.
 fn finish(world: &mut World, sequence: PlayingSequence) {
+    for &entity in &sequence.posing {
+        if let Some(animator) = world.get_mut::<Animator>(entity) {
+            animator.clear_overrides();
+        }
+    }
+    if sequence.desc.stop == SequenceStop::Restore
+        && world
+            .resource::<ScreenFade>()
+            .is_some_and(|f| f.sequence == sequence.handle)
+    {
+        world.remove_resource::<ScreenFade>();
+    }
     if let Some(blend) = &sequence.blend {
         world.despawn(blend.camera);
         if sequence.desc.stop == SequenceStop::Keep {

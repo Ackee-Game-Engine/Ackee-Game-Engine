@@ -388,6 +388,7 @@ dependencies = [
  "ackee_graph",
  "ackee_nav",
  "ackee_net",
+ "ackee_pcg",
  "ackee_physics",
  "ackee_physics2d",
  "ackee_platform",
@@ -510,6 +511,7 @@ dependencies = [
  "ackee_core",
  "ackee_editor_core",
  "ackee_engine",
+ "ackee_gpu_jobs",
  "ackee_import",
  "ackee_project",
  "image",
@@ -549,6 +551,23 @@ name = "ackee_ngx"
 version = "0.1.0"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "ackee_pcg"
+version = "0.1.0"
+dependencies = [
+ "ackee_asset",
+ "ackee_core",
+ "ackee_gpu_jobs",
+ "ackee_scene",
+ "ackee_terragen",
+ "ackee_vfs",
+ "bytemuck",
+ "libm",
+ "rayon",
+ "ron",
+ "serde",
 ]
 
 [[package]]

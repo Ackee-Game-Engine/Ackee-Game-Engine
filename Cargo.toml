@@ -30,6 +30,7 @@ members = [
     "crates/ackee_ragdoll",
     "crates/ackee_terrain",
     "crates/ackee_terragen",
+    "crates/ackee_pcg",
     "crates/ackee_water",
     "crates/ackee_gameplay",
     "crates/ackee_nav",
@@ -150,6 +151,7 @@ ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
 ackee_terrain = { path = "crates/ackee_terrain" }
 ackee_terragen = { path = "crates/ackee_terragen" }
+ackee_pcg = { path = "crates/ackee_pcg" }
 ackee_water = { path = "crates/ackee_water" }
 ackee_gameplay = { path = "crates/ackee_gameplay" }
 ackee_nav = { path = "crates/ackee_nav" }
@@ -313,6 +315,10 @@ opt-level = 1
 # built, which a debug player does at load for a sample like the highlands: at opt-level 1 that
 # is minutes rather than seconds.
 [profile.dev.package.ackee_terragen]
+opt-level = 3
+
+# Point graphs (Phase 79) generate cells while a debug player runs, as the terrain does.
+[profile.dev.package.ackee_pcg]
 opt-level = 3
 
 [profile.dev.package."*"]

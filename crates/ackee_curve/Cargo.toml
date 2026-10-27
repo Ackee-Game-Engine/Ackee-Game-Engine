@@ -1,0 +1,18 @@
+[package]
+name = "ackee_curve"
+description = "Keyed float curves with tangents (Phases 80 and 81): what a clip's float curves, a take's controls and a sequence's curve tracks are made of."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+ron.workspace = true
+
+[lints]
+workspace = true

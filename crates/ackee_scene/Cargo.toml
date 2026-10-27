@@ -12,6 +12,7 @@ publish = false
 ackee_2d.workspace = true
 ackee_vfs.workspace = true
 ackee_core.workspace = true
+ackee_curve.workspace = true
 ackee_destruction.workspace = true
 ackee_ecs.workspace = true
 ackee_gameplay.workspace = true

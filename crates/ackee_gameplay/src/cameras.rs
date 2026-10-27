@@ -413,8 +413,9 @@ impl Shake {
         }
     }
 
-    /// The offset now: position in the camera's frame and a rotation.
-    fn offset(&self) -> (Vec3, Quat) {
+    /// The offset now: position in the camera's frame and a rotation. Public for the
+    /// cinematic rigs' handheld shake (Phase 81b).
+    pub fn offset(&self) -> (Vec3, Quat) {
         let w = self.weight() * self.scale;
         let t = self.time * self.desc.frequency;
         let channel = |i: u32| noise(self.desc.seed.wrapping_add(i), t) * w;

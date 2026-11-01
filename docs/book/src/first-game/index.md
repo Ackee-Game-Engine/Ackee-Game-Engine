@@ -109,8 +109,8 @@ The lessons change the templates one system at a time:
 - [UI](ui.md): the heads-up display, and moving it into a layout made in the UI Designer.
 - [Audio](audio.md): a fire that crackles where it is, and footsteps.
 - [Procedural](procedural.md): a forest scattered round the clearing by a point graph.
-- [Materials](materials.md) and [Effects](effects.md) are waiting on the engine's material
-  graphs and effect graphs.
+- [Materials](materials.md): a gem whose glow pulses, from a material graph.
+- [Effects](effects.md): the campfire as a module stack, with a light in every flame.
 
 Each template's own page lists what is in it and more things to try.
 

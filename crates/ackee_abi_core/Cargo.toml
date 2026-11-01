@@ -1,0 +1,15 @@
+[package]
+name = "ackee_abi_core"
+description = "The audited core of the scripting ABI's host shims: argument decoding, out-buffers, versioned structs, panic guards and the table macro that generates the shims."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_script_api.workspace = true
+
+[lints]
+workspace = true

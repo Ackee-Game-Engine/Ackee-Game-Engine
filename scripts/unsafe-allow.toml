@@ -1,0 +1,17 @@
+# Rises in a crate's count of `unsafe` blocks that a pull request has a reason for
+# (Phase 68f, ADR 0123). `scripts/count_unsafe.py` fails CI when a crate has more `unsafe`
+# blocks than `scripts/unsafe-baseline.json` gives it, plus what the entries here allow.
+#
+# A new scripting ABI call never needs an entry: it is a row of
+# `crates/ackee_script_host/src/abi_table.rs` and a safe engine function. If a call needs a new
+# way of reading or writing a module's memory, that is a new kind in `ackee_abi_core`, which the
+# crate's Miri tests cover, and it is the one place an entry for the ABI belongs.
+#
+# Each entry names the crate (its directory, as the report prints it), how many more blocks it
+# may have, and why; once the pull request lands, `python3 scripts/count_unsafe.py --update`
+# folds the rise into the baseline and the entry is removed.
+#
+# [[allow]]
+# crate = "crates/ackee_render"
+# extra = 2
+# reason = "the raw acceleration-structure handle for RTX Mega Geometry (ADR 0063)"

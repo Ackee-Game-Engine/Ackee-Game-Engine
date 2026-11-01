@@ -12,15 +12,14 @@
 //! raised as it is despawned: a graph on the entity hears it before `EndPlay`, and bindings to
 //! it are called with the entity already gone.
 
-use std::ffi::c_void;
-
 use ackee_ecs::{Entity, World};
 use ackee_reflect::EventDesc;
-use ackee_script_api::{ACKEE_ERROR, ACKEE_OK, AckeeEntity, AckeeStatus, AckeeStr};
+use ackee_script_api::{ACKEE_ERROR, ACKEE_OK, AckeeEntity, AckeeStatus};
 
-use crate::api::{HostRequest, with_host};
+use crate::api::{HostRequest, HostState};
 use crate::error::ScriptError;
 use crate::{ScriptEvent, ScriptHost, from_abi_entity, to_abi_entity};
+use ackee_abi_core::SliceOut;
 
 /// The made-up component whose `Destroyed` event every entity raises as it is despawned.
 pub const ENTITY_COMPONENT: &str = "entity";
@@ -261,188 +260,134 @@ impl ScriptHost {
     }
 }
 
-/// # Safety
-/// `s` must be null or valid for its length.
-unsafe fn text<'a>(s: AckeeStr) -> Option<&'a str> {
-    if s.data.is_null() {
-        return None;
-    }
-    // SAFETY: caller contract.
-    let bytes = unsafe { std::slice::from_raw_parts(s.data.cast::<u8>(), s.length) };
-    std::str::from_utf8(bytes).ok()
-}
-
-/// # Safety
-/// Module contract: valid strings.
-unsafe fn binding_arg(
+fn binding_arg(
     source: AckeeEntity,
-    event: AckeeStr,
+    event: &str,
     listener: AckeeEntity,
-    component: AckeeStr,
-    function: AckeeStr,
-) -> Option<EventBinding> {
-    // SAFETY: caller contract.
-    let (event, component, function) = unsafe { (text(event)?, text(component)?, text(function)?) };
-    Some(EventBinding {
+    component: &str,
+    function: &str,
+) -> EventBinding {
+    EventBinding {
         source: from_abi_entity(source),
         event: event.to_owned(),
         listener: from_abi_entity(listener),
         component: component.to_owned(),
         function: function.to_owned(),
-    })
+    }
 }
 
-pub(crate) unsafe extern "C" fn event_bind(
-    host: *mut c_void,
+pub(crate) fn event_bind(
+    state: &mut HostState,
+    world: &mut World,
     source: AckeeEntity,
-    event: AckeeStr,
+    event: &str,
     listener: AckeeEntity,
-    component: AckeeStr,
-    function: AckeeStr,
+    component: &str,
+    function: &str,
 ) -> AckeeStatus {
-    // SAFETY: module contract.
-    let Some(binding) = (unsafe { binding_arg(source, event, listener, component, function) })
-    else {
+    let binding = binding_arg(source, event, listener, component, function);
+    let Some(script_host) = state.script_host() else {
         return ACKEE_ERROR;
     };
-    with_host(host, ACKEE_ERROR, |state, world| {
-        // SAFETY: the host outlives every callback it runs.
-        let Some(script_host) = (unsafe { state.script_host.as_ref() }) else {
-            return ACKEE_ERROR;
-        };
-        match script_host.check_binding(world, binding) {
-            Ok(binding) => {
-                state.requests.push(HostRequest::Bind(binding));
-                ACKEE_OK
-            }
-            Err(error) => {
-                ackee_core::log::warn!(target: "script", %error, "event_bind");
-                ACKEE_ERROR
-            }
+    match script_host.check_binding(world, binding) {
+        Ok(binding) => {
+            state.requests.push(HostRequest::Bind(binding));
+            ACKEE_OK
         }
-    })
+        Err(error) => {
+            ackee_core::log::warn!(target: "script", %error, "event_bind");
+            ACKEE_ERROR
+        }
+    }
 }
 
-pub(crate) unsafe extern "C" fn event_unbind(
-    host: *mut c_void,
+pub(crate) fn event_unbind(
+    state: &mut HostState,
+    _: &mut World,
     source: AckeeEntity,
-    event: AckeeStr,
+    event: &str,
     listener: AckeeEntity,
-    component: AckeeStr,
-    function: AckeeStr,
+    component: &str,
+    function: &str,
 ) -> AckeeStatus {
-    // SAFETY: module contract.
-    let Some(mut binding) = (unsafe { binding_arg(source, event, listener, component, function) })
-    else {
-        return ACKEE_ERROR;
-    };
-    with_host(host, ACKEE_ERROR, |state, _| {
-        // SAFETY: the host outlives every callback it runs.
-        if let Some(script_host) = unsafe { state.script_host.as_ref() }
-            && let Ok(qualified) = script_host.resolve_type(&binding.component)
-        {
-            binding.component = qualified;
-        }
-        state.requests.push(HostRequest::Unbind(binding));
-        ACKEE_OK
-    })
+    let mut binding = binding_arg(source, event, listener, component, function);
+    if let Some(script_host) = state.script_host()
+        && let Ok(qualified) = script_host.resolve_type(&binding.component)
+    {
+        binding.component = qualified;
+    }
+    state.requests.push(HostRequest::Unbind(binding));
+    ACKEE_OK
 }
 
-pub(crate) unsafe extern "C" fn component_has(
-    host: *mut c_void,
+pub(crate) fn component_has(
+    state: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    component: AckeeStr,
+    component: &str,
 ) -> bool {
-    // SAFETY: module contract.
-    let Some(component) = (unsafe { text(component) }) else {
+    let Some(script_host) = state.script_host() else {
         return false;
     };
-    with_host(host, false, |state, world| {
-        // SAFETY: the host outlives every callback it runs.
-        let Some(script_host) = (unsafe { state.script_host.as_ref() }) else {
-            return false;
-        };
-        script_host
-            .resolve_type(component)
-            .is_ok_and(|q| script_host.has_script(world, from_abi_entity(entity), &q))
-    })
+    script_host
+        .resolve_type(component)
+        .is_ok_and(|q| script_host.has_script(world, from_abi_entity(entity), &q))
 }
 
 /// A request to add or remove a component, checked now and applied when the callback returns.
-///
-/// # Safety
-/// Module contract: a valid string.
-unsafe fn component_request(
-    host: *mut c_void,
+fn component_request(
+    state: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    component: AckeeStr,
+    component: &str,
     add: bool,
 ) -> AckeeStatus {
-    // SAFETY: module contract.
-    let Some(component) = (unsafe { text(component) }) else {
+    let Some(script_host) = state.script_host() else {
         return ACKEE_ERROR;
     };
-    with_host(host, ACKEE_ERROR, |state, world| {
-        // SAFETY: the host outlives every callback it runs.
-        let Some(script_host) = (unsafe { state.script_host.as_ref() }) else {
-            return ACKEE_ERROR;
-        };
-        let entity = from_abi_entity(entity);
-        let Ok(qualified) = script_host.resolve_type(component) else {
-            return ACKEE_ERROR;
-        };
-        if !world.is_alive(entity) || script_host.has_script(world, entity, &qualified) == add {
-            return ACKEE_ERROR;
-        }
-        state.requests.push(if add {
-            HostRequest::Add(entity, qualified)
-        } else {
-            HostRequest::Remove(entity, qualified)
-        });
-        ACKEE_OK
-    })
+    let entity = from_abi_entity(entity);
+    let Ok(qualified) = script_host.resolve_type(component) else {
+        return ACKEE_ERROR;
+    };
+    if !world.is_alive(entity) || script_host.has_script(world, entity, &qualified) == add {
+        return ACKEE_ERROR;
+    }
+    state.requests.push(if add {
+        HostRequest::Add(entity, qualified)
+    } else {
+        HostRequest::Remove(entity, qualified)
+    });
+    ACKEE_OK
 }
 
-pub(crate) unsafe extern "C" fn component_add(
-    host: *mut c_void,
+pub(crate) fn component_add(
+    state: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    component: AckeeStr,
+    component: &str,
 ) -> AckeeStatus {
-    // SAFETY: forwarded module contract.
-    unsafe { component_request(host, entity, component, true) }
+    component_request(state, world, entity, component, true)
 }
 
-pub(crate) unsafe extern "C" fn component_remove(
-    host: *mut c_void,
+pub(crate) fn component_remove(
+    state: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    component: AckeeStr,
+    component: &str,
 ) -> AckeeStatus {
-    // SAFETY: forwarded module contract.
-    unsafe { component_request(host, entity, component, false) }
+    component_request(state, world, entity, component, false)
 }
 
-pub(crate) unsafe extern "C" fn entities_with_component(
-    host: *mut c_void,
-    component: AckeeStr,
-    out: *mut AckeeEntity,
-    capacity: u32,
+pub(crate) fn entities_with_component(
+    state: &mut HostState,
+    world: &mut World,
+    component: &str,
+    out: SliceOut<'_, AckeeEntity>,
 ) -> u32 {
-    // SAFETY: module contract.
-    let Some(component) = (unsafe { text(component) }) else {
+    let Some(script_host) = state.script_host() else {
         return 0;
     };
-    with_host(host, 0, |state, world| {
-        // SAFETY: the host outlives every callback it runs.
-        let Some(script_host) = (unsafe { state.script_host.as_ref() }) else {
-            return 0;
-        };
-        let entities = script_host.entities_with_script(world, component);
-        if !out.is_null() {
-            for (i, entity) in entities.iter().take(capacity as usize).enumerate() {
-                // SAFETY: `out` holds `capacity` entities (module contract).
-                unsafe { out.add(i).write(to_abi_entity(*entity)) };
-            }
-        }
-        u32::try_from(entities.len()).unwrap_or(u32::MAX)
-    })
+    let entities = script_host.entities_with_script(world, component);
+    out.fill(entities.iter().map(|entity| to_abi_entity(*entity)));
+    u32::try_from(entities.len()).unwrap_or(u32::MAX)
 }

@@ -7,15 +7,14 @@
 //! changes what the whole game looks like, so it is refused in a parallel tick; the reads are
 //! not.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::{OptOut, TextOut};
 
 use ackee_ecs::World;
 use ackee_platform::display::{
     DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode, WindowModeRequest,
 };
 use ackee_script_api::*;
-
-use crate::api::{with_host, with_host_parallel_safe};
 
 /// What the window is doing, as the ABI reads it; `None` without a window.
 fn window_mode(world: &World) -> Option<AckeeWindowMode> {
@@ -97,101 +96,74 @@ fn display_mode(world: &World, monitor: u32, index: u32) -> Option<DisplayMode> 
         .copied()
 }
 
-pub(crate) unsafe extern "C" fn window_mode_get(
-    host: *mut c_void,
-    out: *mut AckeeWindowMode,
+pub(crate) fn window_mode_get(
+    _: &mut HostState,
+    world: &mut World,
+    out: OptOut<'_, AckeeWindowMode>,
 ) -> bool {
-    let Some(mode) = with_host_parallel_safe(host, None, |_, world| window_mode(world)) else {
+    let Some(mode) = window_mode(world) else {
         return false;
     };
-    if !out.is_null() {
-        // SAFETY: the module passes null or a writable `AckeeWindowMode`.
-        unsafe { *out = mode };
-    }
+    out.set(mode);
     true
 }
 
-pub(crate) unsafe extern "C" fn window_mode_set(
-    host: *mut c_void,
-    mode: *const AckeeWindowMode,
+pub(crate) fn window_mode_set(
+    _: &mut HostState,
+    world: &mut World,
+    asked: AckeeWindowMode,
 ) -> bool {
-    if mode.is_null() {
-        return false;
-    }
-    // SAFETY: the module passes a readable `AckeeWindowMode`.
-    let asked = unsafe { *mode };
-    with_host(host, false, |_, world| ask(world, &asked))
+    ask(world, &asked)
 }
 
-pub(crate) unsafe extern "C" fn monitor_count(host: *mut c_void) -> u32 {
-    with_host_parallel_safe(host, 0, |_, world| {
-        world
-            .resource::<DisplayInfo>()
-            .map_or(0, |info| info.monitors.len() as u32)
-    })
+pub(crate) fn monitor_count(_: &mut HostState, world: &mut World) -> u32 {
+    world
+        .resource::<DisplayInfo>()
+        .map_or(0, |info| info.monitors.len() as u32)
 }
 
-pub(crate) unsafe extern "C" fn monitor_get(
-    host: *mut c_void,
+pub(crate) fn monitor_get(
+    _: &mut HostState,
+    world: &mut World,
     index: u32,
-    out: *mut AckeeMonitor,
-    name_out: *mut c_char,
-    name_capacity: usize,
-    out_name_len: *mut usize,
+    out: OptOut<'_, AckeeMonitor>,
+    name_out: TextOut<'_>,
+    out_name_len: OptOut<'_, usize>,
 ) -> bool {
-    let found = with_host_parallel_safe(host, None, |_, world| {
+    let found = (|| {
         let info = world.resource::<DisplayInfo>()?;
         monitor(info, index as usize).map(|(out, monitor)| (out, monitor.name.clone()))
-    });
+    })();
     let Some((monitor, name)) = found else {
         return false;
     };
-    if !out.is_null() {
-        // SAFETY: the module passes null or a writable `AckeeMonitor`.
-        unsafe { *out = monitor };
-    }
-    if !name_out.is_null() {
-        let length = name.len().min(name_capacity);
-        // SAFETY: the module passes a buffer of `name_capacity` bytes.
-        unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), name_out.cast(), length) };
-    }
-    if !out_name_len.is_null() {
-        // SAFETY: the module passes null or a writable `usize`.
-        unsafe { *out_name_len = name.len() };
-    }
+    out.set(monitor);
+    out_name_len.set(name_out.put(&name));
     true
 }
 
-pub(crate) unsafe extern "C" fn display_mode_count(host: *mut c_void, monitor: u32) -> u32 {
-    with_host_parallel_safe(host, 0, |_, world| {
-        world
-            .resource::<DisplayInfo>()
-            .and_then(|info| info.monitors.get(monitor as usize))
-            .map_or(0, |monitor| monitor.modes.len() as u32)
-    })
+pub(crate) fn display_mode_count(_: &mut HostState, world: &mut World, monitor: u32) -> u32 {
+    world
+        .resource::<DisplayInfo>()
+        .and_then(|info| info.monitors.get(monitor as usize))
+        .map_or(0, |monitor| monitor.modes.len() as u32)
 }
 
-pub(crate) unsafe extern "C" fn display_mode_get(
-    host: *mut c_void,
+pub(crate) fn display_mode_get(
+    _: &mut HostState,
+    world: &mut World,
     monitor: u32,
     index: u32,
-    out: *mut AckeeDisplayMode,
+    out: OptOut<'_, AckeeDisplayMode>,
 ) -> bool {
-    let Some(mode) =
-        with_host_parallel_safe(host, None, |_, world| display_mode(world, monitor, index))
-    else {
+    let Some(mode) = display_mode(world, monitor, index) else {
         return false;
     };
-    if !out.is_null() {
-        // SAFETY: the module passes null or a writable `AckeeDisplayMode`.
-        unsafe {
-            *out = AckeeDisplayMode {
-                width: mode.width,
-                height: mode.height,
-                refresh_millihertz: mode.refresh_millihertz,
-            }
-        };
-    }
+    out.set(AckeeDisplayMode {
+        width: mode.width,
+        height: mode.height,
+        refresh_millihertz: mode.refresh_millihertz,
+    });
     true
 }
 
@@ -384,11 +356,14 @@ mod tests {
         let host = std::ptr::null_mut();
         // SAFETY: every pointer is valid or null, as the calls allow.
         unsafe {
-            assert!(!window_mode_get(host, &mut out));
-            assert!(!window_mode_set(host, &out));
-            assert!(!window_mode_set(host, std::ptr::null()));
-            assert_eq!(monitor_count(host), 0);
-            assert!(!monitor_get(
+            assert!(!(crate::api::HOST_API.window_mode_get)(host, &mut out));
+            assert!(!(crate::api::HOST_API.window_mode_set)(host, &out));
+            assert!(!(crate::api::HOST_API.window_mode_set)(
+                host,
+                std::ptr::null()
+            ));
+            assert_eq!((crate::api::HOST_API.monitor_count)(host), 0);
+            assert!(!(crate::api::HOST_API.monitor_get)(
                 host,
                 0,
                 &mut monitor,
@@ -396,8 +371,10 @@ mod tests {
                 0,
                 &mut length
             ));
-            assert_eq!(display_mode_count(host, 0), 0);
-            assert!(!display_mode_get(host, 0, 0, &mut mode));
+            assert_eq!((crate::api::HOST_API.display_mode_count)(host, 0), 0);
+            assert!(!(crate::api::HOST_API.display_mode_get)(
+                host, 0, 0, &mut mode
+            ));
         }
         assert_eq!(length, 7, "nothing is written");
     }

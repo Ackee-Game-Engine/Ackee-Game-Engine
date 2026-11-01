@@ -7,12 +7,11 @@
 //! Recording an answer changes what the game sends, so it is refused in a parallel tick; the
 //! reads are not.
 
-use std::ffi::c_void;
+use crate::api::HostState;
+use ackee_ecs::World;
 
 use ackee_scene::PlayerSettings;
 use ackee_script_api::*;
-
-use crate::api::{with_host, with_host_parallel_safe};
 
 /// The setting a consent kind is kept under, or `None` for a kind that is not one.
 fn setting(kind: u32) -> Option<&'static str> {
@@ -23,41 +22,37 @@ fn setting(kind: u32) -> Option<&'static str> {
     }
 }
 
-pub(crate) unsafe extern "C" fn consent_get(host: *mut c_void, kind: u32) -> i32 {
+pub(crate) fn consent_get(_: &mut HostState, world: &mut World, kind: u32) -> i32 {
     let Some(name) = setting(kind) else {
         return ACKEE_CONSENT_UNSET;
     };
-    with_host_parallel_safe(host, ACKEE_CONSENT_UNSET, |_, world| {
-        let value = world
-            .resource::<PlayerSettings>()
-            .and_then(|settings| settings.values.get(name).copied());
-        match ackee_report::Consent::from_setting(value) {
-            ackee_report::Consent::Unset => ACKEE_CONSENT_UNSET,
-            ackee_report::Consent::Granted => ACKEE_CONSENT_GRANTED,
-            ackee_report::Consent::Refused => ACKEE_CONSENT_REFUSED,
-        }
-    })
+    let value = world
+        .resource::<PlayerSettings>()
+        .and_then(|settings| settings.values.get(name).copied());
+    match ackee_report::Consent::from_setting(value) {
+        ackee_report::Consent::Unset => ACKEE_CONSENT_UNSET,
+        ackee_report::Consent::Granted => ACKEE_CONSENT_GRANTED,
+        ackee_report::Consent::Refused => ACKEE_CONSENT_REFUSED,
+    }
 }
 
-pub(crate) unsafe extern "C" fn consent_set(host: *mut c_void, kind: u32, granted: bool) -> bool {
+pub(crate) fn consent_set(_: &mut HostState, world: &mut World, kind: u32, granted: bool) -> bool {
     let Some(name) = setting(kind) else {
         return false;
     };
-    with_host(host, false, |_, world| {
-        let Some(settings) = world.resource_mut::<PlayerSettings>() else {
-            return false;
-        };
-        let value = if granted { 1.0 } else { 0.0 };
-        if settings.values.get(name) != Some(&value) {
-            settings.values.insert(name.to_owned(), value);
-            settings.dirty = true;
-        }
-        true
-    })
+    let Some(settings) = world.resource_mut::<PlayerSettings>() else {
+        return false;
+    };
+    let value = if granted { 1.0 } else { 0.0 };
+    if settings.values.get(name) != Some(&value) {
+        settings.values.insert(name.to_owned(), value);
+        settings.dirty = true;
+    }
+    true
 }
 
-pub(crate) unsafe extern "C" fn crash_reports_pending(host: *mut c_void) -> u32 {
-    with_host_parallel_safe(host, 0, |_, _| ackee_report::pending_reports())
+pub(crate) fn crash_reports_pending(_: &mut HostState, _: &mut World) -> u32 {
+    ackee_report::pending_reports()
 }
 
 #[cfg(test)]

@@ -44,6 +44,7 @@ members = [
     "crates/ackee_assetdb",
     "crates/ackee_report",
     "crates/ackee_script_api",
+    "crates/ackee_abi_core",
     "crates/ackee_script_host",
     "crates/ackee_engine",
     "crates/ackee_project",
@@ -176,6 +177,7 @@ ackee_vfs = { path = "crates/ackee_vfs" }
 ackee_assetdb = { path = "crates/ackee_assetdb" }
 ackee_report = { path = "crates/ackee_report" }
 ackee_script_api = { path = "crates/ackee_script_api" }
+ackee_abi_core = { path = "crates/ackee_abi_core" }
 ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }

@@ -143,10 +143,34 @@ older than edition 2024 or built by a rustc older than 1.96.
 To add an engine function:
 
 1. Append it to `AckeeApi` in `ackee_script_api` and bump the minor version.
-2. Implement it in `ackee_script_host` and add it to the host table.
+2. Add its row to the host's table, `crates/ackee_script_host/src/abi_table.rs`, and write the
+   safe engine function the row names (see below).
 3. Regenerate the header with `ACKEE_BLESS=1 cargo test -p ackee_script_api --test header`.
 4. Wrap it in both SDKs (`sdk/rust/ackee` and `sdk/cpp/include/ackee`) and the `ackee.cppm`
    module, and cover it in the SDK tests.
+
+### The host's table (Phase 68f)
+
+The host side of every call is one row of `abi_table.rs`, from which `ackee_abi_core::abi_table!`
+generates the `extern "C"` function the module calls. A row names the call, its parameters by
+*kind*, the value it returns when an argument is refused or the host is missing, how it reaches
+the host, and the engine function that does the work:
+
+```text
+entity_name(entity: AckeeEntity, out: TextOut) -> usize = 0; host => crate::api_gameplay::entity_name;
+```
+
+The kind says which C parameters a parameter is and what the engine function gets: `Str` is
+`const char *, size_t` and arrives as `&str` (null with a length, or bad UTF-8, returns the
+default without reaching the host); `TextOut` is `char *, size_t` and arrives as a buffer whose
+`put` copies what fits, with no terminator, and returns the whole length; `In<T>`, `Out<T>`,
+`OptOut<T>`, `SliceOut<T, N>`, `SizedIn<T>` and the rest are listed in `ackee_abi_core`'s
+documentation. The mode is `host` (refused in a parallel tick), `parallel`, `own(entity)`
+(allowed in a parallel tick for the callback's own entity) or `free` (no host). The engine
+function is safe Rust taking the host's state, the world and the decoded arguments, so a new call
+adds no `unsafe` block: CI counts them (`scripts/count_unsafe.py`) and fails a crate whose count
+rises without an entry in `scripts/unsafe-allow.toml` saying why. See
+[ADR 0123](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0123-generated-abi-shims.md).
 
 See [ADR 0001](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0001-c-abi-over-cxx.md),
 [ADR 0004](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0004-script-object-model.md),

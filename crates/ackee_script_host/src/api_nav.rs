@@ -9,22 +9,17 @@
 //! is behind a lock, and a search's answer does not depend on who searched before). The calls
 //! that change it — area costs, links, rebuilds — are refused in a parallel tick.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::{OptOut, SliceOut};
+use ackee_ecs::World;
 
 use ackee_core::math::Vec3;
 use ackee_nav::{NavWorld, POINT_END, POINT_LINK, POINT_START};
 use ackee_script_api::*;
 
-use crate::api::{with_host, with_host_parallel_safe};
-use crate::api_gameplay::text;
-
-fn vec3(p: *const AckeeVec3) -> Option<Vec3> {
-    if p.is_null() {
-        return None;
-    }
-    // SAFETY: the caller passes a readable vector (checked non-null above).
-    let v = unsafe { *p };
-    let v = Vec3::new(v.x, v.y, v.z);
+/// A module's point, if it is finite.
+fn vec3(v: AckeeVec3) -> Option<Vec3> {
+    let v = crate::api_gameplay::vec3_of(v);
     v.is_finite().then_some(v)
 }
 
@@ -44,80 +39,62 @@ fn agent_of(nav: &NavWorld, agent: i32) -> Option<usize> {
 }
 
 /// Runs a read-only query on the scene's navigation.
-fn query<T>(host: *mut c_void, default: T, f: impl FnOnce(&NavWorld) -> T) -> T {
-    with_host_parallel_safe(host, None, |_, world| world.resource::<NavWorld>().map(f))
-        .unwrap_or(default)
+fn query<T>(world: &World, default: T, f: impl FnOnce(&NavWorld) -> T) -> T {
+    world.resource::<NavWorld>().map_or(default, f)
 }
 
-pub(crate) unsafe extern "C" fn nav_agent(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-) -> i32 {
-    // SAFETY: the caller passes `length` readable bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return -1;
-    };
-    query(host, -1, |nav| {
+pub(crate) fn nav_agent(_: &mut HostState, world: &mut World, name: &str) -> i32 {
+    query(world, -1, |nav| {
         nav.agent_index(name).map_or(-1, |i| i as i32)
     })
 }
 
-pub(crate) unsafe extern "C" fn nav_find_path(
-    host: *mut c_void,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn nav_find_path(
+    _: &mut HostState,
+    world: &mut World,
     agent: i32,
-    from: *const AckeeVec3,
-    to: *const AckeeVec3,
-    out: *mut AckeeNavPoint,
-    capacity: u32,
-    count: *mut u32,
+    from: AckeeVec3,
+    to: AckeeVec3,
+    out: SliceOut<'_, AckeeNavPoint>,
+    count: OptOut<'_, u32>,
 ) -> u32 {
     let (Some(from), Some(to)) = (vec3(from), vec3(to)) else {
         return ACKEE_NAV_PATH_NONE;
     };
-    let path = query(host, None, |nav| {
+    let path = query(world, None, |nav| {
         let agent = agent_of(nav, agent)?;
         nav.find_path(agent, from, to)
     });
     let Some(path) = path else {
-        if !count.is_null() {
-            // SAFETY: the caller passes a writable count.
-            unsafe { *count = 0 };
-        }
+        count.set(0);
         return ACKEE_NAV_PATH_NONE;
     };
-    if !count.is_null() {
-        // SAFETY: as above.
-        unsafe { *count = path.points.len() as u32 };
-    }
-    if !out.is_null() {
-        for (i, p) in path.points.iter().take(capacity as usize).enumerate() {
-            let mut flags = 0;
-            if p.flags & POINT_START != 0 {
-                flags |= ACKEE_NAV_POINT_START;
-            }
-            if p.flags & POINT_END != 0 {
-                flags |= ACKEE_NAV_POINT_END;
-            }
-            let mut link = AckeeEntity::default();
-            if p.flags & POINT_LINK != 0
-                && let Some((kind, id)) = p.link
-            {
-                flags |= ACKEE_NAV_POINT_LINK | ((kind as u32) << ACKEE_NAV_LINK_KIND_SHIFT);
-                if id != 0 {
-                    link = crate::to_abi_entity(ackee_ecs::Entity::from_bits(id));
-                }
-            }
-            // SAFETY: the caller passes room for `capacity` points.
-            unsafe {
-                *out.add(i) = AckeeNavPoint {
-                    position: abi(p.pos),
-                    flags,
-                    link,
-                };
+    count.set(path.points.len() as u32);
+    out.fill(path.points.iter().map(|p| {
+        let mut flags = 0;
+        if p.flags & POINT_START != 0 {
+            flags |= ACKEE_NAV_POINT_START;
+        }
+        if p.flags & POINT_END != 0 {
+            flags |= ACKEE_NAV_POINT_END;
+        }
+        let mut link = AckeeEntity::default();
+        if p.flags & POINT_LINK != 0
+            && let Some((kind, id)) = p.link
+        {
+            flags |= ACKEE_NAV_POINT_LINK | ((kind as u32) << ACKEE_NAV_LINK_KIND_SHIFT);
+            if id != 0 {
+                link = crate::to_abi_entity(ackee_ecs::Entity::from_bits(id));
             }
         }
-    }
+        // SAFETY: the caller passes room for `capacity` points.
+        AckeeNavPoint {
+            position: abi(p.pos),
+            flags,
+            link,
+        }
+    }));
     if path.partial {
         ACKEE_NAV_PATH_PARTIAL
     } else {
@@ -125,37 +102,37 @@ pub(crate) unsafe extern "C" fn nav_find_path(
     }
 }
 
-pub(crate) unsafe extern "C" fn nav_nearest_point(
-    host: *mut c_void,
+pub(crate) fn nav_nearest_point(
+    _: &mut HostState,
+    world: &mut World,
     agent: i32,
-    point: *const AckeeVec3,
-    extents: *const AckeeVec3,
-    out: *mut AckeeVec3,
+    point: AckeeVec3,
+    extents: AckeeVec3,
+    out: OptOut<'_, AckeeVec3>,
 ) -> bool {
     let (Some(point), Some(extents)) = (vec3(point), vec3(extents)) else {
         return false;
     };
-    let found = query(host, None, |nav| {
+    let found = query(world, None, |nav| {
         nav.nearest_point(agent_of(nav, agent)?, point, extents.abs())
     });
     match found {
-        Some(p) if !out.is_null() => {
-            // SAFETY: the caller passes a writable vector.
-            unsafe { *out = abi(p) };
+        Some(p) => {
+            out.set(abi(p));
             true
         }
-        Some(_) => true,
         None => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn nav_random_point(
-    host: *mut c_void,
+pub(crate) fn nav_random_point(
+    _: &mut HostState,
+    world: &mut World,
     agent: i32,
-    center: *const AckeeVec3,
+    center: AckeeVec3,
     radius: f32,
     seed: u64,
-    out: *mut AckeeVec3,
+    out: OptOut<'_, AckeeVec3>,
 ) -> bool {
     let Some(center) = vec3(center) else {
         return false;
@@ -163,87 +140,71 @@ pub(crate) unsafe extern "C" fn nav_random_point(
     if !radius.is_finite() || radius < 0.0 {
         return false;
     }
-    let found = query(host, None, |nav| {
+    let found = query(world, None, |nav| {
         nav.random_point(agent_of(nav, agent)?, center, radius, seed)
     });
     match found {
         Some(p) => {
-            if !out.is_null() {
-                // SAFETY: the caller passes a writable vector.
-                unsafe { *out = abi(p) };
-            }
+            out.set(abi(p));
             true
         }
         None => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn nav_raycast(
-    host: *mut c_void,
+pub(crate) fn nav_raycast(
+    _: &mut HostState,
+    world: &mut World,
     agent: i32,
-    from: *const AckeeVec3,
-    to: *const AckeeVec3,
-    out: *mut AckeeNavHit,
+    from: AckeeVec3,
+    to: AckeeVec3,
+    out: OptOut<'_, AckeeNavHit>,
 ) -> bool {
     let (Some(from), Some(to)) = (vec3(from), vec3(to)) else {
         return false;
     };
-    let hit = query(host, None, |nav| {
+    let hit = query(world, None, |nav| {
         nav.raycast(agent_of(nav, agent)?, from, to)
     });
     match hit {
         Some(hit) if hit.hit => {
-            if !out.is_null() {
-                // SAFETY: the caller passes a writable hit.
-                unsafe {
-                    *out = AckeeNavHit {
-                        point: abi(hit.point),
-                        normal: abi(hit.normal),
-                        fraction: hit.t,
-                    };
-                }
-            }
+            out.set(AckeeNavHit {
+                point: abi(hit.point),
+                normal: abi(hit.normal),
+                fraction: hit.t,
+            });
             true
         }
         _ => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn nav_height(
-    host: *mut c_void,
+pub(crate) fn nav_height(
+    _: &mut HostState,
+    world: &mut World,
     agent: i32,
-    point: *const AckeeVec3,
-    out: *mut f32,
+    point: AckeeVec3,
+    out: OptOut<'_, f32>,
 ) -> bool {
     let Some(point) = vec3(point) else {
         return false;
     };
-    match query(host, None, |nav| nav.height(agent_of(nav, agent)?, point)) {
+    match query(world, None, |nav| nav.height(agent_of(nav, agent)?, point)) {
         Some(h) => {
-            if !out.is_null() {
-                // SAFETY: the caller passes a writable float.
-                unsafe { *out = h };
-            }
+            out.set(h);
             true
         }
         None => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn nav_area(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-) -> i32 {
-    // SAFETY: the caller passes `length` readable bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return -1;
-    };
-    query(host, -1, |nav| nav.area_id(name).map_or(-1, i32::from))
+pub(crate) fn nav_area(_: &mut HostState, world: &mut World, name: &str) -> i32 {
+    query(world, -1, |nav| nav.area_id(name).map_or(-1, i32::from))
 }
 
-pub(crate) unsafe extern "C" fn nav_set_area_cost(
-    host: *mut c_void,
+pub(crate) fn nav_set_area_cost(
+    _: &mut HostState,
+    world: &mut World,
     agent: i32,
     area: i32,
     cost: f32,
@@ -251,81 +212,75 @@ pub(crate) unsafe extern "C" fn nav_set_area_cost(
     if cost.is_nan() {
         return ACKEE_ERROR;
     }
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let Some(nav) = world.resource_mut::<NavWorld>() else {
-            return ACKEE_ERROR;
-        };
-        let (Some(agent), Ok(area)) = (agent_of(nav, agent), u8::try_from(area)) else {
-            return ACKEE_ERROR;
-        };
-        if area as usize >= ackee_nav::MAX_AREAS || area == ackee_nav::AREA_NULL {
-            return ACKEE_ERROR;
-        }
-        let filter = &mut nav.filters[agent];
-        if cost < 0.0 {
-            filter.excluded_areas |= 1u64 << area;
-        } else {
-            filter.excluded_areas &= !(1u64 << area);
-            filter.area_cost[area as usize] = cost.clamp(0.001, 1.0e6);
-        }
-        ACKEE_OK
-    })
+    let Some(nav) = world.resource_mut::<NavWorld>() else {
+        return ACKEE_ERROR;
+    };
+    let (Some(agent), Ok(area)) = (agent_of(nav, agent), u8::try_from(area)) else {
+        return ACKEE_ERROR;
+    };
+    if area as usize >= ackee_nav::MAX_AREAS || area == ackee_nav::AREA_NULL {
+        return ACKEE_ERROR;
+    }
+    let filter = &mut nav.filters[agent];
+    if cost < 0.0 {
+        filter.excluded_areas |= 1u64 << area;
+    } else {
+        filter.excluded_areas &= !(1u64 << area);
+        filter.area_cost[area as usize] = cost.clamp(0.001, 1.0e6);
+    }
+    ACKEE_OK
 }
 
-pub(crate) unsafe extern "C" fn nav_set_link_enabled(
-    host: *mut c_void,
+pub(crate) fn nav_set_link_enabled(
+    _: &mut HostState,
+    world: &mut World,
     link: AckeeEntity,
     enabled: bool,
 ) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let id = crate::from_abi_entity(link).to_bits();
-        let known = world
-            .resource_mut::<NavWorld>()
-            .is_some_and(|nav| nav.set_link_enabled(id, enabled));
-        if known { ACKEE_OK } else { ACKEE_ERROR }
-    })
+    let id = crate::from_abi_entity(link).to_bits();
+    let known = world
+        .resource_mut::<NavWorld>()
+        .is_some_and(|nav| nav.set_link_enabled(id, enabled));
+    if known { ACKEE_OK } else { ACKEE_ERROR }
 }
 
-pub(crate) unsafe extern "C" fn nav_rebuild(
-    host: *mut c_void,
-    min: *const AckeeVec3,
-    max: *const AckeeVec3,
+pub(crate) fn nav_rebuild(
+    _: &mut HostState,
+    world: &mut World,
+    min: AckeeVec3,
+    max: AckeeVec3,
 ) -> AckeeStatus {
     let (Some(min), Some(max)) = (vec3(min), vec3(max)) else {
         return ACKEE_ERROR;
     };
-    with_host(host, ACKEE_ERROR, |_, world| {
-        match world.resource_mut::<NavWorld>() {
-            Some(nav) => {
-                nav.request_rebuild(min, max);
-                ACKEE_OK
-            }
-            None => ACKEE_ERROR,
+    match world.resource_mut::<NavWorld>() {
+        Some(nav) => {
+            nav.request_rebuild(min, max);
+            ACKEE_OK
         }
-    })
+        None => ACKEE_ERROR,
+    }
 }
 
-pub(crate) unsafe extern "C" fn nav_version(host: *mut c_void) -> u64 {
-    query(host, 0, |nav| nav.version)
+pub(crate) fn nav_version(_: &mut HostState, world: &mut World) -> u64 {
+    query(world, 0, |nav| nav.version)
 }
 
-pub(crate) unsafe extern "C" fn nav_path_stale(
-    host: *mut c_void,
+pub(crate) fn nav_path_stale(
+    _: &mut HostState,
+    world: &mut World,
     agent: i32,
-    points: *const AckeeNavPoint,
-    count: u32,
+    points: &[AckeeNavPoint],
     version: u64,
 ) -> bool {
-    if points.is_null() || count == 0 {
+    if points.is_empty() {
         return false;
     }
-    // SAFETY: the caller passes `count` readable points.
-    let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
     let positions: Vec<Vec3> = points
         .iter()
         .map(|p| Vec3::new(p.position.x, p.position.y, p.position.z))
         .collect();
-    query(host, false, |nav| {
+    query(world, false, |nav| {
         agent_of(nav, agent).is_some_and(|a| nav.path_stale(a, &positions, version))
     })
 }

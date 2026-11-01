@@ -20,6 +20,7 @@
     reason = "loads game modules and calls them through the C ABI"
 )]
 
+mod abi_table;
 mod api;
 mod api_action;
 mod api_agents;

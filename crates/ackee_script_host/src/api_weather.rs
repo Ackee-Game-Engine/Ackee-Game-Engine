@@ -11,28 +11,25 @@
 //! None of these reads the renderer. The weather is simulation, so a `--simulate` run raises
 //! the same events and hears the same loops a windowed one does.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::Out;
 
 use ackee_ecs::World;
 use ackee_script_api::*;
 
-use crate::api::with_host;
-use crate::api_gameplay::text;
 use crate::{ScriptHost, WeatherApi, WeatherField, WeatherValues};
 
 /// Runs `f` with the weather API the engine installed, or answers `default` without one.
 pub(crate) fn with_weather<T>(
-    host: *mut c_void,
+    state: &mut HostState,
+    world: &mut World,
     default: T,
     f: impl FnOnce(&dyn WeatherApi, &mut World) -> T,
 ) -> T {
-    with_host(host, None, |state, world| {
-        // SAFETY: the host outlives the callbacks it runs (see `HostState::script_host`), and
-        // the weather API is only read here.
-        let api = unsafe { state.script_host.as_ref() }.and_then(ScriptHost::weather_api)?;
-        Some(f(api, world))
-    })
-    .unwrap_or(default)
+    match state.script_host().and_then(ScriptHost::weather_api) {
+        Some(api) => f(api, world),
+        None => default,
+    }
 }
 
 /// The ABI struct a set of values makes.
@@ -105,132 +102,123 @@ fn from_abi(weather: &AckeeWeather) -> Option<WeatherValues> {
     finite.then_some(values)
 }
 
-pub(crate) unsafe extern "C" fn weather_get(host: *mut c_void, out: *mut AckeeWeather) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    let Some(values) = with_weather(host, None, |api, world| api.weather(world)) else {
+pub(crate) fn weather_get(
+    state: &mut HostState,
+    world: &mut World,
+    out: Out<'_, AckeeWeather>,
+) -> bool {
+    let Some(values) = with_weather(state, world, None, |api, world| api.weather(world)) else {
         return false;
     };
-    // SAFETY: the module guarantees a non-null output is writable.
-    unsafe { out.write(to_abi(&values)) };
+    out.write(to_abi(&values));
     true
 }
 
-pub(crate) unsafe extern "C" fn weather_set(
-    host: *mut c_void,
-    targets: *const AckeeWeather,
+pub(crate) fn weather_set(
+    state: &mut HostState,
+    world: &mut World,
+    targets: AckeeWeather,
     seconds: f32,
 ) -> bool {
-    if targets.is_null() || !seconds.is_finite() {
+    if !seconds.is_finite() {
         return false;
     }
-    // SAFETY: the module guarantees a non-null input is readable.
-    let targets = unsafe { *targets };
     let Some(targets) = from_abi(&targets) else {
         return false;
     };
-    with_weather(host, false, |api, world| {
+    with_weather(state, world, false, |api, world| {
         api.set_weather(world, &targets, seconds)
     })
 }
 
-pub(crate) unsafe extern "C" fn weather_set_preset(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
+pub(crate) fn weather_set_preset(
+    state: &mut HostState,
+    world: &mut World,
+    name: &str,
     seconds: f32,
 ) -> bool {
-    // SAFETY: the module passes a valid string.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return false;
-    };
-    with_weather(host, false, |api, world| {
+    with_weather(state, world, false, |api, world| {
         api.set_preset(world, name, seconds)
     })
 }
 
-pub(crate) unsafe extern "C" fn time_of_day_get(host: *mut c_void) -> f32 {
-    with_weather(host, 0.0, |api, world| {
+pub(crate) fn time_of_day_get(state: &mut HostState, world: &mut World) -> f32 {
+    with_weather(state, world, 0.0, |api, world| {
         api.weather(world).map_or(0.0, |w| w.time_of_day)
     })
 }
 
-pub(crate) unsafe extern "C" fn time_of_day_set(host: *mut c_void, hours: f32) -> bool {
+pub(crate) fn time_of_day_set(state: &mut HostState, world: &mut World, hours: f32) -> bool {
     if !hours.is_finite() {
         return false;
     }
-    with_weather(host, false, |api, world| api.set_time_of_day(world, hours))
+    with_weather(state, world, false, |api, world| {
+        api.set_time_of_day(world, hours)
+    })
 }
 
-pub(crate) unsafe extern "C" fn sun_direction(host: *mut c_void, out: *mut AckeeVec3) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    let Some([x, y, z]) = with_weather(host, None, |api, world| api.sun_direction(world)) else {
+pub(crate) fn sun_direction(
+    state: &mut HostState,
+    world: &mut World,
+    out: Out<'_, AckeeVec3>,
+) -> bool {
+    let Some([x, y, z]) = with_weather(state, world, None, |api, world| api.sun_direction(world))
+    else {
         return false;
     };
-    // SAFETY: the module guarantees a non-null output is writable.
-    unsafe { out.write(AckeeVec3 { x, y, z }) };
+    out.write(AckeeVec3 { x, y, z });
     true
 }
 
-pub(crate) unsafe extern "C" fn weather_event_count(host: *mut c_void) -> u32 {
-    with_weather(host, 0, |api, world| {
+pub(crate) fn weather_event_count(state: &mut HostState, world: &mut World) -> u32 {
+    with_weather(state, world, 0, |api, world| {
         u32::try_from(api.weather_events(world).len()).unwrap_or(u32::MAX)
     })
 }
 
-pub(crate) unsafe extern "C" fn weather_event(
-    host: *mut c_void,
+pub(crate) fn weather_event(
+    state: &mut HostState,
+    world: &mut World,
     index: u32,
-    out: *mut AckeeWeatherEvent,
+    out: Out<'_, AckeeWeatherEvent>,
 ) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    let event = with_weather(host, None, |api, world| {
+    let event = with_weather(state, world, None, |api, world| {
         api.weather_events(world).get(index as usize).copied()
     });
     let Some(event) = event else {
         return false;
     };
     let [x, y, z] = event.position;
-    // SAFETY: the module guarantees a non-null output is writable.
-    unsafe {
-        out.write(AckeeWeatherEvent {
-            kind: event.kind,
-            position: AckeeVec3 { x, y, z },
-            distance: event.distance,
-            tick: event.tick,
-        })
-    };
+    out.write(AckeeWeatherEvent {
+        kind: event.kind,
+        position: AckeeVec3 { x, y, z },
+        distance: event.distance,
+        tick: event.tick,
+    });
     true
 }
 
-pub(crate) unsafe extern "C" fn sound_play_loop(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
+pub(crate) fn sound_play_loop(
+    state: &mut HostState,
+    world: &mut World,
+    path: &str,
     volume: f32,
 ) -> u32 {
-    // SAFETY: the module passes a valid string.
-    let Some(path) = (unsafe { text(path, length) }) else {
-        return 0;
-    };
-    with_weather(host, 0, |api, world| api.play_loop(world, path, volume))
+    with_weather(state, world, 0, |api, world| {
+        api.play_loop(world, path, volume)
+    })
 }
 
-pub(crate) unsafe extern "C" fn sound_set_volume(host: *mut c_void, handle: u32, volume: f32) {
-    with_weather(host, (), |api, world| {
+pub(crate) fn sound_set_volume(state: &mut HostState, world: &mut World, handle: u32, volume: f32) {
+    with_weather(state, world, (), |api, world| {
         api.set_loop_volume(world, handle, volume)
-    });
+    })
 }
 
-pub(crate) unsafe extern "C" fn sound_stop(host: *mut c_void, handle: u32, fade_seconds: f32) {
-    with_weather(host, (), |api, world| {
+pub(crate) fn sound_stop(state: &mut HostState, world: &mut World, handle: u32, fade_seconds: f32) {
+    with_weather(state, world, (), |api, world| {
         api.stop_loop(world, handle, fade_seconds)
-    });
+    })
 }
 
 /// The enum a graph's weather-field pin is compiled against.
@@ -252,10 +240,12 @@ pub(crate) fn weather_field_enum() -> std::sync::Arc<ackee_reflect::EnumDesc> {
 
 // ----- ABI 1.49 (Phase 53): the drops on the lens ----------------------------------------------
 
-pub(crate) unsafe extern "C" fn weather_lens_drops_set(host: *mut c_void, enabled: bool) {
-    with_weather(host, (), |api, world| api.set_lens_drops(world, enabled));
+pub(crate) fn weather_lens_drops_set(state: &mut HostState, world: &mut World, enabled: bool) {
+    with_weather(state, world, (), |api, world| {
+        api.set_lens_drops(world, enabled)
+    })
 }
 
-pub(crate) unsafe extern "C" fn weather_lens_drops_get(host: *mut c_void) -> bool {
-    with_weather(host, false, |api, world| api.lens_drops(world))
+pub(crate) fn weather_lens_drops_get(state: &mut HostState, world: &mut World) -> bool {
+    with_weather(state, world, false, |api, world| api.lens_drops(world))
 }

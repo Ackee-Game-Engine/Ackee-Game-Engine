@@ -153,6 +153,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_abi_core"
+version = "0.1.0"
+dependencies = [
+ "ackee_script_api",
+]
+
+[[package]]
 name = "ackee_anim"
 version = "0.1.0"
 dependencies = [
@@ -803,6 +810,7 @@ version = "0.1.0"
 dependencies = [
  "ackee",
  "ackee_2d",
+ "ackee_abi_core",
  "ackee_asset",
  "ackee_audio",
  "ackee_core",

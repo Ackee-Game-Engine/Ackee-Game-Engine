@@ -35,8 +35,8 @@
 //! from its entity through the host, and when its entity is despawned (at once through the
 //! host, else at the next drain).
 
+use crate::api::HostState;
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -44,8 +44,6 @@ use ackee_ecs::{ComponentId, Entity, ObserverFn, ObserverId, RequireFn, Trigger,
 use ackee_reflect::{PropertyValue, TypeDesc};
 use ackee_script_api::*;
 
-use crate::api::with_host;
-use crate::api_gameplay::text;
 use crate::slot::ScriptType;
 use crate::{ScriptHost, from_abi_entity};
 
@@ -526,64 +524,39 @@ impl ScriptHost {
 
 /// The host running the callback, with the world.
 fn with_reactivity<T>(
-    host: *mut c_void,
+    state: &mut HostState,
+    world: &mut World,
     default: T,
     f: impl FnOnce(&ScriptHost, &mut World) -> T,
 ) -> T {
-    with_host(host, None, |state, world| {
-        // SAFETY: the host outlives the callbacks it runs (see `HostState::script_host`).
-        let script_host = unsafe { state.script_host.as_ref() }?;
-        Some(f(script_host, world))
-    })
-    .unwrap_or(default)
+    match state.script_host() {
+        Some(script_host) => f(script_host, world),
+        None => default,
+    }
 }
 
-pub(crate) unsafe extern "C" fn component_require(
-    host: *mut c_void,
-    component: *const c_char,
-    component_length: usize,
-    required: *const c_char,
-    required_length: usize,
+pub(crate) fn component_require(
+    state: &mut HostState,
+    world: &mut World,
+    component: &str,
+    required: &str,
 ) -> bool {
-    // SAFETY: the module passes valid strings.
-    let names = unsafe {
-        (
-            text(component, component_length),
-            text(required, required_length),
-        )
-    };
-    let (Some(component), Some(required)) = names else {
-        return false;
-    };
-    with_reactivity(host, false, |script_host, world| {
+    with_reactivity(state, world, false, |script_host, world| {
         script_host.require_component(world, component, required)
     })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe extern "C" fn observer_add(
-    host: *mut c_void,
+pub(crate) fn observer_add(
+    state: &mut HostState,
+    world: &mut World,
     observer: AckeeEntity,
-    component: *const c_char,
-    component_length: usize,
-    function: *const c_char,
-    function_length: usize,
+    component: &str,
+    function: &str,
     kind: u32,
-    subject: *const c_char,
-    subject_length: usize,
+    subject: &str,
 ) -> u32 {
-    // SAFETY: the module passes valid strings.
-    let names = unsafe {
-        (
-            text(component, component_length),
-            text(function, function_length),
-            text(subject, subject_length),
-        )
-    };
-    let (Some(component), Some(function), Some(subject)) = names else {
-        return 0;
-    };
-    with_reactivity(host, 0, |script_host, world| {
+    with_reactivity(state, world, 0, |script_host, world| {
         script_host
             .add_observer(
                 world,
@@ -597,25 +570,17 @@ pub(crate) unsafe extern "C" fn observer_add(
     })
 }
 
-pub(crate) unsafe extern "C" fn observer_remove(host: *mut c_void, id: u32) -> bool {
-    with_host(host, false, |_, world| {
-        ScriptHost::remove_observer(world, id)
-    })
+pub(crate) fn observer_remove(_: &mut HostState, world: &mut World, id: u32) -> bool {
+    ScriptHost::remove_observer(world, id)
 }
 
-pub(crate) unsafe extern "C" fn event_trigger(
-    host: *mut c_void,
+pub(crate) fn event_trigger(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    event: *const c_char,
-    event_length: usize,
+    event: &str,
 ) -> bool {
-    // SAFETY: the module passes a valid string.
-    let Some(event) = (unsafe { text(event, event_length) }) else {
-        return false;
-    };
-    with_host(host, false, |_, world| {
-        ScriptHost::trigger_event(world, from_abi_entity(entity), event)
-    })
+    ScriptHost::trigger_event(world, from_abi_entity(entity), event)
 }
 
 /// A requirement a module's component declared in its extension table (ABI 1.49).

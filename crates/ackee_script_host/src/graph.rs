@@ -1032,8 +1032,8 @@ impl<'a> GraphHost<'a> {
         // SAFETY: `host` is a live callback host pointer and the name is valid for the call.
         unsafe {
             (
-                crate::api_gameplay::action_pressed(self.host, ptr, len),
-                crate::api_gameplay::action_down(self.host, ptr, len),
+                (crate::api::HOST_API.action_pressed)(self.host, ptr, len),
+                (crate::api::HOST_API.action_down)(self.host, ptr, len),
             )
         }
     }
@@ -1236,19 +1236,24 @@ impl vm::Host for GraphHost<'_> {
 
     fn has_authority(&mut self, target: u64) -> bool {
         // SAFETY: `host` is a live callback host pointer.
-        unsafe { crate::api_net::net_has_authority(self.host, to_abi_entity(self.target(target))) }
+        unsafe {
+            (crate::api::HOST_API.net_has_authority)(self.host, to_abi_entity(self.target(target)))
+        }
     }
 
     fn is_locally_controlled(&mut self, target: u64) -> bool {
         // SAFETY: as above.
         unsafe {
-            crate::api_net::net_is_locally_controlled(self.host, to_abi_entity(self.target(target)))
+            (crate::api::HOST_API.net_is_locally_controlled)(
+                self.host,
+                to_abi_entity(self.target(target)),
+            )
         }
     }
 
     fn is_server(&mut self) -> bool {
         // SAFETY: as above.
-        unsafe { crate::api_net::net_is_server(self.host) }
+        unsafe { (crate::api::HOST_API.net_is_server)(self.host) }
     }
 
     fn call_rpc(

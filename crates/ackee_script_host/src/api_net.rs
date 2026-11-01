@@ -4,15 +4,15 @@
 //! Everything reads the world: the `NetRole` resource (standalone when there is none), the
 //! `LocalClient` resource a joined client has, and entities' `Replicated` components.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::OptOut;
 
 use ackee_ecs::{Entity, World};
 use ackee_net::{LocalClient, NetRole, Owner, PeerId, Replicated, SpawnOwner};
 use ackee_scene::{PrefabRequest, Transform};
 use ackee_script_api::*;
 
-use crate::api::with_host;
-use crate::api_gameplay::{requests, text, vec3};
+use crate::api_gameplay::requests;
 use crate::{from_abi_entity, to_abi_entity};
 
 fn role(world: &World) -> NetRole {
@@ -65,103 +65,83 @@ pub(crate) fn is_locally_controlled(world: &World, entity: Entity) -> bool {
     }
 }
 
-pub(crate) unsafe extern "C" fn net_mode(host: *mut c_void) -> u32 {
-    with_host(host, ACKEE_NET_STANDALONE, |_, world| {
-        mode_constant(role(world))
-    })
+pub(crate) fn net_mode(_: &mut HostState, world: &mut World) -> u32 {
+    mode_constant(role(world))
 }
 
-pub(crate) unsafe extern "C" fn net_is_server(host: *mut c_void) -> bool {
-    with_host(host, false, |_, world| role(world).is_server())
+pub(crate) fn net_is_server(_: &mut HostState, world: &mut World) -> bool {
+    role(world).is_server()
 }
 
-pub(crate) unsafe extern "C" fn net_local_client(host: *mut c_void) -> u32 {
-    with_host(host, ACKEE_NET_SERVER, |_, world| {
-        local_client(world).map_or(ACKEE_NET_SERVER, |me| owner_id(Owner::Client(me)))
-    })
+pub(crate) fn net_local_client(_: &mut HostState, world: &mut World) -> u32 {
+    local_client(world).map_or(ACKEE_NET_SERVER, |me| owner_id(Owner::Client(me)))
 }
 
-pub(crate) unsafe extern "C" fn net_has_authority(host: *mut c_void, entity: AckeeEntity) -> bool {
-    with_host(host, false, |_, world| {
-        world.is_alive(from_abi_entity(entity)) && role(world).has_authority()
-    })
+pub(crate) fn net_has_authority(_: &mut HostState, world: &mut World, entity: AckeeEntity) -> bool {
+    world.is_alive(from_abi_entity(entity)) && role(world).has_authority()
 }
 
-pub(crate) unsafe extern "C" fn net_is_locally_controlled(
-    host: *mut c_void,
+pub(crate) fn net_is_locally_controlled(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
 ) -> bool {
-    with_host(host, false, |_, world| {
-        is_locally_controlled(world, from_abi_entity(entity))
-    })
+    is_locally_controlled(world, from_abi_entity(entity))
 }
 
-pub(crate) unsafe extern "C" fn net_owner(host: *mut c_void, entity: AckeeEntity) -> u32 {
-    with_host(host, ACKEE_NET_NO_OWNER, |_, world| {
-        world
-            .get::<Replicated>(from_abi_entity(entity))
-            .map_or(ACKEE_NET_NO_OWNER, |r| owner_id(r.owner))
-    })
+pub(crate) fn net_owner(_: &mut HostState, world: &mut World, entity: AckeeEntity) -> u32 {
+    world
+        .get::<Replicated>(from_abi_entity(entity))
+        .map_or(ACKEE_NET_NO_OWNER, |r| owner_id(r.owner))
 }
 
-pub(crate) unsafe extern "C" fn net_set_owner(
-    host: *mut c_void,
+pub(crate) fn net_set_owner(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     owner: u32,
 ) -> AckeeStatus {
     if owner == ACKEE_NET_NO_OWNER {
         return ACKEE_ERROR;
     }
-    with_host(host, ACKEE_ERROR, |_, world| {
-        if !role(world).has_authority() {
-            ackee_core::log::warn!(target: "script", "net_set_owner: only the server gives entities away");
-            return ACKEE_ERROR;
+    if !role(world).has_authority() {
+        ackee_core::log::warn!(target: "script", "net_set_owner: only the server gives entities away");
+        return ACKEE_ERROR;
+    }
+    match world.get_mut::<Replicated>(from_abi_entity(entity)) {
+        Some(replicated) => {
+            replicated.owner = owner_from_id(owner);
+            ACKEE_OK
         }
-        match world.get_mut::<Replicated>(from_abi_entity(entity)) {
-            Some(replicated) => {
-                replicated.owner = owner_from_id(owner);
-                ACKEE_OK
-            }
-            None => ACKEE_ERROR,
-        }
-    })
+        None => ACKEE_ERROR,
+    }
 }
 
-pub(crate) unsafe extern "C" fn net_spawn(
-    host: *mut c_void,
-    prefab: *const c_char,
-    prefab_length: usize,
-    position: *const AckeeVec3,
+pub(crate) fn net_spawn(
+    _: &mut HostState,
+    world: &mut World,
+    path: &str,
+    position: Option<AckeeVec3>,
     owner: u32,
-    out: *mut AckeeEntity,
+    out: OptOut<'_, AckeeEntity>,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string and null or a readable vector.
-    let (Some(path), position) = (unsafe { text(prefab, prefab_length) }, unsafe {
-        vec3(position)
-    }) else {
-        return ACKEE_ERROR;
-    };
     if path.is_empty() || owner == ACKEE_NET_NO_OWNER {
         return ACKEE_ERROR;
     }
-    with_host(host, ACKEE_ERROR, |_, world| {
-        if !role(world).has_authority() {
-            ackee_core::log::warn!(target: "script", "net_spawn: only the server spawns networked entities");
-            return ACKEE_ERROR;
-        }
-        let transform = Transform::from_translation(position.unwrap_or_default());
-        let entity = world.spawn_bundle((transform, SpawnOwner(owner_from_id(owner))));
-        requests(world).prefabs.push(PrefabRequest {
-            entity,
-            path: path.to_owned(),
-            transform,
-        });
-        if !out.is_null() {
-            // SAFETY: `out` is writable (module contract).
-            unsafe { out.write(to_abi_entity(entity)) };
-        }
-        ACKEE_OK
-    })
+    if !role(world).has_authority() {
+        ackee_core::log::warn!(target: "script", "net_spawn: only the server spawns networked entities");
+        return ACKEE_ERROR;
+    }
+    let position = position.map(crate::api_gameplay::vec3_of);
+    let transform = Transform::from_translation(position.unwrap_or_default());
+    let entity = world.spawn_bundle((transform, SpawnOwner(owner_from_id(owner))));
+    requests(world).prefabs.push(PrefabRequest {
+        entity,
+        path: path.to_owned(),
+        transform,
+    });
+    out.set(to_abi_entity(entity));
+    ACKEE_OK
 }
 
 // ----- ABI 1.49 (Phase 61): host migration switched from gameplay ----------------------------
@@ -180,23 +160,21 @@ pub(crate) fn store_host_migration(world: &mut World, on: bool) {
     }
 }
 
-pub(crate) unsafe extern "C" fn net_set_host_migration(host: *mut c_void, on: bool) -> bool {
-    with_host(host, false, |state, world| {
-        // SAFETY: the host outlives the callbacks it runs (see `HostState::script_host`).
-        match unsafe { state.script_host.as_ref() }.and_then(crate::ScriptHost::connection_api) {
-            Some(api) => api.set_host_migration(world, on),
-            None => {
-                store_host_migration(world, on);
-                false
-            }
+pub(crate) fn net_set_host_migration(state: &mut HostState, world: &mut World, on: bool) -> bool {
+    match state
+        .script_host()
+        .and_then(crate::ScriptHost::connection_api)
+    {
+        Some(api) => api.set_host_migration(world, on),
+        None => {
+            store_host_migration(world, on);
+            false
         }
-    })
+    }
 }
 
-pub(crate) unsafe extern "C" fn net_host_migration(host: *mut c_void) -> bool {
-    crate::api::with_host_parallel_safe(host, false, |_, world| {
-        world
-            .resource::<ackee_net::NetConfig>()
-            .is_some_and(|config| config.host_migration)
-    })
+pub(crate) fn net_host_migration(_: &mut HostState, world: &mut World) -> bool {
+    world
+        .resource::<ackee_net::NetConfig>()
+        .is_some_and(|config| config.host_migration)
 }

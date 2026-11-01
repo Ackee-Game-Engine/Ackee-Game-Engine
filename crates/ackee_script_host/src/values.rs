@@ -1,5 +1,6 @@
 //! Converting between `AckeeValue` and reflected values.
 
+use ackee_abi_core::Value;
 use ackee_reflect::{PropertyValue, TypeDesc};
 use ackee_script_api::*;
 
@@ -57,6 +58,32 @@ pub(crate) unsafe fn from_abi_value(value: &AckeeValue, ty: &TypeDesc) -> Option
             }
         })
     }
+}
+
+/// A module's value, read by its tag ([`ackee_abi_core::Value`]), as a reflected value of type
+/// `ty`: [`from_abi_value`] without the raw read. `None` if the tag is not `ty`'s.
+pub(crate) fn property_of(value: Value<'_>, ty: &TypeDesc) -> Option<PropertyValue> {
+    Some(match (value, ty) {
+        (Value::Bool(v), TypeDesc::Bool) => PropertyValue::Bool(v),
+        (Value::I32(v), TypeDesc::I32) => PropertyValue::I32(v),
+        (Value::I64(v), TypeDesc::I64) => PropertyValue::I64(v),
+        (Value::U32(v), TypeDesc::U32) => PropertyValue::U32(v),
+        (Value::U64(v), TypeDesc::U64) => PropertyValue::U64(v),
+        (Value::F32(v), TypeDesc::F32) => PropertyValue::F32(v),
+        (Value::F64(v), TypeDesc::F64) => PropertyValue::F64(v),
+        (Value::Vec2(v), TypeDesc::Vec2) => PropertyValue::Vec2(v),
+        (Value::Vec3(v), TypeDesc::Vec3) => PropertyValue::Vec3(v),
+        (Value::Vec4(v), TypeDesc::Vec4) => PropertyValue::Vec4(v),
+        (Value::Quat(v), TypeDesc::Quat) => PropertyValue::Quat(v),
+        (Value::Color(v), TypeDesc::Color) => PropertyValue::Color(v),
+        (Value::Entity(e), TypeDesc::Entity) => {
+            PropertyValue::Entity((u64::from(e.generation) << 32) | u64::from(e.index))
+        }
+        (Value::Enum(v), TypeDesc::Enum(_)) => PropertyValue::Enum(v),
+        (Value::String(s), TypeDesc::String) => PropertyValue::String(s.to_owned()),
+        (Value::Asset(s), TypeDesc::Asset) => PropertyValue::Asset(s.to_owned()),
+        _ => return None,
+    })
 }
 
 /// The ABI form of a value. Strings borrow from `value`. `None` for values that can't be

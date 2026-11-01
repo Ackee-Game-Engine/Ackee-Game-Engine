@@ -6,15 +6,14 @@
 //! [`ackee_terrain::TerrainQuery`], which splits cells the way physics does, so heights match
 //! the colliders).
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::{OptOut, TextOut};
 
 use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
 use ackee_scene::hierarchy::world_transform;
 use ackee_script_api::*;
 use ackee_terrain::{Terrain, TerrainQuery, TerrainStream};
-
-use crate::api::with_host;
 
 /// The ground under a world point.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,70 +65,51 @@ pub fn terrain_sample(world: &World, x: f32, z: f32) -> Option<TerrainSample> {
     best
 }
 
-pub(crate) unsafe extern "C" fn terrain_height_at(
-    host: *mut c_void,
+pub(crate) fn terrain_height_at(
+    _: &mut HostState,
+    world: &mut World,
     x: f32,
     z: f32,
-    out: *mut f32,
+    out: OptOut<'_, f32>,
 ) -> bool {
-    with_host(host, false, |_, world| {
-        let Some(sample) = terrain_sample(world, x, z) else {
-            return false;
-        };
-        if !out.is_null() {
-            // SAFETY: the caller passes a writable float (checked for null above).
-            unsafe { *out = sample.height };
-        }
-        true
-    })
+    let Some(sample) = terrain_sample(world, x, z) else {
+        return false;
+    };
+    out.set(sample.height);
+    true
 }
 
-pub(crate) unsafe extern "C" fn terrain_normal_at(
-    host: *mut c_void,
+pub(crate) fn terrain_normal_at(
+    _: &mut HostState,
+    world: &mut World,
     x: f32,
     z: f32,
-    out: *mut AckeeVec3,
+    out: OptOut<'_, AckeeVec3>,
 ) -> bool {
-    with_host(host, false, |_, world| {
-        let Some(sample) = terrain_sample(world, x, z) else {
-            return false;
-        };
-        if !out.is_null() {
-            // SAFETY: the caller passes a writable vector (checked for null above).
-            unsafe {
-                *out = AckeeVec3 {
-                    x: sample.normal.x,
-                    y: sample.normal.y,
-                    z: sample.normal.z,
-                }
-            };
-        }
-        true
-    })
+    let Some(sample) = terrain_sample(world, x, z) else {
+        return false;
+    };
+    out.set(AckeeVec3 {
+        x: sample.normal.x,
+        y: sample.normal.y,
+        z: sample.normal.z,
+    });
+    true
 }
 
-pub(crate) unsafe extern "C" fn terrain_layer_at(
-    host: *mut c_void,
+pub(crate) fn terrain_layer_at(
+    _: &mut HostState,
+    world: &mut World,
     x: f32,
     z: f32,
-    out_name: *mut c_char,
-    capacity: usize,
-    out_name_length: *mut usize,
+    out_name: TextOut<'_>,
+    out_name_length: OptOut<'_, usize>,
 ) -> i32 {
-    with_host(host, -1, |_, world| {
-        let Some(sample) = terrain_sample(world, x, z) else {
-            return -1;
-        };
-        let name = sample.layer_name.as_bytes();
-        if !out_name.is_null() {
-            let count = name.len().min(capacity);
-            // SAFETY: the caller's buffer is writable for `capacity` bytes.
-            unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), out_name.cast::<u8>(), count) };
-        }
-        if !out_name_length.is_null() {
-            // SAFETY: the caller passes a writable length (checked for null above).
-            unsafe { *out_name_length = name.len() };
-        }
-        i32::try_from(sample.layer).unwrap_or(-1)
-    })
+    let Some(sample) = terrain_sample(world, x, z) else {
+        return -1;
+    };
+    let name = sample.layer_name.as_bytes();
+    out_name.put_bytes(name);
+    out_name_length.set(name.len());
+    i32::try_from(sample.layer).unwrap_or(-1)
 }

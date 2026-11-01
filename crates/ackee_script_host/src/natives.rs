@@ -357,24 +357,7 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
 /// The calls of the scripting ABI, in the order of the host's table (its version fields
 /// left out).
 pub(crate) fn abi_calls() -> Vec<&'static str> {
-    const SOURCE: &str = include_str!("api.rs");
-    let start = SOURCE
-        .find("HOST_API: AckeeApi = AckeeApi {")
-        .expect("the host's ABI table");
-    SOURCE[start..]
-        .lines()
-        .skip(1)
-        .take_while(|line| !line.starts_with("};"))
-        .filter_map(|line| {
-            let field = line.trim().split_once(':')?.0;
-            let plain = !field.is_empty()
-                && field
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-            plain.then_some(field)
-        })
-        .filter(|field| !matches!(*field, "abi_major" | "abi_minor" | "struct_size"))
-        .collect()
+    crate::abi_table::ABI_CALLS.to_vec()
 }
 
 /// How graphs reach every ABI call, in the table's order.

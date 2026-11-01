@@ -1,29 +1,29 @@
 //! ABI 1.6 engine functions: ragdoll control.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::{OptOut, Out};
+use ackee_ecs::World;
 
 use ackee_physics::{LayerMask, Physics};
 use ackee_ragdoll::{Ragdoll, RagdollMode};
 use ackee_scene::Transform;
 use ackee_script_api::*;
 
-use crate::api::{to_abi_transform, with_host};
-use crate::api_gameplay::{text, vec3};
+use crate::api::to_abi_transform;
+use crate::api_gameplay::vec3_of;
 use crate::api_physics::raycast_into;
 use crate::from_abi_entity;
 
 /// Runs an operation on the entity's ragdoll; `ACKEE_ERROR` without one.
 fn ragdoll_op(
-    host: *mut c_void,
+    world: &mut World,
     entity: AckeeEntity,
     op: impl FnOnce(&mut Ragdoll) -> bool,
 ) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let ok = world
-            .get_mut::<Ragdoll>(from_abi_entity(entity))
-            .is_some_and(op);
-        if ok { ACKEE_OK } else { ACKEE_ERROR }
-    })
+    let ok = world
+        .get_mut::<Ragdoll>(from_abi_entity(entity))
+        .is_some_and(op);
+    if ok { ACKEE_OK } else { ACKEE_ERROR }
 }
 
 fn mode_constant(mode: &RagdollMode) -> u32 {
@@ -35,16 +35,15 @@ fn mode_constant(mode: &RagdollMode) -> u32 {
     }
 }
 
-pub(crate) unsafe extern "C" fn ragdoll_set_mode(
-    host: *mut c_void,
+pub(crate) fn ragdoll_set_mode(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     mode: u32,
-    root_bone: *const c_char,
-    root_bone_length: usize,
+    root_bone: Option<&str>,
     blend_seconds: f32,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string (or null with length 0).
-    let root_bone = unsafe { text(root_bone, root_bone_length) }.unwrap_or("");
+    let root_bone = root_bone.unwrap_or("");
     let mode = match mode {
         ACKEE_RAGDOLL_KINEMATIC => RagdollMode::Kinematic,
         ACKEE_RAGDOLL_DYNAMIC => RagdollMode::Dynamic,
@@ -54,7 +53,7 @@ pub(crate) unsafe extern "C" fn ragdoll_set_mode(
         },
         _ => return ACKEE_ERROR,
     };
-    ragdoll_op(host, entity, |ragdoll| {
+    ragdoll_op(world, entity, |ragdoll| {
         if let RagdollMode::Partial { root_bone } = &mode
             && ragdoll.bone_index(root_bone).is_none()
         {
@@ -65,42 +64,35 @@ pub(crate) unsafe extern "C" fn ragdoll_set_mode(
     })
 }
 
-pub(crate) unsafe extern "C" fn ragdoll_get_state(
-    host: *mut c_void,
+pub(crate) fn ragdoll_get_state(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    out: *mut AckeeRagdollState,
+    out: Out<'_, AckeeRagdollState>,
 ) -> AckeeStatus {
-    if out.is_null() {
-        return ACKEE_ERROR;
-    }
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let Some(ragdoll) = world.get::<Ragdoll>(from_abi_entity(entity)) else {
-            return ACKEE_ERROR;
-        };
-        let state = AckeeRagdollState {
-            mode: mode_constant(ragdoll.mode()),
-            bone_count: u32::try_from(ragdoll.bone_names().count()).unwrap_or(u32::MAX),
-            blend: ragdoll.blend(),
-            getting_up: ragdoll.is_getting_up(),
-        };
-        // SAFETY: `out` is non-null and writable (module contract).
-        unsafe { out.write(state) };
-        ACKEE_OK
-    })
-}
-
-pub(crate) unsafe extern "C" fn ragdoll_apply_impulse(
-    host: *mut c_void,
-    entity: AckeeEntity,
-    bone: u32,
-    impulse: *const AckeeVec3,
-    point: *const AckeeVec3,
-) -> AckeeStatus {
-    // SAFETY: the module passes null or readable vectors.
-    let (Some(impulse), Some(point)) = (unsafe { vec3(impulse) }, unsafe { vec3(point) }) else {
+    let Some(ragdoll) = world.get::<Ragdoll>(from_abi_entity(entity)) else {
         return ACKEE_ERROR;
     };
-    ragdoll_op(host, entity, |ragdoll| {
+    let state = AckeeRagdollState {
+        mode: mode_constant(ragdoll.mode()),
+        bone_count: u32::try_from(ragdoll.bone_names().count()).unwrap_or(u32::MAX),
+        blend: ragdoll.blend(),
+        getting_up: ragdoll.is_getting_up(),
+    };
+    out.write(state);
+    ACKEE_OK
+}
+
+pub(crate) fn ragdoll_apply_impulse(
+    _: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    bone: u32,
+    impulse: AckeeVec3,
+    point: AckeeVec3,
+) -> AckeeStatus {
+    let (impulse, point) = (vec3_of(impulse), vec3_of(point));
+    ragdoll_op(world, entity, |ragdoll| {
         let bone = bone as usize;
         if bone >= ragdoll.bone_names().count() {
             return false;
@@ -110,8 +102,9 @@ pub(crate) unsafe extern "C" fn ragdoll_apply_impulse(
     })
 }
 
-pub(crate) unsafe extern "C" fn ragdoll_set_strength(
-    host: *mut c_void,
+pub(crate) fn ragdoll_set_strength(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     strength: f32,
     balance: f32,
@@ -119,113 +112,97 @@ pub(crate) unsafe extern "C" fn ragdoll_set_strength(
     if !strength.is_finite() || !balance.is_finite() {
         return ACKEE_ERROR;
     }
-    ragdoll_op(host, entity, |ragdoll| {
+    ragdoll_op(world, entity, |ragdoll| {
         ragdoll.strength = strength.clamp(0.0, 1.0);
         ragdoll.balance = balance.clamp(0.0, 1.0);
         true
     })
 }
 
-pub(crate) unsafe extern "C" fn ragdoll_get_bone_transform(
-    host: *mut c_void,
+pub(crate) fn ragdoll_get_bone_transform(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     bone: u32,
-    out: *mut AckeeTransform,
+    out: Out<'_, AckeeTransform>,
 ) -> AckeeStatus {
-    if out.is_null() {
-        return ACKEE_ERROR;
-    }
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let pose = world
-            .get::<Ragdoll>(from_abi_entity(entity))
-            .filter(|r| r.is_built())
-            .and_then(|r| r.bone_transform(bone as usize));
-        match pose {
-            Some((translation, rotation)) => {
-                let transform = Transform {
-                    translation,
-                    rotation,
-                    ..Default::default()
-                };
-                // SAFETY: `out` is non-null and writable (module contract).
-                unsafe { out.write(to_abi_transform(&transform)) };
-                ACKEE_OK
-            }
-            None => ACKEE_ERROR,
+    let pose = world
+        .get::<Ragdoll>(from_abi_entity(entity))
+        .filter(|r| r.is_built())
+        .and_then(|r| r.bone_transform(bone as usize));
+    match pose {
+        Some((translation, rotation)) => {
+            let transform = Transform {
+                translation,
+                rotation,
+                ..Default::default()
+            };
+            out.write(to_abi_transform(&transform));
+            ACKEE_OK
         }
-    })
+        None => ACKEE_ERROR,
+    }
 }
 
-pub(crate) unsafe extern "C" fn ragdoll_bone_index(
-    host: *mut c_void,
+pub(crate) fn ragdoll_bone_index(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    name: *const c_char,
-    length: usize,
+    name: &str,
 ) -> i32 {
-    // SAFETY: the module passes a valid string.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return -1;
-    };
-    with_host(host, -1, |_, world| {
-        world
-            .get::<Ragdoll>(from_abi_entity(entity))
-            .and_then(|r| r.bone_index(name))
-            .and_then(|i| i32::try_from(i).ok())
-            .unwrap_or(-1)
-    })
+    world
+        .get::<Ragdoll>(from_abi_entity(entity))
+        .and_then(|r| r.bone_index(name))
+        .and_then(|i| i32::try_from(i).ok())
+        .unwrap_or(-1)
 }
 
-pub(crate) unsafe extern "C" fn ragdoll_get_up(
-    host: *mut c_void,
+pub(crate) fn ragdoll_get_up(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     seconds: f32,
 ) -> AckeeStatus {
     if !seconds.is_finite() {
         return ACKEE_ERROR;
     }
-    ragdoll_op(host, entity, |ragdoll| {
+    ragdoll_op(world, entity, |ragdoll| {
         ragdoll.get_up(seconds);
         true
     })
 }
 
-pub(crate) unsafe extern "C" fn raycast_bone(
-    host: *mut c_void,
-    origin: *const AckeeVec3,
-    direction: *const AckeeVec3,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn raycast_bone(
+    _: &mut HostState,
+    world: &mut World,
+    origin: AckeeVec3,
+    direction: AckeeVec3,
     max_distance: f32,
     exclude: AckeeEntity,
     mask: u32,
-    out: *mut AckeeRayHit,
-    out_bone: *mut i32,
+    out: OptOut<'_, AckeeRayHit>,
+    out_bone: OptOut<'_, i32>,
 ) -> bool {
-    // SAFETY: the module passes null or readable vectors.
-    let (Some(origin), Some(direction)) = (unsafe { vec3(origin) }, unsafe { vec3(direction) })
-    else {
+    let origin = crate::api_gameplay::vec3_of(origin);
+    let direction = crate::api_gameplay::vec3_of(direction);
+    // The bone comes from the same query the hit does.
+    let bone = world.resource::<Physics>().and_then(|p| {
+        let exclude = (exclude.generation != 0).then(|| from_abi_entity(exclude));
+        p.raycast_layers(origin, direction, max_distance, exclude, LayerMask(mask))
+            .map(|hit| hit.bone)
+    });
+    let Some(bone) = bone else {
         return false;
     };
-    with_host(host, false, |_, world| {
-        // The bone comes from the same query the hit does.
-        let bone = world.resource::<Physics>().and_then(|p| {
-            let exclude = (exclude.generation != 0).then(|| from_abi_entity(exclude));
-            p.raycast_layers(origin, direction, max_distance, exclude, LayerMask(mask))
-                .map(|hit| hit.bone)
-        });
-        let Some(bone) = bone else {
-            return false;
-        };
-        if !out_bone.is_null() {
-            // SAFETY: `out_bone` is non-null and writable (module contract).
-            unsafe { out_bone.write(bone.map_or(-1, i32::from)) };
-        }
-        raycast_into(
-            world,
-            origin,
-            direction,
-            max_distance,
-            exclude,
-            LayerMask(mask),
-            out,
-        )
-    })
+    out_bone.set(bone.map_or(-1, i32::from));
+    raycast_into(
+        world,
+        origin,
+        direction,
+        max_distance,
+        exclude,
+        LayerMask(mask),
+        &out,
+    )
 }

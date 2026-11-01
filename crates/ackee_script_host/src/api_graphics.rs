@@ -6,7 +6,8 @@
 //! renderer keeps gaining them and a name costs no ABI; an unknown name reads 0 and writes
 //! false, so gameplay built against a later engine degrades instead of breaking.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::OptOut;
 
 use ackee_ecs::World;
 use ackee_platform::Input;
@@ -18,9 +19,6 @@ use ackee_scene::{
     QuitRequested, SavePeek,
 };
 use ackee_script_api::*;
-
-use crate::api::with_host;
-use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
@@ -560,212 +558,136 @@ fn scalability_with(
     Some(out)
 }
 
-pub(crate) unsafe extern "C" fn graphics_get(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-) -> f32 {
-    // SAFETY: the module passes a readable name of `length` bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return 0.0;
-    };
-    with_host(host, 0.0, |_, world| get(world, name))
+pub(crate) fn graphics_get(_: &mut HostState, world: &mut World, name: &str) -> f32 {
+    get(world, name)
 }
 
-pub(crate) unsafe extern "C" fn graphics_set(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-    value: f32,
-) -> bool {
-    // SAFETY: as above.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return false;
-    };
-    with_host(host, false, |_, world| set(world, name, value))
+pub(crate) fn graphics_set(_: &mut HostState, world: &mut World, name: &str, value: f32) -> bool {
+    set(world, name, value)
 }
 
-pub(crate) unsafe extern "C" fn resolution_get(host: *mut c_void, out: *mut AckeeVec2) {
-    let size = with_host(host, [0.0, 0.0], |_, world| {
-        world.resource::<Renderer>().map_or([0.0, 0.0], |r| {
-            let (width, height) = r.size();
-            [width as f32, height as f32]
-        })
+pub(crate) fn resolution_get(_: &mut HostState, world: &mut World, out: OptOut<'_, AckeeVec2>) {
+    let size = world.resource::<Renderer>().map_or([0.0, 0.0], |r| {
+        let (width, height) = r.size();
+        [width as f32, height as f32]
     });
-    if !out.is_null() {
-        // SAFETY: the module passes a writable `AckeeVec2`.
-        unsafe {
-            *out = AckeeVec2 {
-                x: size[0],
-                y: size[1],
-            }
-        };
-    }
+    out.set(AckeeVec2 {
+        x: size[0],
+        y: size[1],
+    });
 }
 
-pub(crate) unsafe extern "C" fn resolution_set(host: *mut c_void, width: u32, height: u32) -> bool {
+pub(crate) fn resolution_set(
+    _: &mut HostState,
+    world: &mut World,
+    width: u32,
+    height: u32,
+) -> bool {
     if width == 0 || height == 0 {
         return false;
     }
-    with_host(host, false, |_, world| {
-        // The runner owns the window; it picks the request up at the end of the frame. Without
-        // a renderer there is no window to ask, so the request would go nowhere.
-        if ackee_render::is_headless(world) {
-            return false;
-        }
-        world.insert_resource(PendingResolution(Some((width, height))));
-        true
-    })
-}
-
-pub(crate) unsafe extern "C" fn mouse_delta(host: *mut c_void, out: *mut AckeeVec2) {
-    let delta = with_host(host, [0.0, 0.0], |_, world| {
-        world.resource::<Input>().map_or([0.0, 0.0], |input| {
-            let motion = input.mouse_motion();
-            [motion.x, motion.y]
-        })
-    });
-    if !out.is_null() {
-        // SAFETY: the module passes a writable `AckeeVec2`.
-        unsafe {
-            *out = AckeeVec2 {
-                x: delta[0],
-                y: delta[1],
-            }
-        };
-    }
-}
-
-pub(crate) unsafe extern "C" fn mouse_capture(host: *mut c_void, captured: bool) {
-    with_host(host, (), |_, world| {
-        world.insert_resource(PendingMouseCapture(Some(captured)));
-    });
-}
-
-pub(crate) unsafe extern "C" fn save_peek(
-    host: *mut c_void,
-    slot: *const c_char,
-    slot_length: usize,
-    name: *const c_char,
-    name_length: usize,
-    out: *mut f64,
-) -> bool {
-    // SAFETY: the module passes readable strings of the given lengths.
-    let Some(slot) = (unsafe { text(slot, slot_length) }) else {
+    // The runner owns the window; it picks the request up at the end of the frame. Without a
+    // renderer there is no window to ask, so the request would go nowhere.
+    if ackee_render::is_headless(world) {
         return false;
-    };
-    // SAFETY: as above; an empty or missing name only asks whether the slot exists.
-    let name = unsafe { text(name, name_length) }.unwrap_or_default();
-    let found = with_host(host, None, |_, world| {
-        world
-            .resource::<SavePeek>()
-            .and_then(|peek| (peek.0)(slot, name))
+    }
+    world.insert_resource(PendingResolution(Some((width, height))));
+    true
+}
+
+pub(crate) fn mouse_delta(_: &mut HostState, world: &mut World, out: OptOut<'_, AckeeVec2>) {
+    let delta = world.resource::<Input>().map_or([0.0, 0.0], |input| {
+        let motion = input.mouse_motion();
+        [motion.x, motion.y]
     });
+    out.set(AckeeVec2 {
+        x: delta[0],
+        y: delta[1],
+    });
+}
+
+pub(crate) fn mouse_capture(_: &mut HostState, world: &mut World, captured: bool) {
+    world.insert_resource(PendingMouseCapture(Some(captured)));
+}
+
+pub(crate) fn save_peek(
+    _: &mut HostState,
+    world: &mut World,
+    slot: &str,
+    name: Option<&str>,
+    out: OptOut<'_, f64>,
+) -> bool {
+    let name = name.unwrap_or_default();
+    let found = world
+        .resource::<SavePeek>()
+        .and_then(|peek| (peek.0)(slot, name));
     match found {
         Some(value) => {
-            if !out.is_null() {
-                // SAFETY: the module passes null or a writable f64.
-                unsafe { *out = value };
-            }
+            out.set(value);
             true
         }
         None => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn quit(host: *mut c_void) {
-    with_host(host, (), |_, world| {
-        world.insert_resource(QuitRequested);
-    });
+pub(crate) fn quit(_: &mut HostState, world: &mut World) {
+    world.insert_resource(QuitRequested);
 }
 
 // ----- ABI 1.13: settings that outlive saves, and putting the scene back ---------------------
 
-pub(crate) unsafe extern "C" fn setting_get(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-    out: *mut f64,
+pub(crate) fn setting_get(
+    _: &mut HostState,
+    world: &mut World,
+    name: &str,
+    out: OptOut<'_, f64>,
 ) -> bool {
-    // SAFETY: the module passes a readable name of `length` bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return false;
-    };
-    let found = with_host(host, None, |_, world| {
-        world
-            .resource::<PlayerSettings>()
-            .and_then(|settings| settings.values.get(name).copied())
-    });
+    let found = world
+        .resource::<PlayerSettings>()
+        .and_then(|settings| settings.values.get(name).copied());
     match found {
         Some(value) => {
-            if !out.is_null() {
-                // SAFETY: the module passes null or a writable f64.
-                unsafe { *out = value };
-            }
+            out.set(value);
             true
         }
         None => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn setting_set(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-    value: f64,
-) {
-    // SAFETY: the module passes a readable name of `length` bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return;
+pub(crate) fn setting_set(_: &mut HostState, world: &mut World, name: &str, value: f64) {
+    if world.resource::<PlayerSettings>().is_none() {
+        world.insert_resource(PlayerSettings::default());
+    }
+    let settings = world
+        .resource_mut::<PlayerSettings>()
+        .expect("inserted above");
+    // Only a change is worth a write to disk: a game may well store all it has each time
+    // an options screen is left.
+    let changed = if value.is_nan() {
+        settings.values.remove(name).is_some()
+    } else {
+        settings.values.insert(name.to_owned(), value) != Some(value)
     };
-    with_host(host, (), |_, world| {
-        if world.resource::<PlayerSettings>().is_none() {
-            world.insert_resource(PlayerSettings::default());
-        }
-        let settings = world
-            .resource_mut::<PlayerSettings>()
-            .expect("inserted above");
-        // Only a change is worth a write to disk: a game may well store all it has each time
-        // an options screen is left.
-        let changed = if value.is_nan() {
-            settings.values.remove(name).is_some()
-        } else {
-            settings.values.insert(name.to_owned(), value) != Some(value)
-        };
-        settings.dirty |= changed;
-    });
+    settings.dirty |= changed;
 }
 
-pub(crate) unsafe extern "C" fn scene_reload(host: *mut c_void) {
-    with_host(host, (), |_, world| {
-        if let Some(requests) = world.resource_mut::<EngineRequests>() {
-            requests.reload = true;
-        }
-    });
+pub(crate) fn scene_reload(_: &mut HostState, world: &mut World) {
+    if let Some(requests) = world.resource_mut::<EngineRequests>() {
+        requests.reload = true;
+    }
 }
 
-pub(crate) unsafe extern "C" fn scene_load(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
-) -> AckeeStatus {
-    if path.is_null() || length == 0 {
+pub(crate) fn scene_load(_: &mut HostState, world: &mut World, path: &str) -> AckeeStatus {
+    if path.is_empty() {
         return ACKEE_ERROR;
     }
-    // SAFETY: the module passes a pointer valid for `length` bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(path.cast::<u8>(), length) };
-    let Ok(path) = std::str::from_utf8(bytes) else {
-        return ACKEE_ERROR;
-    };
-    with_host(host, ACKEE_ERROR, |_, world| {
-        match world.resource_mut::<EngineRequests>() {
-            Some(requests) => {
-                requests.load_scene = Some(path.to_owned());
-                ACKEE_OK
-            }
-            None => ACKEE_ERROR,
+    match world.resource_mut::<EngineRequests>() {
+        Some(requests) => {
+            requests.load_scene = Some(path.to_owned());
+            ACKEE_OK
         }
-    })
+        None => ACKEE_ERROR,
+    }
 }
 
 #[cfg(test)]

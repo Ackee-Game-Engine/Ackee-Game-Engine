@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_abi_core.workspace = true
 ackee_2d.workspace = true
 ackee_audio.workspace = true
 ackee_core.workspace = true

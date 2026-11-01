@@ -24,7 +24,8 @@ Write `assets/effects/fire.fx.ron`:
         update: [Gravity((0.0, 1.0, 0.0)), Drag(0.8)],
         render: [Size((0.45, 0.08)),
                  Color(start: (4.0, 1.6, 0.35, 0.9), end: (1.2, 0.2, 0.05, 0.0)),
-                 Additive(true)],
+                 Additive(true),
+                ],
     )],
 )
 ```

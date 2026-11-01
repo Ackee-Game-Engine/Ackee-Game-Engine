@@ -181,7 +181,7 @@ jobs:
           path: target/book
 
   miri:
-    name: Miri (unsafe code in ackee_core / ackee_ecs / ackee_reflect)
+    name: Miri (unsafe code in ackee_core / ackee_ecs / ackee_reflect / ackee_abi_core)
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: nightly
@@ -189,7 +189,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal --component miri
-      - run: cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect
+      - run: cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_abi_core
+      # The scripting ABI's shim core under the other borrow model too (Phase 68f).
+      - run: cargo miri test -p ackee_abi_core
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance -Zmiri-tree-borrows
+
+  unsafe-count:
+    name: Unsafe blocks against the baseline (Phase 68f)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: No crate gains unsafe blocks without an allow-list entry naming why
+        run: python3 scripts/count_unsafe.py
+      - name: The counts, for the log
+        if: always()
+        run: python3 scripts/count_unsafe.py --report
 
   rust-editions:
     name: Rust edition guard

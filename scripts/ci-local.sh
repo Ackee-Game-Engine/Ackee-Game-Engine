@@ -7,6 +7,8 @@
 # baseline. Steps:
 #   editions      Rust edition guard (and that it rejects an edition 2021 crate)
 #   notices       licenses/*-notices.txt match Cargo.lock (scripts/third_party_notices.py)
+#   unsafe        Phase 68f: no crate's count of `unsafe` blocks above its baseline without an
+#                 allow-list entry naming why (scripts/count_unsafe.py, scripts/unsafe-allow.toml)
 #   fmt           cargo fmt --check
 #   clippy        clippy on stable, the whole workspace
 #   clippy-msrv   clippy on Rust 1.96 (the engine's minimum), the whole workspace
@@ -23,8 +25,9 @@
 #                 or with --bless replaces it
 #   determinism  physics snapshot/restore and the deterministic world hash (debug and
 #                 release), and the player built with deterministic physics
-#   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect, then
-#                 Tree Borrows on ackee_core
+#   miri          Miri (strict provenance) on ackee_core, ackee_ecs, ackee_reflect and
+#                 ackee_abi_core (the scripting ABI's shim core, Phase 68f), then Tree Borrows
+#                 on ackee_core and ackee_abi_core
 #   book          mdBook build
 #   doc           rustdoc for the workspace with warnings as errors (broken intra-doc links)
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
@@ -66,7 +69,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss)
+all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss)
 steps=()
 for arg in "$@"; do
     case $arg in
@@ -109,6 +112,14 @@ step_notices() {
     local python=python3
     command -v python3 > /dev/null && python3 -c '' 2> /dev/null || python=python
     "$python" scripts/third_party_notices.py --check
+}
+
+# Phase 68f (ADR 0123): the scripting ABI's shims are generated, so a new call adds no `unsafe`
+# block; a crate whose count rises needs an entry in scripts/unsafe-allow.toml saying why.
+step_unsafe() {
+    local python=python3
+    command -v python3 > /dev/null && python3 -c '' 2> /dev/null || python=python
+    "$python" scripts/count_unsafe.py
 }
 
 step_fmt() {
@@ -486,11 +497,11 @@ step_dlss() {
 
 step_miri() {
     RUSTUP_TOOLCHAIN=nightly MIRIFLAGS=-Zmiri-strict-provenance \
-        cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect
+        cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_abi_core
     # The tracking allocator (Phase 47b, ADR 0085's amendment) under Miri's other model too:
     # each model refused a different part of the header it used to keep.
     RUSTUP_TOOLCHAIN=nightly MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" \
-        cargo miri test -p ackee_core
+        cargo miri test -p ackee_core -p ackee_abi_core
 }
 
 step_book() {

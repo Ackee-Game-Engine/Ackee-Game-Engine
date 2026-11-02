@@ -2512,3 +2512,299 @@ fn game_rules_nodes_do_what_the_sdks_calls_do() {
         assert_eq!(got, want, "RulesFinish: {name}");
     }
 }
+
+// ----- ABI 1.51: the mix desk (Phase 83) ------------------------------------------------------
+
+/// The ABI 1.51 mix desk nodes against the world `common::check_mix_desk` gives the probes: the
+/// same calls (bar the refused NaN volume, which a graph's pins cannot hold), the same answers,
+/// the same requests in the same order, and the same done by the engine with them.
+#[test]
+fn mix_desk_nodes_do_what_the_sdks_calls_do() {
+    let curve = common::mix_desk_curve();
+    let hum_pins = format!(
+        r#""path": "sounds/hum.ogg", "position": [0.0, 0.0, -4.0], "volume": 0.5, "min_distance": 1.0, "max_distance": 50.0, "rolloff": {}, "bus": 2, "looping": true"#,
+        16 + u32::from(curve)
+    );
+    let steps = vec![
+        Step::CallKeep(
+            "native.set_control_bus",
+            r#""name": "duck", "value": 0.5"#,
+            "Result",
+            "set",
+        ),
+        Step::CallKeep(
+            "native.set_control_bus",
+            r#""name": "swell", "value": 0.5"#,
+            "Result",
+            "set_wrong",
+        ),
+        Step::CallKeep(
+            "native.gate_control_bus",
+            r#""name": "swell", "on": true"#,
+            "Result",
+            "gated",
+        ),
+        Step::CallKeep(
+            "native.gate_control_bus",
+            r#""name": "duck", "on": true"#,
+            "Result",
+            "gate_wrong",
+        ),
+        Step::Read(
+            "native.control_bus_value",
+            r#""name": "duck""#,
+            "value",
+            "duck",
+        ),
+        Step::Read(
+            "native.control_bus_value",
+            r#""name": "nothing""#,
+            "found",
+            "control_found",
+        ),
+        Step::CallKeep(
+            "native.play_on_beat",
+            r#""bus": 1, "path": "sounds/hit.wav", "volume": 0.8, "quantize": 2"#,
+            "Result",
+            "beat",
+        ),
+        Step::Read(
+            "native.find_audio_curve",
+            r#""name": "probe_muffled""#,
+            "rolloff",
+            "curve",
+        ),
+        Step::Read(
+            "native.find_audio_curve",
+            r#""name": "no_such_curve""#,
+            "found",
+            "curve_found",
+        ),
+        Step::CallKeep("native.sound_play_at", &hum_pins, "Result", "hum"),
+        Step::CallKeep(
+            "native.sound_play_at",
+            r#""path": "sounds/click.wav", "position": [0.0, 0.0, 0.0], "volume": 1.0, "min_distance": 2.0, "max_distance": 20.0, "rolloff": 2, "bus": 2, "looping": false"#,
+            "Result",
+            "click",
+        ),
+        Step::Node {
+            key: "native.set_sound_shape",
+            pins: r#""kind": 2, "half_extents": [1.0, 2.0, 3.0]"#,
+            with: &[("sound", "hum")],
+            keep: &[("Result", "shaped")],
+            exec: true,
+        },
+        Step::CallKeep(
+            "native.set_sound_shape",
+            r#""sound": 0, "kind": 1, "radius": 1.0"#,
+            "Result",
+            "shape_taken",
+        ),
+        Step::Call("native.set_headphones", r#""on": true"#),
+        Step::Read("native.headphones", "", "Result", "binaural"),
+        Step::CallKeep(
+            "native.post_middleware_event",
+            r#""event": "event:/Hum", "on_entity": true"#,
+            "Result",
+            "posted",
+        ),
+        Step::CallKeep(
+            "native.post_middleware_event",
+            r#""event": "event:/Music""#,
+            "Result",
+            "global",
+        ),
+        Step::CallKeep(
+            "native.post_middleware_event",
+            r#""event": """#,
+            "Result",
+            "nothing_posted",
+        ),
+        Step::Call(
+            "native.set_middleware_parameter",
+            r#""name": "Speed", "value": 0.25, "on_entity": true"#,
+        ),
+        Step::Node {
+            key: "native.stop_middleware_event",
+            pins: r#""fade": 0.5"#,
+            with: &[("playing", "posted")],
+            keep: &[],
+            exec: true,
+        },
+    ];
+    let variables = [
+        ("set", "bool"),
+        ("set_wrong", "bool"),
+        ("gated", "bool"),
+        ("gate_wrong", "bool"),
+        ("duck", "f32"),
+        ("control_found", "bool"),
+        ("beat", "u32"),
+        ("curve", "u32"),
+        ("curve_found", "bool"),
+        ("hum", "u32"),
+        ("click", "u32"),
+        ("shaped", "bool"),
+        ("shape_taken", "bool"),
+        ("binaural", "bool"),
+        ("posted", "u32"),
+        ("global", "u32"),
+        ("nothing_posted", "u32"),
+    ];
+    let graph = probe_graph(&variables, &steps);
+    let (mut world, mut host) = setup("mix_desk", &[("MixDesk", graph)]);
+    let entity = common::mix_desk_world(&mut world);
+    let ty = "probes.MixDesk";
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    for (name, want) in common::mix_desk_answers(curve) {
+        let got = match name {
+            "has" | "beat_refused" => continue,
+            "no_control" => PropertyValue::Bool(
+                var(&host, &world, entity, ty, "control_found") == PropertyValue::Bool(false),
+            ),
+            "no_curve" => PropertyValue::Bool(
+                var(&host, &world, entity, ty, "curve_found") == PropertyValue::Bool(false),
+            ),
+            "shape_refused" => PropertyValue::Bool(
+                var(&host, &world, entity, ty, "shape_taken") == PropertyValue::Bool(false),
+            ),
+            "no_post" => PropertyValue::Bool(
+                var(&host, &world, entity, ty, "nothing_posted") == PropertyValue::U32(0),
+            ),
+            _ => var(&host, &world, entity, ty, name),
+        };
+        assert_eq!(got, want, "{name}");
+    }
+    assert_eq!(
+        world
+            .resource::<ackee_scene::EngineRequests>()
+            .unwrap()
+            .audio,
+        common::mix_desk_requests(entity, curve)
+    );
+    common::apply_mix_desk(&mut world, entity, curve);
+}
+
+// ----- ABI 1.51: splines (Phase 78b) ----------------------------------------------------------
+
+/// The ABI 1.51 spline nodes against the world `common::check_splines` gives the probes: the
+/// same questions of the road and the rock, the same answers.
+#[test]
+fn spline_nodes_do_what_the_sdks_calls_do() {
+    let mut steps = vec![
+        Step::Read("native.spline_length", "", "Result", "unused"),
+        Step::Node {
+            key: "native.spline_length",
+            pins: "",
+            with: &[("entity", "road")],
+            keep: &[("Result", "length")],
+            exec: false,
+        },
+        Step::Node {
+            key: "native.spline_length",
+            pins: "",
+            with: &[("entity", "rock")],
+            keep: &[("Result", "rock_length")],
+            exec: false,
+        },
+    ];
+    const FRAME: [[(&str, &str); 1]; 4] = [
+        [("position", "at")],
+        [("forward", "forward")],
+        [("right", "right")],
+        [("up", "up")],
+    ];
+    for keep in &FRAME {
+        steps.push(Step::Node {
+            key: "native.spline_at_distance",
+            pins: r#""distance": 5.0"#,
+            with: &[("entity", "road")],
+            keep,
+            exec: false,
+        });
+    }
+    steps.extend([
+        Step::Node {
+            key: "native.spline_at_distance",
+            pins: r#""distance": -3.0"#,
+            with: &[("entity", "road")],
+            keep: &[("position", "start")],
+            exec: false,
+        },
+        Step::Node {
+            key: "native.spline_at_distance",
+            pins: r#""distance": 1.0"#,
+            with: &[("entity", "rock")],
+            keep: &[("found", "rock_frame")],
+            exec: false,
+        },
+        Step::Node {
+            key: "native.nearest_on_spline",
+            pins: r#""point": [12.0, 0.0, -5.0]"#,
+            with: &[("entity", "road")],
+            keep: &[("Result", "nearest")],
+            exec: false,
+        },
+        Step::Node {
+            key: "native.nearest_on_spline",
+            pins: r#""point": [0.0, 0.0, 0.0]"#,
+            with: &[("entity", "rock")],
+            keep: &[("Result", "rock_nearest")],
+            exec: false,
+        },
+    ]);
+    let variables = [
+        ("road", "entity"),
+        ("rock", "entity"),
+        ("unused", "f32"),
+        ("length", "f32"),
+        ("rock_length", "f32"),
+        ("at", "vec3"),
+        ("forward", "vec3"),
+        ("right", "vec3"),
+        ("up", "vec3"),
+        ("start", "vec3"),
+        ("rock_frame", "bool"),
+        ("nearest", "f32"),
+        ("rock_nearest", "f32"),
+    ];
+    let graph = probe_graph(&variables, &steps);
+    let (mut world, mut host) = setup("splines", &[("Rambler", graph)]);
+    let (road, rock) = common::splines_world(&mut host, &mut world);
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    let ty = "probes.Rambler";
+    host.add_script(&mut world, me, ty).unwrap();
+    for (name, entity) in [("road", road), ("rock", rock)] {
+        host.set_property(
+            &mut world,
+            me,
+            ty,
+            name,
+            PropertyValue::Entity(entity.to_bits()),
+        )
+        .unwrap();
+    }
+    probe(&mut host, &mut world, me, ty);
+    assert_eq!(
+        var(&host, &world, me, ty, "unused"),
+        PropertyValue::F32(-1.0),
+        "the caller itself has no spline"
+    );
+    for (name, want) in common::splines_answers(&world, road) {
+        let got = match name {
+            "has" | "nan_refused" => continue,
+            "no_length" => PropertyValue::Bool(
+                var(&host, &world, me, ty, "rock_length") == PropertyValue::F32(-1.0),
+            ),
+            "no_frame" => PropertyValue::Bool(
+                var(&host, &world, me, ty, "rock_frame") == PropertyValue::Bool(false),
+            ),
+            "no_nearest" => PropertyValue::Bool(
+                var(&host, &world, me, ty, "rock_nearest") == PropertyValue::F32(-1.0),
+            ),
+            _ => var(&host, &world, me, ty, name),
+        };
+        assert_eq!(got, want, "{name}");
+    }
+}

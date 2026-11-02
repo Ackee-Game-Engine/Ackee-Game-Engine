@@ -1658,3 +1658,326 @@ pub fn check_game_rules(host: &mut ScriptHost, world: &mut World, type_name: &st
         }
     }
 }
+
+// ----- The mix desk (Phase 83) ----------------------------------------------------------------
+
+/// The attenuation curve the mix desk probes find, registered for the process (curves are
+/// process-wide, as project buses are); its number.
+pub fn mix_desk_curve() -> u8 {
+    ackee_audio::attenuation::register_curve("probe_muffled", &[(0.0, 1.0), (0.5, 0.2), (1.0, 0.0)])
+        .unwrap()
+}
+
+/// A world with a value control bus `duck` (1 to start) and an envelope `swell`, the player's
+/// settings and the null middleware with the engine's numbers. Returns the probe's entity.
+pub fn mix_desk_world(world: &mut World) -> Entity {
+    use ackee_audio::modulation::ModSource;
+    let mut audio = ackee_audio::Audio::silent();
+    audio.define_control("duck", ModSource::Value { initial: 1.0 }, Vec::new());
+    audio.define_control(
+        "swell",
+        ModSource::Envelope {
+            attack: 0.5,
+            decay: 0.0,
+            sustain: 1.0,
+            release: 0.5,
+            depth: 1.0,
+            offset: 0.0,
+        },
+        Vec::new(),
+    );
+    world.insert_resource(audio);
+    world.insert_resource(ackee_scene::EngineRequests::default());
+    world.insert_resource(ackee_scene::PlayerSettings::default());
+    ackee_engine::mix_desk::install_middleware(
+        world,
+        Box::new(ackee_engine::mix_desk::NullMiddleware::new(
+            "the probes' world",
+        )),
+    );
+    world.spawn_bundle((Transform::from_xyz(3.0, 0.0, 1.0),))
+}
+
+/// What `mix` answers: the curve's rolloff is `ACKEE_ROLLOFF_CURVE_BASE` plus its number;
+/// handles 1 to 3 from the audio's counter, middleware numbers 1 and 2 from the engine's own.
+pub fn mix_desk_answers(curve: u8) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32, U32};
+    vec![
+        ("has", Bool(true)),
+        ("set", Bool(true)),
+        ("set_wrong", Bool(false)),
+        ("gated", Bool(true)),
+        ("gate_wrong", Bool(false)),
+        ("duck", F32(1.0)),
+        ("no_control", Bool(true)),
+        ("beat", U32(1)),
+        ("beat_refused", U32(0)),
+        ("curve", U32(16 + u32::from(curve))),
+        ("no_curve", Bool(true)),
+        ("hum", U32(2)),
+        ("click", U32(3)),
+        ("shaped", Bool(true)),
+        ("shape_refused", Bool(true)),
+        ("binaural", Bool(true)),
+        ("posted", U32(1)),
+        ("global", U32(2)),
+        ("no_post", Bool(true)),
+    ]
+}
+
+/// The requests `mix` posts, in order.
+pub fn mix_desk_requests(entity: Entity, curve: u8) -> Vec<ackee_scene::AudioRequest> {
+    use ackee_scene::{AudioRequest, SoundShapeRequest};
+    vec![
+        AudioRequest::ControlSet {
+            name: "duck".into(),
+            value: 0.5,
+        },
+        AudioRequest::ControlGate {
+            name: "swell".into(),
+            on: true,
+        },
+        AudioRequest::Quantized {
+            handle: 1,
+            bus: 1,
+            path: "sounds/hit.wav".into(),
+            volume: 0.8,
+            quantize: 2,
+        },
+        AudioRequest::PlayAt {
+            handle: 2,
+            bus: 2,
+            path: "sounds/hum.ogg".into(),
+            position: [0.0, 0.0, -4.0],
+            volume: 0.5,
+            min_distance: 1.0,
+            max_distance: 50.0,
+            rolloff: 16 + curve,
+            looping: true,
+        },
+        AudioRequest::PlayAt {
+            handle: 3,
+            bus: 2,
+            path: "sounds/click.wav".into(),
+            position: [0.0; 3],
+            volume: 1.0,
+            min_distance: 2.0,
+            max_distance: 20.0,
+            rolloff: 2,
+            looping: false,
+        },
+        AudioRequest::Shape {
+            handle: 2,
+            shape: SoundShapeRequest::Box {
+                half_extents: [1.0, 2.0, 3.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        },
+        AudioRequest::Hrtf(true),
+        AudioRequest::MiddlewarePost {
+            id: 1,
+            event: "event:/Hum".into(),
+            entity: Some(entity),
+        },
+        AudioRequest::MiddlewarePost {
+            id: 2,
+            event: "event:/Music".into(),
+            entity: None,
+        },
+        AudioRequest::MiddlewareParameter {
+            name: "Speed".into(),
+            value: 0.25,
+            entity: Some(entity),
+        },
+        AudioRequest::MiddlewareStop { id: 1, fade: 0.5 },
+    ]
+}
+
+/// Applies the frame's requests as the engine does at the end of a frame, then places
+/// middleware's objects, and checks what reached the record, the settings and the middleware.
+pub fn apply_mix_desk(world: &mut World, entity: Entity, curve: u8) {
+    use ackee_engine::mix_desk::{AudioMiddleware, MiddlewareCall, MiddlewareObjects};
+    let requests = std::mem::take(
+        &mut world
+            .resource_mut::<ackee_scene::EngineRequests>()
+            .unwrap()
+            .audio,
+    );
+    ackee_engine::audio::apply_requests(world, std::path::Path::new(""), requests);
+    ackee_engine::mix_desk::update_middleware(world);
+    let audio = world.resource::<ackee_audio::Audio>().unwrap();
+    let frame = audio.frame();
+    let curve_name = ackee_audio::attenuation::curve_name(curve).unwrap();
+    let lines = audio.event_lines(std::path::Path::new(""));
+    let want = [
+        format!("control duck set 0.5 frame {frame}"),
+        format!("control swell gate on frame {frame}"),
+        format!("quantized 1 ambience sounds/hit.wav 0.8 bar frame {frame}"),
+    ];
+    assert_eq!(lines[..3], want, "{lines:?}");
+    assert!(
+        lines[3].contains(&format!("curve:{curve_name}")),
+        "the hum falls by the curve: {lines:?}"
+    );
+    assert!(lines[4].contains("logarithmic"), "{lines:?}");
+    assert!(lines[5].starts_with("spatial 2 shape box"), "{lines:?}");
+    assert_eq!(
+        lines.len(),
+        6,
+        "headphones and middleware are not lines: {lines:?}"
+    );
+    assert_eq!(
+        audio.modulation().get("duck").map(|bus| bus.value()),
+        Some(0.5)
+    );
+    assert!(audio.hrtf());
+    let settings = world.resource::<ackee_scene::PlayerSettings>().unwrap();
+    assert_eq!(settings.values.get("audio.hrtf"), Some(&1.0));
+    let object = entity.to_bits();
+    let middleware = world.resource::<AudioMiddleware>().unwrap();
+    assert_eq!(
+        middleware.0.calls(),
+        [
+            MiddlewareCall::Post {
+                event: "event:/Hum".into(),
+                object,
+            },
+            MiddlewareCall::Post {
+                event: "event:/Music".into(),
+                object: 0,
+            },
+            MiddlewareCall::Parameter {
+                name: "Speed".into(),
+                value: 0.25,
+                object,
+            },
+            MiddlewareCall::Stop {
+                playing: 1,
+                fade: 0.5,
+            },
+        ]
+    );
+    let objects = world.resource::<MiddlewareObjects>().unwrap();
+    assert_eq!(
+        objects.objects.iter().collect::<Vec<_>>(),
+        [(&object, &entity)],
+        "the entity is placed every frame"
+    );
+}
+
+/// `type_name`'s `mix` makes every ABI 1.51 mix desk call; both probes must post the same
+/// requests and answer the same, and the engine must do the same with them.
+pub fn check_mix_desk(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let curve = mix_desk_curve();
+    let entity = mix_desk_world(world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = mix_desk_answers(curve);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "mix", &names);
+    assert_answers(type_name, &got, &want);
+    assert_eq!(
+        world
+            .resource::<ackee_scene::EngineRequests>()
+            .unwrap()
+            .audio,
+        mix_desk_requests(entity, curve),
+        "{type_name}"
+    );
+    apply_mix_desk(world, entity, curve);
+}
+
+// ----- Splines (Phase 78b) --------------------------------------------------------------------
+
+/// The road the spline probes follow: three points, the last with a handle and a banked roll,
+/// open, as a scene's `spline` section gives them.
+pub fn spline_road() -> ackee_scene::level_design::SplineDesc {
+    use ackee_scene::level_design::{SplineDesc, SplinePointDesc};
+    let point = |position: [f32; 3]| SplinePointDesc {
+        position,
+        handle: None,
+        roll: 0.0,
+    };
+    SplineDesc {
+        points: vec![
+            point([0.0, 0.0, 0.0]),
+            point([6.0, 0.0, 0.0]),
+            SplinePointDesc {
+                position: [10.0, 1.0, -6.0],
+                handle: Some([0.0, 0.0, -2.0]),
+                roll: 10.0,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+/// A road whose curve is turned a quarter about Y, doubled in size and moved to (10, 0, 0),
+/// and a rock without a spline, with the engine's bridges on `host`. Returns (road, rock).
+pub fn splines_world(host: &mut ScriptHost, world: &mut World) -> (Entity, Entity) {
+    use ackee_core::math::{Quat, Vec3};
+    let curve = ackee_engine::splines::spline_curve(&spline_road()).unwrap();
+    let transform = Transform {
+        translation: Vec3::new(10.0, 0.0, 0.0),
+        rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        scale: Vec3::splat(2.0),
+    };
+    let road = world.spawn_bundle((transform, ackee_engine::splines::SplinePath::new(curve)));
+    let rock = world.spawn_bundle((Transform::default(),));
+    ackee_engine::character_api::install(host);
+    (road, rock)
+}
+
+/// What `ramble` answers: the engine's own answers for the road, which are the curve carried
+/// through its transform (twice as long; it starts where its transform puts its first point).
+pub fn splines_answers(world: &World, road: Entity) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32, Vec3 as V};
+    use ackee_core::math::Vec3;
+    use ackee_engine::splines;
+    let length = splines::length(world, road).unwrap();
+    let local = ackee_engine::splines::spline_curve(&spline_road())
+        .unwrap()
+        .length() as f32;
+    assert!((length - 2.0 * local).abs() < 1e-3, "{length} {local}");
+    let frame = splines::sample(world, road, 5.0).unwrap();
+    let start = splines::sample(world, road, -3.0).unwrap().position;
+    assert_eq!(start, Vec3::new(10.0, 0.0, 0.0), "clamped to the start");
+    assert!((frame.forward.length() - 1.0).abs() < 1e-5);
+    let nearest = splines::nearest(world, road, Vec3::new(12.0, 0.0, -5.0)).unwrap();
+    assert!(nearest > 0.0 && nearest < length);
+    vec![
+        ("has", Bool(true)),
+        ("length", F32(length)),
+        ("no_length", Bool(true)),
+        ("at", V(frame.position.to_array())),
+        ("forward", V(frame.forward.to_array())),
+        ("right", V(frame.right.to_array())),
+        ("up", V(frame.up.to_array())),
+        ("start", V(start.to_array())),
+        ("no_frame", Bool(true)),
+        ("nan_refused", Bool(true)),
+        ("nearest", F32(nearest)),
+        ("no_nearest", Bool(true)),
+    ]
+}
+
+/// `type_name`'s `ramble` makes every ABI 1.51 spline call; both probes must answer what the
+/// engine answers.
+pub fn check_splines(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let (road, rock) = splines_world(host, world);
+    let me = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, me, type_name).unwrap();
+    for (name, entity) in [("road", road), ("rock", rock)] {
+        host.set_property(
+            world,
+            me,
+            type_name,
+            name,
+            PropertyValue::Entity(entity.to_bits()),
+        )
+        .unwrap_or_else(|e| panic!("{type_name}.{name}: {e}"));
+    }
+    let want = splines_answers(world, road);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "ramble", &names);
+    assert_answers(type_name, &got, &want);
+}

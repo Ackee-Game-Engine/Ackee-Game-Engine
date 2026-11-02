@@ -62,6 +62,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppMechanic",
             "probe_cpp20.CppMedic",
             "probe_cpp20.CppMenus",
+            "probe_cpp20.CppMixDesk",
             "probe_cpp20.CppMixer",
             "probe_cpp20.CppNavigator",
             "probe_cpp20.CppNetter",
@@ -76,6 +77,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
+            "probe_cpp20.CppRambler",
             "probe_cpp20.CppRanker",
             "probe_cpp20.CppReacher",
             "probe_cpp20.CppReferee",
@@ -126,6 +128,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppMechanic",
             "probe_cpp23.CppMedic",
             "probe_cpp23.CppMenus",
+            "probe_cpp23.CppMixDesk",
             "probe_cpp23.CppMixer",
             "probe_cpp23.CppNavigator",
             "probe_cpp23.CppNetter",
@@ -140,6 +143,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
+            "probe_cpp23.CppRambler",
             "probe_cpp23.CppRanker",
             "probe_cpp23.CppReacher",
             "probe_cpp23.CppReferee",
@@ -1310,6 +1314,36 @@ fn cpp_game_rules_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_game_rules(&mut host, &mut world, &format!("{target}.CppReferee"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the mix desk from C++ gameplay code, through the same check the Rust probe runs
+/// (`mix_desk_from_gameplay_code`).
+#[test]
+fn cpp_mix_desk_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_mix_desk(&mut host, &mut world, &format!("{target}.CppMixDesk"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: splines from C++ gameplay code, through the same check the Rust probe runs
+/// (`splines_from_gameplay_code`).
+#[test]
+fn cpp_splines_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_splines(&mut host, &mut world, &format!("{target}.CppRambler"));
         host.unload_all(&mut world);
     }
 }

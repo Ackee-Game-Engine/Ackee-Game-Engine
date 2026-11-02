@@ -61,6 +61,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Mechanic",
             "probe_rust.Medic",
             "probe_rust.Menus",
+            "probe_rust.MixDesk",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
@@ -77,6 +78,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Rambler",
             "probe_rust.Ranker",
             "probe_rust.Reacher",
             "probe_rust.Referee",
@@ -1290,6 +1292,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Mechanic",
             "probe_rust.Medic",
             "probe_rust.Menus",
+            "probe_rust.MixDesk",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
@@ -1306,6 +1309,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Rambler",
             "probe_rust.Ranker",
             "probe_rust.Reacher",
             "probe_rust.Referee",
@@ -2332,5 +2336,29 @@ fn game_rules_from_gameplay_code() {
         Some(ackee_script_host::ffi::ACKEE_API_VERSION_MINOR)
     );
     common::check_game_rules(&mut host, &mut world, "probe_rust.Referee");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: the mix desk from Rust gameplay code. The C++ half is
+/// `cpp_mix_desk_from_gameplay_code`; both go through `common::check_mix_desk`.
+#[test]
+fn mix_desk_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_mix_desk(&mut host, &mut world, "probe_rust.MixDesk");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: splines from Rust gameplay code. The C++ half is `cpp_splines_from_gameplay_code`;
+/// both go through `common::check_splines`.
+#[test]
+fn splines_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_splines(&mut host, &mut world, "probe_rust.Rambler");
     host.unload_all(&mut world);
 }

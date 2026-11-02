@@ -1118,6 +1118,8 @@ ackee::module!(
         Storefront,
         Stall,
         Referee,
+        MixDesk,
+        Rambler,
         Broadcaster,
         Operator,
         Ranker,
@@ -1195,6 +1197,8 @@ ackee::module!(
         Storefront,
         Stall,
         Referee,
+        MixDesk,
+        Rambler,
         Broadcaster,
         Operator,
         Ranker,
@@ -3557,6 +3561,182 @@ impl Referee {
 }
 
 impl Behaviour for Referee {}
+
+/// Every ABI 1.51 mix desk call from gameplay code (Phase 83): a value bus set and an envelope
+/// gated (each refused for the other kind), a bus read, a sound on the bar, a hum fading by the
+/// project's curve and given a box, a click falling logarithmically, headphones on, and
+/// middleware told of an event on this entity and one on none, a parameter and a stop.
+/// `CppMixDesk` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct MixDesk {
+    #[property]
+    has: bool,
+    #[property]
+    set: bool,
+    #[property]
+    set_wrong: bool,
+    #[property]
+    gated: bool,
+    #[property]
+    gate_wrong: bool,
+    #[property]
+    duck: f32,
+    #[property]
+    no_control: bool,
+    #[property]
+    beat: u32,
+    #[property]
+    beat_refused: u32,
+    #[property]
+    curve: u32,
+    #[property]
+    no_curve: bool,
+    #[property]
+    hum: u32,
+    #[property]
+    click: u32,
+    #[property]
+    shaped: bool,
+    #[property]
+    shape_refused: bool,
+    #[property]
+    binaural: bool,
+    #[property]
+    posted: u32,
+    #[property]
+    global: u32,
+    #[property]
+    no_post: bool,
+}
+
+#[ackee::functions]
+impl MixDesk {
+    #[function]
+    fn mix(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_mix_desk();
+        self.set = ctx.set_control("duck", 0.5);
+        self.set_wrong = ctx.set_control("swell", 0.5);
+        self.gated = ctx.gate_control("swell", true);
+        self.gate_wrong = ctx.gate_control("duck", true);
+        self.duck = ctx.control("duck").unwrap_or(-1.0);
+        self.no_control = ctx.control("nothing").is_none();
+        self.beat = ctx
+            .play_on_beat(Bus::Ambience, "sounds/hit.wav", 0.8, ackee::Quantize::Bar)
+            .0;
+        self.beat_refused = ctx
+            .play_on_beat(Bus::Sfx, "sounds/hit.wav", f32::NAN, ackee::Quantize::Beat)
+            .0;
+        let curve = ctx.find_audio_curve("probe_muffled");
+        self.curve = curve.map_or(0, Rolloff::raw);
+        self.no_curve = ctx.find_audio_curve("no_such_curve").is_none();
+        let hum = ctx.play_sound_at(
+            "sounds/hum.ogg",
+            Vec3::new(0.0, 0.0, -4.0),
+            0.5,
+            Spatial {
+                rolloff: curve.unwrap_or_default(),
+                ..Spatial::default()
+            }
+            .looping(),
+        );
+        self.hum = hum.0;
+        self.click = ctx
+            .play_sound_at(
+                "sounds/click.wav",
+                Vec3::ZERO,
+                1.0,
+                Spatial {
+                    rolloff: Rolloff::Logarithmic,
+                    ..Spatial::range(2.0, 20.0)
+                },
+            )
+            .0;
+        self.shaped = ctx.set_sound_shape(
+            hum,
+            ackee::SoundShape::Box {
+                half_extents: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::IDENTITY,
+            },
+        );
+        self.shape_refused =
+            !ctx.set_sound_shape(Sound(0), ackee::SoundShape::Sphere { radius: 1.0 });
+        ctx.set_headphones(true);
+        self.binaural = ctx.headphones();
+        let me = ctx.entity();
+        self.posted = ctx
+            .post_middleware_event("event:/Hum", Some(me))
+            .unwrap_or(0);
+        self.global = ctx.post_middleware_event("event:/Music", None).unwrap_or(0);
+        self.no_post = ctx.post_middleware_event("", None).is_none();
+        ctx.set_middleware_parameter("Speed", 0.25, Some(me));
+        ctx.stop_middleware_event(self.posted, 0.5);
+    }
+}
+
+impl Behaviour for MixDesk {}
+
+/// Every ABI 1.51 spline call from gameplay code (Phase 78b): a road's length, the frame 5 m
+/// along it and where a distance before its start lands, the distance of a point beside it,
+/// and the same asked of an entity without a spline. `CppRambler` in the C++ probe does exactly
+/// the same.
+#[derive(Component, Debug, Default)]
+pub struct Rambler {
+    #[property]
+    road: Entity,
+    #[property]
+    rock: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    length: f32,
+    #[property]
+    no_length: bool,
+    #[property]
+    at: Vec3,
+    #[property]
+    forward: Vec3,
+    #[property]
+    right: Vec3,
+    #[property]
+    up: Vec3,
+    #[property]
+    start: Vec3,
+    #[property]
+    no_frame: bool,
+    #[property]
+    nan_refused: bool,
+    #[property]
+    nearest: f32,
+    #[property]
+    no_nearest: bool,
+}
+
+#[ackee::functions]
+impl Rambler {
+    #[function]
+    fn ramble(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_splines();
+        self.length = ctx.spline_length(self.road).unwrap_or(-2.0);
+        self.no_length = ctx.spline_length(self.rock).is_none();
+        if let Some(frame) = ctx.spline_at(self.road, 5.0) {
+            self.at = frame.position;
+            self.forward = frame.forward;
+            self.right = frame.right;
+            self.up = frame.up;
+        }
+        self.start = ctx
+            .spline_at(self.road, -3.0)
+            .map_or(Vec3::ZERO, |f| f.position);
+        self.no_frame = ctx.spline_at(self.rock, 1.0).is_none();
+        self.nan_refused = ctx.spline_at(self.road, f32::NAN).is_none();
+        self.nearest = ctx
+            .spline_nearest(self.road, Vec3::new(12.0, 0.0, -5.0))
+            .unwrap_or(-2.0);
+        self.no_nearest = ctx.spline_nearest(self.rock, Vec3::ZERO).is_none();
+    }
+}
+
+impl Behaviour for Rambler {}
 
 // ----- end of the ABI 1.51 probes -----
 

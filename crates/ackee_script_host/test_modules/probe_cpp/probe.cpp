@@ -1527,6 +1527,108 @@ public:
 };
 ACKEE_REGISTER(CppReferee);
 
+// Every ABI 1.51 mix desk call, like `MixDesk` in the Rust probe.
+class CppMixDesk : public ackee::Component {
+    ACKEE_COMPONENT(CppMixDesk)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, set) = false;
+    ACKEE_PROPERTY(bool, set_wrong) = false;
+    ACKEE_PROPERTY(bool, gated) = false;
+    ACKEE_PROPERTY(bool, gate_wrong) = false;
+    ACKEE_PROPERTY(float, duck) = 0.0f;
+    ACKEE_PROPERTY(bool, no_control) = false;
+    ACKEE_PROPERTY(std::uint32_t, beat) = 0;
+    ACKEE_PROPERTY(std::uint32_t, beat_refused) = 0;
+    ACKEE_PROPERTY(std::uint32_t, curve) = 0;
+    ACKEE_PROPERTY(bool, no_curve) = false;
+    ACKEE_PROPERTY(std::uint32_t, hum) = 0;
+    ACKEE_PROPERTY(std::uint32_t, click) = 0;
+    ACKEE_PROPERTY(bool, shaped) = false;
+    ACKEE_PROPERTY(bool, shape_refused) = false;
+    ACKEE_PROPERTY(bool, binaural) = false;
+    ACKEE_PROPERTY(std::uint32_t, posted) = 0;
+    ACKEE_PROPERTY(std::uint32_t, global) = 0;
+    ACKEE_PROPERTY(bool, no_post) = false;
+
+    void mix() {
+        has = has_mix_desk();
+        set = set_control("duck", 0.5f);
+        set_wrong = set_control("swell", 0.5f);
+        gated = gate_control("swell", true);
+        gate_wrong = gate_control("duck", true);
+        duck = control("duck").value_or(-1.0f);
+        no_control = !control("nothing").has_value();
+        beat = play_on_beat(ackee::Bus::Ambience, "sounds/hit.wav", 0.8f, ackee::Quantize::Bar).handle;
+        beat_refused = play_on_beat(ackee::Bus::Sfx, "sounds/hit.wav", std::numeric_limits<float>::quiet_NaN(),
+                                    ackee::Quantize::Beat)
+                           .handle;
+        const std::optional<ackee::Rolloff> found = find_audio_curve("probe_muffled");
+        curve = found ? static_cast<std::uint32_t>(*found) : 0;
+        no_curve = !find_audio_curve("no_such_curve").has_value();
+        ackee::Spatial bed;
+        bed.rolloff = found.value_or(ackee::Rolloff::Inverse);
+        const ackee::Sound sound = play_sound_at("sounds/hum.ogg", {0.0f, 0.0f, -4.0f}, 0.5f, bed.looped());
+        hum = sound.handle;
+        ackee::Spatial near = ackee::Spatial::range(2.0f, 20.0f);
+        near.rolloff = ackee::Rolloff::Logarithmic;
+        click = play_sound_at("sounds/click.wav", {0.0f, 0.0f, 0.0f}, 1.0f, near).handle;
+        shaped = set_sound_shape(sound, ackee::SoundShape::box({1.0f, 2.0f, 3.0f}));
+        shape_refused = !set_sound_shape(ackee::Sound{}, ackee::SoundShape::sphere(1.0f));
+        set_headphones(true);
+        binaural = headphones();
+        posted = post_middleware_event("event:/Hum", entity()).value_or(0);
+        global = post_middleware_event("event:/Music").value_or(0);
+        no_post = !post_middleware_event("").has_value();
+        set_middleware_parameter("Speed", 0.25f, entity());
+        stop_middleware_event(posted, 0.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(mix))
+};
+ACKEE_REGISTER(CppMixDesk);
+
+// Every ABI 1.51 spline call, like `Rambler` in the Rust probe.
+class CppRambler : public ackee::Component {
+    ACKEE_COMPONENT(CppRambler)
+public:
+    ACKEE_PROPERTY(ackee::Entity, road);
+    ACKEE_PROPERTY(ackee::Entity, rock);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(float, length) = 0.0f;
+    ACKEE_PROPERTY(bool, no_length) = false;
+    ACKEE_PROPERTY(ackee::Vec3, at);
+    ACKEE_PROPERTY(ackee::Vec3, forward);
+    ACKEE_PROPERTY(ackee::Vec3, right);
+    ACKEE_PROPERTY(ackee::Vec3, up);
+    ACKEE_PROPERTY(ackee::Vec3, start);
+    ACKEE_PROPERTY(bool, no_frame) = false;
+    ACKEE_PROPERTY(bool, nan_refused) = false;
+    ACKEE_PROPERTY(float, nearest) = 0.0f;
+    ACKEE_PROPERTY(bool, no_nearest) = false;
+
+    void ramble() {
+        has = has_splines();
+        length = spline_length(road).value_or(-2.0f);
+        no_length = !spline_length(rock).has_value();
+        if (const auto frame = spline_at(road, 5.0f)) {
+            at = frame->position;
+            forward = frame->forward;
+            right = frame->right;
+            up = frame->up;
+        }
+        const auto first = spline_at(road, -3.0f);
+        start = first ? first->position : ackee::Vec3{};
+        no_frame = !spline_at(rock, 1.0f).has_value();
+        nan_refused = !spline_at(road, std::numeric_limits<float>::quiet_NaN()).has_value();
+        nearest = spline_nearest(road, {12.0f, 0.0f, -5.0f}).value_or(-2.0f);
+        no_nearest = !spline_nearest(rock, {}).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(ramble))
+};
+ACKEE_REGISTER(CppRambler);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

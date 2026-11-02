@@ -786,3 +786,18 @@ unsafe impl Versioned for ackee_script_api::AckeeChannelEvent {
 unsafe impl Versioned for ackee_script_api::AckeeTextStyle {
     const FIRST_SIZE: u32 = size_of::<Self>() as u32;
 }
+
+// SAFETY: the pairs are the query's own filters' key and text fields, for the filters it counts
+// (at most `ACKEE_LOBBY_FILTERS_MAX`) and no further; a number filter's text is none, so its
+// text field is never read (ABI 1.51).
+unsafe impl TextFields for AckeeLobbyQuery {
+    fn text_field(&self, index: usize) -> Option<(*const c_char, usize)> {
+        let count = (self.filter_count as usize).min(ACKEE_LOBBY_FILTERS_MAX);
+        let filter = self.filters.get(index / 2).filter(|_| index / 2 < count)?;
+        Some(match index % 2 {
+            0 => (filter.key.data, filter.key.length),
+            _ if filter.is_number => (std::ptr::null(), 0),
+            _ => (filter.text.data, filter.text.length),
+        })
+    }
+}

@@ -353,6 +353,51 @@
 // Text cut short by `max_lines`, or a line that will not fit the width, ends in "…".
 #define ACKEE_TEXT_ELLIPSIS (1 << 2)
 
+// The first minor version with a leaderboard's rows ([`AckeeApi::leaderboard_request`],
+// [`AckeeApi::leaderboard_count`], [`AckeeApi::leaderboard_entry`]), the store's lobby search
+// ([`AckeeApi::lobby_search`], [`AckeeApi::lobby_search_result`],
+// [`AckeeApi::lobby_search_data`]) and why a server refused this client
+// ([`AckeeApi::net_refusal`]) (Phases 69b and 69c).
+#define ACKEE_ONLINE_EXTRAS_MINOR 51
+
+// [`AckeeApi::leaderboard_request`]'s ranges: ranks `first` to `last`, from 1 (the best).
+#define ACKEE_SCORES_TOP 0
+
+// The player's own row, with `before` rows above it and `after` below.
+#define ACKEE_SCORES_AROUND_PLAYER 1
+
+// The player and their friends.
+#define ACKEE_SCORES_FRIENDS 2
+
+// [`AckeeLobbyFilter::comparison`]: the lobby's value is at most the filter's (Steam's
+// `ELobbyComparison`).
+#define ACKEE_LOBBY_LESS_OR_EQUAL -2
+
+#define ACKEE_LOBBY_LESS -1
+
+#define ACKEE_LOBBY_EQUAL 0
+
+#define ACKEE_LOBBY_GREATER 1
+
+#define ACKEE_LOBBY_GREATER_OR_EQUAL 2
+
+#define ACKEE_LOBBY_NOT_EQUAL 3
+
+// [`AckeeLobbyQuery::distance`]: as far as the store looks by default; then near, the store's
+// default, far and the whole world (Steam's `ELobbyDistanceFilter`).
+#define ACKEE_LOBBY_DISTANCE_ANY -1
+
+#define ACKEE_LOBBY_DISTANCE_CLOSE 0
+
+#define ACKEE_LOBBY_DISTANCE_DEFAULT 1
+
+#define ACKEE_LOBBY_DISTANCE_FAR 2
+
+#define ACKEE_LOBBY_DISTANCE_WORLDWIDE 3
+
+// How many filters an [`AckeeLobbyQuery`] holds.
+#define ACKEE_LOBBY_FILTERS_MAX 8
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -1822,6 +1867,29 @@ typedef struct {
     float shadow_softness;
     AckeeColor shadow_color;
 } AckeeTextStyle;
+
+// One condition of an [`AckeeLobbyQuery`] (ABI 1.51): the lobby's data under `key` compared
+// (`ACKEE_LOBBY_*`) with `text`, or with `number` when `is_number` (data that is not a number
+// fails a number filter).
+typedef struct {
+    AckeeStr key;
+    int32_t comparison;
+    bool is_number;
+    AckeeStr text;
+    int64_t number;
+} AckeeLobbyFilter;
+
+// What [`AckeeApi::lobby_search`] looks for (ABI 1.51): `filter_count` filters (at most
+// [`ACKEE_LOBBY_FILTERS_MAX`]; the rest are not read), lobbies with at least `open_slots`
+// places free (0 for any), `distance` (`ACKEE_LOBBY_DISTANCE_*`) and at most `max_results`
+// lobbies (0 for the store's limit).
+typedef struct {
+    AckeeLobbyFilter filters[ACKEE_LOBBY_FILTERS_MAX];
+    uint32_t filter_count;
+    uint32_t open_slots;
+    int32_t distance;
+    uint32_t max_results;
+} AckeeLobbyQuery;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -4078,6 +4146,56 @@ typedef struct {
     // and the UI's fonts by locale follow it. False for an empty locale and without strings;
     // refused in a parallel tick.
     bool (*locale_set)(void *host, const char *locale, size_t length);
+    // Asks the store for a range of a leaderboard's rows (`ACKEE_SCORES_*`): ranks
+    // `first_or_before` to `last_or_after` from 1 for the top, `first_or_before` rows above
+    // the player's and `last_or_after` below for around the player; the friends' ignore both.
+    // The rows arrive later ([`AckeeApi::leaderboard_count`]). False without a store, for a
+    // range there is not, a negative count or a top range that is empty; refused in a
+    // parallel tick.
+    bool (*leaderboard_request)(void *host,
+                                const char *board,
+                                size_t length,
+                                int32_t range,
+                                int32_t first_or_before,
+                                int32_t last_or_after);
+    // How many rows of the board were last downloaded, -1 until any arrive. Refused in a
+    // parallel tick.
+    int32_t (*leaderboard_count)(void *host, const char *board, size_t length);
+    // Row `index` of the board's last download, best first: its rank (from 1), score and the
+    // player's name (UTF-8 up to `capacity` bytes, not NUL-terminated, its whole length into
+    // `name_length`). Each out may be null. False past the last row and before any arrive.
+    bool (*leaderboard_entry)(void *host,
+                              const char *board,
+                              size_t length,
+                              uint32_t index,
+                              uint32_t *rank,
+                              int64_t *score,
+                              char *name,
+                              size_t capacity,
+                              size_t *name_length);
+    // Searches the store's lobbies, as a server browser does: the lobbies whose data passes
+    // every filter, with the places free, as far afield and as many as `query` says. Returns
+    // how many it found, kept for [`AckeeApi::lobby_search_result`] until the next search; -1
+    // without a store or before it answers (search again later). Refused in a parallel tick.
+    int32_t (*lobby_search)(void *host, const AckeeLobbyQuery *query);
+    // The last search's lobby `index`: its id, and its members and limit into the outs (each
+    // may be null). 0 past the last.
+    uint64_t (*lobby_search_result)(void *host,
+                                    uint32_t index,
+                                    uint32_t *members,
+                                    uint32_t *max_members);
+    // The last search's lobby `index`'s data under `key`, written as
+    // [`AckeeApi::input_text`] writes; 0 for a key it has not got and past the last lobby.
+    size_t (*lobby_search_data)(void *host,
+                                uint32_t index,
+                                const char *key,
+                                size_t key_length,
+                                char *out,
+                                size_t capacity);
+    // Why the server refused this client the last time it tried (another protocol, a full
+    // server, no connect token, ...), written as [`AckeeApi::input_text`] writes; 0 when it
+    // was not refused. A new connection forgets it.
+    size_t (*net_refusal)(void *host, char *out, size_t capacity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

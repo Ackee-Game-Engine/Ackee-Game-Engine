@@ -116,4 +116,10 @@ impl ConnectionApi for EngineConnection {
     fn set_host_migration(&self, world: &mut World, on: bool) -> bool {
         crate::platform_services::set_host_migration(world, on)
     }
+
+    fn net_refusal(&self, world: &World) -> Option<String> {
+        world
+            .resource::<crate::netplay::NetRefusal>()
+            .map(|refusal| refusal.0.clone())
+    }
 }

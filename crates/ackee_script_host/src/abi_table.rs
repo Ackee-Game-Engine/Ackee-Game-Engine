@@ -826,4 +826,15 @@ ackee_abi_core::abi_table! {
     ui_text_styled(font: u32, x: f32, y: f32, size: f32, max_width: f32, tint_: OptIn<AckeeColor>, align: u32, value: Str, style: SizedIn<AckeeTextStyle>);
         host => crate::api_text::ui_text_styled;
     locale_set(locale: Str) -> bool = false; host => crate::api_text::locale_set;
+    leaderboard_request(board: Str, range: i32, first_or_before: i32, last_or_after: i32) -> bool = false;
+        host => crate::api_online::leaderboard_request;
+    leaderboard_count(board: Str) -> i32 = -1; host => crate::api_online::leaderboard_count;
+    leaderboard_entry(board: Str, index: u32, rank: OptOut<u32>, score: OptOut<i64>, name: TextOut, name_length: OptOut<usize>) -> bool = false;
+        host => crate::api_online::leaderboard_entry;
+    lobby_search(query: InText<AckeeLobbyQuery>) -> i32 = -1; host => crate::api_online::lobby_search;
+    lobby_search_result(index: u32, members: OptOut<u32>, max_members: OptOut<u32>) -> u64 = 0;
+        host => crate::api_online::lobby_search_result;
+    lobby_search_data(index: u32, key: Str, out: TextOut) -> usize = 0;
+        host => crate::api_online::lobby_search_data;
+    net_refusal(out: TextOut) -> usize = 0; host => crate::api_online::net_refusal;
 }

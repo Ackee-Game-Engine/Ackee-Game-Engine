@@ -1047,6 +1047,64 @@ private:
 };
 ACKEE_REGISTER(CppScribe);
 
+// Every ABI 1.51 online call, like `Ranker` in the Rust probe.
+class CppRanker : public ackee::Component {
+    ACKEE_COMPONENT(CppRanker)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, none_before) = false;
+    ACKEE_PROPERTY(bool, requested) = false;
+    ACKEE_PROPERTY(ackee::String, top);
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(ackee::String, friends);
+    ACKEE_PROPERTY(std::int64_t, found) = 0;
+    ACKEE_PROPERTY(ackee::String, lobbies);
+    ACKEE_PROPERTY(bool, too_many) = false;
+    ACKEE_PROPERTY(ackee::String, refusal);
+
+    static std::string rows_text(const std::vector<ackee::LeaderboardEntry>& rows) {
+        std::string out;
+        for (const auto& row : rows) {
+            out += std::format("{}:{}:{};", row.rank, row.name, row.score);
+        }
+        return out;
+    }
+
+    void rank() {
+        using ackee::LobbyComparison;
+        has = has_online_extras();
+        none_before = !scores("ghost").has_value();
+        requested = request_scores("arena", ackee::ScoreRange::top(2, 4));
+        top = rows_text(scores("arena").value_or(std::vector<ackee::LeaderboardEntry>{}));
+        refused = !request_scores("arena", ackee::ScoreRange::top(3, 1));
+        request_scores("arena", ackee::ScoreRange::friends());
+        friends = rows_text(scores("arena").value_or(std::vector<ackee::LeaderboardEntry>{}));
+        ackee::LobbyQuery query;
+        query.open_slots = 1;
+        query.distance = ackee::LobbyDistance::Worldwide;
+        query.max_results = 10;
+        query.text("mode", LobbyComparison::Equal, "coop").number("level", LobbyComparison::GreaterOrEqual, 5);
+        const std::array<std::string_view, 2> keys{"name", "missing"};
+        const auto listings = search_lobbies(query, keys).value_or(std::vector<ackee::LobbyListing>{});
+        found = static_cast<std::int64_t>(listings.size());
+        std::string text;
+        for (const auto& lobby : listings) {
+            text += std::format("{}:{}/{}:{}:{};", lobby.id, lobby.members, lobby.max_members,
+                                lobby.get("name").value_or("-"), lobby.data.size());
+        }
+        lobbies = text;
+        ackee::LobbyQuery crowded;
+        for (int i = 0; i < 9; ++i) {
+            crowded.number(std::format("k{}", i), LobbyComparison::Equal, i);
+        }
+        too_many = !search_lobbies(crowded).has_value();
+        refusal = net_refusal().value_or(std::string{});
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(rank))
+};
+ACKEE_REGISTER(CppRanker);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

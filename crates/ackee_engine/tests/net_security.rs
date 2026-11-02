@@ -156,6 +156,16 @@ fn a_udp_host_takes_only_tokens_unless_insecure() {
         },
     );
     assert_eq!(refused(&stranger), Some(Refusal::Unauthenticated));
+    // Gameplay hears why (ABI 1.51's `net_refusal`, through the engine's bridge).
+    {
+        use ackee_script_host::ConnectionApi;
+        let bridge = ackee_engine::connection_api::EngineConnection;
+        assert_eq!(
+            bridge.net_refusal(stranger.world()),
+            Some(Refusal::Unauthenticated.to_string())
+        );
+        assert_eq!(bridge.net_refusal(player.world()), None, "not refused");
+    }
     assert!(joined(&player), "{:?}", state(&player));
     assert_eq!(
         refused(&misdirected),

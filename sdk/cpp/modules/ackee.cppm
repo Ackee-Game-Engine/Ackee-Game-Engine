@@ -225,10 +225,17 @@ using ackee::InputBinding;
 using ackee::Wheel;
 
 // A 2D skeleton's events, the streaming grid's cells, a data channel's counts, the IME's
-// composition and styled text (ABI 1.51).
+// composition, styled text, leaderboard rows and lobby search (ABI 1.51).
 using ackee::ChannelStats;
 using ackee::Composition;
 using ackee::GridCell;
+using ackee::LeaderboardEntry;
+using ackee::LobbyComparison;
+using ackee::LobbyDistance;
+using ackee::LobbyFilter;
+using ackee::LobbyListing;
+using ackee::LobbyQuery;
+using ackee::ScoreRange;
 using ackee::Skeleton2dEvent;
 using ackee::Skeleton2dEventKind;
 using ackee::TextStyle;

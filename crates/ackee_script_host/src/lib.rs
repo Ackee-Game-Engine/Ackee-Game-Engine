@@ -40,6 +40,7 @@ mod api_input;
 mod api_media;
 mod api_nav;
 mod api_net;
+mod api_online;
 mod api_physics;
 mod api_players;
 mod api_privacy;
@@ -51,6 +52,7 @@ mod api_render_extras;
 mod api_scenes;
 mod api_storefront;
 mod api_synth;
+pub use api_online::LobbySearchResults;
 pub use api_storefront::TestState;
 mod api_sky;
 mod api_terrain;
@@ -558,6 +560,13 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     fn set_host_migration(&self, world: &mut World, on: bool) -> bool {
         crate::api_net::store_host_migration(world, on);
         false
+    }
+
+    // ----- ABI 1.51 (Phase 69c) -------------------------------------------------------------
+    /// Why the server refused this client the last time it tried; the default answers as for a
+    /// game that never connected.
+    fn net_refusal(&self, _world: &World) -> Option<String> {
+        None
     }
 }
 

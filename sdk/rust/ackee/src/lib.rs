@@ -84,6 +84,7 @@ mod media;
 mod music;
 mod nav;
 mod net;
+mod online;
 mod pad;
 mod physics;
 mod players;
@@ -138,6 +139,10 @@ pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
 pub use music::{BusId, EqBand, Quantize};
 pub use nav::{NavAgent, NavHit, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
+pub use online::{
+    LeaderboardEntry, LobbyComparison, LobbyDistance, LobbyFilter, LobbyListing, LobbyQuery,
+    LobbyValue, ScoreRange,
+};
 pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use players::{PadCapabilities, PadMotion, PlayerEvent, PlayerInfo, TriggerEffect};

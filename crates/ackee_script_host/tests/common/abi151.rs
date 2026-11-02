@@ -690,3 +690,118 @@ pub fn check_text_extras(host: &mut ScriptHost, world: &mut World, type_name: &s
         "the copy reached the clipboard"
     );
 }
+
+// ----- Online (Phases 69b and 69c) -------------------------------------------------------------
+
+/// A player on the probes' board whose name is longer than the SDKs' first 64-byte buffer.
+pub const LONG_PLAYER: &str =
+    "a_player_whose_name_is_longer_than_the_sixty_four_bytes_a_first_buffer_holds";
+
+/// Why the probes' server refused them.
+pub const REFUSED: &str = "the server is full (4 clients)";
+
+/// A recording store with a board of four (carol 90, player 70, bob 50, [`LONG_PLAYER`] 30),
+/// carol the player's friend, and five lobbies (two of them coop at level 5 or more with
+/// places free); the engine's bridges on `host` and a refusal from a full server. Returns the
+/// probe's entity.
+pub fn online_world(host: &mut ScriptHost, world: &mut World) -> Entity {
+    use ackee_platform_services::{Lobby, RecordingServices, Services};
+    let mut store = RecordingServices::new(&[]);
+    store.boards.insert(
+        "arena".into(),
+        [
+            ("player", 70),
+            ("carol", 90),
+            ("bob", 50),
+            (LONG_PLAYER, 30),
+        ]
+        .into_iter()
+        .map(|(name, score)| (name.to_owned(), score))
+        .collect(),
+    );
+    store.friends.insert("carol".into());
+    let lobby = |id: u64, mode: &str, level: &str, name: &str, members: usize, max: u32| Lobby {
+        id,
+        owner: "a".into(),
+        members: (0..members).map(|i| format!("m{i}")).collect(),
+        max_members: max,
+        data: [("mode", mode), ("level", level), ("name", name)]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+    };
+    for lobby in [
+        lobby(1, "coop", "7", "Alpha", 1, 4),
+        lobby(2, "coop", "3", "Beta", 2, 4),
+        lobby(3, "versus", "9", "Gamma", 1, 2),
+        lobby(4, "coop", "12", "Delta", 4, 4),
+        lobby(5, "coop", "8", "Epsilon", 3, 8),
+    ] {
+        store.lobbies.insert(lobby.id, lobby);
+    }
+    world.insert_resource(Services::new(Box::new(store)));
+    world.insert_resource(ackee_engine::netplay::NetRefusal(REFUSED.into()));
+    ackee_engine::character_api::install(host);
+    world.spawn_bundle((Transform::default(),))
+}
+
+/// What `rank` answers.
+pub fn online_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, I64, String};
+    vec![
+        ("has", Bool(true)),
+        ("none_before", Bool(true)),
+        ("requested", Bool(true)),
+        (
+            "top",
+            String(format!("2:player:70;3:bob:50;4:{LONG_PLAYER}:30;")),
+        ),
+        ("refused", Bool(true)),
+        ("friends", String("1:carol:90;2:player:70;".into())),
+        ("found", I64(2)),
+        ("lobbies", String("1:1/4:Alpha:1;5:3/8:Epsilon:1;".into())),
+        ("too_many", Bool(true)),
+        ("refusal", String(REFUSED.into())),
+    ]
+}
+
+/// What the store was asked: the top range and the friends', never the empty range, and one
+/// search with both filters.
+pub fn check_online_store(world: &World) {
+    let services = world
+        .resource::<ackee_platform_services::Services>()
+        .unwrap();
+    let calls = format!("{:?}", services.backend);
+    for call in [
+        "scores arena Top { first: 2, last: 4 }",
+        "scores arena Friends",
+        "lobby search LobbyQuery",
+        "comparison: GreaterOrEqual, value: Number(5)",
+        "open_slots: Some(1)",
+        "distance: Some(Worldwide)",
+        "max_results: Some(10)",
+    ] {
+        assert!(calls.contains(call), "no `{call}` in {calls}");
+    }
+    assert!(
+        !calls.contains("first: 3, last: 1"),
+        "an empty range never reaches the store"
+    );
+    assert_eq!(
+        calls.matches("lobby search").count(),
+        1,
+        "a query with too many filters never reaches the store"
+    );
+}
+
+/// `type_name`'s `rank` makes every ABI 1.51 online call against the recording store; both
+/// probes must answer the same and ask the store the same.
+pub fn check_online(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let entity = online_world(host, world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = online_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "rank", &names);
+    assert_answers(type_name, &got, &want);
+    check_online_store(world);
+}

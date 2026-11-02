@@ -413,9 +413,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.achievement_unlocked` (pure) | `id`: string | `Result`: bool | `achievement_unlocked` |
 | `native.dlc_owned` (pure) | `app_id`: u32 | `Result`: bool | `dlc_owned` |
 | `native.get_stat` (pure) | `name`: string | `Result`: f64 | `stat_get` |
+| `native.lobby_result` (pure) | `index`: u32, `key`: string | `found`: bool, `id`: u64, `members`: u32, `max_members`: u32, `value`: string | `lobby_search_result`, `lobby_search_data` |
 | `native.open_store` | `app_id`: u32, `add_to_cart`: bool | `Result`: bool | `store_open` |
 | `native.overlay_active` (pure) |  | `Result`: bool | `overlay_active` |
 | `native.platform_services_reason` (pure) |  | `Result`: string | `platform_services_reason` |
+| `native.request_scores` | `board`: string, `range`: i32, `first_or_before`: i32, `last_or_after`: i32 | `Result`: bool | `leaderboard_request` |
+| `native.score_at` (pure) | `board`: string, `index`: u32 | `found`: bool, `rank`: u32, `name`: string, `score`: i64 | `leaderboard_entry` |
+| `native.score_count` (pure) | `board`: string | `Result`: i32 | `leaderboard_count` |
+| `native.search_lobbies` | `key`: string, `comparison`: i32, `is_number`: bool, `text`: string, `number`: i64, `open_slots`: u32, `distance`: i32, `max_results`: u32 | `Result`: i32 | `lobby_search` |
 | `native.set_presence` | `key`: string, `value`: string |  | `presence_set` |
 | `native.set_stat` | `name`: string, `value`: f64 | `Result`: bool | `stat_set` |
 | `native.submit_score` | `board`: string, `score`: i64 |  | `leaderboard_submit` |
@@ -565,6 +570,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.net_mode` (pure) |  | `Result`: i32 | `net_mode` |
 | `native.net_owner` (pure) | `entity`: entity | `Result`: u32 | `net_owner` |
 | `native.net_reconnecting` (pure) |  | `Result`: bool | `net_reconnecting` |
+| `native.net_refusal` (pure) |  | `Result`: string | `net_refusal` |
 | `native.net_spawn` | `prefab`: asset, `position`: vec3, `owner`: u32 | `Result`: entity | `net_spawn` |
 | `native.set_host_migration` | `on`: bool | `Result`: bool | `net_set_host_migration` |
 | `native.set_net_owner` | `entity`: entity, `owner`: u32 |  | `net_set_owner` |

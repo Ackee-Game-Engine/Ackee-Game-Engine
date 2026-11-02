@@ -2520,6 +2520,87 @@ bool fake_locale_set(void*, const char* locale, std::size_t length) {
     return length > 0;
 }
 
+// ABI 1.51: online.
+struct OnlineProbe : ackee::Component {
+    using ackee::Component::has_online_extras;
+    using ackee::Component::net_refusal;
+    using ackee::Component::request_scores;
+    using ackee::Component::scores;
+    using ackee::Component::search_lobbies;
+};
+
+std::int32_t g_score_range = -9;
+std::int32_t g_score_a = 0;
+std::int32_t g_score_b = 0;
+int g_score_requests = 0;
+AckeeLobbyQuery g_lobby_query{};
+std::string g_lobby_key;
+int g_lobby_searches = 0;
+const std::string g_long_player = std::string(70, 'p');
+bool fake_leaderboard_request(void*, const char* board, std::size_t length, std::int32_t range, std::int32_t a,
+                              std::int32_t b) {
+    ++g_score_requests;
+    g_score_range = range;
+    g_score_a = a;
+    g_score_b = b;
+    return std::string_view(board, length) == "arena";
+}
+std::int32_t fake_leaderboard_count(void*, const char* board, std::size_t length) {
+    return std::string_view(board, length) == "arena" ? 2 : -1;
+}
+bool fake_leaderboard_entry(void*, const char*, std::size_t, std::uint32_t index, std::uint32_t* rank,
+                            std::int64_t* score, char* name, std::size_t capacity, std::size_t* name_length) {
+    if (index > 1) {
+        return false;
+    }
+    const std::string& who = index == 0 ? std::string("carol") : g_long_player;
+    if (rank != nullptr) {
+        *rank = index + 1;
+    }
+    if (score != nullptr) {
+        *score = index == 0 ? 90 : 70;
+    }
+    if (name != nullptr) {
+        std::memcpy(name, who.data(), std::min(capacity, who.size()));
+    }
+    if (name_length != nullptr) {
+        *name_length = who.size();
+    }
+    return true;
+}
+std::int32_t fake_lobby_search(void*, const AckeeLobbyQuery* query) {
+    ++g_lobby_searches;
+    g_lobby_query = *query;
+    g_lobby_key.assign(query->filters[0].key.data, query->filters[0].key.length);
+    return 1;
+}
+std::uint64_t fake_lobby_search_result(void*, std::uint32_t index, std::uint32_t* members, std::uint32_t* max_members) {
+    if (index != 0) {
+        return 0;
+    }
+    *members = 2;
+    *max_members = 4;
+    return 77;
+}
+std::size_t fake_lobby_search_data(void*, std::uint32_t index, const char* key, std::size_t key_length, char* out,
+                                   std::size_t capacity) {
+    if (index != 0 || std::string_view(key, key_length) != "name") {
+        return 0;
+    }
+    const std::string_view name = "Alpha";
+    if (out != nullptr) {
+        std::memcpy(out, name.data(), std::min(capacity, name.size()));
+    }
+    return name.size();
+}
+std::size_t fake_net_refusal(void*, char* out, std::size_t capacity) {
+    const std::string_view why = "the server is full (4 clients)";
+    if (out != nullptr) {
+        std::memcpy(out, why.data(), std::min(capacity, why.size()));
+    }
+    return why.size();
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3886,6 +3967,13 @@ const AckeeApi g_api{
     fake_clipboard_set,
     fake_ui_text_styled,
     fake_locale_set,
+    fake_leaderboard_request,
+    fake_leaderboard_count,
+    fake_leaderboard_entry,
+    fake_lobby_search,
+    fake_lobby_search_result,
+    fake_lobby_search_data,
+    fake_net_refusal,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4964,6 +5052,62 @@ int main() {
                   probe.clipboard().empty() && g_clipboard == long_copy && g_styled_text.empty() &&
                   g_house.text == "plain" && !probe.set_locale("de"),
               "an older host composes nothing, keeps no clipboard and draws styled text as a text box");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: online, here and on 1.50.
+    {
+        OnlineProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        check(probe.has_online_extras() && probe.request_scores("arena", ackee::ScoreRange::around_player(3, 4)) &&
+                  g_score_range == ACKEE_SCORES_AROUND_PLAYER && g_score_a == 3 && g_score_b == 4 &&
+                  probe.request_scores("arena", ackee::ScoreRange::friends()) && g_score_range == ACKEE_SCORES_FRIENDS,
+              "a range of a board asked for");
+        const auto rows = probe.scores("arena");
+        check(rows && rows->size() == 2 && (*rows)[0] == ackee::LeaderboardEntry{1, "carol", 90} &&
+                  (*rows)[1].name == g_long_player && (*rows)[1].rank == 2 && (*rows)[1].score == 70 &&
+                  !probe.scores("ghost"),
+              "a board's rows, a long name read again");
+        ackee::LobbyQuery query;
+        query.open_slots = 1;
+        query.distance = ackee::LobbyDistance::Far;
+        query.max_results = 5;
+        query.text("mode", ackee::LobbyComparison::Equal, "coop")
+            .number("level", ackee::LobbyComparison::GreaterOrEqual, 5);
+        const std::array<std::string_view, 2> keys{"name", "missing"};
+        const auto found = probe.search_lobbies(query, keys);
+        check(found && found->size() == 1 && (*found)[0].id == 77 && (*found)[0].members == 2 &&
+                  (*found)[0].max_members == 4 && (*found)[0].data.size() == 1 && (*found)[0].get("name") == "Alpha" &&
+                  !(*found)[0].get("missing"),
+              "the lobbies found, with the data asked for");
+        check(g_lobby_query.filter_count == 2 && g_lobby_key == "mode" && !g_lobby_query.filters[0].is_number &&
+                  g_lobby_query.filters[1].is_number && g_lobby_query.filters[1].number == 5 &&
+                  g_lobby_query.filters[1].comparison == ACKEE_LOBBY_GREATER_OR_EQUAL &&
+                  g_lobby_query.filters[2].key.data == nullptr && g_lobby_query.open_slots == 1 &&
+                  g_lobby_query.distance == ACKEE_LOBBY_DISTANCE_FAR && g_lobby_query.max_results == 5,
+              "the query as the ABI carries it");
+        ackee::LobbyQuery crowded;
+        for (int i = 0; i < 9; ++i) {
+            crowded.number("k", ackee::LobbyComparison::Equal, i);
+        }
+        check(!probe.search_lobbies(crowded) && g_lobby_searches == 1, "more filters than a query holds");
+        check(probe.net_refusal() == "the server is full (4 clients)", "why the server refused");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_ONLINE_EXTRAS_MINOR - 1;
+        old_api.leaderboard_request = nullptr;
+        old_api.leaderboard_count = nullptr;
+        old_api.leaderboard_entry = nullptr;
+        old_api.lobby_search = nullptr;
+        old_api.lobby_search_result = nullptr;
+        old_api.lobby_search_data = nullptr;
+        old_api.net_refusal = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_online_extras() && !probe.request_scores("arena", ackee::ScoreRange::top(1, 3)) &&
+                  !probe.scores("arena") && !probe.search_lobbies(query) && !probe.net_refusal() &&
+                  g_score_requests == 2 && g_lobby_searches == 1,
+              "an older host has no boards, lobbies or refusal");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

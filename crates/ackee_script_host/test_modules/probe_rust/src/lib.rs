@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Ranker,
         Scribe,
         Sparker,
         Painter,
@@ -1190,6 +1191,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Ranker,
         Scribe,
         Sparker,
         Painter,
@@ -2799,6 +2801,91 @@ impl Scribe {
 }
 
 impl Behaviour for Scribe {}
+
+/// Every ABI 1.51 online call from gameplay code (Phases 69b and 69c): a board that has no
+/// rows, the top of a board asked for and read (one name past the SDKs' first buffer), an empty
+/// top range refused, the friends' rows, a lobby search with a text and a number filter and
+/// places free (each lobby's name read back, a key it has not got left out), a search with
+/// more filters than a query holds, and why the server refused this client. `CppRanker` in the
+/// C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Ranker {
+    #[property]
+    has: bool,
+    #[property]
+    none_before: bool,
+    #[property]
+    requested: bool,
+    #[property]
+    top: AString,
+    #[property]
+    refused: bool,
+    #[property]
+    friends: AString,
+    #[property]
+    found: i64,
+    #[property]
+    lobbies: AString,
+    #[property]
+    too_many: bool,
+    #[property]
+    refusal: AString,
+}
+
+fn rows_text(rows: &[ackee::LeaderboardEntry]) -> String {
+    rows.iter()
+        .map(|row| format!("{}:{}:{};", row.rank, row.name, row.score))
+        .collect()
+}
+
+#[ackee::functions]
+impl Ranker {
+    #[function]
+    fn rank(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{LobbyComparison, LobbyDistance, LobbyQuery, ScoreRange};
+        self.has = ctx.has_online_extras();
+        self.none_before = ctx.scores("ghost").is_none();
+        self.requested = ctx.request_scores("arena", ScoreRange::Top { first: 2, last: 4 });
+        self.top = AString::from(rows_text(&ctx.scores("arena").unwrap_or_default()).as_str());
+        self.refused = !ctx.request_scores("arena", ScoreRange::Top { first: 3, last: 1 });
+        ctx.request_scores("arena", ScoreRange::Friends);
+        self.friends = AString::from(rows_text(&ctx.scores("arena").unwrap_or_default()).as_str());
+        let query = LobbyQuery {
+            open_slots: 1,
+            distance: Some(LobbyDistance::Worldwide),
+            max_results: 10,
+            ..Default::default()
+        }
+        .text("mode", LobbyComparison::Equal, "coop")
+        .number("level", LobbyComparison::GreaterOrEqual, 5);
+        let found = ctx
+            .search_lobbies(&query, &["name", "missing"])
+            .unwrap_or_default();
+        self.found = found.len() as i64;
+        let lobbies: String = found
+            .iter()
+            .map(|lobby| {
+                format!(
+                    "{}:{}/{}:{}:{};",
+                    lobby.id,
+                    lobby.members,
+                    lobby.max_members,
+                    lobby.get("name").unwrap_or("-"),
+                    lobby.data.len()
+                )
+            })
+            .collect();
+        self.lobbies = AString::from(lobbies.as_str());
+        let mut crowded = LobbyQuery::default();
+        for i in 0..9 {
+            crowded = crowded.number(&format!("k{i}"), LobbyComparison::Equal, i);
+        }
+        self.too_many = ctx.search_lobbies(&crowded, &[]).is_none();
+        self.refusal = AString::from(ctx.net_refusal().unwrap_or_default().as_str());
+    }
+}
+
+impl Behaviour for Ranker {}
 
 // ----- end of the ABI 1.51 probes -----
 

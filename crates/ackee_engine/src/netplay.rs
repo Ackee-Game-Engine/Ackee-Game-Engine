@@ -397,6 +397,11 @@ impl ServerSession {
     }
 }
 
+/// Why the server refused this client the last time it tried (Phase 69c): a world resource from
+/// the refusal until the next connection starts, what ABI 1.51's `net_refusal` answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetRefusal(pub String);
+
 /// The client side of networked play: a world resource while connected.
 #[derive(Debug)]
 pub struct ClientSession {
@@ -800,6 +805,8 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         .resource::<NetCredential>()
         .map(|credential| credential.0.clone())
         .unwrap_or_default();
+    // A new connection forgets why the last one was refused.
+    world.remove_resource::<NetRefusal>();
     // The tick effects predicted here are made at, which `net_input` moves on (Phase 54b).
     world.insert_resource(crate::gameplay::PredictionTick(0));
     world.insert_resource(ClientSession {
@@ -1928,6 +1935,8 @@ fn client_receive(world: &mut World) {
             }
             SessionEvent::Refused { refusal, .. } => {
                 ackee_core::log::warn!(%refusal, "the server refused us");
+                // For gameplay to tell the player why (ABI 1.51's `net_refusal`).
+                world.insert_resource(NetRefusal(refusal.to_string()));
             }
             SessionEvent::Rejoined { old, new } => {
                 ackee_core::log::info!(%old, %new, "back in our seat");

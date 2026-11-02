@@ -74,6 +74,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
+            "probe_cpp20.CppRanker",
             "probe_cpp20.CppReacher",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppRubble",
@@ -134,6 +135,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
+            "probe_cpp23.CppRanker",
             "probe_cpp23.CppReacher",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppRubble",
@@ -1239,6 +1241,21 @@ fn cpp_text_extras_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_text_extras(&mut host, &mut world, &format!("{target}.CppScribe"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: leaderboard rows, lobby search and the refusal from C++ gameplay code, through the
+/// same check the Rust probe runs (`online_from_gameplay_code`): Phase 69b's C++ half.
+#[test]
+fn cpp_online_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_online(&mut host, &mut world, &format!("{target}.CppRanker"));
         host.unload_all(&mut world);
     }
 }

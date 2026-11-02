@@ -1177,3 +1177,185 @@ fn text_extras_nodes_do_what_the_sdks_calls_do() {
     }
     common::check_text_extras_world(&world);
 }
+
+/// The ABI 1.51 online nodes against the world `common::check_online` gives the probes: the
+/// same board rows, the same refusal, an empty range refused, and a lobby search through the
+/// node's one filter.
+#[test]
+fn online_nodes_do_what_the_sdks_calls_do() {
+    let graph = probe_graph(
+        &[
+            ("none_before", "i32"),
+            ("requested", "bool"),
+            ("count", "i32"),
+            ("first_rank", "u32"),
+            ("first_name", "string"),
+            ("first_score", "i64"),
+            ("long_name", "string"),
+            ("empty_range", "bool"),
+            ("friends", "i32"),
+            ("friend_name", "string"),
+            ("found", "i32"),
+            ("lobby_id", "u64"),
+            ("lobby_members", "u32"),
+            ("lobby_max", "u32"),
+            ("lobby_name", "string"),
+            ("lobby_missing", "string"),
+            ("last_id", "u64"),
+            ("past_end", "bool"),
+            ("refusal", "string"),
+        ],
+        &[
+            Step::Read(
+                "native.score_count",
+                r#""board": "ghost""#,
+                "Result",
+                "none_before",
+            ),
+            Step::CallKeep(
+                "native.request_scores",
+                r#""board": "arena", "range": 0, "first_or_before": 2, "last_or_after": 4"#,
+                "Result",
+                "requested",
+            ),
+            Step::Read(
+                "native.score_count",
+                r#""board": "arena""#,
+                "Result",
+                "count",
+            ),
+            Step::Read(
+                "native.score_at",
+                r#""board": "arena", "index": 0"#,
+                "rank",
+                "first_rank",
+            ),
+            Step::Read(
+                "native.score_at",
+                r#""board": "arena", "index": 0"#,
+                "name",
+                "first_name",
+            ),
+            Step::Read(
+                "native.score_at",
+                r#""board": "arena", "index": 0"#,
+                "score",
+                "first_score",
+            ),
+            Step::Read(
+                "native.score_at",
+                r#""board": "arena", "index": 2"#,
+                "name",
+                "long_name",
+            ),
+            Step::CallKeep(
+                "native.request_scores",
+                r#""board": "arena", "range": 0, "first_or_before": 3, "last_or_after": 1"#,
+                "Result",
+                "empty_range",
+            ),
+            Step::Call(
+                "native.request_scores",
+                r#""board": "arena", "range": 2, "first_or_before": 0, "last_or_after": 0"#,
+            ),
+            Step::Read(
+                "native.score_count",
+                r#""board": "arena""#,
+                "Result",
+                "friends",
+            ),
+            Step::Read(
+                "native.score_at",
+                r#""board": "arena", "index": 0"#,
+                "name",
+                "friend_name",
+            ),
+            Step::CallKeep(
+                "native.search_lobbies",
+                r#""key": "level", "comparison": 2, "is_number": true, "text": "", "number": 5, "open_slots": 1, "distance": 3, "max_results": 10"#,
+                "Result",
+                "found",
+            ),
+            Step::Read(
+                "native.lobby_result",
+                r#""index": 0, "key": "name""#,
+                "id",
+                "lobby_id",
+            ),
+            Step::Read(
+                "native.lobby_result",
+                r#""index": 0, "key": "name""#,
+                "members",
+                "lobby_members",
+            ),
+            Step::Read(
+                "native.lobby_result",
+                r#""index": 0, "key": "name""#,
+                "max_members",
+                "lobby_max",
+            ),
+            Step::Read(
+                "native.lobby_result",
+                r#""index": 0, "key": "name""#,
+                "value",
+                "lobby_name",
+            ),
+            Step::Read(
+                "native.lobby_result",
+                r#""index": 0, "key": "missing""#,
+                "value",
+                "lobby_missing",
+            ),
+            Step::Read(
+                "native.lobby_result",
+                r#""index": 2, "key": "name""#,
+                "id",
+                "last_id",
+            ),
+            Step::Read(
+                "native.lobby_result",
+                r#""index": 3, "key": "name""#,
+                "found",
+                "past_end",
+            ),
+            Step::Read("native.net_refusal", "", "Result", "refusal"),
+        ],
+    );
+    let (mut world, mut host) = setup("online", &[("Ranker", graph)]);
+    let ty = "probes.Ranker";
+    let entity = common::online_world(&mut host, &mut world);
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    use PropertyValue::{Bool, I32, I64, String, U32, U64};
+    let want = [
+        ("none_before", I32(-1)),
+        ("requested", Bool(true)),
+        ("count", I32(3)),
+        ("first_rank", U32(2)),
+        ("first_name", String("player".into())),
+        ("first_score", I64(70)),
+        ("long_name", String(common::LONG_PLAYER.into())),
+        ("empty_range", Bool(false)),
+        ("friends", I32(2)),
+        ("friend_name", String("carol".into())),
+        // Level 5 or more with a place free: Alpha, Gamma and Epsilon (Delta is full).
+        ("found", I32(3)),
+        ("lobby_id", U64(1)),
+        ("lobby_members", U32(1)),
+        ("lobby_max", U32(4)),
+        ("lobby_name", String("Alpha".into())),
+        ("lobby_missing", String(std::string::String::new())),
+        ("last_id", U64(5)),
+        ("past_end", Bool(false)),
+        ("refusal", String(common::REFUSED.into())),
+    ];
+    for (name, value) in want {
+        assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+    }
+    // The probes' answers, where the graph asked the same.
+    for (name, value) in common::online_answers() {
+        if name == "refusal" {
+            assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+        }
+    }
+}

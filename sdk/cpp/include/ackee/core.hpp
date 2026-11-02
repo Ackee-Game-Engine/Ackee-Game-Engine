@@ -826,6 +826,105 @@ struct TextStyle {
     }
 };
 
+/// Which rows of a leaderboard to download (ABI 1.51, Phase 69b), for
+/// `Component::request_scores`.
+struct ScoreRange {
+    std::int32_t kind = ACKEE_SCORES_TOP;
+    std::uint32_t first_or_before = 1;
+    std::uint32_t last_or_after = 10;
+
+    /// Ranks `first` to `last`, from 1 (the best).
+    [[nodiscard]] static constexpr ScoreRange top(std::uint32_t first, std::uint32_t last) noexcept {
+        return {ACKEE_SCORES_TOP, first, last};
+    }
+    /// The player's own row, with `before` rows above it and `after` below.
+    [[nodiscard]] static constexpr ScoreRange around_player(std::uint32_t before, std::uint32_t after) noexcept {
+        return {ACKEE_SCORES_AROUND_PLAYER, before, after};
+    }
+    /// The player and their friends.
+    [[nodiscard]] static constexpr ScoreRange friends() noexcept { return {ACKEE_SCORES_FRIENDS, 0, 0}; }
+};
+
+/// A row of a leaderboard (ABI 1.51): its rank (from 1), the player's name and score.
+struct LeaderboardEntry {
+    std::uint32_t rank = 0;
+    std::string name;
+    std::int64_t score = 0;
+
+    friend bool operator==(const LeaderboardEntry&, const LeaderboardEntry&) = default;
+};
+
+/// How a lobby search compares a lobby's data with a filter's value (ABI 1.51).
+enum class LobbyComparison : std::int32_t {
+    Equal = ACKEE_LOBBY_EQUAL,
+    NotEqual = ACKEE_LOBBY_NOT_EQUAL,
+    Less = ACKEE_LOBBY_LESS,
+    LessOrEqual = ACKEE_LOBBY_LESS_OR_EQUAL,
+    Greater = ACKEE_LOBBY_GREATER,
+    GreaterOrEqual = ACKEE_LOBBY_GREATER_OR_EQUAL,
+};
+
+/// How far afield a lobby search looks (ABI 1.51); `Any` is the store's own reach.
+enum class LobbyDistance : std::int32_t {
+    Any = ACKEE_LOBBY_DISTANCE_ANY,
+    Close = ACKEE_LOBBY_DISTANCE_CLOSE,
+    Default = ACKEE_LOBBY_DISTANCE_DEFAULT,
+    Far = ACKEE_LOBBY_DISTANCE_FAR,
+    Worldwide = ACKEE_LOBBY_DISTANCE_WORLDWIDE,
+};
+
+/// One condition on a lobby's data: compared with `text`, or with `number` when `is_number` (a
+/// lobby whose data is not a number fails a number filter).
+struct LobbyFilter {
+    std::string key;
+    LobbyComparison comparison = LobbyComparison::Equal;
+    bool is_number = false;
+    std::string text;
+    std::int64_t number = 0;
+};
+
+/// What `Component::search_lobbies` looks for (ABI 1.51).
+struct LobbyQuery {
+    /// Every one must hold; at most eight (`ACKEE_LOBBY_FILTERS_MAX`).
+    std::vector<LobbyFilter> filters;
+    /// Lobbies with at least this many places free; zero for any.
+    std::uint32_t open_slots = 0;
+    LobbyDistance distance = LobbyDistance::Any;
+    /// At most this many lobbies; zero for the store's limit.
+    std::uint32_t max_results = 0;
+
+    /// Adds a filter on text.
+    LobbyQuery& text(std::string_view key, LobbyComparison comparison, std::string_view value) {
+        filters.push_back(LobbyFilter{std::string(key), comparison, false, std::string(value), 0});
+        return *this;
+    }
+    /// Adds a filter on a number.
+    LobbyQuery& number(std::string_view key, LobbyComparison comparison, std::int64_t value) {
+        filters.push_back(LobbyFilter{std::string(key), comparison, true, {}, value});
+        return *this;
+    }
+};
+
+/// A lobby a search found (ABI 1.51): enough to choose one to join.
+struct LobbyListing {
+    std::uint64_t id = 0;
+    std::uint32_t members = 0;
+    std::uint32_t max_members = 0;
+    /// The lobby's data under the keys the search asked for, in their order; a key the lobby has
+    /// not got is left out.
+    std::vector<std::pair<std::string, std::string>> data;
+
+    /// The lobby's data under `key`, if the search asked for it and the lobby has it.
+    [[nodiscard]] std::optional<std::string_view> get(std::string_view key) const {
+        for (const auto& [k, v] : data) {
+            if (k == key) {
+                return std::string_view(v);
+            }
+        }
+        return std::nullopt;
+    }
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -2864,6 +2963,127 @@ protected:
     /// and a game without strings.
     bool set_locale(std::string_view locale) {
         return has_text_extras() && api().locale_set(context().host, locale.data(), locale.size());
+    }
+
+    // ----- ABI 1.51: online --------------------------------------------------------------------
+    //
+    // A leaderboard's rows asked for and read once they arrive, the store's lobby search, and why
+    // the server refused this client (Phases 69b and 69c); outside the run's record, as what a
+    // store holds differs between players and days. Nothing is found on an older host, as the
+    // Rust SDK.
+
+    /// Whether the host has the ABI 1.51 leaderboard rows, lobby search and refusal.
+    [[nodiscard]] bool has_online_extras() const { return api().abi_minor >= ACKEE_ONLINE_EXTRAS_MINOR; }
+    /// Asks the store for a range of `board`'s rows; `scores` has them once they arrive. False
+    /// without a store and for an empty top range.
+    bool request_scores(std::string_view board, ScoreRange range) {
+        const auto clamp = [](std::uint32_t n) {
+            return static_cast<std::int32_t>(std::min<std::uint32_t>(n, 0x7fffffffu));
+        };
+        return has_online_extras() && api().leaderboard_request(context().host, board.data(), board.size(), range.kind,
+                                                                clamp(range.first_or_before),
+                                                                clamp(range.last_or_after));
+    }
+    /// `board`'s rows as last downloaded, best first; empty until any arrive.
+    [[nodiscard]] std::optional<std::vector<LeaderboardEntry>> scores(std::string_view board) const {
+        if (!has_online_extras()) {
+            return std::nullopt;
+        }
+        const std::int32_t count = api().leaderboard_count(context().host, board.data(), board.size());
+        if (count < 0) {
+            return std::nullopt;
+        }
+        std::vector<LeaderboardEntry> rows;
+        for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(count); ++index) {
+            LeaderboardEntry row;
+            std::string name(64, '\0');
+            std::size_t length = 0;
+            if (!api().leaderboard_entry(context().host, board.data(), board.size(), index, &row.rank, &row.score,
+                                         name.data(), name.size(), &length)) {
+                break;
+            }
+            if (length > name.size()) {
+                name.resize(length);
+                std::size_t again = 0;
+                api().leaderboard_entry(context().host, board.data(), board.size(), index, nullptr, nullptr,
+                                        name.data(), name.size(), &again);
+                length = std::min(length, again);
+            }
+            name.resize(length);
+            row.name = std::move(name);
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    }
+    /// The store's lobbies that `query` finds, each with its data under `keys`; empty without a
+    /// store or before it answers (search again later), and for more than eight filters.
+    std::optional<std::vector<LobbyListing>> search_lobbies(const LobbyQuery& query,
+                                                            std::span<const std::string_view> keys = {}) {
+        if (!has_online_extras() || query.filters.size() > ACKEE_LOBBY_FILTERS_MAX) {
+            return std::nullopt;
+        }
+        AckeeLobbyQuery raw{};
+        raw.filter_count = static_cast<std::uint32_t>(query.filters.size());
+        raw.open_slots = query.open_slots;
+        raw.distance = static_cast<std::int32_t>(query.distance);
+        raw.max_results = query.max_results;
+        for (std::size_t i = 0; i < query.filters.size(); ++i) {
+            const LobbyFilter& filter = query.filters[i];
+            AckeeLobbyFilter& slot = raw.filters[i];
+            slot.key = AckeeStr{filter.key.data(), filter.key.size()};
+            slot.comparison = static_cast<std::int32_t>(filter.comparison);
+            slot.is_number = filter.is_number;
+            if (filter.is_number) {
+                slot.number = filter.number;
+            } else {
+                slot.text = AckeeStr{filter.text.data(), filter.text.size()};
+            }
+        }
+        const std::int32_t count = api().lobby_search(context().host, &raw);
+        if (count < 0) {
+            return std::nullopt;
+        }
+        std::vector<LobbyListing> found;
+        for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(count); ++index) {
+            LobbyListing lobby;
+            lobby.id = api().lobby_search_result(context().host, index, &lobby.members, &lobby.max_members);
+            if (lobby.id == 0) {
+                break;
+            }
+            for (const std::string_view key : keys) {
+                std::string value(64, '\0');
+                std::size_t length =
+                    api().lobby_search_data(context().host, index, key.data(), key.size(), value.data(), value.size());
+                if (length > value.size()) {
+                    value.resize(length);
+                    length = std::min(length, api().lobby_search_data(context().host, index, key.data(), key.size(),
+                                                                      value.data(), value.size()));
+                }
+                value.resize(length);
+                if (!value.empty()) {
+                    lobby.data.emplace_back(std::string(key), std::move(value));
+                }
+            }
+            found.push_back(std::move(lobby));
+        }
+        return found;
+    }
+    /// Why the server refused this client the last time it tried; empty when it was not.
+    [[nodiscard]] std::optional<std::string> net_refusal() const {
+        if (!has_online_extras()) {
+            return std::nullopt;
+        }
+        std::string why(64, '\0');
+        std::size_t length = api().net_refusal(context().host, why.data(), why.size());
+        if (length > why.size()) {
+            why.resize(length);
+            length = std::min(length, api().net_refusal(context().host, why.data(), why.size()));
+        }
+        why.resize(length);
+        if (why.empty()) {
+            return std::nullopt;
+        }
+        return why;
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

@@ -324,6 +324,35 @@ pub const ACKEE_TEXT_DISTANCE_FIELD: u32 = 1 << 0;
 pub const ACKEE_TEXT_JUSTIFY: u32 = 1 << 1;
 /// Text cut short by `max_lines`, or a line that will not fit the width, ends in "…".
 pub const ACKEE_TEXT_ELLIPSIS: u32 = 1 << 2;
+/// The first minor version with a leaderboard's rows ([`AckeeApi::leaderboard_request`],
+/// [`AckeeApi::leaderboard_count`], [`AckeeApi::leaderboard_entry`]), the store's lobby search
+/// ([`AckeeApi::lobby_search`], [`AckeeApi::lobby_search_result`],
+/// [`AckeeApi::lobby_search_data`]) and why a server refused this client
+/// ([`AckeeApi::net_refusal`]) (Phases 69b and 69c).
+pub const ACKEE_ONLINE_EXTRAS_MINOR: u32 = 51;
+/// [`AckeeApi::leaderboard_request`]'s ranges: ranks `first` to `last`, from 1 (the best).
+pub const ACKEE_SCORES_TOP: i32 = 0;
+/// The player's own row, with `before` rows above it and `after` below.
+pub const ACKEE_SCORES_AROUND_PLAYER: i32 = 1;
+/// The player and their friends.
+pub const ACKEE_SCORES_FRIENDS: i32 = 2;
+/// [`AckeeLobbyFilter::comparison`]: the lobby's value is at most the filter's (Steam's
+/// `ELobbyComparison`).
+pub const ACKEE_LOBBY_LESS_OR_EQUAL: i32 = -2;
+pub const ACKEE_LOBBY_LESS: i32 = -1;
+pub const ACKEE_LOBBY_EQUAL: i32 = 0;
+pub const ACKEE_LOBBY_GREATER: i32 = 1;
+pub const ACKEE_LOBBY_GREATER_OR_EQUAL: i32 = 2;
+pub const ACKEE_LOBBY_NOT_EQUAL: i32 = 3;
+/// [`AckeeLobbyQuery::distance`]: as far as the store looks by default; then near, the store's
+/// default, far and the whole world (Steam's `ELobbyDistanceFilter`).
+pub const ACKEE_LOBBY_DISTANCE_ANY: i32 = -1;
+pub const ACKEE_LOBBY_DISTANCE_CLOSE: i32 = 0;
+pub const ACKEE_LOBBY_DISTANCE_DEFAULT: i32 = 1;
+pub const ACKEE_LOBBY_DISTANCE_FAR: i32 = 2;
+pub const ACKEE_LOBBY_DISTANCE_WORLDWIDE: i32 = 3;
+/// How many filters an [`AckeeLobbyQuery`] holds.
+pub const ACKEE_LOBBY_FILTERS_MAX: usize = 8;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -4607,6 +4636,96 @@ pub struct AckeeApi {
     /// refused in a parallel tick.
     pub locale_set:
         unsafe extern "C" fn(host: *mut c_void, locale: *const c_char, length: usize) -> bool,
+
+    // Online (Phases 69b and 69c, ADR 0082): a leaderboard's rows, the store's lobby search, and
+    // why a server refused this client. `ACKEE_ONLINE_EXTRAS_MINOR`.
+    /// Asks the store for a range of a leaderboard's rows (`ACKEE_SCORES_*`): ranks
+    /// `first_or_before` to `last_or_after` from 1 for the top, `first_or_before` rows above
+    /// the player's and `last_or_after` below for around the player; the friends' ignore both.
+    /// The rows arrive later ([`AckeeApi::leaderboard_count`]). False without a store, for a
+    /// range there is not, a negative count or a top range that is empty; refused in a
+    /// parallel tick.
+    pub leaderboard_request: unsafe extern "C" fn(
+        host: *mut c_void,
+        board: *const c_char,
+        length: usize,
+        range: i32,
+        first_or_before: i32,
+        last_or_after: i32,
+    ) -> bool,
+    /// How many rows of the board were last downloaded, -1 until any arrive. Refused in a
+    /// parallel tick.
+    pub leaderboard_count:
+        unsafe extern "C" fn(host: *mut c_void, board: *const c_char, length: usize) -> i32,
+    /// Row `index` of the board's last download, best first: its rank (from 1), score and the
+    /// player's name (UTF-8 up to `capacity` bytes, not NUL-terminated, its whole length into
+    /// `name_length`). Each out may be null. False past the last row and before any arrive.
+    pub leaderboard_entry: unsafe extern "C" fn(
+        host: *mut c_void,
+        board: *const c_char,
+        length: usize,
+        index: u32,
+        rank: *mut u32,
+        score: *mut i64,
+        name: *mut c_char,
+        capacity: usize,
+        name_length: *mut usize,
+    ) -> bool,
+    /// Searches the store's lobbies, as a server browser does: the lobbies whose data passes
+    /// every filter, with the places free, as far afield and as many as `query` says. Returns
+    /// how many it found, kept for [`AckeeApi::lobby_search_result`] until the next search; -1
+    /// without a store or before it answers (search again later). Refused in a parallel tick.
+    pub lobby_search: unsafe extern "C" fn(host: *mut c_void, query: *const AckeeLobbyQuery) -> i32,
+    /// The last search's lobby `index`: its id, and its members and limit into the outs (each
+    /// may be null). 0 past the last.
+    pub lobby_search_result: unsafe extern "C" fn(
+        host: *mut c_void,
+        index: u32,
+        members: *mut u32,
+        max_members: *mut u32,
+    ) -> u64,
+    /// The last search's lobby `index`'s data under `key`, written as
+    /// [`AckeeApi::input_text`] writes; 0 for a key it has not got and past the last lobby.
+    pub lobby_search_data: unsafe extern "C" fn(
+        host: *mut c_void,
+        index: u32,
+        key: *const c_char,
+        key_length: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Why the server refused this client the last time it tried (another protocol, a full
+    /// server, no connect token, ...), written as [`AckeeApi::input_text`] writes; 0 when it
+    /// was not refused. A new connection forgets it.
+    pub net_refusal:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+}
+
+/// One condition of an [`AckeeLobbyQuery`] (ABI 1.51): the lobby's data under `key` compared
+/// (`ACKEE_LOBBY_*`) with `text`, or with `number` when `is_number` (data that is not a number
+/// fails a number filter).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeLobbyFilter {
+    pub key: AckeeStr,
+    pub comparison: i32,
+    pub is_number: bool,
+    pub text: AckeeStr,
+    pub number: i64,
+}
+
+/// What [`AckeeApi::lobby_search`] looks for (ABI 1.51): `filter_count` filters (at most
+/// [`ACKEE_LOBBY_FILTERS_MAX`]; the rest are not read), lobbies with at least `open_slots`
+/// places free (0 for any), `distance` (`ACKEE_LOBBY_DISTANCE_*`) and at most `max_results`
+/// lobbies (0 for the store's limit).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeLobbyQuery {
+    pub filters: [AckeeLobbyFilter; ACKEE_LOBBY_FILTERS_MAX],
+    pub filter_count: u32,
+    pub open_slots: u32,
+    pub distance: i32,
+    pub max_results: u32,
 }
 
 /// How [`AckeeApi::ui_text_styled`] draws text (ABI 1.51, Phase 70c): a versioned struct, so
@@ -5365,7 +5484,11 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, fx_channel_write) == ACKEE_API_1_50_SIZE + 15 * 8);
     // Text: after the effects' two.
     assert!(std::mem::offset_of!(AckeeApi, input_composition) == ACKEE_API_1_50_SIZE + 17 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 23 * 8);
+    // Online: after the text's six.
+    assert!(std::mem::offset_of!(AckeeApi, leaderboard_request) == ACKEE_API_1_50_SIZE + 23 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 30 * 8);
+    assert!(size_of::<AckeeLobbyFilter>() == 48);
+    assert!(size_of::<AckeeLobbyQuery>() == 48 * ACKEE_LOBBY_FILTERS_MAX + 16);
     assert!(size_of::<AckeeTextStyle>() == 68);
     assert!(std::mem::offset_of!(AckeeTextStyle, shadow_color) == 52);
     assert!(size_of::<AckeeChannelEvent>() == 32);

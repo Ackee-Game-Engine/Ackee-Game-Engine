@@ -77,6 +77,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(entity_materials());
     natives.extend(fx_channels());
     natives.extend(text_extras());
+    natives.extend(online());
     natives
 }
 
@@ -641,5 +642,201 @@ fn text_extras() -> Vec<Native> {
             },
         )
         .at("Text|Strings", &["locale_set"]),
+    ]
+}
+
+// ----- Online (Phases 69b and 69c) -------------------------------------------------------------
+
+fn online() -> Vec<Native> {
+    vec![
+        context(
+            "request_scores",
+            IMPURE,
+            &[
+                ("board", TypeDesc::String),
+                ("range", TypeDesc::I32),
+                ("first_or_before", TypeDesc::I32),
+                ("last_or_after", TypeDesc::I32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let board = text(&args[0]);
+                let (range, a, b) = (int(&args[1]), int(&args[2]), int(&args[3]));
+                let asked = self::host(host, false, |state, world| {
+                    crate::api_online::leaderboard_request(state, world, board, range, a, b)
+                });
+                Ok(Some(PropertyValue::Bool(asked)))
+            },
+        )
+        .at("Game|Platform", &["leaderboard_request"]),
+        context(
+            "score_count",
+            PURE,
+            &[("board", TypeDesc::String)],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                let board = text(&args[0]);
+                let count = self::host(host, -1, |state, world| {
+                    crate::api_online::leaderboard_count(state, world, board)
+                });
+                Ok(Some(PropertyValue::I32(count)))
+            },
+        )
+        .at("Game|Platform", &["leaderboard_count"]),
+        context(
+            "score_at",
+            PURE,
+            &[("board", TypeDesc::String), ("index", TypeDesc::U32)],
+            Some(crate::natives::outputs_struct(
+                "score_at",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("rank", TypeDesc::U32),
+                    ("name", TypeDesc::String),
+                    ("score", TypeDesc::I64),
+                ],
+            )),
+            |host, _, args| {
+                let (board, index) = (text(&args[0]), unsigned(&args[1]));
+                let (mut rank, mut score, mut found) = (0u32, 0i64, false);
+                let name = read_text(|out| {
+                    let mut length = 0usize;
+                    found = self::host(host, false, |state, world| {
+                        crate::api_online::leaderboard_entry(
+                            state,
+                            world,
+                            board,
+                            index,
+                            ackee_abi_core::OptOut::to(Some(&mut rank)),
+                            ackee_abi_core::OptOut::to(Some(&mut score)),
+                            out,
+                            ackee_abi_core::OptOut::to(Some(&mut length)),
+                        )
+                    });
+                    length
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("rank", PropertyValue::U32(rank)),
+                    ("name", PropertyValue::String(name)),
+                    ("score", PropertyValue::I64(score)),
+                ])))
+            },
+        )
+        .at("Game|Platform", &["leaderboard_entry"]),
+        // One filter, none for an empty key; a module's query holds up to eight.
+        context(
+            "search_lobbies",
+            IMPURE,
+            &[
+                ("key", TypeDesc::String),
+                ("comparison", TypeDesc::I32),
+                ("is_number", TypeDesc::Bool),
+                ("text", TypeDesc::String),
+                ("number", TypeDesc::I64),
+                ("open_slots", TypeDesc::U32),
+                ("distance", TypeDesc::I32),
+                ("max_results", TypeDesc::U32),
+            ],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                use ackee_platform_services::{LobbyFilter, LobbyQuery, LobbyValue};
+                let key = text(&args[0]);
+                let number = match &args[4] {
+                    PropertyValue::I64(n) => *n,
+                    other => i64::from(int(other)),
+                };
+                let filter = if key.is_empty() {
+                    None
+                } else {
+                    match crate::api_online::lobby_comparison(int(&args[1])) {
+                        Some(comparison) => Some(LobbyFilter {
+                            key: key.to_owned(),
+                            comparison,
+                            value: if boolean(&args[2]) {
+                                LobbyValue::Number(number)
+                            } else {
+                                LobbyValue::Text(text(&args[3]).to_owned())
+                            },
+                        }),
+                        None => return Ok(Some(PropertyValue::I32(-1))),
+                    }
+                };
+                let Some(distance) = crate::api_online::lobby_distance(int(&args[6])) else {
+                    return Ok(Some(PropertyValue::I32(-1)));
+                };
+                let (open_slots, max_results) = (unsigned(&args[5]), unsigned(&args[7]));
+                let query = LobbyQuery {
+                    filters: filter.into_iter().collect(),
+                    open_slots: (open_slots > 0).then_some(open_slots),
+                    distance,
+                    max_results: (max_results > 0).then_some(max_results),
+                };
+                let found = self::host(host, -1, |_, world| {
+                    crate::api_online::search_lobbies(world, &query)
+                });
+                Ok(Some(PropertyValue::I32(found)))
+            },
+        )
+        .at("Game|Platform", &["lobby_search"]),
+        context(
+            "lobby_result",
+            PURE,
+            &[("index", TypeDesc::U32), ("key", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "lobby_result",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("id", TypeDesc::U64),
+                    ("members", TypeDesc::U32),
+                    ("max_members", TypeDesc::U32),
+                    ("value", TypeDesc::String),
+                ],
+            )),
+            |host, _, args| {
+                let (index, key) = (unsigned(&args[0]), text(&args[1]));
+                let (mut members, mut max_members) = (0u32, 0u32);
+                let id = self::host(host, 0, |state, world| {
+                    crate::api_online::lobby_search_result(
+                        state,
+                        world,
+                        index,
+                        ackee_abi_core::OptOut::to(Some(&mut members)),
+                        ackee_abi_core::OptOut::to(Some(&mut max_members)),
+                    )
+                });
+                let value = read_text(|out| {
+                    self::host(host, 0, |state, world| {
+                        crate::api_online::lobby_search_data(state, world, index, key, out)
+                    })
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(id != 0)),
+                    ("id", PropertyValue::U64(id)),
+                    ("members", PropertyValue::U32(members)),
+                    ("max_members", PropertyValue::U32(max_members)),
+                    ("value", PropertyValue::String(value)),
+                ])))
+            },
+        )
+        .at(
+            "Game|Platform",
+            &["lobby_search_result", "lobby_search_data"],
+        ),
+        context(
+            "net_refusal",
+            PURE,
+            &[],
+            Some(TypeDesc::String),
+            |host, _, _| {
+                let why = read_text(|out| {
+                    self::host(host, 0, |state, world| {
+                        crate::api_online::net_refusal(state, world, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(why)))
+            },
+        )
+        .at("Networking", &["net_refusal"]),
     ]
 }

@@ -75,6 +75,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Ranker",
             "probe_rust.Reacher",
             "probe_rust.Rig",
             "probe_rust.Rubble",
@@ -1300,6 +1301,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Ranker",
             "probe_rust.Reacher",
             "probe_rust.Rig",
             "probe_rust.Rubble",
@@ -2262,5 +2264,18 @@ fn text_extras_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_text_extras(&mut host, &mut world, "probe_rust.Scribe");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: leaderboard rows, lobby search and the refusal from Rust gameplay code, against
+/// the recording store. The C++ half is `cpp_online_from_gameplay_code`; both go through
+/// `common::check_online`.
+#[test]
+fn online_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_online(&mut host, &mut world, "probe_rust.Ranker");
     host.unload_all(&mut world);
 }

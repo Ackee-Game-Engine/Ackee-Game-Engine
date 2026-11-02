@@ -137,6 +137,8 @@ pub(crate) struct PreparedCall {
     pub(crate) invoke: AckeeInvokeFn,
     /// Set when the component is a graph: the host runs the function itself.
     pub(crate) graph: Option<Arc<graph::GraphRuntime>>,
+    /// The ABI minor the component's module was built against.
+    pub(crate) abi_minor: u32,
 }
 
 /// Identifies a loaded module within a [`ScriptHost`].
@@ -1510,6 +1512,14 @@ impl ScriptHost {
     }
 
     /// Qualified names (`module.Type`) of all loaded component types.
+    /// The ABI minor the module of `type_name` was built against (its
+    /// `AckeeModuleDesc::abi_minor`; the host's own for a graph component): the version whose
+    /// answers its calls get where an answer changed (ABI 1.51's senses).
+    pub fn type_abi_minor(&self, type_name: &str) -> Option<u32> {
+        let index = *self.type_by_name.get(type_name)?;
+        Some(self.ty(index).abi_minor)
+    }
+
     pub fn type_names(&self) -> Vec<String> {
         let mut names: Vec<_> = self
             .type_by_name
@@ -1895,6 +1905,7 @@ impl ScriptHost {
             vtable: Some(component.vtable),
             graph: component.graph.clone(),
             parallel: component.parallel,
+            abi_minor: component.abi_minor,
         });
         let index = self.types.len();
         self.types.push(NonNull::from(Box::leak(record)));
@@ -2200,6 +2211,7 @@ impl ScriptHost {
             desc: desc.clone(),
             invoke: *invoke,
             graph: ty.graph.clone(),
+            abi_minor: ty.abi_minor,
         })
     }
 
@@ -2275,7 +2287,7 @@ impl ScriptHost {
                 args.iter().map(ackee_graph::Value::from).collect();
             let mut state = HostState::new(self);
             let mut result = Err(String::new());
-            let status = state.call_object(world, entity, call.object, |ctx| {
+            let status = state.call_object_for(world, entity, call.object, call.abi_minor, |ctx| {
                 // SAFETY: `ctx` is valid for the call and the object is live and active.
                 result = unsafe {
                     graph::run_call(&graph, call.object, (*ctx).host, entity, function, &values)
@@ -2312,7 +2324,7 @@ impl ScriptHost {
         let mut state = HostState::new(self);
         // SAFETY: a zeroed value is a valid "no result".
         let mut result: AckeeValue = unsafe { std::mem::zeroed() };
-        let status = state.call_object(world, entity, call.object, |ctx| {
+        let status = state.call_object_for(world, entity, call.object, call.abi_minor, |ctx| {
             // SAFETY: `object` is a live object of the function's type, the arguments match
             // its parameters, and `result` is writable.
             unsafe {
@@ -2641,7 +2653,7 @@ impl ScriptHost {
                 if object.is_null() || !begun {
                     continue;
                 }
-                let status = state.call_object(world, entity, object, |ctx| {
+                let status = state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
                     // SAFETY: `object` is a live object of this type and `ctx` is valid.
                     unsafe { function(object.cast(), ctx, client) }
                 });
@@ -2683,7 +2695,7 @@ impl ScriptHost {
                     type_name: qualified.clone(),
                 })?;
             let mut state = HostState::new(self);
-            state.call_object(world, entity, object, |ctx| {
+            state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
                 // SAFETY: the object is live and active; `ctx` is valid.
                 unsafe { graph::run_notify(&graph, object, (*ctx).host, entity, field) };
                 ACKEE_OK
@@ -2708,7 +2720,7 @@ impl ScriptHost {
                 type_name: qualified.clone(),
             })?;
         let mut state = HostState::new(self);
-        let status = state.call_object(world, entity, object, |ctx| {
+        let status = state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
             let name = ackee_script_api::AckeeStr {
                 data: field.as_ptr().cast(),
                 length: field.len(),
@@ -2766,7 +2778,7 @@ impl ScriptHost {
                 if slot.object.is_null() || !slot.begun {
                     continue;
                 }
-                state.call_object(world, event.entity, slot.object, |ctx| {
+                state.call_object_for(world, event.entity, slot.object, ty.abi_minor, |ctx| {
                     // SAFETY: the object is live and active; `ctx` is valid for the call.
                     unsafe {
                         graph::run_component_event(
@@ -2845,7 +2857,7 @@ impl ScriptHost {
                         }),
                     ];
                     for call in calls.into_iter().flatten() {
-                        state.call_object(world, entity, object, |ctx| {
+                        state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
                             // SAFETY: the object is live and active; `ctx` is valid.
                             unsafe {
                                 graph::run_lifecycle(graph, object, (*ctx).host, entity, call)
@@ -2859,18 +2871,20 @@ impl ScriptHost {
                     // SAFETY: as above; set before the callback in case it moves the slot.
                     unsafe { (*slot_ptr).begun = true };
                     if let Some(begin) = vtable.on_begin_play {
-                        let status = state.call_object(world, entity, object, |ctx| {
-                            // SAFETY: `object` is a live object of this type and `ctx` is valid for the call.
-                            unsafe { begin(object.cast(), ctx) }
-                        });
+                        let status =
+                            state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
+                                // SAFETY: `object` is a live object of this type and `ctx` is valid for the call.
+                                unsafe { begin(object.cast(), ctx) }
+                            });
                         report_failure(status, "on_begin_play", ty, entity);
                     }
                 }
                 if let Some(tick) = tick {
-                    let status = state.call_object(world, entity, object, |ctx| {
-                        // SAFETY: as above.
-                        unsafe { tick(object.cast(), ctx, seconds) }
-                    });
+                    let status =
+                        state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
+                            // SAFETY: as above.
+                            unsafe { tick(object.cast(), ctx, seconds) }
+                        });
                     report_failure(status, callback_name, ty, entity);
                 }
             }
@@ -2955,6 +2969,7 @@ impl ScriptHost {
             // engine API refuses anything else (see `HostState::parallel`) — so the workers'
             // reaches into the world are disjoint, and nothing here changes its shape.
             let mut worker = unsafe { HostState::for_chunk(&*shared.host, shared.world, name) };
+            worker.caller_minor = ty.abi_minor;
             for entry in chunk {
                 let (entity, object) = (entry.entity, entry.object);
                 let status = worker.call_object_raw(entity, object, |ctx| {
@@ -3014,7 +3029,7 @@ impl ScriptHost {
             if let (Some(graph), true, false) =
                 (ty.graph.clone(), slot.begun, slot.object.is_null())
             {
-                state.call_object(world, entity, slot.object, |ctx| {
+                state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
                     // SAFETY: the object is live and active; `ctx` is valid.
                     unsafe {
                         graph::run_lifecycle(
@@ -3032,10 +3047,11 @@ impl ScriptHost {
             if let (Some(end), true, false) =
                 (vtable.on_end_play, slot.begun, slot.object.is_null())
             {
-                let status = state.call_object(world, entity, slot.object, |ctx| {
-                    // SAFETY: `object` is a live object of this type.
-                    unsafe { end(slot.object.cast(), ctx) }
-                });
+                let status =
+                    state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
+                        // SAFETY: `object` is a live object of this type.
+                        unsafe { end(slot.object.cast(), ctx) }
+                    });
                 report_failure(status, "on_end_play", ty, entity);
             }
         }
@@ -3086,7 +3102,7 @@ impl ScriptHost {
             if slot.object.is_null() || !slot.begun {
                 continue;
             }
-            state.call_object(world, event.entity, slot.object, |ctx| {
+            state.call_object_for(world, event.entity, slot.object, ty.abi_minor, |ctx| {
                 // SAFETY: the object is live and active; `ctx` is valid for the call.
                 unsafe {
                     graph::run_component_event(
@@ -3124,7 +3140,7 @@ impl ScriptHost {
         }
         let mut state = HostState::new(self);
         if let Some(graph) = ty.graph.clone() {
-            state.call_object(world, entity, slot.object, |ctx| {
+            state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
                 // SAFETY: the object is live and active; `ctx` is valid.
                 unsafe {
                     graph::run_lifecycle(
@@ -3138,7 +3154,7 @@ impl ScriptHost {
                 ACKEE_OK
             });
         } else if let Some(end) = vtable.on_end_play {
-            let status = state.call_object(world, entity, slot.object, |ctx| {
+            let status = state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
                 // SAFETY: `object` is a live object of this type.
                 unsafe { end(slot.object.cast(), ctx) }
             });
@@ -3327,6 +3343,7 @@ impl ScriptHost {
                         (*ty_ptr).vtable = Some(component.vtable);
                         (*ty_ptr).graph = component.graph.clone();
                         (*ty_ptr).parallel = component.parallel;
+                        (*ty_ptr).abi_minor = component.abi_minor;
                     }
                     new_types.push(type_index);
                 }

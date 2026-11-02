@@ -60,6 +60,10 @@ pub(crate) struct HostState {
     /// Where `ui_*` draws go (ABI 1.40): the calling entity and the world canvas it chose;
     /// the screen for any other caller.
     pub(crate) ui_target: Option<(Entity, Entity)>,
+    /// The ABI minor the running callback's module was built against
+    /// (`AckeeModuleDesc::abi_minor`); the host's own for graphs and the engine's own calls.
+    /// A call whose answers changed keeps the old ones for an older module.
+    pub(crate) caller_minor: u32,
 }
 
 impl HostState {
@@ -78,6 +82,7 @@ impl HostState {
             refused: Vec::new(),
             current_type: None,
             ui_target: None,
+            caller_minor: ACKEE_API_VERSION_MINOR,
         }
     }
 
@@ -103,7 +108,8 @@ impl HostState {
         }
     }
 
-    /// Runs a module callback on `object` with a context for `entity`.
+    /// Runs a module callback on `object` with a context for `entity`, as the host's own (a
+    /// graph's, or an object whose module is not known here).
     pub(crate) fn call_object(
         &mut self,
         world: &mut World,
@@ -111,6 +117,19 @@ impl HostState {
         object: *mut u8,
         callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
     ) -> AckeeStatus {
+        self.call_object_for(world, entity, object, ACKEE_API_VERSION_MINOR, callback)
+    }
+
+    /// [`HostState::call_object`] for an object of a module built against ABI minor `minor`.
+    pub(crate) fn call_object_for(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        object: *mut u8,
+        minor: u32,
+        callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
+    ) -> AckeeStatus {
+        let outer_minor = std::mem::replace(&mut self.caller_minor, minor);
         let previous = std::mem::replace(&mut self.world, world);
         self.active_objects.push(object);
         self.active_entities.push(entity);
@@ -123,6 +142,7 @@ impl HostState {
         self.active_objects.pop();
         self.active_entities.pop();
         self.world = previous;
+        self.caller_minor = outer_minor;
         status
     }
 

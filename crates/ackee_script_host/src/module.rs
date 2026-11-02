@@ -97,6 +97,10 @@ pub(crate) struct ComponentDef {
     pub(crate) parallel: bool,
     /// ABI 1.49: the components this one requires, by name as declared.
     pub(crate) requires: Vec<String>,
+    /// The ABI minor its module was built against (`AckeeModuleDesc::abi_minor`); the host's
+    /// own for graph components. Calls that changed their answers keep the old ones for an
+    /// older module (ABI 1.51's senses).
+    pub(crate) abi_minor: u32,
 }
 
 pub(crate) struct ModuleDef {
@@ -416,7 +420,10 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
                 component.name
             )));
         }
-        components.push(component);
+        components.push(ComponentDef {
+            abi_minor: desc.abi_minor,
+            ..component
+        });
     }
     // Components run in registration order. Declaration order isn't stable across builds
     // (C++ components register from static initializers, which run in link order, and a
@@ -560,6 +567,7 @@ unsafe fn parse_component(
         graph: None,
         parallel: ext.flags & ACKEE_COMPONENT_PARALLEL != 0,
         requires,
+        abi_minor: ACKEE_API_VERSION_MINOR,
     })
 }
 

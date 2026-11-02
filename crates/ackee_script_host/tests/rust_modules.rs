@@ -1653,6 +1653,8 @@ fn frozen_abi_1_50_module_still_loads() {
     assert_eq!(info.name, "probe_abi_1_50");
     assert!(host.declared_requirements().is_empty());
     let ty = "probe_abi_1_50.Keeper";
+    // Its calls are answered as 1.50 answered them where an answer changed (the senses).
+    assert_eq!(host.type_abi_minor(ty), Some(50));
     let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
     host.add_script(&mut world, entity, ty).unwrap();
     for _ in 0..3 {
@@ -2325,6 +2327,10 @@ fn game_rules_from_gameplay_code() {
     let mut world = World::new();
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
+    assert_eq!(
+        host.type_abi_minor("probe_rust.Referee"),
+        Some(ackee_script_host::ffi::ACKEE_API_VERSION_MINOR)
+    );
     common::check_game_rules(&mut host, &mut world, "probe_rust.Referee");
     host.unload_all(&mut world);
 }

@@ -616,6 +616,7 @@ fn component_def(
         // Graph components stay serial: the VM keeps state the host does not own.
         parallel: false,
         requires: asset.requires.clone(),
+        abi_minor: ackee_script_api::ACKEE_API_VERSION_MINOR,
     }
 }
 

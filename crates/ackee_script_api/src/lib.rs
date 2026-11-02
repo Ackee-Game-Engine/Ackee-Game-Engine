@@ -293,6 +293,10 @@ pub const ACKEE_WEATHER_SURFACES_MINOR: u32 = 51;
 /// [`AckeeApi::data_layer_set`], [`AckeeApi::data_layer_get`], [`AckeeApi::grid_cell_state`],
 /// [`AckeeApi::grid_ready_at`] and [`AckeeApi::grid_hold_clock`] (Phase 77).
 pub const ACKEE_FAR_FIELD_MINOR: u32 = 51;
+/// The first minor version with material parameters set on one entity,
+/// [`AckeeApi::material_entity_parameter_set`], [`AckeeApi::material_entity_parameter_get`]
+/// and [`AckeeApi::material_entity_parameters_clear`] (Phase 74c).
+pub const ACKEE_ENTITY_MATERIALS_MINOR: u32 = 51;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -4471,6 +4475,36 @@ pub struct AckeeApi {
     /// Whether the grid is holding the game's clock this frame (a due cell is still loading):
     /// for a loading indicator.
     pub grid_hold_clock: unsafe extern "C" fn(host: *mut c_void) -> bool,
+
+    // Materials (Phase 74c, ADR 0117): a graph material's parameters set on one entity, over
+    // its instance's values, as a block of its own. The values are simulation state (they
+    // replicate with the entity and so record into network replays) and are kept with or
+    // without a renderer. `ACKEE_ENTITY_MATERIALS_MINOR`.
+    /// Sets a scalar or vector parameter (four floats; a scalar reads `value[0]`) of the graph
+    /// materials `entity` is drawn with, over its instance's values: the entity is drawn with a
+    /// block of its own from the next frame. A name its graphs do not have is kept and has no
+    /// effect. `ACKEE_ERROR` for a dead entity, an empty name and a value that is not finite.
+    pub material_entity_parameter_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        value: *const f32,
+    ) -> AckeeStatus,
+    /// Reads a parameter back into `value` (four floats): the entity's own value, else its
+    /// first graph material's (the instance's, else the graph's default). `ACKEE_ERROR` where
+    /// it has neither (always, for a parameter it has not set, without a renderer).
+    pub material_entity_parameter_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        value: *mut f32,
+    ) -> AckeeStatus,
+    /// Drops the entity's own values: it is drawn with its instance's again from the next
+    /// frame. `ACKEE_ERROR` for a dead entity.
+    pub material_entity_parameters_clear:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5180,7 +5214,12 @@ const _: () = {
     );
     // The far field: after the weather's four.
     assert!(std::mem::offset_of!(AckeeApi, data_layer_set) == ACKEE_API_1_50_SIZE + 7 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 12 * 8);
+    // Materials: after the far field's five.
+    assert!(
+        std::mem::offset_of!(AckeeApi, material_entity_parameter_set)
+            == ACKEE_API_1_50_SIZE + 12 * 8
+    );
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 15 * 8);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);

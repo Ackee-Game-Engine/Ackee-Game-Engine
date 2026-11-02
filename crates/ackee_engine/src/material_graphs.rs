@@ -91,6 +91,9 @@ pub struct GraphCache {
     compiled: HashMap<GraphKey, Result<Arc<CompiledGraph>, String>>,
     /// The graphs registered with the renderer, by their pipeline key.
     registered: HashMap<u64, ackee_render::GraphId>,
+    /// Each registered graph's parameters, in block order (Phase 74c): what names a
+    /// material's block, for the parameters gameplay sets on one entity.
+    layouts: HashMap<ackee_render::GraphId, Vec<ackee_material::program::Parameter>>,
     /// Whether the budget warning has been given.
     warned: bool,
 }
@@ -110,6 +113,14 @@ pub fn load_graph(asset_root: &Path, path: &str) -> Result<ackee_graph::GraphAss
 }
 
 impl GraphCache {
+    /// A registered graph's parameters, in the order of its materials' blocks.
+    pub fn layout(
+        &self,
+        id: ackee_render::GraphId,
+    ) -> Option<&[ackee_material::program::Parameter]> {
+        self.layouts.get(&id).map(Vec::as_slice)
+    }
+
     /// A graph compiled with `switches`, from the cache where its text is unchanged.
     pub fn compiled(
         &mut self,
@@ -151,6 +162,8 @@ impl GraphCache {
         }
         let id = renderer.register_material_graph(compiled.shader(name))?;
         self.registered.insert(key, id);
+        self.layouts
+            .insert(id, compiled.full.program.parameters.clone());
         let count = renderer.material_graph_count();
         let (pipelines, seconds) = renderer.material_graph_pipelines();
         ackee_core::log::info!(

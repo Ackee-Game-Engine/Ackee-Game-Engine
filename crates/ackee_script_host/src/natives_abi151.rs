@@ -74,6 +74,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(two_d());
     natives.extend(weather_surfaces());
     natives.extend(far_field());
+    natives.extend(entity_materials());
     natives
 }
 
@@ -333,5 +334,73 @@ fn far_field() -> Vec<Native> {
             },
         )
         .at("World|Streaming", &["grid_hold_clock"]),
+    ]
+}
+
+// ----- Materials on one entity (Phase 74c) ---------------------------------------------------
+
+fn entity_materials() -> Vec<Native> {
+    vec![
+        context(
+            "set_entity_material_parameter",
+            IMPURE,
+            &[
+                entity(),
+                ("name", TypeDesc::String),
+                ("value", TypeDesc::Vec4),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, name, value) = (target(me, &args[0]), text(&args[1]), vec(&args[2]));
+                let status = self::host(host, ACKEE_ERROR, |state, world| {
+                    crate::api_render_extras::material_entity_parameter_set(
+                        state, world, who, name, value,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Rendering|Materials", &["material_entity_parameter_set"]),
+        context(
+            "entity_material_parameter",
+            PURE,
+            &[entity(), ("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "entity_material_parameter",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::Vec4)],
+            )),
+            |host, me, args| {
+                let (who, name) = (target(me, &args[0]), text(&args[1]));
+                let mut value = [0.0f32; 4];
+                let status = parallel(host, ACKEE_ERROR, |state, world| {
+                    crate::api_render_extras::material_entity_parameter_get(
+                        state,
+                        world,
+                        who,
+                        name,
+                        ackee_abi_core::Out::to(&mut value),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(status == ACKEE_OK)),
+                    ("value", PropertyValue::Vec4(value)),
+                ])))
+            },
+        )
+        .at("Rendering|Materials", &["material_entity_parameter_get"]),
+        context(
+            "clear_entity_material_parameters",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let status = self::host(host, ACKEE_ERROR, |state, world| {
+                    crate::api_render_extras::material_entity_parameters_clear(state, world, who)
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Rendering|Materials", &["material_entity_parameters_clear"]),
     ]
 }

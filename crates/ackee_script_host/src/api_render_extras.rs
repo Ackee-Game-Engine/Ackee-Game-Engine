@@ -255,3 +255,52 @@ pub(crate) fn particle_state_hash(
     })
     .map_or(0, |(_, hash)| hash)
 }
+
+// ----- ABI 1.51 (Phase 74c): material parameters on one entity --------------------------------
+
+fn status(ok: bool) -> AckeeStatus {
+    if ok { ACKEE_OK } else { ACKEE_ERROR }
+}
+
+pub(crate) fn material_entity_parameter_set(
+    state: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    name: &str,
+    value: [f32; 4],
+) -> AckeeStatus {
+    let entity = from_abi_entity(entity);
+    status(with_extras(state, world, false, |api, world| {
+        api.set_material_parameter(world, entity, name, value)
+    }))
+}
+
+pub(crate) fn material_entity_parameter_get(
+    state: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    name: &str,
+    value: ackee_abi_core::Out<'_, [f32; 4]>,
+) -> AckeeStatus {
+    let entity = from_abi_entity(entity);
+    match with_extras(state, world, None, |api, world| {
+        api.material_parameter(world, entity, name)
+    }) {
+        Some(found) => {
+            value.write(found);
+            ACKEE_OK
+        }
+        None => ACKEE_ERROR,
+    }
+}
+
+pub(crate) fn material_entity_parameters_clear(
+    state: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+) -> AckeeStatus {
+    let entity = from_abi_entity(entity);
+    status(with_extras(state, world, false, |api, world| {
+        api.clear_material_parameters(world, entity)
+    }))
+}

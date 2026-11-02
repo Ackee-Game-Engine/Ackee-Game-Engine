@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Painter,
         Cartographer,
         Wader,
         Flipbook,
@@ -1187,6 +1188,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Painter,
         Cartographer,
         Wader,
         Flipbook,
@@ -2569,6 +2571,53 @@ impl Cartographer {
 }
 
 impl Behaviour for Cartographer {}
+
+/// Every ABI 1.51 per-entity material call from gameplay code (Phase 74c), headless: a
+/// parameter set on the probe's own entity and read back, one never set (which without a
+/// renderer has no graph to answer it), refusals, and then the values cleared. `CppPainter`
+/// in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Painter {
+    #[property]
+    has: bool,
+    #[property]
+    set: bool,
+    #[property]
+    read_y: f32,
+    #[property]
+    missing: bool,
+    #[property]
+    refused_nan: bool,
+    #[property]
+    refused_empty: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    gone: bool,
+}
+
+#[ackee::functions]
+impl Painter {
+    #[function]
+    fn paint(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.has = ctx.has_entity_materials();
+        self.set = ctx.set_material_parameter_on(me, "glow", [1.0, 0.5, 0.25, 1.0]);
+        self.read_y = ctx.material_parameter_on(me, "glow").map_or(-1.0, |v| v[1]);
+        self.missing = ctx.material_parameter_on(me, "never").is_none();
+        self.refused_nan = !ctx.set_material_parameter_on(me, "glow", [f32::NAN, 0.0, 0.0, 0.0]);
+        self.refused_empty = !ctx.set_material_parameter_on(me, "", [1.0; 4]);
+    }
+
+    #[function]
+    fn wipe(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.cleared = ctx.clear_material_parameters_on(me);
+        self.gone = ctx.material_parameter_on(me, "glow").is_none();
+    }
+}
+
+impl Behaviour for Painter {}
 
 // ----- end of the ABI 1.51 probes -----
 

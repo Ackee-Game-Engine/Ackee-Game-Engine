@@ -370,3 +370,66 @@ pub fn check_far_field(host: &mut ScriptHost, world: &mut World, type_name: &str
     assert_answers(type_name, &got, &want);
     check_far_field_world(world);
 }
+
+// ----- Materials on one entity (Phase 74c) ---------------------------------------------------
+
+/// A headless world (no renderer, so no graph answers a parameter the entity has not set) with
+/// the engine's bridges installed on `host`. Returns the probe's entity.
+pub fn entity_materials_world(host: &mut ScriptHost, world: &mut World) -> Entity {
+    ackee_engine::character_api::install(host);
+    world.spawn_bundle((Transform::default(),))
+}
+
+/// What `paint` answers.
+pub fn entity_materials_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32};
+    vec![
+        ("has", Bool(true)),
+        ("set", Bool(true)),
+        ("read_y", F32(0.5)),
+        ("missing", Bool(true)),
+        ("refused_nan", Bool(true)),
+        ("refused_empty", Bool(true)),
+    ]
+}
+
+/// The entity's component after `paint`: the one value, the refused ones not kept.
+pub fn check_entity_materials_painted(world: &World, entity: Entity) {
+    let parameters = world
+        .get::<ackee_engine::materials::EntityParameters>(entity)
+        .expect("an engine component");
+    assert_eq!(
+        parameters.values,
+        std::collections::BTreeMap::from([("glow".to_owned(), [1.0, 0.5, 0.25, 1.0])])
+    );
+}
+
+/// After `wipe`: the component is there, empty, so a client hears of the clear.
+pub fn check_entity_materials_wiped(world: &World, entity: Entity) {
+    let parameters = world
+        .get::<ackee_engine::materials::EntityParameters>(entity)
+        .expect("kept, empty");
+    assert!(parameters.values.is_empty());
+}
+
+/// `type_name`'s `paint` and `wipe` make every ABI 1.51 per-entity material call; both probes
+/// must report the same and leave the same component behind.
+pub fn check_entity_materials(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let entity = entity_materials_world(host, world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = entity_materials_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "paint", &names);
+    assert_answers(type_name, &got, &want);
+    check_entity_materials_painted(world, entity);
+    let got = run(host, world, entity, type_name, "wipe", &["cleared", "gone"]);
+    assert_answers(
+        type_name,
+        &got,
+        &[
+            ("cleared", PropertyValue::Bool(true)),
+            ("gone", PropertyValue::Bool(true)),
+        ],
+    );
+    check_entity_materials_wiped(world, entity);
+}

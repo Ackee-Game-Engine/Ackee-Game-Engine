@@ -897,6 +897,43 @@ public:
 };
 ACKEE_REGISTER(CppCartographer);
 
+// Every ABI 1.51 per-entity material call, like `Painter` in the Rust probe.
+class CppPainter : public ackee::Component {
+    ACKEE_COMPONENT(CppPainter)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, set) = false;
+    ACKEE_PROPERTY(float, read_y) = 0.0f;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, refused_nan) = false;
+    ACKEE_PROPERTY(bool, refused_empty) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, gone) = false;
+
+    void paint() {
+        const ackee::Entity me = entity();
+        has = has_entity_materials();
+        const float glow[4] = {1.0f, 0.5f, 0.25f, 1.0f};
+        set = set_material_parameter(me, "glow", glow);
+        const auto read = material_parameter(me, "glow");
+        read_y = read ? (*read)[1] : -1.0f;
+        missing = !material_parameter(me, "never").has_value();
+        const float nan[4] = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f};
+        refused_nan = !set_material_parameter(me, "glow", nan);
+        const float ones[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        refused_empty = !set_material_parameter(me, "", ones);
+    }
+
+    void wipe() {
+        const ackee::Entity me = entity();
+        cleared = clear_material_parameters(me);
+        gone = !material_parameter(me, "glow").has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(paint), ACKEE_FUNCTION(wipe))
+};
+ACKEE_REGISTER(CppPainter);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

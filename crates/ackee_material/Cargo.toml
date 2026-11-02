@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_ecs.workspace = true
 ackee_graph.workspace = true
 ackee_scene.workspace = true
 naga.workspace = true

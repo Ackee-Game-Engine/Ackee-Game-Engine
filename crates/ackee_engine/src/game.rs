@@ -3382,6 +3382,9 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 pub fn release_entity(world: &mut World, member: Entity) {
     // Remove observers first (Phase 66b), while everything the entity holds is still there.
     world.notify_despawn(member);
+    // An entity with material parameters of its own (Phase 74c) wears its shared materials
+    // again, so they are given back below, and its copies are freed.
+    crate::entity_materials::release(world, member);
     {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
@@ -4562,6 +4565,19 @@ struct RenderAssetCache {
     watched: HashMap<PathBuf, Option<SystemTime>>,
     /// Compiled material graphs and the ones registered with the renderer (Phase 74).
     material_graphs: crate::material_graphs::GraphCache,
+}
+
+/// A registered material graph's parameters, in block order (Phase 74c): what names the
+/// blocks of the materials drawn with it. `None` before the graph is registered.
+pub(crate) fn graph_layout(
+    world: &World,
+    id: ackee_render::GraphId,
+) -> Option<Vec<ackee_material::program::Parameter>> {
+    world
+        .resource::<RenderAssetCache>()?
+        .material_graphs
+        .layout(id)
+        .map(<[_]>::to_vec)
 }
 
 /// Textures and meshes by the file each was read from.

@@ -898,3 +898,97 @@ fn far_field_nodes_do_what_the_sdks_calls_do() {
     }
     common::check_far_field_world(&mut world);
 }
+
+/// The ABI 1.51 per-entity material nodes against the world `common::check_entity_materials`
+/// gives the probes, held to `Painter`'s answers and leaving the same component behind.
+#[test]
+fn entity_material_nodes_do_what_the_sdks_calls_do() {
+    let graph = probe_graph(
+        &[
+            ("set", "bool"),
+            ("read", "vec4"),
+            ("found", "bool"),
+            ("missing", "bool"),
+            ("refused_empty", "bool"),
+            ("cleared", "bool"),
+            ("gone", "bool"),
+        ],
+        &[
+            Step::CallKeep(
+                "native.set_entity_material_parameter",
+                r#""name": "glow", "value": [1.0, 0.5, 0.25, 1.0]"#,
+                "Result",
+                "set",
+            ),
+            Step::Read(
+                "native.entity_material_parameter",
+                r#""name": "glow""#,
+                "value",
+                "read",
+            ),
+            Step::Read(
+                "native.entity_material_parameter",
+                r#""name": "glow""#,
+                "found",
+                "found",
+            ),
+            Step::Read(
+                "native.entity_material_parameter",
+                r#""name": "never""#,
+                "found",
+                "missing",
+            ),
+            Step::CallKeep(
+                "native.set_entity_material_parameter",
+                r#""name": "", "value": [1.0, 1.0, 1.0, 1.0]"#,
+                "Result",
+                "refused_empty",
+            ),
+        ],
+    );
+    let wipe = probe_graph(
+        &[("cleared", "bool"), ("gone", "bool")],
+        &[
+            Step::CallKeep(
+                "native.clear_entity_material_parameters",
+                "",
+                "Result",
+                "cleared",
+            ),
+            Step::Read(
+                "native.entity_material_parameter",
+                r#""name": "glow""#,
+                "found",
+                "gone",
+            ),
+        ],
+    );
+    let (mut world, mut host) = setup("entity_materials", &[("Painter", graph), ("Wiper", wipe)]);
+    let entity = common::entity_materials_world(&mut host, &mut world);
+    let ty = "probes.Painter";
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    let expected = [
+        ("set", PropertyValue::Bool(true)),
+        ("read", PropertyValue::Vec4([1.0, 0.5, 0.25, 1.0])),
+        ("found", PropertyValue::Bool(true)),
+        ("missing", PropertyValue::Bool(false)),
+        ("refused_empty", PropertyValue::Bool(false)),
+    ];
+    for (name, value) in expected {
+        assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+    }
+    common::check_entity_materials_painted(&world, entity);
+    let ty = "probes.Wiper";
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    assert_eq!(
+        var(&host, &world, entity, ty, "cleared"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        var(&host, &world, entity, ty, "gone"),
+        PropertyValue::Bool(false)
+    );
+    common::check_entity_materials_wiped(&world, entity);
+}

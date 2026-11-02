@@ -116,6 +116,11 @@ pub fn engine_registry() -> ReplicationRegistry {
         AbilitiesSource::fields(),
         AbilitiesSource,
     );
+    registry.register(
+        "MaterialParameters",
+        MaterialParametersSource::fields(),
+        MaterialParametersSource,
+    );
     // World positions (Phase 55c): sent whole past `WORLD_EXTENT`, moved with a rebase.
     registry.mark_position("Transform", "translation");
     registry.mark_position("Ragdoll", "root");
@@ -399,6 +404,83 @@ impl ReplicationSource for TagsSource {
             _ => None,
         }));
         let _ = world.insert(entity, crate::gameplay::GameplayTags(tags));
+        Ok(())
+    }
+}
+
+/// An entity's own material parameters (Phase 74c): one field, `block`, the component's
+/// [`EntityParameters::to_bytes`] four bytes to a word (little-endian, the last padded with
+/// zeros), so the names and values arrive together and a client's renderer draws the server's
+/// block. A cleared entity keeps an empty component, which is how a client hears of the clear.
+///
+/// [`EntityParameters::to_bytes`]: ackee_material::EntityParameters::to_bytes
+#[derive(Debug)]
+struct MaterialParametersSource;
+
+impl MaterialParametersSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![field(
+            "block",
+            TypeDesc::Array(Box::new(TypeDesc::I32)),
+            None,
+        )]
+    }
+}
+
+/// [`EntityParameters::to_bytes`](ackee_material::EntityParameters::to_bytes) as words.
+pub fn material_parameter_words(parameters: &ackee_material::EntityParameters) -> Vec<i32> {
+    parameters
+        .to_bytes()
+        .chunks(4)
+        .map(|chunk| {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            i32::from_le_bytes(word)
+        })
+        .collect()
+}
+
+/// The inverse of [`material_parameter_words`].
+pub fn material_parameters_from_words(words: &[i32]) -> Option<ackee_material::EntityParameters> {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ackee_material::EntityParameters::from_bytes(&bytes)
+}
+
+impl ReplicationSource for MaterialParametersSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world.has::<ackee_material::EntityParameters>(entity)
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let parameters = world.get::<ackee_material::EntityParameters>(entity)?;
+        Some(vec![PropertyValue::Array(
+            material_parameter_words(parameters)
+                .into_iter()
+                .map(PropertyValue::I32)
+                .collect(),
+        )])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        _field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        let PropertyValue::Array(items) = value else {
+            return Err("expected an array".into());
+        };
+        let words: Vec<i32> = items
+            .iter()
+            .map(|v| match v {
+                PropertyValue::I32(w) => Ok(*w),
+                other => Err(format!("expected an i32, got {}", other.kind().name())),
+            })
+            .collect::<Result<_, _>>()?;
+        let parameters = material_parameters_from_words(&words)
+            .ok_or_else(|| "a material parameter block that does not decode".to_owned())?;
+        let _ = world.insert(entity, parameters);
         Ok(())
     }
 }

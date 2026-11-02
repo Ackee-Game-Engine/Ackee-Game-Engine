@@ -42,6 +42,7 @@ mod display;
 mod display_windows;
 pub mod effects;
 pub mod engine_components;
+pub mod entity_materials;
 pub mod env_query;
 mod error;
 pub mod faces;

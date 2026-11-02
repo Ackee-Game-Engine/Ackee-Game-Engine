@@ -67,6 +67,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Notifier",
             "probe_rust.Observer",
             "probe_rust.OwnsTheFakedDlc",
+            "probe_rust.Painter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Patient",
@@ -1289,6 +1290,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Notifier",
             "probe_rust.Observer",
             "probe_rust.OwnsTheFakedDlc",
+            "probe_rust.Painter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Patient",
@@ -2220,5 +2222,17 @@ fn far_field_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_far_field(&mut host, &mut world, "probe_rust.Cartographer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: material parameters on one entity from Rust gameplay code. The C++ half is
+/// `cpp_entity_materials_from_gameplay_code`; both go through `common::check_entity_materials`.
+#[test]
+fn entity_materials_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_entity_materials(&mut host, &mut world, "probe_rust.Painter");
     host.unload_all(&mut world);
 }

@@ -53,6 +53,9 @@ fn load_with(sample: &str, gpu_driven: bool) -> Option<(World, Renderer, ImageDa
 
 #[test]
 fn the_samples_graphs_load_as_their_programs() {
+    // Templates drawn as graphs is a process-wide switch another test turns on: not while this
+    // one counts programs.
+    let _lock = gpu_lock();
     let Some((world, mut renderer, _)) = load("dissolve") else {
         return;
     };
@@ -196,4 +199,124 @@ fn the_samples_templates_drawn_as_graphs_render_byte_identically() {
 fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Phase 74c, ABI 1.51: parameters set on one entity. The cube reads its instance's glow and
+/// the sphere the graph's default; a colour set on the sphere gives it a material of its own
+/// with that colour over the shared block, which is left as it was and still drawn by the
+/// others, and the frame changes; cleared, the sphere wears the shared material again and its
+/// copy is freed.
+#[test]
+fn an_entity_with_its_own_parameters_draws_with_a_block_of_its_own() {
+    use ackee_engine::entity_materials::{
+        clear_parameters, parameter, set_parameter, update_entity_materials,
+    };
+    use ackee_engine::render::MeshRenderer;
+    let _lock = gpu_lock();
+    let Some((mut world, mut renderer, _)) = load("dissolve") else {
+        return;
+    };
+    // Unset, the global `dissolve` burns everything away.
+    renderer.set_material_parameter("dissolve", [0.3; 4]);
+    renderer.render_world(&world).unwrap();
+    let before = renderer.read_pixels().unwrap();
+    world.insert_resource(renderer);
+    let named = |world: &World, name: &str| {
+        world
+            .query_ref::<(Entity, &ackee_engine::scene::Name)>()
+            .find(|(_, n)| n.0 == name)
+            .map(|(e, _)| e)
+            .unwrap()
+    };
+    let (sphere, cube) = (named(&world, "Sphere"), named(&world, "Cube"));
+    assert_eq!(
+        parameter(&world, cube, "Glow"),
+        Some([9.0, 2.6, 0.45, 1.0]),
+        "the instance's"
+    );
+    assert_eq!(
+        parameter(&world, sphere, "Glow"),
+        Some([6.0, 1.6, 0.25, 1.0]),
+        "the graph's"
+    );
+    assert_eq!(
+        parameter(&world, sphere, "NoiseScale"),
+        Some([3.0, 0.0, 0.0, 0.0]),
+        "a scalar"
+    );
+    assert_eq!(parameter(&world, sphere, "Nothing"), None);
+    let shared = world.get::<MeshRenderer>(sphere).unwrap().material;
+    let shared_block = world
+        .resource::<Renderer>()
+        .unwrap()
+        .material_desc(shared)
+        .unwrap()
+        .graph
+        .unwrap()
+        .parameters;
+
+    assert!(set_parameter(
+        &mut world,
+        sphere,
+        "Color",
+        [1.0, 0.0, 0.0, 1.0]
+    ));
+    assert!(!set_parameter(&mut world, sphere, "Color", [f32::NAN; 4]));
+    update_entity_materials(&mut world);
+    let own = world.get::<MeshRenderer>(sphere).unwrap().material;
+    assert_ne!(own, shared, "a material of its own");
+    assert_eq!(
+        parameter(&world, sphere, "Color"),
+        Some([1.0, 0.0, 0.0, 1.0])
+    );
+    let renderer = world.resource::<Renderer>().unwrap();
+    let block = renderer
+        .material_desc(own)
+        .unwrap()
+        .graph
+        .unwrap()
+        .parameters;
+    assert!(
+        block.contains(&[1.0, 0.0, 0.0, 1.0]),
+        "the entity's colour in its block"
+    );
+    assert!(!block.contains(&[0.18, 0.3, 0.75, 1.0]), "over the graph's");
+    assert_eq!(
+        renderer
+            .material_desc(shared)
+            .unwrap()
+            .graph
+            .unwrap()
+            .parameters,
+        shared_block,
+        "the shared block is left as it was"
+    );
+    let mut renderer = world.remove_resource::<Renderer>().unwrap();
+    renderer.render_world(&world).unwrap();
+    let after = renderer.read_pixels().unwrap();
+    let differing = before
+        .rgba8
+        .chunks(4)
+        .zip(after.rgba8.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        differing > 30,
+        "the sphere is drawn red: {differing} pixels changed"
+    );
+    world.insert_resource(renderer);
+
+    assert!(clear_parameters(&mut world, sphere));
+    update_entity_materials(&mut world);
+    assert_eq!(
+        world.get::<MeshRenderer>(sphere).unwrap().material,
+        shared,
+        "shared again"
+    );
+    let renderer = world.resource::<Renderer>().unwrap();
+    assert!(renderer.material_desc(own).is_none(), "its copy freed");
+    assert_eq!(
+        parameter(&world, sphere, "Color"),
+        Some([0.18, 0.3, 0.75, 1.0])
+    );
 }

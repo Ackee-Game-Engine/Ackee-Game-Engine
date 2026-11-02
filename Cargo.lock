@@ -549,6 +549,7 @@ dependencies = [
 name = "ackee_material"
 version = "0.1.0"
 dependencies = [
+ "ackee_ecs",
  "ackee_graph",
  "ackee_scene",
  "bytemuck",

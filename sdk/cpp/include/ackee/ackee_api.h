@@ -311,6 +311,11 @@
 // [`AckeeApi::grid_ready_at`] and [`AckeeApi::grid_hold_clock`] (Phase 77).
 #define ACKEE_FAR_FIELD_MINOR 51
 
+// The first minor version with material parameters set on one entity,
+// [`AckeeApi::material_entity_parameter_set`], [`AckeeApi::material_entity_parameter_get`]
+// and [`AckeeApi::material_entity_parameters_clear`] (Phase 74c).
+#define ACKEE_ENTITY_MATERIALS_MINOR 51
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -3922,6 +3927,26 @@ typedef struct {
     // Whether the grid is holding the game's clock this frame (a due cell is still loading):
     // for a loading indicator.
     bool (*grid_hold_clock)(void *host);
+    // Sets a scalar or vector parameter (four floats; a scalar reads `value[0]`) of the graph
+    // materials `entity` is drawn with, over its instance's values: the entity is drawn with a
+    // block of its own from the next frame. A name its graphs do not have is kept and has no
+    // effect. `ACKEE_ERROR` for a dead entity, an empty name and a value that is not finite.
+    AckeeStatus (*material_entity_parameter_set)(void *host,
+                                                 AckeeEntity entity,
+                                                 const char *name,
+                                                 size_t length,
+                                                 const float *value);
+    // Reads a parameter back into `value` (four floats): the entity's own value, else its
+    // first graph material's (the instance's, else the graph's default). `ACKEE_ERROR` where
+    // it has neither (always, for a parameter it has not set, without a renderer).
+    AckeeStatus (*material_entity_parameter_get)(void *host,
+                                                 AckeeEntity entity,
+                                                 const char *name,
+                                                 size_t length,
+                                                 float *value);
+    // Drops the entity's own values: it is drawn with its instance's again from the next
+    // frame. `ACKEE_ERROR` for a dead entity.
+    AckeeStatus (*material_entity_parameters_clear)(void *host, AckeeEntity entity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

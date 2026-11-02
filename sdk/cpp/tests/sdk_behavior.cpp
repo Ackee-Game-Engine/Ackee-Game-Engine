@@ -2404,6 +2404,40 @@ std::int32_t fake_grid_cell_state(void*, AckeeStr layer, AckeeVec3 at) {
 bool fake_grid_ready_at(void*, AckeeVec3 at) { return at.x < 100.0f; }
 bool fake_grid_hold_clock(void*) { return true; }
 
+// ABI 1.51: material parameters on one entity.
+struct EntityMaterialsProbe : ackee::Component {
+    using ackee::Component::clear_material_parameters;
+    using ackee::Component::has_entity_materials;
+    using ackee::Component::material_parameter;
+    using ackee::Component::set_material_parameter;
+};
+
+std::string g_entity_material_name;
+float g_entity_material[4] = {};
+bool g_entity_material_set = false;
+AckeeStatus fake_material_entity_parameter_set(void*, AckeeEntity entity, const char* name, std::size_t length,
+                                               const float* value) {
+    if (entity.index != 7 || length == 0) {
+        return ACKEE_ERROR;
+    }
+    g_entity_material_name.assign(name, length);
+    std::memcpy(g_entity_material, value, sizeof g_entity_material);
+    g_entity_material_set = true;
+    return ACKEE_OK;
+}
+AckeeStatus fake_material_entity_parameter_get(void*, AckeeEntity, const char* name, std::size_t length,
+                                               float* value) {
+    if (!g_entity_material_set || std::string_view(name, length) != g_entity_material_name) {
+        return ACKEE_ERROR;
+    }
+    std::memcpy(value, g_entity_material, sizeof g_entity_material);
+    return ACKEE_OK;
+}
+AckeeStatus fake_material_entity_parameters_clear(void*, AckeeEntity) {
+    g_entity_material_set = false;
+    return ACKEE_OK;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3759,6 +3793,9 @@ const AckeeApi g_api{
     fake_grid_cell_state,
     fake_grid_ready_at,
     fake_grid_hold_clock,
+    fake_material_entity_parameter_set,
+    fake_material_entity_parameter_get,
+    fake_material_entity_parameters_clear,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4726,6 +4763,33 @@ int main() {
                   probe.grid_cell("main", {10.0f, 0.0f, 0.0f}) == ackee::GridCell::None &&
                   probe.world_ready_at({500.0f, 0.0f, 0.0f}) && !probe.world_streaming_held(),
               "an older host has no layers and no grid to wait for");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: material parameters on one entity, here and on 1.50.
+    {
+        EntityMaterialsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me{AckeeEntity{7, 3}};
+        const float glow[4] = {1.0f, 0.5f, 0.25f, 1.0f};
+        check(probe.has_entity_materials() && probe.set_material_parameter(me, "glow", glow) &&
+                  g_entity_material_name == "glow",
+              "a parameter set on an entity");
+        const auto read = probe.material_parameter(me, "glow");
+        check(read && (*read)[1] == 0.5f && !probe.material_parameter(me, "other"), "and read back");
+        check(probe.clear_material_parameters(me) && !probe.material_parameter(me, "glow"), "and cleared");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_ENTITY_MATERIALS_MINOR - 1;
+        old_api.material_entity_parameter_set = nullptr;
+        old_api.material_entity_parameter_get = nullptr;
+        old_api.material_entity_parameters_clear = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_entity_materials() && !probe.set_material_parameter(me, "glow", glow) &&
+                  !probe.material_parameter(me, "glow") && !probe.clear_material_parameters(me) &&
+                  !g_entity_material_set,
+              "an older host sets nothing on an entity");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

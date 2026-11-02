@@ -70,6 +70,7 @@ mod debug;
 mod destruction;
 mod display;
 pub mod ease;
+mod entity_materials;
 mod far_field;
 mod full_body;
 mod functions;

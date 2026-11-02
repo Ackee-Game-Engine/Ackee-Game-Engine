@@ -692,7 +692,10 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.clear_entity_material_parameters` | `entity`: entity | `Result`: bool | `material_entity_parameters_clear` |
+| `native.entity_material_parameter` (pure) | `entity`: entity, `name`: string | `found`: bool, `value`: vec4 | `material_entity_parameter_get` |
 | `native.material_parameter` (pure) | `name`: string | `Result`: vec4 | `material_parameter_get` |
+| `native.set_entity_material_parameter` | `entity`: entity, `name`: string, `value`: vec4 | `Result`: bool | `material_entity_parameter_set` |
 | `native.set_material_parameter` | `name`: string, `value`: vec4 |  | `material_parameter_set` |
 
 ## Rendering / Post Effects

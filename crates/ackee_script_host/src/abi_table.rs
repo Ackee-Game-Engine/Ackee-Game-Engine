@@ -808,4 +808,10 @@ ackee_abi_core::abi_table! {
     grid_ready_at(position: AckeeVec3) -> bool = false;
         parallel => crate::api_far_field::grid_ready_at;
     grid_hold_clock() -> bool = false; parallel => crate::api_far_field::grid_hold_clock;
+    material_entity_parameter_set(entity: AckeeEntity, name: Str, value: ArrayIn<f32, 4>) -> AckeeStatus = ACKEE_ERROR;
+        host => crate::api_render_extras::material_entity_parameter_set;
+    material_entity_parameter_get(entity: AckeeEntity, name: Str, value: ArrayOut<f32, 4>) -> AckeeStatus = ACKEE_ERROR;
+        parallel => crate::api_render_extras::material_entity_parameter_get;
+    material_entity_parameters_clear(entity: AckeeEntity) -> AckeeStatus = ACKEE_ERROR;
+        host => crate::api_render_extras::material_entity_parameters_clear;
 }

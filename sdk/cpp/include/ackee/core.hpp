@@ -2650,6 +2650,40 @@ protected:
         return has_far_field() && api().grid_hold_clock(context().host);
     }
 
+    // ----- ABI 1.51: material parameters on one entity ----------------------------------------
+    //
+    // A graph material's parameters set on one entity, over its instance's values (Phase 74c).
+    // The values replicate and record into replays, with or without a renderer. False and empty
+    // on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 per-entity material calls.
+    [[nodiscard]] bool has_entity_materials() const { return api().abi_minor >= ACKEE_ENTITY_MATERIALS_MINOR; }
+    /// Sets a scalar or vector parameter (a scalar reads value[0]) of the graph materials `entity`
+    /// is drawn with, over its instance's values. False for a dead entity, an empty name and a
+    /// value that is not finite.
+    bool set_material_parameter(Entity entity, std::string_view name, const float (&value)[4]) {
+        return has_entity_materials() && api().material_entity_parameter_set(context().host, entity.raw(), name.data(),
+                                                                            name.size(), value) == ACKEE_OK;
+    }
+    /// A parameter as `entity` is drawn with it: its own value, else its first graph material's.
+    /// Empty where it has neither (and without a renderer, for one it has not set).
+    [[nodiscard]] std::optional<std::array<float, 4>> material_parameter(Entity entity, std::string_view name) const {
+        if (!has_entity_materials()) {
+            return std::nullopt;
+        }
+        std::array<float, 4> value{};
+        if (api().material_entity_parameter_get(context().host, entity.raw(), name.data(), name.size(),
+                                                value.data()) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Drops `entity`'s own parameters: it is drawn with its instance's again.
+    bool clear_material_parameters(Entity entity) {
+        return has_entity_materials() &&
+               api().material_entity_parameters_clear(context().host, entity.raw()) == ACKEE_OK;
+    }
+
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------
     //
     // Host migration switched from gameplay, why the store is off, deleting a save, the sky's

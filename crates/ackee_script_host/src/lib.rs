@@ -783,6 +783,28 @@ pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
     fn particles(&self, _world: &World, _entity: Entity) -> Option<(u32, u64)> {
         None
     }
+
+    // ----- ABI 1.51 (Phase 74c): material parameters on one entity. Defaults answer as for
+    // an entity that cannot have them.
+    /// Sets one of the entity's own material parameters; false for a dead entity, an empty
+    /// name or a value that is not finite.
+    fn set_material_parameter(
+        &self,
+        _world: &mut World,
+        _entity: Entity,
+        _name: &str,
+        _value: [f32; 4],
+    ) -> bool {
+        false
+    }
+    /// A material parameter as the entity draws: its own, else its graph material's.
+    fn material_parameter(&self, _world: &World, _entity: Entity, _name: &str) -> Option<[f32; 4]> {
+        None
+    }
+    /// Drops the entity's own material parameters; false for a dead entity.
+    fn clear_material_parameters(&self, _world: &mut World, _entity: Entity) -> bool {
+        false
+    }
 }
 
 /// What the engine answers the ABI 1.31 calls with (Phase 45): blackboards, behaviour trees,

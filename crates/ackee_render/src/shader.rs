@@ -421,6 +421,62 @@ pub fn shader_names() -> Vec<String> {
     names
 }
 
+/// The feature sets the renderer builds its shaders with, by capability: the tiers, packed
+/// depth, and ray queries, mesh shaders and Ray Reconstruction's guides on the Full tier. What
+/// [`checked_feature_sets`] (and so `ackee shaders check`) compiles each shader at.
+pub const FEATURE_SETS: &[&[&str]] = &[
+    &["TIER_FULL"],
+    &["TIER_FULL", "MESH_SHADERS"],
+    &["TIER_FULL", "DEPTH_PACKED"],
+    &["TIER_FULL", "RAY_QUERY"],
+    &["TIER_FULL", "RAY_QUERY", "MEGA_GEOMETRY"],
+    &["TIER_FULL", "RAY_QUERY", "OPACITY_MICROMAPS"],
+    &["TIER_FULL", "RR_GUIDES"],
+    &["TIER_FULL", "TEXTURE_FEEDBACK", "EARLY_FEEDBACK"],
+    &["TIER_DOWNLEVEL"],
+    &["TIER_DOWNLEVEL", "DEPTH_PACKED"],
+];
+
+/// The sets of [`FEATURE_SETS`] the renderer builds the shader `name` with: a ray-query shader
+/// only where there are ray queries, a mesh shader only with mesh shaders, the GPU-driven and
+/// compute-only passes only on the Full tier.
+pub fn checked_feature_sets(name: &str) -> Vec<&'static [&'static str]> {
+    const RAY_QUERY: &[&str] = &[
+        "ray_reflections.wgsl",
+        "ray_denoise.wgsl",
+        "ray_terrain.wgsl",
+        "probe_rays_traced.wgsl",
+        "trace_rays.wgsl",
+    ];
+    const MESH: &[&str] = &["meshlet_mesh.wgsl", "virtual_mesh.wgsl"];
+    const FULL: &[&str] = &[
+        "meshlet_cull.wgsl",
+        "meshlet_draw.wgsl",
+        "meshlet_motion.wgsl",
+        "meshlet_shadow.wgsl",
+        "hzb.wgsl",
+        "hair_expand.wgsl",
+        "hair_sim.wgsl",
+        "cloth_sim.wgsl",
+        "deferred_surface.wgsl",
+        "deferred_lighting.wgsl",
+        "deferred_normals.wgsl",
+        "virtual_cull.wgsl",
+        "virtual_raster.wgsl",
+        "virtual_software.wgsl",
+    ];
+    FEATURE_SETS
+        .iter()
+        .copied()
+        .filter(|set| {
+            let has = |f: &str| set.contains(&f);
+            (!RAY_QUERY.contains(&name) || has("RAY_QUERY"))
+                && (!MESH.contains(&name) || has("MESH_SHADERS"))
+                && (!(FULL.contains(&name) || MESH.contains(&name)) || has("TIER_FULL"))
+        })
+        .collect()
+}
+
 /// Features a WESL shader is always compiled with, in place of the `#define`s its WGSL had:
 /// WESL has no defines, so what a shader sets for the modules it imports is set here.
 pub const SHADER_FEATURES: &[(&str, &[&str])] = &[
@@ -595,6 +651,18 @@ impl ShaderSources {
         }
         features.sort_unstable();
         features.dedup();
+        if files.is_empty() {
+            WESL_BUILDS.with(|builds| {
+                let build = (
+                    name.to_owned(),
+                    defines.iter().map(|d| (*d).to_owned()).collect(),
+                );
+                let mut builds = builds.borrow_mut();
+                if !builds.contains(&build) {
+                    builds.push(build);
+                }
+            });
+        }
         // The build's own files, under their WESL names (`generated/material_graph.wesl`).
         let files: Vec<(String, &str)> = files
             .iter()
@@ -645,6 +713,99 @@ impl ShaderSources {
     }
 }
 
+impl ShaderSources {
+    /// Builds the shader `name` and validates it with naga, as wgpu will (every capability
+    /// allowed: which ones a device has is the renderer's to check). A mistake is reported in the
+    /// file that holds it: naga's spans point into the generated WGSL, which for a WESL shader
+    /// maps back line for line to its modules; a shader still on the preprocessor is reported at
+    /// the line of its preprocessed text.
+    pub fn check(
+        &self,
+        name: &str,
+        defines: &[&str],
+        files: &[(&str, &str)],
+    ) -> Result<(), ShaderError> {
+        let compiled = match self.wesl_module(name) {
+            Some(_) => Some(self.compile(name, defines, files)?),
+            None => None,
+        };
+        let wgsl = match &compiled {
+            Some(compiled) => compiled.wgsl.clone(),
+            None => self.build_with(name, defines, files)?,
+        };
+        let at = |offset: Option<usize>, message: String| -> ShaderError {
+            let offset = offset.unwrap_or(0);
+            if let Some(compiled) = &compiled
+                && let Some((file, line, column)) = compiled.locate(offset)
+            {
+                return ShaderError {
+                    file: file.to_owned(),
+                    line,
+                    column,
+                    message,
+                };
+            }
+            let before = &wgsl[..offset.min(wgsl.len())];
+            ShaderError {
+                file: format!("{name} (preprocessed)"),
+                line: before.matches('\n').count() + 1,
+                column: offset - before.rfind('\n').map_or(0, |i| i + 1) + 1,
+                message,
+            }
+        };
+        let module = naga::front::wgsl::parse_str(&wgsl).map_err(|e| {
+            let offset = e
+                .labels()
+                .find_map(|(span, _)| span.to_range())
+                .map(|r| r.start);
+            let labels: Vec<&str> = e
+                .labels()
+                .map(|(_, label)| label)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let message = match labels.is_empty() {
+                true => e.message().to_owned(),
+                false => format!("{} ({})", e.message(), labels.join("; ")),
+            };
+            at(offset, message)
+        })?;
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .map_err(|e| {
+            let offset = e
+                .spans()
+                .find_map(|(span, _)| span.to_range())
+                .map(|r| r.start);
+            let labels: Vec<&str> = e
+                .spans()
+                .map(|(_, label)| label.as_str())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let mut message = e.as_inner().to_string();
+            let mut source = std::error::Error::source(e.as_inner());
+            while let Some(inner) = source {
+                message.push_str(": ");
+                message.push_str(&inner.to_string());
+                source = inner.source();
+            }
+            if !labels.is_empty() {
+                message.push_str(&format!(" ({})", labels.join("; ")));
+            }
+            at(offset, message)
+        })?;
+        Ok(())
+    }
+}
+
+/// The WESL shaders this thread built since the last call, by name and feature set: what a
+/// reload that wgpu refused is checked over, to report its mistake where it is.
+pub fn take_builds() -> Vec<(String, Vec<String>)> {
+    WESL_BUILDS.with(|builds| std::mem::take(&mut *builds.borrow_mut()))
+}
+
 /// A file's text as compiles read it (CRLF as LF).
 fn normalized(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\r') {
@@ -668,6 +829,8 @@ static WESL_CACHE: LazyLock<Mutex<HashMap<CacheKey, Arc<Compiled>>>> =
 
 thread_local! {
     static WESL_COMPILES: Cell<u64> = const { Cell::new(0) };
+    static WESL_BUILDS: std::cell::RefCell<Vec<(String, Vec<String>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// How many WESL compiles this thread has run (rather than taken from the cache).

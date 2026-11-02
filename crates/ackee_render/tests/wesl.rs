@@ -838,3 +838,100 @@ fn the_moved_shaders_draw_the_frames_the_build_before_drew() {
         eprintln!("{tier:?}: {} bytes identical", now.len());
     }
 }
+
+/// naga's errors in what a shader compiled to are reported in the module that holds the
+/// mistake, however deep it is imported: its file, line and column.
+#[test]
+fn a_type_error_two_imports_deep_is_reported_at_that_modules_line() {
+    let dir = scratch("check");
+    write(
+        &dir,
+        "lib/deep.wesl",
+        "// Two imports down.\nfn deep() -> f32 {\n    let x: f32 = 1u;\n    return x;\n}\n",
+    );
+    write(
+        &dir,
+        "lib/mid.wesl",
+        "import package::lib::deep::deep;\nfn mid() -> f32 { return deep(); }\n",
+    );
+    write(
+        &dir,
+        "top.wesl",
+        "import package::lib::mid::mid;\n@fragment\nfn fs() -> @location(0) vec4<f32> { return vec4<f32>(mid()); }\n",
+    );
+    // A validation error (not a parse one) is mapped the same way.
+    write(
+        &dir,
+        "lib/stage.wesl",
+        "\n\nfn blur() -> f32 {\n    return dpdx(1.0);\n}\n",
+    );
+    write(
+        &dir,
+        "compute.wesl",
+        "import package::lib::stage::blur;\n@compute @workgroup_size(1)\nfn main() { _ = blur(); }\n",
+    );
+    let sources = ShaderSources::Directory(dir.clone());
+    let error = sources.check("top.wgsl", &[], &[]).unwrap_err();
+    assert_eq!(
+        (error.file.as_str(), error.line),
+        ("lib/deep.wesl", 3),
+        "{error}"
+    );
+    assert!(error.column > 0, "{error}");
+    let error = sources.check("compute.wgsl", &[], &[]).unwrap_err();
+    assert_eq!(error.file, "lib/stage.wesl", "{error}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Prints how long building every shader's text takes, the preprocessor's way (from the copy in
+/// `ACKEE_WESL_REFERENCE`) and the WESL way (cold, then from the cache), and how long a hot
+/// reload after editing one library module takes. For `docs/perf.md`; run with
+/// `--ignored --exact --nocapture` in the dev profile (dependencies, `wesl` among them, are
+/// optimised there).
+#[test]
+#[ignore = "a measurement"]
+fn shader_build_times() {
+    use ackee_render::shader::{checked_feature_sets, shader_names};
+    use std::time::Instant;
+    let Some(reference) = std::env::var_os("ACKEE_WESL_REFERENCE") else {
+        eprintln!("skipping: ACKEE_WESL_REFERENCE names no reference shader directory");
+        return;
+    };
+    let builds: Vec<(String, Vec<&str>)> = shader_names()
+        .into_iter()
+        .map(|name| {
+            let set = checked_feature_sets(&name)[0].to_vec();
+            (name, set)
+        })
+        .collect();
+    let build_all = |sources: &ShaderSources| {
+        let started = Instant::now();
+        for (name, features) in &builds {
+            sources.build(name, features).unwrap();
+        }
+        started.elapsed().as_secs_f64() * 1000.0
+    };
+    let legacy = ShaderSources::Directory(PathBuf::from(reference));
+    let preprocessed = (0..5).map(|_| build_all(&legacy)).fold(f64::MAX, f64::min);
+    // A directory of its own, so nothing another test cached is reused.
+    let dir = scratch("timing");
+    for (name, text) in BUILTIN_SHADERS {
+        write(&dir, name, text);
+    }
+    let sources = ShaderSources::Directory(dir.clone());
+    let cold = build_all(&sources);
+    let warm = (0..5).map(|_| build_all(&sources)).fold(f64::MAX, f64::min);
+    let before = wesl_compiles();
+    let depth = dir.join("common/depth.wesl");
+    let text = std::fs::read_to_string(&depth).unwrap();
+    std::fs::write(&depth, format!("{text}\n// edited\n")).unwrap();
+    let reload = build_all(&sources);
+    let recompiled = wesl_compiles() - before;
+    eprintln!(
+        "{} shader builds: preprocessor {preprocessed:.1} ms; WESL cold {cold:.1} ms, cached \
+         {warm:.1} ms; after editing common/depth.wesl {reload:.1} ms ({recompiled} shaders \
+         compiled again)",
+        builds.len()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

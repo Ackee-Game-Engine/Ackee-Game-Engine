@@ -7524,6 +7524,7 @@ impl RenderFrame {
         // On this thread alone: the validation error scope below is this thread's (wgpu keeps
         // them per thread), and a pipeline a worker built would fail outside it.
         let _serial = SerialPipelines::begin();
+        let _ = crate::shader::take_builds();
         let shaders =
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
         // Built again from these sources, against this tier's frame layout, the next frame that
@@ -7890,7 +7891,18 @@ impl RenderFrame {
                 .rebuild_pipelines(&self.device, &shaders.clusters(), cache);
         }
         if let Some(error) = pollster::block_on(scope.pop()) {
-            return Err(error.to_string());
+            // wgpu's message points into the generated WGSL; naga, run again over what was
+            // built, says which module and line hold the mistake (Phase 92c).
+            let located = crate::shader::take_builds()
+                .into_iter()
+                .find_map(|(name, defines)| {
+                    let defines: Vec<&str> = defines.iter().map(String::as_str).collect();
+                    self.shader_sources.check(&name, &defines, &[]).err()
+                });
+            return Err(match located {
+                Some(located) => format!("{located}\n{error}"),
+                None => error.to_string(),
+            });
         }
         if let Some(screen_space) = screen_space {
             self.screen_space = screen_space;

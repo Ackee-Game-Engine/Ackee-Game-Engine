@@ -15,6 +15,9 @@ ackee_geometry.workspace = true
 # WESL shader modules (Phase 92, `src/shader/modules.rs`).
 wesl.workspace = true
 wgsl-parse.workspace = true
+# naga's own WGSL front end and validator, already in the build under wgpu: `ShaderSources::check`
+# validates what a shader compiled to and reports naga's errors at the module's line.
+naga.workspace = true
 ackee_vfs.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true

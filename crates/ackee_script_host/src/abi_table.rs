@@ -788,4 +788,10 @@ ackee_abi_core::abi_table! {
         own(entity) => crate::api_two_d::skeleton2d_play;
     light2d_set(entity: AckeeEntity, c: In<AckeeVec3>, intensity: f32, radius: f32) -> bool = false;
         own(entity) => crate::api_two_d::light2d_set;
+    skeleton2d_event_count(entity: AckeeEntity) -> u32 = 0;
+        own(entity) => crate::api_two_d::skeleton2d_event_count;
+    skeleton2d_event(entity: AckeeEntity, index: u32, name: TextOut<u32>, kind: OptOut<i32>) -> i32 = -1;
+        own(entity) => crate::api_two_d::skeleton2d_event;
+    light2d_set_shape(entity: AckeeEntity, height: f32, softness: f32, penetration: f32) -> bool = false;
+        own(entity) => crate::api_two_d::light2d_set_shape;
 }

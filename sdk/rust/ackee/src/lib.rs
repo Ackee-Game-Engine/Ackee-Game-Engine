@@ -151,7 +151,7 @@ pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
 pub use time::AssetState;
 pub use transform::Transform;
-pub use two_d::Move2d;
+pub use two_d::{Move2d, Skeleton2dEvent, Skeleton2dEventKind};
 pub use ui::AccessRole;
 pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};

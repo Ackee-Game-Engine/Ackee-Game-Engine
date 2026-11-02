@@ -46,6 +46,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
+            "probe_rust.Flipbook",
             "probe_rust.FollowUp",
             "probe_rust.Forager",
             "probe_rust.Forecaster",
@@ -1265,6 +1266,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
+            "probe_rust.Flipbook",
             "probe_rust.FollowUp",
             "probe_rust.Forager",
             "probe_rust.Forecaster",
@@ -2175,5 +2177,19 @@ fn layouts_lay_out_the_same() {
     let mut world = World::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_screens(&mut host, &mut world, "probe_rust.Layouts");
+    host.unload_all(&mut world);
+}
+
+// ----- ABI 1.51 ------------------------------------------------------------------------------
+
+/// ABI 1.51: a 2D skeleton's events and a 2D light's shape from Rust gameplay code. The C++
+/// half is `cpp_two_d_extras_from_gameplay_code`; both go through `common::check_two_d_extras`.
+#[test]
+fn two_d_extras_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_two_d_extras(&mut host, &mut world, "probe_rust.Flipbook");
     host.unload_all(&mut world);
 }

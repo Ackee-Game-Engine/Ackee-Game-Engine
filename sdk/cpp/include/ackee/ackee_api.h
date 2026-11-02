@@ -296,6 +296,11 @@
 // [`AckeeApi::dlc_take_installed`] (Phase 44f).
 #define ACKEE_DLC_MINOR 50
 
+// The first minor version with a 2D skeleton's events and a 2D light's shape,
+// [`AckeeApi::skeleton2d_event_count`], [`AckeeApi::skeleton2d_event`] and
+// [`AckeeApi::light2d_set_shape`] (Phases 58d and 58c).
+#define ACKEE_TWO_D_EXTRAS_MINOR 51
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -374,6 +379,12 @@
 
 // [`AckeeApi::character2d_move`]'s answer: it stands on something after the move.
 #define ACKEE_MOVE2D_GROUNDED 2
+
+// [`AckeeApi::skeleton2d_event`]'s kind: a named event (a footstep, a hit frame).
+#define ACKEE_SKELETON_EVENT_EVENT 0
+
+// A sound to play, by name.
+#define ACKEE_SKELETON_EVENT_SOUND 1
 
 // [`AckeeTableCell::kind`]: there is no such cell.
 #define ACKEE_CELL_NONE 0
@@ -3834,6 +3845,28 @@ typedef struct {
     bool (*store_open)(void *host, uint32_t app_id, bool add_to_cart);
     // A DLC that finished installing since the last call, one at a time; 0 for none.
     uint32_t (*dlc_take_installed)(void *host);
+    // How many events the entity's 2D skeleton's clip passed in its last step, in order
+    // (footsteps, sounds); 0 for an entity without a 2D skeleton or a clip.
+    uint32_t (*skeleton2d_event_count)(void *host, AckeeEntity entity);
+    // Event `index` of those: its name copied into `name` (up to `name_length` bytes, no
+    // terminator) and what it is, `ACKEE_SKELETON_EVENT_*`, into `kind` (either may be null).
+    // Returns the name's whole length in bytes, or -1 for an index past the count.
+    int32_t (*skeleton2d_event)(void *host,
+                                AckeeEntity entity,
+                                uint32_t index,
+                                char *name,
+                                uint32_t name_length,
+                                int32_t *kind);
+    // Shapes a 2D light: `height` world units above the plane, which normal-mapped sprites are
+    // shaded from; `softness` world units its shadows' edges soften over at its radius; and
+    // `penetration` world units it reaches into the occluders it falls on, so the faces of
+    // walls toward it are lit. False for an entity without a 2D light, and values that are
+    // not finite or are negative.
+    bool (*light2d_set_shape)(void *host,
+                              AckeeEntity entity,
+                              float height,
+                              float softness,
+                              float penetration);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

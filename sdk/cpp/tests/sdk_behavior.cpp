@@ -2317,6 +2317,38 @@ std::uint32_t fake_dlc_take_installed(void*) {
     return app_id;
 }
 
+// ABI 1.51: 2D extras.
+struct TwoDExtrasProbe : ackee::Component {
+    using ackee::Component::has_2d_extras;
+    using ackee::Component::set_light_2d_shape;
+    using ackee::Component::skeleton2d_events;
+};
+
+// Two events, the second's name longer than the SDK's first buffer.
+const std::string g_long_event(80, 'x');
+float g_light_shape[3] = {};
+std::uint32_t fake_skeleton2d_event_count(void*, AckeeEntity) { return 2; }
+std::int32_t fake_skeleton2d_event(void*, AckeeEntity, std::uint32_t index, char* name, std::uint32_t name_length,
+                                   std::int32_t* kind) {
+    const std::string_view text = index == 0 ? std::string_view("step") : std::string_view(g_long_event);
+    if (index > 1) {
+        return -1;
+    }
+    if (name != nullptr) {
+        std::memcpy(name, text.data(), std::min<std::size_t>(text.size(), name_length));
+    }
+    if (kind != nullptr) {
+        *kind = index == 0 ? ACKEE_SKELETON_EVENT_EVENT : ACKEE_SKELETON_EVENT_SOUND;
+    }
+    return static_cast<std::int32_t>(text.size());
+}
+bool fake_light2d_set_shape(void*, AckeeEntity, float height, float softness, float penetration) {
+    g_light_shape[0] = height;
+    g_light_shape[1] = softness;
+    g_light_shape[2] = penetration;
+    return height >= 0.0f;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3660,6 +3692,9 @@ const AckeeApi g_api{
     fake_dlc_owned,
     fake_store_open,
     fake_dlc_take_installed,
+    fake_skeleton2d_event_count,
+    fake_skeleton2d_event,
+    fake_light2d_set_shape,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4536,6 +4571,34 @@ int main() {
                   probe.montage_state(hero, ackee::MontageId{9}) == ackee::MontageState::Unknown &&
                   !probe.play_property_clip(hero, "clips/door.propclip.ron") && !probe.stop_property_clip(hero),
               "an older host has none of them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: 2D extras, here and on 1.50.
+    {
+        TwoDExtrasProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me{AckeeEntity{7, 3}};
+        const auto events = probe.skeleton2d_events(me);
+        check(probe.has_2d_extras() && events.size() == 2 && events[0].name == "step" &&
+                  events[0].kind == ackee::Skeleton2dEventKind::Event && events[1].name == g_long_event &&
+                  events[1].kind == ackee::Skeleton2dEventKind::Sound,
+              "a skeleton's events, one past the first buffer");
+        check(probe.set_light_2d_shape(me, 2.0f, 0.5f, 0.25f) && g_light_shape[0] == 2.0f &&
+                  g_light_shape[1] == 0.5f && g_light_shape[2] == 0.25f,
+              "a light shaped");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TWO_D_EXTRAS_MINOR - 1;
+        old_api.skeleton2d_event_count = nullptr;
+        old_api.skeleton2d_event = nullptr;
+        old_api.light2d_set_shape = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_light_shape[0] = -1.0f;
+        check(!probe.has_2d_extras() && probe.skeleton2d_events(me).empty() &&
+                  !probe.set_light_2d_shape(me, 1.0f, 1.0f, 1.0f) && g_light_shape[0] == -1.0f,
+              "an older host has no events and shapes nothing");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

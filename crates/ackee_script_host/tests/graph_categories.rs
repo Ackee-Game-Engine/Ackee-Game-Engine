@@ -703,3 +703,56 @@ fn dlc_nodes_do_what_the_sdks_calls_do() {
     let calls = format!("{:?}", services.backend);
     assert!(calls.contains("\"store 1002 cart\""), "{calls}");
 }
+
+// ----- ABI 1.51 ------------------------------------------------------------------------------
+
+/// The ABI 1.51 2D nodes against the world `common::check_two_d_extras` gives the Rust and C++
+/// probes: the same two events, and the light shaped as `Flipbook` and `CppFlipbook` shape it.
+#[test]
+fn two_d_extras_nodes_do_what_the_sdks_calls_do() {
+    let graph = probe_graph(
+        &[
+            ("names", "array<string>"),
+            ("kinds", "array<i32>"),
+            ("shaped", "bool"),
+            ("refused", "bool"),
+        ],
+        &[
+            Step::Read("native.skeleton_2d_events", "", "names", "names"),
+            Step::Read("native.skeleton_2d_events", "", "kinds", "kinds"),
+            Step::CallKeep(
+                "native.set_light_2d_shape",
+                r#""height": 2.5, "softness": 0.75, "penetration": 0.125"#,
+                "Result",
+                "shaped",
+            ),
+            Step::CallKeep(
+                "native.set_light_2d_shape",
+                r#""height": 1.0, "softness": -1.0, "penetration": 0.0"#,
+                "Result",
+                "refused",
+            ),
+        ],
+    );
+    let (mut world, mut host) = setup("two_d_extras", &[("Flipbook", graph)]);
+    let ty = "probes.Flipbook";
+    let entity = common::two_d_extras_world(&mut world);
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    let names = PropertyValue::Array(vec![
+        PropertyValue::String("step".into()),
+        PropertyValue::String(common::LONG_EVENT.into()),
+    ]);
+    assert_eq!(var(&host, &world, entity, ty, "names"), names);
+    let kinds = PropertyValue::Array(vec![PropertyValue::I32(0), PropertyValue::I32(1)]);
+    assert_eq!(var(&host, &world, entity, ty, "kinds"), kinds);
+    assert_eq!(
+        var(&host, &world, entity, ty, "shaped"),
+        PropertyValue::Bool(true)
+    );
+    assert_eq!(
+        var(&host, &world, entity, ty, "refused"),
+        PropertyValue::Bool(false)
+    );
+    common::check_two_d_extras_world(&world, entity);
+}

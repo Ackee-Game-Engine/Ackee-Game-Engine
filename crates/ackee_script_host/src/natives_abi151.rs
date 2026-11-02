@@ -52,9 +52,109 @@ pub(crate) fn own<T: Clone>(
     crate::api::with_host_own_entity(host, crate::from_abi_entity(entity), default, f)
 }
 
+/// Text an engine function writes through a [`TextOut`](ackee_abi_core::TextOut) answering
+/// its whole length, read as a module's SDK reads it: into a buffer, and again into a bigger
+/// one when it did not fit.
+fn read_text(mut read: impl FnMut(ackee_abi_core::TextOut<'_>) -> usize) -> String {
+    let mut buffer = vec![0u8; 64];
+    let length = read(ackee_abi_core::TextOut::to(&mut buffer));
+    if length > buffer.len() {
+        buffer.resize(length, 0);
+        let again = read(ackee_abi_core::TextOut::to(&mut buffer));
+        buffer.truncate(again.min(length));
+    } else {
+        buffer.truncate(length);
+    }
+    String::from_utf8_lossy(&buffer).into_owned()
+}
+
 /// Every ABI 1.51 node, area by area, in the order of the table.
 pub(crate) fn natives() -> Vec<Native> {
-    #[allow(unused_mut)]
     let mut natives = Vec::new();
+    natives.extend(two_d());
     natives
+}
+
+// ----- 2D (Phases 58d and 58c) ---------------------------------------------------------------
+
+fn two_d() -> Vec<Native> {
+    vec![
+        context(
+            "skeleton_2d_events",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "skeleton_2d_events",
+                &[
+                    ("names", TypeDesc::Array(Box::new(TypeDesc::String))),
+                    ("kinds", TypeDesc::Array(Box::new(TypeDesc::I32))),
+                ],
+            )),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let count = own(host, who, 0, |state, world| {
+                    crate::api_two_d::skeleton2d_event_count(state, world, who)
+                });
+                let (mut names, mut kinds) = (Vec::new(), Vec::new());
+                for index in 0..count {
+                    let mut kind = ACKEE_SKELETON_EVENT_EVENT;
+                    let mut found = true;
+                    let name = read_text(|out| {
+                        let length = own(host, who, -1, |state, world| {
+                            crate::api_two_d::skeleton2d_event(
+                                state,
+                                world,
+                                who,
+                                index,
+                                out,
+                                ackee_abi_core::OptOut::to(Some(&mut kind)),
+                            )
+                        });
+                        found = length >= 0;
+                        usize::try_from(length).unwrap_or(0)
+                    });
+                    if found {
+                        names.push(PropertyValue::String(name));
+                        kinds.push(PropertyValue::I32(kind));
+                    }
+                }
+                Ok(Some(results(vec![
+                    ("names", PropertyValue::Array(names)),
+                    ("kinds", PropertyValue::Array(kinds)),
+                ])))
+            },
+        )
+        .at(
+            "2D|Skeletons",
+            &["skeleton2d_event_count", "skeleton2d_event"],
+        ),
+        context(
+            "set_light_2d_shape",
+            IMPURE,
+            &[
+                entity(),
+                ("height", TypeDesc::F32),
+                ("softness", TypeDesc::F32),
+                ("penetration", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let (height, softness, penetration) =
+                    (float(&args[1]), float(&args[2]), float(&args[3]));
+                let set = own(host, who, false, |state, world| {
+                    crate::api_two_d::light2d_set_shape(
+                        state,
+                        world,
+                        who,
+                        height,
+                        softness,
+                        penetration,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("2D|Lights", &["light2d_set_shape"]),
+    ]
 }

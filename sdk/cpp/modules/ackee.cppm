@@ -224,6 +224,10 @@ using ackee::Impostor;
 using ackee::InputBinding;
 using ackee::Wheel;
 
+// ABI 1.51: 2D skeleton events.
+using ackee::Skeleton2dEvent;
+using ackee::Skeleton2dEventKind;
+
 // Reflection v2.
 using ackee::Array;
 using ackee::AssetPath;

@@ -281,6 +281,10 @@ pub const ACKEE_REQUIREMENTS_MINOR: u32 = 49;
 /// The first minor version with DLC, [`AckeeApi::dlc_owned`], [`AckeeApi::store_open`] and
 /// [`AckeeApi::dlc_take_installed`] (Phase 44f).
 pub const ACKEE_DLC_MINOR: u32 = 50;
+/// The first minor version with a 2D skeleton's events and a 2D light's shape,
+/// [`AckeeApi::skeleton2d_event_count`], [`AckeeApi::skeleton2d_event`] and
+/// [`AckeeApi::light2d_set_shape`] (Phases 58d and 58c).
+pub const ACKEE_TWO_D_EXTRAS_MINOR: u32 = 51;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -335,6 +339,10 @@ pub const ACKEE_NO_TILE: u32 = u32::MAX;
 pub const ACKEE_MOVE2D_MOVED: u32 = 1;
 /// [`AckeeApi::character2d_move`]'s answer: it stands on something after the move.
 pub const ACKEE_MOVE2D_GROUNDED: u32 = 2;
+/// [`AckeeApi::skeleton2d_event`]'s kind: a named event (a footstep, a hit frame).
+pub const ACKEE_SKELETON_EVENT_EVENT: i32 = 0;
+/// A sound to play, by name.
+pub const ACKEE_SKELETON_EVENT_SOUND: i32 = 1;
 
 /// [`AckeeTableCell::kind`]: there is no such cell.
 pub const ACKEE_CELL_NONE: u32 = 0;
@@ -4371,6 +4379,35 @@ pub struct AckeeApi {
     // ----- ABI 1.51 -------------------------------------------------------------------------
     // The calls Phases 68g-91 recorded while the ABI was held at 1.50 (ADR 0125), grouped by
     // area. Each area has an `ACKEE_*_MINOR` of 51 for modules to check.
+
+    // 2D (Phases 58d and 58c, ADR 0093): what a 2D skeleton's clip passed this frame, and a
+    // 2D light's shape. `ACKEE_TWO_D_EXTRAS_MINOR`.
+    /// How many events the entity's 2D skeleton's clip passed in its last step, in order
+    /// (footsteps, sounds); 0 for an entity without a 2D skeleton or a clip.
+    pub skeleton2d_event_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// Event `index` of those: its name copied into `name` (up to `name_length` bytes, no
+    /// terminator) and what it is, `ACKEE_SKELETON_EVENT_*`, into `kind` (either may be null).
+    /// Returns the name's whole length in bytes, or -1 for an index past the count.
+    pub skeleton2d_event: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        name: *mut c_char,
+        name_length: u32,
+        kind: *mut i32,
+    ) -> i32,
+    /// Shapes a 2D light: `height` world units above the plane, which normal-mapped sprites are
+    /// shaded from; `softness` world units its shadows' edges soften over at its radius; and
+    /// `penetration` world units it reaches into the occluders it falls on, so the faces of
+    /// walls toward it are lit. False for an entity without a 2D light, and values that are
+    /// not finite or are negative.
+    pub light2d_set_shape: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        height: f32,
+        softness: f32,
+        penetration: f32,
+    ) -> bool,
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5072,7 +5109,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, dlc_take_installed) == ACKEE_API_1_49_SIZE + 2 * 8);
     assert!(ACKEE_API_1_50_SIZE == ACKEE_API_1_49_SIZE + 3 * 8);
     // ABI 1.51's entries begin where 1.50's end; its size grows by 8 bytes per call.
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE);
+    // 2D: the first of 1.51.
+    assert!(std::mem::offset_of!(AckeeApi, skeleton2d_event_count) == ACKEE_API_1_50_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 3 * 8);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);

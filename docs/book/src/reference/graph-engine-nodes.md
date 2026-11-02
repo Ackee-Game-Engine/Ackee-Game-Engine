@@ -15,6 +15,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.set_light_2d` | `entity`: entity, `color`: vec3, `intensity`: f32, `radius`: f32 | `Result`: bool | `light2d_set` |
+| `native.set_light_2d_shape` | `entity`: entity, `height`: f32, `softness`: f32, `penetration`: f32 | `Result`: bool | `light2d_set_shape` |
 
 ## 2D / Physics
 
@@ -31,6 +32,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.play_skeleton_2d` | `entity`: entity, `clip`: string | `Result`: bool | `skeleton2d_play` |
+| `native.skeleton_2d_events` (pure) | `entity`: entity | `names`: array<string>, `kinds`: array<i32> | `skeleton2d_event_count`, `skeleton2d_event` |
 
 ## 2D / Tiles
 

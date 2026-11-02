@@ -793,6 +793,37 @@ public:
 };
 ACKEE_REGISTER(CppStall);
 
+// Every ABI 1.51 2D call from gameplay code, like `Flipbook` in the Rust probe.
+class CppFlipbook : public ackee::Component {
+    ACKEE_COMPONENT(CppFlipbook)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, count) = 0;
+    ACKEE_PROPERTY(bool, first_step) = false;
+    ACKEE_PROPERTY(std::int32_t, second_length) = 0;
+    ACKEE_PROPERTY(bool, second_sound) = false;
+    ACKEE_PROPERTY(bool, shaped) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+
+    void listen() {
+        const ackee::Entity me = entity();
+        has = has_2d_extras();
+        const auto events = skeleton2d_events(me);
+        count = static_cast<std::int32_t>(events.size());
+        first_step = !events.empty() && events[0].name == "step" &&
+                     events[0].kind == ackee::Skeleton2dEventKind::Event;
+        second_length = events.size() > 1 ? static_cast<std::int32_t>(events[1].name.size()) : -1;
+        second_sound = events.size() > 1 && events[1].kind == ackee::Skeleton2dEventKind::Sound;
+        shaped = set_light_2d_shape(me, 2.5f, 0.75f, 0.125f);
+        refused = !set_light_2d_shape(me, 1.0f, -1.0f, 0.0f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(listen))
+};
+ACKEE_REGISTER(CppFlipbook);
+
+// ----- end of the ABI 1.51 probes -----
+
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.
 class CppAgent : public ackee::Component {
     ACKEE_COMPONENT(CppAgent)

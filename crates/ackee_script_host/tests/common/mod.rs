@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+mod abi151;
 mod characters;
 mod connection;
 mod crowd_agents;
@@ -23,6 +24,8 @@ mod ui;
 mod weather;
 mod world_origin;
 
+#[allow(unused_imports)]
+pub use abi151::*;
 #[allow(unused_imports)]
 pub use characters::{FeetRun, check_character, check_feet};
 #[allow(unused_imports)]

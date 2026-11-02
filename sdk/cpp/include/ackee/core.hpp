@@ -733,6 +733,20 @@ struct Velocity2d {
     float angular = 0.0f;
 };
 
+/// What a 2D skeleton's event is (ABI 1.51).
+enum class Skeleton2dEventKind : std::int32_t {
+    /// A named event: a footstep, a hit frame.
+    Event = ACKEE_SKELETON_EVENT_EVENT,
+    /// A sound to play, by name.
+    Sound = ACKEE_SKELETON_EVENT_SOUND,
+};
+
+/// An event a 2D skeleton's clip passed this frame (ABI 1.51).
+struct Skeleton2dEvent {
+    std::string name;
+    Skeleton2dEventKind kind = Skeleton2dEventKind::Event;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -2485,6 +2499,49 @@ protected:
             return std::nullopt;
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
+    }
+
+    // ----- ABI 1.51: 2D extras ----------------------------------------------------------------
+    //
+    // The events a 2D skeleton's clip passed this frame (Phase 58d) and a 2D light's shape (58c).
+    // Empty and false on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 2D calls.
+    [[nodiscard]] bool has_2d_extras() const { return api().abi_minor >= ACKEE_TWO_D_EXTRAS_MINOR; }
+    /// The events the entity's 2D skeleton's clip passed in its last step, in order. Empty
+    /// without a 2D skeleton.
+    [[nodiscard]] std::vector<Skeleton2dEvent> skeleton2d_events(Entity entity) const {
+        std::vector<Skeleton2dEvent> events;
+        if (!has_2d_extras()) {
+            return events;
+        }
+        const std::uint32_t count = api().skeleton2d_event_count(context().host, entity.raw());
+        for (std::uint32_t index = 0; index < count; ++index) {
+            std::string name(64, '\0');
+            std::int32_t kind = ACKEE_SKELETON_EVENT_EVENT;
+            std::int32_t length = api().skeleton2d_event(context().host, entity.raw(), index, name.data(),
+                                                         static_cast<std::uint32_t>(name.size()), &kind);
+            if (length < 0) {
+                continue;
+            }
+            if (static_cast<std::size_t>(length) > name.size()) {
+                name.resize(static_cast<std::size_t>(length));
+                length = std::min(length, api().skeleton2d_event(context().host, entity.raw(), index, name.data(),
+                                                                 static_cast<std::uint32_t>(name.size()), &kind));
+            }
+            name.resize(static_cast<std::size_t>(std::max(length, 0)));
+            events.push_back(Skeleton2dEvent{std::move(name), kind == ACKEE_SKELETON_EVENT_SOUND
+                                                                  ? Skeleton2dEventKind::Sound
+                                                                  : Skeleton2dEventKind::Event});
+        }
+        return events;
+    }
+    /// Shapes a 2D light: its height above the plane (world units), which normal-mapped sprites
+    /// are shaded from; how far its shadows' edges soften at its radius; and how far it reaches
+    /// into the occluders it falls on. False without a 2D light and for a negative value.
+    bool set_light_2d_shape(Entity entity, float height, float softness, float penetration) {
+        return has_2d_extras() &&
+               api().light2d_set_shape(context().host, entity.raw(), height, softness, penetration);
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

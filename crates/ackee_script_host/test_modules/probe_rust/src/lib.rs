@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Flipbook,
         FailsOnFrame,
         PassesQuietly,
         SavesFirst,
@@ -1184,6 +1185,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Flipbook,
         FailsOnFrame,
         PassesQuietly,
         SavesFirst,
@@ -2396,6 +2398,52 @@ impl Stall {
 }
 
 impl Behaviour for Stall {}
+
+/// Every ABI 1.51 2D call from gameplay code (Phases 58d and 58c): the events a 2D
+/// skeleton's clip passed, one with a name longer than the SDK's first buffer, and a 2D light
+/// shaped and refused a negative softness. `CppFlipbook` in the C++ probe does exactly the
+/// same.
+#[derive(Component, Debug, Default)]
+pub struct Flipbook {
+    #[property]
+    has: bool,
+    #[property]
+    count: i32,
+    #[property]
+    first_step: bool,
+    #[property]
+    second_length: i32,
+    #[property]
+    second_sound: bool,
+    #[property]
+    shaped: bool,
+    #[property]
+    refused: bool,
+}
+
+#[ackee::functions]
+impl Flipbook {
+    #[function]
+    fn listen(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.has = ctx.has_2d_extras();
+        let events = ctx.skeleton2d_events(me);
+        self.count = events.len() as i32;
+        self.first_step = events
+            .first()
+            .is_some_and(|e| e.name == "step" && e.kind == ackee::Skeleton2dEventKind::Event);
+        self.second_length = events.get(1).map_or(-1, |e| e.name.len() as i32);
+        self.second_sound = events
+            .get(1)
+            .is_some_and(|e| e.kind == ackee::Skeleton2dEventKind::Sound);
+        self.shaped = ctx.set_light_2d_shape(me, 2.5, 0.75, 0.125);
+        self.refused = !ctx.set_light_2d_shape(me, 1.0, -1.0, 0.0);
+    }
+}
+
+impl Behaviour for Flipbook {}
+
+// ----- end of the ABI 1.51 probes -----
 
 /// Every ABI 1.31 call from gameplay code (Phase 45): blackboard keys of each type, read as
 /// the wrong type and missing; a tree started, its external task finished once; a noise, a

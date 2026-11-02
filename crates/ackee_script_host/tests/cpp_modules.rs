@@ -47,6 +47,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppDirector",
             "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
+            "probe_cpp20.CppFlipbook",
             "probe_cpp20.CppFollowUp",
             "probe_cpp20.CppForager",
             "probe_cpp20.CppForecaster",
@@ -101,6 +102,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppDirector",
             "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
+            "probe_cpp23.CppFlipbook",
             "probe_cpp23.CppFollowUp",
             "probe_cpp23.CppForager",
             "probe_cpp23.CppForecaster",
@@ -1136,5 +1138,22 @@ fn cpp_layouts_lay_out_the_same() {
             check(&mut host, &mut world, &type_name);
             host.unload_all(&mut world);
         }
+    }
+}
+
+// ----- ABI 1.51 ------------------------------------------------------------------------------
+
+/// ABI 1.51: 2D extras from C++ gameplay code, through the same check the Rust probe runs
+/// (`two_d_extras_from_gameplay_code`).
+#[test]
+fn cpp_two_d_extras_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_two_d_extras(&mut host, &mut world, &format!("{target}.CppFlipbook"));
+        host.unload_all(&mut world);
     }
 }

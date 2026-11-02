@@ -2469,6 +2469,57 @@ bool fake_fx_channel_stats(void*, AckeeStr channel, std::uint64_t* out) {
     return true;
 }
 
+// ABI 1.51: text.
+struct TextExtrasProbe : ackee::Component {
+    using ackee::Component::clipboard;
+    using ackee::Component::has_text_extras;
+    using ackee::Component::input_composition;
+    using ackee::Component::set_clipboard;
+    using ackee::Component::set_ime_area;
+    using ackee::Component::set_locale;
+    using ackee::Component::ui_text_styled;
+};
+
+std::optional<AckeeRect> g_ime_area;
+int g_ime_calls = 0;
+std::string g_clipboard;
+std::string g_styled_text;
+AckeeTextStyle g_styled{};
+std::uint32_t g_styled_align = 0;
+std::string g_locale_set;
+std::uint32_t fake_input_composition(void*, char* out, std::size_t capacity, std::uint32_t* caret) {
+    // Longer than the SDK's first buffer, so that it asks again.
+    static const std::string composing = std::string(66, 'k') + "\xE3\x81\xAB";
+    if (out != nullptr) {
+        std::memcpy(out, composing.data(), std::min(capacity, composing.size()));
+    }
+    if (caret != nullptr) {
+        *caret = 66;
+    }
+    return static_cast<std::uint32_t>(composing.size());
+}
+void fake_input_ime_area(void*, const AckeeRect* rect) {
+    ++g_ime_calls;
+    g_ime_area = rect != nullptr ? std::optional<AckeeRect>(*rect) : std::nullopt;
+}
+std::size_t fake_clipboard_get(void*, char* out, std::size_t capacity) {
+    if (out != nullptr) {
+        std::memcpy(out, g_clipboard.data(), std::min(capacity, g_clipboard.size()));
+    }
+    return g_clipboard.size();
+}
+void fake_clipboard_set(void*, const char* text, std::size_t length) { g_clipboard.assign(text, length); }
+void fake_ui_text_styled(void*, std::uint32_t, float, float, float, float, const AckeeColor*, std::uint32_t align,
+                         const char* text, std::size_t length, const AckeeTextStyle* style) {
+    g_styled_text.assign(text, length);
+    g_styled = *style;
+    g_styled_align = align;
+}
+bool fake_locale_set(void*, const char* locale, std::size_t length) {
+    g_locale_set.assign(locale, length);
+    return length > 0;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3829,6 +3880,12 @@ const AckeeApi g_api{
     fake_material_entity_parameters_clear,
     fake_fx_channel_write,
     fake_fx_channel_stats,
+    fake_input_composition,
+    fake_input_ime_area,
+    fake_clipboard_get,
+    fake_clipboard_set,
+    fake_ui_text_styled,
+    fake_locale_set,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4850,6 +4907,63 @@ int main() {
         check(!probe.has_fx_channels() && !probe.write_channel("impacts", {}, {0.0f, 1.0f, 0.0f}) &&
                   !probe.channel_stats("impacts") && g_channel_written == 2,
               "an older host has no channels");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: text, here and on 1.50.
+    {
+        static_assert(static_cast<std::uint32_t>(ackee::Key::Home) == 57 &&
+                      static_cast<std::uint32_t>(ackee::Key::End) == 58 &&
+                      static_cast<std::uint32_t>(ackee::Key::Delete) == 59);
+        const auto bound = ackee::InputBinding::from_raw(AckeeBinding{ACKEE_BINDING_KEY, ACKEE_KEY_DELETE, 0, 0.0f});
+        check(bound && bound->code == ACKEE_KEY_DELETE, "Delete is a key a binding names");
+        TextExtrasProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const auto composing = probe.input_composition();
+        check(probe.has_text_extras() && composing && composing->text.size() == 69 && composing->caret == 66 &&
+                  composing->text.substr(66) == "\xE3\x81\xAB",
+              "the composition, read again when long");
+        probe.set_ime_area(ackee::Rect{1.0f, 2.0f, 3.0f, 4.0f});
+        const bool placed = g_ime_area && g_ime_area->x == 1.0f && g_ime_area->height == 4.0f;
+        probe.set_ime_area(std::nullopt);
+        check(placed && !g_ime_area && g_ime_calls == 2, "the candidate window placed and let go");
+        const std::string long_copy = std::string(80, 'c') + "\xC3\xA9";
+        probe.set_clipboard(long_copy);
+        check(g_clipboard == long_copy && probe.clipboard() == long_copy, "the clipboard, read again when long");
+        ackee::TextStyle style;
+        style.distance_field = true;
+        style.justify = true;
+        style.max_lines = 3;
+        style.outline_width = 2.0f;
+        style.shadow_offset = ackee::Vec2{1.0f, 2.0f};
+        probe.ui_text_styled(ackee::Font{}, ackee::Vec2{1.0f, 2.0f}, 20.0f, 100.0f, "styled", ackee::Color::white(),
+                             ackee::Align::Right, style);
+        check(g_styled_text == "styled" && g_styled.struct_size == sizeof(AckeeTextStyle) &&
+                  g_styled.flags == (ACKEE_TEXT_DISTANCE_FIELD | ACKEE_TEXT_JUSTIFY) && g_styled.max_lines == 3 &&
+                  g_styled.outline_width == 2.0f && g_styled.shadow_offset.y == 2.0f &&
+                  g_styled.outline_color.a == 0.0f && g_styled_align == ACKEE_ALIGN_RIGHT,
+              "styled text, its style as the ABI carries it");
+        check(probe.set_locale("de") && g_locale_set == "de" && !probe.set_locale(""), "the language switched");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_TEXT_EXTRAS_MINOR - 1;
+        old_api.input_composition = nullptr;
+        old_api.input_ime_area = nullptr;
+        old_api.clipboard_get = nullptr;
+        old_api.clipboard_set = nullptr;
+        old_api.ui_text_styled = nullptr;
+        old_api.locale_set = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.set_ime_area(ackee::Rect{});
+        probe.set_clipboard("lost");
+        g_styled_text.clear();
+        probe.ui_text_styled(ackee::Font{}, ackee::Vec2{}, 20.0f, 100.0f, "plain", ackee::Color::white(),
+                             ackee::Align::Left, style);
+        check(!probe.has_text_extras() && !probe.input_composition() && g_ime_calls == 2 &&
+                  probe.clipboard().empty() && g_clipboard == long_copy && g_styled_text.empty() &&
+                  g_house.text == "plain" && !probe.set_locale("de"),
+              "an older host composes nothing, keeps no clipboard and draws styled text as a text box");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

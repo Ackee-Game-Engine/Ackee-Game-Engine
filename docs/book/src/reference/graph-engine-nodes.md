@@ -523,6 +523,15 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.players_set_joining` | `on`: bool |  | `players_set_joining` |
 | `native.remove_player` | `player`: i32 | `Result`: bool | `player_remove` |
 
+## Input / Text
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.clipboard` (pure) |  | `Result`: string | `clipboard_get` |
+| `native.composition` (pure) |  | `composing`: bool, `text`: string, `caret`: u32 | `input_composition` |
+| `native.set_clipboard` | `text`: string |  | `clipboard_set` |
+| `native.set_ime_area` | `area`: vec4 |  | `input_ime_area` |
+
 ## Math / Random
 
 | Node | Inputs | Outputs | ABI calls |
@@ -801,6 +810,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.locale` (pure) |  | `Result`: string | `locale_get` |
+| `native.set_locale` | `locale`: string | `Result`: bool | `locale_set` |
 | `native.text_get` (pure) | `key`: string, `count`: i32 | `Result`: string | `text_get` |
 
 ## Time
@@ -868,6 +878,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ui_font` | `path`: asset | `Result`: u32 | `ui_font` |
 | `native.ui_measure_text` (pure) | `font`: u32, `size`: f32, `text`: string, `max_width`: f32 | `Result`: vec2 | `ui_measure_text` |
 | `native.ui_text_box` | `font`: u32, `position`: vec2, `size`: f32, `max_width`: f32, `color`: color, `align`: i32, `text`: string |  | `ui_text_box` |
+| `native.ui_text_styled` | `font`: u32, `position`: vec2, `size`: f32, `max_width`: f32, `color`: color, `align`: i32, `text`: string, `distance_field`: bool, `justify`: bool, `ellipsis`: bool, `max_lines`: u32, `letter_spacing`: f32, `line_height`: f32, `outline_width`: f32, `outline_color`: color, `shadow_offset`: vec2, `shadow_softness`: f32, `shadow_color`: color |  | `ui_text_styled` |
 
 ## UI / World
 

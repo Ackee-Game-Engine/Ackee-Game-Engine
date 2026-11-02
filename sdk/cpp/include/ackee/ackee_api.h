@@ -335,6 +335,24 @@
 // Particles burst.
 #define ACKEE_CHANNEL_PARTICLES 4
 
+// The first minor version with what text fields and menus needed of Phase 70: the IME's
+// composition and where its candidate window goes ([`AckeeApi::input_composition`],
+// [`AckeeApi::input_ime_area`]), the clipboard ([`AckeeApi::clipboard_get`],
+// [`AckeeApi::clipboard_set`]), the Home, End and Delete keys ([`ACKEE_KEY_HOME`],
+// [`ACKEE_KEY_END`], [`ACKEE_KEY_DELETE`]), styled text ([`AckeeApi::ui_text_styled`]) and
+// switching the running game's language ([`AckeeApi::locale_set`]) (Phases 70c, 70d, 70f).
+#define ACKEE_TEXT_EXTRAS_MINOR 51
+
+// [`AckeeTextStyle::flags`]: drawn from the multi-channel signed distance field atlas, sharp
+// at any scale, with true outlines and soft shadows (the coverage atlas otherwise).
+#define ACKEE_TEXT_DISTANCE_FIELD (1 << 0)
+
+// Wrapped lines but the last of each paragraph stretched to the width.
+#define ACKEE_TEXT_JUSTIFY (1 << 1)
+
+// Text cut short by `max_lines`, or a line that will not fit the width, ends in "…".
+#define ACKEE_TEXT_ELLIPSIS (1 << 2)
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -850,6 +868,14 @@
 #define ACKEE_KEY_PERIOD 55
 
 #define ACKEE_KEY_F1 56
+
+// Home, End and Delete (ABI 1.51, [`ACKEE_TEXT_EXTRAS_MINOR`]); an older host answers them as
+// a key there is not.
+#define ACKEE_KEY_HOME 57
+
+#define ACKEE_KEY_END 58
+
+#define ACKEE_KEY_DELETE 59
 
 #define ACKEE_MOUSE_LEFT 1
 
@@ -1772,6 +1798,30 @@ typedef struct {
     // Scales the burst's particle count, 0 to 1.
     float strength;
 } AckeeChannelEvent;
+
+// How [`AckeeApi::ui_text_styled`] draws text (ABI 1.51, Phase 70c): a versioned struct, so
+// set `struct_size` to `sizeof(AckeeTextStyle)`. Zero elsewhere is the plain text box.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_TEXT_DISTANCE_FIELD`, `ACKEE_TEXT_JUSTIFY`, `ACKEE_TEXT_ELLIPSIS`.
+    uint32_t flags;
+    // At most this many lines; zero is any number.
+    uint32_t max_lines;
+    // UI units added between characters.
+    float letter_spacing;
+    // Lines this many times the size apart; zero is one.
+    float line_height;
+    // An outline round each glyph this many UI units wide; zero is none.
+    float outline_width;
+    AckeeColor outline_color;
+    // A shadow this far right and down in UI units, behind the outline; a transparent
+    // `shadow_color` is none.
+    AckeeVec2 shadow_offset;
+    // How far the shadow's edge spreads in UI units (soft with the distance field, hard with
+    // the coverage atlas).
+    float shadow_softness;
+    AckeeColor shadow_color;
+} AckeeTextStyle;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3988,6 +4038,46 @@ typedef struct {
     // events written, taken, culled for distance and dropped for the budget, and particles
     // burst. False when no loaded effect declares the channel.
     bool (*fx_channel_stats)(void *host, AckeeStr channel, uint64_t *out);
+    // What the IME is composing and has not committed, as UTF-8: writes up to `capacity`
+    // bytes to `out` (not NUL-terminated) and returns the full length, 0 while nothing is
+    // being composed. `caret` (or null) gets the IME's caret in bytes into that text: the
+    // text's length where the IME hides it. Recorded and replayed with the rest of the input.
+    uint32_t (*input_composition)(void *host, char *out, size_t capacity, uint32_t *caret);
+    // Where the focused text field's caret is, in UI units: the IME puts its candidate window
+    // beside it while the IME is on ([`AckeeApi::input_text_capture`]). Null, or a rectangle
+    // that is not finite, for none: the platform places it. Applied at the end of the frame;
+    // refused in a parallel tick.
+    void (*input_ime_area)(void *host, const AckeeRect *rect);
+    // The clipboard's text as UTF-8, written as [`AckeeApi::input_text`] writes: the system's
+    // in a windowed game, the text last set by [`AckeeApi::clipboard_set`] where the system
+    // has none (a headless run, a server). 0 for an empty clipboard. Not recorded with the
+    // input; refused in a parallel tick.
+    size_t (*clipboard_get)(void *host, char *out, size_t capacity);
+    // Copies UTF-8 text to the clipboard (the system's too in a windowed game). Refused in a
+    // parallel tick and for text that is not UTF-8.
+    void (*clipboard_set)(void *host, const char *text, size_t length);
+    // Draws text as [`AckeeApi::ui_text_box`] does, with a style: the distance-field atlas,
+    // letter spacing and line height in UI units and line heights, justification, a line
+    // limit with an ellipsis, an outline and a drop shadow. A zeroed style (its `struct_size`
+    // set) draws exactly what `ui_text_box` draws. Nothing is drawn for a null style or one
+    // whose `struct_size` is below 1.51's.
+    void (*ui_text_styled)(void *host,
+                           uint32_t font,
+                           float x,
+                           float y,
+                           float size,
+                           float max_width,
+                           const AckeeColor *color,
+                           uint32_t align,
+                           const char *text,
+                           size_t length,
+                           const AckeeTextStyle *style);
+    // Switches the running game's language (`pt-BR`, `ja`, or the pseudo-locale `qps-ploc`):
+    // its string tables are loaded if they were not, every [`AckeeApi::text_get`] from now on
+    // answers in it (through its language to the project's default where it has no entry),
+    // and the UI's fonts by locale follow it. False for an empty locale and without strings;
+    // refused in a parallel tick.
+    bool (*locale_set)(void *host, const char *locale, size_t length);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

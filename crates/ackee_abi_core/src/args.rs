@@ -780,3 +780,9 @@ impl<T> fmt::Debug for SizedOut<'_, T> {
 unsafe impl Versioned for ackee_script_api::AckeeChannelEvent {
     const FIRST_SIZE: u32 = size_of::<Self>() as u32;
 }
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size.
+unsafe impl Versioned for ackee_script_api::AckeeTextStyle {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}

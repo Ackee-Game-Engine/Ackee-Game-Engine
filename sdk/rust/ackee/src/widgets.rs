@@ -18,9 +18,10 @@
 //! Ctrl+V copy, cut and paste through the kit's clipboard ([`Widgets::clipboard`]), Ctrl+Z and
 //! Ctrl+Y undo and redo inside the field, typing replaces the selection, and what an IME is
 //! composing is drawn in place, underlined, with [`Widgets::ime_area`] saying where its
-//! candidate window goes. Home, End and Delete, the system clipboard and the IME's
-//! composition reach a module through calls the ABI does not have yet; until it does,
-//! [`Widgets::begin_with`] takes them from the caller.
+//! candidate window goes. With [`Widgets::begin`] (ABI 1.51) Home, End and Delete edit, the
+//! IME's composition comes from the engine and its candidate window is put beside the caret,
+//! and Ctrl+C, Ctrl+X and Ctrl+V go through the system's clipboard; [`Widgets::begin_with`]
+//! takes all of them from the caller, and the kit's clipboard stays its own.
 //!
 //! Each widget also tells a screen reader what it is (ABI 1.49's `ui_accessible`): its role,
 //! its label with its value (`Volume: 80%`, `Invert Y: on`) and whether it has the focus, so
@@ -177,8 +178,15 @@ impl WidgetInput {
             paste: chord(Key::V),
             undo: chord(Key::Z),
             redo: chord(Key::Y),
-            // Home, End, Delete and the IME's composition wait for the ABI (Phase 70d).
-            ..Default::default()
+            // ABI 1.51 (Phase 70d): Home, End, Delete and the IME's composition.
+            delete: typing && key(Key::Delete),
+            home: typing && key(Key::Home),
+            end: typing && key(Key::End),
+            composing: if typing {
+                ctx.input_composition()
+            } else {
+                None
+            },
         }
     }
 }
@@ -401,6 +409,9 @@ pub struct Widgets {
     /// Where the focused text field's caret is, in UI units: where an IME's candidate window
     /// goes, under the text being composed. `None` while no field has the focus.
     pub ime_area: Option<Rect>,
+    /// This frame's input came from the engine ([`Widgets::begin`]): copies and pastes go
+    /// through the system's clipboard and the candidate window is put beside the caret.
+    engine_input: bool,
 }
 
 impl Widgets {
@@ -419,15 +430,27 @@ impl Widgets {
     /// Starts a frame with the engine's input. Returns whether the player asked to go back
     /// (Escape, the pad's east button). `capturing` is for while a key is being bound: the
     /// key is for the binding, and must not also move the focus or press a widget.
+    ///
+    /// With ABI 1.51 a paste takes the system's clipboard and a copy or cut is handed to it,
+    /// and the IME's candidate window follows the focused field's caret
+    /// ([`Context::set_ime_area`]).
     pub fn begin(&mut self, ctx: &mut Context<'_>, capturing: bool) -> bool {
         let typing = !capturing && self.typing();
         ctx.set_text_capture(typing);
         let input = WidgetInput::read(ctx, typing);
-        self.begin_with(input, capturing)
+        if typing && input.paste && ctx.has_text_extras() {
+            self.clipboard = ctx.clipboard();
+        }
+        // No field has the caret until one draws it this frame.
+        ctx.set_ime_area(None);
+        let back = self.begin_with(input, capturing);
+        self.engine_input = true;
+        back
     }
 
     /// Starts a frame with this input. As [`Widgets::begin`].
     pub fn begin_with(&mut self, input: WidgetInput, capturing: bool) -> bool {
+        self.engine_input = false;
         self.last_count = self.count;
         self.count = 0;
         self.last_enabled = std::mem::take(&mut self.enabled);
@@ -975,6 +998,9 @@ impl Widgets {
                 &mut self.copied,
                 max_chars,
             );
+            if self.copied && self.engine_input {
+                ctx.set_clipboard(&self.clipboard);
+            }
             self.input.typed.clear();
             self.input.erase = false;
         } else if self.edit.field == Some(index) {
@@ -1025,6 +1051,9 @@ impl Widgets {
             let caret_x = x(ctx, at);
             ctx.ui_rect(Rect::new(caret_x, y, 2.0, size), self.theme.accent);
             self.ime_area = Some(Rect::new(caret_x, y, 2.0, size));
+            if self.engine_input {
+                ctx.set_ime_area(self.ime_area);
+            }
         }
         changed
     }

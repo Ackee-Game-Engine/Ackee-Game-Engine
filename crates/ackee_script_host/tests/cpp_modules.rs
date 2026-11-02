@@ -79,6 +79,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppRubble",
             "probe_cpp20.CppRuler",
             "probe_cpp20.CppScreener",
+            "probe_cpp20.CppScribe",
             "probe_cpp20.CppShipper",
             "probe_cpp20.CppSkywatcher",
             "probe_cpp20.CppSparker",
@@ -138,6 +139,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppRubble",
             "probe_cpp23.CppRuler",
             "probe_cpp23.CppScreener",
+            "probe_cpp23.CppScribe",
             "probe_cpp23.CppShipper",
             "probe_cpp23.CppSkywatcher",
             "probe_cpp23.CppSparker",
@@ -1222,6 +1224,21 @@ fn cpp_fx_channels_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_fx_channels(&mut host, &mut world, &format!("{target}.CppSparker"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: text from C++ gameplay code, through the same check the Rust probe runs
+/// (`text_extras_from_gameplay_code`).
+#[test]
+fn cpp_text_extras_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_text_extras(&mut host, &mut world, &format!("{target}.CppScribe"));
         host.unload_all(&mut world);
     }
 }

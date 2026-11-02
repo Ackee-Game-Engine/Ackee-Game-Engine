@@ -310,6 +310,20 @@ pub const ACKEE_CHANNEL_CULLED: usize = 2;
 pub const ACKEE_CHANNEL_OVER_BUDGET: usize = 3;
 /// Particles burst.
 pub const ACKEE_CHANNEL_PARTICLES: usize = 4;
+/// The first minor version with what text fields and menus needed of Phase 70: the IME's
+/// composition and where its candidate window goes ([`AckeeApi::input_composition`],
+/// [`AckeeApi::input_ime_area`]), the clipboard ([`AckeeApi::clipboard_get`],
+/// [`AckeeApi::clipboard_set`]), the Home, End and Delete keys ([`ACKEE_KEY_HOME`],
+/// [`ACKEE_KEY_END`], [`ACKEE_KEY_DELETE`]), styled text ([`AckeeApi::ui_text_styled`]) and
+/// switching the running game's language ([`AckeeApi::locale_set`]) (Phases 70c, 70d, 70f).
+pub const ACKEE_TEXT_EXTRAS_MINOR: u32 = 51;
+/// [`AckeeTextStyle::flags`]: drawn from the multi-channel signed distance field atlas, sharp
+/// at any scale, with true outlines and soft shadows (the coverage atlas otherwise).
+pub const ACKEE_TEXT_DISTANCE_FIELD: u32 = 1 << 0;
+/// Wrapped lines but the last of each paragraph stretched to the width.
+pub const ACKEE_TEXT_JUSTIFY: u32 = 1 << 1;
+/// Text cut short by `max_lines`, or a line that will not fit the width, ends in "…".
+pub const ACKEE_TEXT_ELLIPSIS: u32 = 1 << 2;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -676,6 +690,11 @@ pub const ACKEE_KEY_MINUS: u32 = 53;
 pub const ACKEE_KEY_EQUAL: u32 = 54;
 pub const ACKEE_KEY_PERIOD: u32 = 55;
 pub const ACKEE_KEY_F1: u32 = 56;
+/// Home, End and Delete (ABI 1.51, [`ACKEE_TEXT_EXTRAS_MINOR`]); an older host answers them as
+/// a key there is not.
+pub const ACKEE_KEY_HOME: u32 = 57;
+pub const ACKEE_KEY_END: u32 = 58;
+pub const ACKEE_KEY_DELETE: u32 = 59;
 
 pub const ACKEE_MOUSE_LEFT: u32 = 1;
 pub const ACKEE_MOUSE_RIGHT: u32 = 2;
@@ -4536,6 +4555,84 @@ pub struct AckeeApi {
     /// burst. False when no loaded effect declares the channel.
     pub fx_channel_stats:
         unsafe extern "C" fn(host: *mut c_void, channel: AckeeStr, out: *mut u64) -> bool,
+
+    // Text (Phases 70c, 70d and 70f, ADR 0104): what a text field needs of the platform, styled
+    // text and the running game's language. `ACKEE_TEXT_EXTRAS_MINOR`.
+    /// What the IME is composing and has not committed, as UTF-8: writes up to `capacity`
+    /// bytes to `out` (not NUL-terminated) and returns the full length, 0 while nothing is
+    /// being composed. `caret` (or null) gets the IME's caret in bytes into that text: the
+    /// text's length where the IME hides it. Recorded and replayed with the rest of the input.
+    pub input_composition: unsafe extern "C" fn(
+        host: *mut c_void,
+        out: *mut c_char,
+        capacity: usize,
+        caret: *mut u32,
+    ) -> u32,
+    /// Where the focused text field's caret is, in UI units: the IME puts its candidate window
+    /// beside it while the IME is on ([`AckeeApi::input_text_capture`]). Null, or a rectangle
+    /// that is not finite, for none: the platform places it. Applied at the end of the frame;
+    /// refused in a parallel tick.
+    pub input_ime_area: unsafe extern "C" fn(host: *mut c_void, rect: *const AckeeRect),
+    /// The clipboard's text as UTF-8, written as [`AckeeApi::input_text`] writes: the system's
+    /// in a windowed game, the text last set by [`AckeeApi::clipboard_set`] where the system
+    /// has none (a headless run, a server). 0 for an empty clipboard. Not recorded with the
+    /// input; refused in a parallel tick.
+    pub clipboard_get:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Copies UTF-8 text to the clipboard (the system's too in a windowed game). Refused in a
+    /// parallel tick and for text that is not UTF-8.
+    pub clipboard_set: unsafe extern "C" fn(host: *mut c_void, text: *const c_char, length: usize),
+    /// Draws text as [`AckeeApi::ui_text_box`] does, with a style: the distance-field atlas,
+    /// letter spacing and line height in UI units and line heights, justification, a line
+    /// limit with an ellipsis, an outline and a drop shadow. A zeroed style (its `struct_size`
+    /// set) draws exactly what `ui_text_box` draws. Nothing is drawn for a null style or one
+    /// whose `struct_size` is below 1.51's.
+    pub ui_text_styled: unsafe extern "C" fn(
+        host: *mut c_void,
+        font: u32,
+        x: f32,
+        y: f32,
+        size: f32,
+        max_width: f32,
+        color: *const AckeeColor,
+        align: u32,
+        text: *const c_char,
+        length: usize,
+        style: *const AckeeTextStyle,
+    ),
+    /// Switches the running game's language (`pt-BR`, `ja`, or the pseudo-locale `qps-ploc`):
+    /// its string tables are loaded if they were not, every [`AckeeApi::text_get`] from now on
+    /// answers in it (through its language to the project's default where it has no entry),
+    /// and the UI's fonts by locale follow it. False for an empty locale and without strings;
+    /// refused in a parallel tick.
+    pub locale_set:
+        unsafe extern "C" fn(host: *mut c_void, locale: *const c_char, length: usize) -> bool,
+}
+
+/// How [`AckeeApi::ui_text_styled`] draws text (ABI 1.51, Phase 70c): a versioned struct, so
+/// set `struct_size` to `sizeof(AckeeTextStyle)`. Zero elsewhere is the plain text box.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTextStyle {
+    pub struct_size: u32,
+    /// `ACKEE_TEXT_DISTANCE_FIELD`, `ACKEE_TEXT_JUSTIFY`, `ACKEE_TEXT_ELLIPSIS`.
+    pub flags: u32,
+    /// At most this many lines; zero is any number.
+    pub max_lines: u32,
+    /// UI units added between characters.
+    pub letter_spacing: f32,
+    /// Lines this many times the size apart; zero is one.
+    pub line_height: f32,
+    /// An outline round each glyph this many UI units wide; zero is none.
+    pub outline_width: f32,
+    pub outline_color: AckeeColor,
+    /// A shadow this far right and down in UI units, behind the outline; a transparent
+    /// `shadow_color` is none.
+    pub shadow_offset: AckeeVec2,
+    /// How far the shadow's edge spreads in UI units (soft with the distance field, hard with
+    /// the coverage atlas).
+    pub shadow_softness: f32,
+    pub shadow_color: AckeeColor,
 }
 
 /// An event for an effect's data channel (ABI 1.51, [`AckeeApi::fx_channel_write`]): a
@@ -5266,7 +5363,11 @@ const _: () = {
     );
     // Effects: after the materials' three.
     assert!(std::mem::offset_of!(AckeeApi, fx_channel_write) == ACKEE_API_1_50_SIZE + 15 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 17 * 8);
+    // Text: after the effects' two.
+    assert!(std::mem::offset_of!(AckeeApi, input_composition) == ACKEE_API_1_50_SIZE + 17 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 23 * 8);
+    assert!(size_of::<AckeeTextStyle>() == 68);
+    assert!(std::mem::offset_of!(AckeeTextStyle, shadow_color) == 52);
     assert!(size_of::<AckeeChannelEvent>() == 32);
     assert!(std::mem::offset_of!(AckeeChannelEvent, strength) == 28);
     assert!(size_of::<AckeeBinding>() == 16);

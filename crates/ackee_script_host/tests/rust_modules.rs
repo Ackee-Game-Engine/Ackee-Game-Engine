@@ -82,6 +82,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
             "probe_rust.Screener",
+            "probe_rust.Scribe",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
             "probe_rust.Sparker",
@@ -1306,6 +1307,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
             "probe_rust.Screener",
+            "probe_rust.Scribe",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
             "probe_rust.Sparker",
@@ -2248,5 +2250,17 @@ fn fx_channels_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_fx_channels(&mut host, &mut world, "probe_rust.Sparker");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: text from Rust gameplay code. The C++ half is `cpp_text_extras_from_gameplay_code`;
+/// both go through `common::check_text_extras`.
+#[test]
+fn text_extras_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_text_extras(&mut host, &mut world, "probe_rust.Scribe");
     host.unload_all(&mut world);
 }

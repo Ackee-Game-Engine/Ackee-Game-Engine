@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Scribe,
         Sparker,
         Painter,
         Cartographer,
@@ -1189,6 +1190,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Scribe,
         Sparker,
         Painter,
         Cartographer,
@@ -2675,6 +2677,128 @@ impl Sparker {
 }
 
 impl Behaviour for Sparker {}
+
+/// Every ABI 1.51 text call from gameplay code (Phases 70c, 70d and 70f): the IME's
+/// composition, its candidate window, Home, End and Delete, the clipboard, styled text and the
+/// language switched; then the widget kit over the engine's input, three frames of a text field
+/// whose last pastes the clipboard, goes Home and shows the composition, and a fourth that
+/// selects everything and copies it to the clipboard. `CppScribe` in the C++ probe does exactly the
+/// same.
+#[derive(Component, Debug, Default)]
+pub struct Scribe {
+    #[property]
+    has: bool,
+    #[property]
+    composing: AString,
+    #[property]
+    composing_caret: i64,
+    #[property]
+    pressed_home: bool,
+    #[property]
+    pressed_end: bool,
+    #[property]
+    pressed_delete: bool,
+    #[property]
+    pasted: AString,
+    #[property]
+    switched: bool,
+    #[property]
+    refused: bool,
+    #[property]
+    locale: AString,
+    #[property]
+    field: AString,
+    #[property]
+    field_caret: i64,
+    #[property]
+    field_ime: i64,
+    #[property]
+    field_copied: bool,
+    /// The kit between the calls, and the field's text.
+    ui: ackee::widgets::Widgets,
+    text: String,
+}
+
+impl Scribe {
+    fn frame(&mut self, ctx: &mut Context<'_>) {
+        self.ui.begin(ctx, false);
+        self.ui.text_field(
+            ctx,
+            ackee::Rect::new(40.0, 20.0, 400.0, 36.0),
+            "Name",
+            &mut self.text,
+            24,
+        );
+        self.field = AString::from(self.text.as_str());
+        self.field_caret = self.ui.edit.caret as i64;
+        self.field_ime = self
+            .ui
+            .ime_area
+            .map_or(-1, |area| (area.x * 100.0).round() as i64);
+        self.field_copied = self.ui.copied;
+    }
+}
+
+#[ackee::functions]
+impl Scribe {
+    #[function]
+    fn write(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{Align, Color, Font, Key, Rect, TextStyle, Vec2};
+        self.has = ctx.has_text_extras();
+        let composition = ctx.input_composition().unwrap_or_default();
+        self.composing = AString::from(composition.text.as_str());
+        self.composing_caret = composition.caret as i64;
+        self.pressed_home = ctx.key_pressed(Key::Home);
+        self.pressed_end = ctx.key_pressed(Key::End);
+        self.pressed_delete = ctx.key_pressed(Key::Delete);
+        ctx.set_ime_area(Some(Rect::new(10.0, 20.0, 2.0, 17.0)));
+        ctx.set_clipboard("\u{30B3}\u{30D4}\u{30FC} copied");
+        self.pasted = AString::from(ctx.clipboard().as_str());
+        let style = TextStyle {
+            distance_field: true,
+            ellipsis: true,
+            max_lines: 2,
+            letter_spacing: 1.5,
+            line_height: 1.25,
+            outline_width: 2.0,
+            outline_color: Color::rgb(0.0, 0.0, 0.0),
+            shadow_offset: Vec2::new(2.0, 3.0),
+            shadow_softness: 1.5,
+            shadow_color: Color::rgba(0.0, 0.0, 0.0, 0.5),
+            ..Default::default()
+        };
+        ctx.ui_text_styled(
+            Font::DEFAULT,
+            Vec2::new(40.0, 60.0),
+            24.0,
+            300.0,
+            "Styled \u{65E5}\u{672C}",
+            Color::rgba(1.0, 0.5, 0.25, 1.0),
+            Align::Center,
+            &style,
+        );
+        self.switched = ctx.set_locale("de");
+        self.refused = !ctx.set_locale("");
+        self.locale = AString::from(ctx.locale().as_str());
+    }
+
+    #[function]
+    fn edit(&mut self, ctx: &mut Context<'_>) {
+        // The field has the keyboard from the third frame: the kit knows a text field has the
+        // focus from the frame after the one that drew it.
+        self.text = "xyz".into();
+        for _ in 0..3 {
+            self.frame(ctx);
+        }
+    }
+
+    #[function]
+    fn copy(&mut self, ctx: &mut Context<'_>) {
+        self.frame(ctx);
+    }
+}
+
+impl Behaviour for Scribe {}
 
 // ----- end of the ABI 1.51 probes -----
 

@@ -18,6 +18,8 @@ winit = { workspace = true, features = ["serde"] }
 # Gamepads are read on native targets; a web build has none yet (Phase 11 is deferred).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gilrs.workspace = true
+# The system clipboard (ABI 1.51); already in the build through the editor's egui-winit.
+arboard = { workspace = true }
 
 [lints]
 workspace = true

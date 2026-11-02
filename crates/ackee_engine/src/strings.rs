@@ -126,6 +126,28 @@ pub fn set_locale(world: &mut World, locale: &str) {
     }
 }
 
+/// The engine's side of ABI 1.51's `locale_set` (Phase 70f): [`set_locale`], which loads the
+/// locale's tables from the game's files.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EngineText;
+
+impl ackee_script_host::TextApi for EngineText {
+    fn set_locale(&self, world: &mut World, locale: &str) -> bool {
+        if world.resource::<Strings>().is_none() {
+            return false;
+        }
+        set_locale(world, locale);
+        true
+    }
+}
+
+/// Gives `host` the bridge, unless something has already installed one.
+pub fn install_bridge(host: &mut ackee_script_host::ScriptHost) {
+    if host.text_api().is_none() {
+        host.set_text_api(Some(Box::new(EngineText)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +185,41 @@ mod tests {
         set_locale(&mut world, "qps-ploc");
         let strings = world.resource_mut::<Strings>().unwrap();
         assert_eq!(strings.get("go", &[]), "[\u{11C}\u{F6}]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_script_bridge_switches_the_language_and_loads_its_table() {
+        use ackee_script_host::TextApi;
+        let mut world = World::new();
+        assert!(
+            !EngineText.set_locale(&mut world, "de"),
+            "a game without strings has no language to switch"
+        );
+        let dir = std::env::temp_dir().join(format!("ackee-strings-bridge-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(STRINGS_DIR)).unwrap();
+        std::fs::write(dir.join("strings/en.ron"), r#"{ "go": "Go" }"#).unwrap();
+        world.insert_resource(crate::game::GameAssets {
+            root: dir.clone(),
+            scene: dir.join("level.ron"),
+            save_dir: dir.join("saves"),
+        });
+        install(&mut world, &dir);
+        std::fs::write(dir.join("strings/de.ron"), r#"{ "go": "Los" }"#).unwrap();
+        assert!(EngineText.set_locale(&mut world, "de-AT"));
+        let strings = world.resource_mut::<Strings>().unwrap();
+        assert_eq!(strings.locale, "de-AT");
+        assert_eq!(
+            strings.get("go", &[]),
+            "Los",
+            "through the language's table"
+        );
+        let mut host = ackee_script_host::ScriptHost::new();
+        crate::character_api::install(&mut host);
+        assert!(
+            host.text_api().is_some(),
+            "every engine host has the bridge"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

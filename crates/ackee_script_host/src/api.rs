@@ -407,7 +407,7 @@ pub(crate) fn from_abi_transform(t: &AckeeTransform) -> Transform {
 
 /// The ABI's code for a key (ABI 1.49's bindings): `ACKEE_KEY_UNKNOWN` for one it has none for.
 pub(crate) fn abi_key(key: KeyCode) -> u32 {
-    (ACKEE_KEY_A..=ACKEE_KEY_F1)
+    (ACKEE_KEY_A..=ACKEE_KEY_DELETE)
         .find(|&code| key_code(code) == Some(key))
         .unwrap_or(ACKEE_KEY_UNKNOWN)
 }
@@ -444,6 +444,10 @@ pub(crate) fn key_code(key: u32) -> Option<KeyCode> {
         ACKEE_KEY_EQUAL => Equal,
         ACKEE_KEY_PERIOD => Period,
         ACKEE_KEY_F1 => F1,
+        // ABI 1.51.
+        ACKEE_KEY_HOME => Home,
+        ACKEE_KEY_END => End,
+        ACKEE_KEY_DELETE => Delete,
         _ => return None,
     })
 }
@@ -463,7 +467,12 @@ mod tests {
         assert_eq!(key_code(ACKEE_KEY_EQUAL), Some(KeyCode::Equal));
         assert_eq!(key_code(ACKEE_KEY_PERIOD), Some(KeyCode::Period));
         assert_eq!(key_code(ACKEE_KEY_F1), Some(KeyCode::F1));
-        assert_eq!(key_code(ACKEE_KEY_F1 + 1), None);
+        assert_eq!(key_code(ACKEE_KEY_HOME), Some(KeyCode::Home));
+        assert_eq!(key_code(ACKEE_KEY_END), Some(KeyCode::End));
+        assert_eq!(key_code(ACKEE_KEY_DELETE), Some(KeyCode::Delete));
+        assert_eq!(key_code(ACKEE_KEY_DELETE + 1), None);
+        assert_eq!(abi_key(KeyCode::Delete), ACKEE_KEY_DELETE);
+        assert_eq!(abi_key(KeyCode::F2), ACKEE_KEY_UNKNOWN);
         assert_eq!(key_code(ACKEE_KEY_UNKNOWN), None);
         assert_eq!(key_code(999), None);
     }

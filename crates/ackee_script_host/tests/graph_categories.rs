@@ -1088,3 +1088,92 @@ fn fx_channel_nodes_do_what_the_sdks_calls_do() {
         );
     }
 }
+
+/// The ABI 1.51 text nodes against the world `common::check_text_extras` gives the probes:
+/// the same composition, keys, clipboard, candidate window, styled text and language (the
+/// widget kit is the SDKs' own and has no node).
+#[test]
+fn text_extras_nodes_do_what_the_sdks_calls_do() {
+    let copied = format!(r#""text": "{}""#, common::COPIED);
+    let styled = concat!(
+        r#""font": 0, "position": [40.0, 60.0], "size": 24.0, "max_width": 300.0, "#,
+        r#""color": [1.0, 0.5, 0.25, 1.0], "align": 1, "text": "Styled 日本", "#,
+        r#""distance_field": true, "justify": false, "ellipsis": true, "max_lines": 2, "#,
+        r#""letter_spacing": 1.5, "line_height": 1.25, "outline_width": 2.0, "#,
+        r#""outline_color": [0.0, 0.0, 0.0, 1.0], "shadow_offset": [2.0, 3.0], "#,
+        r#""shadow_softness": 1.5, "shadow_color": [0.0, 0.0, 0.0, 0.5]"#
+    );
+    let graph = probe_graph(
+        &[
+            ("composing", "string"),
+            ("composing_caret", "u32"),
+            ("pressed_home", "bool"),
+            ("pressed_end", "bool"),
+            ("pressed_delete", "bool"),
+            ("pasted", "string"),
+            ("switched", "bool"),
+            ("empty_switched", "bool"),
+            ("locale", "string"),
+        ],
+        &[
+            Step::Read("native.composition", "", "text", "composing"),
+            Step::Read("native.composition", "", "caret", "composing_caret"),
+            Step::Read(
+                "native.key_pressed",
+                r#""key": 57"#,
+                "Result",
+                "pressed_home",
+            ),
+            Step::Read(
+                "native.key_pressed",
+                r#""key": 58"#,
+                "Result",
+                "pressed_end",
+            ),
+            Step::Read(
+                "native.key_pressed",
+                r#""key": 59"#,
+                "Result",
+                "pressed_delete",
+            ),
+            Step::Call("native.set_ime_area", r#""area": [10.0, 20.0, 2.0, 17.0]"#),
+            Step::Call("native.set_clipboard", &copied),
+            Step::Read("native.clipboard", "", "Result", "pasted"),
+            Step::Call("native.ui_text_styled", styled),
+            Step::CallKeep(
+                "native.set_locale",
+                r#""locale": "de""#,
+                "Result",
+                "switched",
+            ),
+            Step::CallKeep(
+                "native.set_locale",
+                r#""locale": """#,
+                "Result",
+                "empty_switched",
+            ),
+            Step::Read("native.locale", "", "Result", "locale"),
+        ],
+    );
+    let (mut world, mut host) = setup("text_extras", &[("Scribe", graph)]);
+    let ty = "probes.Scribe";
+    let entity = common::text_extras_world(&mut host, &mut world);
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    for (name, value) in common::text_extras_written() {
+        let value = match (name, value) {
+            ("has", _) => continue,
+            ("refused", PropertyValue::Bool(refused)) => {
+                assert_eq!(
+                    var(&host, &world, entity, ty, "empty_switched"),
+                    PropertyValue::Bool(!refused)
+                );
+                continue;
+            }
+            (_, PropertyValue::I64(v)) => PropertyValue::U32(v as u32),
+            (_, value) => value,
+        };
+        assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+    }
+    common::check_text_extras_world(&world);
+}

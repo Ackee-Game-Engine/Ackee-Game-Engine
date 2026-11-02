@@ -818,4 +818,12 @@ ackee_abi_core::abi_table! {
         host => crate::api_render_extras::fx_channel_write;
     fx_channel_stats(channel: AbiStr, out: OptArrayOut<u64, 5>) -> bool = false;
         parallel => crate::api_render_extras::fx_channel_stats;
+    input_composition(out: TextOut, caret: OptOut<u32>) -> u32 = 0;
+        parallel => crate::api_text::input_composition;
+    input_ime_area(rect: OptIn<AckeeRect>); host => crate::api_text::input_ime_area;
+    clipboard_get(out: TextOut) -> usize = 0; host => crate::api_text::clipboard_get;
+    clipboard_set(text: Str); host => crate::api_text::clipboard_set;
+    ui_text_styled(font: u32, x: f32, y: f32, size: f32, max_width: f32, tint_: OptIn<AckeeColor>, align: u32, value: Str, style: SizedIn<AckeeTextStyle>);
+        host => crate::api_text::ui_text_styled;
+    locale_set(locale: Str) -> bool = false; host => crate::api_text::locale_set;
 }

@@ -55,6 +55,7 @@ pub use api_storefront::TestState;
 mod api_sky;
 mod api_terrain;
 mod api_terrain_gen;
+mod api_text;
 mod api_time;
 mod api_two_d;
 mod api_ui;
@@ -196,6 +197,7 @@ pub struct ScriptHost {
     reactivity_api: Option<Box<dyn ReactivityApi>>,
     crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
     world_partition_api: Option<Box<dyn WorldPartitionApi>>,
+    text_api: Option<Box<dyn TextApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -714,6 +716,15 @@ pub trait WorldPartitionApi: Send + Sync + std::fmt::Debug {
     fn grid_holding(&self, world: &World) -> bool;
 }
 
+/// What the engine answers ABI 1.51's `locale_set` with (Phase 70f): switching the running
+/// game's language loads its string tables from the game's files, which only the engine knows
+/// where to find. Installed as [`ActionApi`] is; without one the call switches the world's
+/// `Strings` to the tables it already has, and the UI's fonts by locale with it.
+pub trait TextApi: Send + Sync + std::fmt::Debug {
+    /// Switches the running game to `locale` (not empty). False when the world has no strings.
+    fn set_locale(&self, world: &mut World, locale: &str) -> bool;
+}
+
 /// How far a streaming grid's cell has got, as [`WorldPartitionApi::grid_cell`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GridCellState {
@@ -1123,6 +1134,7 @@ impl ScriptHost {
             reactivity_api: None,
             crowd_agents_api: None,
             world_partition_api: None,
+            text_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1298,6 +1310,16 @@ impl ScriptHost {
 
     pub fn world_partition_api(&self) -> Option<&dyn WorldPartitionApi> {
         self.world_partition_api.as_deref()
+    }
+
+    /// Answers ABI 1.51's `locale_set` through `api` (see [`TextApi`]). `None` switches to
+    /// string tables already loaded.
+    pub fn set_text_api(&mut self, api: Option<Box<dyn TextApi>>) {
+        self.text_api = api;
+    }
+
+    pub fn text_api(&self) -> Option<&dyn TextApi> {
+        self.text_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

@@ -76,6 +76,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(far_field());
     natives.extend(entity_materials());
     natives.extend(fx_channels());
+    natives.extend(text_extras());
     natives
 }
 
@@ -478,5 +479,167 @@ fn fx_channels() -> Vec<Native> {
             },
         )
         .at("Effects", &["fx_channel_stats"]),
+    ]
+}
+
+// ----- Text (Phases 70c, 70d and 70f) ----------------------------------------------------------
+
+fn text_extras() -> Vec<Native> {
+    vec![
+        context(
+            "composition",
+            PURE,
+            &[],
+            Some(crate::natives::outputs_struct(
+                "composition",
+                &[
+                    ("composing", TypeDesc::Bool),
+                    ("text", TypeDesc::String),
+                    ("caret", TypeDesc::U32),
+                ],
+            )),
+            |host, _, _| {
+                let mut caret = 0u32;
+                let composed = read_text(|out| {
+                    parallel(host, 0, |state, world| {
+                        crate::api_text::input_composition(
+                            state,
+                            world,
+                            out,
+                            ackee_abi_core::OptOut::to(Some(&mut caret)),
+                        )
+                    }) as usize
+                });
+                Ok(Some(results(vec![
+                    ("composing", PropertyValue::Bool(!composed.is_empty())),
+                    ("text", PropertyValue::String(composed)),
+                    ("caret", PropertyValue::U32(caret)),
+                ])))
+            },
+        )
+        .at("Input|Text", &["input_composition"]),
+        // A rectangle with no height lets the platform place the candidate window.
+        context(
+            "set_ime_area",
+            IMPURE,
+            &[("area", TypeDesc::Vec4)],
+            None,
+            |host, _, args| {
+                let area = rect(&args[0]);
+                let area = (area.height > 0.0).then_some(area);
+                self::host(host, (), |state, world| {
+                    crate::api_text::input_ime_area(state, world, area)
+                });
+                Ok(None)
+            },
+        )
+        .at("Input|Text", &["input_ime_area"]),
+        context(
+            "clipboard",
+            PURE,
+            &[],
+            Some(TypeDesc::String),
+            |host, _, _| {
+                let text = read_text(|out| {
+                    self::host(host, 0, |state, world| {
+                        crate::api_text::clipboard_get(state, world, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(text)))
+            },
+        )
+        .at("Input|Text", &["clipboard_get"]),
+        context(
+            "set_clipboard",
+            IMPURE,
+            &[("text", TypeDesc::String)],
+            None,
+            |host, _, args| {
+                let value = text(&args[0]);
+                self::host(host, (), |state, world| {
+                    crate::api_text::clipboard_set(state, world, value)
+                });
+                Ok(None)
+            },
+        )
+        .at("Input|Text", &["clipboard_set"]),
+        context(
+            "ui_text_styled",
+            IMPURE,
+            &[
+                ("font", TypeDesc::U32),
+                ("position", TypeDesc::Vec2),
+                ("size", TypeDesc::F32),
+                ("max_width", TypeDesc::F32),
+                ("color", TypeDesc::Color),
+                ("align", TypeDesc::I32),
+                ("text", TypeDesc::String),
+                ("distance_field", TypeDesc::Bool),
+                ("justify", TypeDesc::Bool),
+                ("ellipsis", TypeDesc::Bool),
+                ("max_lines", TypeDesc::U32),
+                ("letter_spacing", TypeDesc::F32),
+                ("line_height", TypeDesc::F32),
+                ("outline_width", TypeDesc::F32),
+                ("outline_color", TypeDesc::Color),
+                ("shadow_offset", TypeDesc::Vec2),
+                ("shadow_softness", TypeDesc::F32),
+                ("shadow_color", TypeDesc::Color),
+            ],
+            None,
+            |host, _, args| {
+                let [x, y, _, _] = vec(&args[1]);
+                let [sx, sy, _, _] = vec(&args[15]);
+                let flag = |i: usize, bit: u32| if boolean(&args[i]) { bit } else { 0 };
+                let style = AckeeTextStyle {
+                    struct_size: size_of::<AckeeTextStyle>() as u32,
+                    flags: flag(7, ACKEE_TEXT_DISTANCE_FIELD)
+                        | flag(8, ACKEE_TEXT_JUSTIFY)
+                        | flag(9, ACKEE_TEXT_ELLIPSIS),
+                    max_lines: unsigned(&args[10]),
+                    letter_spacing: float(&args[11]),
+                    line_height: float(&args[12]),
+                    outline_width: float(&args[13]),
+                    outline_color: color(&args[14]),
+                    shadow_offset: AckeeVec2 { x: sx, y: sy },
+                    shadow_softness: float(&args[16]),
+                    shadow_color: color(&args[17]),
+                };
+                let (font, size, max_width) =
+                    (unsigned(&args[0]), float(&args[2]), float(&args[3]));
+                let (tint, align, value) = (color(&args[4]), unsigned(&args[5]), text(&args[6]));
+                self::host(host, (), |state, world| {
+                    crate::api_text::ui_text_styled(
+                        state,
+                        world,
+                        font,
+                        x,
+                        y,
+                        size,
+                        max_width,
+                        Some(tint),
+                        align,
+                        value,
+                        style,
+                    )
+                });
+                Ok(None)
+            },
+        )
+        .at("UI|Text", &["ui_text_styled"]),
+        context(
+            "set_locale",
+            IMPURE,
+            &[("locale", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let locale = text(&args[0]);
+                let set = self::host(host, false, |state, world| {
+                    crate::api_text::locale_set(state, world, locale)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Text|Strings", &["locale_set"]),
     ]
 }

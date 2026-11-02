@@ -775,6 +775,57 @@ struct ChannelStats {
     std::uint64_t particles = 0;
 };
 
+/// What an IME is composing and has not committed (ABI 1.51, Phase 70d): the text and the IME's
+/// caret in it, in bytes. What it commits arrives as typed text. The widget kit draws it in place.
+struct Composition {
+    std::string text;
+    std::size_t caret = 0;
+
+    friend bool operator==(const Composition&, const Composition&) = default;
+};
+
+/// How `Component::ui_text_styled` draws text (ABI 1.51, Phase 70c). The default draws exactly
+/// what `ui_text_box` draws.
+struct TextStyle {
+    /// Drawn from the multi-channel signed distance field atlas: sharp at any scale, with true
+    /// outlines and soft shadows. The coverage atlas otherwise.
+    bool distance_field = false;
+    /// Wrapped lines but the last of each paragraph stretched to the width.
+    bool justify = false;
+    /// Text cut short by `max_lines`, or a line that will not fit the width, ends in "...".
+    bool ellipsis = false;
+    /// At most this many lines; zero is any number.
+    std::uint32_t max_lines = 0;
+    /// UI units added between characters.
+    float letter_spacing = 0.0f;
+    /// Lines this many times the size apart; zero is one.
+    float line_height = 0.0f;
+    /// An outline round each glyph this many UI units wide; zero is none.
+    float outline_width = 0.0f;
+    Color outline_color = Color::rgba(0.0f, 0.0f, 0.0f, 0.0f);
+    /// A shadow this far right and down in UI units, behind the outline; a transparent
+    /// `shadow_color` is none.
+    Vec2 shadow_offset{};
+    /// How far the shadow's edge spreads in UI units.
+    float shadow_softness = 0.0f;
+    Color shadow_color = Color::rgba(0.0f, 0.0f, 0.0f, 0.0f);
+
+    /// As the ABI carries it.
+    [[nodiscard]] AckeeTextStyle to_abi() const noexcept {
+        return AckeeTextStyle{static_cast<std::uint32_t>(sizeof(AckeeTextStyle)),
+                              (distance_field ? ACKEE_TEXT_DISTANCE_FIELD : 0u) | (justify ? ACKEE_TEXT_JUSTIFY : 0u) |
+                                  (ellipsis ? ACKEE_TEXT_ELLIPSIS : 0u),
+                              max_lines,
+                              letter_spacing,
+                              line_height,
+                              outline_width,
+                              outline_color.to_abi(),
+                              AckeeVec2{shadow_offset.x, shadow_offset.y},
+                              shadow_softness,
+                              shadow_color.to_abi()};
+    }
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -955,7 +1006,7 @@ struct InputBinding {
         switch (raw.kind) {
         case ACKEE_BINDING_KEY:
             return InputBinding{Kind::Key,
-                                raw.code >= ACKEE_KEY_A && raw.code <= ACKEE_KEY_F1 ? raw.code : ACKEE_KEY_UNKNOWN};
+                                raw.code >= ACKEE_KEY_A && raw.code <= ACKEE_KEY_DELETE ? raw.code : ACKEE_KEY_UNKNOWN};
         case ACKEE_BINDING_MOUSE:
             if (raw.code < ACKEE_MOUSE_LEFT || raw.code > ACKEE_MOUSE_MIDDLE) {
                 return std::nullopt;
@@ -2730,6 +2781,89 @@ protected:
         }
         return ChannelStats{out[ACKEE_CHANNEL_WRITTEN], out[ACKEE_CHANNEL_TAKEN], out[ACKEE_CHANNEL_CULLED],
                             out[ACKEE_CHANNEL_OVER_BUDGET], out[ACKEE_CHANNEL_PARTICLES]};
+    }
+
+    // ----- ABI 1.51: text ----------------------------------------------------------------------
+    //
+    // What a text field needs of the platform (the IME's composition and where its candidate
+    // window goes, the clipboard; Home, End and Delete are `Key`s), styled text and switching the
+    // running game's language (Phases 70c, 70d, 70f). On an older host nothing is composed, the
+    // clipboard is empty, styled text draws as `ui_text_box` and the language does not switch, as
+    // the Rust SDK.
+
+    /// Whether the host has ABI 1.51's text calls.
+    [[nodiscard]] bool has_text_extras() const { return api().abi_minor >= ACKEE_TEXT_EXTRAS_MINOR; }
+    /// What the IME is composing and has not committed, with its caret in bytes; empty while
+    /// nothing is being composed.
+    [[nodiscard]] std::optional<Composition> input_composition() const {
+        if (!has_text_extras()) {
+            return std::nullopt;
+        }
+        std::uint32_t caret = 0;
+        std::string text(64, '\0');
+        std::size_t length = api().input_composition(context().host, text.data(), text.size(), &caret);
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min<std::size_t>(length,
+                                           api().input_composition(context().host, text.data(), text.size(), &caret));
+        }
+        text.resize(length);
+        if (text.empty()) {
+            return std::nullopt;
+        }
+        const std::size_t at = std::min<std::size_t>(caret, text.size());
+        return Composition{std::move(text), at};
+    }
+    /// Where the focused text field's caret is, in UI units: the IME puts its candidate window
+    /// beside it. Empty lets the platform place it.
+    void set_ime_area(std::optional<Rect> area) {
+        if (!has_text_extras()) {
+            return;
+        }
+        if (area) {
+            const AckeeRect raw = area->to_abi();
+            api().input_ime_area(context().host, &raw);
+        } else {
+            api().input_ime_area(context().host, nullptr);
+        }
+    }
+    /// The clipboard's text: the system's in a windowed game, the run's own elsewhere.
+    [[nodiscard]] std::string clipboard() const {
+        if (!has_text_extras()) {
+            return {};
+        }
+        std::string text(64, '\0');
+        std::size_t length = api().clipboard_get(context().host, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().clipboard_get(context().host, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Copies `text` to the clipboard (the system's too in a windowed game).
+    void set_clipboard(std::string_view text) {
+        if (has_text_extras()) {
+            api().clipboard_set(context().host, text.data(), text.size());
+        }
+    }
+    /// Draws text as `ui_text_box` does, with a `TextStyle`; as `ui_text_box` on an older host.
+    void ui_text_styled(Font font, Vec2 position, float size, float max_width, std::string_view text, Color color,
+                        Align align, const TextStyle& style) {
+        if (!has_text_extras()) {
+            ui_text_box(font, position, size, max_width, text, color, align);
+            return;
+        }
+        const AckeeColor raw = color.to_abi();
+        const AckeeTextStyle raw_style = style.to_abi();
+        api().ui_text_styled(context().host, font.id, position.x, position.y, size, max_width, &raw,
+                             static_cast<std::uint32_t>(align), text.data(), text.size(), &raw_style);
+    }
+    /// Switches the running game's language (`pt-BR`, `ja`, or the pseudo-locale `qps-ploc`):
+    /// every string from now on is in it, and the UI's fonts follow it. False for an empty locale
+    /// and a game without strings.
+    bool set_locale(std::string_view locale) {
+        return has_text_extras() && api().locale_set(context().host, locale.data(), locale.size());
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

@@ -972,6 +972,81 @@ public:
 };
 ACKEE_REGISTER(CppSparker);
 
+// Every ABI 1.51 text call, like `Scribe` in the Rust probe.
+class CppScribe : public ackee::Component {
+    ACKEE_COMPONENT(CppScribe)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(ackee::String, composing);
+    ACKEE_PROPERTY(std::int64_t, composing_caret) = 0;
+    ACKEE_PROPERTY(bool, pressed_home) = false;
+    ACKEE_PROPERTY(bool, pressed_end) = false;
+    ACKEE_PROPERTY(bool, pressed_delete) = false;
+    ACKEE_PROPERTY(ackee::String, pasted);
+    ACKEE_PROPERTY(bool, switched) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(ackee::String, locale);
+    ACKEE_PROPERTY(ackee::String, field);
+    ACKEE_PROPERTY(std::int64_t, field_caret) = 0;
+    ACKEE_PROPERTY(std::int64_t, field_ime) = 0;
+    ACKEE_PROPERTY(bool, field_copied) = false;
+
+    void write() {
+        has = has_text_extras();
+        const ackee::Composition composition = input_composition().value_or(ackee::Composition{});
+        composing = composition.text;
+        composing_caret = static_cast<std::int64_t>(composition.caret);
+        pressed_home = key_pressed(ackee::Key::Home);
+        pressed_end = key_pressed(ackee::Key::End);
+        pressed_delete = key_pressed(ackee::Key::Delete);
+        set_ime_area(ackee::Rect{10.0f, 20.0f, 2.0f, 17.0f});
+        set_clipboard("\xE3\x82\xB3\xE3\x83\x94\xE3\x83\xBC copied");
+        pasted = clipboard();
+        ackee::TextStyle style;
+        style.distance_field = true;
+        style.ellipsis = true;
+        style.max_lines = 2;
+        style.letter_spacing = 1.5f;
+        style.line_height = 1.25f;
+        style.outline_width = 2.0f;
+        style.outline_color = ackee::Color::rgb(0.0f, 0.0f, 0.0f);
+        style.shadow_offset = ackee::Vec2{2.0f, 3.0f};
+        style.shadow_softness = 1.5f;
+        style.shadow_color = ackee::Color::rgba(0.0f, 0.0f, 0.0f, 0.5f);
+        ui_text_styled(ackee::Font{}, ackee::Vec2{40.0f, 60.0f}, 24.0f, 300.0f, "Styled \xE6\x97\xA5\xE6\x9C\xAC",
+                       ackee::Color::rgba(1.0f, 0.5f, 0.25f, 1.0f), ackee::Align::Center, style);
+        switched = set_locale("de");
+        refused = !set_locale("");
+        locale = ackee::Component::locale();
+    }
+
+    void edit() {
+        // The field has the keyboard from the third frame, as in the Rust probe.
+        text_ = "xyz";
+        for (int i = 0; i < 3; ++i) {
+            frame();
+        }
+    }
+
+    void copy() { frame(); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(write), ACKEE_FUNCTION(edit), ACKEE_FUNCTION(copy))
+
+private:
+    void frame() {
+        ui_.begin(*this, false);
+        ui_.text_field(*this, ackee::Rect{40.0f, 20.0f, 400.0f, 36.0f}, "Name", text_, 24);
+        field = text_;
+        field_caret = static_cast<std::int64_t>(ui_.edit.caret);
+        field_ime = ui_.ime_area ? static_cast<std::int64_t>(std::lround(ui_.ime_area->x * 100.0f)) : -1;
+        field_copied = ui_.copied;
+    }
+
+    ackee::Widgets ui_;
+    std::string text_;
+};
+ACKEE_REGISTER(CppScribe);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

@@ -660,6 +660,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "ackee_vfs",
+ "arboard",
  "gilrs",
  "ron",
  "serde",

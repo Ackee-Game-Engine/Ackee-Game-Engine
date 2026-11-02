@@ -519,3 +519,174 @@ pub fn check_fx_channels(host: &mut ScriptHost, world: &mut World, type_name: &s
     let got = run(host, world, entity, type_name, "read", &names);
     assert_answers(type_name, &got, &want);
 }
+
+// ----- Text (Phases 70c, 70d and 70f) ----------------------------------------------------------
+
+/// The IME's composition the probes read: three kana, the caret after the second (winit's
+/// cursor range ends at byte 6).
+pub const COMPOSING: &str = "\u{306B}\u{307B}\u{3093}";
+/// What the probes copy.
+pub const COPIED: &str = "\u{30B3}\u{30D4}\u{30FC} copied";
+
+/// A frame's input with Home, End and Delete pressed, Ctrl held and V pressed, and the IME
+/// composing [`COMPOSING`]; the strings in English with a German table; the engine's bridges on
+/// `host`. Returns the probe's entity.
+pub fn text_extras_world(host: &mut ScriptHost, world: &mut World) -> Entity {
+    use ackee_platform::{Composition, Input, KeyCode};
+    use ackee_scene::strings::{StringTable, Strings};
+    let mut input = Input::default();
+    for key in [
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::Delete,
+        KeyCode::ControlLeft,
+        KeyCode::KeyV,
+    ] {
+        input.set_key(key, true);
+    }
+    input.set_composition(Some(Composition {
+        text: COMPOSING.into(),
+        cursor: Some((3, 6)),
+    }));
+    world.insert_resource(input);
+    let table = |go: &str| StringTable::parse(&format!("{{ \"go\": \"{go}\" }}")).unwrap();
+    world.insert_resource(Strings {
+        tables: [
+            ("en".to_owned(), table("Go")),
+            ("de".to_owned(), table("Los")),
+        ]
+        .into(),
+        locale: "en".into(),
+        default_locale: "en".into(),
+        missing: Default::default(),
+    });
+    ackee_engine::character_api::install(host);
+    world.spawn_bundle((Transform::default(),))
+}
+
+/// What `write` answers.
+pub fn text_extras_written() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, I64, String};
+    vec![
+        ("has", Bool(true)),
+        ("composing", String(COMPOSING.into())),
+        ("composing_caret", I64(6)),
+        ("pressed_home", Bool(true)),
+        ("pressed_end", Bool(true)),
+        ("pressed_delete", Bool(true)),
+        ("pasted", String(COPIED.into())),
+        ("switched", Bool(true)),
+        ("refused", Bool(true)),
+        ("locale", String("de".into())),
+    ]
+}
+
+/// What `write` left in the world: the candidate window's place, the clipboard, the styled
+/// text drawn and the language.
+pub fn check_text_extras_world(world: &World) {
+    use ackee_scene::ui::{TextAlign, TextStyle, UiCanvas, UiCommand};
+    let capture = world.resource::<ackee_platform::TextCapture>().unwrap();
+    assert_eq!(capture.area, Some([10.0, 20.0, 2.0, 17.0]));
+    let clipboard = world.resource::<ackee_platform::Clipboard>().unwrap();
+    assert_eq!(clipboard.text(), COPIED);
+    let canvas = world.resource::<UiCanvas>().unwrap();
+    let styled: Vec<&UiCommand> = canvas
+        .commands
+        .iter()
+        .filter(|c| matches!(c, UiCommand::StyledText { .. }))
+        .collect();
+    assert_eq!(
+        styled,
+        [&UiCommand::StyledText {
+            position: [40.0, 60.0],
+            size: 24.0,
+            color: [1.0, 0.5, 0.25, 1.0],
+            align: TextAlign::Center,
+            font: 0,
+            max_width: 300.0,
+            text: "Styled \u{65E5}\u{672C}".into(),
+            style: TextStyle {
+                distance_field: true,
+                letter_spacing: 1.5,
+                line_height: 1.25,
+                justify: false,
+                max_lines: 2,
+                ellipsis: true,
+                outline_width: 2.0,
+                outline_color: [0.0, 0.0, 0.0, 1.0],
+                shadow_offset: [2.0, 3.0],
+                shadow_softness: 1.5,
+                shadow_color: [0.0, 0.0, 0.0, 0.5],
+            },
+        }]
+    );
+    let strings = world.resource::<ackee_scene::strings::Strings>().unwrap();
+    assert_eq!(strings.locale, "de");
+}
+
+/// Where the widget kit's field puts the IME's window over [`text_extras_world`]'s input, in
+/// hundredths of a UI unit: after the composition's first two kana, at the field's text start.
+pub fn text_extras_ime_x() -> i64 {
+    let fonts = ackee_render::text::UiFonts::default();
+    let kana = ackee_render::text::measure(&fonts, 0, 17.0, &COMPOSING[..6], 0.0)[0];
+    ((248.0 + kana) * 100.0).round() as i64
+}
+
+/// What three frames of the kit's text field over [`text_extras_world`]'s input answer: the
+/// clipboard pasted after "xyz", Home, and the composition drawn at the caret.
+pub fn text_extras_edited() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, I64, String};
+    vec![
+        ("field", String(format!("xyz{COPIED}"))),
+        ("field_caret", I64(0)),
+        ("field_ime", I64(text_extras_ime_x())),
+        ("field_copied", Bool(false)),
+    ]
+}
+
+/// Ctrl+A and Ctrl+C, nothing composed: the next frame's input.
+pub fn select_all_and_copy(world: &mut World) {
+    use ackee_platform::{Input, KeyCode};
+    let mut input = Input::default();
+    for key in [KeyCode::ControlLeft, KeyCode::KeyA, KeyCode::KeyC] {
+        input.set_key(key, true);
+    }
+    world.insert_resource(input);
+}
+
+/// `type_name`'s `write`, `edit` and `copy` make every ABI 1.51 text call and run the widget
+/// kit over the engine's input; both probes must answer and leave the same.
+pub fn check_text_extras(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let entity = text_extras_world(host, world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = text_extras_written();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "write", &names);
+    assert_answers(type_name, &got, &want);
+    check_text_extras_world(world);
+    let want = text_extras_edited();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "edit", &names);
+    assert_answers(type_name, &got, &want);
+    let capture = world.resource::<ackee_platform::TextCapture>().unwrap();
+    assert!(capture.wanted, "the IME is on for the focused field");
+    assert_eq!(
+        capture.area.map(|a| (a[0] * 100.0).round() as i64),
+        Some(text_extras_ime_x()),
+        "the candidate window beside the composition's caret"
+    );
+    select_all_and_copy(world);
+    let want = [
+        ("field_copied", PropertyValue::Bool(true)),
+        ("field_caret", PropertyValue::I64(19)),
+    ];
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "copy", &names);
+    assert_answers(type_name, &got, &want);
+    let clipboard = world.resource::<ackee_platform::Clipboard>().unwrap();
+    assert_eq!(
+        clipboard.text(),
+        format!("xyz{COPIED}"),
+        "the copy reached the clipboard"
+    );
+}

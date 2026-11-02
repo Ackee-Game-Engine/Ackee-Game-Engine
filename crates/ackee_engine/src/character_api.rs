@@ -65,6 +65,8 @@ pub fn install(host: &mut ScriptHost) {
     crate::crowd_agents_api::install(host);
     // And the far field's data layers and streaming grid (ABI 1.51).
     crate::far_field_api::install(host);
+    // And switching the running game's language (ABI 1.51).
+    crate::strings::install_bridge(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

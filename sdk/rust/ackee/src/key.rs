@@ -62,6 +62,10 @@ pub enum Key {
     Equal = ACKEE_KEY_EQUAL,
     Period = ACKEE_KEY_PERIOD,
     F1 = ACKEE_KEY_F1,
+    /// Home, End and Delete (ABI 1.51): never down on an older host.
+    Home = ACKEE_KEY_HOME,
+    End = ACKEE_KEY_END,
+    Delete = ACKEE_KEY_DELETE,
 }
 
 impl Key {
@@ -72,7 +76,7 @@ impl Key {
 }
 
 /// Every key, in the ABI's order.
-const ALL_KEYS: [Key; 56] = [
+const ALL_KEYS: [Key; 59] = [
     Key::A,
     Key::B,
     Key::C,
@@ -129,4 +133,7 @@ const ALL_KEYS: [Key; 56] = [
     Key::Equal,
     Key::Period,
     Key::F1,
+    Key::Home,
+    Key::End,
+    Key::Delete,
 ];

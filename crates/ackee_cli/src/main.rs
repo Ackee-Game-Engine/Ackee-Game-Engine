@@ -41,6 +41,7 @@ mod paths;
 mod pcg;
 mod perf;
 mod server_package;
+mod shaders;
 mod static_player;
 mod steampipe;
 mod strings;
@@ -255,6 +256,12 @@ USAGE:
         Read a trace (`--trace`, the console's trace.save, a hitch capture): describe it,
         write it as Chrome trace JSON for chrome://tracing or Perfetto, or list how every
         scope and GPU pass changed from one to the other.
+    ackee shaders check [shader...] [--dir <shader-dir>] [--features A,B,...]
+        Compile every engine shader (or the named ones) at every feature set the renderer
+        builds it with, or at the features given, and validate it with naga. A mistake is
+        reported at its file, line and column, in the module that holds it. --dir checks a
+        shader directory (default: ACKEE_SHADER_DIR or the checkout's, else the built-in
+        shaders). The exit status is non-zero when anything fails.
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
@@ -311,6 +318,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "perf" => perf::cmd_perf(rest),
         "trace" => perf::cmd_trace(rest),
         "test" => cmd_test(rest),
+        "shaders" => shaders::cmd_shaders(rest),
         "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));

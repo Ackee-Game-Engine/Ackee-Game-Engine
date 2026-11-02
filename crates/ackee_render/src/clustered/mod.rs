@@ -368,8 +368,12 @@ mod tests {
     /// are checked against the ones here.
     #[test]
     fn the_shaders_list_layout_matches_this_one() {
-        let lighting = include_str!("../shaders/common/lighting.wgsl");
-        let cull = include_str!("../shaders/clustered/cull.wgsl");
+        // The frame bind group holds the list layout since Phase 92 split it out of the lighting.
+        let lighting = concat!(
+            include_str!("../shaders/common/frame.wesl"),
+            include_str!("../shaders/common/lighting.wesl")
+        );
+        let cull = include_str!("../shaders/clustered/cull.wesl");
         let has = |source: &str, line: String| {
             assert!(source.contains(&line), "the shader should say `{line}`");
         };

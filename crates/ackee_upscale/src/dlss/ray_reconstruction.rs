@@ -417,7 +417,7 @@ mod tests {
     /// renderer's, token for token.
     #[test]
     fn the_decode_mirrors_the_renderers_octahedral_mapping() {
-        let renderer = include_str!("../../../ackee_render/src/shaders/common/octahedral.wgsl");
+        let renderer = include_str!("../../../ackee_render/src/shaders/common/octahedral.wesl");
         let function = |source: &str| -> String {
             let start = source
                 .find("fn octahedral_decode")

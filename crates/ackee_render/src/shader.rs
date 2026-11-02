@@ -33,236 +33,309 @@ pub use modules::Compiled;
 
 /// The shaders compiled into the engine, by file name.
 pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
+    // WESL modules (Phase 92): the shaders and the library they import.
+    ("ao.wesl", include_str!("shaders/ao.wesl")),
+    ("atmosphere.wesl", include_str!("shaders/atmosphere.wesl")),
     (
-        "common/object.wgsl",
-        include_str!("shaders/common/object.wgsl"),
+        "camera_effects.wesl",
+        include_str!("shaders/camera_effects.wesl"),
+    ),
+    ("cloth_sim.wesl", include_str!("shaders/cloth_sim.wesl")),
+    ("cloud_debug.wesl", include_str!("shaders/cloud_debug.wesl")),
+    ("cloud_noise.wesl", include_str!("shaders/cloud_noise.wesl")),
+    (
+        "cloud_shadow.wesl",
+        include_str!("shaders/cloud_shadow.wesl"),
+    ),
+    ("clouds.wesl", include_str!("shaders/clouds.wesl")),
+    (
+        "clustered/bounds.wesl",
+        include_str!("shaders/clustered/bounds.wesl"),
     ),
     (
-        "common/appearance.wgsl",
-        include_str!("shaders/common/appearance.wgsl"),
+        "clustered/common.wesl",
+        include_str!("shaders/clustered/common.wesl"),
     ),
     (
-        "common/material.wgsl",
-        include_str!("shaders/common/material.wgsl"),
+        "clustered/cull.wesl",
+        include_str!("shaders/clustered/cull.wesl"),
     ),
     (
-        "common/parameters.wgsl",
-        include_str!("shaders/common/parameters.wgsl"),
+        "common/appearance.wesl",
+        include_str!("shaders/common/appearance.wesl"),
     ),
     (
-        "common/lighting.wgsl",
-        include_str!("shaders/common/lighting.wgsl"),
+        "common/clouds.wesl",
+        include_str!("shaders/common/clouds.wesl"),
     ),
     (
-        "common/depth.wgsl",
-        include_str!("shaders/common/depth.wgsl"),
+        "common/depth.wesl",
+        include_str!("shaders/common/depth.wesl"),
     ),
     (
-        "common/terrain.wgsl",
-        include_str!("shaders/common/terrain.wgsl"),
+        "common/foliage.wesl",
+        include_str!("shaders/common/foliage.wesl"),
     ),
     (
-        "common/surface_state.wgsl",
-        include_str!("shaders/common/surface_state.wgsl"),
+        "common/forward_shading.wesl",
+        include_str!("shaders/common/forward_shading.wesl"),
     ),
     (
-        "common/forward_shading.wgsl",
-        include_str!("shaders/common/forward_shading.wgsl"),
+        "common/frame.wesl",
+        include_str!("shaders/common/frame.wesl"),
     ),
     (
-        "common/material_graph_prelude.wgsl",
-        include_str!("shaders/common/material_graph_prelude.wgsl"),
+        "common/gbuffer.wesl",
+        include_str!("shaders/common/gbuffer.wesl"),
+    ),
+    ("common/hair.wesl", include_str!("shaders/common/hair.wesl")),
+    (
+        "common/impostor.wesl",
+        include_str!("shaders/common/impostor.wesl"),
     ),
     (
-        "common/gbuffer.wgsl",
-        include_str!("shaders/common/gbuffer.wgsl"),
+        "common/impostor_draw.wesl",
+        include_str!("shaders/common/impostor_draw.wesl"),
     ),
     (
-        "deferred_surface.wgsl",
-        include_str!("shaders/deferred_surface.wgsl"),
+        "common/lighting.wesl",
+        include_str!("shaders/common/lighting.wesl"),
     ),
     (
-        "deferred_lighting.wgsl",
-        include_str!("shaders/deferred_lighting.wgsl"),
+        "common/material.wesl",
+        include_str!("shaders/common/material.wesl"),
     ),
     (
-        "deferred_normals.wgsl",
-        include_str!("shaders/deferred_normals.wgsl"),
+        "common/material_graph_prelude.wesl",
+        include_str!("shaders/common/material_graph_prelude.wesl"),
     ),
     (
-        "common/foliage.wgsl",
-        include_str!("shaders/common/foliage.wgsl"),
+        "common/meshlet.wesl",
+        include_str!("shaders/common/meshlet.wesl"),
     ),
     (
-        "common/wind_volume.wgsl",
-        include_str!("shaders/common/wind_volume.wgsl"),
-    ),
-    ("common/vat.wgsl", include_str!("shaders/common/vat.wgsl")),
-    (
-        "common/impostor.wgsl",
-        include_str!("shaders/common/impostor.wgsl"),
+        "common/object.wesl",
+        include_str!("shaders/common/object.wesl"),
     ),
     (
-        "common/impostor_draw.wgsl",
-        include_str!("shaders/common/impostor_draw.wgsl"),
+        "common/octahedral.wesl",
+        include_str!("shaders/common/octahedral.wesl"),
     ),
     (
-        "common/meshlet.wgsl",
-        include_str!("shaders/common/meshlet.wgsl"),
+        "common/parameters.wesl",
+        include_str!("shaders/common/parameters.wesl"),
     ),
     (
-        "common/virtual_geometry.wgsl",
-        include_str!("shaders/common/virtual_geometry.wgsl"),
+        "common/particle_look.wesl",
+        include_str!("shaders/common/particle_look.wesl"),
     ),
     (
-        "common/virtual_raster.wgsl",
-        include_str!("shaders/common/virtual_raster.wgsl"),
+        "common/precipitation.wesl",
+        include_str!("shaders/common/precipitation.wesl"),
     ),
     (
-        "virtual_cull.wgsl",
-        include_str!("shaders/virtual_cull.wgsl"),
+        "common/probes.wesl",
+        include_str!("shaders/common/probes.wesl"),
     ),
     (
-        "virtual_raster.wgsl",
-        include_str!("shaders/virtual_raster.wgsl"),
+        "common/ribbon.wesl",
+        include_str!("shaders/common/ribbon.wesl"),
     ),
     (
-        "virtual_mesh.wgsl",
-        include_str!("shaders/virtual_mesh.wgsl"),
+        "common/rr_specular_albedo.wesl",
+        include_str!("shaders/common/rr_specular_albedo.wesl"),
     ),
     (
-        "virtual_software.wgsl",
-        include_str!("shaders/virtual_software.wgsl"),
+        "common/surface_state.wesl",
+        include_str!("shaders/common/surface_state.wesl"),
     ),
     (
-        "common/voxel.wgsl",
-        include_str!("shaders/common/voxel.wgsl"),
+        "common/terrain.wesl",
+        include_str!("shaders/common/terrain.wesl"),
+    ),
+    ("common/vat.wesl", include_str!("shaders/common/vat.wesl")),
+    (
+        "common/virtual_geometry.wesl",
+        include_str!("shaders/common/virtual_geometry.wesl"),
     ),
     (
-        "common/probes.wgsl",
-        include_str!("shaders/common/probes.wgsl"),
+        "common/virtual_raster.wesl",
+        include_str!("shaders/common/virtual_raster.wesl"),
     ),
     (
-        "common/probe_read.wgsl",
-        include_str!("shaders/common/probe_read.wgsl"),
+        "common/voxel.wesl",
+        include_str!("shaders/common/voxel.wesl"),
     ),
     (
-        "common/octahedral.wgsl",
-        include_str!("shaders/common/octahedral.wgsl"),
+        "common/wind_volume.wesl",
+        include_str!("shaders/common/wind_volume.wesl"),
     ),
     (
-        "common/rr_specular_albedo.wgsl",
-        include_str!("shaders/common/rr_specular_albedo.wgsl"),
+        "contact_shadows.wesl",
+        include_str!("shaders/contact_shadows.wesl"),
+    ),
+    ("debug_lines.wesl", include_str!("shaders/debug_lines.wesl")),
+    (
+        "deferred_lighting.wesl",
+        include_str!("shaders/deferred_lighting.wesl"),
     ),
     (
-        "clustered/common.wgsl",
-        include_str!("shaders/clustered/common.wgsl"),
+        "deferred_normals.wesl",
+        include_str!("shaders/deferred_normals.wesl"),
     ),
     (
-        "clustered/bounds.wgsl",
-        include_str!("shaders/clustered/bounds.wgsl"),
+        "deferred_surface.wesl",
+        include_str!("shaders/deferred_surface.wesl"),
+    ),
+    ("exposure.wesl", include_str!("shaders/exposure.wesl")),
+    ("flares.wesl", include_str!("shaders/flares.wesl")),
+    ("fog.wesl", include_str!("shaders/fog.wesl")),
+    ("foliage.wesl", include_str!("shaders/foliage.wesl")),
+    (
+        "foliage_cull.wesl",
+        include_str!("shaders/foliage_cull.wesl"),
     ),
     (
-        "clustered/cull.wgsl",
-        include_str!("shaders/clustered/cull.wgsl"),
-    ),
-    ("forward.wgsl", include_str!("shaders/forward.wgsl")),
-    ("shadow.wgsl", include_str!("shaders/shadow.wgsl")),
-    ("post.wgsl", include_str!("shaders/post.wgsl")),
-    ("outline.wgsl", include_str!("shaders/outline.wgsl")),
-    ("exposure.wgsl", include_str!("shaders/exposure.wgsl")),
-    ("subsurface.wgsl", include_str!("shaders/subsurface.wgsl")),
-    (
-        "upscale_inputs.wgsl",
-        include_str!("shaders/upscale_inputs.wgsl"),
+        "foliage_motion.wesl",
+        include_str!("shaders/foliage_motion.wesl"),
     ),
     (
-        "camera_effects.wgsl",
-        include_str!("shaders/camera_effects.wgsl"),
+        "foliage_shadow.wesl",
+        include_str!("shaders/foliage_shadow.wesl"),
+    ),
+    ("forward.wesl", include_str!("shaders/forward.wesl")),
+    (
+        "frame_generation_present.wesl",
+        include_str!("shaders/frame_generation_present.wesl"),
+    ),
+    ("hair.wesl", include_str!("shaders/hair.wesl")),
+    ("hair_expand.wesl", include_str!("shaders/hair_expand.wesl")),
+    (
+        "hair_resolve.wesl",
+        include_str!("shaders/hair_resolve.wesl"),
+    ),
+    ("hair_sim.wesl", include_str!("shaders/hair_sim.wesl")),
+    ("hzb.wesl", include_str!("shaders/hzb.wesl")),
+    ("impostor.wesl", include_str!("shaders/impostor.wesl")),
+    (
+        "impostor_bake.wesl",
+        include_str!("shaders/impostor_bake.wesl"),
     ),
     (
-        "common/particle_look.wgsl",
-        include_str!("shaders/common/particle_look.wgsl"),
-    ),
-    ("overlay.wgsl", include_str!("shaders/overlay.wgsl")),
-    ("ui.wgsl", include_str!("shaders/ui.wgsl")),
-    (
-        "frame_generation_present.wgsl",
-        include_str!("shaders/frame_generation_present.wgsl"),
-    ),
-    ("debug_lines.wgsl", include_str!("shaders/debug_lines.wgsl")),
-    ("sky.wgsl", include_str!("shaders/sky.wgsl")),
-    ("sky_compose.wgsl", include_str!("shaders/sky_compose.wgsl")),
-    ("particles.wgsl", include_str!("shaders/particles.wgsl")),
-    (
-        "lit_particles.wgsl",
-        include_str!("shaders/lit_particles.wgsl"),
-    ),
-    ("motion.wgsl", include_str!("shaders/motion.wgsl")),
-    ("atmosphere.wgsl", include_str!("shaders/atmosphere.wgsl")),
-    ("fog.wgsl", include_str!("shaders/fog.wgsl")),
-    ("ao.wgsl", include_str!("shaders/ao.wgsl")),
-    (
-        "contact_shadows.wgsl",
-        include_str!("shaders/contact_shadows.wgsl"),
-    ),
-    ("ssr.wgsl", include_str!("shaders/ssr.wgsl")),
-    (
-        "reflection_probe.wgsl",
-        include_str!("shaders/reflection_probe.wgsl"),
-    ),
-    ("taa.wgsl", include_str!("shaders/taa.wgsl")),
-    ("terrain.wgsl", include_str!("shaders/terrain.wgsl")),
-    (
-        "terrain_shadow.wgsl",
-        include_str!("shaders/terrain_shadow.wgsl"),
+        "impostor_mip.wesl",
+        include_str!("shaders/impostor_mip.wesl"),
     ),
     (
-        "terrain_motion.wgsl",
-        include_str!("shaders/terrain_motion.wgsl"),
-    ),
-    ("foliage.wgsl", include_str!("shaders/foliage.wgsl")),
-    (
-        "foliage_shadow.wgsl",
-        include_str!("shaders/foliage_shadow.wgsl"),
+        "impostor_motion.wesl",
+        include_str!("shaders/impostor_motion.wesl"),
     ),
     (
-        "foliage_motion.wgsl",
-        include_str!("shaders/foliage_motion.wgsl"),
+        "impostor_shadow.wesl",
+        include_str!("shaders/impostor_shadow.wesl"),
     ),
     (
-        "foliage_cull.wgsl",
-        include_str!("shaders/foliage_cull.wgsl"),
-    ),
-    ("flares.wgsl", include_str!("shaders/flares.wgsl")),
-    ("vat.wgsl", include_str!("shaders/vat.wgsl")),
-    ("vat_shadow.wgsl", include_str!("shaders/vat_shadow.wgsl")),
-    ("vat_motion.wgsl", include_str!("shaders/vat_motion.wgsl")),
-    ("impostor.wgsl", include_str!("shaders/impostor.wgsl")),
-    (
-        "impostor_motion.wgsl",
-        include_str!("shaders/impostor_motion.wgsl"),
+        "lit_particles.wesl",
+        include_str!("shaders/lit_particles.wesl"),
     ),
     (
-        "impostor_bake.wgsl",
-        include_str!("shaders/impostor_bake.wgsl"),
+        "meshlet_cull.wesl",
+        include_str!("shaders/meshlet_cull.wesl"),
     ),
     (
-        "impostor_mip.wgsl",
-        include_str!("shaders/impostor_mip.wgsl"),
+        "meshlet_draw.wesl",
+        include_str!("shaders/meshlet_draw.wesl"),
+    ),
+    ("motion.wesl", include_str!("shaders/motion.wesl")),
+    ("outline.wesl", include_str!("shaders/outline.wesl")),
+    ("overlay.wesl", include_str!("shaders/overlay.wesl")),
+    ("particles.wesl", include_str!("shaders/particles.wesl")),
+    ("post.wesl", include_str!("shaders/post.wesl")),
+    (
+        "precipitation.wesl",
+        include_str!("shaders/precipitation.wesl"),
     ),
     (
-        "impostor_shadow.wgsl",
-        include_str!("shaders/impostor_shadow.wgsl"),
-    ),
-    ("hzb.wgsl", include_str!("shaders/hzb.wgsl")),
-    (
-        "meshlet_cull.wgsl",
-        include_str!("shaders/meshlet_cull.wgsl"),
+        "precipitation_debug.wesl",
+        include_str!("shaders/precipitation_debug.wesl"),
     ),
     (
-        "meshlet_draw.wgsl",
-        include_str!("shaders/meshlet_draw.wgsl"),
+        "precipitation_sim.wesl",
+        include_str!("shaders/precipitation_sim.wesl"),
+    ),
+    ("probe_blend.wesl", include_str!("shaders/probe_blend.wesl")),
+    (
+        "probe_classify.wesl",
+        include_str!("shaders/probe_classify.wesl"),
+    ),
+    ("probe_debug.wesl", include_str!("shaders/probe_debug.wesl")),
+    ("probe_rays.wesl", include_str!("shaders/probe_rays.wesl")),
+    ("ray_denoise.wesl", include_str!("shaders/ray_denoise.wesl")),
+    (
+        "ray_reconstruction.wesl",
+        include_str!("shaders/ray_reconstruction.wesl"),
+    ),
+    ("ray_terrain.wesl", include_str!("shaders/ray_terrain.wesl")),
+    (
+        "reflection_probe.wesl",
+        include_str!("shaders/reflection_probe.wesl"),
+    ),
+    ("shadow.wesl", include_str!("shaders/shadow.wesl")),
+    ("skin.wesl", include_str!("shaders/skin.wesl")),
+    ("sky.wesl", include_str!("shaders/sky.wesl")),
+    ("sky_compose.wesl", include_str!("shaders/sky_compose.wesl")),
+    ("sky_events.wesl", include_str!("shaders/sky_events.wesl")),
+    ("ssr.wesl", include_str!("shaders/ssr.wesl")),
+    ("subsurface.wesl", include_str!("shaders/subsurface.wesl")),
+    ("taa.wesl", include_str!("shaders/taa.wesl")),
+    ("terrain.wesl", include_str!("shaders/terrain.wesl")),
+    (
+        "terrain_motion.wesl",
+        include_str!("shaders/terrain_motion.wesl"),
+    ),
+    (
+        "terrain_shadow.wesl",
+        include_str!("shaders/terrain_shadow.wesl"),
+    ),
+    ("ui.wesl", include_str!("shaders/ui.wesl")),
+    (
+        "upscale_inputs.wesl",
+        include_str!("shaders/upscale_inputs.wesl"),
+    ),
+    ("vat.wesl", include_str!("shaders/vat.wesl")),
+    ("vat_motion.wesl", include_str!("shaders/vat_motion.wesl")),
+    ("vat_shadow.wesl", include_str!("shaders/vat_shadow.wesl")),
+    (
+        "virtual_cull.wesl",
+        include_str!("shaders/virtual_cull.wesl"),
+    ),
+    (
+        "virtual_raster.wesl",
+        include_str!("shaders/virtual_raster.wesl"),
+    ),
+    (
+        "virtual_software.wesl",
+        include_str!("shaders/virtual_software.wesl"),
+    ),
+    ("voxel_debug.wesl", include_str!("shaders/voxel_debug.wesl")),
+    (
+        "voxel_inject.wesl",
+        include_str!("shaders/voxel_inject.wesl"),
+    ),
+    (
+        "voxel_resolve.wesl",
+        include_str!("shaders/voxel_resolve.wesl"),
+    ),
+    ("voxel_scene.wesl", include_str!("shaders/voxel_scene.wesl")),
+    (
+        "voxel_terrain.wesl",
+        include_str!("shaders/voxel_terrain.wesl"),
+    ),
+    ("water.wesl", include_str!("shaders/water.wesl")),
+    ("water_fft.wesl", include_str!("shaders/water_fft.wesl")),
+    // Still on the preprocessor, with the reason in `LEGACY_SHADERS`.
+    (
+        "common/ray_scene.wgsl",
+        include_str!("shaders/common/ray_scene.wgsl"),
     ),
     (
         "meshlet_mesh.wgsl",
@@ -276,90 +349,59 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
         "meshlet_shadow.wgsl",
         include_str!("shaders/meshlet_shadow.wgsl"),
     ),
-    ("probe_rays.wgsl", include_str!("shaders/probe_rays.wgsl")),
-    ("probe_blend.wgsl", include_str!("shaders/probe_blend.wgsl")),
     (
-        "probe_classify.wgsl",
-        include_str!("shaders/probe_classify.wgsl"),
-    ),
-    ("probe_debug.wgsl", include_str!("shaders/probe_debug.wgsl")),
-    ("voxel_scene.wgsl", include_str!("shaders/voxel_scene.wgsl")),
-    (
-        "voxel_terrain.wgsl",
-        include_str!("shaders/voxel_terrain.wgsl"),
-    ),
-    (
-        "voxel_resolve.wgsl",
-        include_str!("shaders/voxel_resolve.wgsl"),
-    ),
-    (
-        "voxel_inject.wgsl",
-        include_str!("shaders/voxel_inject.wgsl"),
-    ),
-    ("voxel_debug.wgsl", include_str!("shaders/voxel_debug.wgsl")),
-    (
-        "common/ray_scene.wgsl",
-        include_str!("shaders/common/ray_scene.wgsl"),
+        "probe_rays_traced.wgsl",
+        include_str!("shaders/probe_rays_traced.wgsl"),
     ),
     (
         "ray_reflections.wgsl",
         include_str!("shaders/ray_reflections.wgsl"),
     ),
-    ("ray_denoise.wgsl", include_str!("shaders/ray_denoise.wgsl")),
-    (
-        "ray_reconstruction.wgsl",
-        include_str!("shaders/ray_reconstruction.wgsl"),
-    ),
-    ("skin.wgsl", include_str!("shaders/skin.wgsl")),
-    (
-        "common/ribbon.wgsl",
-        include_str!("shaders/common/ribbon.wgsl"),
-    ),
-    ("common/hair.wgsl", include_str!("shaders/common/hair.wgsl")),
-    ("hair.wgsl", include_str!("shaders/hair.wgsl")),
-    ("hair_expand.wgsl", include_str!("shaders/hair_expand.wgsl")),
-    ("hair_sim.wgsl", include_str!("shaders/hair_sim.wgsl")),
-    ("cloth_sim.wgsl", include_str!("shaders/cloth_sim.wgsl")),
-    (
-        "hair_resolve.wgsl",
-        include_str!("shaders/hair_resolve.wgsl"),
-    ),
-    ("ray_terrain.wgsl", include_str!("shaders/ray_terrain.wgsl")),
-    (
-        "probe_rays_traced.wgsl",
-        include_str!("shaders/probe_rays_traced.wgsl"),
-    ),
     ("trace_rays.wgsl", include_str!("shaders/trace_rays.wgsl")),
     (
-        "common/precipitation.wgsl",
-        include_str!("shaders/common/precipitation.wgsl"),
+        "virtual_mesh.wgsl",
+        include_str!("shaders/virtual_mesh.wgsl"),
+    ),
+];
+
+/// The shaders still on the preprocessor (Phase 92b), each with the reason: `wesl` 0.6.0's
+/// parser does not read something in them. Its Naga extensions (`naga-ext`) would read the mesh
+/// stages and `binding_array`, but they refuse `@early_depth_test(force)`, which the forward
+/// shading's early entry points need, so they stay off. These shaders include the library's
+/// WESL modules through the preprocessor (see [`modules::bridge`]); no other file may use it.
+pub const LEGACY_SHADERS: &[(&str, &str)] = &[
+    (
+        "meshlet_mesh.wgsl",
+        "a task and mesh shader: `@builtin(triangle_indices)` and the mesh stages",
     ),
     (
-        "precipitation_sim.wgsl",
-        include_str!("shaders/precipitation_sim.wgsl"),
+        "meshlet_motion.wgsl",
+        "its mesh path's `@builtin(triangle_indices)` (the file holds the vertex path too)",
     ),
     (
-        "precipitation.wgsl",
-        include_str!("shaders/precipitation.wgsl"),
-    ),
-    ("water.wgsl", include_str!("shaders/water.wgsl")),
-    ("water_fft.wgsl", include_str!("shaders/water_fft.wgsl")),
-    ("sky_events.wgsl", include_str!("shaders/sky_events.wgsl")),
-    (
-        "precipitation_debug.wgsl",
-        include_str!("shaders/precipitation_debug.wgsl"),
+        "meshlet_shadow.wgsl",
+        "its mesh path's `@builtin(triangle_indices)` (the file holds the vertex path too)",
     ),
     (
-        "common/clouds.wgsl",
-        include_str!("shaders/common/clouds.wgsl"),
+        "virtual_mesh.wgsl",
+        "a mesh shader: `@builtin(triangle_indices)` and the mesh stages",
     ),
-    ("cloud_noise.wgsl", include_str!("shaders/cloud_noise.wgsl")),
-    ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     (
-        "cloud_shadow.wgsl",
-        include_str!("shaders/cloud_shadow.wgsl"),
+        "common/ray_scene.wgsl",
+        "`binding_array`, a word the parser reserves (the ray scene's bindless textures)",
     ),
-    ("cloud_debug.wgsl", include_str!("shaders/cloud_debug.wgsl")),
+    (
+        "probe_rays_traced.wgsl",
+        "includes `common/ray_scene.wgsl`, which a module cannot import",
+    ),
+    (
+        "ray_reflections.wgsl",
+        "includes `common/ray_scene.wgsl`, which a module cannot import",
+    ),
+    (
+        "trace_rays.wgsl",
+        "includes `common/ray_scene.wgsl`, which a module cannot import",
+    ),
 ];
 
 /// Every shader the renderer can build, by the name it builds it with (`forward.wgsl`, built
@@ -381,7 +423,34 @@ pub fn shader_names() -> Vec<String> {
 
 /// Features a WESL shader is always compiled with, in place of the `#define`s its WGSL had:
 /// WESL has no defines, so what a shader sets for the modules it imports is set here.
-pub const SHADER_FEATURES: &[(&str, &[&str])] = &[];
+pub const SHADER_FEATURES: &[(&str, &[&str])] = &[
+    ("deferred_lighting.wgsl", &["MATERIAL_TABLE"]),
+    ("deferred_surface.wgsl", &["MATERIAL_TABLE"]),
+    ("foliage_shadow.wgsl", &["NO_MIP_BIAS"]),
+    ("forward.wgsl", &["SKINNING"]),
+    ("impostor_bake.wgsl", &["NO_MIP_BIAS"]),
+    ("meshlet_shadow.wgsl", &["NO_MIP_BIAS"]),
+    (
+        "motion.wgsl",
+        &["SKINNING", "SKIN_PREVIOUS", "GRAPH_DEPTH_PASS"],
+    ),
+    ("probe_rays_traced.wgsl", &["PARAMETERS_STORAGE"]),
+    ("ray_reflections.wgsl", &["PARAMETERS_STORAGE"]),
+    ("ray_terrain.wgsl", &["PARAMETERS_TERRAIN"]),
+    (
+        "shadow.wgsl",
+        &["SKINNING", "NO_MIP_BIAS", "GRAPH_DEPTH_PASS"],
+    ),
+    ("terrain.wgsl", &["PARAMETERS_TERRAIN"]),
+    ("terrain_motion.wgsl", &["PARAMETERS_TERRAIN"]),
+    ("terrain_shadow.wgsl", &["PARAMETERS_TERRAIN"]),
+    (
+        "trace_rays.wgsl",
+        &["RAY_COUNT_CANDIDATES", "PARAMETERS_STORAGE"],
+    ),
+    ("vat_shadow.wgsl", &["NO_MIP_BIAS"]),
+    ("voxel_terrain.wgsl", &["PARAMETERS_TERRAIN"]),
+];
 
 /// A shader error, with the file, line and (where known, else 0) column it happened at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -925,6 +994,29 @@ fn main() {}
         }
     }
 
+    /// The preprocessor serves only the shaders that could not move (92d): any other `.wgsl`
+    /// file is a shader that should be WESL.
+    #[test]
+    fn only_the_listed_shaders_use_the_preprocessor() {
+        for (name, text) in BUILTIN_SHADERS {
+            if name.ends_with(".wgsl") {
+                assert!(
+                    LEGACY_SHADERS.iter().any(|(n, _)| n == name),
+                    "{name} is WGSL but not in LEGACY_SHADERS"
+                );
+            } else {
+                assert!(
+                    !text.lines().any(|l| l.trim_start().starts_with("#include")
+                        || l.trim_start().starts_with("#ifdef")),
+                    "{name} uses the preprocessor"
+                );
+            }
+        }
+        for (name, _) in LEGACY_SHADERS {
+            assert!(BUILTIN_SHADERS.iter().any(|(n, _)| n == name), "{name}");
+        }
+    }
+
     /// A library module is pasted into a shader on the preprocessor with its imports first, its
     /// `@if`s decided by the defines so far, and its `enable`s hoisted.
     #[test]
@@ -963,8 +1055,8 @@ fn main() {}
         let text = sources.build("shadow.wgsl", &[]).unwrap();
         assert!(text.contains("struct Object") && text.ends_with("fn edited() {}\n"));
         assert_eq!(
-            sources.load("ui.wgsl").unwrap(),
-            include_str!("shaders/ui.wgsl")
+            sources.load("ui.wesl").unwrap(),
+            include_str!("shaders/ui.wesl")
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -7,7 +7,7 @@
 //! up the first time someone turned shadows on. This test compiles all of them, on any machine,
 //! in a fraction of a second.
 
-use ackee_render::shader::{BUILTIN_SHADERS, ShaderSources};
+use ackee_render::shader::{ShaderSources, shader_names};
 
 /// The define sets the renderer builds shaders with. `RAY_QUERY` and the meshlet shaders are
 /// capability axes on top of Full, so a shader that uses either is checked with it on.
@@ -83,7 +83,8 @@ fn validated(source: &str) -> Result<(naga::Module, naga::valid::ModuleInfo), St
 fn every_built_in_shader_compiles_for_every_tier_it_is_built_for() {
     let sources = ShaderSources::Builtin;
     let mut checked = 0;
-    for (name, _) in BUILTIN_SHADERS {
+    for owned in shader_names() {
+        let name = &owned.as_str();
         // Included libraries are compiled through the shaders that include them; on their own
         // they name bindings and structs the includer declares.
         if name.starts_with("common/") || name.starts_with("clustered/common") {
@@ -194,7 +195,8 @@ fn a_device_with_micromaps_never_shares_a_ray_query_module_with_one_without() {
     let without = ["TIER_FULL", "RAY_QUERY"];
     let with = ["TIER_FULL", "RAY_QUERY", "OPACITY_MICROMAPS"];
     let mut checked = Vec::new();
-    for (name, _) in BUILTIN_SHADERS {
+    for owned in shader_names() {
+        let name = &owned.as_str();
         if name.starts_with("common/") || name.starts_with("clustered/common") {
             continue;
         }
@@ -210,7 +212,7 @@ fn a_device_with_micromaps_never_shares_a_ray_query_module_with_one_without() {
             "{name} is the same module with and without OPACITY_MICROMAPS, so a driver's \
              pipeline cache can hand one device's compiled pipeline to the other"
         );
-        checked.push(*name);
+        checked.push(owned.clone());
     }
     for wanted in [
         "trace_rays.wgsl",
@@ -218,7 +220,7 @@ fn a_device_with_micromaps_never_shares_a_ray_query_module_with_one_without() {
         "probe_rays_traced.wgsl",
     ] {
         assert!(
-            checked.contains(&wanted),
+            checked.iter().any(|c| c == wanted),
             "{wanted} was checked: {checked:?}"
         );
     }
@@ -297,7 +299,8 @@ fn the_hlsl_for_every_mesh_and_task_shader_declares_each_parameter_once() {
     let sources = ShaderSources::Builtin;
     let defines = &["TIER_FULL", "MESH_SHADERS"];
     let mut checked = Vec::new();
-    for (name, _) in BUILTIN_SHADERS {
+    for owned in shader_names() {
+        let name = &owned.as_str();
         if name.starts_with("common/") || name.starts_with("clustered/common") {
             continue;
         }

@@ -478,22 +478,6 @@ fn same_gpu(a: &Gpu, b: &Gpu) -> bool {
     }
 }
 
-#[test]
-#[ignore = "a probe: whether naga's SPIR-V is the same twice for one module"]
-fn naga_writes_the_same_spirv_twice() {
-    for name in ["meshlet_shadow.wgsl", "forward.wgsl"] {
-        for features in [&["TIER_FULL", "MESH_SHADERS"][..], &["TIER_FULL"]] {
-            let text = ShaderSources::Builtin.build(name, features).unwrap();
-            let (a, b) = (gpu(&text), gpu(&text));
-            eprintln!(
-                "{name} {features:?}: spirv same {} hlsl same {}",
-                a.as_ref().map(|x| &x.0).ok() == b.as_ref().map(|x| &x.0).ok(),
-                a.as_ref().map(|x| &x.1).ok() == b.as_ref().map(|x| &x.1).ok()
-            );
-        }
-    }
-}
-
 /// `text`'s module-scope items in the order `reference` declares the same names, and
 /// `reference`'s own items, each joined into a module; `None` unless both declare the same
 /// names.
@@ -728,35 +712,6 @@ fn every_wesl_file_is_built_in() {
                 BUILTIN_SHADERS.iter().any(|(n, _)| *n == name),
                 "{name} is not in BUILTIN_SHADERS"
             );
-        }
-    }
-}
-
-#[test]
-#[ignore = "a probe: compare two dumped modules (ACKEE_WESL_PROBE_OLD, ACKEE_WESL_PROBE_NEW)"]
-fn probe_two_modules() {
-    let old = std::fs::read_to_string(std::env::var("ACKEE_WESL_PROBE_OLD").unwrap()).unwrap();
-    let new = std::fs::read_to_string(std::env::var("ACKEE_WESL_PROBE_NEW").unwrap()).unwrap();
-    let (a, b) = (gpu(&old), gpu(&new));
-    eprintln!("direct: same {}", same_gpu(&a, &b));
-    if let Ok((Err(e), _)) = &a {
-        eprintln!("old spirv error: {e}");
-    }
-    match in_order_of(&old, &new) {
-        None => eprintln!("in_order_of: None"),
-        Some((x, y)) => {
-            let (ga, gb) = (gpu(&x), gpu(&y));
-            eprintln!(
-                "reordered: text same {} gpu same {}",
-                x == y,
-                same_gpu(&ga, &gb)
-            );
-            if let (Ok((Ok(sa), _)), Ok((Ok(sb), _))) = (&ga, &gb) {
-                let first = sa.iter().zip(sb.iter()).position(|(p, q)| p != q);
-                eprintln!("spirv words {} {} first diff {first:?}", sa.len(), sb.len());
-            }
-            let _ = std::fs::write("probe_old.wgsl", &x);
-            let _ = std::fs::write("probe_new.wgsl", &y);
         }
     }
 }

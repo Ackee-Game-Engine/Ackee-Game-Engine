@@ -907,7 +907,7 @@ mod tests {
     /// how many there were would leave the tail of a cape unsolved with nothing to say so.
     #[test]
     fn the_workgroup_is_the_size_both_sides_think_it_is() {
-        let source = include_str!("shaders/cloth_sim.wgsl");
+        let source = include_str!("shaders/cloth_sim.wesl");
         assert!(source.contains(&format!("@workgroup_size({THREADS})")));
         assert!(source.contains(&format!("const THREADS: u32 = {THREADS}u;")));
         assert!(source.contains(&format!("const BUCKET: u32 = {}u;", BUCKET_WORDS - 1)));

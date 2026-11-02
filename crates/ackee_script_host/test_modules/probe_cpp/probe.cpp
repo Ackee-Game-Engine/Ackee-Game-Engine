@@ -852,6 +852,51 @@ public:
 };
 ACKEE_REGISTER(CppWader);
 
+// Every ABI 1.51 far field call, like `Cartographer` in the Rust probe.
+class CppCartographer : public ackee::Component {
+    ACKEE_COMPONENT(CppCartographer)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, night_before) = 0;
+    ACKEE_PROPERTY(bool, switched) = false;
+    ACKEE_PROPERTY(std::int32_t, night_after) = 0;
+    ACKEE_PROPERTY(std::int32_t, day) = 0;
+    ACKEE_PROPERTY(bool, nowhere_switched) = false;
+    ACKEE_PROPERTY(std::int32_t, nowhere) = 0;
+    ACKEE_PROPERTY(std::int32_t, in_world) = 0;
+    ACKEE_PROPERTY(std::int32_t, loading) = 0;
+    ACKEE_PROPERTY(std::int32_t, idle) = 0;
+    ACKEE_PROPERTY(std::int32_t, no_cell) = 0;
+    ACKEE_PROPERTY(std::int32_t, no_layer) = 0;
+    ACKEE_PROPERTY(bool, ready) = false;
+    ACKEE_PROPERTY(bool, not_ready) = false;
+    ACKEE_PROPERTY(bool, held) = false;
+
+    static std::int32_t layer_code(std::optional<bool> on) { return on ? (*on ? 1 : 0) : -1; }
+
+    void survey() {
+        has = has_far_field();
+        night_before = layer_code(data_layer("night"));
+        switched = set_data_layer("night", true);
+        night_after = layer_code(data_layer("night"));
+        day = layer_code(data_layer("day"));
+        nowhere_switched = set_data_layer("nowhere", true);
+        nowhere = layer_code(data_layer("nowhere"));
+        const ackee::Vec3 home{-246.0f, 0.0f, 10.0f};
+        in_world = static_cast<std::int32_t>(grid_cell("main", home));
+        loading = static_cast<std::int32_t>(grid_cell("main", {44.0f, 0.0f, 10.0f}));
+        idle = static_cast<std::int32_t>(grid_cell("main", {-246.0f, 0.0f, 300.0f}));
+        no_cell = static_cast<std::int32_t>(grid_cell("main", {-556.0f, 0.0f, 10.0f}));
+        no_layer = static_cast<std::int32_t>(grid_cell("far", home));
+        ready = world_ready_at(home);
+        not_ready = world_ready_at({44.0f, 0.0f, 10.0f});
+        held = world_streaming_held();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(survey))
+};
+ACKEE_REGISTER(CppCartographer);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

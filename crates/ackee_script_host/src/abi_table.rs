@@ -801,4 +801,11 @@ ackee_abi_core::abi_table! {
     weather_mud(position: AckeeVec3) -> f32 = 0.0; parallel => crate::api_weather_map::weather_mud;
     weather_for(entity: AckeeEntity, out: OptOut<AckeeWeatherSample>) -> bool = false;
         parallel => crate::api_weather_map::weather_for;
+    data_layer_set(name: AbiStr, on: bool) -> bool = false; host => crate::api_far_field::data_layer_set;
+    data_layer_get(name: AbiStr) -> i32 = -1; parallel => crate::api_far_field::data_layer_get;
+    grid_cell_state(layer: AbiStr, position: AckeeVec3) -> i32 = ACKEE_GRID_CELL_NONE;
+        parallel => crate::api_far_field::grid_cell_state;
+    grid_ready_at(position: AckeeVec3) -> bool = false;
+        parallel => crate::api_far_field::grid_ready_at;
+    grid_hold_clock() -> bool = false; parallel => crate::api_far_field::grid_hold_clock;
 }

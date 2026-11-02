@@ -2023,6 +2023,9 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
 
 /// Applies [`EngineRequests`] made by gameplay code this frame.
 pub fn process_requests(world: &mut World) {
+    // The data layers gameplay switched this frame (ABI 1.51), first: what comes back joins
+    // the world before the frame's prefabs and loads.
+    crate::data_layers::apply_switches(world);
     let Some(requests) = world.resource_mut::<EngineRequests>().map(std::mem::take) else {
         return;
     };

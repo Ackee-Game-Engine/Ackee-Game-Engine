@@ -921,12 +921,27 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_wind` | `wind`: vec3 |  | `wind_set` |
 | `native.wind` (pure) |  | `Result`: vec3 | `wind_get` |
 
+## World / Layers
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.data_layer` (pure) | `name`: string | `Result`: i32 | `data_layer_get` |
+| `native.set_data_layer` | `name`: string, `on`: bool | `Result`: bool | `data_layer_set` |
+
 ## World / Origin
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.rebase_world_origin` | `x`: f64, `y`: f64, `z`: f64 | `Result`: bool | `world_origin_rebase` |
 | `native.world_origin` (pure) |  | `floating`: bool, `x`: f64, `y`: f64, `z`: f64, `epoch`: i64 | `world_origin_get` |
+
+## World / Streaming
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.grid_cell_state` (pure) | `layer`: string, `position`: vec3 | `Result`: i32 | `grid_cell_state` |
+| `native.world_ready_at` (pure) | `position`: vec3 | `Result`: bool | `grid_ready_at` |
+| `native.world_streaming_held` (pure) |  | `Result`: bool | `grid_hold_clock` |
 
 ## ABI calls without a node
 

@@ -811,3 +811,90 @@ fn weather_surface_nodes_do_what_the_sdks_calls_do() {
         assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
     }
 }
+
+/// The ABI 1.51 far field nodes against the world `common::check_far_field` gives the probes,
+/// held to the same answers as `Cartographer` and leaving the same switch behind.
+#[test]
+fn far_field_nodes_do_what_the_sdks_calls_do() {
+    let at = |x: f32, z: f32| format!(r#""position": [{x:.1}, 0.0, {z:.1}]"#);
+    let cell = |layer: &str, x: f32, z: f32| format!(r#""layer": "{layer}", {}"#, at(x, z));
+    let (home, loading, idle, no_cell, no_layer) = (
+        cell("main", -246.0, 10.0),
+        cell("main", 44.0, 10.0),
+        cell("main", -246.0, 300.0),
+        cell("main", -556.0, 10.0),
+        cell("far", -246.0, 10.0),
+    );
+    let (ready, not_ready) = (at(-246.0, 10.0), at(44.0, 10.0));
+    let graph = probe_graph(
+        &[
+            ("night_before", "i32"),
+            ("switched", "bool"),
+            ("night_after", "i32"),
+            ("day", "i32"),
+            ("nowhere_switched", "bool"),
+            ("nowhere", "i32"),
+            ("in_world", "i32"),
+            ("loading", "i32"),
+            ("idle", "i32"),
+            ("no_cell", "i32"),
+            ("no_layer", "i32"),
+            ("ready", "bool"),
+            ("not_ready", "bool"),
+            ("held", "bool"),
+        ],
+        &[
+            Step::Read(
+                "native.data_layer",
+                r#""name": "night""#,
+                "Result",
+                "night_before",
+            ),
+            Step::CallKeep(
+                "native.set_data_layer",
+                r#""name": "night", "on": true"#,
+                "Result",
+                "switched",
+            ),
+            Step::Read(
+                "native.data_layer",
+                r#""name": "night""#,
+                "Result",
+                "night_after",
+            ),
+            Step::Read("native.data_layer", r#""name": "day""#, "Result", "day"),
+            Step::CallKeep(
+                "native.set_data_layer",
+                r#""name": "nowhere", "on": true"#,
+                "Result",
+                "nowhere_switched",
+            ),
+            Step::Read(
+                "native.data_layer",
+                r#""name": "nowhere""#,
+                "Result",
+                "nowhere",
+            ),
+            Step::Read("native.grid_cell_state", &home, "Result", "in_world"),
+            Step::Read("native.grid_cell_state", &loading, "Result", "loading"),
+            Step::Read("native.grid_cell_state", &idle, "Result", "idle"),
+            Step::Read("native.grid_cell_state", &no_cell, "Result", "no_cell"),
+            Step::Read("native.grid_cell_state", &no_layer, "Result", "no_layer"),
+            Step::Read("native.world_ready_at", &ready, "Result", "ready"),
+            Step::Read("native.world_ready_at", &not_ready, "Result", "not_ready"),
+            Step::Read("native.world_streaming_held", "", "Result", "held"),
+        ],
+    );
+    let (mut world, mut host) = setup("far_field", &[("Cartographer", graph)]);
+    let ty = "probes.Cartographer";
+    let entity = common::far_field_world(&mut host, &mut world);
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    for (name, value) in common::far_field_answers() {
+        if name == "has" {
+            continue;
+        }
+        assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+    }
+    common::check_far_field_world(&mut world);
+}

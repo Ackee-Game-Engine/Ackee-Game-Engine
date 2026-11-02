@@ -45,6 +45,7 @@ pub mod engine_components;
 pub mod env_query;
 mod error;
 pub mod faces;
+pub mod far_field_api;
 pub mod far_field_build;
 pub mod frame_pacing;
 pub mod full_body_api;

@@ -59,6 +59,7 @@ mod api_time;
 mod api_two_d;
 mod api_ui;
 pub use api_ui::CaptionRequests;
+mod api_far_field;
 mod api_vehicles;
 mod api_water;
 mod api_weather;
@@ -194,6 +195,7 @@ pub struct ScriptHost {
     full_body_api: Option<Box<dyn FullBodyApi>>,
     reactivity_api: Option<Box<dyn ReactivityApi>>,
     crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
+    world_partition_api: Option<Box<dyn WorldPartitionApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -692,6 +694,39 @@ pub struct CrowdMember {
     pub speed: f32,
 }
 
+/// What the engine answers the ABI 1.51 far field calls with (Phase 77): data layers and the
+/// streaming grid, whose systems live in `ackee_engine`. Installed as [`ActionApi`] is;
+/// without one, every call answers as for a scene with no world partition. Points are the
+/// world's, relative to a moved origin.
+pub trait WorldPartitionApi: Send + Sync + std::fmt::Debug {
+    /// Whether a data layer is on, with the switches asked for this frame; `None` for a layer
+    /// the scene does not declare.
+    fn data_layer(&self, world: &World, name: &str) -> Option<bool>;
+    /// Asks for a data layer to be switched at the end of the frame. False for a layer the
+    /// scene does not declare and on a machine without authority over the layers.
+    fn set_data_layer(&self, world: &mut World, name: &str, on: bool) -> bool;
+    /// The cell of `layer` under a point: `None` without a grid or where the partition has no
+    /// such cell.
+    fn grid_cell(&self, world: &World, layer: &str, at: [f32; 3]) -> Option<GridCellState>;
+    /// Whether every grid layer's cells around a point are in the world; true without a grid.
+    fn grid_ready_at(&self, world: &World, at: [f32; 3]) -> bool;
+    /// Whether the grid holds the game's clock this frame.
+    fn grid_holding(&self, world: &World) -> bool;
+}
+
+/// How far a streaming grid's cell has got, as [`WorldPartitionApi::grid_cell`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridCellState {
+    /// Not asked for: out of every source's reach.
+    Idle,
+    /// Being read, or its preload decoding.
+    Loading,
+    /// Read and decoded, waiting to be due.
+    Loaded,
+    /// In the world.
+    InWorld,
+}
+
 /// What the engine answers the ABI 1.44 calls with (Phase 63): crowds drawn from vertex
 /// animation textures and the game's post effects, whose systems live in `ackee_engine`.
 /// Installed as [`ActionApi`] is; without one, every call answers as for an entity that is not
@@ -1040,6 +1075,7 @@ impl ScriptHost {
             full_body_api: None,
             reactivity_api: None,
             crowd_agents_api: None,
+            world_partition_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1205,6 +1241,16 @@ impl ScriptHost {
 
     pub fn crowd_agents_api(&self) -> Option<&dyn CrowdAgentsApi> {
         self.crowd_agents_api.as_deref()
+    }
+
+    /// Answers the ABI 1.51 data layer and streaming grid calls through `api` (see
+    /// [`WorldPartitionApi`]). `None` makes them answer as for a scene with no world partition.
+    pub fn set_world_partition_api(&mut self, api: Option<Box<dyn WorldPartitionApi>>) {
+        self.world_partition_api = api;
+    }
+
+    pub fn world_partition_api(&self) -> Option<&dyn WorldPartitionApi> {
+        self.world_partition_api.as_deref()
     }
 
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {

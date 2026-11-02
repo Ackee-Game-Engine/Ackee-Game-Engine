@@ -2371,6 +2371,39 @@ bool fake_weather_for(void*, AckeeEntity entity, AckeeWeatherSample* out) {
     return true;
 }
 
+// ABI 1.51: the far field.
+struct FarFieldProbe : ackee::Component {
+    using ackee::Component::data_layer;
+    using ackee::Component::grid_cell;
+    using ackee::Component::has_far_field;
+    using ackee::Component::set_data_layer;
+    using ackee::Component::world_ready_at;
+    using ackee::Component::world_streaming_held;
+};
+
+std::string g_layer_calls;
+bool g_night = false;
+bool fake_data_layer_set(void*, AckeeStr name, bool on) {
+    const std::string_view layer(name.data, name.length);
+    g_layer_calls += std::format("{} {};", layer, on ? "on" : "off");
+    if (layer != "night") {
+        return false;
+    }
+    g_night = on;
+    return true;
+}
+std::int32_t fake_data_layer_get(void*, AckeeStr name) {
+    return std::string_view(name.data, name.length) == "night" ? (g_night ? 1 : 0) : -1;
+}
+std::int32_t fake_grid_cell_state(void*, AckeeStr layer, AckeeVec3 at) {
+    if (std::string_view(layer.data, layer.length) != "main") {
+        return ACKEE_GRID_CELL_NONE;
+    }
+    return at.x < 100.0f ? ACKEE_GRID_CELL_IN_WORLD : ACKEE_GRID_CELL_LOADING;
+}
+bool fake_grid_ready_at(void*, AckeeVec3 at) { return at.x < 100.0f; }
+bool fake_grid_hold_clock(void*) { return true; }
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3721,6 +3754,11 @@ const AckeeApi g_api{
     fake_weather_deep_snow_depth,
     fake_weather_mud,
     fake_weather_for,
+    fake_data_layer_set,
+    fake_data_layer_get,
+    fake_grid_cell_state,
+    fake_grid_ready_at,
+    fake_grid_hold_clock,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4654,6 +4692,40 @@ int main() {
                   probe.deep_snow_at({0.0f, 0.0f, 1.0f}) == 0.0f && probe.mud_at({0.0f, 0.0f, 0.0f}) == 0.0f &&
                   !probe.weather_for(me),
               "an older host has no surfaces and feels no weather");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: the far field, here and on 1.50.
+    {
+        FarFieldProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_layer_calls.clear();
+        check(probe.has_far_field() && probe.data_layer("night") == false && probe.set_data_layer("night", true) &&
+                  probe.data_layer("night") == true && !probe.set_data_layer("nowhere", true) &&
+                  !probe.data_layer("nowhere"),
+              "a data layer switched, and one the scene lacks");
+        check(g_layer_calls == "night on;nowhere on;", std::format("the switches: {}", g_layer_calls));
+        check(probe.grid_cell("main", {10.0f, 0.0f, 0.0f}) == ackee::GridCell::InWorld &&
+                  probe.grid_cell("main", {500.0f, 0.0f, 0.0f}) == ackee::GridCell::Loading &&
+                  probe.grid_cell("far", {10.0f, 0.0f, 0.0f}) == ackee::GridCell::None,
+              "the grid's cells");
+        check(probe.world_ready_at({10.0f, 0.0f, 0.0f}) && !probe.world_ready_at({500.0f, 0.0f, 0.0f}) &&
+                  probe.world_streaming_held(),
+              "ready, and the clock held");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_FAR_FIELD_MINOR - 1;
+        old_api.data_layer_set = nullptr;
+        old_api.data_layer_get = nullptr;
+        old_api.grid_cell_state = nullptr;
+        old_api.grid_ready_at = nullptr;
+        old_api.grid_hold_clock = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_far_field() && !probe.set_data_layer("night", false) && !probe.data_layer("night") &&
+                  probe.grid_cell("main", {10.0f, 0.0f, 0.0f}) == ackee::GridCell::None &&
+                  probe.world_ready_at({500.0f, 0.0f, 0.0f}) && !probe.world_streaming_held(),
+              "an older host has no layers and no grid to wait for");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

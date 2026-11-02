@@ -37,6 +37,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Actor",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Cartographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
@@ -1259,6 +1260,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Cartographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
@@ -2206,5 +2208,17 @@ fn weather_surfaces_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_weather_surfaces(&mut host, &mut world, "probe_rust.Wader");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: data layers and the streaming grid from Rust gameplay code. The C++ half is
+/// `cpp_far_field_from_gameplay_code`; both go through `common::check_far_field`.
+#[test]
+fn far_field_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_far_field(&mut host, &mut world, "probe_rust.Cartographer");
     host.unload_all(&mut world);
 }

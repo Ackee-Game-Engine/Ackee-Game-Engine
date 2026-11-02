@@ -73,6 +73,7 @@ pub(crate) fn natives() -> Vec<Native> {
     let mut natives = Vec::new();
     natives.extend(two_d());
     natives.extend(weather_surfaces());
+    natives.extend(far_field());
     natives
 }
 
@@ -258,5 +259,79 @@ fn weather_surfaces() -> Vec<Native> {
             },
         )
         .at("Weather|Map", &["weather_for"]),
+    ]
+}
+
+// ----- The far field (Phase 77) --------------------------------------------------------------
+
+fn far_field() -> Vec<Native> {
+    vec![
+        context(
+            "set_data_layer",
+            IMPURE,
+            &[("name", TypeDesc::String), ("on", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (name, on) = (text(&args[0]), boolean(&args[1]));
+                let set = self::host(host, false, |state, world| {
+                    crate::api_far_field::data_layer_set(state, world, name, on)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("World|Layers", &["data_layer_set"]),
+        context(
+            "data_layer",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let on = parallel(host, -1, |state, world| {
+                    crate::api_far_field::data_layer_get(state, world, name)
+                });
+                Ok(Some(PropertyValue::I32(on)))
+            },
+        )
+        .at("World|Layers", &["data_layer_get"]),
+        context(
+            "grid_cell_state",
+            PURE,
+            &[("layer", TypeDesc::String), ("position", TypeDesc::Vec3)],
+            Some(TypeDesc::I32),
+            |host, _, args| {
+                let (layer, at) = (text(&args[0]), v3(&args[1]));
+                let state = parallel(host, ACKEE_GRID_CELL_NONE, |state, world| {
+                    crate::api_far_field::grid_cell_state(state, world, layer, at)
+                });
+                Ok(Some(PropertyValue::I32(state)))
+            },
+        )
+        .at("World|Streaming", &["grid_cell_state"]),
+        context(
+            "world_ready_at",
+            PURE,
+            &[("position", TypeDesc::Vec3)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let at = v3(&args[0]);
+                let ready = parallel(host, false, |state, world| {
+                    crate::api_far_field::grid_ready_at(state, world, at)
+                });
+                Ok(Some(PropertyValue::Bool(ready)))
+            },
+        )
+        .at("World|Streaming", &["grid_ready_at"]),
+        context(
+            "world_streaming_held",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let held = parallel(host, false, crate::api_far_field::grid_hold_clock);
+                Ok(Some(PropertyValue::Bool(held)))
+            },
+        )
+        .at("World|Streaming", &["grid_hold_clock"]),
     ]
 }

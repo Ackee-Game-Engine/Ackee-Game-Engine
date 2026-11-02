@@ -227,6 +227,7 @@ using ackee::Wheel;
 // ABI 1.51: 2D skeleton events.
 using ackee::Skeleton2dEvent;
 using ackee::Skeleton2dEventKind;
+using ackee::GridCell;
 
 // Reflection v2.
 using ackee::Array;

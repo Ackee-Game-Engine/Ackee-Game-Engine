@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Cartographer,
         Wader,
         Flipbook,
         FailsOnFrame,
@@ -1186,6 +1187,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Cartographer,
         Wader,
         Flipbook,
         FailsOnFrame,
@@ -2488,6 +2490,85 @@ impl Wader {
 }
 
 impl Behaviour for Wader {}
+
+/// Every ABI 1.51 far field call from gameplay code (Phase 77): a data layer switched and one
+/// the scene lacks, the grid's cells in the world, loading, not asked for and missing, and
+/// whether a place is ready and the clock held, at points relative to a moved origin.
+/// `CppCartographer` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Cartographer {
+    #[property]
+    has: bool,
+    #[property]
+    night_before: i32,
+    #[property]
+    switched: bool,
+    #[property]
+    night_after: i32,
+    #[property]
+    day: i32,
+    #[property]
+    nowhere_switched: bool,
+    #[property]
+    nowhere: i32,
+    #[property]
+    in_world: i32,
+    #[property]
+    loading: i32,
+    #[property]
+    idle: i32,
+    #[property]
+    no_cell: i32,
+    #[property]
+    no_layer: i32,
+    #[property]
+    ready: bool,
+    #[property]
+    not_ready: bool,
+    #[property]
+    held: bool,
+}
+
+/// A layer's state as the probes keep it: 1 on, 0 off, -1 not declared.
+fn layer_code(on: Option<bool>) -> i32 {
+    on.map_or(-1, i32::from)
+}
+
+/// A cell's state as the probes keep it: the ABI's numbers.
+fn cell_code(cell: ackee::GridCell) -> i32 {
+    match cell {
+        ackee::GridCell::None => -1,
+        ackee::GridCell::Idle => 0,
+        ackee::GridCell::Loading => 1,
+        ackee::GridCell::Loaded => 2,
+        ackee::GridCell::InWorld => 3,
+    }
+}
+
+#[ackee::functions]
+impl Cartographer {
+    #[function]
+    fn survey(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_far_field();
+        self.night_before = layer_code(ctx.data_layer("night"));
+        self.switched = ctx.set_data_layer("night", true);
+        self.night_after = layer_code(ctx.data_layer("night"));
+        self.day = layer_code(ctx.data_layer("day"));
+        self.nowhere_switched = ctx.set_data_layer("nowhere", true);
+        self.nowhere = layer_code(ctx.data_layer("nowhere"));
+        let home = Vec3::new(-246.0, 0.0, 10.0);
+        self.in_world = cell_code(ctx.grid_cell("main", home));
+        self.loading = cell_code(ctx.grid_cell("main", Vec3::new(44.0, 0.0, 10.0)));
+        self.idle = cell_code(ctx.grid_cell("main", Vec3::new(-246.0, 0.0, 300.0)));
+        self.no_cell = cell_code(ctx.grid_cell("main", Vec3::new(-556.0, 0.0, 10.0)));
+        self.no_layer = cell_code(ctx.grid_cell("far", home));
+        self.ready = ctx.world_ready_at(home);
+        self.not_ready = ctx.world_ready_at(Vec3::new(44.0, 0.0, 10.0));
+        self.held = ctx.world_streaming_held();
+    }
+}
+
+impl Behaviour for Cartographer {}
 
 // ----- end of the ABI 1.51 probes -----
 

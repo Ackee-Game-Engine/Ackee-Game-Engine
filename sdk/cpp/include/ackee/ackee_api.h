@@ -306,6 +306,11 @@
 // [`AckeeApi::weather_mud`] and [`AckeeApi::weather_for`] (Phases 53f and 54a).
 #define ACKEE_WEATHER_SURFACES_MINOR 51
 
+// The first minor version with data layers and the streaming grid from gameplay,
+// [`AckeeApi::data_layer_set`], [`AckeeApi::data_layer_get`], [`AckeeApi::grid_cell_state`],
+// [`AckeeApi::grid_ready_at`] and [`AckeeApi::grid_hold_clock`] (Phase 77).
+#define ACKEE_FAR_FIELD_MINOR 51
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -390,6 +395,21 @@
 
 // A sound to play, by name.
 #define ACKEE_SKELETON_EVENT_SOUND 1
+
+// [`AckeeApi::grid_cell_state`]: no grid, or the partition has no such cell.
+#define ACKEE_GRID_CELL_NONE -1
+
+// The grid has not asked for the cell: it is out of every source's reach.
+#define ACKEE_GRID_CELL_IDLE 0
+
+// Being read on the I/O workers, or its preload still decoding.
+#define ACKEE_GRID_CELL_LOADING 1
+
+// Read and decoded, waiting to be due.
+#define ACKEE_GRID_CELL_LOADED 2
+
+// In the world.
+#define ACKEE_GRID_CELL_IN_WORLD 3
 
 // [`AckeeTableCell::kind`]: there is no such cell.
 #define ACKEE_CELL_NONE 0
@@ -3885,6 +3905,23 @@ typedef struct {
     // storms and the climate there, through the volumes its gameplay tags (its own and those
     // its effects grant) match. False without weather, and for an entity that is not placed.
     bool (*weather_for)(void *host, AckeeEntity entity, AckeeWeatherSample *out);
+    // Switches a data layer on or off: its entities come into the world or leave it at the
+    // end of this frame, in the order the switches were asked for (`data_layer_get` answers
+    // with the switch at once). False for a layer the scene does not declare, and on a
+    // networked client (the server's switch reaches clients on the same tick by itself).
+    bool (*data_layer_set)(void *host, AckeeStr name, bool on);
+    // Whether a data layer is on: 1 on, 0 off, -1 for a layer the scene does not declare.
+    int32_t (*data_layer_get)(void *host, AckeeStr name);
+    // The streaming grid's state for the cell of `layer` under a world point, as
+    // `ACKEE_GRID_CELL_*`: `ACKEE_GRID_CELL_NONE` without a grid or where the partition has
+    // no such cell.
+    int32_t (*grid_cell_state)(void *host, AckeeStr layer, AckeeVec3 position);
+    // Whether every grid layer's cells around a world point are in the world: what a spawn or
+    // a teleport there waits for. True where there is no grid.
+    bool (*grid_ready_at)(void *host, AckeeVec3 position);
+    // Whether the grid is holding the game's clock this frame (a due cell is still loading):
+    // for a loading indicator.
+    bool (*grid_hold_clock)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

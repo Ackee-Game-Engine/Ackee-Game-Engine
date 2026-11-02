@@ -747,6 +747,20 @@ struct Skeleton2dEvent {
     Skeleton2dEventKind kind = Skeleton2dEventKind::Event;
 };
 
+/// The streaming grid's state for one cell (ABI 1.51).
+enum class GridCell : std::int32_t {
+    /// No grid, or the partition has no such cell.
+    None = ACKEE_GRID_CELL_NONE,
+    /// Not asked for: out of every source's reach.
+    Idle = ACKEE_GRID_CELL_IDLE,
+    /// Being read, or its preload decoding.
+    Loading = ACKEE_GRID_CELL_LOADING,
+    /// Read and decoded, waiting to be due.
+    Loaded = ACKEE_GRID_CELL_LOADED,
+    /// In the world.
+    InWorld = ACKEE_GRID_CELL_IN_WORLD,
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -2589,6 +2603,51 @@ protected:
         sample.lightning_rate = out.lightning_rate;
         sample.visibility = out.visibility;
         return sample;
+    }
+
+    // ----- ABI 1.51: the far field -----------------------------------------------------------
+    //
+    // Data layers switched from gameplay and the streaming grid's cells (Phase 77). Points are
+    // the world's, relative to a moved origin. On an older host: false, empty, GridCell::None,
+    // and world_ready_at true (no grid to wait for), as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 data layer and streaming grid calls.
+    [[nodiscard]] bool has_far_field() const { return api().abi_minor >= ACKEE_FAR_FIELD_MINOR; }
+    /// Switches a data layer on or off: its entities come into the world or leave it at the end
+    /// of this frame, and data_layer answers with the switch at once. False for a layer the scene
+    /// does not declare and on a networked client.
+    bool set_data_layer(std::string_view name, bool on) {
+        return has_far_field() && api().data_layer_set(context().host, AckeeStr{name.data(), name.size()}, on);
+    }
+    /// Whether a data layer is on; empty for a layer the scene does not declare.
+    [[nodiscard]] std::optional<bool> data_layer(std::string_view name) const {
+        if (!has_far_field()) {
+            return std::nullopt;
+        }
+        const std::int32_t on = api().data_layer_get(context().host, AckeeStr{name.data(), name.size()});
+        if (on < 0) {
+            return std::nullopt;
+        }
+        return on == 1;
+    }
+    /// The streaming grid's state for the cell of `layer` under a world point.
+    [[nodiscard]] GridCell grid_cell(std::string_view layer, Vec3 at) const {
+        if (!has_far_field()) {
+            return GridCell::None;
+        }
+        const std::int32_t state =
+            api().grid_cell_state(context().host, AckeeStr{layer.data(), layer.size()}, AckeeVec3{at.x, at.y, at.z});
+        return state >= ACKEE_GRID_CELL_IDLE && state <= ACKEE_GRID_CELL_IN_WORLD ? static_cast<GridCell>(state)
+                                                                                 : GridCell::None;
+    }
+    /// Whether every grid layer's cells around a world point are in the world: what a spawn or a
+    /// teleport there waits for. True where there is no grid.
+    [[nodiscard]] bool world_ready_at(Vec3 at) const {
+        return !has_far_field() || api().grid_ready_at(context().host, AckeeVec3{at.x, at.y, at.z});
+    }
+    /// Whether the grid is holding the game's clock this frame (a due cell is still loading).
+    [[nodiscard]] bool world_streaming_held() const {
+        return has_far_field() && api().grid_hold_clock(context().host);
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

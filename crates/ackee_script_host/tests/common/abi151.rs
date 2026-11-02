@@ -269,3 +269,104 @@ pub fn check_weather_surfaces(host: &mut ScriptHost, world: &mut World, type_nam
     let got = run(host, world, entity, type_name, "wade", &names);
     assert_answers(type_name, &got, &want);
 }
+
+// ----- The far field (Phase 77) ------------------------------------------------------------------
+
+/// A world with two data layers (`night` off, `day` on) and a streaming grid of 256 m cells
+/// in memory: cell (0, 0) in the world, (1, 0) loading, (0, 1) not asked for, and the clock
+/// held. The origin has moved 256 m along x, so the probes' points (relative to it) are 256 m
+/// short of the grid's absolute ones. The engine's bridges are installed on `host`.
+pub fn far_field_world(host: &mut ScriptHost, world: &mut World) -> Entity {
+    use ackee_engine::scene::far_field::{CellCoord, CellKey, DataLayerDesc, WorldPartitionDesc};
+    use ackee_engine::world_grid::{CellState, GridSource, WorldGrid};
+    let settings = WorldPartitionDesc {
+        data_layers: vec![
+            DataLayerDesc {
+                name: "night".into(),
+                active: false,
+            },
+            DataLayerDesc {
+                name: "day".into(),
+                active: true,
+            },
+        ],
+        ..Default::default()
+    };
+    ackee_engine::data_layers::install(world, Some(&settings));
+    let key = |x: i32, z: i32| CellKey {
+        layer: "main".into(),
+        cell: CellCoord { x, z },
+    };
+    let cells = [key(0, 0), key(1, 0), key(0, 1)]
+        .into_iter()
+        .map(|k| (k, ackee_engine::scene::format::SceneFile::default()))
+        .collect();
+    let mut grid = WorldGrid::new(settings, "level.cells".into(), GridSource::Memory(cells));
+    grid.cells.insert(
+        key(0, 0),
+        CellState::Added {
+            handle: 1,
+            namespace: 9,
+        },
+    );
+    grid.cells.insert(key(1, 0), CellState::Loading);
+    grid.stats.held = true;
+    world.insert_resource(grid);
+    world.insert_resource(ackee_scene::world_origin::WorldOrigin {
+        offset: [256.0, 0.0, 0.0],
+        epoch: 1,
+        settings: None,
+    });
+    ackee_engine::character_api::install(host);
+    world.spawn_bundle((Transform::default(),))
+}
+
+/// What `survey` answers.
+pub fn far_field_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, I32};
+    vec![
+        ("has", Bool(true)),
+        ("night_before", I32(0)),
+        ("switched", Bool(true)),
+        ("night_after", I32(1)),
+        ("day", I32(1)),
+        ("nowhere_switched", Bool(false)),
+        ("nowhere", I32(-1)),
+        ("in_world", I32(3)),
+        ("loading", I32(1)),
+        ("idle", I32(0)),
+        ("no_cell", I32(-1)),
+        ("no_layer", I32(-1)),
+        ("ready", Bool(true)),
+        ("not_ready", Bool(false)),
+        ("held", Bool(true)),
+    ]
+}
+
+/// The night layer is on once the frame's switches are made.
+pub fn check_far_field_world(world: &mut World) {
+    use ackee_engine::data_layers::{DataLayerSwitches, apply_switches, is_active};
+    assert_eq!(
+        is_active(world, "night"),
+        Some(false),
+        "switched at the frame's end"
+    );
+    assert_eq!(
+        world.resource::<DataLayerSwitches>().map(|s| s.0.clone()),
+        Some(vec![("night".to_owned(), true)])
+    );
+    apply_switches(world);
+    assert_eq!(is_active(world, "night"), Some(true));
+    assert!(world.resource::<DataLayerSwitches>().is_none());
+}
+
+/// `type_name`'s `survey` makes every ABI 1.51 far field call; both probes must report the same.
+pub fn check_far_field(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let entity = far_field_world(host, world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = far_field_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "survey", &names);
+    assert_answers(type_name, &got, &want);
+    check_far_field_world(world);
+}

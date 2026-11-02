@@ -289,6 +289,10 @@ pub const ACKEE_TWO_D_EXTRAS_MINOR: u32 = 51;
 /// feels, [`AckeeApi::weather_deep_snow_resistance`], [`AckeeApi::weather_deep_snow_depth`],
 /// [`AckeeApi::weather_mud`] and [`AckeeApi::weather_for`] (Phases 53f and 54a).
 pub const ACKEE_WEATHER_SURFACES_MINOR: u32 = 51;
+/// The first minor version with data layers and the streaming grid from gameplay,
+/// [`AckeeApi::data_layer_set`], [`AckeeApi::data_layer_get`], [`AckeeApi::grid_cell_state`],
+/// [`AckeeApi::grid_ready_at`] and [`AckeeApi::grid_hold_clock`] (Phase 77).
+pub const ACKEE_FAR_FIELD_MINOR: u32 = 51;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -347,6 +351,16 @@ pub const ACKEE_MOVE2D_GROUNDED: u32 = 2;
 pub const ACKEE_SKELETON_EVENT_EVENT: i32 = 0;
 /// A sound to play, by name.
 pub const ACKEE_SKELETON_EVENT_SOUND: i32 = 1;
+/// [`AckeeApi::grid_cell_state`]: no grid, or the partition has no such cell.
+pub const ACKEE_GRID_CELL_NONE: i32 = -1;
+/// The grid has not asked for the cell: it is out of every source's reach.
+pub const ACKEE_GRID_CELL_IDLE: i32 = 0;
+/// Being read on the I/O workers, or its preload still decoding.
+pub const ACKEE_GRID_CELL_LOADING: i32 = 1;
+/// Read and decoded, waiting to be due.
+pub const ACKEE_GRID_CELL_LOADED: i32 = 2;
+/// In the world.
+pub const ACKEE_GRID_CELL_IN_WORLD: i32 = 3;
 
 /// [`AckeeTableCell::kind`]: there is no such cell.
 pub const ACKEE_CELL_NONE: u32 = 0;
@@ -4435,6 +4449,28 @@ pub struct AckeeApi {
         entity: AckeeEntity,
         out: *mut AckeeWeatherSample,
     ) -> bool,
+
+    // The far field (Phase 77, ADR 0116): data layers switched from gameplay, and the
+    // streaming grid's cells. Positions are the world's, relative to a moved origin as every
+    // other position is; the host makes them absolute for the grid. `ACKEE_FAR_FIELD_MINOR`.
+    /// Switches a data layer on or off: its entities come into the world or leave it at the
+    /// end of this frame, in the order the switches were asked for (`data_layer_get` answers
+    /// with the switch at once). False for a layer the scene does not declare, and on a
+    /// networked client (the server's switch reaches clients on the same tick by itself).
+    pub data_layer_set: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, on: bool) -> bool,
+    /// Whether a data layer is on: 1 on, 0 off, -1 for a layer the scene does not declare.
+    pub data_layer_get: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> i32,
+    /// The streaming grid's state for the cell of `layer` under a world point, as
+    /// `ACKEE_GRID_CELL_*`: `ACKEE_GRID_CELL_NONE` without a grid or where the partition has
+    /// no such cell.
+    pub grid_cell_state:
+        unsafe extern "C" fn(host: *mut c_void, layer: AckeeStr, position: AckeeVec3) -> i32,
+    /// Whether every grid layer's cells around a world point are in the world: what a spawn or
+    /// a teleport there waits for. True where there is no grid.
+    pub grid_ready_at: unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> bool,
+    /// Whether the grid is holding the game's clock this frame (a due cell is still loading):
+    /// for a loading indicator.
+    pub grid_hold_clock: unsafe extern "C" fn(host: *mut c_void) -> bool,
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5142,7 +5178,9 @@ const _: () = {
     assert!(
         std::mem::offset_of!(AckeeApi, weather_deep_snow_resistance) == ACKEE_API_1_50_SIZE + 3 * 8
     );
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 7 * 8);
+    // The far field: after the weather's four.
+    assert!(std::mem::offset_of!(AckeeApi, data_layer_set) == ACKEE_API_1_50_SIZE + 7 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 12 * 8);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);

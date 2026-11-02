@@ -12,7 +12,9 @@ publish = false
 ackee_2d.workspace = true
 ackee_asset.workspace = true
 ackee_geometry.workspace = true
+# WESL shader modules (Phase 92, `src/shader/modules.rs`).
 wesl.workspace = true
+wgsl-parse.workspace = true
 ackee_vfs.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true
@@ -64,8 +66,9 @@ ackee_anim.workspace = true
 glam.workspace = true
 # The HLSL back end too, so `tests/shaders.rs` can check what naga hands DXC for the mesh
 # shaders on D3D12 without a GPU (or Windows) to hand; and the SPIR-V one, so it can check that
-# a device made with opacity micromaps is given ray-query modules of its own.
-naga = { workspace = true, features = ["hlsl-out", "spv-out"] }
+# a device made with opacity micromaps is given ray-query modules of its own. And naga's IR
+# written back as WGSL, which `tests/wesl.rs` compares two builds of a shader by.
+naga = { workspace = true, features = ["hlsl-out", "spv-out", "wgsl-out"] }
 # `tests/gpu_breadcrumbs.rs` reads the crash report a lost device leaves (Phase 85e).
 serde_json.workspace = true
 # `tests/graph_materials.rs` compiles material graphs to draw (Phase 74). The renderer itself

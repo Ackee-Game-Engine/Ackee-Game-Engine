@@ -1,7 +1,13 @@
-//! WGSL sources: a small preprocessor, the shaders built into the engine, and loading them
-//! from disk for hot reload.
+//! Shader sources: the shaders built into the engine, loading them from disk for hot reload,
+//! and the two ways they become WGSL.
 //!
-//! Directives sit on their own lines:
+//! **WESL** (Phase 92, [`modules`]): a shader `name.wgsl` is built from `name.wesl` when the
+//! sources have one. Modules import each other by path (`import package::common::depth::...`)
+//! and choose code with `@if`, on the same feature names the preprocessor's defines used. What a
+//! compile produced is cached by shader, feature set and the text of every module it read (see
+//! [`ShaderSources::compile`]).
+//!
+//! **The preprocessor**, for the shaders that have not moved. Directives sit on their own lines:
 //! - `#include "path.wgsl"`: pastes another file, relative to the shader directory. Each
 //!   file is included once per shader; including a file from itself is an error.
 //! - `#define NAME`, `#ifdef NAME`, `#ifndef NAME`, `#else`, `#endif`: conditional code.
@@ -15,9 +21,15 @@
 //! `enable ...;`, it is lifted out of the expansion and written once, in order, at the top of
 //! the result. A file can therefore ask for what it needs where it is read.
 
-use std::collections::HashSet;
+pub mod modules;
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+
+pub use modules::Compiled;
 
 /// The shaders compiled into the engine, by file name.
 pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
@@ -350,17 +362,42 @@ pub const BUILTIN_SHADERS: &[(&str, &str)] = &[
     ("cloud_debug.wgsl", include_str!("shaders/cloud_debug.wgsl")),
 ];
 
-/// A preprocessing error, with the file and line it happened at.
+/// Every shader the renderer can build, by the name it builds it with (`forward.wgsl`, built
+/// from `forward.wesl`): the built-in files that are not library modules.
+pub fn shader_names() -> Vec<String> {
+    let mut names: Vec<String> = BUILTIN_SHADERS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !name.starts_with("common/") && !name.starts_with("clustered/common."))
+        .map(|name| match name.strip_suffix(".wesl") {
+            Some(stem) => format!("{stem}.wgsl"),
+            None => name.to_owned(),
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Features a WESL shader is always compiled with, in place of the `#define`s its WGSL had:
+/// WESL has no defines, so what a shader sets for the modules it imports is set here.
+pub const SHADER_FEATURES: &[(&str, &[&str])] = &[];
+
+/// A shader error, with the file, line and (where known, else 0) column it happened at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderError {
     pub file: String,
     pub line: usize,
+    pub column: usize,
     pub message: String,
 }
 
 impl fmt::Display for ShaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}: {}", self.file, self.line, self.message)
+        match self.column {
+            0 => write!(f, "{}:{}: {}", self.file, self.line, self.message),
+            column => write!(f, "{}:{}:{column}: {}", self.file, self.line, self.message),
+        }
     }
 }
 
@@ -403,13 +440,46 @@ impl ShaderSources {
             .ok_or_else(|| format!("no shader named `{name}`"))
     }
 
-    /// Preprocesses the shader `name` with `defines`.
-    pub fn build(&self, name: &str, defines: &[&str]) -> Result<String, ShaderError> {
-        preprocess(name, &|file| self.load(file), defines)
+    /// Whether a file of this name is in these sources.
+    pub fn has(&self, name: &str) -> bool {
+        if let Self::Directory(dir) = self
+            && dir.join(name).is_file()
+        {
+            return true;
+        }
+        BUILTIN_SHADERS.iter().any(|(n, _)| *n == name)
     }
 
-    /// Preprocesses the shader `name` with `defines` and files that exist only for this build,
-    /// by name: a graph material's generated code (`generated/material_graph.wgsl`, Phase 74),
+    /// The WESL module the shader `name` is built from, if it is built from one: `name.wesl`
+    /// beside `name.wgsl`. A directory's file wins over a built-in one of either kind, so an
+    /// edit in `ACKEE_SHADER_DIR` is what gets built.
+    pub fn wesl_module(&self, name: &str) -> Option<String> {
+        if name.ends_with(".wesl") {
+            return Some(name.to_owned());
+        }
+        let wesl = modules::wesl_name(name)?;
+        if let Self::Directory(dir) = self {
+            if dir.join(&wesl).is_file() {
+                return Some(wesl);
+            }
+            if dir.join(name).is_file() {
+                return None;
+            }
+        }
+        BUILTIN_SHADERS
+            .iter()
+            .any(|(n, _)| *n == wesl)
+            .then_some(wesl)
+    }
+
+    /// Builds the shader `name` with `defines`: from its WESL module if it has one, else
+    /// through the preprocessor.
+    pub fn build(&self, name: &str, defines: &[&str]) -> Result<String, ShaderError> {
+        self.build_with(name, defines, &[])
+    }
+
+    /// Builds the shader `name` with `defines` and files that exist only for this build, by
+    /// name: a graph material's generated code (`generated/material_graph.wgsl`, Phase 74),
     /// which the shaders that draw it include under `MATERIAL_GRAPH`.
     pub fn build_with(
         &self,
@@ -417,6 +487,11 @@ impl ShaderSources {
         defines: &[&str],
         files: &[(&str, &str)],
     ) -> Result<String, ShaderError> {
+        if self.wesl_module(name).is_some() {
+            return self
+                .compile(name, defines, files)
+                .map(|compiled| compiled.wgsl.clone());
+        }
         preprocess(
             name,
             &|file| match files.iter().find(|(n, _)| *n == file) {
@@ -426,6 +501,109 @@ impl ShaderSources {
             defines,
         )
     }
+
+    /// Compiles the WESL shader `name` (`name.wgsl` built from `name.wesl`, or a `.wesl` name)
+    /// with `defines` as features, every other feature off.
+    ///
+    /// The result is cached by these sources, the shader, the feature set and the build's own
+    /// `files`, and is kept for as long as every module it read still reads the same: a module
+    /// edited in a shader directory rebuilds the shaders that import it, and only those.
+    pub fn compile(
+        &self,
+        name: &str,
+        defines: &[&str],
+        files: &[(&str, &str)],
+    ) -> Result<Arc<Compiled>, ShaderError> {
+        let module = self.wesl_module(name).ok_or_else(|| ShaderError {
+            file: name.to_owned(),
+            line: 0,
+            column: 0,
+            message: "no WESL module for this shader".into(),
+        })?;
+        let mut features: Vec<&str> = defines.to_vec();
+        if let Some((_, extra)) = SHADER_FEATURES.iter().find(|(n, _)| *n == name) {
+            features.extend_from_slice(extra);
+        }
+        features.sort_unstable();
+        features.dedup();
+        // The build's own files, under their WESL names (`generated/material_graph.wesl`).
+        let files: Vec<(String, &str)> = files
+            .iter()
+            .map(|(n, text)| {
+                (
+                    modules::wesl_name(n).unwrap_or_else(|| (*n).to_owned()),
+                    *text,
+                )
+            })
+            .collect();
+        let load = |file: &str| -> Result<String, String> {
+            match files.iter().find(|(n, _)| n == file) {
+                Some((_, text)) => Ok((*text).to_owned()),
+                None => self.load(file),
+            }
+        };
+        let key = CacheKey {
+            sources: match self {
+                Self::Builtin => None,
+                Self::Directory(dir) => Some(dir.clone()),
+            },
+            module: module.clone(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            files: modules::text_hash(&format!("{files:?}")),
+        };
+        let cached = WESL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some(compiled) = cached {
+            // Built-in text never changes; a directory's is read again and compared.
+            let current = matches!(self, Self::Builtin)
+                || compiled.files.iter().all(|(file, hash)| {
+                    load(file).is_ok_and(|text| modules::text_hash(&normalized(&text)) == *hash)
+                });
+            if current {
+                return Ok(compiled);
+            }
+        }
+        WESL_COMPILES.with(|count| count.set(count.get() + 1));
+        let compiled = Arc::new(modules::compile(&module, &load, &features)?);
+        WESL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, compiled.clone());
+        Ok(compiled)
+    }
+}
+
+/// A file's text as compiles read it (CRLF as LF).
+fn normalized(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").into()
+    } else {
+        text.into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CacheKey {
+    sources: Option<PathBuf>,
+    module: String,
+    features: Vec<String>,
+    files: u64,
+}
+
+/// Compiled WESL shaders (see [`ShaderSources::compile`]).
+static WESL_CACHE: LazyLock<Mutex<HashMap<CacheKey, Arc<Compiled>>>> =
+    LazyLock::new(Default::default);
+
+thread_local! {
+    static WESL_COMPILES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many WESL compiles this thread has run (rather than taken from the cache).
+pub fn wesl_compiles() -> u64 {
+    WESL_COMPILES.with(Cell::get)
 }
 
 /// Expands includes and conditionals in the shader `name`, loading files with `load`.
@@ -484,6 +662,7 @@ impl State<'_> {
         let error = |file: &str, line: usize, message: String| ShaderError {
             file: file.to_owned(),
             line,
+            column: 0,
             message,
         };
         if self.stack.iter().any(|f| f == name) {
@@ -493,10 +672,19 @@ impl State<'_> {
         if !self.included.insert(name.to_owned()) {
             return Ok(());
         }
-        let text = (self.load)(name).map_err(|message| {
-            let (file, line) = from.unwrap_or((name, 0));
-            error(file, line, message)
-        })?;
+        let text = match (self.load)(name) {
+            Ok(text) => text,
+            Err(message) => {
+                // A library that has moved to WESL is pasted from its module (see `bridge`).
+                if let Some(wesl) = modules::wesl_name(name)
+                    && let Ok(text) = (self.load)(&wesl)
+                {
+                    return self.module(name, &wesl, &text);
+                }
+                let (file, line) = from.unwrap_or((name, 0));
+                return Err(error(file, line, message));
+            }
+        };
         self.stack.push(name.to_owned());
         let mut branches: Vec<Branch> = Vec::new();
         for (index, line) in text.lines().enumerate() {
@@ -576,6 +764,46 @@ impl State<'_> {
         }
         if let Some(open) = branches.last() {
             return Err(error(name, open.line, "`#ifdef` without `#endif`".into()));
+        }
+        self.stack.pop();
+        Ok(())
+    }
+}
+
+impl State<'_> {
+    /// Pastes the WESL module `wesl` (the twin of `name`) for a shader still on the
+    /// preprocessor: the files it imports first, as includes, then its text with the defines so
+    /// far as its features.
+    fn module(&mut self, name: &str, wesl: &str, text: &str) -> Result<(), ShaderError> {
+        let error = |line: usize, message: String| ShaderError {
+            file: wesl.to_owned(),
+            line,
+            column: 0,
+            message,
+        };
+        let bridged = modules::bridge(text, &|feature| self.defines.contains(feature), &|file| {
+            (self.load)(file).is_ok()
+        })
+        .map_err(|(line, message)| error(line, message))?;
+        self.stack.push(name.to_owned());
+        for import in &bridged.imports {
+            let line = text
+                .lines()
+                .position(|l| {
+                    l.contains("import")
+                        && l.contains(&import.trim_end_matches(".wgsl").replace('/', "::"))
+                })
+                .map_or(0, |i| i + 1);
+            self.file(import, Some((wesl, line)))?;
+        }
+        for directive in bridged.directives {
+            if !self.enables.contains(&directive) {
+                self.enables.push(directive);
+            }
+        }
+        for (line, _) in bridged.lines {
+            self.out.push_str(&line);
+            self.out.push('\n');
         }
         self.stack.pop();
         Ok(())
@@ -674,15 +902,52 @@ fn main() {}
 
     #[test]
     fn builtin_shaders_expand_for_both_tiers() {
-        for (name, _) in BUILTIN_SHADERS {
-            if name.starts_with("common/") {
-                continue;
-            }
+        // The deferred pipeline's passes are the Full tier's alone (ADR 0069). The preprocessor
+        // wrote them out for the Downlevel tier anyway, as a module naga would refuse; a WESL
+        // compile refuses them itself, at the import of what the tier does not declare.
+        const FULL_ONLY: &[&str] = &[
+            "deferred_lighting.wgsl",
+            "deferred_normals.wgsl",
+            "deferred_surface.wgsl",
+        ];
+        for name in shader_names() {
             for tier in ["TIER_FULL", "TIER_DOWNLEVEL"] {
-                let text = ShaderSources::Builtin.build(name, &[tier]).unwrap();
-                assert!(!text.contains("#include"), "{name}");
+                let built = ShaderSources::Builtin.build(&name, &[tier]);
+                if tier == "TIER_DOWNLEVEL" && FULL_ONLY.contains(&name.as_str()) {
+                    continue;
+                }
+                let text = built.unwrap_or_else(|e| panic!("{name} {tier}: {e}"));
+                assert!(
+                    !text.contains("#include") && !text.contains("import "),
+                    "{name}"
+                );
             }
         }
+    }
+
+    /// A library module is pasted into a shader on the preprocessor with its imports first, its
+    /// `@if`s decided by the defines so far, and its `enable`s hoisted.
+    #[test]
+    fn the_preprocessor_pastes_a_wesl_module_with_what_it_imports() {
+        let files = |name: &str| -> Result<String, String> {
+            Ok(match name {
+                "main.wgsl" => "#define LATE\n#include \"lib/b.wgsl\"\nfn main() {}\n",
+                "lib/a.wesl" => "fn a() {}\n",
+                "lib/b.wesl" => {
+                    "import package::lib::a::a;\n@if(RAY) enable wgpu_ray_query;\n@if(LATE)\nfn b() { a(); }\n@else\nfn b() {}\n"
+                }
+                _ => return Err(format!("no shader named `{name}`")),
+            }
+            .to_owned())
+        };
+        assert_eq!(
+            preprocess("main.wgsl", &files, &["RAY"]).unwrap(),
+            "enable wgpu_ray_query;\nfn a() {}\nfn b() { a(); }\nfn main() {}\n"
+        );
+        assert_eq!(
+            preprocess("main.wgsl", &files, &[]).unwrap(),
+            "fn a() {}\nfn b() { a(); }\nfn main() {}\n"
+        );
     }
 
     #[test]

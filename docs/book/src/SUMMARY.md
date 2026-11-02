@@ -80,6 +80,7 @@
 - [Level design](level-design.md)
 - [Importing assets](importing.md)
 - [Hot reload](hot-reload.md)
+- [Shaders](shaders.md)
 - [Profiling](profiling.md)
 - [The console](console.md)
 - [Editor extensions](editor-extensions.md)

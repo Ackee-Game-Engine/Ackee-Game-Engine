@@ -323,6 +323,19 @@ Connect tokens ([Networking](../networking.md#who-may-join)). `new-key` writes a
 default, for any server holding the key), good for `--lifetime` seconds (60 by default, a day at
 most), and prints it (`ackt1_...`) for `--token`.
 
+## `ackee shaders`
+
+```text
+ackee shaders check [shader...] [--dir <shader-dir>] [--features A,B,...]
+```
+
+Compiles every engine shader (or the named ones, `forward` or `forward.wgsl`) at every feature
+set the renderer builds it with, or at the features given, and validates the result with naga
+([Shaders](../shaders.md)). Each failing build prints one line, `file:line:column: message
+(shader [features])`, at the module that holds the mistake. `--dir` checks a shader directory;
+without it the development directory is checked (`ACKEE_SHADER_DIR`, or the checkout's own),
+else the built-in shaders. The exit status is non-zero when any build fails.
+
 ## `ackee parity`
 
 ```text

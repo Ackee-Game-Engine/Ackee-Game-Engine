@@ -4905,3 +4905,27 @@ levels and 6 cm of relief from the albedo's luminance.
 The rock's displaced DAG is 1.31 million triangles, 42,093 clusters and 917 pages (119 MB),
 cooked in 43 s; the ground's 2.10 million, 66,988 clusters and 1,442 pages (187 MB), in 82 s.
 Not measured: the Veilwood (Fogbound's) and the 4–8 GB lab cards.
+
+## Shader modules (Phase 92)
+
+What building every shader's text costs, before and after the move to WESL
+(`cargo test -p ackee_render --test wesl shader_build_times -- --ignored --exact --nocapture`
+with `ACKEE_WESL_REFERENCE` set to a copy of the shaders from before; the dev profile, in which
+`wesl` and the other dependencies are optimised and the engine's crates are at opt-level 1;
+Ryzen 5 7600, on a machine shared with other builds; the better of two runs). 86 builds: every
+shader the renderer has, each at its first Full-tier feature set. The text only: naga, wgpu and
+the driver's compile of the same WGSL follow either way and are unchanged.
+
+| | Before (preprocessor) | After (WESL) |
+|---|---|---|
+| Every shader at start-up | 53 ms | 640 ms cold |
+| Again, from the cache | — | 76 ms from a shader directory (each module read again and compared); nothing for the built-in sources |
+| Hot reload after editing `common/depth.wesl` | 53 ms (every shader) | 195 ms (the 19 shaders that import it compile again; the rest come from the cache) |
+
+The cold compile is about 7 ms a shader against 0.6 ms: `wesl` parses every module a shader
+imports again for each shader (the lighting's 1,300 lines once for every shader that lights), and its
+syntax trees share their names, so a parsed module cannot be kept and reused safely. Start-up is
+the cost that matters, and the fix is not to compile there at all: the built-in shaders are
+fixed text, so their WGSL for each feature set the renderer can ask for could be compiled when
+the engine is built (or cooked, as 92e plans for games' effects) and only a shader directory's
+compiled at run time. Not built yet.

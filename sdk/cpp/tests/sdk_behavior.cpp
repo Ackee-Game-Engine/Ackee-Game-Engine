@@ -2601,6 +2601,80 @@ std::size_t fake_net_refusal(void*, char* out, std::size_t capacity) {
     return why.size();
 }
 
+// ABI 1.51: instruments.
+struct InstrumentsProbe : ackee::Component {
+    using ackee::Component::console_print;
+    using ackee::Component::cvar_bool;
+    using ackee::Component::cvar_generation;
+    using ackee::Component::cvar_number;
+    using ackee::Component::cvar_text;
+    using ackee::Component::has_instruments;
+    using ackee::Component::register_console_command;
+    using ackee::Component::register_cvar;
+    using ackee::Component::set_cvar;
+    using ackee::Component::take_console_command;
+};
+
+std::string g_cvar_name;
+std::string g_cvar_default;
+std::string g_cvar_choices;
+AckeeCvarDesc g_cvar_desc{};
+int g_cvar_registers = 0;
+std::string g_cvar_set;
+std::string g_command;
+std::uint32_t g_command_flags = 0;
+std::string g_printed;
+// The lines waiting for `give`: one short, one past the SDK's first 64-byte buffer.
+std::vector<std::string> g_waiting = {"sword 3", std::string(90, 'x')};
+int g_command_calls = 0;
+AckeeStatus fake_cvar_register(void*, AckeeStr name, AckeeStr default_value, AckeeStr, AckeeStr choices,
+                               const AckeeCvarDesc* desc) {
+    ++g_cvar_registers;
+    g_cvar_name.assign(name.data, name.length);
+    g_cvar_default.assign(default_value.data, default_value.length);
+    g_cvar_choices.assign(choices.data, choices.length);
+    g_cvar_desc = *desc;
+    return ACKEE_OK;
+}
+bool fake_cvar_get_bool(void*, AckeeStr name) { return std::string_view(name.data, name.length) == "game.god"; }
+double fake_cvar_get_number(void*, AckeeStr name) {
+    return std::string_view(name.data, name.length) == "game.gravity" ? 9.5 : std::nan("");
+}
+std::size_t fake_cvar_get_text(void*, AckeeStr name, char* out, std::size_t capacity) {
+    if (std::string_view(name.data, name.length) != "game.motd") {
+        return 0;
+    }
+    const std::string text(80, 'm');
+    if (out != nullptr) {
+        std::memcpy(out, text.data(), std::min(capacity, text.size()));
+    }
+    return text.size();
+}
+AckeeStatus fake_cvar_set(void*, AckeeStr name, AckeeStr value) {
+    g_cvar_set = std::string(name.data, name.length) + "=" + std::string(value.data, value.length);
+    return std::string_view(value.data, value.length) == "bad" ? ACKEE_ERROR : ACKEE_OK;
+}
+std::uint64_t fake_cvar_generation(void*) { return 41; }
+AckeeStatus fake_console_command_register(void*, AckeeStr name, AckeeStr, AckeeStr, std::uint32_t flags) {
+    g_command.assign(name.data, name.length);
+    g_command_flags = flags;
+    return g_command == "help" ? ACKEE_ERROR : ACKEE_OK;
+}
+std::int64_t fake_console_command_next(void*, AckeeStr name, char* out, std::size_t capacity) {
+    ++g_command_calls;
+    if (std::string_view(name.data, name.length) != "give" || g_waiting.empty()) {
+        return -1;
+    }
+    const std::string line = g_waiting.front();
+    if (capacity < line.size()) {
+        return static_cast<std::int64_t>(line.size());
+    }
+    std::memcpy(out, line.data(), line.size());
+    g_waiting.erase(g_waiting.begin());
+    return static_cast<std::int64_t>(line.size());
+}
+void fake_console_print(void*, AckeeStr line) { g_printed.assign(line.data, line.length); }
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3974,6 +4048,15 @@ const AckeeApi g_api{
     fake_lobby_search_result,
     fake_lobby_search_data,
     fake_net_refusal,
+    fake_cvar_register,
+    fake_cvar_get_bool,
+    fake_cvar_get_number,
+    fake_cvar_get_text,
+    fake_cvar_set,
+    fake_cvar_generation,
+    fake_console_command_register,
+    fake_console_command_next,
+    fake_console_print,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -5108,6 +5191,65 @@ int main() {
                   !probe.scores("arena") && !probe.search_lobbies(query) && !probe.net_refusal() &&
                   g_score_requests == 2 && g_lobby_searches == 1,
               "an older host has no boards, lobbies or refusal");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: instruments, here and on 1.50.
+    {
+        InstrumentsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const std::array<std::string_view, 3> modes{"easy", "normal", "hard"};
+        check(probe.has_instruments() &&
+                  probe.register_cvar(ackee::CvarDef{"game.mode", ackee::CvarKind::Choice, "normal", "how hard", 0.0,
+                                                     0.0, modes, true, false}) &&
+                  g_cvar_name == "game.mode" && g_cvar_default == "normal" && g_cvar_choices == "easy|normal|hard" &&
+                  g_cvar_desc.struct_size == sizeof(AckeeCvarDesc) && g_cvar_desc.kind == ACKEE_CVAR_CHOICE &&
+                  g_cvar_desc.flags == ACKEE_CVAR_SHIPPING,
+              "a choice registered as the ABI carries it");
+        check(probe.register_cvar(ackee::CvarDef{"game.lives", ackee::CvarKind::Int, "3", "", 1.0, 9.0, {}, false,
+                                                 true}) &&
+                  g_cvar_desc.kind == ACKEE_CVAR_INT && g_cvar_desc.min == 1.0 && g_cvar_desc.max == 9.0 &&
+                  g_cvar_desc.flags == ACKEE_CVAR_CHEAT && g_cvar_choices.empty(),
+              "an int with a range, a cheat");
+        check(probe.cvar_bool("game.god") && !probe.cvar_bool("game.mode") && probe.cvar_number("game.gravity") == 9.5 &&
+                  !probe.cvar_number("game.mode") && probe.cvar_text("game.motd") == std::string(80, 'm') &&
+                  probe.cvar_text("game.none").empty() && probe.cvar_generation() == 41,
+              "values read, long text read again");
+        check(probe.set_cvar("game.lives", "5") && g_cvar_set == "game.lives=5" && !probe.set_cvar("game.lives", "bad"),
+              "a value set");
+        check(probe.register_console_command("give", "<item>", "gives", true) && g_command == "give" &&
+                  g_command_flags == ACKEE_CVAR_CHEAT && !probe.register_console_command("help", "", ""),
+              "a cheat command registered");
+        check(probe.take_console_command("give") == "sword 3" &&
+                  probe.take_console_command("give") == std::string(90, 'x') && !probe.take_console_command("give") &&
+                  !probe.take_console_command("wave"),
+              "lines taken, a long one read again and not lost");
+        probe.console_print("hello");
+        check(g_printed == "hello", "a line printed");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_INSTRUMENTS_MINOR - 1;
+        old_api.cvar_register = nullptr;
+        old_api.cvar_get_bool = nullptr;
+        old_api.cvar_get_number = nullptr;
+        old_api.cvar_get_text = nullptr;
+        old_api.cvar_set = nullptr;
+        old_api.cvar_generation = nullptr;
+        old_api.console_command_register = nullptr;
+        old_api.console_command_next = nullptr;
+        old_api.console_print = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        const int registers = g_cvar_registers;
+        check(!probe.has_instruments() &&
+                  !probe.register_cvar(ackee::CvarDef{"game.x", ackee::CvarKind::Bool, "true", "", 0.0, 0.0}) &&
+                  !probe.cvar_bool("game.god") && !probe.cvar_number("game.gravity") &&
+                  probe.cvar_text("game.motd").empty() && !probe.set_cvar("game.lives", "5") &&
+                  probe.cvar_generation() == 0 && !probe.register_console_command("give", "", "") &&
+                  !probe.take_console_command("give") && g_cvar_registers == registers,
+              "an older host registers nothing and has no variables or lines");
+        probe.console_print("nothing");
+        check(g_printed != "nothing", "an older host prints nothing");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

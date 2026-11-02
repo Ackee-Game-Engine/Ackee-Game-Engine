@@ -1190,6 +1190,10 @@ fn server_receive(world: &mut World) {
         return;
     };
     let delta = frame_delta(world);
+    // Clients joining this frame are told whether this host allows cheats (ABI 1.51).
+    session
+        .session
+        .set_allow_cheats(ackee_core::cvar::flag("net.allow_cheats"));
     session.session.update(delta);
     for limiter in session.rpc_limiters.values_mut() {
         limiter.advance(delta.as_secs_f32());

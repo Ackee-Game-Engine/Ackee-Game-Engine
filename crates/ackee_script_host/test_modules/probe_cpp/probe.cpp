@@ -1105,6 +1105,89 @@ public:
 };
 ACKEE_REGISTER(CppRanker);
 
+// Every ABI 1.51 console call from gameplay code; `probe_rust.Operator` does exactly the same.
+class CppOperator : public ackee::Component {
+    ACKEE_COMPONENT(CppOperator)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, registered) = 0;
+    ACKEE_PROPERTY(bool, bad_default) = false;
+    ACKEE_PROPERTY(bool, same_again) = false;
+    ACKEE_PROPERTY(bool, other_def) = false;
+    ACKEE_PROPERTY(double, gravity) = 0.0;
+    ACKEE_PROPERTY(bool, god) = false;
+    ACKEE_PROPERTY(ackee::String, mode);
+    ACKEE_PROPERTY(ackee::String, lives_text);
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, set_ok) = false;
+    ACKEE_PROPERTY(bool, set_refused) = false;
+    ACKEE_PROPERTY(double, lives_after) = 0.0;
+    ACKEE_PROPERTY(bool, generation_moved) = false;
+    ACKEE_PROPERTY(bool, command_ok) = false;
+    ACKEE_PROPERTY(bool, built_in_refused) = false;
+    ACKEE_PROPERTY(bool, variable_refused) = false;
+    ACKEE_PROPERTY(bool, none_waiting) = false;
+    ACKEE_PROPERTY(ackee::String, first);
+    ACKEE_PROPERTY(std::int32_t, second_length) = 0;
+    ACKEE_PROPERTY(bool, third_none) = false;
+    ACKEE_PROPERTY(ackee::String, mode_now);
+    ACKEE_PROPERTY(bool, god_now) = false;
+
+    void configure() {
+        has = has_instruments();
+        const ackee::CvarDef gravity_def{"probe.gravity", ackee::CvarKind::Float, "9.5", "how fast things fall", 0.0,
+                                         100.0, {}, true, false};
+        static constexpr std::array<std::string_view, 3> modes{"easy", "normal", "hard"};
+        const std::array<ackee::CvarDef, 4> defs{
+            gravity_def,
+            ackee::CvarDef{"probe.god", ackee::CvarKind::Bool, "false", "nothing hurts", 0.0, 0.0, {}, false, true},
+            ackee::CvarDef{"probe.mode", ackee::CvarKind::Choice, "normal", "how hard", 0.0, 0.0, modes, true, false},
+            ackee::CvarDef{"probe.lives", ackee::CvarKind::Int, "3", "lives at the start", 1.0, 9.0, {}, false, false},
+        };
+        registered = 0;
+        for (const ackee::CvarDef& def : defs) {
+            if (register_cvar(def)) {
+                ++registered;
+            }
+        }
+        bad_default =
+            !register_cvar(ackee::CvarDef{"probe.bad", ackee::CvarKind::Int, "12", "", 1.0, 9.0, {}, false, false});
+        same_again = register_cvar(gravity_def);
+        ackee::CvarDef other = gravity_def;
+        other.default_value = "1";
+        other_def = !register_cvar(other);
+        gravity = cvar_number("probe.gravity").value_or(-1.0);
+        god = cvar_bool("probe.god");
+        mode = cvar_text("probe.mode");
+        lives_text = cvar_text("probe.lives");
+        unknown = !cvar_number("probe.none") && cvar_text("probe.none").empty();
+        const std::uint64_t before = cvar_generation();
+        set_ok = set_cvar("probe.lives", "5");
+        set_refused = !set_cvar("probe.lives", "12");
+        lives_after = cvar_number("probe.lives").value_or(-1.0);
+        generation_moved = cvar_generation() > before;
+        command_ok = register_console_command("probe.give", "<item> [count]", "gives the player something", true);
+        built_in_refused = !register_console_command("help", "", "");
+        variable_refused = !register_console_command("probe.gravity", "", "");
+        none_waiting = !take_console_command("probe.give");
+        console_print("probe ready");
+    }
+
+    void listen() {
+        const std::string given = take_console_command("probe.give").value_or("");
+        first = given;
+        const auto second = take_console_command("probe.give");
+        second_length = second ? static_cast<std::int32_t>(second->size()) : -1;
+        third_none = !take_console_command("probe.give");
+        mode_now = cvar_text("probe.mode");
+        god_now = cvar_bool("probe.god");
+        console_print("gave " + given);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(configure), ACKEE_FUNCTION(listen))
+};
+ACKEE_REGISTER(CppOperator);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

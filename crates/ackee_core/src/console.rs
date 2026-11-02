@@ -345,14 +345,31 @@ impl Console {
         std::mem::take(&mut self.deferred)
     }
 
-    /// The lines run, to replay.
+    /// The lines run, to replay. What was [`printed`](Console::print) is not in it: what printed
+    /// it prints it again in a replay.
     pub fn recording(&self) -> Recording {
         Recording {
             lines: self
                 .history
                 .iter()
+                .filter(|line| !line.input.is_empty())
                 .map(|line| (line.frame, line.input.clone()))
                 .collect(),
+        }
+    }
+
+    /// Prints a line no command asked for (a gameplay module's, ABI 1.51): it is kept in the
+    /// history on the frame it was printed, with no input.
+    pub fn print(&mut self, line: impl Into<String>) {
+        self.history.push(Line {
+            frame: self.frame,
+            input: String::new(),
+            output: vec![line.into()],
+            ok: true,
+        });
+        if self.history.len() > self.history_limit {
+            let excess = self.history.len() - self.history_limit;
+            self.history.drain(..excess);
         }
     }
 
@@ -361,7 +378,8 @@ impl Console {
         self.history
             .iter()
             .flat_map(|line| {
-                std::iter::once(format!("> {}", line.input)).chain(line.output.clone())
+                let input = (!line.input.is_empty()).then(|| format!("> {}", line.input));
+                input.into_iter().chain(line.output.clone())
             })
             .collect()
     }
@@ -539,12 +557,10 @@ impl Console {
                 let lines: Vec<String> = self
                     .history
                     .iter()
-                    .rev()
-                    .take(20)
-                    .rev()
+                    .filter(|line| !line.input.is_empty())
                     .map(|line| format!("{:>6}  {}", line.frame, line.input))
                     .collect();
-                out.extend(lines);
+                out.extend(lines[lines.len().saturating_sub(20)..].iter().cloned());
                 Ok(())
             }
             _ => {

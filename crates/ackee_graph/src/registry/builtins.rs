@@ -301,6 +301,10 @@ pub(super) fn parametric_defaults() -> Vec<(&'static str, BTreeMap<String, Prope
             with(&[("action", PropertyLiteral::Text("Jump".into()))]),
         ),
         (
+            "event.ConsoleCommand",
+            with(&[("command", PropertyLiteral::Text("give".into()))]),
+        ),
+        (
             "event.Custom",
             with(&[("name", PropertyLiteral::Text("CustomEvent".into()))]),
         ),
@@ -809,6 +813,34 @@ pub(super) fn event(
                 NodeKind::Entry,
                 vec![PinDef::exec_out("then")],
                 NodeOp::Event(op),
+            ))
+        }
+        "ConsoleCommand" => {
+            let command = setting(
+                settings,
+                "command",
+                &TypeDesc::String,
+                String::new(),
+                |v| match v {
+                    PropertyValue::String(s) => Some(s),
+                    _ => None,
+                },
+            )?;
+            if command.is_empty() || command.chars().any(char::is_whitespace) {
+                return Err(invalid(
+                    "the setting `command` must name a console command: one word",
+                ));
+            }
+            Ok(def(
+                &key,
+                &format!("On Console Command ({command})"),
+                "Events|Console",
+                NodeKind::Entry,
+                vec![
+                    PinDef::exec_out("then"),
+                    PinDef::output("Args", TypeDesc::String),
+                ],
+                NodeOp::Event(EventOp::ConsoleCommand(command)),
             ))
         }
         "Custom" => {

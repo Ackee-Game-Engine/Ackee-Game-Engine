@@ -398,6 +398,39 @@
 // How many filters an [`AckeeLobbyQuery`] holds.
 #define ACKEE_LOBBY_FILTERS_MAX 8
 
+// The first minor version with gameplay's console variables ([`AckeeApi::cvar_register`],
+// [`AckeeApi::cvar_get_bool`], [`AckeeApi::cvar_get_number`], [`AckeeApi::cvar_get_text`],
+// [`AckeeApi::cvar_set`], [`AckeeApi::cvar_generation`]) and console commands
+// ([`AckeeApi::console_command_register`], [`AckeeApi::console_command_next`],
+// [`AckeeApi::console_print`]) (Phases 85b and 85c).
+#define ACKEE_INSTRUMENTS_MINOR 51
+
+// [`AckeeCvarDesc::kind`]: `true` or `false` (`on`/`off`, `1`/`0`, `yes`/`no` are read too).
+#define ACKEE_CVAR_BOOL 0
+
+// `auto`, `on` or `off`.
+#define ACKEE_CVAR_SWITCH 1
+
+// A whole number in `min..=max`.
+#define ACKEE_CVAR_INT 2
+
+// A number in `min..=max`.
+#define ACKEE_CVAR_FLOAT 3
+
+// Any text.
+#define ACKEE_CVAR_TEXT 4
+
+// One of the `|`-separated words of the call's `choices`.
+#define ACKEE_CVAR_CHOICE 5
+
+// [`AckeeCvarDesc::flags`]: a shipped game honours it too (without, a development variable,
+// which a shipping build refuses from every source).
+#define ACKEE_CVAR_SHIPPING (1 << 0)
+
+// A cheat: the console refuses it in a networked session unless the host allows cheats
+// (`net.allow_cheats`). Also a flag of [`AckeeApi::console_command_register`].
+#define ACKEE_CVAR_CHEAT (1 << 1)
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -1890,6 +1923,19 @@ typedef struct {
     int32_t distance;
     uint32_t max_results;
 } AckeeLobbyQuery;
+
+// What kind of console variable [`AckeeApi::cvar_register`] registers (ABI 1.51): a
+// versioned struct, so set `struct_size` to `sizeof(AckeeCvarDesc)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_CVAR_BOOL` .. `ACKEE_CVAR_CHOICE`.
+    uint32_t kind;
+    // An int's or float's range, inclusive; `min == max` for none.
+    double min;
+    double max;
+    // `ACKEE_CVAR_SHIPPING`, `ACKEE_CVAR_CHEAT`.
+    uint32_t flags;
+} AckeeCvarDesc;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -4196,6 +4242,52 @@ typedef struct {
     // server, no connect token, ...), written as [`AckeeApi::input_text`] writes; 0 when it
     // was not refused. A new connection forgets it.
     size_t (*net_refusal)(void *host, char *out, size_t capacity);
+    // Registers a console variable `name` (`category.name`, one word) of `desc`'s kind
+    // (`ACKEE_CVAR_*`), defaulting to `default_value` (text the kind reads), with a help line
+    // and, for a choice, its `|`-separated `choices`. An int or float takes `desc`'s range
+    // (`min == max` for none). Values a profile or the command line gave the name before it
+    // was registered apply now. Registering the same definition again is `ACKEE_OK` (a module
+    // reloaded); `ACKEE_ERROR` for a bad name, kind, range or default, a definition other than
+    // the one the name has, and a null `desc`. Refused in a parallel tick.
+    AckeeStatus (*cvar_register)(void *host,
+                                 AckeeStr name,
+                                 AckeeStr default_value,
+                                 AckeeStr help,
+                                 AckeeStr choices,
+                                 const AckeeCvarDesc *desc);
+    // A flag's value (a switch: `false` only when `off`); false for any other kind and a name
+    // nothing registered.
+    bool (*cvar_get_bool)(void *host, AckeeStr name);
+    // An int's or a float's value (a flag 1 or 0); NaN for any other kind and a name nothing
+    // registered.
+    double (*cvar_get_number)(void *host, AckeeStr name);
+    // Any variable's value as the console shows it (`true`, `auto`, `3`, `0.5`, the text),
+    // written as [`AckeeApi::input_text`] writes; 0 for a name nothing registered.
+    size_t (*cvar_get_text)(void *host, AckeeStr name, char *out, size_t capacity);
+    // Sets a variable as the console does (the highest source), from text its kind reads.
+    // `ACKEE_ERROR` for a name nothing registered, a value out of its kind or range, and a
+    // development variable in a shipping build. Gameplay is not refused cheats. Refused in a
+    // parallel tick.
+    AckeeStatus (*cvar_set)(void *host, AckeeStr name, AckeeStr value);
+    // Goes up whenever any console variable may have changed, from any source: read it each
+    // tick and look again only when it moved.
+    uint64_t (*cvar_generation)(void *host);
+    // Registers a console command (one word, not a built-in's or a variable's name), with its
+    // arguments for help (`<item> [count]`), a help line and `ACKEE_CVAR_CHEAT` for a cheat. A
+    // command of the same name is replaced (a module reloaded). Lines typed for it wait for
+    // [`AckeeApi::console_command_next`]. Refused in a parallel tick.
+    AckeeStatus (*console_command_register)(void *host,
+                                            AckeeStr name,
+                                            AckeeStr usage,
+                                            AckeeStr help,
+                                            uint32_t flags);
+    // The arguments of the oldest line typed for command `name` that gameplay has not taken
+    // (the words after the name, one space apart), written into `args_out` and taken; returns
+    // their length, or -1 when none waits. When they do not fit `capacity` nothing is taken
+    // or written and the length is returned: call again with room. Refused in a parallel tick.
+    int64_t (*console_command_next)(void *host, AckeeStr name, char *args_out, size_t capacity);
+    // Prints a line in the console (and the log). Refused in a parallel tick.
+    void (*console_print)(void *host, AckeeStr line);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

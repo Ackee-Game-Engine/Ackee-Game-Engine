@@ -1359,3 +1359,313 @@ fn online_nodes_do_what_the_sdks_calls_do() {
         }
     }
 }
+
+/// ABI 1.51 instruments: the console nodes register and read the probes' variables and command
+/// as `probe_rust.Operator` does, take the lines the console ran, and an "On Console Command"
+/// event fires on the tick after a line is typed, with its arguments.
+#[test]
+fn instrument_nodes_do_what_the_sdks_calls_do() {
+    let register = |name: &str, kind: u32, default: &str, min: f64, max: f64, extra: &str| {
+        format!(
+            r#""name": "{name}", "kind": {kind}, "default_value": "{default}", "min": {min:?}, "max": {max:?}{extra}"#
+        )
+    };
+    let gravity = register(
+        "probe.gravity",
+        3,
+        "9.5",
+        0.0,
+        100.0,
+        r#", "help": "how fast things fall", "shipping": true"#,
+    );
+    let regs = [
+        gravity.clone(),
+        register(
+            "probe.god",
+            0,
+            "false",
+            0.0,
+            0.0,
+            r#", "help": "nothing hurts", "cheat": true"#,
+        ),
+        register(
+            "probe.mode",
+            5,
+            "normal",
+            0.0,
+            0.0,
+            r#", "help": "how hard", "choices": "easy|normal|hard", "shipping": true"#,
+        ),
+        register(
+            "probe.lives",
+            2,
+            "3",
+            1.0,
+            9.0,
+            r#", "help": "lives at the start""#,
+        ),
+        register("probe.bad", 2, "12", 1.0, 9.0, ""),
+        gravity.clone(),
+        gravity.replace(r#""default_value": "9.5""#, r#""default_value": "1""#),
+    ];
+    let vars = [
+        "reg_gravity",
+        "reg_god",
+        "reg_mode",
+        "reg_lives",
+        "reg_bad",
+        "same_again",
+        "other_def",
+    ];
+    let mut configure: Vec<Step<'_>> = regs
+        .iter()
+        .zip(vars)
+        .map(|(pins, var)| {
+            Step::CallKeep(
+                "native.register_console_variable",
+                pins.as_str(),
+                "Result",
+                var,
+            )
+        })
+        .collect();
+    configure.extend([
+        Step::Read(
+            "native.console_variable",
+            r#""name": "probe.gravity""#,
+            "number",
+            "gravity",
+        ),
+        Step::Read(
+            "native.console_variable",
+            r#""name": "probe.god""#,
+            "on",
+            "god",
+        ),
+        Step::Read(
+            "native.console_variable",
+            r#""name": "probe.mode""#,
+            "text",
+            "mode",
+        ),
+        Step::Read(
+            "native.console_variable",
+            r#""name": "probe.lives""#,
+            "text",
+            "lives_text",
+        ),
+        Step::Read(
+            "native.console_variable",
+            r#""name": "probe.none""#,
+            "found",
+            "none_found",
+        ),
+        Step::Read(
+            "native.console_variables_generation",
+            "",
+            "Result",
+            "before",
+        ),
+        Step::CallKeep(
+            "native.set_console_variable",
+            r#""name": "probe.lives", "value": "5""#,
+            "Result",
+            "set_ok",
+        ),
+        Step::CallKeep(
+            "native.set_console_variable",
+            r#""name": "probe.lives", "value": "12""#,
+            "Result",
+            "set_refused",
+        ),
+        Step::Read(
+            "native.console_variable",
+            r#""name": "probe.lives""#,
+            "number",
+            "lives_after",
+        ),
+        Step::Read(
+            "native.console_variables_generation",
+            "",
+            "Result",
+            "after",
+        ),
+        Step::CallKeep(
+            "native.register_console_command",
+            r#""name": "probe.give", "usage": "<item> [count]", "help": "gives the player something", "cheat": true"#,
+            "Result",
+            "command_ok",
+        ),
+        Step::CallKeep(
+            "native.register_console_command",
+            r#""name": "help""#,
+            "Result",
+            "built_in",
+        ),
+        Step::CallKeep(
+            "native.take_console_command",
+            r#""name": "probe.give""#,
+            "found",
+            "waiting",
+        ),
+        Step::Call("native.console_print", r#""line": "probe ready""#),
+    ]);
+    let mut variables: Vec<(&str, &str)> = vars.iter().map(|v| (*v, "bool")).collect();
+    variables.extend([
+        ("gravity", "f64"),
+        ("god", "bool"),
+        ("mode", "string"),
+        ("lives_text", "string"),
+        ("none_found", "bool"),
+        ("before", "u64"),
+        ("set_ok", "bool"),
+        ("set_refused", "bool"),
+        ("lives_after", "f64"),
+        ("after", "u64"),
+        ("command_ok", "bool"),
+        ("built_in", "bool"),
+        ("waiting", "bool"),
+    ]);
+    let configure = probe_graph(&variables, &configure);
+    let listen = probe_graph(
+        &[
+            ("first", "string"),
+            ("second", "string"),
+            ("third", "bool"),
+            ("mode_now", "string"),
+            ("god_now", "bool"),
+            ("heard", "string"),
+        ],
+        &[
+            Step::CallKeep(
+                "native.take_console_command",
+                r#""name": "probe.give""#,
+                "args",
+                "first",
+            ),
+            Step::CallKeep(
+                "native.take_console_command",
+                r#""name": "probe.give""#,
+                "args",
+                "second",
+            ),
+            Step::CallKeep(
+                "native.take_console_command",
+                r#""name": "probe.give""#,
+                "found",
+                "third",
+            ),
+            Step::Read(
+                "native.console_variable",
+                r#""name": "probe.mode""#,
+                "text",
+                "mode_now",
+            ),
+            Step::Read(
+                "native.console_variable",
+                r#""name": "probe.god""#,
+                "on",
+                "god_now",
+            ),
+            Step::Call("native.console_print", r#""line": "gave sword 3""#),
+        ],
+    )
+    // The event: a line typed for `probe.give` keeps its arguments in `heard`.
+    .replace(
+        "    functions: [",
+        r#"    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.ConsoleCommand", settings: {"command": "probe.give"}),
+                (id: 2, key: "self.set.heard"),
+            ],
+            links: [
+                (from: (1, "then"), to: (2, "exec")),
+                (from: (1, "Args"), to: (2, "Value")),
+            ],
+        ),
+    ],
+    functions: ["#,
+    );
+    let _lock = common::instruments_lock();
+    let (mut world, mut host) = setup(
+        "instruments",
+        &[("Operator", configure), ("Listener", listen)],
+    );
+    let entity = common::instruments_world(&mut world);
+    let ty = "probes.Operator";
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    use PropertyValue::{Bool, F64, String, U64};
+    for name in [
+        "reg_gravity",
+        "reg_god",
+        "reg_mode",
+        "reg_lives",
+        "same_again",
+    ] {
+        assert_eq!(var(&host, &world, entity, ty, name), Bool(true), "{name}");
+    }
+    for name in [
+        "reg_bad",
+        "other_def",
+        "set_refused",
+        "built_in",
+        "waiting",
+        "none_found",
+    ] {
+        assert_eq!(var(&host, &world, entity, ty, name), Bool(false), "{name}");
+    }
+    let (U64(before), U64(after)) = (
+        var(&host, &world, entity, ty, "before"),
+        var(&host, &world, entity, ty, "after"),
+    ) else {
+        panic!("the generations are u64");
+    };
+    assert!(after > before, "the generation moved");
+    // The probes' answers, where the graph asked the same.
+    for (name, value) in common::configure_answers() {
+        if [
+            "gravity",
+            "god",
+            "mode",
+            "lives_text",
+            "set_ok",
+            "lives_after",
+            "command_ok",
+        ]
+        .contains(&name)
+        {
+            assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+        }
+    }
+    assert_eq!(var(&host, &world, entity, ty, "gravity"), F64(9.5));
+
+    common::type_console_lines(&mut world);
+    let ty = "probes.Listener";
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    assert_eq!(
+        var(&host, &world, entity, ty, "second"),
+        String(common::LONG_ARGS.into())
+    );
+    assert_eq!(var(&host, &world, entity, ty, "third"), Bool(false));
+    for (name, value) in common::listen_answers() {
+        if ["first", "mode_now", "god_now"].contains(&name) {
+            assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+        }
+    }
+    // A line typed now fires the event on the next tick, once.
+    assert_eq!(
+        var(&host, &world, entity, ty, "heard"),
+        String(std::string::String::new())
+    );
+    ackee_engine::dev_console::run_line(&mut world, "probe.give shield 2").unwrap();
+    host.update(&mut world, 1.0 / 60.0);
+    assert_eq!(
+        var(&host, &world, entity, ty, "heard"),
+        String("shield 2".into())
+    );
+    common::check_console_printed(&mut world);
+}

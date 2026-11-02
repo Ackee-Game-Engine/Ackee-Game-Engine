@@ -925,6 +925,35 @@ struct LobbyListing {
     }
 };
 
+/// What a console variable of the game's own holds (ABI 1.51).
+enum class CvarKind : std::uint32_t {
+    Bool = ACKEE_CVAR_BOOL,
+    Switch = ACKEE_CVAR_SWITCH,
+    Int = ACKEE_CVAR_INT,
+    Float = ACKEE_CVAR_FLOAT,
+    Text = ACKEE_CVAR_TEXT,
+    Choice = ACKEE_CVAR_CHOICE,
+};
+
+/// A console variable of the game's own, for `Component::register_cvar` (ABI 1.51).
+struct CvarDef {
+    /// `category.name`, one word: `game.gravity`.
+    std::string_view name;
+    CvarKind kind = CvarKind::Bool;
+    /// The default, as the console would type it: `9.8`, `true`, `normal`.
+    std::string_view default_value;
+    std::string_view help;
+    /// An int's or a float's range, inclusive; equal for any.
+    double min = 0.0;
+    double max = 0.0;
+    /// A choice's words.
+    std::span<const std::string_view> choices = {};
+    /// Honoured by a shipped game too; otherwise a development variable.
+    bool shipping = false;
+    /// Refused by the console in a networked session unless the host allows cheats.
+    bool cheat = false;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -3084,6 +3113,118 @@ protected:
             return std::nullopt;
         }
         return why;
+    }
+
+    // ----- ABI 1.51: instruments --------------------------------------------------------------
+    //
+    // Console variables and commands of the game's own (Phases 85b and 85c), in the engine's one
+    // registry beside `r.*` and `net.*`: the console, `--cvar`, profiles and MCP set them. On an
+    // older host nothing registers, every variable reads as unknown and no line waits, as the
+    // Rust SDK.
+
+    /// Whether the host has ABI 1.51's console variable and command calls.
+    [[nodiscard]] bool has_instruments() const { return api().abi_minor >= ACKEE_INSTRUMENTS_MINOR; }
+    /// Registers a console variable; values a profile or the command line gave its name before
+    /// apply now. False for a bad name, range or default, and a name another definition has.
+    bool register_cvar(const CvarDef& def) {
+        if (!has_instruments()) {
+            return false;
+        }
+        std::string choices;
+        for (std::string_view word : def.choices) {
+            if (!choices.empty()) {
+                choices += '|';
+            }
+            choices += word;
+        }
+        AckeeCvarDesc desc{};
+        desc.struct_size = sizeof(AckeeCvarDesc);
+        desc.kind = static_cast<std::uint32_t>(def.kind);
+        desc.min = def.min;
+        desc.max = def.max;
+        desc.flags = (def.shipping ? ACKEE_CVAR_SHIPPING : 0u) | (def.cheat ? ACKEE_CVAR_CHEAT : 0u);
+        return api().cvar_register(context().host, AckeeStr{def.name.data(), def.name.size()},
+                                   AckeeStr{def.default_value.data(), def.default_value.size()},
+                                   AckeeStr{def.help.data(), def.help.size()},
+                                   AckeeStr{choices.data(), choices.size()}, &desc) == ACKEE_OK;
+    }
+    /// A flag's value (a switch is false only when `off`); false for any other variable and a
+    /// name nothing registered.
+    [[nodiscard]] bool cvar_bool(std::string_view name) const {
+        return has_instruments() && api().cvar_get_bool(context().host, AckeeStr{name.data(), name.size()});
+    }
+    /// An int's or a float's value (a flag 1 or 0); empty for any other variable and a name
+    /// nothing registered.
+    [[nodiscard]] std::optional<double> cvar_number(std::string_view name) const {
+        if (!has_instruments()) {
+            return std::nullopt;
+        }
+        const double value = api().cvar_get_number(context().host, AckeeStr{name.data(), name.size()});
+        if (value != value) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Any variable's value as the console shows it; empty for a name nothing registered.
+    [[nodiscard]] std::string cvar_text(std::string_view name) const {
+        if (!has_instruments()) {
+            return {};
+        }
+        const AckeeStr raw{name.data(), name.size()};
+        std::string text(64, '\0');
+        std::size_t length = api().cvar_get_text(context().host, raw, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().cvar_get_text(context().host, raw, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Sets a variable as the console does, from text its kind reads. False for a name nothing
+    /// registered, a value it does not take and a development variable in a shipping build.
+    bool set_cvar(std::string_view name, std::string_view value) {
+        return has_instruments() && api().cvar_set(context().host, AckeeStr{name.data(), name.size()},
+                                                   AckeeStr{value.data(), value.size()}) == ACKEE_OK;
+    }
+    /// Goes up whenever any console variable may have changed; 0 on an older host.
+    [[nodiscard]] std::uint64_t cvar_generation() const {
+        return has_instruments() ? api().cvar_generation(context().host) : 0;
+    }
+    /// Registers (or replaces) a console command; `usage` names its arguments for help. False
+    /// for a name that is not one word, a built-in's or a variable's.
+    bool register_console_command(std::string_view name, std::string_view usage, std::string_view help,
+                                  bool cheat = false) {
+        return has_instruments() &&
+               api().console_command_register(context().host, AckeeStr{name.data(), name.size()},
+                                              AckeeStr{usage.data(), usage.size()},
+                                              AckeeStr{help.data(), help.size()},
+                                              cheat ? ACKEE_CVAR_CHEAT : 0u) == ACKEE_OK;
+    }
+    /// Takes the oldest line typed for the command `name`: its arguments (the words after the
+    /// name, one space apart), or empty when none waits.
+    std::optional<std::string> take_console_command(std::string_view name) {
+        if (!has_instruments()) {
+            return std::nullopt;
+        }
+        const AckeeStr raw{name.data(), name.size()};
+        std::string args(64, '\0');
+        std::int64_t length = api().console_command_next(context().host, raw, args.data(), args.size());
+        if (length > static_cast<std::int64_t>(args.size())) {
+            // Not taken when it did not fit: again with room.
+            args.resize(static_cast<std::size_t>(length));
+            length = api().console_command_next(context().host, raw, args.data(), args.size());
+        }
+        if (length < 0) {
+            return std::nullopt;
+        }
+        args.resize(std::min(static_cast<std::size_t>(length), args.size()));
+        return args;
+    }
+    /// Prints a line in the console and the log.
+    void console_print(std::string_view line) {
+        if (has_instruments()) {
+            api().console_print(context().host, AckeeStr{line.data(), line.size()});
+        }
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

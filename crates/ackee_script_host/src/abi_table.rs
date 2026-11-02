@@ -837,4 +837,16 @@ ackee_abi_core::abi_table! {
     lobby_search_data(index: u32, key: Str, out: TextOut) -> usize = 0;
         host => crate::api_online::lobby_search_data;
     net_refusal(out: TextOut) -> usize = 0; host => crate::api_online::net_refusal;
+    cvar_register(name: AbiStr, default_value: AbiStr, help: AbiStr, choices: AbiStr, desc: SizedIn<AckeeCvarDesc>) -> AckeeStatus = ACKEE_ERROR;
+        host => crate::api_instruments::cvar_register;
+    cvar_get_bool(name: AbiStr) -> bool = false; parallel => crate::api_instruments::cvar_get_bool;
+    cvar_get_number(name: AbiStr) -> f64 = f64::NAN; parallel => crate::api_instruments::cvar_get_number;
+    cvar_get_text(name: AbiStr, out: TextOut) -> usize = 0; parallel => crate::api_instruments::cvar_get_text;
+    cvar_set(name: AbiStr, value: AbiStr) -> AckeeStatus = ACKEE_ERROR; host => crate::api_instruments::cvar_set;
+    cvar_generation() -> u64 = 0; parallel => crate::api_instruments::cvar_generation;
+    console_command_register(name: AbiStr, usage: AbiStr, help: AbiStr, flags: u32) -> AckeeStatus = ACKEE_ERROR;
+        host => crate::api_instruments::console_command_register;
+    console_command_next(name: AbiStr, args_out: TextOut) -> i64 = -1;
+        host => crate::api_instruments::console_command_next;
+    console_print(line: AbiStr); host => crate::api_instruments::console_print;
 }

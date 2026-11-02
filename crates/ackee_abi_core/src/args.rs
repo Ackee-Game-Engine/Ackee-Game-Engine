@@ -801,3 +801,9 @@ unsafe impl TextFields for AckeeLobbyQuery {
         })
     }
 }
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size (ABI 1.51).
+unsafe impl Versioned for ackee_script_api::AckeeCvarDesc {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}

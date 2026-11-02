@@ -78,6 +78,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(fx_channels());
     natives.extend(text_extras());
     natives.extend(online());
+    natives.extend(instruments());
     natives
 }
 
@@ -838,5 +839,194 @@ fn online() -> Vec<Native> {
             },
         )
         .at("Networking", &["net_refusal"]),
+    ]
+}
+
+// ----- Instruments (Phases 85b and 85c) -----------------------------------------------------------
+
+fn instruments() -> Vec<Native> {
+    vec![
+        context(
+            "register_console_variable",
+            IMPURE,
+            &[
+                ("name", TypeDesc::String),
+                ("kind", TypeDesc::U32),
+                ("default_value", TypeDesc::String),
+                ("help", TypeDesc::String),
+                ("choices", TypeDesc::String),
+                ("min", TypeDesc::F64),
+                ("max", TypeDesc::F64),
+                ("shipping", TypeDesc::Bool),
+                ("cheat", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let flags = if boolean(&args[7]) {
+                    ACKEE_CVAR_SHIPPING
+                } else {
+                    0
+                } | if boolean(&args[8]) {
+                    ACKEE_CVAR_CHEAT
+                } else {
+                    0
+                };
+                let desc = AckeeCvarDesc {
+                    struct_size: size_of::<AckeeCvarDesc>() as u32,
+                    kind: unsigned(&args[1]),
+                    min: number(&args[5]),
+                    max: number(&args[6]),
+                    flags,
+                };
+                let status = self::host(host, ACKEE_ERROR, |state, world| {
+                    crate::api_instruments::cvar_register(
+                        state,
+                        world,
+                        text(&args[0]),
+                        text(&args[2]),
+                        text(&args[3]),
+                        text(&args[4]),
+                        desc,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Debug|Console", &["cvar_register"]),
+        context(
+            "console_variable",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "console_variable",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("on", TypeDesc::Bool),
+                    ("number", TypeDesc::F64),
+                    ("text", TypeDesc::String),
+                ],
+            )),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let on = parallel(host, false, |state, world| {
+                    crate::api_instruments::cvar_get_bool(state, world, name)
+                });
+                let number = parallel(host, f64::NAN, |state, world| {
+                    crate::api_instruments::cvar_get_number(state, world, name)
+                });
+                let value = read_text(|out| {
+                    parallel(host, 0, |state, world| {
+                        crate::api_instruments::cvar_get_text(state, world, name, out)
+                    })
+                });
+                let found = crate::api_instruments::value(name).is_some();
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("on", PropertyValue::Bool(on)),
+                    ("number", PropertyValue::F64(number)),
+                    ("text", PropertyValue::String(value)),
+                ])))
+            },
+        )
+        .at(
+            "Debug|Console",
+            &["cvar_get_bool", "cvar_get_number", "cvar_get_text"],
+        ),
+        context(
+            "set_console_variable",
+            IMPURE,
+            &[("name", TypeDesc::String), ("value", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let status = self::host(host, ACKEE_ERROR, |state, world| {
+                    crate::api_instruments::cvar_set(state, world, text(&args[0]), text(&args[1]))
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Debug|Console", &["cvar_set"]),
+        context(
+            "console_variables_generation",
+            PURE,
+            &[],
+            Some(TypeDesc::U64),
+            |host, _, _| {
+                let generation = parallel(host, 0, |state, world| {
+                    crate::api_instruments::cvar_generation(state, world)
+                });
+                Ok(Some(PropertyValue::U64(generation)))
+            },
+        )
+        .at("Debug|Console", &["cvar_generation"]),
+        context(
+            "register_console_command",
+            IMPURE,
+            &[
+                ("name", TypeDesc::String),
+                ("usage", TypeDesc::String),
+                ("help", TypeDesc::String),
+                ("cheat", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let flags = if boolean(&args[3]) {
+                    ACKEE_CVAR_CHEAT
+                } else {
+                    0
+                };
+                let status = self::host(host, ACKEE_ERROR, |state, world| {
+                    crate::api_instruments::console_command_register(
+                        state,
+                        world,
+                        text(&args[0]),
+                        text(&args[1]),
+                        text(&args[2]),
+                        flags,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Debug|Console", &["console_command_register"]),
+        // The poll an "On Console Command" event makes each tick, for a graph that takes its
+        // lines when it chooses.
+        context(
+            "take_console_command",
+            IMPURE,
+            &[("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "take_console_command",
+                &[("found", TypeDesc::Bool), ("args", TypeDesc::String)],
+            )),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let mut found = false;
+                let taken = read_text(|out| {
+                    let length = self::host(host, -1, |state, world| {
+                        crate::api_instruments::console_command_next(state, world, name, out)
+                    });
+                    found = length >= 0;
+                    usize::try_from(length).unwrap_or(0)
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("args", PropertyValue::String(taken)),
+                ])))
+            },
+        )
+        .at("Debug|Console", &["console_command_next"]),
+        context(
+            "console_print",
+            IMPURE,
+            &[("line", TypeDesc::String)],
+            None,
+            |host, _, args| {
+                self::host(host, (), |state, world| {
+                    crate::api_instruments::console_print(state, world, text(&args[0]));
+                });
+                Ok(None)
+            },
+        )
+        .at("Debug|Console", &["console_print"]),
     ]
 }

@@ -758,3 +758,25 @@ fn a_seat_adopted_from_another_server_is_taken_with_the_old_ticket() {
     );
     assert!(new.away_clients().is_empty());
 }
+
+/// ABI 1.51: the welcome says whether the host allows cheats, as the host was set when the
+/// client joined; a client knows nothing before its welcome.
+#[test]
+fn the_welcome_says_whether_the_host_allows_cheats() {
+    let hub = LoopbackHub::new();
+    let mut server = server(&hub, NetConfig::default());
+    assert!(!server.allows_cheats());
+    let mut clients = vec![NetClient::new(hub.client(), SCHEMA)];
+    assert!(!clients[0].host_allows_cheats());
+    steps(&mut server, &mut clients, 3);
+    assert!(clients[0].is_joined());
+    assert!(!clients[0].host_allows_cheats());
+
+    server.set_allow_cheats(true);
+    clients.push(NetClient::new(hub.client(), SCHEMA));
+    steps(&mut server, &mut clients, 3);
+    assert!(clients[1].is_joined());
+    assert!(clients[1].host_allows_cheats());
+    // The first client keeps what it was told when it joined.
+    assert!(!clients[0].host_allows_cheats());
+}

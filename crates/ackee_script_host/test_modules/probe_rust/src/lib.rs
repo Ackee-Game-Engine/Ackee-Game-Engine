@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Operator,
         Ranker,
         Scribe,
         Sparker,
@@ -1191,6 +1192,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Operator,
         Ranker,
         Scribe,
         Sparker,
@@ -2886,6 +2888,160 @@ impl Ranker {
 }
 
 impl Behaviour for Ranker {}
+
+/// Every ABI 1.51 console call from gameplay code (Phases 85b and 85c): four variables
+/// registered (a float, a cheat flag, a choice, an int) and one with a default out of its range
+/// refused, the same definition again and another refused, values read and set (out of range
+/// refused, the generation moving), a cheat command registered (a built-in's and a variable's
+/// names refused), nothing waiting; then, after the console ran lines, the lines taken (one past
+/// the SDKs' first buffer), the values the console set, and lines printed. `CppOperator` in
+/// the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Operator {
+    #[property]
+    has: bool,
+    #[property]
+    registered: i32,
+    #[property]
+    bad_default: bool,
+    #[property]
+    same_again: bool,
+    #[property]
+    other_def: bool,
+    #[property]
+    gravity: f64,
+    #[property]
+    god: bool,
+    #[property]
+    mode: AString,
+    #[property]
+    lives_text: AString,
+    #[property]
+    unknown: bool,
+    #[property]
+    set_ok: bool,
+    #[property]
+    set_refused: bool,
+    #[property]
+    lives_after: f64,
+    #[property]
+    generation_moved: bool,
+    #[property]
+    command_ok: bool,
+    #[property]
+    built_in_refused: bool,
+    #[property]
+    variable_refused: bool,
+    #[property]
+    none_waiting: bool,
+    #[property]
+    first: AString,
+    #[property]
+    second_length: i32,
+    #[property]
+    third_none: bool,
+    #[property]
+    mode_now: AString,
+    #[property]
+    god_now: bool,
+}
+
+#[ackee::functions]
+impl Operator {
+    #[function]
+    fn configure(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{CvarDef, CvarKind};
+        self.has = ctx.has_instruments();
+        let gravity = CvarDef {
+            name: "probe.gravity",
+            kind: CvarKind::Float {
+                min: 0.0,
+                max: 100.0,
+            },
+            default: "9.5",
+            help: "how fast things fall",
+            shipping: true,
+            cheat: false,
+        };
+        let defs = [
+            gravity,
+            CvarDef {
+                name: "probe.god",
+                kind: CvarKind::Bool,
+                default: "false",
+                help: "nothing hurts",
+                shipping: false,
+                cheat: true,
+            },
+            CvarDef {
+                name: "probe.mode",
+                kind: CvarKind::Choice(&["easy", "normal", "hard"]),
+                default: "normal",
+                help: "how hard",
+                shipping: true,
+                cheat: false,
+            },
+            CvarDef {
+                name: "probe.lives",
+                kind: CvarKind::Int { min: 1, max: 9 },
+                default: "3",
+                help: "lives at the start",
+                shipping: false,
+                cheat: false,
+            },
+        ];
+        self.registered = defs.iter().filter(|def| ctx.register_cvar(def)).count() as i32;
+        self.bad_default = !ctx.register_cvar(&CvarDef {
+            name: "probe.bad",
+            kind: CvarKind::Int { min: 1, max: 9 },
+            default: "12",
+            help: "",
+            shipping: false,
+            cheat: false,
+        });
+        self.same_again = ctx.register_cvar(&gravity);
+        self.other_def = !ctx.register_cvar(&CvarDef {
+            default: "1",
+            ..gravity
+        });
+        self.gravity = ctx.cvar_number("probe.gravity").unwrap_or(-1.0);
+        self.god = ctx.cvar_bool("probe.god");
+        self.mode = AString::from(ctx.cvar_text("probe.mode").as_str());
+        self.lives_text = AString::from(ctx.cvar_text("probe.lives").as_str());
+        self.unknown =
+            ctx.cvar_number("probe.none").is_none() && ctx.cvar_text("probe.none").is_empty();
+        let before = ctx.cvar_generation();
+        self.set_ok = ctx.set_cvar("probe.lives", "5");
+        self.set_refused = !ctx.set_cvar("probe.lives", "12");
+        self.lives_after = ctx.cvar_number("probe.lives").unwrap_or(-1.0);
+        self.generation_moved = ctx.cvar_generation() > before;
+        self.command_ok = ctx.register_console_command(
+            "probe.give",
+            "<item> [count]",
+            "gives the player something",
+            true,
+        );
+        self.built_in_refused = !ctx.register_console_command("help", "", "", false);
+        self.variable_refused = !ctx.register_console_command("probe.gravity", "", "", false);
+        self.none_waiting = ctx.take_console_command("probe.give").is_none();
+        ctx.console_print("probe ready");
+    }
+
+    #[function]
+    fn listen(&mut self, ctx: &mut Context<'_>) {
+        let first = ctx.take_console_command("probe.give").unwrap_or_default();
+        self.first = AString::from(first.as_str());
+        self.second_length = ctx
+            .take_console_command("probe.give")
+            .map_or(-1, |args| args.len() as i32);
+        self.third_none = ctx.take_console_command("probe.give").is_none();
+        self.mode_now = AString::from(ctx.cvar_text("probe.mode").as_str());
+        self.god_now = ctx.cvar_bool("probe.god");
+        ctx.console_print(&format!("gave {first}"));
+    }
+}
+
+impl Behaviour for Operator {}
 
 // ----- end of the ABI 1.51 probes -----
 

@@ -353,6 +353,30 @@ pub const ACKEE_LOBBY_DISTANCE_FAR: i32 = 2;
 pub const ACKEE_LOBBY_DISTANCE_WORLDWIDE: i32 = 3;
 /// How many filters an [`AckeeLobbyQuery`] holds.
 pub const ACKEE_LOBBY_FILTERS_MAX: usize = 8;
+/// The first minor version with gameplay's console variables ([`AckeeApi::cvar_register`],
+/// [`AckeeApi::cvar_get_bool`], [`AckeeApi::cvar_get_number`], [`AckeeApi::cvar_get_text`],
+/// [`AckeeApi::cvar_set`], [`AckeeApi::cvar_generation`]) and console commands
+/// ([`AckeeApi::console_command_register`], [`AckeeApi::console_command_next`],
+/// [`AckeeApi::console_print`]) (Phases 85b and 85c).
+pub const ACKEE_INSTRUMENTS_MINOR: u32 = 51;
+/// [`AckeeCvarDesc::kind`]: `true` or `false` (`on`/`off`, `1`/`0`, `yes`/`no` are read too).
+pub const ACKEE_CVAR_BOOL: u32 = 0;
+/// `auto`, `on` or `off`.
+pub const ACKEE_CVAR_SWITCH: u32 = 1;
+/// A whole number in `min..=max`.
+pub const ACKEE_CVAR_INT: u32 = 2;
+/// A number in `min..=max`.
+pub const ACKEE_CVAR_FLOAT: u32 = 3;
+/// Any text.
+pub const ACKEE_CVAR_TEXT: u32 = 4;
+/// One of the `|`-separated words of the call's `choices`.
+pub const ACKEE_CVAR_CHOICE: u32 = 5;
+/// [`AckeeCvarDesc::flags`]: a shipped game honours it too (without, a development variable,
+/// which a shipping build refuses from every source).
+pub const ACKEE_CVAR_SHIPPING: u32 = 1 << 0;
+/// A cheat: the console refuses it in a networked session unless the host allows cheats
+/// (`net.allow_cheats`). Also a flag of [`AckeeApi::console_command_register`].
+pub const ACKEE_CVAR_CHEAT: u32 = 1 << 1;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -4699,6 +4723,85 @@ pub struct AckeeApi {
     /// was not refused. A new connection forgets it.
     pub net_refusal:
         unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+
+    // Instruments (Phases 85b and 85c, ADR 0106): gameplay's own console variables, in the
+    // process's one registry beside the engine's, and console commands. `ACKEE_INSTRUMENTS_MINOR`.
+    /// Registers a console variable `name` (`category.name`, one word) of `desc`'s kind
+    /// (`ACKEE_CVAR_*`), defaulting to `default_value` (text the kind reads), with a help line
+    /// and, for a choice, its `|`-separated `choices`. An int or float takes `desc`'s range
+    /// (`min == max` for none). Values a profile or the command line gave the name before it
+    /// was registered apply now. Registering the same definition again is `ACKEE_OK` (a module
+    /// reloaded); `ACKEE_ERROR` for a bad name, kind, range or default, a definition other than
+    /// the one the name has, and a null `desc`. Refused in a parallel tick.
+    pub cvar_register: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        default_value: AckeeStr,
+        help: AckeeStr,
+        choices: AckeeStr,
+        desc: *const AckeeCvarDesc,
+    ) -> AckeeStatus,
+    /// A flag's value (a switch: `false` only when `off`); false for any other kind and a name
+    /// nothing registered.
+    pub cvar_get_bool: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> bool,
+    /// An int's or a float's value (a flag 1 or 0); NaN for any other kind and a name nothing
+    /// registered.
+    pub cvar_get_number: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> f64,
+    /// Any variable's value as the console shows it (`true`, `auto`, `3`, `0.5`, the text),
+    /// written as [`AckeeApi::input_text`] writes; 0 for a name nothing registered.
+    pub cvar_get_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Sets a variable as the console does (the highest source), from text its kind reads.
+    /// `ACKEE_ERROR` for a name nothing registered, a value out of its kind or range, and a
+    /// development variable in a shipping build. Gameplay is not refused cheats. Refused in a
+    /// parallel tick.
+    pub cvar_set:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, value: AckeeStr) -> AckeeStatus,
+    /// Goes up whenever any console variable may have changed, from any source: read it each
+    /// tick and look again only when it moved.
+    pub cvar_generation: unsafe extern "C" fn(host: *mut c_void) -> u64,
+    /// Registers a console command (one word, not a built-in's or a variable's name), with its
+    /// arguments for help (`<item> [count]`), a help line and `ACKEE_CVAR_CHEAT` for a cheat. A
+    /// command of the same name is replaced (a module reloaded). Lines typed for it wait for
+    /// [`AckeeApi::console_command_next`]. Refused in a parallel tick.
+    pub console_command_register: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        usage: AckeeStr,
+        help: AckeeStr,
+        flags: u32,
+    ) -> AckeeStatus,
+    /// The arguments of the oldest line typed for command `name` that gameplay has not taken
+    /// (the words after the name, one space apart), written into `args_out` and taken; returns
+    /// their length, or -1 when none waits. When they do not fit `capacity` nothing is taken
+    /// or written and the length is returned: call again with room. Refused in a parallel tick.
+    pub console_command_next: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        args_out: *mut c_char,
+        capacity: usize,
+    ) -> i64,
+    /// Prints a line in the console (and the log). Refused in a parallel tick.
+    pub console_print: unsafe extern "C" fn(host: *mut c_void, line: AckeeStr),
+}
+
+/// What kind of console variable [`AckeeApi::cvar_register`] registers (ABI 1.51): a
+/// versioned struct, so set `struct_size` to `sizeof(AckeeCvarDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCvarDesc {
+    pub struct_size: u32,
+    /// `ACKEE_CVAR_BOOL` .. `ACKEE_CVAR_CHOICE`.
+    pub kind: u32,
+    /// An int's or float's range, inclusive; `min == max` for none.
+    pub min: f64,
+    pub max: f64,
+    /// `ACKEE_CVAR_SHIPPING`, `ACKEE_CVAR_CHEAT`.
+    pub flags: u32,
 }
 
 /// One condition of an [`AckeeLobbyQuery`] (ABI 1.51): the lobby's data under `key` compared
@@ -5486,7 +5589,11 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, input_composition) == ACKEE_API_1_50_SIZE + 17 * 8);
     // Online: after the text's six.
     assert!(std::mem::offset_of!(AckeeApi, leaderboard_request) == ACKEE_API_1_50_SIZE + 23 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 30 * 8);
+    // Instruments: after the online calls' seven.
+    assert!(std::mem::offset_of!(AckeeApi, cvar_register) == ACKEE_API_1_50_SIZE + 30 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 39 * 8);
+    assert!(size_of::<AckeeCvarDesc>() == 32);
+    assert!(std::mem::offset_of!(AckeeCvarDesc, flags) == 24);
     assert!(size_of::<AckeeLobbyFilter>() == 48);
     assert!(size_of::<AckeeLobbyQuery>() == 48 * ACKEE_LOBBY_FILTERS_MAX + 16);
     assert!(size_of::<AckeeTextStyle>() == 68);

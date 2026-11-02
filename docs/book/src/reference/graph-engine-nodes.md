@@ -283,6 +283,18 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.debug_sphere` | `center`: vec3, `radius`: f32, `color`: color, `on_top`: bool |  | `debug_line` |
 | `native.log` | `message`: string |  | `log` |
 
+## Debug / Console
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.console_print` | `line`: string |  | `console_print` |
+| `native.console_variable` (pure) | `name`: string | `found`: bool, `on`: bool, `number`: f64, `text`: string | `cvar_get_bool`, `cvar_get_number`, `cvar_get_text` |
+| `native.console_variables_generation` (pure) |  | `Result`: u64 | `cvar_generation` |
+| `native.register_console_command` | `name`: string, `usage`: string, `help`: string, `cheat`: bool | `Result`: bool | `console_command_register` |
+| `native.register_console_variable` | `name`: string, `kind`: u32, `default_value`: string, `help`: string, `choices`: string, `min`: f64, `max`: f64, `shipping`: bool, `cheat`: bool | `Result`: bool | `cvar_register` |
+| `native.set_console_variable` | `name`: string, `value`: string | `Result`: bool | `cvar_set` |
+| `native.take_console_command` | `name`: string | `found`: bool, `args`: string | `console_command_next` |
+
 ## Effects
 
 | Node | Inputs | Outputs | ABI calls |

@@ -66,6 +66,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Netter",
             "probe_rust.Notifier",
             "probe_rust.Observer",
+            "probe_rust.Operator",
             "probe_rust.OwnsTheFakedDlc",
             "probe_rust.Painter",
             "probe_rust.Parallel",
@@ -1292,6 +1293,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Netter",
             "probe_rust.Notifier",
             "probe_rust.Observer",
+            "probe_rust.Operator",
             "probe_rust.OwnsTheFakedDlc",
             "probe_rust.Painter",
             "probe_rust.Parallel",
@@ -2277,5 +2279,18 @@ fn online_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_online(&mut host, &mut world, "probe_rust.Ranker");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: console variables and commands from Rust gameplay code, through the engine's
+/// console. The C++ half is `cpp_instruments_from_gameplay_code`; both go through
+/// `common::check_instruments`.
+#[test]
+fn instruments_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_instruments(&mut host, &mut world, "probe_rust.Operator");
     host.unload_all(&mut world);
 }

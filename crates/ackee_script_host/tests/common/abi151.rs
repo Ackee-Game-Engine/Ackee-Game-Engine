@@ -805,3 +805,134 @@ pub fn check_online(host: &mut ScriptHost, world: &mut World, type_name: &str) {
     assert_answers(type_name, &got, &want);
     check_online_store(world);
 }
+
+// ----- Instruments (Phases 85b and 85c) -------------------------------------------------------
+
+/// The arguments of the second line typed for `probe.give`: past the SDKs' first 64-byte buffer.
+pub const LONG_ARGS: &str =
+    "a_very_long_item_name_that_does_not_fit_the_first_buffer_of_sixty_four_bytes x2";
+
+/// The probes' console variables, in the process's one registry.
+pub const PROBE_CVARS: [&str; 5] = [
+    "probe.gravity",
+    "probe.god",
+    "probe.mode",
+    "probe.lives",
+    "probe.bad",
+];
+
+/// Holds the checks that use the probes' console variables one at a time (the registry is the
+/// process's) and forgets the values an earlier check gave them.
+pub fn instruments_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for name in PROBE_CVARS {
+        let _ = ackee_core::cvar::reset(name, ackee_core::cvar::Source::Console);
+    }
+    guard
+}
+
+/// A world with the engine's console (as a development build's window has) and an entity for
+/// the probe.
+pub fn instruments_world(world: &mut World) -> Entity {
+    world.insert_resource(ackee_engine::dev_console::DevConsole::new(None));
+    world.spawn_bundle((Transform::default(),))
+}
+
+/// What `configure` answers.
+pub fn configure_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F64, I32, String};
+    vec![
+        ("has", Bool(true)),
+        ("registered", I32(4)),
+        ("bad_default", Bool(true)),
+        ("same_again", Bool(true)),
+        ("other_def", Bool(true)),
+        ("gravity", F64(9.5)),
+        ("god", Bool(false)),
+        ("mode", String("normal".into())),
+        ("lives_text", String("3".into())),
+        ("unknown", Bool(true)),
+        ("set_ok", Bool(true)),
+        ("set_refused", Bool(true)),
+        ("lives_after", F64(5.0)),
+        ("generation_moved", Bool(true)),
+        ("command_ok", Bool(true)),
+        ("built_in_refused", Bool(true)),
+        ("variable_refused", Bool(true)),
+        ("none_waiting", Bool(true)),
+    ]
+}
+
+/// Types the lines the player would between `configure` and `listen`: the module's cheat
+/// command twice (alone, cheats run), a choice and the cheat flag set from the console.
+pub fn type_console_lines(world: &mut World) {
+    use ackee_engine::dev_console::run_line;
+    let help = run_line(world, "help probe.give").unwrap();
+    assert_eq!(
+        help,
+        ["probe.give <item> [count] - gives the player something"]
+    );
+    assert_eq!(
+        run_line(world, "probe.give sword  3").unwrap(),
+        Vec::<std::string::String>::new()
+    );
+    assert!(
+        run_line(world, &format!("probe.give {LONG_ARGS}"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        run_line(world, "probe.mode hard").unwrap(),
+        ["probe.mode = hard (console)"]
+    );
+    assert_eq!(
+        run_line(world, "probe.god true").unwrap(),
+        ["probe.god = true (console)"]
+    );
+}
+
+/// What `listen` answers.
+pub fn listen_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, I32, String};
+    vec![
+        ("first", String("sword 3".into())),
+        ("second_length", I32(LONG_ARGS.len() as i32)),
+        ("third_none", Bool(true)),
+        ("mode_now", String("hard".into())),
+        ("god_now", Bool(true)),
+    ]
+}
+
+/// What the console shows once the frame's printed lines are in: the probe's two lines.
+pub fn check_console_printed(world: &mut World) {
+    ackee_engine::dev_console::run_line(world, "echo done").unwrap();
+    let console = world
+        .resource::<ackee_engine::dev_console::DevConsole>()
+        .unwrap();
+    let transcript = console.console.transcript();
+    for line in ["probe ready", "gave sword 3"] {
+        assert!(
+            transcript.iter().any(|shown| shown == line),
+            "no `{line}` in {transcript:?}"
+        );
+    }
+}
+
+/// `type_name`'s `configure` registers its variables and command, the console runs lines for
+/// them, and `listen` takes the lines and reads the values; both probes must answer the same.
+pub fn check_instruments(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let _lock = instruments_lock();
+    let entity = instruments_world(world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = configure_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "configure", &names);
+    assert_answers(type_name, &got, &want);
+    type_console_lines(world);
+    let want = listen_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "listen", &names);
+    assert_answers(type_name, &got, &want);
+    check_console_printed(world);
+}

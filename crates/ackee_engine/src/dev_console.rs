@@ -29,6 +29,7 @@ use ackee_ecs::World;
 use ackee_platform::{Input, KeyCode};
 use ackee_render::Renderer;
 use ackee_scene::ui::{TextAlign, UiCanvas};
+use ackee_script_host::ModuleConsole;
 
 /// The key that opens the console unless the project names another.
 pub const DEFAULT_KEY: KeyCode = KeyCode::Backquote;
@@ -57,6 +58,8 @@ pub struct DevConsole {
     stat_lines: Vec<String>,
     /// Where the session's recording is written at the end of the run (`--console-record`).
     pub record_to: Option<PathBuf>,
+    /// The [`ModuleConsole`] generation whose commands are registered (ABI 1.51).
+    module_generation: Option<u64>,
 }
 
 impl std::fmt::Debug for DevConsole {
@@ -90,6 +93,7 @@ impl DevConsole {
             stat_frames: 0,
             stat_lines: Vec::new(),
             record_to: None,
+            module_generation: None,
         }
     }
 
@@ -201,17 +205,70 @@ pub fn apply_trace_cvars() {
 }
 
 /// The session the console is in, for cheats: a host allows them when `net.allow_cheats` is on;
-/// a client is refused them, since the host's answer is not yet sent to clients.
+/// a client when the host's welcome said it does (ABI 1.51).
 pub fn session_of(world: &World) -> Session {
     if world.resource::<crate::netplay::ServerSession>().is_some() {
         Session::Host {
             allow_cheats: ackee_core::cvar::flag("net.allow_cheats"),
         }
-    } else if world.resource::<crate::netplay::ClientSession>().is_some() {
-        Session::Client { host_allows: false }
+    } else if let Some(client) = world.resource::<crate::netplay::ClientSession>() {
+        Session::Client {
+            host_allows: client.session.host_allows_cheats(),
+        }
     } else {
         Session::Alone
     }
+}
+
+/// Brings gameplay's console commands and printed lines (ABI 1.51, the world's
+/// [`ModuleConsole`]) into the console: each command is registered with a handler that queues
+/// its line's arguments for gameplay to take, again whenever gameplay registers another, and
+/// what gameplay printed is shown.
+pub fn sync_module_console(dev: &mut DevConsole, world: &mut World) {
+    let Some(module) = world.resource_mut::<ModuleConsole>() else {
+        return;
+    };
+    for line in module.take_printed() {
+        dev.console.print(line);
+    }
+    if dev.module_generation == Some(module.generation()) {
+        return;
+    }
+    dev.module_generation = Some(module.generation());
+    for command in module.commands() {
+        let queue = module.queue();
+        let name = command.name.clone();
+        let mut registered = Command::new(
+            command.name.clone(),
+            command.usage.clone(),
+            command.help.clone(),
+            move |_, args| {
+                ackee_script_host::push_command(&queue, &name, &args.join(" "));
+                Ok(())
+            },
+        );
+        if command.cheat {
+            registered = registered.cheat();
+        }
+        if let Err(error) = dev.console.register(registered) {
+            ackee_core::log::warn!(%error, "a gameplay console command was not registered");
+        }
+    }
+}
+
+/// Runs `line` in the world's console as if typed now, with gameplay's commands brought in
+/// first (tests, and tools that drive a running game): what it printed, or `None` without a
+/// console.
+pub fn run_line(world: &mut World, line: &str) -> Option<Vec<String>> {
+    let mut dev = world.remove_resource::<DevConsole>()?;
+    if let Some(time) = world.resource::<ackee_core::Time>() {
+        dev.console.set_frame(time.frame());
+    }
+    dev.console.set_session(session_of(world));
+    sync_module_console(&mut dev, world);
+    let out = dev.console.run(line);
+    world.insert_resource(dev);
+    Some(out)
 }
 
 /// Runs before input is read: opens and closes the console on its key, takes what is typed,
@@ -225,6 +282,7 @@ pub fn dev_console_input_system(world: &mut World) {
         .map_or(0, ackee_core::Time::frame);
     dev.console.set_frame(frame);
     dev.console.set_session(session_of(world));
+    sync_module_console(&mut dev, world);
     if let Some((recording, next)) = &mut dev.replay {
         while let Some((at, line)) = recording.lines.get(*next) {
             if *at > frame {
@@ -324,6 +382,8 @@ pub fn dev_console_draw_system(world: &mut World) {
     let Some(mut dev) = world.remove_resource::<DevConsole>() else {
         return;
     };
+    // What gameplay printed this frame shows on it.
+    sync_module_console(&mut dev, world);
     let stats = dev.console.stats().clone();
     // The profiler runs while a stat shows, and goes back to how it was after.
     match (stats.is_empty(), dev.profiler_was_on) {
@@ -676,6 +736,77 @@ mod tests {
         input.set_key(KeyCode::Escape, true);
         type_into(&mut dev, &mut input);
         assert!(!dev.open);
+    }
+
+    /// The arguments waiting for gameplay's command `name`.
+    fn waiting(world: &World, name: &str) -> Vec<String> {
+        let queue = world.resource::<ModuleConsole>().unwrap().queue();
+        let queue = queue.lock().unwrap();
+        queue
+            .get(name)
+            .map(|lines| lines.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// ABI 1.51: gameplay's commands are registered in the console, a line typed for one waits
+    /// for gameplay with its arguments, help shows them, a later command is registered too, and
+    /// what gameplay printed shows in the console but not in its recording.
+    #[test]
+    fn gameplay_commands_wait_for_gameplay_and_what_it_prints_shows() {
+        use ackee_script_host::ModuleCommand;
+        let command = |name: &str, cheat| ModuleCommand {
+            name: name.into(),
+            usage: "<item> [count]".into(),
+            help: "gives the player something".into(),
+            cheat,
+        };
+        let mut world = World::new();
+        let mut module = ModuleConsole::default();
+        assert!(module.register(command("give", true)));
+        assert!(
+            !module.register(command("help", false)),
+            "a built-in's name"
+        );
+        assert!(
+            !module.register(command("trace.dir", false)),
+            "a variable's name"
+        );
+        assert!(!module.register(command("two words", false)));
+        world.insert_resource(module);
+        assert_eq!(run_line(&mut world, "give sword 3"), None, "no console");
+        world.insert_resource(DevConsole::new(None));
+        // Alone, a cheat runs.
+        assert_eq!(
+            run_line(&mut world, "give \"long sword\"  3"),
+            Some(Vec::new())
+        );
+        assert_eq!(waiting(&world, "give"), ["long sword 3"]);
+        let help = run_line(&mut world, "help give").unwrap();
+        assert_eq!(help, ["give <item> [count] - gives the player something"]);
+
+        let mut module = world.remove_resource::<ModuleConsole>().unwrap();
+        assert!(module.register(command("wave", false)));
+        module.print("wave 3 begins");
+        world.insert_resource(module);
+        run_line(&mut world, "wave").unwrap();
+        assert_eq!(waiting(&world, "wave"), [""]);
+        let dev = world.resource::<DevConsole>().unwrap();
+        let transcript = dev.console.transcript();
+        assert!(
+            transcript.contains(&"wave 3 begins".to_owned()),
+            "{transcript:?}"
+        );
+        let recording = dev.console.recording();
+        let recorded: Vec<&str> = recording
+            .lines
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect();
+        assert_eq!(
+            recorded,
+            ["give \"long sword\"  3", "help give", "wave"],
+            "printed lines are not replayed"
+        );
     }
 
     #[test]

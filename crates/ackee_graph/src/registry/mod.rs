@@ -482,6 +482,9 @@ pub enum EventOp {
     },
     InputPressed(String),
     InputReleased(String),
+    /// A line was typed in the console for this gameplay command (ABI 1.51); its one output is
+    /// the line's arguments.
+    ConsoleCommand(String),
     /// A custom event of this graph, called with `self.call.<name>`.
     Custom(String),
     /// A new value of this replicated variable arrived (on clients).

@@ -75,6 +75,7 @@ mod far_field;
 mod full_body;
 mod functions;
 mod fx_channels;
+mod game_rules;
 mod gameplay;
 mod hierarchy;
 mod instruments;
@@ -134,6 +135,10 @@ pub use ease::Ease;
 pub use far_field::GridCell;
 pub use functions::OwnedValue;
 pub use fx_channels::ChannelStats;
+pub use game_rules::{
+    AbilityBlocked, AbilityCue, CameraBlend, CameraModifier, CameraShake, MatchPhase, MatchPlayer,
+    PersistValue, Record, RecordValue,
+};
 pub use gameplay::{InputBinding, SmartSlot, TableCell, Wheel};
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use instruments::{CvarDef, CvarKind};

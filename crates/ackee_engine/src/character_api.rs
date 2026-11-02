@@ -67,6 +67,8 @@ pub fn install(host: &mut ScriptHost) {
     crate::far_field_api::install(host);
     // And switching the running game's language (ABI 1.51).
     crate::strings::install_bridge(host);
+    // And the game rules: state graphs, ability cues, cameras, the match, records (ABI 1.51).
+    crate::game_rules_api::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

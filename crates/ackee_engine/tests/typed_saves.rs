@@ -277,3 +277,78 @@ fn a_record_goes_to_the_cloud_and_comes_back_on_another_machine() {
         (progress(), 2)
     );
 }
+
+/// ABI 1.51's `record_save` / `record_load` through the script bridge: a schema's record saved
+/// on the worker is waited for and read back typed, in the schema's order; an older record
+/// migrates; a record the schema refuses, a missing schema and a missing slot are refused.
+#[test]
+fn the_script_bridge_saves_and_loads_a_schemas_record() {
+    use ackee_engine::game_rules_api::EngineGameRules;
+    use ackee_script_host::{GameRulesApi, RecordValue};
+    let dir = assets("bridge");
+    std::fs::write(
+        dir.join("progress.schema.ron"),
+        r#"(kind: "progress", version: 2, fields: [
+            (name: "coins", type: Int), (name: "visited", type: TextList),
+            (name: "speed", type: Float), (name: "hard", type: Bool), (name: "hero", type: Text)],
+            migrations: [(from: 1, steps: [Rename(from: "gold", to: "coins"),
+                Add(field: "speed", value: 1.5), Add(field: "hard", value: false),
+                Add(field: "hero", value: "Ada")])])"#,
+    )
+    .unwrap();
+    let mut sim = game(&dir);
+    sim.step().unwrap();
+    let api = EngineGameRules;
+    let world = sim.world_mut();
+    let fields = vec![
+        ("hero".to_owned(), RecordValue::Text("Bo".into())),
+        ("hard".to_owned(), RecordValue::Bool(true)),
+        ("coins".to_owned(), RecordValue::Int(42)),
+        ("speed".to_owned(), RecordValue::Float(2.25)),
+        (
+            "visited".to_owned(),
+            RecordValue::TextList(vec!["docks".into(), "mill".into()]),
+        ),
+    ];
+    assert!(api.save_record(world, "progress.schema.ron", "slot1", &fields));
+    let loaded = api
+        .load_record(world, "progress.schema.ron", "slot1")
+        .expect("waited for and read back");
+    assert_eq!(loaded.written_at, 2);
+    let names: Vec<&str> = loaded.fields.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["coins", "visited", "speed", "hard", "hero"]);
+    assert_eq!(loaded.fields[0].1, RecordValue::Int(42));
+    assert_eq!(loaded.fields[2].1, RecordValue::Float(2.25));
+    assert_eq!(
+        loaded.fields[1].1,
+        RecordValue::TextList(vec!["docks".into(), "mill".into()])
+    );
+    // A version 1 record migrates.
+    let path = record_path(&dir.join("saves"), "old");
+    let old = ron::from_str::<ron::Value>(r#"{"gold": 9, "visited": []}"#).unwrap();
+    std::fs::write(
+        &path,
+        ackee_engine::scene::save_records::encode_value("progress", 1, &old).unwrap(),
+    )
+    .unwrap();
+    let migrated = api
+        .load_record(world, "progress.schema.ron", "old")
+        .unwrap();
+    assert_eq!(migrated.written_at, 1);
+    assert_eq!(migrated.fields[0].1, RecordValue::Int(9));
+    assert_eq!(migrated.fields[4].1, RecordValue::Text("Ada".into()));
+    // Refused: a float where an int goes, a missing field, no schema, no record.
+    let mut wrong = fields.clone();
+    wrong[2].1 = RecordValue::Float(1.0);
+    assert!(!api.save_record(world, "progress.schema.ron", "slot2", &wrong));
+    assert!(!api.save_record(world, "progress.schema.ron", "slot2", &fields[1..]));
+    assert!(!api.save_record(world, "missing.schema.ron", "slot2", &fields));
+    assert!(
+        api.load_record(world, "progress.schema.ron", "slot2")
+            .is_none()
+    );
+    assert!(
+        api.load_record(world, "missing.schema.ron", "slot1")
+            .is_none()
+    );
+}

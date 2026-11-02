@@ -80,6 +80,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(online());
     natives.extend(instruments());
     natives.extend(servers());
+    natives.extend(game_rules());
     natives
 }
 
@@ -1250,5 +1251,659 @@ fn servers() -> Vec<Native> {
             },
         )
         .at("Networking", &["net_anti_cheat_violation"]),
+    ]
+}
+
+// ----- Game rules (Phases 87a-87f) -------------------------------------------------------------
+
+fn strings(value: &PropertyValue) -> Vec<String> {
+    match value {
+        PropertyValue::Array(items) => items.iter().map(|v| text(v).to_owned()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn entity_out(entity: AckeeEntity) -> PropertyValue {
+    PropertyValue::Entity(crate::from_abi_entity(entity).to_bits())
+}
+
+fn signed(value: &PropertyValue) -> i64 {
+    match value {
+        PropertyValue::I64(v) => *v,
+        PropertyValue::I32(v) => i64::from(*v),
+        _ => 0,
+    }
+}
+
+fn game_rules() -> Vec<Native> {
+    let mut natives = state_graphs();
+    natives.extend(abilities());
+    natives.extend(cameras());
+    natives.extend(match_rules());
+    natives.extend(records());
+    natives
+}
+
+fn state_graphs() -> Vec<Native> {
+    vec![
+        context(
+            "start_state_machine",
+            IMPURE,
+            &[entity(), ("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, path) = (target(me, &args[0]), text(&args[1]));
+                let started = self::host(host, false, |state, world| {
+                    crate::api_game_rules::state_machine_start(state, world, who, path)
+                });
+                Ok(Some(PropertyValue::Bool(started)))
+            },
+        )
+        .at("Behaviour|States", &["state_machine_start"]),
+        context(
+            "send_state_event",
+            IMPURE,
+            &[entity(), ("event", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, event) = (target(me, &args[0]), text(&args[1]));
+                let sent = own(host, who, false, |state, world| {
+                    crate::api_game_rules::state_machine_send(state, world, who, event)
+                });
+                Ok(Some(PropertyValue::Bool(sent)))
+            },
+        )
+        .at("Behaviour|States", &["state_machine_send"]),
+        context(
+            "current_state",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::String),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let current = read_text(|out| {
+                    own(host, who, 0, |state, world| {
+                        crate::api_game_rules::state_machine_state(state, world, who, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(current)))
+            },
+        )
+        .at("Behaviour|States", &["state_machine_state"]),
+    ]
+}
+
+fn abilities() -> Vec<Native> {
+    vec![
+        context(
+            "grant_ability",
+            IMPURE,
+            &[entity(), ("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, path) = (target(me, &args[0]), text(&args[1]));
+                let granted = self::host(host, false, |state, world| {
+                    crate::api_game_rules::ability_grant(state, world, who, path)
+                });
+                Ok(Some(PropertyValue::Bool(granted)))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_grant"]),
+        context(
+            "revoke_ability",
+            IMPURE,
+            &[entity(), ("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, path) = (target(me, &args[0]), text(&args[1]));
+                let revoked = own(host, who, false, |state, world| {
+                    crate::api_game_rules::ability_revoke(state, world, who, path)
+                });
+                Ok(Some(PropertyValue::Bool(revoked)))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_revoke"]),
+        context(
+            "activate_ability",
+            IMPURE,
+            &[
+                entity(),
+                ("path", TypeDesc::String),
+                ("predicted", TypeDesc::Bool),
+            ],
+            Some(crate::natives::outputs_struct(
+                "activate_ability",
+                &[("result", TypeDesc::I32), ("id", TypeDesc::U64)],
+            )),
+            |host, me, args| {
+                let (who, path, predicted) =
+                    (target(me, &args[0]), text(&args[1]), boolean(&args[2]));
+                let mut id = 0u64;
+                let result = self::host(host, ACKEE_ABILITY_REFUSED, |state, world| {
+                    crate::api_game_rules::ability_activate(
+                        state,
+                        world,
+                        who,
+                        path,
+                        predicted,
+                        ackee_abi_core::OptOut::to(Some(&mut id)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("result", PropertyValue::I32(result)),
+                    ("id", PropertyValue::U64(id)),
+                ])))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_activate"]),
+        context(
+            "cancel_ability",
+            IMPURE,
+            &[entity(), ("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, path) = (target(me, &args[0]), text(&args[1]));
+                let cancelled = own(host, who, false, |state, world| {
+                    crate::api_game_rules::ability_cancel(state, world, who, path)
+                });
+                Ok(Some(PropertyValue::Bool(cancelled)))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_cancel"]),
+        context(
+            "ability_active",
+            PURE,
+            &[entity(), ("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, path) = (target(me, &args[0]), text(&args[1]));
+                let active = own(host, who, false, |state, world| {
+                    crate::api_game_rules::ability_active(state, world, who, path)
+                });
+                Ok(Some(PropertyValue::Bool(active)))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_active"]),
+        context(
+            "send_ability_event",
+            IMPURE,
+            &[entity(), ("event", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, event) = (target(me, &args[0]), text(&args[1]));
+                let sent = self::host(host, false, |state, world| {
+                    crate::api_game_rules::ability_event(state, world, who, event)
+                });
+                Ok(Some(PropertyValue::Bool(sent)))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_event"]),
+        context(
+            "finish_ability_task",
+            IMPURE,
+            &[
+                entity(),
+                ("name", TypeDesc::String),
+                ("succeeded", TypeDesc::Bool),
+            ],
+            Some(TypeDesc::U32),
+            |host, me, args| {
+                let (who, name, succeeded) =
+                    (target(me, &args[0]), text(&args[1]), boolean(&args[2]));
+                let finished = self::host(host, 0, |state, world| {
+                    crate::api_game_rules::ability_finish_task(state, world, who, name, succeeded)
+                });
+                Ok(Some(PropertyValue::U32(finished)))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_finish_task"]),
+        context(
+            "take_ability_cue",
+            IMPURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "take_ability_cue",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("ability", TypeDesc::String),
+                    ("serial", TypeDesc::U32),
+                    ("cue", TypeDesc::String),
+                    ("predicted", TypeDesc::Bool),
+                ],
+            )),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let mut buffer = vec![0u8; 64];
+                let (cue, length) = loop {
+                    let mut cue = AckeeCue::default();
+                    let length = self::host(host, -1, |state, world| {
+                        crate::api_game_rules::ability_cue_next(
+                            state,
+                            world,
+                            who,
+                            ackee_abi_core::OptOut::to(Some(&mut cue)),
+                            ackee_abi_core::TextOut::to(&mut buffer),
+                        )
+                    });
+                    match usize::try_from(length) {
+                        Ok(length) if length > buffer.len() => buffer.resize(length, 0),
+                        Ok(length) => break (Some(cue), length),
+                        Err(_) => break (None, 0),
+                    }
+                };
+                let split = cue.map_or(0, |c| (c.ability_length as usize).min(length));
+                let piece = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(cue.is_some())),
+                    ("ability", PropertyValue::String(piece(&buffer[..split]))),
+                    ("serial", PropertyValue::U32(cue.map_or(0, |c| c.serial))),
+                    ("cue", PropertyValue::String(piece(&buffer[split..length]))),
+                    (
+                        "predicted",
+                        PropertyValue::Bool(cue.is_some_and(|c| c.predicted)),
+                    ),
+                ])))
+            },
+        )
+        .at("Gameplay|Abilities", &["ability_cue_next"]),
+    ]
+}
+
+fn cameras() -> Vec<Native> {
+    vec![
+        context(
+            "set_view_target",
+            IMPURE,
+            &[
+                ("camera", TypeDesc::Entity),
+                ("rig", TypeDesc::Entity),
+                ("seconds", TypeDesc::F32),
+                ("curve", TypeDesc::U32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (camera, rig) = (target(me, &args[0]), target(me, &args[1]));
+                let (seconds, curve) = (float(&args[2]), unsigned(&args[3]));
+                let set = self::host(host, false, |state, world| {
+                    crate::api_game_rules::camera_view_target(
+                        state, world, camera, rig, seconds, curve,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Camera", &["camera_view_target"]),
+        context(
+            "shake_camera",
+            IMPURE,
+            &[
+                ("duration", TypeDesc::F32),
+                ("frequency", TypeDesc::F32),
+                ("position", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Vec3),
+                ("blend_out", TypeDesc::F32),
+                ("seed", TypeDesc::U32),
+                ("scale", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let shake = AckeeShake {
+                    struct_size: size_of::<AckeeShake>() as u32,
+                    duration: float(&args[0]),
+                    frequency: float(&args[1]),
+                    position: v3(&args[2]),
+                    rotation: v3(&args[3]),
+                    blend_out: float(&args[4]),
+                    seed: unsigned(&args[5]),
+                };
+                let scale = float(&args[6]);
+                let shaken = self::host(host, false, |state, world| {
+                    crate::api_game_rules::camera_shake(state, world, shake, scale)
+                });
+                Ok(Some(PropertyValue::Bool(shaken)))
+            },
+        )
+        .at("Camera", &["camera_shake"]),
+        context(
+            "add_camera_modifier",
+            IMPURE,
+            &[
+                ("fov", TypeDesc::F32),
+                ("offset", TypeDesc::Vec3),
+                ("duration", TypeDesc::F32),
+                ("blend_in", TypeDesc::F32),
+                ("blend_out", TypeDesc::F32),
+            ],
+            Some(TypeDesc::U64),
+            |host, _, args| {
+                let modifier = AckeeCameraModifier {
+                    struct_size: size_of::<AckeeCameraModifier>() as u32,
+                    fov: float(&args[0]),
+                    offset: v3(&args[1]),
+                    duration: float(&args[2]),
+                    blend_in: float(&args[3]),
+                    blend_out: float(&args[4]),
+                };
+                let id = self::host(host, 0, |state, world| {
+                    crate::api_game_rules::camera_modifier_add(state, world, modifier)
+                });
+                Ok(Some(PropertyValue::U64(id)))
+            },
+        )
+        .at("Camera", &["camera_modifier_add"]),
+        context(
+            "remove_camera_modifier",
+            IMPURE,
+            &[("id", TypeDesc::U64)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let id = wide(&args[0]);
+                let removed = self::host(host, false, |state, world| {
+                    crate::api_game_rules::camera_modifier_remove(state, world, id)
+                });
+                Ok(Some(PropertyValue::Bool(removed)))
+            },
+        )
+        .at("Camera", &["camera_modifier_remove"]),
+        context(
+            "turn_camera_rig",
+            IMPURE,
+            &[
+                ("rig", TypeDesc::Entity),
+                ("yaw", TypeDesc::F32),
+                ("pitch", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let rig = target(me, &args[0]);
+                let (yaw, pitch) = (float(&args[1]), float(&args[2]));
+                let turned = own(host, rig, false, |state, world| {
+                    crate::api_game_rules::camera_rig_turn(state, world, rig, yaw, pitch)
+                });
+                Ok(Some(PropertyValue::Bool(turned)))
+            },
+        )
+        .at("Camera", &["camera_rig_turn"]),
+    ]
+}
+
+fn match_rules() -> Vec<Native> {
+    vec![
+        context(
+            "join_match",
+            IMPURE,
+            &[("name", TypeDesc::String)],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let id = self::host(host, ACKEE_RULES_NO_PLAYER, |state, world| {
+                    crate::api_game_rules::rules_join(state, world, name)
+                });
+                Ok(Some(PropertyValue::U32(id)))
+            },
+        )
+        .at("Game|Rules", &["rules_join"]),
+        context(
+            "match_player",
+            PURE,
+            &[("player", TypeDesc::U32)],
+            Some(crate::natives::outputs_struct(
+                "match_player",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("name", TypeDesc::String),
+                    ("has_team", TypeDesc::Bool),
+                    ("team", TypeDesc::String),
+                    ("score", TypeDesc::I32),
+                    ("kills", TypeDesc::U32),
+                    ("deaths", TypeDesc::U32),
+                    ("alive", TypeDesc::Bool),
+                    ("respawn_in", TypeDesc::F32),
+                ],
+            )),
+            |host, _, args| {
+                let player = unsigned(&args[0]);
+                let (mut name, mut team) = (vec![0u8; 64], vec![0u8; 64]);
+                let (found, out) = loop {
+                    let mut out = AckeePlayerState::default();
+                    let found = parallel(host, false, |state, world| {
+                        crate::api_game_rules::rules_player(
+                            state,
+                            world,
+                            player,
+                            ackee_abi_core::SizedOut::to(&mut out),
+                            ackee_abi_core::TextOut::to(&mut name),
+                            ackee_abi_core::TextOut::to(&mut team),
+                        )
+                    });
+                    let (n, t) = (out.name_length as usize, out.team_length as usize);
+                    if found && (n > name.len() || t > team.len()) {
+                        name.resize(n.max(name.len()), 0);
+                        team.resize(t.max(team.len()), 0);
+                        continue;
+                    }
+                    break (found, out);
+                };
+                let piece = |bytes: &[u8], length: u32| {
+                    String::from_utf8_lossy(&bytes[..(length as usize).min(bytes.len())])
+                        .into_owned()
+                };
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("name", PropertyValue::String(piece(&name, out.name_length))),
+                    ("has_team", PropertyValue::Bool(out.has_team)),
+                    ("team", PropertyValue::String(piece(&team, out.team_length))),
+                    ("score", PropertyValue::I32(out.score)),
+                    ("kills", PropertyValue::U32(out.kills)),
+                    ("deaths", PropertyValue::U32(out.deaths)),
+                    ("alive", PropertyValue::Bool(out.alive)),
+                    ("respawn_in", PropertyValue::F32(out.respawn_in)),
+                ])))
+            },
+        )
+        .at("Game|Rules", &["rules_player"]),
+        context(
+            "add_score",
+            IMPURE,
+            &[("player", TypeDesc::U32), ("points", TypeDesc::I32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (player, points) = (unsigned(&args[0]), int(&args[1]));
+                let counted = self::host(host, false, |state, world| {
+                    crate::api_game_rules::rules_score(state, world, player, points)
+                });
+                Ok(Some(PropertyValue::Bool(counted)))
+            },
+        )
+        .at("Game|Rules", &["rules_score"]),
+        context(
+            "player_killed",
+            IMPURE,
+            &[("victim", TypeDesc::U32), ("by", TypeDesc::I64)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (victim, by) = (unsigned(&args[0]), signed(&args[1]));
+                let counted = self::host(host, false, |state, world| {
+                    crate::api_game_rules::rules_killed(state, world, victim, by)
+                });
+                Ok(Some(PropertyValue::Bool(counted)))
+            },
+        )
+        .at("Game|Rules", &["rules_killed"]),
+        context(
+            "match_phase",
+            PURE,
+            &[],
+            Some(TypeDesc::U32),
+            |host, _, _| {
+                let phase = parallel(host, ACKEE_MATCH_NONE, crate::api_game_rules::rules_phase);
+                Ok(Some(PropertyValue::U32(phase)))
+            },
+        )
+        .at("Game|Rules", &["rules_phase"]),
+        context(
+            "possess",
+            IMPURE,
+            &[("player", TypeDesc::U32), ("pawn", TypeDesc::Entity)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (player, pawn) = (unsigned(&args[0]), target(me, &args[1]));
+                let possessed = self::host(host, false, |state, world| {
+                    crate::api_game_rules::pawn_possess(state, world, player, pawn)
+                });
+                Ok(Some(PropertyValue::Bool(possessed)))
+            },
+        )
+        .at("Game|Rules", &["pawn_possess"]),
+        context(
+            "pawn_of",
+            PURE,
+            &[("player", TypeDesc::U32)],
+            Some(TypeDesc::Entity),
+            |host, _, args| {
+                let player = unsigned(&args[0]);
+                let pawn = parallel(host, AckeeEntity::default(), |state, world| {
+                    crate::api_game_rules::pawn_of(state, world, player)
+                });
+                Ok(Some(entity_out(pawn)))
+            },
+        )
+        .at("Game|Rules", &["pawn_of"]),
+        context(
+            "set_persisted",
+            IMPURE,
+            &[
+                ("name", TypeDesc::String),
+                ("kind", TypeDesc::U32),
+                ("boolean", TypeDesc::Bool),
+                ("integer", TypeDesc::I64),
+                ("number", TypeDesc::F64),
+                ("text", TypeDesc::String),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let value = AckeePersistValue {
+                    kind: unsigned(&args[1]),
+                    boolean: boolean(&args[2]),
+                    integer: signed(&args[3]),
+                    number: number(&args[4]),
+                };
+                let words = text(&args[5]);
+                let kept = self::host(host, false, |state, world| {
+                    crate::api_game_rules::persist_set(state, world, name, value, words)
+                });
+                Ok(Some(PropertyValue::Bool(kept)))
+            },
+        )
+        .at("Game|Rules", &["persist_set"]),
+        context(
+            "persisted",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "persisted",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("kind", TypeDesc::U32),
+                    ("boolean", TypeDesc::Bool),
+                    ("integer", TypeDesc::I64),
+                    ("number", TypeDesc::F64),
+                    ("text", TypeDesc::String),
+                ],
+            )),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let mut value = AckeePersistValue::default();
+                let mut found = true;
+                let words = read_text(|out| {
+                    let length = parallel(host, -1, |state, world| {
+                        crate::api_game_rules::persist_get(
+                            state,
+                            world,
+                            name,
+                            ackee_abi_core::OptOut::to(Some(&mut value)),
+                            out,
+                        )
+                    });
+                    found = length >= 0;
+                    usize::try_from(length).unwrap_or(0)
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("kind", PropertyValue::U32(value.kind)),
+                    ("boolean", PropertyValue::Bool(value.boolean)),
+                    ("integer", PropertyValue::I64(value.integer)),
+                    ("number", PropertyValue::F64(value.number)),
+                    ("text", PropertyValue::String(words)),
+                ])))
+            },
+        )
+        .at("Game|Rules", &["persist_get"]),
+    ]
+}
+
+fn records() -> Vec<Native> {
+    let texts = || TypeDesc::Array(Box::new(TypeDesc::String));
+    vec![
+        context(
+            "save_record",
+            IMPURE,
+            &[
+                ("schema", TypeDesc::String),
+                ("slot", TypeDesc::String),
+                ("names", texts()),
+                ("values", texts()),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (schema, slot) = (text(&args[0]), text(&args[1]));
+                let (names, values) = (strings(&args[2]), strings(&args[3]));
+                let saved = self::host(host, false, |state, world| {
+                    crate::api_game_rules::save_record_texts(
+                        state, world, schema, slot, &names, &values,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(saved)))
+            },
+        )
+        .at("Game|Saves", &["record_save"]),
+        context(
+            "load_record",
+            IMPURE,
+            &[("schema", TypeDesc::String), ("slot", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "load_record",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("written_at", TypeDesc::U32),
+                    ("names", TypeDesc::Array(Box::new(TypeDesc::String))),
+                    ("values", TypeDesc::Array(Box::new(TypeDesc::String))),
+                ],
+            )),
+            |host, _, args| {
+                let (schema, slot) = (text(&args[0]), text(&args[1]));
+                let record = self::host(host, None, |state, world| {
+                    crate::api_game_rules::load_record_values(state, world, schema, slot)
+                });
+                let (mut names, mut values) = (Vec::new(), Vec::new());
+                for (name, value) in record.iter().flat_map(|r| &r.fields) {
+                    names.push(PropertyValue::String(name.clone()));
+                    values.push(PropertyValue::String(
+                        crate::api_game_rules::record_value_text(value),
+                    ));
+                }
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(record.is_some())),
+                    (
+                        "written_at",
+                        PropertyValue::U32(record.as_ref().map_or(0, |r| r.written_at)),
+                    ),
+                    ("names", PropertyValue::Array(names)),
+                    ("values", PropertyValue::Array(values)),
+                ])))
+            },
+        )
+        .at("Game|Saves", &["record_load"]),
     ]
 }

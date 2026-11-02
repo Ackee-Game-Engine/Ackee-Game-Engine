@@ -423,6 +423,19 @@ fn touch_is_felt_and_the_team_is_told() {
         ackee_engine::perception::report_touch(sim.world_mut(), far, intruder);
         sim.step().unwrap();
         let reported = perceives_entity(sim.world(), far, intruder);
+        // What the ABI answers (1.51 numbers the two senses).
+        use ackee_script_host::AgentApi;
+        let world = sim.world();
+        let abi = [named(world, "Toucher"), named(world, "Mate"), far]
+            .map(|e| ackee_engine::agent_api::EngineAgents.perception_sense(world, e, intruder));
+        assert_eq!(
+            abi,
+            [
+                ackee_script_host::ffi::ACKEE_SENSE_TOUCH,
+                ackee_script_host::ffi::ACKEE_SENSE_TEAM,
+                ackee_script_host::ffi::ACKEE_SENSE_TOUCH
+            ]
+        );
         (senses, reported)
     };
     let (senses, reported) = run_once("senses_a");

@@ -233,6 +233,24 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.synth_parameter` (pure) | `synth`: u32, `parameter`: string | `found`: bool, `value`: f32 | `synth_get` |
 | `native.synth_playing` (pure) | `synth`: u32 | `Result`: bool | `synth_playing` |
 
+## Behaviour / States
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.current_state` (pure) | `entity`: entity | `Result`: string | `state_machine_state` |
+| `native.send_state_event` | `entity`: entity, `event`: string | `Result`: bool | `state_machine_send` |
+| `native.start_state_machine` | `entity`: entity, `path`: string | `Result`: bool | `state_machine_start` |
+
+## Camera
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.add_camera_modifier` | `fov`: f32, `offset`: vec3, `duration`: f32, `blend_in`: f32, `blend_out`: f32 | `Result`: u64 | `camera_modifier_add` |
+| `native.remove_camera_modifier` | `id`: u64 | `Result`: bool | `camera_modifier_remove` |
+| `native.set_view_target` | `camera`: entity, `rig`: entity, `seconds`: f32, `curve`: u32 | `Result`: bool | `camera_view_target` |
+| `native.shake_camera` | `duration`: f32, `frequency`: f32, `position`: vec3, `rotation`: vec3, `blend_out`: f32, `seed`: u32, `scale`: f32 | `Result`: bool | `camera_shake` |
+| `native.turn_camera_rig` | `rig`: entity, `yaw`: f32, `pitch`: f32 | `Result`: bool | `camera_rig_turn` |
+
 ## Characters
 
 | Node | Inputs | Outputs | ABI calls |
@@ -328,6 +346,19 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.quit` |  |  | `quit` |
+
+## Gameplay / Abilities
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.ability_active` (pure) | `entity`: entity, `path`: string | `Result`: bool | `ability_active` |
+| `native.activate_ability` | `entity`: entity, `path`: string, `predicted`: bool | `result`: i32, `id`: u64 | `ability_activate` |
+| `native.cancel_ability` | `entity`: entity, `path`: string | `Result`: bool | `ability_cancel` |
+| `native.finish_ability_task` | `entity`: entity, `name`: string, `succeeded`: bool | `Result`: u32 | `ability_finish_task` |
+| `native.grant_ability` | `entity`: entity, `path`: string | `Result`: bool | `ability_grant` |
+| `native.revoke_ability` | `entity`: entity, `path`: string | `Result`: bool | `ability_revoke` |
+| `native.send_ability_event` | `entity`: entity, `event`: string | `Result`: bool | `ability_event` |
+| `native.take_ability_cue` | `entity`: entity | `found`: bool, `ability`: string, `serial`: u32, `cue`: string, `predicted`: bool | `ability_cue_next` |
 
 ## Gameplay / Attributes
 
@@ -439,14 +470,30 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.take_dlc_installed` |  | `Result`: u32 | `dlc_take_installed` |
 | `native.unlock_achievement` | `id`: string | `Result`: bool | `achievement_unlock` |
 
+## Game / Rules
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.add_score` | `player`: u32, `points`: i32 | `Result`: bool | `rules_score` |
+| `native.join_match` | `name`: string | `Result`: u32 | `rules_join` |
+| `native.match_phase` (pure) |  | `Result`: u32 | `rules_phase` |
+| `native.match_player` (pure) | `player`: u32 | `found`: bool, `name`: string, `has_team`: bool, `team`: string, `score`: i32, `kills`: u32, `deaths`: u32, `alive`: bool, `respawn_in`: f32 | `rules_player` |
+| `native.pawn_of` (pure) | `player`: u32 | `Result`: entity | `pawn_of` |
+| `native.persisted` (pure) | `name`: string | `found`: bool, `kind`: u32, `boolean`: bool, `integer`: i64, `number`: f64, `text`: string | `persist_get` |
+| `native.player_killed` | `victim`: u32, `by`: i64 | `Result`: bool | `rules_killed` |
+| `native.possess` | `player`: u32, `pawn`: entity | `Result`: bool | `pawn_possess` |
+| `native.set_persisted` | `name`: string, `kind`: u32, `boolean`: bool, `integer`: i64, `number`: f64, `text`: string | `Result`: bool | `persist_set` |
+
 ## Game / Saves
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.delete_save` | `slot`: string | `Result`: bool | `save_delete` |
 | `native.load_game` | `slot`: string |  | `request_load` |
+| `native.load_record` | `schema`: string, `slot`: string | `found`: bool, `written_at`: u32, `names`: array<string>, `values`: array<string> | `record_load` |
 | `native.save_game` | `slot`: string |  | `request_save` |
 | `native.save_peek` (pure) | `slot`: string, `name`: string | `found`: bool, `value`: f64 | `save_peek` |
+| `native.save_record` | `schema`: string, `slot`: string, `names`: array<string>, `values`: array<string> | `Result`: bool | `record_save` |
 
 ## Game / Scenes
 

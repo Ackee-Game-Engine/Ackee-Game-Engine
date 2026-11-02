@@ -33,6 +33,7 @@ mod api_destruction;
 mod api_display;
 mod api_frameworks;
 mod api_full_body;
+mod api_game_rules;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
@@ -203,6 +204,7 @@ pub struct ScriptHost {
     crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
     world_partition_api: Option<Box<dyn WorldPartitionApi>>,
     text_api: Option<Box<dyn TextApi>>,
+    game_rules_api: Option<Box<dyn GameRulesApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -776,6 +778,122 @@ pub trait TextApi: Send + Sync + std::fmt::Debug {
     fn set_locale(&self, world: &mut World, locale: &str) -> bool;
 }
 
+/// What the engine answers the ABI 1.51 game rules calls with (Phase 87): state graphs,
+/// ability cues, gameplay cameras, the match and its players, persistent values and typed
+/// records, whose systems live in `ackee_engine`. (Granting and activating abilities is
+/// `ackee_scene::gameplay`'s, which the host calls itself.) Installed as [`ActionApi`] is;
+/// without one, every call answers as for a game without those systems.
+pub trait GameRulesApi: Send + Sync + std::fmt::Debug {
+    /// Gives `entity` the state graph at `path` and starts it. False for a dead entity.
+    fn start_state_machine(&self, world: &mut World, entity: Entity, path: &str) -> bool;
+    /// Queues an event for `entity`'s machine. False without one.
+    fn send_state_event(&self, world: &mut World, entity: Entity, event: &str) -> bool;
+    /// The state `entity`'s machine is in.
+    fn current_state(&self, world: &World, entity: Entity) -> Option<String>;
+    /// The oldest cue `entity`'s abilities played that gameplay has not taken, taken when
+    /// `take`.
+    fn next_ability_cue(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        take: bool,
+    ) -> Option<ackee_gameplay::abilities::CueEvent>;
+    /// Shows `rig`'s view on `camera`, blending over `seconds`.
+    fn set_view_target(
+        &self,
+        world: &mut World,
+        camera: Entity,
+        rig: Entity,
+        seconds: f32,
+        curve: ackee_gameplay::cameras::BlendCurve,
+    ) -> bool;
+    /// Shakes the directed camera. False without a director.
+    fn shake_camera(
+        &self,
+        world: &mut World,
+        shake: ackee_gameplay::cameras::ShakeDesc,
+        scale: f32,
+    ) -> bool;
+    /// Lays a modifier over the directed camera's view; its id. `None` without a director.
+    fn add_camera_modifier(
+        &self,
+        world: &mut World,
+        modifier: ackee_gameplay::cameras::ModifierDesc,
+    ) -> Option<u64>;
+    /// Blends a modifier out. Whether it was there.
+    fn remove_camera_modifier(&self, world: &mut World, id: u64) -> bool;
+    /// Turns a rig by degrees. False for an entity without a loaded rig.
+    fn turn_camera_rig(&self, world: &mut World, rig: Entity, yaw: f32, pitch: f32) -> bool;
+    /// A player joins the match; their id. `None` without a match.
+    fn join_match(&self, world: &mut World, name: &str) -> Option<u32>;
+    /// A player's state.
+    fn match_player(
+        &self,
+        world: &World,
+        player: u32,
+    ) -> Option<ackee_gameplay::rules::PlayerState>;
+    /// Points for a player. Whether they counted.
+    fn add_score(&self, world: &mut World, player: u32, points: i32) -> bool;
+    /// A player was killed, by another or by nothing. Whether it counted.
+    fn player_killed(&self, world: &mut World, victim: u32, by: Option<u32>) -> bool;
+    /// The match's phase; `None` without a match.
+    fn match_phase(&self, world: &World) -> Option<ackee_gameplay::rules::MatchPhase>;
+    /// A player possesses `pawn`. False for a dead entity.
+    fn possess(&self, world: &mut World, player: u32, pawn: Entity) -> bool;
+    /// The pawn a player possesses.
+    fn pawn_of(&self, world: &World, player: u32) -> Option<Entity>;
+    /// Keeps a value across scene changes, or forgets it (`None`; false when it was not kept).
+    fn persist(&self, world: &mut World, name: &str, value: Option<PersistValue>) -> bool;
+    /// A value kept across scene changes.
+    fn persisted(&self, world: &World, name: &str) -> Option<PersistValue>;
+    /// Saves a record of the schema at `schema` to `slot` on the worker. False for a schema
+    /// that does not load, a bad slot and a record the schema refuses.
+    fn save_record(
+        &self,
+        world: &mut World,
+        schema: &str,
+        slot: &str,
+        fields: &[(String, RecordValue)],
+    ) -> bool;
+    /// Reads the record in `slot`, migrated and checked: its fields in the schema's order and
+    /// the version it was written at.
+    fn load_record(&self, world: &mut World, schema: &str, slot: &str) -> Option<LoadedRecord>;
+    /// The schema at `path` (relative to the asset root), for the graph nodes that read a
+    /// record's values as text by its fields' types.
+    fn record_schema(
+        &self,
+        world: &World,
+        path: &str,
+    ) -> Option<ackee_scene::save_records::RecordSchema>;
+}
+
+/// A value kept across scene changes ([`GameRulesApi::persist`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PersistValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+/// One field's value in a typed record ([`GameRulesApi::save_record`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecordValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    TextList(Vec<String>),
+}
+
+/// A record read back ([`GameRulesApi::load_record`]): its fields in the schema's order and
+/// the version it was written at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedRecord {
+    pub fields: Vec<(String, RecordValue)>,
+    pub written_at: u32,
+}
+
 /// How far a streaming grid's cell has got, as [`WorldPartitionApi::grid_cell`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GridCellState {
@@ -1186,6 +1304,7 @@ impl ScriptHost {
             crowd_agents_api: None,
             world_partition_api: None,
             text_api: None,
+            game_rules_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1367,6 +1486,16 @@ impl ScriptHost {
     /// string tables already loaded.
     pub fn set_text_api(&mut self, api: Option<Box<dyn TextApi>>) {
         self.text_api = api;
+    }
+
+    /// Answers the ABI 1.51 game rules calls the engine owns through `api` (see
+    /// [`GameRulesApi`]). `None` makes them answer as for a game without those systems.
+    pub fn set_game_rules_api(&mut self, api: Option<Box<dyn GameRulesApi>>) {
+        self.game_rules_api = api;
+    }
+
+    pub fn game_rules_api(&self) -> Option<&dyn GameRulesApi> {
+        self.game_rules_api.as_deref()
     }
 
     pub fn text_api(&self) -> Option<&dyn TextApi> {

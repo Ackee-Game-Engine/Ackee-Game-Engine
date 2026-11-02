@@ -20,6 +20,12 @@ pub enum Sense {
     Hearing,
     Sight,
     Damage,
+    /// A teammate within its team sense's radius sensed it and passed it on: the weakest
+    /// (ABI 1.51; an older host reports it as [`Sense::Sight`]).
+    Team,
+    /// It touched it, or gameplay reported a touch: between sight and damage (ABI 1.51; an
+    /// older host reports it as [`Sense::Damage`]).
+    Touch,
 }
 
 /// A point an environment query found, and its score.
@@ -394,6 +400,8 @@ impl Context<'_> {
             ACKEE_SENSE_HEARING => Some(Sense::Hearing),
             ACKEE_SENSE_SIGHT => Some(Sense::Sight),
             ACKEE_SENSE_DAMAGE => Some(Sense::Damage),
+            ACKEE_SENSE_TEAM => Some(Sense::Team),
+            ACKEE_SENSE_TOUCH => Some(Sense::Touch),
             _ => None,
         }
     }

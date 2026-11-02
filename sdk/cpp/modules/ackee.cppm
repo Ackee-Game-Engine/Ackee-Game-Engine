@@ -225,7 +225,14 @@ using ackee::InputBinding;
 using ackee::Wheel;
 
 // A 2D skeleton's events, the streaming grid's cells, a data channel's counts, the IME's
-// composition, styled text, leaderboard rows and lobby search, console variables (ABI 1.51).
+// composition, styled text, leaderboard rows and lobby search, console variables, game rules
+// (ABI 1.51).
+using ackee::AbilityActivation;
+using ackee::AbilityBlocked;
+using ackee::AbilityCue;
+using ackee::CameraBlend;
+using ackee::CameraModifier;
+using ackee::CameraShake;
 using ackee::ChannelStats;
 using ackee::Composition;
 using ackee::CvarDef;
@@ -237,6 +244,12 @@ using ackee::LobbyDistance;
 using ackee::LobbyFilter;
 using ackee::LobbyListing;
 using ackee::LobbyQuery;
+using ackee::MatchPhase;
+using ackee::MatchPlayer;
+using ackee::PersistValue;
+using ackee::Record;
+using ackee::RecordField;
+using ackee::RecordValue;
 using ackee::ReplayState;
 using ackee::ScoreRange;
 using ackee::Skeleton2dEvent;

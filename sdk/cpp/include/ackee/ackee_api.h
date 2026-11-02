@@ -443,6 +443,107 @@
 // (`net.allow_cheats`). Also a flag of [`AckeeApi::console_command_register`].
 #define ACKEE_CVAR_CHEAT (1 << 1)
 
+// The first minor version with the game rules of Phase 87 from gameplay: state graphs
+// ([`AckeeApi::state_machine_start`], [`AckeeApi::state_machine_send`],
+// [`AckeeApi::state_machine_state`]), abilities ([`AckeeApi::ability_grant`],
+// [`AckeeApi::ability_revoke`], [`AckeeApi::ability_activate`], [`AckeeApi::ability_cancel`],
+// [`AckeeApi::ability_active`], [`AckeeApi::ability_event`], [`AckeeApi::ability_finish_task`],
+// [`AckeeApi::ability_cue_next`]), gameplay cameras ([`AckeeApi::camera_view_target`],
+// [`AckeeApi::camera_shake`], [`AckeeApi::camera_modifier_add`],
+// [`AckeeApi::camera_modifier_remove`], [`AckeeApi::camera_rig_turn`]), the match and its
+// players ([`AckeeApi::rules_join`], [`AckeeApi::rules_player`], [`AckeeApi::rules_score`],
+// [`AckeeApi::rules_killed`], [`AckeeApi::rules_phase`], [`AckeeApi::pawn_possess`],
+// [`AckeeApi::pawn_of`], [`AckeeApi::persist_set`], [`AckeeApi::persist_get`]), typed records
+// ([`AckeeApi::record_save`], [`AckeeApi::record_load`]), and the senses `ACKEE_SENSE_TEAM`
+// and `ACKEE_SENSE_TOUCH`, which [`AckeeApi::perception_sense`] reports from this version on
+// (Phases 87a-87f).
+#define ACKEE_GAME_RULES_MINOR 51
+
+// [`AckeeApi::ability_activate`]: it activated (its id is written).
+#define ACKEE_ABILITY_OK 0
+
+// The call was refused (a parallel tick, text that is not UTF-8).
+#define ACKEE_ABILITY_REFUSED -1
+
+// The entity was not granted it.
+#define ACKEE_ABILITY_NOT_GRANTED 1
+
+// It is running already.
+#define ACKEE_ABILITY_ACTIVE 2
+
+// The entity's tags do not match the ability's `required`.
+#define ACKEE_ABILITY_MISSING_TAGS 3
+
+// The entity carries one of the ability's `blocked` tags.
+#define ACKEE_ABILITY_BLOCKED_BY_TAGS 4
+
+// Its cooldown is in force.
+#define ACKEE_ABILITY_ON_COOLDOWN 5
+
+// Its cost would take an attribute below zero.
+#define ACKEE_ABILITY_CANNOT_AFFORD 6
+
+// Its cost or cooldown effect does not load.
+#define ACKEE_ABILITY_MISSING_EFFECT 7
+
+// [`AckeeApi::camera_view_target`]'s blend: at an even pace.
+#define ACKEE_CAMERA_BLEND_LINEAR 0
+
+// Slow at both ends (smoothstep).
+#define ACKEE_CAMERA_BLEND_EASE_IN_OUT 1
+
+// Fast, then slow.
+#define ACKEE_CAMERA_BLEND_EASE_OUT 2
+
+// [`AckeeApi::rules_join`]'s answer when there is no match, and [`AckeeApi::rules_killed`]'s
+// `by` for a death nobody caused is -1.
+#define ACKEE_RULES_NO_PLAYER UINT32_MAX
+
+// [`AckeeApi::rules_phase`]: there is no match.
+#define ACKEE_MATCH_NONE 0
+
+// Waiting for enough players.
+#define ACKEE_MATCH_WAITING 1
+
+// Warming up.
+#define ACKEE_MATCH_WARMUP 2
+
+// Playing.
+#define ACKEE_MATCH_PLAYING 3
+
+// Over: a winner or a draw.
+#define ACKEE_MATCH_ENDED 4
+
+// [`AckeePersistValue::kind`]: nothing (to [`AckeeApi::persist_set`], forget the value).
+#define ACKEE_PERSIST_NONE 0
+
+// `boolean`.
+#define ACKEE_PERSIST_BOOL 1
+
+// `integer`.
+#define ACKEE_PERSIST_INT 2
+
+// `number`.
+#define ACKEE_PERSIST_FLOAT 3
+
+// Text, passed and read beside the struct.
+#define ACKEE_PERSIST_TEXT 4
+
+// [`AckeeRecordField::type_`]: `boolean`.
+#define ACKEE_RECORD_BOOL 0
+
+// `integer`.
+#define ACKEE_RECORD_INT 1
+
+// `number`.
+#define ACKEE_RECORD_FLOAT 2
+
+// The field's text.
+#define ACKEE_RECORD_TEXT 3
+
+// A list of texts: the field's text, one item a line (an item holds no line break).
+#define ACKEE_RECORD_TEXT_LIST 4
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -591,6 +692,14 @@
 
 // It was last hurt by it.
 #define ACKEE_SENSE_DAMAGE 3
+
+// A teammate within its team sense's radius sensed it this step and passed it on: the
+// weakest sense (ABI 1.51; before, it was reported as `ACKEE_SENSE_SIGHT`).
+#define ACKEE_SENSE_TEAM 4
+
+// It touched it, or gameplay reported a touch: between sight and damage (ABI 1.51; before, it
+// was reported as `ACKEE_SENSE_DAMAGE`).
+#define ACKEE_SENSE_TOUCH 5
 
 // [`AckeeApi::scene_added_state`]: no scene with that handle is added.
 #define ACKEE_SCENE_NONE 0
@@ -1969,6 +2078,91 @@ typedef struct {
     uint32_t keyframes;
     bool finished;
 } AckeeReplayState;
+
+// A cue an entity's ability played ([`AckeeApi::ability_cue_next`], ABI 1.51): the
+// activation's serial (the ability's activation count when it started) and the lengths of the
+// ability's path and the cue's name, written back to back beside it. `predicted` marks a cue a
+// client's prediction played that the server has not answered yet.
+typedef struct {
+    uint32_t serial;
+    uint32_t ability_length;
+    uint32_t cue_length;
+    bool predicted;
+} AckeeCue;
+
+// A camera shake ([`AckeeApi::camera_shake`], ABI 1.51): seeded value noise (no random
+// state), faded out over its last `blend_out` seconds. A versioned struct, so set
+// `struct_size` to `sizeof(AckeeShake)`.
+typedef struct {
+    uint32_t struct_size;
+    // Seconds.
+    float duration;
+    // Noise cycles a second (0 for the default, 12).
+    float frequency;
+    // Metres along the camera's right, up and back.
+    AckeeVec3 position;
+    // Degrees of pitch, yaw and roll.
+    AckeeVec3 rotation;
+    // Seconds at the end it fades out over.
+    float blend_out;
+    uint32_t seed;
+} AckeeShake;
+
+// A modifier laid over the directed camera's view ([`AckeeApi::camera_modifier_add`],
+// ABI 1.51): a field-of-view kick and an offset in the camera's frame, blended in and out. A
+// versioned struct, so set `struct_size` to `sizeof(AckeeCameraModifier)`.
+typedef struct {
+    uint32_t struct_size;
+    // Degrees added to the field of view.
+    float fov;
+    // Metres along the camera's right, up and back.
+    AckeeVec3 offset;
+    // Seconds in all; 0 lasts until it is removed.
+    float duration;
+    float blend_in;
+    float blend_out;
+} AckeeCameraModifier;
+
+// A player of the match ([`AckeeApi::rules_player`], ABI 1.51). A versioned struct, so set
+// `struct_size` to `sizeof(AckeePlayerState)`.
+typedef struct {
+    uint32_t struct_size;
+    uint32_t id;
+    int32_t score;
+    uint32_t kills;
+    uint32_t deaths;
+    // Seconds until they respawn, while dead.
+    float respawn_in;
+    // The whole lengths of the name and the team written beside it.
+    uint32_t name_length;
+    uint32_t team_length;
+    bool alive;
+    // Whether they are on a team (the rules have teams).
+    bool has_team;
+} AckeePlayerState;
+
+// A value kept across scene changes ([`AckeeApi::persist_set`], [`AckeeApi::persist_get`],
+// ABI 1.51): `kind` (`ACKEE_PERSIST_*`) names the member that holds it; text goes beside it.
+typedef struct {
+    uint32_t kind;
+    bool boolean;
+    int64_t integer;
+    double number;
+} AckeePersistValue;
+
+// One field of a typed record ([`AckeeApi::record_save`], [`AckeeApi::record_load`],
+// ABI 1.51): its type (`ACKEE_RECORD_*`) names the member that holds it; its name, and a text's
+// or a text list's text (one item a line), are byte ranges of the call's text.
+typedef struct {
+    uint32_t type_;
+    uint32_t name_start;
+    uint32_t name_length;
+    uint32_t text_start;
+    uint32_t text_length;
+    bool boolean;
+    int64_t integer;
+    double number;
+} AckeeRecordField;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -4376,6 +4570,171 @@ typedef struct {
     // player why it was disconnected, written as [`AckeeApi::input_text`] writes; 0 for
     // nothing (and without a service).
     size_t (*net_anti_cheat_violation)(void *host, char *out, size_t capacity);
+    // Gives an entity the state graph at `path` (relative to the asset root) and starts it,
+    // replacing any machine it ran; it loads and takes its first step on the next fixed
+    // step. False for an entity that is not alive. Refused in a parallel tick.
+    bool (*state_machine_start)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Queues an event for the entity's machine's next step (events are heard before its
+    // conditions and timers). False for an entity without a machine. In a parallel tick, only
+    // for the callback's own entity.
+    bool (*state_machine_send)(void *host, AckeeEntity entity, const char *event, size_t length);
+    // The state the entity's machine is in, written as [`AckeeApi::input_text`] writes; 0 for
+    // none (no machine, or one that has not taken its first step). In a parallel tick, only
+    // for the callback's own entity.
+    size_t (*state_machine_state)(void *host, AckeeEntity entity, char *out, size_t capacity);
+    // Grants an entity the ability at `path` (relative to the asset root). False when it had
+    // it, for an ability that does not load and an entity that is not alive. Refused in a
+    // parallel tick.
+    bool (*ability_grant)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Takes an ability away, ending it (cancelled) if it runs. False when it was not granted.
+    // In a parallel tick, only for the callback's own entity.
+    bool (*ability_revoke)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Activates an entity's ability: ends what it cancels, commits (pays its cost and starts
+    // its cooldown) now unless a task commits it, fires its activation cues and runs its tasks
+    // as far as they go. `ACKEE_ABILITY_OK` and the activation's id in `out_id` (may be null),
+    // or why not (`ACKEE_ABILITY_*`). `predicted` marks a client's guess at the tick it
+    // predicts: the server's state confirms it or takes it back (no end cues, its cost,
+    // cooldown and serial undone), as with the engine's own predicted activations; a server
+    // passes false. Refused in a parallel tick (`ACKEE_ABILITY_REFUSED`).
+    int32_t (*ability_activate)(void *host,
+                                AckeeEntity entity,
+                                const char *path,
+                                size_t length,
+                                bool predicted,
+                                uint64_t *out_id);
+    // Ends the running activation of an ability, cancelled. False when none ran. In a parallel
+    // tick, only for the callback's own entity.
+    bool (*ability_cancel)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Whether an entity's ability is running. In a parallel tick, only for the callback's own
+    // entity.
+    bool (*ability_active)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Sends a gameplay event to an entity's abilities: the activations waiting for it
+    // (`WaitEvent`) go on at once. False for an entity without abilities. Refused in a
+    // parallel tick.
+    bool (*ability_event)(void *host, AckeeEntity entity, const char *event, size_t length);
+    // Finishes the external task `name` of the entity's running activations that are on it,
+    // as succeeded or failed (a failure ends the activation): how many were. Refused in a
+    // parallel tick (0).
+    uint32_t (*ability_finish_task)(void *host,
+                                    AckeeEntity entity,
+                                    const char *name,
+                                    size_t length,
+                                    bool succeeded);
+    // The oldest cue the entity's abilities played that the caller has not taken: its serial
+    // and lengths into `out` (may be null), and its ability's path then its cue's name into
+    // `text`, back to back; it is taken. Returns the two texts' length together, or -1 when
+    // none waits. When they do not fit `capacity` nothing is taken or written but `out`, and
+    // the length is returned: call again with room. The engine keeps the last 256 cues of
+    // every entity together, so read them each tick. Refused in a parallel tick.
+    int64_t (*ability_cue_next)(void *host,
+                                AckeeEntity entity,
+                                AckeeCue *out,
+                                char *text,
+                                size_t capacity);
+    // Shows `rig`'s view on `camera` from now on, blending from what was shown over `seconds`
+    // (0 cuts) along `curve` (`ACKEE_CAMERA_BLEND_*`). Starts the director the other camera
+    // calls need. False for an entity without a rig, an unknown curve and a time that is not
+    // finite (below 0 is 0). Refused in a parallel tick.
+    bool (*camera_view_target)(void *host,
+                               AckeeEntity camera,
+                               AckeeEntity rig,
+                               float seconds,
+                               uint32_t curve);
+    // Shakes the directed camera, `scale` times as hard. False without a director, and for a
+    // shake or scale that is not finite or below 0. Refused in a parallel tick.
+    bool (*camera_shake)(void *host, const AckeeShake *shake, float scale);
+    // Lays a modifier over the directed camera's view, blending in: its id, 0 without a
+    // director and for a modifier that is not finite or has a time below 0. Refused in a
+    // parallel tick.
+    uint64_t (*camera_modifier_add)(void *host, const AckeeCameraModifier *modifier);
+    // Blends a modifier out and takes it away. False when it was not there. Refused in a
+    // parallel tick.
+    bool (*camera_modifier_remove)(void *host, uint64_t id);
+    // Turns a rig by degrees of yaw and pitch, as its look axes would (within its pitch
+    // limits). False for an entity without a loaded rig and angles that are not finite. In a
+    // parallel tick, only for the callback's own entity.
+    bool (*camera_rig_turn)(void *host, AckeeEntity rig, float yaw, float pitch);
+    // A player joins the match, onto the smallest team: their id (from 0, never reused in a
+    // match), or `ACKEE_RULES_NO_PLAYER` without a match. Refused in a parallel tick.
+    uint32_t (*rules_join)(void *host, const char *name, size_t length);
+    // A player's state into `out` (a versioned struct: set `struct_size`), their name into
+    // `name` and their team into `team` as [`AckeeApi::input_text`] writes (the whole lengths
+    // are `out`'s `name_length` and `team_length`). False for no such player or no match.
+    bool (*rules_player)(void *host,
+                         uint32_t player,
+                         AckeePlayerState *out,
+                         char *name,
+                         size_t name_capacity,
+                         char *team,
+                         size_t team_capacity);
+    // Points for a player (negative takes them away). False for no such player, no match and
+    // a match not playing. Refused in a parallel tick.
+    bool (*rules_score)(void *host, uint32_t player, int32_t points);
+    // A player was killed, by player `by` or by nothing (-1): deaths, kills (none for a
+    // teammate, points only while playing) and the respawn timer count, and their pawn is let
+    // go of. False for no such player, one already dead and no match. Refused in a parallel
+    // tick.
+    bool (*rules_killed)(void *host, uint32_t victim, int64_t by);
+    // The match's phase, `ACKEE_MATCH_*`.
+    uint32_t (*rules_phase)(void *host);
+    // A player possesses `pawn`, letting go of any pawn they had. False for an entity that is
+    // not alive. Refused in a parallel tick.
+    bool (*pawn_possess)(void *host, uint32_t player, AckeeEntity pawn);
+    // The pawn a player possesses (the first in entity order); the null entity for none.
+    AckeeEntity (*pawn_of)(void *host, uint32_t player);
+    // Keeps a named value across scene changes: `value`'s kind and member, and for
+    // `ACKEE_PERSIST_TEXT` the text beside it; `ACKEE_PERSIST_NONE` forgets the name. False
+    // for an unknown kind, a number that is not finite and (forgetting) a name not kept.
+    // Refused in a parallel tick.
+    bool (*persist_set)(void *host,
+                        const char *name,
+                        size_t length,
+                        const AckeePersistValue *value,
+                        const char *text,
+                        size_t text_length);
+    // A value kept across scene changes into `out` (may be null), and a text's into `text` as
+    // [`AckeeApi::input_text`] writes. Returns the text's whole length (0 for the other
+    // kinds), or -1 for a name not kept.
+    int64_t (*persist_get)(void *host,
+                           const char *name,
+                           size_t length,
+                           AckeePersistValue *out,
+                           char *text,
+                           size_t capacity);
+    // Saves a record of the schema at `schema` (relative to the asset root) to the save slot
+    // `slot` (a plain name), on the engine's worker: every field the schema has, of its type,
+    // and no other, in any order. Each field's name, and its text for a text or a text list,
+    // are byte ranges of `text`. False for a schema that does not load, a slot that is not a
+    // plain name, a range outside `text`, and a record the schema refuses. Refused in a
+    // parallel tick.
+    bool (*record_save)(void *host,
+                        const char *schema,
+                        size_t schema_length,
+                        const char *slot,
+                        size_t slot_length,
+                        const AckeeRecordField *fields,
+                        uint32_t count,
+                        const char *text,
+                        size_t text_length);
+    // Reads the record in `slot` (falling back to its backup), migrated to the schema's
+    // version and checked: up to `capacity` fields into `out` in the schema's order, their
+    // names and texts as byte ranges of what is written into `text` (as
+    // [`AckeeApi::input_text`] writes; its whole length into `text_length`), and the version
+    // it was written at into `written_at`. Returns how many fields there are, or -1 for a
+    // schema that does not load, a missing or damaged record, one of another kind or one newer
+    // than the schema. A save still on the worker is waited for first. Refused in a parallel
+    // tick.
+    int32_t (*record_load)(void *host,
+                           const char *schema,
+                           size_t schema_length,
+                           const char *slot,
+                           size_t slot_length,
+                           AckeeRecordField *out,
+                           uint32_t capacity,
+                           char *text,
+                           size_t text_capacity,
+                           size_t *text_length,
+                           uint32_t *written_at);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

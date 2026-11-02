@@ -3292,6 +3292,8 @@ impl Agent {
             Some(ackee::Sense::Hearing) => 1,
             Some(ackee::Sense::Sight) => 2,
             Some(ackee::Sense::Damage) => 3,
+            Some(ackee::Sense::Team) => 4,
+            Some(ackee::Sense::Touch) => 5,
         };
         self.forgot = ctx.forget_perception(me) && ctx.perception_target(me).is_none();
         let items = ctx.env_query(me, "ai/cover.query.ron").unwrap_or_default();

@@ -2751,6 +2751,194 @@ std::size_t fake_net_anti_cheat_violation(void*, char* out, std::size_t capacity
     return why.size();
 }
 
+// ABI 1.51: game rules.
+struct GameRulesProbe : ackee::Component {
+    using ackee::Component::ability_active;
+    using ackee::Component::activate_ability;
+    using ackee::Component::add_camera_modifier;
+    using ackee::Component::add_score;
+    using ackee::Component::cancel_ability;
+    using ackee::Component::current_state;
+    using ackee::Component::entity;
+    using ackee::Component::finish_ability_task;
+    using ackee::Component::forget_persisted;
+    using ackee::Component::grant_ability;
+    using ackee::Component::has_game_rules;
+    using ackee::Component::join_match;
+    using ackee::Component::load_record;
+    using ackee::Component::match_phase;
+    using ackee::Component::match_player;
+    using ackee::Component::next_ability_cue;
+    using ackee::Component::pawn_of;
+    using ackee::Component::persist;
+    using ackee::Component::persisted;
+    using ackee::Component::player_killed;
+    using ackee::Component::possess;
+    using ackee::Component::remove_camera_modifier;
+    using ackee::Component::revoke_ability;
+    using ackee::Component::save_record;
+    using ackee::Component::send_ability_event;
+    using ackee::Component::send_state_event;
+    using ackee::Component::set_view_target;
+    using ackee::Component::shake_camera;
+    using ackee::Component::start_state_machine;
+    using ackee::Component::turn_camera_rig;
+};
+
+std::string g_rules_calls;
+std::string g_machine_state;
+int g_cues_left = 0;
+std::map<std::string, std::pair<AckeePersistValue, std::string>> g_persisted;
+std::vector<AckeeRecordField> g_record_fields;
+std::string g_record_text;
+const std::string g_long_cue = "Cue.Dash.Start." + std::string(60, 'c');
+const std::string g_long_team = "Team " + std::string(70, 't');
+std::size_t put_text(char* out, std::size_t capacity, std::string_view text) {
+    if (out != nullptr) {
+        std::memcpy(out, text.data(), std::min(capacity, text.size()));
+    }
+    return text.size();
+}
+bool fake_state_machine_start(void*, AckeeEntity entity, const char* path, std::size_t length) {
+    return entity.index == 7 && std::string_view(path, length) == "ai/sentry.states.ron";
+}
+bool fake_state_machine_send(void*, AckeeEntity, const char* event, std::size_t length) {
+    g_machine_state = "after " + std::string(event, length) + std::string(60, '.');
+    return true;
+}
+std::size_t fake_state_machine_state(void*, AckeeEntity, char* out, std::size_t capacity) {
+    return put_text(out, capacity, g_machine_state);
+}
+bool fake_ability_grant(void*, AckeeEntity, const char* path, std::size_t length) {
+    return std::string_view(path, length) == "abilities/dash.ability.ron";
+}
+bool fake_ability_revoke(void*, AckeeEntity, const char*, std::size_t) { return true; }
+std::int32_t fake_ability_activate(void*, AckeeEntity, const char*, std::size_t, bool predicted, std::uint64_t* id) {
+    if (!predicted) {
+        return ACKEE_ABILITY_ON_COOLDOWN;
+    }
+    if (id != nullptr) {
+        *id = 9;
+    }
+    return ACKEE_ABILITY_OK;
+}
+bool fake_ability_cancel(void*, AckeeEntity, const char*, std::size_t) { return false; }
+bool fake_ability_active(void*, AckeeEntity, const char* path, std::size_t length) {
+    return std::string_view(path, length) == "abilities/dash.ability.ron";
+}
+bool fake_ability_event(void*, AckeeEntity, const char* event, std::size_t length) {
+    g_rules_calls += "event " + std::string(event, length) + ";";
+    return true;
+}
+std::uint32_t fake_ability_finish_task(void*, AckeeEntity, const char*, std::size_t, bool succeeded) {
+    return succeeded ? 2 : 0;
+}
+std::int64_t fake_ability_cue_next(void*, AckeeEntity, AckeeCue* out, char* text, std::size_t capacity) {
+    if (g_cues_left == 0) {
+        return -1;
+    }
+    const std::string ability = "abilities/dash.ability.ron";
+    if (out != nullptr) {
+        *out = AckeeCue{3, static_cast<std::uint32_t>(ability.size()), static_cast<std::uint32_t>(g_long_cue.size()), true};
+    }
+    const std::string both = ability + g_long_cue;
+    if (both.size() <= capacity) {
+        put_text(text, capacity, both);
+        --g_cues_left;
+    }
+    return static_cast<std::int64_t>(both.size());
+}
+bool fake_camera_view_target(void*, AckeeEntity camera, AckeeEntity rig, float seconds, std::uint32_t curve) {
+    g_rules_calls += "view " + std::to_string(camera.index) + " " + std::to_string(rig.index) + " " +
+                     std::to_string(static_cast<int>(seconds * 10.0f)) + " " + std::to_string(curve) + ";";
+    return rig.index != 0;
+}
+bool fake_camera_shake(void*, const AckeeShake* shake, float scale) {
+    g_rules_calls += "shake " + std::to_string(shake->struct_size) + " " + std::to_string(shake->seed) + " " +
+                     std::to_string(static_cast<int>(shake->position.y * 10.0f)) + " " +
+                     std::to_string(static_cast<int>(scale * 10.0f)) + ";";
+    return shake->struct_size == sizeof(AckeeShake);
+}
+std::uint64_t fake_camera_modifier_add(void*, const AckeeCameraModifier* modifier) {
+    return modifier->struct_size == sizeof(AckeeCameraModifier) && modifier->fov == 10.0f ? 4 : 0;
+}
+bool fake_camera_modifier_remove(void*, std::uint64_t id) { return id == 4; }
+bool fake_camera_rig_turn(void*, AckeeEntity, float yaw, float pitch) { return yaw == 90.0f && pitch == -10.0f; }
+std::uint32_t fake_rules_join(void*, const char* name, std::size_t length) {
+    return std::string_view(name, length) == "Ada" ? 0 : ACKEE_RULES_NO_PLAYER;
+}
+bool fake_rules_player(void*, std::uint32_t player, AckeePlayerState* out, char* name, std::size_t name_capacity,
+                       char* team, std::size_t team_capacity) {
+    if (player != 0 || out->struct_size != sizeof(AckeePlayerState)) {
+        return false;
+    }
+    out->id = 0;
+    out->score = 15;
+    out->kills = 3;
+    out->deaths = 1;
+    out->respawn_in = 0.0f;
+    out->name_length = static_cast<std::uint32_t>(put_text(name, name_capacity, "Ada"));
+    out->team_length = static_cast<std::uint32_t>(put_text(team, team_capacity, g_long_team));
+    out->alive = true;
+    out->has_team = true;
+    return true;
+}
+bool fake_rules_score(void*, std::uint32_t player, std::int32_t points) { return player == 0 && points == 5; }
+bool fake_rules_killed(void*, std::uint32_t victim, std::int64_t by) {
+    g_rules_calls += "killed " + std::to_string(victim) + " by " + std::to_string(by) + ";";
+    return true;
+}
+std::uint32_t fake_rules_phase(void*) { return ACKEE_MATCH_PLAYING; }
+bool fake_pawn_possess(void*, std::uint32_t player, AckeeEntity pawn) {
+    g_rules_calls += "possess " + std::to_string(player) + " " + std::to_string(pawn.index) + ";";
+    return true;
+}
+AckeeEntity fake_pawn_of(void*, std::uint32_t player) { return player == 0 ? AckeeEntity{7, 3} : AckeeEntity{0, 0}; }
+bool fake_persist_set(void*, const char* name, std::size_t length, const AckeePersistValue* value, const char* text,
+                      std::size_t text_length) {
+    const std::string key(name, length);
+    if (value->kind == ACKEE_PERSIST_NONE) {
+        return g_persisted.erase(key) == 1;
+    }
+    g_persisted[key] = {*value, text_length == 0 ? std::string() : std::string(text, text_length)};
+    return true;
+}
+std::int64_t fake_persist_get(void*, const char* name, std::size_t length, AckeePersistValue* out, char* text,
+                              std::size_t capacity) {
+    const auto found = g_persisted.find(std::string(name, length));
+    if (found == g_persisted.end()) {
+        return -1;
+    }
+    if (out != nullptr) {
+        *out = found->second.first;
+    }
+    return static_cast<std::int64_t>(put_text(text, capacity, found->second.second));
+}
+bool fake_record_save(void*, const char* schema, std::size_t schema_length, const char*, std::size_t,
+                      const AckeeRecordField* fields, std::uint32_t count, const char* text, std::size_t text_length) {
+    g_record_fields.assign(fields, fields + count);
+    g_record_text.assign(text, text_length);
+    return std::string_view(schema, schema_length) == "progress.schema.ron";
+}
+std::int32_t fake_record_load(void*, const char* schema, std::size_t schema_length, const char*, std::size_t,
+                              AckeeRecordField* out, std::uint32_t capacity, char* text, std::size_t text_capacity,
+                              std::size_t* text_length, std::uint32_t* written_at) {
+    if (std::string_view(schema, schema_length) != "progress.schema.ron") {
+        return -1;
+    }
+    for (std::size_t i = 0; i < g_record_fields.size() && i < capacity; ++i) {
+        out[i] = g_record_fields[i];
+    }
+    const std::size_t length = put_text(text, text_capacity, g_record_text);
+    if (text_length != nullptr) {
+        *text_length = length;
+    }
+    if (written_at != nullptr) {
+        *written_at = 2;
+    }
+    return static_cast<std::int32_t>(g_record_fields.size());
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -4147,6 +4335,33 @@ const AckeeApi g_api{
     fake_net_replay_stop,
     fake_net_replay_state,
     fake_net_anti_cheat_violation,
+    fake_state_machine_start,
+    fake_state_machine_send,
+    fake_state_machine_state,
+    fake_ability_grant,
+    fake_ability_revoke,
+    fake_ability_activate,
+    fake_ability_cancel,
+    fake_ability_active,
+    fake_ability_event,
+    fake_ability_finish_task,
+    fake_ability_cue_next,
+    fake_camera_view_target,
+    fake_camera_shake,
+    fake_camera_modifier_add,
+    fake_camera_modifier_remove,
+    fake_camera_rig_turn,
+    fake_rules_join,
+    fake_rules_player,
+    fake_rules_score,
+    fake_rules_killed,
+    fake_rules_phase,
+    fake_pawn_possess,
+    fake_pawn_of,
+    fake_persist_set,
+    fake_persist_get,
+    fake_record_save,
+    fake_record_load,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -5340,6 +5555,147 @@ int main() {
               "an older host registers nothing and has no variables or lines");
         probe.console_print("nothing");
         check(g_printed != "nothing", "an older host prints nothing");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: game rules, here and on 1.50.
+    {
+        GameRulesProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me = probe.entity();
+        const std::string dash = "abilities/dash.ability.ron";
+        check(probe.has_game_rules() && probe.start_state_machine(me, "ai/sentry.states.ron") &&
+                  !probe.start_state_machine(me, "ai/other.states.ron") && probe.send_state_event(me, "alert") &&
+                  probe.current_state(me) == "after alert" + std::string(60, '.'),
+              "a machine started, told and read, its long state read again");
+        check(probe.grant_ability(me, dash) && !probe.grant_ability(me, "abilities/none.ability.ron") &&
+                  probe.revoke_ability(me, dash) && !probe.cancel_ability(me, dash) && probe.ability_active(me, dash),
+              "an ability granted, revoked, cancelled and asked after");
+        const ackee::AbilityActivation predicted = probe.activate_ability(me, dash, true);
+        const ackee::AbilityActivation refused = probe.activate_ability(me, dash);
+        check(predicted && predicted.id == 9 && !refused && refused.blocked == ackee::AbilityBlocked::OnCooldown,
+              "a predicted activation's id, and a cooldown's refusal");
+        check(probe.send_ability_event(me, "Hit") && probe.finish_ability_task(me, "Aim", true) == 2 &&
+                  probe.finish_ability_task(me, "Aim", false) == 0,
+              "an ability's event and its external task");
+        g_cues_left = 1;
+        const std::optional<ackee::AbilityCue> cue = probe.next_ability_cue(me);
+        check(cue && cue->ability == dash && cue->cue == g_long_cue && cue->serial == 3 && cue->predicted &&
+                  !probe.next_ability_cue(me),
+              "a cue past the first buffer, taken once");
+        ackee::CameraShake shake;
+        shake.duration = 0.5f;
+        shake.position = ackee::Vec3{0.0f, 0.2f, 0.0f};
+        shake.seed = 77;
+        ackee::CameraModifier kick;
+        kick.fov = 10.0f;
+        kick.duration = 1.0f;
+        check(probe.set_view_target(ackee::Entity{AckeeEntity{2, 1}}, ackee::Entity{AckeeEntity{5, 1}}, 0.5f,
+                                    ackee::CameraBlend::EaseOut) &&
+                  probe.shake_camera(shake, 1.5f) && probe.add_camera_modifier(kick) == std::uint64_t{4} &&
+                  probe.remove_camera_modifier(4) && !probe.remove_camera_modifier(5) &&
+                  probe.turn_camera_rig(me, 90.0f, -10.0f),
+              "the camera directed, shaken, kicked and turned");
+        check(g_rules_calls == "event Hit;view 2 5 5 2;shake " + std::to_string(sizeof(AckeeShake)) + " 77 2 15;",
+              "the camera calls as the ABI carries them");
+        g_rules_calls.clear();
+        const std::optional<ackee::MatchPlayer> ada = probe.match_player(0);
+        check(probe.join_match("Ada") == std::uint32_t{0} && !probe.join_match("Bo") && ada && ada->name == "Ada" &&
+                  ada->team == g_long_team && ada->score == 15 && ada->kills == 3 && ada->deaths == 1 && ada->alive &&
+                  !probe.match_player(1),
+              "a player joined and read, their long team read again");
+        check(probe.add_score(0, 5) && !probe.add_score(0, 1) && probe.player_killed(0, 1) && probe.player_killed(1) &&
+                  probe.match_phase() == ackee::MatchPhase::Playing && probe.possess(0, me) && probe.pawn_of(0) == me &&
+                  !probe.pawn_of(1) && g_rules_calls == "killed 0 by 1;killed 1 by -1;possess 0 7;",
+              "scores, kills, the phase and pawns");
+        const std::string long_text = "a name kept across levels: " + std::string(60, 'n');
+        check(probe.persist("run.coins", std::int64_t{42}) && probe.persist("run.hard", true) &&
+                  probe.persist("run.speed", 2.5) && probe.persist("run.hero", long_text) &&
+                  probe.persisted("run.coins") == ackee::PersistValue{std::int64_t{42}} &&
+                  probe.persisted("run.hard") == ackee::PersistValue{true} &&
+                  probe.persisted("run.speed") == ackee::PersistValue{2.5} &&
+                  probe.persisted("run.hero") == ackee::PersistValue{long_text} && probe.forget_persisted("run.coins") &&
+                  !probe.forget_persisted("run.coins") && !probe.persisted("run.coins"),
+              "values kept, read, a long text read again, and forgotten");
+        check(probe.save_record("progress.schema.ron", "slot1",
+                                {{"coins", std::int64_t{42}},
+                                 {"visited", std::vector<std::string>{"docks", "mill"}},
+                                 {"speed", 2.25},
+                                 {"hard", true},
+                                 {"hero", std::string("Bo")}}) &&
+                  g_record_text == "coinsvisiteddocks\nmillspeedhardheroBo" &&
+                  g_record_fields.size() == 5 && g_record_fields[1].type_ == ACKEE_RECORD_TEXT_LIST &&
+                  g_record_fields[1].text_start == 12 && g_record_fields[1].text_length == 10,
+              "a record as the ABI carries it");
+        const std::optional<ackee::Record> record = probe.load_record("progress.schema.ron", "slot1");
+        check(record && record->written_at == 2 && record->fields.size() == 5 && record->get("coins") &&
+                  *record->get("coins") == ackee::RecordValue{std::int64_t{42}} &&
+                  *record->get("visited") == ackee::RecordValue{std::vector<std::string>{"docks", "mill"}} &&
+                  *record->get("hero") == ackee::RecordValue{std::string("Bo")} && !record->get("gold") &&
+                  !probe.load_record("other.schema.ron", "slot1"),
+              "a record read back");
+        // Twenty fields with long texts: past the first 16 fields and 256 bytes, read again.
+        std::vector<std::string> names;
+        std::vector<ackee::RecordField> many;
+        for (int i = 0; i < 20; ++i) {
+            names.push_back("field_" + std::to_string(i));
+        }
+        for (const std::string& name : names) {
+            many.push_back({name, std::string(30, 'x')});
+        }
+        check(probe.save_record("progress.schema.ron", "slot2", many), "twenty fields saved");
+        const std::optional<ackee::Record> big = probe.load_record("progress.schema.ron", "slot2");
+        check(big && big->fields.size() == 20 && big->fields[19].first == "field_19" &&
+                  big->fields[19].second == ackee::RecordValue{std::string(30, 'x')},
+              "twenty fields read again into room for them");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_GAME_RULES_MINOR - 1;
+        old_api.state_machine_start = nullptr;
+        old_api.state_machine_send = nullptr;
+        old_api.state_machine_state = nullptr;
+        old_api.ability_grant = nullptr;
+        old_api.ability_revoke = nullptr;
+        old_api.ability_activate = nullptr;
+        old_api.ability_cancel = nullptr;
+        old_api.ability_active = nullptr;
+        old_api.ability_event = nullptr;
+        old_api.ability_finish_task = nullptr;
+        old_api.ability_cue_next = nullptr;
+        old_api.camera_view_target = nullptr;
+        old_api.camera_shake = nullptr;
+        old_api.camera_modifier_add = nullptr;
+        old_api.camera_modifier_remove = nullptr;
+        old_api.camera_rig_turn = nullptr;
+        old_api.rules_join = nullptr;
+        old_api.rules_player = nullptr;
+        old_api.rules_score = nullptr;
+        old_api.rules_killed = nullptr;
+        old_api.rules_phase = nullptr;
+        old_api.pawn_possess = nullptr;
+        old_api.pawn_of = nullptr;
+        old_api.persist_set = nullptr;
+        old_api.persist_get = nullptr;
+        old_api.record_save = nullptr;
+        old_api.record_load = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_cues_left = 1;
+        g_rules_calls.clear();
+        check(!probe.has_game_rules() && !probe.start_state_machine(me, "ai/sentry.states.ron") &&
+                  !probe.send_state_event(me, "alert") && !probe.current_state(me) && !probe.grant_ability(me, dash) &&
+                  !probe.revoke_ability(me, dash) && !probe.activate_ability(me, dash, true) &&
+                  probe.activate_ability(me, dash).blocked == ackee::AbilityBlocked::Refused &&
+                  !probe.cancel_ability(me, dash) && !probe.ability_active(me, dash) &&
+                  !probe.send_ability_event(me, "Hit") && probe.finish_ability_task(me, "Aim", true) == 0 &&
+                  !probe.next_ability_cue(me) && !probe.set_view_target(me, me, 0.0f) && !probe.shake_camera(shake) &&
+                  !probe.add_camera_modifier(kick) && !probe.remove_camera_modifier(4) &&
+                  !probe.turn_camera_rig(me, 90.0f, -10.0f) && !probe.join_match("Ada") && !probe.match_player(0) &&
+                  !probe.add_score(0, 5) && !probe.player_killed(0) && !probe.match_phase() && !probe.possess(0, me) &&
+                  !probe.pawn_of(0) && !probe.persist("run.hard", true) && !probe.persisted("run.hard") &&
+                  !probe.forget_persisted("run.hard") && !probe.save_record("progress.schema.ron", "slot1", many) &&
+                  !probe.load_record("progress.schema.ron", "slot1") && g_rules_calls.empty(),
+              "an older host has no game rules, and nothing is called");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

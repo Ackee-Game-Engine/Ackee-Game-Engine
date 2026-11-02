@@ -217,3 +217,40 @@ fn activations_replay_the_same() {
     assert!(cues >= 9, "{cues}");
     assert_eq!((first, cues), run("replay_b"));
 }
+
+/// ABI 1.51's `ability_cue_next`: gameplay reads each entity's cues from the engine's log once,
+/// oldest first, and a peek does not take one.
+#[test]
+fn gameplay_reads_each_entitys_cues_once_in_order() {
+    use ackee_engine::abilities::next_cue;
+    let dir = assets("cue_reading");
+    let mut sim = game(&dir);
+    sim.step().unwrap();
+    let hero = find(sim.world(), "Hero");
+    let guard = find(sim.world(), "Guard");
+    assert!(
+        next_cue(sim.world_mut(), hero, true).is_none(),
+        "nothing played yet"
+    );
+    activate_ability(sim.world_mut(), hero, PATH, false).unwrap();
+    for _ in 0..20 {
+        sim.step().unwrap();
+    }
+    let world = sim.world_mut();
+    let peeked = next_cue(world, hero, false).unwrap();
+    assert_eq!(peeked.key.cue, "Cue.Dash.Start");
+    assert_eq!(peeked.key.serial, 1);
+    assert_eq!(peeked.key.ability, PATH);
+    let mut read = Vec::new();
+    while let Some(cue) = next_cue(world, hero, true) {
+        read.push(cue.key.cue);
+    }
+    assert_eq!(read, ["Cue.Dash.Start", "Cue.Dash.Trail", "Cue.Dash.End"]);
+    assert!(next_cue(world, hero, true).is_none(), "each is read once");
+    // The guard's tree dashed too: its cues are its own, read from its own place.
+    let guards: Vec<String> = std::iter::from_fn(|| next_cue(world, guard, true))
+        .map(|c| c.key.cue)
+        .collect();
+    assert_eq!(guards.first().map(String::as_str), Some("Cue.Dash.Start"));
+    assert!(guards.iter().all(|c| c.starts_with("Cue.Dash.")));
+}

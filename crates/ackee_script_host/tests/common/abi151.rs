@@ -936,3 +936,367 @@ pub fn check_instruments(host: &mut ScriptHost, world: &mut World, type_name: &s
     assert_answers(type_name, &got, &want);
     check_console_printed(world);
 }
+
+// ----- Servers (Phases 88c, 88d and 88e) -----------------------------------------------------
+
+/// The violation the replay world's anti-cheat service reports.
+pub const VIOLATION: &str = "the client's memory was modified";
+
+/// Which component type and function make each step of the servers check: the SDKs' probes
+/// keep the six functions on one type, the graph probe has a type each (`probe`).
+#[derive(Debug, Clone, Copy)]
+pub struct ServersProbe<'a> {
+    pub serve: (&'a str, &'a str),
+    pub save: (&'a str, &'a str),
+    pub watch: (&'a str, &'a str),
+    pub scrub: (&'a str, &'a str),
+    pub finish: (&'a str, &'a str),
+    pub after: (&'a str, &'a str),
+}
+
+impl ServersProbe<'_> {
+    /// One type with the six functions.
+    pub fn one(type_name: &str) -> ServersProbe<'_> {
+        ServersProbe {
+            serve: (type_name, "serve"),
+            save: (type_name, "save"),
+            watch: (type_name, "watch"),
+            scrub: (type_name, "scrub"),
+            finish: (type_name, "finish"),
+            after: (type_name, "after"),
+        }
+    }
+}
+
+/// A floor and a replicated crate.
+const SERVERS_LEVEL: &str = r#"(entities: [
+    (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+    (id: Some(2), name: Some("Crate"), transform: (translation: (0.0, 2.0, 0.0)), rigid_body: Some(()), collider: Some(()), replicated: Some((interpolate: false))),
+])"#;
+
+/// A game on the servers check's level, saving into `dir`'s `saves` (the server and the replay
+/// share it), with the modules `load` loads.
+fn servers_game(
+    dir: &std::path::Path,
+    load: &dyn Fn(&mut ackee_engine::App),
+) -> ackee_engine::Simulation {
+    use ackee_engine::game::{GameAssets, GamePlugin};
+    let net = ackee_engine::net::NetConfig {
+        snapshot_rate: 60,
+        ..Default::default()
+    };
+    let mut app = ackee_engine::App::new();
+    app.set_fixed_delta(Some(net.tick_step()))
+        .add_plugin(GamePlugin {
+            assets: GameAssets {
+                root: dir.to_owned(),
+                scene: dir.join("level.ron"),
+                save_dir: dir.join("saves"),
+            },
+            input_map: None,
+            audio_output: false,
+            hot_reload: false,
+            physics_layers: Default::default(),
+            net,
+        });
+    load(&mut app);
+    app.into_simulation().unwrap()
+}
+
+fn named(world: &World, name: &str) -> Entity {
+    world
+        .query_ref::<(Entity, &ackee_scene::Name)>()
+        .find(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+/// Adds `type_name` to `entity` in the game's world.
+fn add(game: &mut ackee_engine::Simulation, entity: Entity, type_name: &str) {
+    game.world_mut()
+        .resource_scope::<ScriptHost, _>(|world, host| host.add_script(world, entity, type_name))
+        .unwrap_or_else(|e| panic!("{type_name}: {e}"));
+}
+
+/// Calls `function` on `type_name` in the game's world and reads `names` back.
+fn call(
+    game: &mut ackee_engine::Simulation,
+    entity: Entity,
+    (type_name, function): (&str, &str),
+    names: &[&str],
+) -> Vec<(String, PropertyValue)> {
+    game.world_mut()
+        .resource_scope::<ScriptHost, _>(|world, host| {
+            run(host, world, entity, type_name, function, names)
+        })
+}
+
+fn property(
+    game: &ackee_engine::Simulation,
+    entity: Entity,
+    type_name: &str,
+    name: &str,
+) -> PropertyValue {
+    let world = game.world();
+    world
+        .resource::<ScriptHost>()
+        .unwrap()
+        .get_property(world, entity, type_name, name)
+        .unwrap_or_else(|| panic!("{type_name}.{name} missing"))
+}
+
+/// What `serve` answers.
+pub fn serve_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, String, U64};
+    vec![
+        ("grouped", Bool(true)),
+        ("groups", U64(0b101)),
+        ("client_grouped", Bool(true)),
+        ("stranger", Bool(false)),
+        ("slept", Bool(true)),
+        ("flushed", Bool(true)),
+        ("woke", Bool(true)),
+        ("flush_awake", Bool(false)),
+        ("spectating", Bool(true)),
+        ("recording", Bool(true)),
+        ("record_again", Bool(false)),
+        ("server_violation", String(std::string::String::new())),
+    ]
+}
+
+/// What `save` answers.
+pub fn save_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::Bool;
+    vec![
+        ("save_escape", Bool(false)),
+        ("saved", Bool(true)),
+        ("save_again", Bool(false)),
+    ]
+}
+
+/// What `after` answers.
+pub fn finish_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::Bool;
+    vec![("playing_after", Bool(false)), ("seek_after", Bool(false))]
+}
+
+/// The tick `watch` seeks to: inside the recording the check makes.
+pub const SEEK_TICK: u64 = 100;
+
+/// The server check: a dedicated server and a client over the loopback, each with the probe on
+/// its crate. The server's probe groups the crate and the client, sleeps, flushes and wakes it,
+/// makes the client a spectator and records; its replicated fields reach the client as their
+/// flags say (an owner-only field never, an initial-only field not again); the probe saves the
+/// recording; a third world plays it, seeks and pauses it, reads the anti-cheat's word and stops.
+/// `load` loads the probe's modules into each game; `fields` names the serving type, whose
+/// replicated fields are `secret` (owner only), `score` (skip owner) and `motd` (initial only).
+pub fn check_servers(test: &str, load: &dyn Fn(&mut ackee_engine::App), probe: ServersProbe<'_>) {
+    use PropertyValue::{Bool, I32, String};
+    use ackee_engine::net::{Dormant, FieldCondition, LoopbackHub, NetGroups, NetRole, PeerId};
+    use ackee_engine::netplay::{self, ServerSession, start_client, start_server};
+
+    let dir = super::workspace_root()
+        .join("target")
+        .join("ackee-test-servers")
+        .join(format!("{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("level.ron"), SERVERS_LEVEL).unwrap();
+
+    let (fields, _) = probe.serve;
+    let hub = LoopbackHub::with_seed(88);
+    let mut server = servers_game(&dir, load);
+    let mut client = servers_game(&dir, load);
+    // The flags reached the registry the session replicates with.
+    {
+        let registry = ackee_engine::replication::build_registry(server.world());
+        let component = registry
+            .index_of(fields)
+            .unwrap_or_else(|| panic!("{fields} is not replicated"));
+        let condition = |field: &str| {
+            let index = registry
+                .component(component)
+                .unwrap()
+                .field_index(field)
+                .unwrap();
+            registry.condition(component, index)
+        };
+        assert_eq!(condition("secret"), FieldCondition::OwnerOnly);
+        assert_eq!(condition("score"), FieldCondition::SkipOwner);
+        assert_eq!(condition("motd"), FieldCondition::InitialOnly);
+    }
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..30 {
+        server.step().unwrap();
+        client.step().unwrap();
+    }
+    assert_eq!(
+        server
+            .world()
+            .resource::<ServerSession>()
+            .unwrap()
+            .session
+            .clients(),
+        vec![PeerId(1)]
+    );
+    let server_crate = named(server.world(), "Crate");
+    let client_crate = named(client.world(), "Crate");
+    add(&mut server, server_crate, probe.serve.0);
+    add(&mut client, client_crate, fields);
+    if probe.serve.0 != fields {
+        add(&mut server, server_crate, fields);
+    }
+
+    let want = serve_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = call(&mut server, server_crate, probe.serve, &names);
+    assert_answers(probe.serve.0, &got, &want);
+    {
+        let world = server.world();
+        assert_eq!(
+            world.get::<NetGroups>(server_crate),
+            Some(&NetGroups(0b101))
+        );
+        assert!(world.get::<Dormant>(server_crate).is_none(), "woken");
+        let session = world.resource::<ServerSession>().unwrap();
+        assert_eq!(session.client_groups(PeerId(1)), 0b100);
+        assert!(netplay::recording(world).is_some());
+    }
+    for _ in 0..60 {
+        server.step().unwrap();
+        client.step().unwrap();
+    }
+    // The client is not the crate's owner: the owner-only field never came, the others did.
+    let seen = |client: &ackee_engine::Simulation, name: &str| {
+        property(client, client_crate, fields, name)
+    };
+    assert_eq!(seen(&client, "secret"), I32(0));
+    assert_eq!(seen(&client, "score"), I32(11));
+    let motd = seen(&client, "motd");
+    let set = |game: &mut ackee_engine::Simulation, name: &str, value: i32| {
+        game.world_mut()
+            .resource_scope::<ScriptHost, _>(|world, host| {
+                host.set_property(world, server_crate, fields, name, I32(value))
+            })
+            .unwrap();
+    };
+    set(&mut server, "secret", 8);
+    set(&mut server, "score", 12);
+    set(&mut server, "motd", 4);
+    for _ in 0..30 {
+        server.step().unwrap();
+        client.step().unwrap();
+    }
+    assert_eq!(seen(&client, "secret"), I32(0), "owner only");
+    assert_eq!(seen(&client, "score"), I32(12), "skip owner: everyone else");
+    assert_eq!(seen(&client, "motd"), motd, "initial only: not again");
+
+    let want = save_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    if probe.save.0 != probe.serve.0 {
+        add(&mut server, server_crate, probe.save.0);
+    }
+    let got = call(&mut server, server_crate, probe.save, &names);
+    assert_answers(probe.save.0, &got, &want);
+    let file = dir.join("saves").join("replays").join("probe.acknrep");
+    let recording =
+        ackee_engine::net::replay::NetRecording::decode(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(!dir.join("escape.acknrep").exists());
+    assert!(
+        netplay::recording(server.world()).is_none(),
+        "recording stopped"
+    );
+    let (first, last) = (
+        recording.first_tick().unwrap(),
+        recording.last_tick().unwrap(),
+    );
+    let keyframes = recording.keyframe_ticks().len() as u32;
+    assert!(
+        keyframes >= 2 && first < SEEK_TICK && SEEK_TICK < last,
+        "{keyframes} keyframes, {first}..{last}"
+    );
+
+    // A third world, on the same level and saves, plays it back.
+    let mut replay = servers_game(&dir, load);
+    replay.step().unwrap();
+    // The replayed crate takes the replicated fields as the live client's did.
+    let replay_crate = named(replay.world(), "Crate");
+    add(&mut replay, replay_crate, fields);
+    let viewer = replay
+        .world_mut()
+        .spawn_bundle((ackee_scene::Transform::default(),));
+    for (type_name, _) in [probe.watch, probe.scrub, probe.finish, probe.after] {
+        let added = replay
+            .world()
+            .resource::<ScriptHost>()
+            .is_some_and(|host| host.has_script(replay.world(), viewer, type_name));
+        if !added {
+            add(&mut replay, viewer, type_name);
+        }
+    }
+    {
+        let world = replay.world_mut();
+        world.insert_resource(netplay::NetAntiCheat::default());
+        world
+            .resource_mut::<netplay::NetAntiCheat>()
+            .unwrap()
+            .violations
+            .extend(["an older warning".to_owned(), VIOLATION.to_owned()]);
+    }
+    // Asked for in a call, the replay starts at the end of the frame.
+    let watched = [
+        ("play_missing", Bool(false)),
+        ("playing", Bool(true)),
+        ("play_twice", Bool(false)),
+        ("playing_at_once", Bool(false)),
+    ];
+    let names: Vec<&str> = watched.iter().map(|(n, _)| *n).collect();
+    let got = call(&mut replay, viewer, probe.watch, &names);
+    assert_answers(probe.watch.0, &got, &watched);
+    replay.step().unwrap();
+    assert!(replay.world().resource::<netplay::NetReplay>().is_some());
+    let scrubbed = [
+        ("first", PropertyValue::U64(first)),
+        ("last", PropertyValue::U64(last)),
+        ("keyframes", PropertyValue::U32(keyframes)),
+        // Started at the end of the last frame: nothing shown yet.
+        ("start_tick", PropertyValue::U64(0)),
+        ("seek_ok", Bool(true)),
+        ("seek_tick", PropertyValue::U64(SEEK_TICK)),
+        ("violation", String(VIOLATION.into())),
+    ];
+    let names: Vec<&str> = scrubbed.iter().map(|(n, _)| *n).collect();
+    let got = call(&mut replay, viewer, probe.scrub, &names);
+    assert_answers(probe.scrub.0, &got, &scrubbed);
+    // Paused at the tick sought: the world shows it.
+    for _ in 0..3 {
+        replay.step().unwrap();
+    }
+    let state = netplay::replay_state(replay.world()).unwrap();
+    assert_eq!(state.tick, SEEK_TICK);
+    let session = replay.world().resource::<netplay::ClientSession>().unwrap();
+    assert_eq!(session.snapshot_tick(), Some(SEEK_TICK));
+
+    // Stopped in a call, it ends at the end of the frame.
+    call(&mut replay, viewer, probe.finish, &[]);
+    assert!(replay.world().resource::<netplay::NetReplay>().is_some());
+    replay.step().unwrap();
+    assert!(
+        replay
+            .world()
+            .resource::<netplay::ClientSession>()
+            .is_none()
+    );
+
+    let want = finish_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = call(&mut replay, viewer, probe.after, &names);
+    assert_answers(probe.after.0, &got, &want);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -577,6 +577,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.anti_cheat_violation` (pure) |  | `Result`: string | `net_anti_cheat_violation` |
 | `native.host_migration` (pure) |  | `Result`: bool | `net_host_migration` |
 | `native.local_client` (pure) |  | `Result`: u32 | `net_local_client` |
 | `native.net_mode` (pure) |  | `Result`: i32 | `net_mode` |
@@ -586,6 +587,34 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.net_spawn` | `prefab`: asset, `position`: vec3, `owner`: u32 | `Result`: entity | `net_spawn` |
 | `native.set_host_migration` | `on`: bool | `Result`: bool | `net_set_host_migration` |
 | `native.set_net_owner` | `entity`: entity, `owner`: u32 |  | `net_set_owner` |
+| `native.set_spectator` | `client`: u32, `on`: bool | `Result`: bool | `net_set_spectator` |
+
+## Networking / Dormancy
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.flush_dormancy` | `entity`: entity | `Result`: bool | `net_flush_dormancy` |
+| `native.set_dormant` | `entity`: entity, `dormant`: bool | `Result`: bool | `net_set_dormant` |
+
+## Networking / Groups
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.net_groups` (pure) | `entity`: entity | `Result`: u64 | `net_groups` |
+| `native.set_client_groups` | `client`: u32, `groups`: u64 | `Result`: bool | `net_set_client_groups` |
+| `native.set_net_groups` | `entity`: entity, `groups`: u64 | `Result`: bool | `net_set_groups` |
+
+## Networking / Replays
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.net_replay_state` (pure) |  | `playing`: bool, `tick`: u64, `first`: u64, `last`: u64, `keyframes`: u32, `finished`: bool | `net_replay_state` |
+| `native.play_net_replay` | `path`: string | `Result`: bool | `net_replay_start` |
+| `native.save_net_recording` | `path`: string | `Result`: bool | `net_record_save` |
+| `native.seek_net_replay` | `tick`: u64 | `Result`: bool | `net_replay_seek` |
+| `native.set_net_replay_speed` | `speed`: f32 |  | `net_replay_set_speed` |
+| `native.start_net_recording` | `keyframe_ticks`: u32, `window_ticks`: u32 | `Result`: bool | `net_record_start` |
+| `native.stop_net_replay` |  |  | `net_replay_stop` |
 
 ## Networking / Voice
 

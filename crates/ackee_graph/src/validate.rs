@@ -557,6 +557,30 @@ impl GraphAsset {
                     "quantization needs min < max and 1 to 32 bits",
                 ));
             }
+            let conditions = [
+                VariableFlag::SkipOwner,
+                VariableFlag::OwnerOnly,
+                VariableFlag::InitialOnly,
+            ];
+            if conditions.iter().any(|flag| variable.has_flag(*flag))
+                && !variable.has_flag(VariableFlag::Replicated)
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    "skip_owner, owner_only and initial_only are for replicated variables",
+                ));
+            }
+            if conditions
+                .iter()
+                .filter(|flag| variable.has_flag(**flag))
+                .count()
+                > 1
+            {
+                out.push(Diagnostic::warning(
+                    here(),
+                    "one replication condition at a time: owner_only wins, then skip_owner",
+                ));
+            }
             if variable.quantization.is_some() && !variable.has_flag(VariableFlag::Replicated) {
                 out.push(Diagnostic::warning(
                     here(),
@@ -926,6 +950,36 @@ mod tests {
         assert_eq!(
             messages(&macros),
             ["error: asset: a macro library holds only macros"]
+        );
+    }
+
+    /// ABI 1.51: the replication conditions are for replicated variables, one at a time.
+    #[test]
+    fn replication_conditions_need_replicated_and_come_one_at_a_time() {
+        let mut asset = GraphAsset::new(GraphKind::Component);
+        let mut secret = Variable::new("secret", simple(PropertyType::I32));
+        secret.flags = vec![VariableFlag::Replicated, VariableFlag::OwnerOnly];
+        asset.variables.push(secret);
+        let mut alone = Variable::new("alone", simple(PropertyType::I32));
+        alone.flags = vec![VariableFlag::SkipOwner];
+        asset.variables.push(alone);
+        let mut both = Variable::new("both", simple(PropertyType::I32));
+        both.flags = vec![
+            VariableFlag::Replicated,
+            VariableFlag::OwnerOnly,
+            VariableFlag::InitialOnly,
+        ];
+        asset.variables.push(both);
+        assert_eq!(
+            messages(&asset),
+            [
+                "error: variable `alone`: skip_owner, owner_only and initial_only are for replicated variables",
+                "warning: variable `both`: one replication condition at a time: owner_only wins, then skip_owner",
+            ]
+        );
+        assert_eq!(
+            VariableFlag::OwnerOnly.field_flags(),
+            ackee_reflect::FieldFlags::REP_OWNER_ONLY
         );
     }
 

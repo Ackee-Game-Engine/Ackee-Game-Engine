@@ -37,6 +37,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Actor",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
@@ -1265,6 +1266,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
@@ -2293,4 +2295,20 @@ fn instruments_from_gameplay_code() {
     host.load_module(&mut world, &path).unwrap();
     common::check_instruments(&mut host, &mut world, "probe_rust.Operator");
     host.unload_all(&mut world);
+}
+
+/// ABI 1.51: the server calls and the replication field flags from Rust gameplay code, on a
+/// dedicated server, its client and a replay world over the loopback. The C++ half is
+/// `cpp_servers_from_gameplay_code`; both go through `common::check_servers`.
+#[test]
+fn servers_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let load = |app: &mut ackee_engine::App| {
+        app.load_module(&path).unwrap();
+    };
+    common::check_servers(
+        "rust",
+        &load,
+        common::ServersProbe::one("probe_rust.Broadcaster"),
+    );
 }

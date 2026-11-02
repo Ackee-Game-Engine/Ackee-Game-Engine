@@ -110,8 +110,9 @@ pub use security::{NetCredential, NetSecurity, issue_token, server_audience};
 pub use anti_cheat::{NetAntiCheat, anti_cheat, use_anti_cheat_client, use_anti_cheat_server};
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 pub use replay::{
-    NetReplay, RecordSettings, ReplayState, recording, replay_seek, replay_state, start_recording,
-    start_replay, stop_recording, stop_replay,
+    NetReplay, RecordSettings, ReplayRequest, ReplayState, apply_replay_request, recording,
+    recording_to_save, replay_seek, replay_state, request_replay, request_stop_replay,
+    start_recording, start_replay, stop_recording, stop_replay,
 };
 
 fn drive_remotely(world: &mut World, entity: Entity) {

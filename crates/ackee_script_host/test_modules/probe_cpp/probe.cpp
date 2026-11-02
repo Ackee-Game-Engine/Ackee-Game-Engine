@@ -1188,6 +1188,99 @@ public:
 };
 ACKEE_REGISTER(CppOperator);
 
+// Every ABI 1.51 server call from gameplay code; `probe_rust.Broadcaster` does exactly the same.
+class CppBroadcaster : public ackee::Component {
+    ACKEE_COMPONENT(CppBroadcaster)
+public:
+    ACKEE_PROPERTY(std::int32_t, secret, ackee::replicated, ackee::owner_only) = 0;
+    ACKEE_PROPERTY(std::int32_t, score, ackee::replicated, ackee::skip_owner) = 0;
+    ACKEE_PROPERTY(std::int32_t, motd, ackee::replicated, ackee::initial_only) = 0;
+    ACKEE_PROPERTY(bool, grouped) = false;
+    ACKEE_PROPERTY(std::uint64_t, groups) = 0;
+    ACKEE_PROPERTY(bool, client_grouped) = false;
+    ACKEE_PROPERTY(bool, stranger) = false;
+    ACKEE_PROPERTY(bool, slept) = false;
+    ACKEE_PROPERTY(bool, flushed) = false;
+    ACKEE_PROPERTY(bool, woke) = false;
+    ACKEE_PROPERTY(bool, flush_awake) = false;
+    ACKEE_PROPERTY(bool, spectating) = false;
+    ACKEE_PROPERTY(bool, recording) = false;
+    ACKEE_PROPERTY(bool, record_again) = false;
+    ACKEE_PROPERTY(ackee::String, server_violation);
+    ACKEE_PROPERTY(bool, saved) = false;
+    ACKEE_PROPERTY(bool, save_escape) = false;
+    ACKEE_PROPERTY(bool, save_again) = false;
+    ACKEE_PROPERTY(bool, play_missing) = false;
+    ACKEE_PROPERTY(bool, playing) = false;
+    ACKEE_PROPERTY(bool, play_twice) = false;
+    ACKEE_PROPERTY(bool, playing_at_once) = false;
+    ACKEE_PROPERTY(std::uint64_t, first) = 0;
+    ACKEE_PROPERTY(std::uint64_t, last) = 0;
+    ACKEE_PROPERTY(std::uint32_t, keyframes) = 0;
+    ACKEE_PROPERTY(std::uint64_t, start_tick) = 0;
+    ACKEE_PROPERTY(bool, seek_ok) = false;
+    ACKEE_PROPERTY(std::uint64_t, seek_tick) = 0;
+    ACKEE_PROPERTY(ackee::String, violation);
+    ACKEE_PROPERTY(bool, playing_after) = false;
+    ACKEE_PROPERTY(bool, seek_after) = false;
+
+    void serve() {
+        const ackee::Entity me = entity();
+        secret = 7;
+        score = 11;
+        motd = 3;
+        grouped = net_set_groups(me, 0b101);
+        groups = net_groups(me);
+        client_grouped = net_set_client_groups(1, 0b100);
+        stranger = net_set_client_groups(99, 1);
+        slept = net_set_dormant(me, true);
+        flushed = net_flush_dormancy(me);
+        woke = net_set_dormant(me, false);
+        flush_awake = net_flush_dormancy(me);
+        spectating = net_set_spectator(1, true);
+        recording = net_record_start(30, 0);
+        record_again = net_record_start(30, 0);
+        server_violation = net_anti_cheat_violation().value_or(std::string{});
+    }
+
+    void save() {
+        save_escape = net_record_save("../escape.acknrep");
+        saved = net_record_save("replays/probe.acknrep");
+        save_again = net_record_save("replays/again.acknrep");
+    }
+
+    void watch() {
+        play_missing = net_replay_start("replays/none.acknrep");
+        playing = net_replay_start("replays/probe.acknrep");
+        play_twice = net_replay_start("replays/probe.acknrep");
+        playing_at_once = net_replay_state().has_value();
+    }
+
+    void scrub() {
+        const ackee::ReplayState state = net_replay_state().value_or(ackee::ReplayState{});
+        first = state.first;
+        last = state.last;
+        keyframes = state.keyframes;
+        start_tick = state.tick;
+        seek_ok = net_replay_seek(100);
+        net_replay_set_speed(0.0f);
+        const auto after = net_replay_state();
+        seek_tick = after ? after->tick : 0;
+        violation = net_anti_cheat_violation().value_or(std::string{});
+    }
+
+    void finish() { net_replay_stop(); }
+
+    void after() {
+        playing_after = net_replay_state().has_value();
+        seek_after = net_replay_seek(5);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(serve), ACKEE_FUNCTION(save), ACKEE_FUNCTION(watch), ACKEE_FUNCTION(scrub),
+                    ACKEE_FUNCTION(finish), ACKEE_FUNCTION(after))
+};
+ACKEE_REGISTER(CppBroadcaster);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

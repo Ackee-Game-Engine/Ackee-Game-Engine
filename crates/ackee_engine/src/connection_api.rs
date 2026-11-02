@@ -6,7 +6,7 @@ use ackee_ecs::World;
 use ackee_script_host::ffi::{
     ACKEE_CONNECTION_AWAY, ACKEE_CONNECTION_BECAME_HOST, ACKEE_CONNECTION_HOST_LEFT,
     ACKEE_CONNECTION_LOST, ACKEE_CONNECTION_REJOINED, ACKEE_TALK_OFF, ACKEE_TALK_PUSH_TO_TALK,
-    ACKEE_TALK_VOICE_ACTIVITY,
+    ACKEE_TALK_VOICE_ACTIVITY, AckeeReplayState,
 };
 use ackee_script_host::{ConnectionApi, ScriptHost};
 
@@ -122,4 +122,161 @@ impl ConnectionApi for EngineConnection {
             .resource::<crate::netplay::NetRefusal>()
             .map(|refusal| refusal.0.clone())
     }
+
+    fn set_client_groups(&self, world: &mut World, client: u32, groups: u64) -> bool {
+        joined_client(world, client).is_some_and(|(session, peer)| {
+            session.set_client_groups(peer, groups);
+            true
+        })
+    }
+
+    fn set_spectator(&self, world: &mut World, client: u32, on: bool) -> bool {
+        joined_client(world, client).is_some_and(|(session, peer)| {
+            session.set_spectator(peer, on);
+            true
+        })
+    }
+
+    fn record_start(&self, world: &mut World, keyframe_ticks: u32, window_ticks: u32) -> bool {
+        let settings = crate::netplay::RecordSettings {
+            keyframe_interval: match keyframe_ticks {
+                0 => ackee_net::replay::DEFAULT_KEYFRAME_INTERVAL,
+                ticks => u64::from(ticks),
+            },
+            window: (window_ticks > 0).then_some(u64::from(window_ticks)),
+        };
+        let scene = world
+            .resource::<crate::game::GameAssets>()
+            .map(|assets| {
+                let scene = assets
+                    .scene
+                    .strip_prefix(&assets.root)
+                    .unwrap_or(&assets.scene);
+                scene.to_string_lossy().replace('\\', "/")
+            })
+            .unwrap_or_default();
+        match crate::netplay::start_recording(world, settings, &scene) {
+            Ok(()) => true,
+            Err(error) => {
+                ackee_core::log::warn!(%error, "gameplay could not start recording");
+                false
+            }
+        }
+    }
+
+    fn record_save(&self, world: &mut World, path: &str) -> bool {
+        let Some(file) = save_file(world, path) else {
+            return false;
+        };
+        let Some(recording) = crate::netplay::recording_to_save(world) else {
+            return false;
+        };
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, recording.encode()));
+        match written {
+            Ok(()) => true,
+            Err(error) => {
+                ackee_core::log::warn!(%error, file = %file.display(), "could not write a network recording");
+                false
+            }
+        }
+    }
+
+    fn replay_start(&self, world: &mut World, path: &str) -> bool {
+        let Some(file) = save_file(world, path) else {
+            return false;
+        };
+        // Checked here, started at the end of the frame (`ReplayRequest`).
+        let played = std::fs::read(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                ackee_net::replay::NetRecording::decode(&bytes).map_err(|e| e.to_string())
+            })
+            .and_then(|recording| {
+                if recording.header.protocol != ackee_net::PROTOCOL_VERSION {
+                    return Err(format!(
+                        "made with session protocol {}; this build speaks {}",
+                        recording.header.protocol,
+                        ackee_net::PROTOCOL_VERSION
+                    ));
+                }
+                if recording.first_tick().is_none() {
+                    return Err("the recording is empty".into());
+                }
+                if crate::netplay::request_replay(world, recording) {
+                    Ok(())
+                } else {
+                    Err("a session is running".into())
+                }
+            });
+        match played {
+            Ok(()) => true,
+            Err(error) => {
+                ackee_core::log::warn!(%error, file = %file.display(), "could not play a network recording");
+                false
+            }
+        }
+    }
+
+    fn replay_seek(&self, world: &mut World, tick: u64) -> bool {
+        crate::netplay::replay_seek(world, tick).is_ok()
+    }
+
+    fn replay_set_speed(&self, world: &mut World, speed: f32) {
+        if let Some(replay) = world.resource_mut::<crate::netplay::NetReplay>() {
+            replay.speed = f64::from(speed);
+        }
+    }
+
+    fn replay_stop(&self, world: &mut World) {
+        crate::netplay::request_stop_replay(world);
+    }
+
+    fn replay_state(&self, world: &World) -> Option<AckeeReplayState> {
+        crate::netplay::replay_state(world).map(|state| AckeeReplayState {
+            tick: state.tick,
+            first: state.first,
+            last: state.last,
+            keyframes: u32::try_from(state.keyframes.len()).unwrap_or(u32::MAX),
+            finished: state.finished,
+        })
+    }
+
+    fn anti_cheat_violation(&self, world: &World) -> Option<String> {
+        crate::netplay::anti_cheat(world)?
+            .violations
+            .last()
+            .cloned()
+    }
+}
+
+/// The server's session and the peer `client` names, when it has joined.
+fn joined_client(
+    world: &mut World,
+    client: u32,
+) -> Option<(&mut crate::netplay::ServerSession, ackee_net::PeerId)> {
+    let peer = ackee_net::PeerId(u64::from(client));
+    let session = world.resource_mut::<crate::netplay::ServerSession>()?;
+    session.session.is_joined(peer).then_some((session, peer))
+}
+
+/// `path` under the game's save directory: relative, and without `..` or a drive.
+fn save_file(world: &World, path: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path};
+    let relative = Path::new(path);
+    let plain = !path.is_empty()
+        && relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+    if !plain {
+        ackee_core::log::warn!(
+            path,
+            "a network recording's path must stay in the save directory"
+        );
+        return None;
+    }
+    let assets = world.resource::<crate::game::GameAssets>()?;
+    Some(assets.save_dir.join(relative))
 }

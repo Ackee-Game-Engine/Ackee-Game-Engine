@@ -359,6 +359,17 @@ pub const ACKEE_LOBBY_FILTERS_MAX: usize = 8;
 /// ([`AckeeApi::console_command_register`], [`AckeeApi::console_command_next`],
 /// [`AckeeApi::console_print`]) (Phases 85b and 85c).
 pub const ACKEE_INSTRUMENTS_MINOR: u32 = 51;
+/// The first minor version with the dedicated server's controls (Phases 88c, 88d and 88e):
+/// replication groups ([`AckeeApi::net_set_groups`], [`AckeeApi::net_groups`],
+/// [`AckeeApi::net_set_client_groups`]), dormancy ([`AckeeApi::net_set_dormant`],
+/// [`AckeeApi::net_flush_dormancy`]), spectators ([`AckeeApi::net_set_spectator`]), network
+/// replays ([`AckeeApi::net_record_start`], [`AckeeApi::net_record_save`],
+/// [`AckeeApi::net_replay_start`], [`AckeeApi::net_replay_seek`],
+/// [`AckeeApi::net_replay_set_speed`], [`AckeeApi::net_replay_stop`],
+/// [`AckeeApi::net_replay_state`]) and why anti-cheat objected
+/// ([`AckeeApi::net_anti_cheat_violation`]); and the field flags `ACKEE_FIELD_REP_SKIP_OWNER`,
+/// `ACKEE_FIELD_REP_OWNER_ONLY` and `ACKEE_FIELD_REP_INITIAL_ONLY`.
+pub const ACKEE_SERVERS_MINOR: u32 = 51;
 /// [`AckeeCvarDesc::kind`]: `true` or `false` (`on`/`off`, `1`/`0`, `yes`/`no` are read too).
 pub const ACKEE_CVAR_BOOL: u32 = 0;
 /// `auto`, `on` or `off`.
@@ -670,6 +681,13 @@ pub const ACKEE_FIELD_SAVE_GAME: u32 = 1 << 2;
 pub const ACKEE_FIELD_TRANSIENT: u32 = 1 << 3;
 pub const ACKEE_FIELD_EDIT_READ_ONLY: u32 = 1 << 4;
 pub const ACKEE_FIELD_HIDDEN: u32 = 1 << 5;
+/// Replicated to every client but the entity's owner, who gets it only when it first learns of
+/// the entity (ABI 1.51, Phase 88c): what the owner predicts for itself.
+pub const ACKEE_FIELD_REP_SKIP_OWNER: u32 = 1 << 6;
+/// Replicated to the entity's owner alone; other clients hold the type's zero (ABI 1.51).
+pub const ACKEE_FIELD_REP_OWNER_ONLY: u32 = 1 << 7;
+/// Replicated only when a client first learns of the entity (ABI 1.51).
+pub const ACKEE_FIELD_REP_INITIAL_ONLY: u32 = 1 << 8;
 /// `range_min` and `range_max` are set.
 pub const ACKEE_FIELD_HAS_RANGE: u32 = 1 << 16;
 /// `step` is set.
@@ -4787,6 +4805,85 @@ pub struct AckeeApi {
     ) -> i64,
     /// Prints a line in the console (and the log). Refused in a parallel tick.
     pub console_print: unsafe extern "C" fn(host: *mut c_void, line: AckeeStr),
+
+    // Servers (Phases 88c, 88d and 88e, ADR 0109): replication groups, dormancy, spectators,
+    // network replays and anti-cheat. `ACKEE_SERVERS_MINOR`.
+    /// Puts a replicated entity in replication groups (a mask of up to 64 the game names): it
+    /// then goes only to clients that see one of its groups, and to its owner. 0 takes it out
+    /// of every group (it goes to everyone again). False for an entity that is not live and
+    /// replicated. Refused in a parallel tick.
+    pub net_set_groups:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, groups: u64) -> bool,
+    /// The entity's replication groups; 0 for none.
+    pub net_groups: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+    /// The groups a client sees (server only). False on a client or standalone, and for a
+    /// client that has not joined. Refused in a parallel tick.
+    pub net_set_client_groups:
+        unsafe extern "C" fn(host: *mut c_void, client: u32, groups: u64) -> bool,
+    /// Puts a replicated entity to sleep (`dormant`) or wakes it: the server stops reading a
+    /// sleeping entity's values and clients keep what they were last sent. False for an entity
+    /// that is not live and replicated. Refused in a parallel tick.
+    pub net_set_dormant:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, dormant: bool) -> bool,
+    /// Sends a sleeping entity's values as they are now, then sleeps again. False for an
+    /// entity that is not asleep. Refused in a parallel tick.
+    pub net_flush_dormancy: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Lets every entity through to a client, whatever its relevancy and groups: a spectator
+    /// (server only). False on a client or standalone, and for a client that has not joined.
+    /// Refused in a parallel tick.
+    pub net_set_spectator: unsafe extern "C" fn(host: *mut c_void, client: u32, on: bool) -> bool,
+    /// Starts recording the session this server runs, as a spectator would be sent it:
+    /// `keyframe_ticks` between whole snapshots (0 for 120), keeping only the last
+    /// `window_ticks` ticks (0 keeps everything; a killcam keeps a few seconds). False on a
+    /// client or standalone and while recording already. Refused in a parallel tick.
+    pub net_record_start:
+        unsafe extern "C" fn(host: *mut c_void, keyframe_ticks: u32, window_ticks: u32) -> bool,
+    /// Writes what was recorded to `path` under the game's save directory (relative, without
+    /// `..`). Without a window it stops recording; with one it writes the window and goes on
+    /// (save the killcam, keep recording the next). False when not recording, for a path that
+    /// leaves the save directory and when the file cannot be written. Refused in a parallel
+    /// tick.
+    pub net_record_save:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
+    /// Plays a recording from `path` under the save directory in this world, which becomes a
+    /// spectating client of it from its first tick, at the end of this frame (so
+    /// [`AckeeApi::net_replay_state`] answers from the next): the level the recording was made
+    /// in must be loaded and the build must replicate what the recording's did (a recording of
+    /// other fields is refused then, in the log). False for a file that is not a recording of
+    /// this protocol, while a session runs or a replay is asked for already. Refused in a
+    /// parallel tick.
+    pub net_replay_start:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
+    /// Moves the playing replay to `tick` (on from what it shows, or back from its start).
+    /// False with no replay playing. Refused in a parallel tick.
+    pub net_replay_seek: unsafe extern "C" fn(host: *mut c_void, tick: u64) -> bool,
+    /// Ticks the replay plays per tick of real time: 1 is real time, 0 pauses (below 0 and not
+    /// finite are 0). Refused in a parallel tick.
+    pub net_replay_set_speed: unsafe extern "C" fn(host: *mut c_void, speed: f32),
+    /// Ends the replay and the client session it plays through, at the end of this frame (or
+    /// forgets one asked to start). Refused in a parallel tick.
+    pub net_replay_stop: unsafe extern "C" fn(host: *mut c_void),
+    /// Where the playing replay is, into `out` (may be null). False with no replay playing.
+    pub net_replay_state:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeReplayState) -> bool,
+    /// What the anti-cheat service last found wrong with this machine, so a game can tell the
+    /// player why it was disconnected, written as [`AckeeApi::input_text`] writes; 0 for
+    /// nothing (and without a service).
+    pub net_anti_cheat_violation:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+}
+
+/// Where a network replay is ([`AckeeApi::net_replay_state`], ABI 1.51): the tick shown, the
+/// recording's first and last ticks, how many keyframes it has (where seeking lands) and
+/// whether it has played to its end.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeReplayState {
+    pub tick: u64,
+    pub first: u64,
+    pub last: u64,
+    pub keyframes: u32,
+    pub finished: bool,
 }
 
 /// What kind of console variable [`AckeeApi::cvar_register`] registers (ABI 1.51): a
@@ -5591,7 +5688,11 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, leaderboard_request) == ACKEE_API_1_50_SIZE + 23 * 8);
     // Instruments: after the online calls' seven.
     assert!(std::mem::offset_of!(AckeeApi, cvar_register) == ACKEE_API_1_50_SIZE + 30 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 39 * 8);
+    // Servers: after the instruments' nine.
+    assert!(std::mem::offset_of!(AckeeApi, net_set_groups) == ACKEE_API_1_50_SIZE + 39 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 53 * 8);
+    assert!(size_of::<AckeeReplayState>() == 32);
+    assert!(std::mem::offset_of!(AckeeReplayState, finished) == 28);
     assert!(size_of::<AckeeCvarDesc>() == 32);
     assert!(std::mem::offset_of!(AckeeCvarDesc, flags) == 24);
     assert!(size_of::<AckeeLobbyFilter>() == 48);

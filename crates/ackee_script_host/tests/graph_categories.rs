@@ -1669,3 +1669,202 @@ fn instrument_nodes_do_what_the_sdks_calls_do() {
     );
     common::check_console_printed(&mut world);
 }
+
+/// ABI 1.51 servers: graph variables flagged `owner_only`, `skip_owner` and `initial_only`
+/// replicate as the SDKs' properties do, and the server nodes group, sleep, spectate, record,
+/// save, play, seek and stop through the same check as `probe_rust.Broadcaster`
+/// (`common::check_servers`), a graph type for each of its six steps.
+#[test]
+fn server_nodes_do_what_the_sdks_calls_do() {
+    let serve = probe_graph(
+        &[
+            ("grouped", "bool"),
+            ("groups", "u64"),
+            ("client_grouped", "bool"),
+            ("stranger", "bool"),
+            ("slept", "bool"),
+            ("flushed", "bool"),
+            ("woke", "bool"),
+            ("flush_awake", "bool"),
+            ("spectating", "bool"),
+            ("recording", "bool"),
+            ("record_again", "bool"),
+            ("server_violation", "string"),
+        ],
+        &[
+            Step::Call("self.set.secret", r#""Value": 7"#),
+            Step::Call("self.set.score", r#""Value": 11"#),
+            Step::Call("self.set.motd", r#""Value": 3"#),
+            Step::CallKeep("native.set_net_groups", r#""groups": 5"#, "Result", "grouped"),
+            Step::Read("native.net_groups", "", "Result", "groups"),
+            Step::CallKeep(
+                "native.set_client_groups",
+                r#""client": 1, "groups": 4"#,
+                "Result",
+                "client_grouped",
+            ),
+            Step::CallKeep(
+                "native.set_client_groups",
+                r#""client": 99, "groups": 1"#,
+                "Result",
+                "stranger",
+            ),
+            Step::CallKeep("native.set_dormant", r#""dormant": true"#, "Result", "slept"),
+            Step::CallKeep("native.flush_dormancy", "", "Result", "flushed"),
+            Step::CallKeep("native.set_dormant", r#""dormant": false"#, "Result", "woke"),
+            Step::CallKeep("native.flush_dormancy", "", "Result", "flush_awake"),
+            Step::CallKeep(
+                "native.set_spectator",
+                r#""client": 1, "on": true"#,
+                "Result",
+                "spectating",
+            ),
+            Step::CallKeep(
+                "native.start_net_recording",
+                r#""keyframe_ticks": 30, "window_ticks": 0"#,
+                "Result",
+                "recording",
+            ),
+            Step::CallKeep(
+                "native.start_net_recording",
+                r#""keyframe_ticks": 30, "window_ticks": 0"#,
+                "Result",
+                "record_again",
+            ),
+            Step::Read("native.anti_cheat_violation", "", "Result", "server_violation"),
+        ],
+    )
+    .replace(
+        "variables: [",
+        r#"variables: [(name: "secret", type: "i32", flags: [replicated, owner_only]), (name: "score", type: "i32", flags: [replicated, skip_owner]), (name: "motd", type: "i32", flags: [replicated, initial_only]), "#,
+    );
+    let save = probe_graph(
+        &[
+            ("save_escape", "bool"),
+            ("saved", "bool"),
+            ("save_again", "bool"),
+        ],
+        &[
+            Step::CallKeep(
+                "native.save_net_recording",
+                r#""path": "../escape.acknrep""#,
+                "Result",
+                "save_escape",
+            ),
+            Step::CallKeep(
+                "native.save_net_recording",
+                r#""path": "replays/probe.acknrep""#,
+                "Result",
+                "saved",
+            ),
+            Step::CallKeep(
+                "native.save_net_recording",
+                r#""path": "replays/again.acknrep""#,
+                "Result",
+                "save_again",
+            ),
+        ],
+    );
+    let watch = probe_graph(
+        &[
+            ("play_missing", "bool"),
+            ("playing", "bool"),
+            ("play_twice", "bool"),
+            ("playing_at_once", "bool"),
+        ],
+        &[
+            Step::CallKeep(
+                "native.play_net_replay",
+                r#""path": "replays/none.acknrep""#,
+                "Result",
+                "play_missing",
+            ),
+            Step::CallKeep(
+                "native.play_net_replay",
+                r#""path": "replays/probe.acknrep""#,
+                "Result",
+                "playing",
+            ),
+            Step::CallKeep(
+                "native.play_net_replay",
+                r#""path": "replays/probe.acknrep""#,
+                "Result",
+                "play_twice",
+            ),
+            Step::Read("native.net_replay_state", "", "playing", "playing_at_once"),
+        ],
+    );
+    let scrub = probe_graph(
+        &[
+            ("first", "u64"),
+            ("last", "u64"),
+            ("keyframes", "u32"),
+            ("start_tick", "u64"),
+            ("seek_ok", "bool"),
+            ("seek_tick", "u64"),
+            ("violation", "string"),
+        ],
+        &[
+            Step::Read("native.net_replay_state", "", "first", "first"),
+            Step::Read("native.net_replay_state", "", "last", "last"),
+            Step::Read("native.net_replay_state", "", "keyframes", "keyframes"),
+            Step::Read("native.net_replay_state", "", "tick", "start_tick"),
+            Step::CallKeep(
+                "native.seek_net_replay",
+                r#""tick": 100"#,
+                "Result",
+                "seek_ok",
+            ),
+            Step::Call("native.set_net_replay_speed", r#""speed": 0.0"#),
+            Step::Read("native.net_replay_state", "", "tick", "seek_tick"),
+            Step::Read("native.anti_cheat_violation", "", "Result", "violation"),
+        ],
+    );
+    let finish = probe_graph(&[], &[Step::Call("native.stop_net_replay", "")]);
+    let after = probe_graph(
+        &[("playing_after", "bool"), ("seek_after", "bool")],
+        &[
+            Step::Read("native.net_replay_state", "", "playing", "playing_after"),
+            Step::CallKeep(
+                "native.seek_net_replay",
+                r#""tick": 5"#,
+                "Result",
+                "seek_after",
+            ),
+        ],
+    );
+    let dir: PathBuf = common::workspace_root()
+        .join("target")
+        .join("ackee-test-graphs")
+        .join(format!("categories-servers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in [
+        ("Server", &serve),
+        ("Saver", &save),
+        ("Watcher", &watch),
+        ("Scrubber", &scrub),
+        ("Finisher", &finish),
+        ("After", &after),
+    ] {
+        std::fs::write(dir.join(format!("{name}.graph.ron")), text).unwrap();
+    }
+    let probe_rust = common::probe_rust("a");
+    let load = |app: &mut ackee_engine::App| {
+        app.load_module(&probe_rust).unwrap();
+        app.load_graph_module("probes", &dir)
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    common::check_servers(
+        "graph",
+        &load,
+        common::ServersProbe {
+            serve: ("probes.Server", "probe"),
+            save: ("probes.Saver", "probe"),
+            watch: ("probes.Watcher", "probe"),
+            scrub: ("probes.Scrubber", "probe"),
+            finish: ("probes.Finisher", "probe"),
+            after: ("probes.After", "probe"),
+        },
+    );
+}

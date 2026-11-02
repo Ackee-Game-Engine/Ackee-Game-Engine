@@ -237,6 +237,7 @@ using ackee::LobbyDistance;
 using ackee::LobbyFilter;
 using ackee::LobbyListing;
 using ackee::LobbyQuery;
+using ackee::ReplayState;
 using ackee::ScoreRange;
 using ackee::Skeleton2dEvent;
 using ackee::Skeleton2dEventKind;

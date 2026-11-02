@@ -2675,6 +2675,82 @@ std::int64_t fake_console_command_next(void*, AckeeStr name, char* out, std::siz
 }
 void fake_console_print(void*, AckeeStr line) { g_printed.assign(line.data, line.length); }
 
+// ABI 1.51: servers.
+struct ServersProbe : ackee::Component {
+    using ackee::Component::entity;
+    using ackee::Component::has_servers;
+    using ackee::Component::net_anti_cheat_violation;
+    using ackee::Component::net_flush_dormancy;
+    using ackee::Component::net_groups;
+    using ackee::Component::net_record_save;
+    using ackee::Component::net_record_start;
+    using ackee::Component::net_replay_seek;
+    using ackee::Component::net_replay_set_speed;
+    using ackee::Component::net_replay_start;
+    using ackee::Component::net_replay_state;
+    using ackee::Component::net_replay_stop;
+    using ackee::Component::net_set_client_groups;
+    using ackee::Component::net_set_dormant;
+    using ackee::Component::net_set_groups;
+    using ackee::Component::net_set_spectator;
+};
+
+std::uint64_t g_net_groups = 0;
+std::string g_net_calls;
+std::string g_net_path;
+float g_replay_speed = -1.0f;
+bool g_replaying = false;
+bool fake_net_set_groups(void*, AckeeEntity entity, std::uint64_t groups) {
+    g_net_groups = groups;
+    return entity.index == 7;
+}
+std::uint64_t fake_net_groups(void*, AckeeEntity entity) { return entity.index == 7 ? g_net_groups : 0; }
+bool fake_net_set_client_groups(void*, std::uint32_t client, std::uint64_t groups) {
+    g_net_calls += "client " + std::to_string(client) + " " + std::to_string(groups) + ";";
+    return client == 1;
+}
+bool fake_net_set_dormant(void*, AckeeEntity, bool dormant) {
+    g_net_calls += std::string("dormant ") + (dormant ? "true" : "false") + ";";
+    return true;
+}
+bool fake_net_flush_dormancy(void*, AckeeEntity) {
+    g_net_calls += "flush;";
+    return true;
+}
+bool fake_net_set_spectator(void*, std::uint32_t client, bool on) {
+    g_net_calls += "spectator " + std::to_string(client) + (on ? " true;" : " false;");
+    return client == 1;
+}
+bool fake_net_record_start(void*, std::uint32_t keyframes, std::uint32_t window) {
+    g_net_calls += "record " + std::to_string(keyframes) + " " + std::to_string(window) + ";";
+    return true;
+}
+bool fake_net_record_save(void*, const char* path, std::size_t length) {
+    g_net_path.assign(path, length);
+    return true;
+}
+bool fake_net_replay_start(void*, const char* path, std::size_t length) {
+    g_replaying = std::string_view(path, length) == "replays/a.acknrep";
+    return g_replaying;
+}
+bool fake_net_replay_seek(void*, std::uint64_t tick) { return g_replaying && tick >= 100; }
+void fake_net_replay_set_speed(void*, float speed) { g_replay_speed = speed; }
+void fake_net_replay_stop(void*) { g_replaying = false; }
+bool fake_net_replay_state(void*, AckeeReplayState* out) {
+    if (!g_replaying) {
+        return false;
+    }
+    *out = AckeeReplayState{140, 100, 400, 11, false};
+    return true;
+}
+std::size_t fake_net_anti_cheat_violation(void*, char* out, std::size_t capacity) {
+    const std::string why = "the client's memory was modified: " + std::string(60, 'x');
+    if (out != nullptr) {
+        std::memcpy(out, why.data(), std::min(capacity, why.size()));
+    }
+    return why.size();
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -4057,6 +4133,20 @@ const AckeeApi g_api{
     fake_console_command_register,
     fake_console_command_next,
     fake_console_print,
+    fake_net_set_groups,
+    fake_net_groups,
+    fake_net_set_client_groups,
+    fake_net_set_dormant,
+    fake_net_flush_dormancy,
+    fake_net_set_spectator,
+    fake_net_record_start,
+    fake_net_record_save,
+    fake_net_replay_start,
+    fake_net_replay_seek,
+    fake_net_replay_set_speed,
+    fake_net_replay_stop,
+    fake_net_replay_state,
+    fake_net_anti_cheat_violation,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -5250,6 +5340,60 @@ int main() {
               "an older host registers nothing and has no variables or lines");
         probe.console_print("nothing");
         check(g_printed != "nothing", "an older host prints nothing");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: servers, here and on 1.50.
+    {
+        ServersProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity crate_entity = probe.entity();
+        check(probe.has_servers() && probe.net_set_groups(crate_entity, 5) && probe.net_groups(crate_entity) == 5,
+              "an entity grouped");
+        check(probe.net_set_client_groups(1, 4) && !probe.net_set_client_groups(9, 1) &&
+                  probe.net_set_dormant(crate_entity, true) && probe.net_flush_dormancy(crate_entity) &&
+                  probe.net_set_spectator(1, true) && probe.net_record_start(30, 600) &&
+                  g_net_calls == "client 1 4;client 9 1;dormant true;flush;spectator 1 true;record 30 600;",
+              "the server's controls as the ABI carries them");
+        check(probe.net_record_save("replays/a.acknrep") && g_net_path == "replays/a.acknrep", "a recording saved");
+        check(!probe.net_replay_state() && !probe.net_replay_start("replays/b.acknrep") &&
+                  probe.net_replay_start("replays/a.acknrep") &&
+                  probe.net_replay_state() == ackee::ReplayState{140, 100, 400, 11, false} &&
+                  probe.net_replay_seek(120) && !probe.net_replay_seek(50),
+              "a replay played, read and sought");
+        probe.net_replay_set_speed(0.5f);
+        probe.net_replay_stop();
+        check(g_replay_speed == 0.5f && !probe.net_replay_state(), "a replay paced and stopped");
+        check(probe.net_anti_cheat_violation() == "the client's memory was modified: " + std::string(60, 'x'),
+              "the anti-cheat's word, read again");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SERVERS_MINOR - 1;
+        old_api.net_set_groups = nullptr;
+        old_api.net_groups = nullptr;
+        old_api.net_set_client_groups = nullptr;
+        old_api.net_set_dormant = nullptr;
+        old_api.net_flush_dormancy = nullptr;
+        old_api.net_set_spectator = nullptr;
+        old_api.net_record_start = nullptr;
+        old_api.net_record_save = nullptr;
+        old_api.net_replay_start = nullptr;
+        old_api.net_replay_seek = nullptr;
+        old_api.net_replay_set_speed = nullptr;
+        old_api.net_replay_stop = nullptr;
+        old_api.net_replay_state = nullptr;
+        old_api.net_anti_cheat_violation = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        probe.net_replay_set_speed(2.0f);
+        probe.net_replay_stop();
+        check(!probe.has_servers() && !probe.net_set_groups(crate_entity, 1) && probe.net_groups(crate_entity) == 0 &&
+                  !probe.net_set_client_groups(1, 1) && !probe.net_set_dormant(crate_entity, true) &&
+                  !probe.net_flush_dormancy(crate_entity) && !probe.net_set_spectator(1, true) &&
+                  !probe.net_record_start() && !probe.net_record_save("replays/a.acknrep") &&
+                  !probe.net_replay_start("replays/a.acknrep") && !probe.net_replay_seek(120) &&
+                  !probe.net_replay_state() && !probe.net_anti_cheat_violation() && g_replay_speed == 0.5f,
+              "an older host groups, sleeps, records and plays nothing");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

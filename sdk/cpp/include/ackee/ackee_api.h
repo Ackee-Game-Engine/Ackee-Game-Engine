@@ -405,6 +405,18 @@
 // [`AckeeApi::console_print`]) (Phases 85b and 85c).
 #define ACKEE_INSTRUMENTS_MINOR 51
 
+// The first minor version with the dedicated server's controls (Phases 88c, 88d and 88e):
+// replication groups ([`AckeeApi::net_set_groups`], [`AckeeApi::net_groups`],
+// [`AckeeApi::net_set_client_groups`]), dormancy ([`AckeeApi::net_set_dormant`],
+// [`AckeeApi::net_flush_dormancy`]), spectators ([`AckeeApi::net_set_spectator`]), network
+// replays ([`AckeeApi::net_record_start`], [`AckeeApi::net_record_save`],
+// [`AckeeApi::net_replay_start`], [`AckeeApi::net_replay_seek`],
+// [`AckeeApi::net_replay_set_speed`], [`AckeeApi::net_replay_stop`],
+// [`AckeeApi::net_replay_state`]) and why anti-cheat objected
+// ([`AckeeApi::net_anti_cheat_violation`]); and the field flags `ACKEE_FIELD_REP_SKIP_OWNER`,
+// `ACKEE_FIELD_REP_OWNER_ONLY` and `ACKEE_FIELD_REP_INITIAL_ONLY`.
+#define ACKEE_SERVERS_MINOR 51
+
 // [`AckeeCvarDesc::kind`]: `true` or `false` (`on`/`off`, `1`/`0`, `yes`/`no` are read too).
 #define ACKEE_CVAR_BOOL 0
 
@@ -812,6 +824,16 @@
 #define ACKEE_FIELD_EDIT_READ_ONLY (1 << 4)
 
 #define ACKEE_FIELD_HIDDEN (1 << 5)
+
+// Replicated to every client but the entity's owner, who gets it only when it first learns of
+// the entity (ABI 1.51, Phase 88c): what the owner predicts for itself.
+#define ACKEE_FIELD_REP_SKIP_OWNER (1 << 6)
+
+// Replicated to the entity's owner alone; other clients hold the type's zero (ABI 1.51).
+#define ACKEE_FIELD_REP_OWNER_ONLY (1 << 7)
+
+// Replicated only when a client first learns of the entity (ABI 1.51).
+#define ACKEE_FIELD_REP_INITIAL_ONLY (1 << 8)
 
 // `range_min` and `range_max` are set.
 #define ACKEE_FIELD_HAS_RANGE (1 << 16)
@@ -1936,6 +1958,17 @@ typedef struct {
     // `ACKEE_CVAR_SHIPPING`, `ACKEE_CVAR_CHEAT`.
     uint32_t flags;
 } AckeeCvarDesc;
+
+// Where a network replay is ([`AckeeApi::net_replay_state`], ABI 1.51): the tick shown, the
+// recording's first and last ticks, how many keyframes it has (where seeking lands) and
+// whether it has played to its end.
+typedef struct {
+    uint64_t tick;
+    uint64_t first;
+    uint64_t last;
+    uint32_t keyframes;
+    bool finished;
+} AckeeReplayState;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -4288,6 +4321,61 @@ typedef struct {
     int64_t (*console_command_next)(void *host, AckeeStr name, char *args_out, size_t capacity);
     // Prints a line in the console (and the log). Refused in a parallel tick.
     void (*console_print)(void *host, AckeeStr line);
+    // Puts a replicated entity in replication groups (a mask of up to 64 the game names): it
+    // then goes only to clients that see one of its groups, and to its owner. 0 takes it out
+    // of every group (it goes to everyone again). False for an entity that is not live and
+    // replicated. Refused in a parallel tick.
+    bool (*net_set_groups)(void *host, AckeeEntity entity, uint64_t groups);
+    // The entity's replication groups; 0 for none.
+    uint64_t (*net_groups)(void *host, AckeeEntity entity);
+    // The groups a client sees (server only). False on a client or standalone, and for a
+    // client that has not joined. Refused in a parallel tick.
+    bool (*net_set_client_groups)(void *host, uint32_t client, uint64_t groups);
+    // Puts a replicated entity to sleep (`dormant`) or wakes it: the server stops reading a
+    // sleeping entity's values and clients keep what they were last sent. False for an entity
+    // that is not live and replicated. Refused in a parallel tick.
+    bool (*net_set_dormant)(void *host, AckeeEntity entity, bool dormant);
+    // Sends a sleeping entity's values as they are now, then sleeps again. False for an
+    // entity that is not asleep. Refused in a parallel tick.
+    bool (*net_flush_dormancy)(void *host, AckeeEntity entity);
+    // Lets every entity through to a client, whatever its relevancy and groups: a spectator
+    // (server only). False on a client or standalone, and for a client that has not joined.
+    // Refused in a parallel tick.
+    bool (*net_set_spectator)(void *host, uint32_t client, bool on);
+    // Starts recording the session this server runs, as a spectator would be sent it:
+    // `keyframe_ticks` between whole snapshots (0 for 120), keeping only the last
+    // `window_ticks` ticks (0 keeps everything; a killcam keeps a few seconds). False on a
+    // client or standalone and while recording already. Refused in a parallel tick.
+    bool (*net_record_start)(void *host, uint32_t keyframe_ticks, uint32_t window_ticks);
+    // Writes what was recorded to `path` under the game's save directory (relative, without
+    // `..`). Without a window it stops recording; with one it writes the window and goes on
+    // (save the killcam, keep recording the next). False when not recording, for a path that
+    // leaves the save directory and when the file cannot be written. Refused in a parallel
+    // tick.
+    bool (*net_record_save)(void *host, const char *path, size_t length);
+    // Plays a recording from `path` under the save directory in this world, which becomes a
+    // spectating client of it from its first tick, at the end of this frame (so
+    // [`AckeeApi::net_replay_state`] answers from the next): the level the recording was made
+    // in must be loaded and the build must replicate what the recording's did (a recording of
+    // other fields is refused then, in the log). False for a file that is not a recording of
+    // this protocol, while a session runs or a replay is asked for already. Refused in a
+    // parallel tick.
+    bool (*net_replay_start)(void *host, const char *path, size_t length);
+    // Moves the playing replay to `tick` (on from what it shows, or back from its start).
+    // False with no replay playing. Refused in a parallel tick.
+    bool (*net_replay_seek)(void *host, uint64_t tick);
+    // Ticks the replay plays per tick of real time: 1 is real time, 0 pauses (below 0 and not
+    // finite are 0). Refused in a parallel tick.
+    void (*net_replay_set_speed)(void *host, float speed);
+    // Ends the replay and the client session it plays through, at the end of this frame (or
+    // forgets one asked to start). Refused in a parallel tick.
+    void (*net_replay_stop)(void *host);
+    // Where the playing replay is, into `out` (may be null). False with no replay playing.
+    bool (*net_replay_state)(void *host, AckeeReplayState *out);
+    // What the anti-cheat service last found wrong with this machine, so a game can tell the
+    // player why it was disconnected, written as [`AckeeApi::input_text`] writes; 0 for
+    // nothing (and without a service).
+    size_t (*net_anti_cheat_violation)(void *host, char *out, size_t capacity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

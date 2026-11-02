@@ -51,6 +51,7 @@ pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, Scr
 mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
+mod api_servers;
 mod api_storefront;
 mod api_synth;
 pub use api_instruments::{CommandQueue, ModuleCommand, ModuleConsole, push_command};
@@ -568,6 +569,45 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     /// Why the server refused this client the last time it tried; the default answers as for a
     /// game that never connected.
     fn net_refusal(&self, _world: &World) -> Option<String> {
+        None
+    }
+
+    // ----- ABI 1.51 (Phases 88c, 88d and 88e) -----------------------------------------------
+    // Each default answers as for a game with no session running.
+    /// The replication groups a joined client sees (server only); whether it was set.
+    fn set_client_groups(&self, _world: &mut World, _client: u32, _groups: u64) -> bool {
+        false
+    }
+    /// Lets every entity through to a joined client (server only); whether it was set.
+    fn set_spectator(&self, _world: &mut World, _client: u32, _on: bool) -> bool {
+        false
+    }
+    /// Starts recording this server's session: ticks between keyframes (0 for the default),
+    /// the ticks kept (0 for all).
+    fn record_start(&self, _world: &mut World, _keyframe_ticks: u32, _window_ticks: u32) -> bool {
+        false
+    }
+    /// Writes the recording to `path` under the save directory (stopping it unless it keeps a
+    /// window).
+    fn record_save(&self, _world: &mut World, _path: &str) -> bool {
+        false
+    }
+    /// Plays the recording at `path` under the save directory in this world.
+    fn replay_start(&self, _world: &mut World, _path: &str) -> bool {
+        false
+    }
+    fn replay_seek(&self, _world: &mut World, _tick: u64) -> bool {
+        false
+    }
+    /// Ticks played per tick of real time, already finite and not below 0.
+    fn replay_set_speed(&self, _world: &mut World, _speed: f32) {}
+    fn replay_stop(&self, _world: &mut World) {}
+    /// Where the playing replay is; `None` with none playing.
+    fn replay_state(&self, _world: &World) -> Option<ffi::AckeeReplayState> {
+        None
+    }
+    /// What the anti-cheat service last found wrong with this machine.
+    fn anti_cheat_violation(&self, _world: &World) -> Option<String> {
         None
     }
 }

@@ -925,6 +925,21 @@ struct LobbyListing {
     }
 };
 
+/// Where a network replay is (ABI 1.51, `Component::net_replay_state`).
+struct ReplayState {
+    /// The tick shown.
+    std::uint64_t tick = 0;
+    /// The recording's first and last ticks.
+    std::uint64_t first = 0;
+    std::uint64_t last = 0;
+    /// How many keyframes it has: the ticks a seek starts from.
+    std::uint32_t keyframes = 0;
+    /// Whether it has played to its end.
+    bool finished = false;
+
+    friend bool operator==(const ReplayState&, const ReplayState&) = default;
+};
+
 /// What a console variable of the game's own holds (ABI 1.51).
 enum class CvarKind : std::uint32_t {
     Bool = ACKEE_CVAR_BOOL,
@@ -3225,6 +3240,98 @@ protected:
         if (has_instruments()) {
             api().console_print(context().host, AckeeStr{line.data(), line.size()});
         }
+    }
+
+    // ----- ABI 1.51: servers -------------------------------------------------------------------
+    //
+    // Replication groups, dormancy, spectators, network replays and anti-cheat (Phases 88c, 88d
+    // and 88e). Which fields go to whom is a property's flags (`ackee::owner_only` and friends).
+    // On an older host nothing is grouped, put to sleep, recorded or played, as the Rust SDK.
+
+    /// Whether the host has ABI 1.51's server calls.
+    [[nodiscard]] bool has_servers() const { return api().abi_minor >= ACKEE_SERVERS_MINOR; }
+    /// Puts a replicated entity in replication groups (a mask of up to 64): it then goes only to
+    /// clients that see one of them, and to its owner. 0 takes it out of every group. False for an
+    /// entity that is not live and replicated.
+    bool net_set_groups(Entity entity, std::uint64_t groups) {
+        return has_servers() && api().net_set_groups(context().host, entity.raw(), groups);
+    }
+    /// The entity's replication groups; 0 for none.
+    [[nodiscard]] std::uint64_t net_groups(Entity entity) const {
+        return has_servers() ? api().net_groups(context().host, entity.raw()) : 0;
+    }
+    /// The groups a joined client sees (server only).
+    bool net_set_client_groups(std::uint32_t client, std::uint64_t groups) {
+        return has_servers() && api().net_set_client_groups(context().host, client, groups);
+    }
+    /// Puts a replicated entity to sleep or wakes it.
+    bool net_set_dormant(Entity entity, bool dormant) {
+        return has_servers() && api().net_set_dormant(context().host, entity.raw(), dormant);
+    }
+    /// Sends a sleeping entity's values as they are now, then sleeps again; false when it is not
+    /// asleep.
+    bool net_flush_dormancy(Entity entity) {
+        return has_servers() && api().net_flush_dormancy(context().host, entity.raw());
+    }
+    /// Lets every entity through to a joined client, a spectator (server only).
+    bool net_set_spectator(std::uint32_t client, bool on) {
+        return has_servers() && api().net_set_spectator(context().host, client, on);
+    }
+    /// Starts recording this server's session: `keyframe_ticks` between whole snapshots (0 for
+    /// the default), keeping the last `window_ticks` (0 for everything).
+    bool net_record_start(std::uint32_t keyframe_ticks = 0, std::uint32_t window_ticks = 0) {
+        return has_servers() && api().net_record_start(context().host, keyframe_ticks, window_ticks);
+    }
+    /// Writes the recording to `path` under the save directory: the window, recording on, when
+    /// one is kept; otherwise everything, and recording stops.
+    bool net_record_save(std::string_view path) {
+        return has_servers() && api().net_record_save(context().host, path.data(), path.size());
+    }
+    /// Plays the recording at `path` under the save directory in this world, from its first tick.
+    bool net_replay_start(std::string_view path) {
+        return has_servers() && api().net_replay_start(context().host, path.data(), path.size());
+    }
+    /// Moves the playing replay to `tick`; false with none playing.
+    bool net_replay_seek(std::uint64_t tick) { return has_servers() && api().net_replay_seek(context().host, tick); }
+    /// Ticks played per tick of real time: 1 is real time, 0 pauses.
+    void net_replay_set_speed(float speed) {
+        if (has_servers()) {
+            api().net_replay_set_speed(context().host, speed);
+        }
+    }
+    /// Ends the replay and the session it plays through.
+    void net_replay_stop() {
+        if (has_servers()) {
+            api().net_replay_stop(context().host);
+        }
+    }
+    /// Where the playing replay is; empty with none playing.
+    [[nodiscard]] std::optional<ReplayState> net_replay_state() const {
+        if (!has_servers()) {
+            return std::nullopt;
+        }
+        AckeeReplayState raw{};
+        if (!api().net_replay_state(context().host, &raw)) {
+            return std::nullopt;
+        }
+        return ReplayState{raw.tick, raw.first, raw.last, raw.keyframes, raw.finished};
+    }
+    /// What the anti-cheat service last found wrong with this machine; empty for nothing.
+    [[nodiscard]] std::optional<std::string> net_anti_cheat_violation() const {
+        if (!has_servers()) {
+            return std::nullopt;
+        }
+        std::string why(64, '\0');
+        std::size_t length = api().net_anti_cheat_violation(context().host, why.data(), why.size());
+        if (length > why.size()) {
+            why.resize(length);
+            length = std::min(length, api().net_anti_cheat_violation(context().host, why.data(), why.size()));
+        }
+        why.resize(length);
+        if (why.empty()) {
+            return std::nullopt;
+        }
+        return why;
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

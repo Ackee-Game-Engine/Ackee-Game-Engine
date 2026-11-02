@@ -115,6 +115,23 @@ pub fn stop_recording(world: &mut World) -> Option<NetRecording> {
     Some(recorder.recording)
 }
 
+/// What a game saves of its recording (ABI 1.51's `net_record_save`): a copy of the window,
+/// recording on, when the recorder keeps one (a killcam's); otherwise the whole recording,
+/// which stops. `None` when not recording.
+pub fn recording_to_save(world: &mut World) -> Option<NetRecording> {
+    let windowed = world
+        .resource::<ServerSession>()?
+        .recorder
+        .as_ref()?
+        .window
+        .is_some();
+    if windowed {
+        recording(world).cloned()
+    } else {
+        stop_recording(world)
+    }
+}
+
 /// What has been recorded so far (a killcam takes a copy of its window).
 pub fn recording(world: &World) -> Option<&NetRecording> {
     world
@@ -226,6 +243,55 @@ pub fn replay_state(world: &World) -> Option<ReplayState> {
         keyframes: recording.keyframe_ticks(),
         finished: replay.player.finished(),
     })
+}
+
+/// A replay gameplay asked to start or stop (ABI 1.51's `net_replay_start` and
+/// `net_replay_stop`), made at the end of the frame ([`apply_replay_request`]): a session
+/// started or stopped inside a script's call would find the script host out of the world, so
+/// its schema (the modules' functions) and its routers would be wrong.
+#[derive(Debug)]
+pub enum ReplayRequest {
+    Start(NetRecording),
+    Stop,
+}
+
+/// Asks for `recording` to play from the end of this frame; false while a session runs or a
+/// request waits.
+pub fn request_replay(world: &mut World, recording: NetRecording) -> bool {
+    if world.resource::<ServerSession>().is_some()
+        || world.resource::<ClientSession>().is_some()
+        || world.resource::<ReplayRequest>().is_some()
+    {
+        return false;
+    }
+    world.insert_resource(ReplayRequest::Start(recording));
+    true
+}
+
+/// Asks for the replay to stop at the end of this frame (or forgets one asked to start).
+pub fn request_stop_replay(world: &mut World) {
+    if matches!(
+        world.resource::<ReplayRequest>(),
+        Some(ReplayRequest::Start(_))
+    ) {
+        world.remove_resource::<ReplayRequest>();
+    } else if world.resource::<NetReplay>().is_some() {
+        world.insert_resource(ReplayRequest::Stop);
+    }
+}
+
+/// Makes the replay request gameplay left, with the script host in the world (the engine's
+/// `process_requests`, first).
+pub fn apply_replay_request(world: &mut World) {
+    match world.remove_resource::<ReplayRequest>() {
+        Some(ReplayRequest::Start(recording)) => {
+            if let Err(error) = start_replay(world, recording) {
+                ackee_core::log::warn!(%error, "gameplay's replay did not start");
+            }
+        }
+        Some(ReplayRequest::Stop) => stop_replay(world),
+        None => {}
+    }
 }
 
 /// Ends the replay and the client session it plays through.

@@ -79,6 +79,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(text_extras());
     natives.extend(online());
     natives.extend(instruments());
+    natives.extend(servers());
     natives
 }
 
@@ -1028,5 +1029,226 @@ fn instruments() -> Vec<Native> {
             },
         )
         .at("Debug|Console", &["console_print"]),
+    ]
+}
+
+// ----- Servers (Phases 88c, 88d and 88e) -------------------------------------------------------
+
+fn servers() -> Vec<Native> {
+    vec![
+        context(
+            "set_net_groups",
+            IMPURE,
+            &[entity(), ("groups", TypeDesc::U64)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let groups = wide(&args[1]);
+                let set = self::host(host, false, |state, world| {
+                    crate::api_servers::net_set_groups(state, world, who, groups)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Networking|Groups", &["net_set_groups"]),
+        context(
+            "net_groups",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::U64),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let groups = parallel(host, 0, |state, world| {
+                    crate::api_servers::net_groups(state, world, who)
+                });
+                Ok(Some(PropertyValue::U64(groups)))
+            },
+        )
+        .at("Networking|Groups", &["net_groups"]),
+        context(
+            "set_client_groups",
+            IMPURE,
+            &[("client", TypeDesc::U32), ("groups", TypeDesc::U64)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (client, groups) = (unsigned(&args[0]), wide(&args[1]));
+                let set = self::host(host, false, |state, world| {
+                    crate::api_servers::net_set_client_groups(state, world, client, groups)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Networking|Groups", &["net_set_client_groups"]),
+        context(
+            "set_dormant",
+            IMPURE,
+            &[entity(), ("dormant", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let dormant = boolean(&args[1]);
+                let set = self::host(host, false, |state, world| {
+                    crate::api_servers::net_set_dormant(state, world, who, dormant)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Networking|Dormancy", &["net_set_dormant"]),
+        context(
+            "flush_dormancy",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let flushed = self::host(host, false, |state, world| {
+                    crate::api_servers::net_flush_dormancy(state, world, who)
+                });
+                Ok(Some(PropertyValue::Bool(flushed)))
+            },
+        )
+        .at("Networking|Dormancy", &["net_flush_dormancy"]),
+        context(
+            "set_spectator",
+            IMPURE,
+            &[("client", TypeDesc::U32), ("on", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (client, on) = (unsigned(&args[0]), boolean(&args[1]));
+                let set = self::host(host, false, |state, world| {
+                    crate::api_servers::net_set_spectator(state, world, client, on)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Networking", &["net_set_spectator"]),
+        context(
+            "start_net_recording",
+            IMPURE,
+            &[
+                ("keyframe_ticks", TypeDesc::U32),
+                ("window_ticks", TypeDesc::U32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (keyframes, window) = (unsigned(&args[0]), unsigned(&args[1]));
+                let started = self::host(host, false, |state, world| {
+                    crate::api_servers::net_record_start(state, world, keyframes, window)
+                });
+                Ok(Some(PropertyValue::Bool(started)))
+            },
+        )
+        .at("Networking|Replays", &["net_record_start"]),
+        context(
+            "save_net_recording",
+            IMPURE,
+            &[("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let saved = self::host(host, false, |state, world| {
+                    crate::api_servers::net_record_save(state, world, text(&args[0]))
+                });
+                Ok(Some(PropertyValue::Bool(saved)))
+            },
+        )
+        .at("Networking|Replays", &["net_record_save"]),
+        context(
+            "play_net_replay",
+            IMPURE,
+            &[("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let playing = self::host(host, false, |state, world| {
+                    crate::api_servers::net_replay_start(state, world, text(&args[0]))
+                });
+                Ok(Some(PropertyValue::Bool(playing)))
+            },
+        )
+        .at("Networking|Replays", &["net_replay_start"]),
+        context(
+            "seek_net_replay",
+            IMPURE,
+            &[("tick", TypeDesc::U64)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let tick = wide(&args[0]);
+                let sought = self::host(host, false, |state, world| {
+                    crate::api_servers::net_replay_seek(state, world, tick)
+                });
+                Ok(Some(PropertyValue::Bool(sought)))
+            },
+        )
+        .at("Networking|Replays", &["net_replay_seek"]),
+        context(
+            "set_net_replay_speed",
+            IMPURE,
+            &[("speed", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                let speed = float(&args[0]);
+                self::host(host, (), |state, world| {
+                    crate::api_servers::net_replay_set_speed(state, world, speed);
+                });
+                Ok(None)
+            },
+        )
+        .at("Networking|Replays", &["net_replay_set_speed"]),
+        context("stop_net_replay", IMPURE, &[], None, |host, _, _| {
+            self::host(host, (), |state, world| {
+                crate::api_servers::net_replay_stop(state, world);
+            });
+            Ok(None)
+        })
+        .at("Networking|Replays", &["net_replay_stop"]),
+        context(
+            "net_replay_state",
+            PURE,
+            &[],
+            Some(crate::natives::outputs_struct(
+                "net_replay_state",
+                &[
+                    ("playing", TypeDesc::Bool),
+                    ("tick", TypeDesc::U64),
+                    ("first", TypeDesc::U64),
+                    ("last", TypeDesc::U64),
+                    ("keyframes", TypeDesc::U32),
+                    ("finished", TypeDesc::Bool),
+                ],
+            )),
+            |host, _, _| {
+                let mut out = AckeeReplayState::default();
+                let playing = parallel(host, false, |state, world| {
+                    crate::api_servers::net_replay_state(
+                        state,
+                        world,
+                        ackee_abi_core::OptOut::to(Some(&mut out)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("playing", PropertyValue::Bool(playing)),
+                    ("tick", PropertyValue::U64(out.tick)),
+                    ("first", PropertyValue::U64(out.first)),
+                    ("last", PropertyValue::U64(out.last)),
+                    ("keyframes", PropertyValue::U32(out.keyframes)),
+                    ("finished", PropertyValue::Bool(out.finished)),
+                ])))
+            },
+        )
+        .at("Networking|Replays", &["net_replay_state"]),
+        context(
+            "anti_cheat_violation",
+            PURE,
+            &[],
+            Some(TypeDesc::String),
+            |host, _, _| {
+                let why = read_text(|out| {
+                    parallel(host, 0, |state, world| {
+                        crate::api_servers::net_anti_cheat_violation(state, world, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(why)))
+            },
+        )
+        .at("Networking", &["net_anti_cheat_violation"]),
     ]
 }

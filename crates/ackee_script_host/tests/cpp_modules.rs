@@ -40,6 +40,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppActor",
             "probe_cpp20.CppAgent",
             "probe_cpp20.CppAlarmWriter",
+            "probe_cpp20.CppBroadcaster",
             "probe_cpp20.CppCartographer",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppCouch",
@@ -102,6 +103,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppActor",
             "probe_cpp23.CppAgent",
             "probe_cpp23.CppAlarmWriter",
+            "probe_cpp23.CppBroadcaster",
             "probe_cpp23.CppCartographer",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppCouch",
@@ -1274,5 +1276,23 @@ fn cpp_instruments_from_gameplay_code() {
             .unwrap();
         common::check_instruments(&mut host, &mut world, &format!("{target}.CppOperator"));
         host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the server calls and the replication field flags from C++ gameplay code, through
+/// the same check the Rust probe runs (`servers_from_gameplay_code`).
+#[test]
+fn cpp_servers_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let path = module_path(&bin, target);
+        let load = |app: &mut ackee_engine::App| {
+            app.load_module(&path).unwrap();
+        };
+        common::check_servers(
+            target,
+            &load,
+            common::ServersProbe::one(&format!("{target}.CppBroadcaster")),
+        );
     }
 }

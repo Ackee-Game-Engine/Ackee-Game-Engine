@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Broadcaster,
         Operator,
         Ranker,
         Scribe,
@@ -1192,6 +1193,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Broadcaster,
         Operator,
         Ranker,
         Scribe,
@@ -3042,6 +3044,146 @@ impl Operator {
 }
 
 impl Behaviour for Operator {}
+
+/// Every ABI 1.51 server call from gameplay code (Phases 88c, 88d and 88e), on a server's
+/// replicated crate: three fields that replicate under conditions (owner only, skip owner,
+/// initial only); `serve` groups the crate and the client, puts the crate to sleep, flushes and
+/// wakes it, makes the client a spectator and starts recording; `save` writes the recording
+/// (a path out of the save directory refused); in a third world `watch` plays it (from the end
+/// of the frame), `scrub` reads where it is, seeks to tick 100, pauses it and reads the
+/// anti-cheat's word, `finish` stops it (at the end of the frame) and `after` sees it gone.
+/// Refusals are kept as the calls answered, so the graph probe keeps the same.
+/// `CppBroadcaster` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Broadcaster {
+    #[property(replicated, owner_only)]
+    secret: i32,
+    #[property(replicated, skip_owner)]
+    score: i32,
+    #[property(replicated, initial_only)]
+    motd: i32,
+    #[property]
+    grouped: bool,
+    #[property]
+    groups: u64,
+    #[property]
+    client_grouped: bool,
+    #[property]
+    stranger: bool,
+    #[property]
+    slept: bool,
+    #[property]
+    flushed: bool,
+    #[property]
+    woke: bool,
+    #[property]
+    flush_awake: bool,
+    #[property]
+    spectating: bool,
+    #[property]
+    recording: bool,
+    #[property]
+    record_again: bool,
+    #[property]
+    server_violation: AString,
+    #[property]
+    saved: bool,
+    #[property]
+    save_escape: bool,
+    #[property]
+    save_again: bool,
+    #[property]
+    play_missing: bool,
+    #[property]
+    playing: bool,
+    #[property]
+    play_twice: bool,
+    #[property]
+    playing_at_once: bool,
+    #[property]
+    first: u64,
+    #[property]
+    last: u64,
+    #[property]
+    keyframes: u32,
+    #[property]
+    start_tick: u64,
+    #[property]
+    seek_ok: bool,
+    #[property]
+    seek_tick: u64,
+    #[property]
+    violation: AString,
+    #[property]
+    playing_after: bool,
+    #[property]
+    seek_after: bool,
+}
+
+#[ackee::functions]
+impl Broadcaster {
+    #[function]
+    fn serve(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.secret = 7;
+        self.score = 11;
+        self.motd = 3;
+        self.grouped = ctx.net_set_groups(me, 0b101);
+        self.groups = ctx.net_groups(me);
+        self.client_grouped = ctx.net_set_client_groups(1, 0b100);
+        self.stranger = ctx.net_set_client_groups(99, 1);
+        self.slept = ctx.net_set_dormant(me, true);
+        self.flushed = ctx.net_flush_dormancy(me);
+        self.woke = ctx.net_set_dormant(me, false);
+        self.flush_awake = ctx.net_flush_dormancy(me);
+        self.spectating = ctx.net_set_spectator(1, true);
+        self.recording = ctx.net_record_start(30, 0);
+        self.record_again = ctx.net_record_start(30, 0);
+        self.server_violation =
+            AString::from(ctx.net_anti_cheat_violation().unwrap_or_default().as_str());
+    }
+
+    #[function]
+    fn save(&mut self, ctx: &mut Context<'_>) {
+        self.save_escape = ctx.net_record_save("../escape.acknrep");
+        self.saved = ctx.net_record_save("replays/probe.acknrep");
+        self.save_again = ctx.net_record_save("replays/again.acknrep");
+    }
+
+    #[function]
+    fn watch(&mut self, ctx: &mut Context<'_>) {
+        self.play_missing = ctx.net_replay_start("replays/none.acknrep");
+        self.playing = ctx.net_replay_start("replays/probe.acknrep");
+        self.play_twice = ctx.net_replay_start("replays/probe.acknrep");
+        self.playing_at_once = ctx.net_replay_state().is_some();
+    }
+
+    #[function]
+    fn scrub(&mut self, ctx: &mut Context<'_>) {
+        let state = ctx.net_replay_state().unwrap_or_default();
+        self.first = state.first;
+        self.last = state.last;
+        self.keyframes = state.keyframes;
+        self.start_tick = state.tick;
+        self.seek_ok = ctx.net_replay_seek(100);
+        ctx.net_replay_set_speed(0.0);
+        self.seek_tick = ctx.net_replay_state().map_or(0, |state| state.tick);
+        self.violation = AString::from(ctx.net_anti_cheat_violation().unwrap_or_default().as_str());
+    }
+
+    #[function]
+    fn finish(&mut self, ctx: &mut Context<'_>) {
+        ctx.net_replay_stop();
+    }
+
+    #[function]
+    fn after(&mut self, ctx: &mut Context<'_>) {
+        self.playing_after = ctx.net_replay_state().is_some();
+        self.seek_after = ctx.net_replay_seek(5);
+    }
+}
+
+impl Behaviour for Broadcaster {}
 
 // ----- end of the ABI 1.51 probes -----
 

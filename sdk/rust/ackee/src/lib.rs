@@ -94,6 +94,7 @@ mod ragdoll;
 mod reactivity;
 mod reflect;
 mod render_extras;
+mod servers;
 mod sky;
 mod sound;
 mod storefront;
@@ -156,6 +157,7 @@ pub use reflect::{
     Value,
 };
 pub use render_extras::{CrowdBands, CrowdMember, Impostor};
+pub use servers::ReplayState;
 pub use sound::{Rolloff, Spatial};
 pub use streaming::{AddedScene, SceneHandle};
 pub use synth::SynthHandle;

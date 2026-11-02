@@ -849,4 +849,23 @@ ackee_abi_core::abi_table! {
     console_command_next(name: AbiStr, args_out: TextOut) -> i64 = -1;
         host => crate::api_instruments::console_command_next;
     console_print(line: AbiStr); host => crate::api_instruments::console_print;
+    net_set_groups(entity: AckeeEntity, groups: u64) -> bool = false; host => crate::api_servers::net_set_groups;
+    net_groups(entity: AckeeEntity) -> u64 = 0; parallel => crate::api_servers::net_groups;
+    net_set_client_groups(client: u32, groups: u64) -> bool = false;
+        host => crate::api_servers::net_set_client_groups;
+    net_set_dormant(entity: AckeeEntity, dormant: bool) -> bool = false;
+        host => crate::api_servers::net_set_dormant;
+    net_flush_dormancy(entity: AckeeEntity) -> bool = false; host => crate::api_servers::net_flush_dormancy;
+    net_set_spectator(client: u32, on: bool) -> bool = false; host => crate::api_servers::net_set_spectator;
+    net_record_start(keyframe_ticks: u32, window_ticks: u32) -> bool = false;
+        host => crate::api_servers::net_record_start;
+    net_record_save(path: Str) -> bool = false; host => crate::api_servers::net_record_save;
+    net_replay_start(path: Str) -> bool = false; host => crate::api_servers::net_replay_start;
+    net_replay_seek(tick: u64) -> bool = false; host => crate::api_servers::net_replay_seek;
+    net_replay_set_speed(speed: f32); host => crate::api_servers::net_replay_set_speed;
+    net_replay_stop(); host => crate::api_servers::net_replay_stop;
+    net_replay_state(out: OptOut<AckeeReplayState>) -> bool = false;
+        parallel => crate::api_servers::net_replay_state;
+    net_anti_cheat_violation(out: TextOut) -> usize = 0;
+        parallel => crate::api_servers::net_anti_cheat_violation;
 }

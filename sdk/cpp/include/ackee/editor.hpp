@@ -26,6 +26,7 @@
 #include <ackee/editor_api.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
@@ -62,11 +63,14 @@ std::optional<std::string> read_string(Call call) {
 
 }  // namespace detail
 
+/// The size of the table's first version (Phase 47e), before `run_action`: an editor's table is
+/// at least this big, and entries past it are read only where its `size` reaches them.
+inline constexpr std::uint32_t first_api_size = offsetof(AckeeEditorApi, run_action);
+
 /// Keeps the editor's table for `Ui` and `Host`; `ACKEE_EDITOR_EXTENSION` calls it. False for a
-/// table of another version, or smaller than this header's (an older editor).
+/// table of another version, or smaller than the first version's.
 inline bool set_api(const AckeeEditorApi* api) {
-    if (api == nullptr || api->version != ACKEE_EDITOR_API_VERSION ||
-        api->size < sizeof(AckeeEditorApi)) {
+    if (api == nullptr || api->version != ACKEE_EDITOR_API_VERSION || api->size < first_api_size) {
         return false;
     }
     detail::api_slot() = api;
@@ -156,6 +160,30 @@ public:
     void log(std::string_view text) {
         const std::string s(text);
         detail::api().log(host_, s.c_str());
+    }
+
+    /// Runs one of the editor's actions (Phase 84c) with the MCP tool of the same name's
+    /// arguments as a JSON object: `batch.rename`, `batch.resize`, `batch.reimport`,
+    /// `vcs.status`, `vcs.checkout`, `history.begin_group`, `history.end_group`. The JSON result
+    /// as the tool gives it, or `{"error": why}` (also when the editor is older than the call).
+    std::string run_action(std::string_view action, std::string_view args_json = "{}") {
+        const AckeeEditorApi& api = detail::api();
+        if (api.size < offsetof(AckeeEditorApi, run_action) + sizeof(api.run_action) || api.run_action == nullptr) {
+            return R"json({"error":"this editor is older than `run_action` (Phase 84c)"})json";
+        }
+        const std::string a(action), args(args_json);
+        std::vector<char> buffer(1024);
+        auto length = api.run_action(host_, a.c_str(), args.c_str(), buffer.data(),
+                                     static_cast<std::uint32_t>(buffer.size()));
+        if (length < 0) {
+            // The result did not fit: read it again, without running the action twice.
+            buffer.resize(static_cast<std::size_t>(-static_cast<std::int64_t>(length)));
+            length = api.run_action(host_, nullptr, nullptr, buffer.data(), static_cast<std::uint32_t>(buffer.size()));
+        }
+        if (length < 0 || static_cast<std::size_t>(length) >= buffer.size()) {
+            return R"({"error":"the editor's answer did not fit"})";
+        }
+        return std::string(buffer.data(), static_cast<std::size_t>(length));
     }
 
 private:

@@ -218,7 +218,10 @@ fn exercise(first: &Path, second: &Path, dir: PathBuf) {
     .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(editor.load_extension(&library).unwrap(), "level_tools");
     assert_eq!(editor.extension_panels(), ["Level Tools"]);
-    assert_eq!(editor.extension_menu_items(), ["Level/Reset spawner"]);
+    assert_eq!(
+        editor.extension_menu_items(),
+        ["Level/Reset spawner", "Level/Grow spawner"]
+    );
 
     // The panel: with nothing selected it asks for a spawner; with one, it names it.
     let panel = editor.extension_panel("Level Tools").unwrap();
@@ -273,6 +276,22 @@ fn exercise(first: &Path, second: &Path, dir: PathBuf) {
     assert!(editor.run_extension_menu_item("Level/Reset spawner"));
     assert_eq!(count(&editor), 1.0);
     assert_eq!(editor.take_extension_log(), ["spawner reset"]);
+
+    // The editor's actions (Phase 84c, `run_action`): the count and the radius grown as one
+    // undo step, what the editor answered logged, an action it has not got refused.
+    assert!(editor.run_extension_menu_item("Level/Grow spawner"));
+    assert_eq!(count(&editor), 10.0);
+    let log = editor.take_extension_log();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[0], r#"{"open":true}"#);
+    // The history already keeps edits to one component in a row as one step.
+    assert_eq!(log[1], r#"{"steps":1,"undo":"Grow spawner"}"#);
+    assert!(
+        log[2].starts_with(r#"{"error":"`batch.shuffle` is not an action"#),
+        "{log:?}"
+    );
+    editor.undo().unwrap();
+    assert_eq!(count(&editor), 1.0, "one undo takes both back");
 
     // A new build reloads in place: the panel is still there, with the new heading.
     install(second, &library);

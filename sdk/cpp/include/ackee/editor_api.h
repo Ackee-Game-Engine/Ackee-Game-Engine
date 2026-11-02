@@ -58,6 +58,18 @@ typedef struct {
     void (*gizmo_line)(AckeeEditorHost *host, const float *from, const float *to, uint32_t rgba);
     // A line in the editor's console.
     void (*log)(AckeeEditorHost *host, const char *text);
+    // Runs one of the editor's actions with the MCP tool of the same name's arguments, as a
+    // JSON object (null or empty for none): `batch.rename`, `batch.resize`, `batch.reimport`,
+    // `vcs.status`, `vcs.checkout`, `history.begin_group` or `history.end_group`. Writes the
+    // JSON result, or `{"error": why}`, into `out` (terminated) and returns its length; when
+    // `out_len` is too small, writes nothing and returns minus the size needed, terminator
+    // included, and a call with a null `action` then writes that result again without running
+    // anything.
+    int32_t (*run_action)(AckeeEditorHost *host,
+                          const char *action,
+                          const char *args_json,
+                          char *out,
+                          uint32_t out_len);
 } AckeeEditorApi;
 
 typedef struct {

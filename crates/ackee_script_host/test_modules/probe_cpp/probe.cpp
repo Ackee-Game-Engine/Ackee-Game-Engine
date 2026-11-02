@@ -1281,6 +1281,252 @@ public:
 };
 ACKEE_REGISTER(CppBroadcaster);
 
+// Every ABI 1.51 game rules call, exactly as probe_rust's `Referee` makes them.
+class CppReferee : public ackee::Component {
+    ACKEE_COMPONENT(CppReferee)
+public:
+    ACKEE_PROPERTY(ackee::Entity, stranger);
+    ACKEE_PROPERTY(ackee::Entity, camera);
+    ACKEE_PROPERTY(ackee::Entity, rig);
+    ACKEE_PROPERTY(ackee::Entity, told);
+    ACKEE_PROPERTY(ackee::Entity, toucher);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, started) = false;
+    ACKEE_PROPERTY(ackee::String, state_before);
+    ACKEE_PROPERTY(bool, stranger_sent) = false;
+    ACKEE_PROPERTY(bool, granted) = false;
+    ACKEE_PROPERTY(bool, granted_again) = false;
+    ACKEE_PROPERTY(bool, granted_missing) = false;
+    ACKEE_PROPERTY(bool, granted_dash) = false;
+    ACKEE_PROPERTY(std::uint64_t, strike_id) = 0;
+    ACKEE_PROPERTY(std::int32_t, activate_again) = 0;
+    ACKEE_PROPERTY(bool, active_strike) = false;
+    ACKEE_PROPERTY(std::uint32_t, early_finish) = 0;
+    ACKEE_PROPERTY(bool, evented) = false;
+    ACKEE_PROPERTY(std::uint32_t, finished) = 0;
+    ACKEE_PROPERTY(bool, active_after) = false;
+    ACKEE_PROPERTY(std::int32_t, cooling) = 0;
+    ACKEE_PROPERTY(std::uint64_t, dash_id) = 0;
+    ACKEE_PROPERTY(bool, cancelled_missing) = false;
+    ACKEE_PROPERTY(bool, revoked) = false;
+    ACKEE_PROPERTY(bool, revoked_again) = false;
+    ACKEE_PROPERTY(bool, event_stranger) = false;
+    ACKEE_PROPERTY(bool, viewed) = false;
+    ACKEE_PROPERTY(bool, viewed_stranger) = false;
+    ACKEE_PROPERTY(bool, shaken) = false;
+    ACKEE_PROPERTY(std::uint64_t, modifier) = 0;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, removed_missing) = false;
+    ACKEE_PROPERTY(bool, turned) = false;
+    ACKEE_PROPERTY(bool, turned_stranger) = false;
+    ACKEE_PROPERTY(std::uint32_t, phase_before) = 0;
+    ACKEE_PROPERTY(std::uint32_t, ada) = 0;
+    ACKEE_PROPERTY(std::uint32_t, bo) = 0;
+    ACKEE_PROPERTY(ackee::String, bo_name);
+    ACKEE_PROPERTY(ackee::String, bo_team);
+    ACKEE_PROPERTY(bool, scored_waiting) = false;
+    ACKEE_PROPERTY(bool, possessed) = false;
+    ACKEE_PROPERTY(bool, pawn_is_me) = false;
+    ACKEE_PROPERTY(bool, no_pawn) = false;
+    ACKEE_PROPERTY(bool, killed) = false;
+    ACKEE_PROPERTY(bool, killed_again) = false;
+    ACKEE_PROPERTY(std::uint32_t, bo_deaths) = 0;
+    ACKEE_PROPERTY(bool, bo_alive) = false;
+    ACKEE_PROPERTY(std::uint32_t, ada_kills) = 0;
+    ACKEE_PROPERTY(bool, no_player) = false;
+    ACKEE_PROPERTY(std::int64_t, kept_coins) = 0;
+    ACKEE_PROPERTY(bool, kept_hard) = false;
+    ACKEE_PROPERTY(double, kept_speed) = 0.0;
+    ACKEE_PROPERTY(ackee::String, kept_hero);
+    ACKEE_PROPERTY(bool, forgot) = false;
+    ACKEE_PROPERTY(bool, forgot_again) = false;
+    ACKEE_PROPERTY(bool, coins_gone) = false;
+    ACKEE_PROPERTY(bool, saved) = false;
+    ACKEE_PROPERTY(bool, saved_wrong) = false;
+    ACKEE_PROPERTY(std::uint32_t, written_at) = 0;
+    ACKEE_PROPERTY(std::int64_t, record_coins) = 0;
+    ACKEE_PROPERTY(ackee::String, record_visited);
+    ACKEE_PROPERTY(double, record_speed) = 0.0;
+    ACKEE_PROPERTY(bool, record_hard) = false;
+    ACKEE_PROPERTY(ackee::String, record_hero);
+    ACKEE_PROPERTY(std::int32_t, record_fields) = 0;
+    ACKEE_PROPERTY(bool, no_slot) = false;
+    ACKEE_PROPERTY(std::uint32_t, sense_team) = 0;
+    ACKEE_PROPERTY(std::uint32_t, sense_touch) = 0;
+    ACKEE_PROPERTY(ackee::String, state_first);
+    ACKEE_PROPERTY(bool, sent) = false;
+    ACKEE_PROPERTY(ackee::String, cues);
+    ACKEE_PROPERTY(std::int32_t, cue_count) = 0;
+    ACKEE_PROPERTY(bool, scored) = false;
+    ACKEE_PROPERTY(std::uint32_t, phase_playing) = 0;
+    ACKEE_PROPERTY(std::int32_t, ada_score) = 0;
+    ACKEE_PROPERTY(ackee::String, state_after);
+    ACKEE_PROPERTY(bool, stranger_state) = false;
+
+    static constexpr std::string_view strike = "abilities/strike.ability.ron";
+    static constexpr std::string_view dash = "abilities/dash.ability.ron";
+    static constexpr std::string_view schema = "progress.schema.ron";
+
+    /// Why an activation was refused, as the ABI numbers it (0 when it activated).
+    static std::int32_t blocked_code(const ackee::AbilityActivation& activation) {
+        return activation ? 0 : static_cast<std::int32_t>(activation.blocked);
+    }
+    static std::uint32_t phase_code(std::optional<ackee::MatchPhase> phase) {
+        return phase ? static_cast<std::uint32_t>(*phase) : 0u;
+    }
+    static std::uint32_t sense_code(std::optional<ackee::Sense> sense) {
+        return sense ? static_cast<std::uint32_t>(*sense) : 0u;
+    }
+
+    void begin() {
+        const ackee::Entity me = entity();
+        has = has_game_rules();
+        // State graphs.
+        started = start_state_machine(me, "ai/guard.states.ron");
+        state_before = current_state(me).value_or("");
+        stranger_sent = send_state_event(stranger, "alert");
+        // Abilities.
+        granted = grant_ability(me, strike);
+        granted_again = grant_ability(me, strike);
+        granted_missing = grant_ability(me, "abilities/none.ability.ron");
+        granted_dash = grant_ability(me, dash);
+        strike_id = activate_ability(me, strike).id;
+        activate_again = blocked_code(activate_ability(me, strike));
+        active_strike = ability_active(me, strike);
+        early_finish = finish_ability_task(me, "Aim", true);
+        evented = send_ability_event(me, "Hit");
+        finished = finish_ability_task(me, "Aim", true);
+        active_after = ability_active(me, strike);
+        cooling = blocked_code(activate_ability(me, strike));
+        dash_id = activate_ability(me, dash, true).id;
+        cancelled_missing = cancel_ability(me, strike);
+        revoked = revoke_ability(me, dash);
+        revoked_again = revoke_ability(me, dash);
+        event_stranger = send_ability_event(stranger, "Hit");
+        // Cameras.
+        viewed = set_view_target(camera, rig, 0.5f, ackee::CameraBlend::EaseOut);
+        viewed_stranger = set_view_target(camera, stranger, 0.0f, ackee::CameraBlend::Linear);
+        ackee::CameraShake shake;
+        shake.duration = 0.5f;
+        shake.position = ackee::Vec3{0.0f, 0.2f, 0.0f};
+        shake.rotation = ackee::Vec3{2.0f, 1.0f, 0.0f};
+        shake.blend_out = 0.25f;
+        shake.seed = 77;
+        shaken = shake_camera(shake, 1.5f);
+        ackee::CameraModifier kick;
+        kick.fov = 10.0f;
+        kick.offset = ackee::Vec3{0.0f, 0.0f, -0.5f};
+        kick.duration = 1.0f;
+        kick.blend_in = 0.1f;
+        kick.blend_out = 0.2f;
+        modifier = add_camera_modifier(kick).value_or(0);
+        removed = remove_camera_modifier(modifier);
+        removed_missing = remove_camera_modifier(99);
+        turned = turn_camera_rig(rig, 30.0f, -10.0f);
+        turned_stranger = turn_camera_rig(stranger, 30.0f, -10.0f);
+        // The match.
+        phase_before = phase_code(match_phase());
+        ada = join_match("Ada").value_or(0xFFFFFFFFu);
+        bo = join_match("Bo").value_or(0xFFFFFFFFu);
+        const ackee::MatchPlayer bo_player = match_player(bo).value_or(ackee::MatchPlayer{});
+        bo_name = bo_player.name;
+        bo_team = bo_player.team.value_or("");
+        scored_waiting = add_score(ada, 5);
+        possessed = possess(ada, me);
+        pawn_is_me = pawn_of(ada) == me;
+        no_pawn = !pawn_of(7).has_value();
+        killed = player_killed(bo, ada);
+        killed_again = player_killed(bo, ada);
+        const ackee::MatchPlayer bo_after = match_player(bo).value_or(ackee::MatchPlayer{});
+        bo_deaths = bo_after.deaths;
+        bo_alive = bo_after.alive;
+        ada_kills = match_player(ada).value_or(ackee::MatchPlayer{}).kills;
+        no_player = !match_player(9).has_value();
+        // Values kept across scene changes.
+        const std::string hero = "a name kept across levels: " + std::string(60, 'n');
+        persist("run.coins", std::int64_t{42});
+        persist("run.hard", true);
+        persist("run.speed", 2.5);
+        persist("run.hero", hero);
+        if (const auto v = persisted("run.coins"); v && std::holds_alternative<std::int64_t>(*v)) {
+            kept_coins = std::get<std::int64_t>(*v);
+        }
+        kept_hard = persisted("run.hard") == ackee::PersistValue{true};
+        if (const auto v = persisted("run.speed"); v && std::holds_alternative<double>(*v)) {
+            kept_speed = std::get<double>(*v);
+        }
+        if (const auto v = persisted("run.hero"); v && std::holds_alternative<std::string>(*v)) {
+            kept_hero = std::get<std::string>(*v);
+        }
+        forgot = forget_persisted("run.coins");
+        forgot_again = forget_persisted("run.coins");
+        coins_gone = !persisted("run.coins").has_value();
+        // A typed record.
+        const std::vector<std::string> visited{"docks", "mill"};
+        saved = save_record(schema, "slot1",
+                            {{"hero", std::string("Ada ") + std::string(300, 'h')},
+                             {"hard", true},
+                             {"coins", std::int64_t{42}},
+                             {"speed", 2.25},
+                             {"visited", visited}});
+        saved_wrong = save_record(schema, "slot2",
+                                  {{"hero", std::string("Bo")},
+                                   {"hard", true},
+                                   {"coins", 1.0},
+                                   {"speed", 2.25},
+                                   {"visited", visited}});
+        if (const std::optional<ackee::Record> record = load_record(schema, "slot1")) {
+            written_at = record->written_at;
+            record_fields = static_cast<std::int32_t>(record->fields.size());
+            for (const auto& [name, value] : record->fields) {
+                if (name == "coins" && std::holds_alternative<std::int64_t>(value)) {
+                    record_coins = std::get<std::int64_t>(value);
+                } else if (name == "visited" && std::holds_alternative<std::vector<std::string>>(value)) {
+                    std::string joined;
+                    for (const std::string& item : std::get<std::vector<std::string>>(value)) {
+                        joined += joined.empty() ? item : "|" + item;
+                    }
+                    record_visited = joined;
+                } else if (name == "speed" && std::holds_alternative<double>(value)) {
+                    record_speed = std::get<double>(value);
+                } else if (name == "hard" && std::holds_alternative<bool>(value)) {
+                    record_hard = std::get<bool>(value);
+                } else if (name == "hero" && std::holds_alternative<std::string>(value)) {
+                    record_hero = std::get<std::string>(value);
+                }
+            }
+        }
+        no_slot = !load_record(schema, "missing").has_value();
+        // The senses.
+        sense_team = sense_code(perception_sense(me, told));
+        sense_touch = sense_code(perception_sense(me, toucher));
+    }
+
+    void middle() {
+        const ackee::Entity me = entity();
+        state_first = current_state(me).value_or("");
+        sent = send_state_event(me, "alert");
+        std::string all;
+        while (const std::optional<ackee::AbilityCue> cue = next_ability_cue(me)) {
+            all += cue->ability + "#" + std::to_string(cue->serial) + "#" + cue->cue + "#" +
+                   (cue->predicted ? "true" : "false") + ";";
+            ++cue_count;
+        }
+        cues = all;
+        scored = add_score(ada, 5);
+        phase_playing = phase_code(match_phase());
+        ada_score = match_player(ada).value_or(ackee::MatchPlayer{}).score;
+    }
+
+    void finish() {
+        state_after = current_state(entity()).value_or("");
+        stranger_state = !current_state(stranger).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(begin), ACKEE_FUNCTION(middle), ACKEE_FUNCTION(finish))
+};
+ACKEE_REGISTER(CppReferee);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

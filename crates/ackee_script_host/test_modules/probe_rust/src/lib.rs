@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Referee,
         Broadcaster,
         Operator,
         Ranker,
@@ -1193,6 +1194,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Referee,
         Broadcaster,
         Operator,
         Ranker,
@@ -3184,6 +3186,377 @@ impl Broadcaster {
 }
 
 impl Behaviour for Broadcaster {}
+
+/// Every ABI 1.51 game rules call (Phases 87a-87f): a state graph started, told and read; abilities
+/// granted, activated (one as a client's prediction), told, finished, cancelled, revoked and
+/// their cues read; the camera directed, shaken, kicked and a rig turned; a match joined, scored,
+/// a player killed and a pawn possessed; values kept across scene changes; a typed record saved
+/// and read back; and the team and touch senses. `common::check_game_rules` runs `begin`, then
+/// the frame's systems, `middle`, the machine's next step and `finish`. `CppReferee` in the C++
+/// probe does exactly the same.
+#[derive(Debug, Default, Component)]
+pub struct Referee {
+    #[property]
+    stranger: Entity,
+    #[property]
+    camera: Entity,
+    #[property]
+    rig: Entity,
+    #[property]
+    told: Entity,
+    #[property]
+    toucher: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    started: bool,
+    #[property]
+    state_before: AString,
+    #[property]
+    stranger_sent: bool,
+    #[property]
+    granted: bool,
+    #[property]
+    granted_again: bool,
+    #[property]
+    granted_missing: bool,
+    #[property]
+    granted_dash: bool,
+    #[property]
+    strike_id: u64,
+    #[property]
+    activate_again: i32,
+    #[property]
+    active_strike: bool,
+    #[property]
+    early_finish: u32,
+    #[property]
+    evented: bool,
+    #[property]
+    finished: u32,
+    #[property]
+    active_after: bool,
+    #[property]
+    cooling: i32,
+    #[property]
+    dash_id: u64,
+    #[property]
+    cancelled_missing: bool,
+    #[property]
+    revoked: bool,
+    #[property]
+    revoked_again: bool,
+    #[property]
+    event_stranger: bool,
+    #[property]
+    viewed: bool,
+    #[property]
+    viewed_stranger: bool,
+    #[property]
+    shaken: bool,
+    #[property]
+    modifier: u64,
+    #[property]
+    removed: bool,
+    #[property]
+    removed_missing: bool,
+    #[property]
+    turned: bool,
+    #[property]
+    turned_stranger: bool,
+    #[property]
+    phase_before: u32,
+    #[property]
+    ada: u32,
+    #[property]
+    bo: u32,
+    #[property]
+    bo_name: AString,
+    #[property]
+    bo_team: AString,
+    #[property]
+    scored_waiting: bool,
+    #[property]
+    possessed: bool,
+    #[property]
+    pawn_is_me: bool,
+    #[property]
+    no_pawn: bool,
+    #[property]
+    killed: bool,
+    #[property]
+    killed_again: bool,
+    #[property]
+    bo_deaths: u32,
+    #[property]
+    bo_alive: bool,
+    #[property]
+    ada_kills: u32,
+    #[property]
+    no_player: bool,
+    #[property]
+    kept_coins: i64,
+    #[property]
+    kept_hard: bool,
+    #[property]
+    kept_speed: f64,
+    #[property]
+    kept_hero: AString,
+    #[property]
+    forgot: bool,
+    #[property]
+    forgot_again: bool,
+    #[property]
+    coins_gone: bool,
+    #[property]
+    saved: bool,
+    #[property]
+    saved_wrong: bool,
+    #[property]
+    written_at: u32,
+    #[property]
+    record_coins: i64,
+    #[property]
+    record_visited: AString,
+    #[property]
+    record_speed: f64,
+    #[property]
+    record_hard: bool,
+    #[property]
+    record_hero: AString,
+    #[property]
+    record_fields: i32,
+    #[property]
+    no_slot: bool,
+    #[property]
+    sense_team: u32,
+    #[property]
+    sense_touch: u32,
+    #[property]
+    state_first: AString,
+    #[property]
+    sent: bool,
+    #[property]
+    cues: AString,
+    #[property]
+    cue_count: i32,
+    #[property]
+    scored: bool,
+    #[property]
+    phase_playing: u32,
+    #[property]
+    ada_score: i32,
+    #[property]
+    state_after: AString,
+    #[property]
+    stranger_state: bool,
+}
+
+const REFEREE_STRIKE: &str = "abilities/strike.ability.ron";
+const REFEREE_DASH: &str = "abilities/dash.ability.ron";
+const REFEREE_SCHEMA: &str = "progress.schema.ron";
+
+/// Why an activation was refused, as the ABI numbers it (0 when it activated).
+fn blocked_code(result: Result<u64, ackee::AbilityBlocked>) -> i32 {
+    match result {
+        Ok(_) => 0,
+        Err(ackee::AbilityBlocked::Refused) => -1,
+        Err(ackee::AbilityBlocked::NotGranted) => 1,
+        Err(ackee::AbilityBlocked::Active) => 2,
+        Err(ackee::AbilityBlocked::MissingTags) => 3,
+        Err(ackee::AbilityBlocked::BlockedByTags) => 4,
+        Err(ackee::AbilityBlocked::OnCooldown) => 5,
+        Err(ackee::AbilityBlocked::CannotAfford) => 6,
+        Err(ackee::AbilityBlocked::MissingEffect) => 7,
+    }
+}
+
+/// The match's phase as the ABI numbers it (0 for none).
+fn phase_code(phase: Option<ackee::MatchPhase>) -> u32 {
+    match phase {
+        None => 0,
+        Some(ackee::MatchPhase::Waiting) => 1,
+        Some(ackee::MatchPhase::Warmup) => 2,
+        Some(ackee::MatchPhase::Playing) => 3,
+        Some(ackee::MatchPhase::Ended) => 4,
+    }
+}
+
+/// A sense as the ABI numbers it (0 for none).
+fn sense_code(sense: Option<ackee::Sense>) -> u32 {
+    match sense {
+        None => 0,
+        Some(ackee::Sense::Hearing) => 1,
+        Some(ackee::Sense::Sight) => 2,
+        Some(ackee::Sense::Damage) => 3,
+        Some(ackee::Sense::Team) => 4,
+        Some(ackee::Sense::Touch) => 5,
+    }
+}
+
+fn referee_hero() -> String {
+    format!("Ada {}", "h".repeat(300))
+}
+
+#[ackee::functions]
+impl Referee {
+    #[function]
+    fn begin(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{CameraBlend, CameraModifier, CameraShake, PersistValue, RecordValue};
+        let me = ctx.entity();
+        self.has = ctx.has_game_rules();
+        // State graphs.
+        self.started = ctx.start_state_machine(me, "ai/guard.states.ron");
+        self.state_before = AString::from(ctx.current_state(me).unwrap_or_default().as_str());
+        self.stranger_sent = ctx.send_state_event(self.stranger, "alert");
+        // Abilities.
+        self.granted = ctx.grant_ability(me, REFEREE_STRIKE);
+        self.granted_again = ctx.grant_ability(me, REFEREE_STRIKE);
+        self.granted_missing = ctx.grant_ability(me, "abilities/none.ability.ron");
+        self.granted_dash = ctx.grant_ability(me, REFEREE_DASH);
+        self.strike_id = ctx.activate_ability(me, REFEREE_STRIKE, false).unwrap_or(0);
+        self.activate_again = blocked_code(ctx.activate_ability(me, REFEREE_STRIKE, false));
+        self.active_strike = ctx.ability_active(me, REFEREE_STRIKE);
+        self.early_finish = ctx.finish_ability_task(me, "Aim", true);
+        self.evented = ctx.send_ability_event(me, "Hit");
+        self.finished = ctx.finish_ability_task(me, "Aim", true);
+        self.active_after = ctx.ability_active(me, REFEREE_STRIKE);
+        self.cooling = blocked_code(ctx.activate_ability(me, REFEREE_STRIKE, false));
+        self.dash_id = ctx.activate_ability(me, REFEREE_DASH, true).unwrap_or(0);
+        self.cancelled_missing = ctx.cancel_ability(me, REFEREE_STRIKE);
+        self.revoked = ctx.revoke_ability(me, REFEREE_DASH);
+        self.revoked_again = ctx.revoke_ability(me, REFEREE_DASH);
+        self.event_stranger = ctx.send_ability_event(self.stranger, "Hit");
+        // Cameras.
+        self.viewed = ctx.set_view_target(self.camera, self.rig, 0.5, CameraBlend::EaseOut);
+        self.viewed_stranger =
+            ctx.set_view_target(self.camera, self.stranger, 0.0, CameraBlend::Linear);
+        let shake = CameraShake {
+            duration: 0.5,
+            position: Vec3::new(0.0, 0.2, 0.0),
+            rotation: Vec3::new(2.0, 1.0, 0.0),
+            blend_out: 0.25,
+            seed: 77,
+            ..CameraShake::default()
+        };
+        self.shaken = ctx.shake_camera(&shake, 1.5);
+        let kick = CameraModifier {
+            fov: 10.0,
+            offset: Vec3::new(0.0, 0.0, -0.5),
+            duration: 1.0,
+            blend_in: 0.1,
+            blend_out: 0.2,
+        };
+        self.modifier = ctx.add_camera_modifier(&kick).unwrap_or(0);
+        self.removed = ctx.remove_camera_modifier(self.modifier);
+        self.removed_missing = ctx.remove_camera_modifier(99);
+        self.turned = ctx.turn_camera_rig(self.rig, 30.0, -10.0);
+        self.turned_stranger = ctx.turn_camera_rig(self.stranger, 30.0, -10.0);
+        // The match.
+        self.phase_before = phase_code(ctx.match_phase());
+        self.ada = ctx.join_match("Ada").unwrap_or(u32::MAX);
+        self.bo = ctx.join_match("Bo").unwrap_or(u32::MAX);
+        let bo = ctx.match_player(self.bo).unwrap_or_default();
+        self.bo_name = AString::from(bo.name.as_str());
+        self.bo_team = AString::from(bo.team.unwrap_or_default().as_str());
+        self.scored_waiting = ctx.add_score(self.ada, 5);
+        self.possessed = ctx.possess(self.ada, me);
+        self.pawn_is_me = ctx.pawn_of(self.ada) == Some(me);
+        self.no_pawn = ctx.pawn_of(7).is_none();
+        self.killed = ctx.player_killed(self.bo, Some(self.ada));
+        self.killed_again = ctx.player_killed(self.bo, Some(self.ada));
+        let bo = ctx.match_player(self.bo).unwrap_or_default();
+        self.bo_deaths = bo.deaths;
+        self.bo_alive = bo.alive;
+        self.ada_kills = ctx.match_player(self.ada).map_or(0, |p| p.kills);
+        self.no_player = ctx.match_player(9).is_none();
+        // Values kept across scene changes.
+        let hero = format!("a name kept across levels: {}", "n".repeat(60));
+        ctx.persist("run.coins", &PersistValue::Int(42));
+        ctx.persist("run.hard", &PersistValue::Bool(true));
+        ctx.persist("run.speed", &PersistValue::Float(2.5));
+        ctx.persist("run.hero", &PersistValue::Text(hero));
+        if let Some(PersistValue::Int(v)) = ctx.persisted("run.coins") {
+            self.kept_coins = v;
+        }
+        self.kept_hard = ctx.persisted("run.hard") == Some(PersistValue::Bool(true));
+        if let Some(PersistValue::Float(v)) = ctx.persisted("run.speed") {
+            self.kept_speed = v;
+        }
+        if let Some(PersistValue::Text(v)) = ctx.persisted("run.hero") {
+            self.kept_hero = AString::from(v.as_str());
+        }
+        self.forgot = ctx.forget_persisted("run.coins");
+        self.forgot_again = ctx.forget_persisted("run.coins");
+        self.coins_gone = ctx.persisted("run.coins").is_none();
+        // A typed record.
+        let visited = RecordValue::TextList(vec!["docks".into(), "mill".into()]);
+        let fields = [
+            ("hero", RecordValue::Text(referee_hero())),
+            ("hard", RecordValue::Bool(true)),
+            ("coins", RecordValue::Int(42)),
+            ("speed", RecordValue::Float(2.25)),
+            ("visited", visited.clone()),
+        ];
+        self.saved = ctx.save_record(REFEREE_SCHEMA, "slot1", &fields);
+        let wrong = [
+            ("hero", RecordValue::Text("Bo".into())),
+            ("hard", RecordValue::Bool(true)),
+            ("coins", RecordValue::Float(1.0)),
+            ("speed", RecordValue::Float(2.25)),
+            ("visited", visited),
+        ];
+        self.saved_wrong = ctx.save_record(REFEREE_SCHEMA, "slot2", &wrong);
+        if let Some(record) = ctx.load_record(REFEREE_SCHEMA, "slot1") {
+            self.written_at = record.written_at;
+            self.record_fields = record.fields.len() as i32;
+            for (name, value) in &record.fields {
+                match (name.as_str(), value) {
+                    ("coins", RecordValue::Int(v)) => self.record_coins = *v,
+                    ("visited", RecordValue::TextList(items)) => {
+                        self.record_visited = AString::from(items.join("|").as_str());
+                    }
+                    ("speed", RecordValue::Float(v)) => self.record_speed = *v,
+                    ("hard", RecordValue::Bool(v)) => self.record_hard = *v,
+                    ("hero", RecordValue::Text(v)) => self.record_hero = AString::from(v.as_str()),
+                    _ => {}
+                }
+            }
+        }
+        self.no_slot = ctx.load_record(REFEREE_SCHEMA, "missing").is_none();
+        // The senses.
+        self.sense_team = sense_code(ctx.perception_sense(me, self.told));
+        self.sense_touch = sense_code(ctx.perception_sense(me, self.toucher));
+    }
+
+    #[function]
+    fn middle(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.state_first = AString::from(ctx.current_state(me).unwrap_or_default().as_str());
+        self.sent = ctx.send_state_event(me, "alert");
+        let mut cues = String::new();
+        while let Some(cue) = ctx.next_ability_cue(me) {
+            cues.push_str(&format!(
+                "{}#{}#{}#{};",
+                cue.ability, cue.serial, cue.cue, cue.predicted
+            ));
+            self.cue_count += 1;
+        }
+        self.cues = AString::from(cues.as_str());
+        self.scored = ctx.add_score(self.ada, 5);
+        self.phase_playing = phase_code(ctx.match_phase());
+        self.ada_score = ctx.match_player(self.ada).map_or(0, |p| p.score);
+    }
+
+    #[function]
+    fn finish(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.state_after = AString::from(ctx.current_state(me).unwrap_or_default().as_str());
+        self.stranger_state = ctx.current_state(self.stranger).is_none();
+    }
+}
+
+impl Behaviour for Referee {}
 
 // ----- end of the ABI 1.51 probes -----
 

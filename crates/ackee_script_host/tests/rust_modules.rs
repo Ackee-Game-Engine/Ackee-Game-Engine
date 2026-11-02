@@ -79,6 +79,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Puppet",
             "probe_rust.Ranker",
             "probe_rust.Reacher",
+            "probe_rust.Referee",
             "probe_rust.Rig",
             "probe_rust.Rubble",
             "probe_rust.Ruler",
@@ -1307,6 +1308,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Puppet",
             "probe_rust.Ranker",
             "probe_rust.Reacher",
+            "probe_rust.Referee",
             "probe_rust.Rig",
             "probe_rust.Rubble",
             "probe_rust.Ruler",
@@ -2311,4 +2313,18 @@ fn servers_from_gameplay_code() {
         &load,
         common::ServersProbe::one("probe_rust.Broadcaster"),
     );
+}
+
+/// ABI 1.51: the game rules from Rust gameplay code: a state graph, abilities (one predicted),
+/// the camera director and a rig, the match and pawns, persistent values, a typed record and the
+/// team and touch senses. The C++ half is `cpp_game_rules_from_gameplay_code`; both go through
+/// `common::check_game_rules`.
+#[test]
+fn game_rules_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_game_rules(&mut host, &mut world, "probe_rust.Referee");
+    host.unload_all(&mut world);
 }

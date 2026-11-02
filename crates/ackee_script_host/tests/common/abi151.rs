@@ -1300,3 +1300,361 @@ pub fn check_servers(test: &str, load: &dyn Fn(&mut ackee_engine::App), probe: S
     assert_answers(probe.after.0, &got, &want);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ----- Game rules (Phases 87a-87f) -------------------------------------------------------------
+
+/// The strike: a cooldown, a cue it fires as a task, then a gameplay event and an external
+/// task, with cues as it starts and ends.
+pub const RULES_STRIKE: &str = "abilities/strike.ability.ron";
+/// The dash: activated as a client's prediction; its cue's name takes the cue past the SDKs'
+/// first 64-byte buffer.
+pub const RULES_DASH: &str = "abilities/dash.ability.ron";
+pub const RULES_LONG_CUE: &str = "Cue.Dash.Go.with_a_trail_of_dust_and_a_whoosh_xx";
+/// Bo's team: past the SDKs' first 64-byte buffer.
+pub const RULES_LONG_TEAM: &str =
+    "The Wardens of the Long Northern Road Who Never Once Turned Back, Blue";
+/// The tick a client is predicting when the probe activates the dash.
+pub const RULES_PREDICTION_TICK: u64 = 40;
+
+/// A text kept across scene changes, past the SDKs' first 64-byte buffer.
+pub fn rules_long_text() -> std::string::String {
+    format!("a name kept across levels: {}", "n".repeat(60))
+}
+
+/// The record's hero: past the SDKs' first 256-byte text buffer.
+pub fn rules_hero() -> std::string::String {
+    format!("Ada {}", "h".repeat(300))
+}
+
+/// The entities a game rules probe works on.
+#[derive(Debug, Clone, Copy)]
+pub struct RulesWorld {
+    /// The probe's entity: abilities, a machine, a pawn, a perceiver.
+    pub me: Entity,
+    /// An entity with none of them.
+    pub stranger: Entity,
+    pub camera: Entity,
+    pub rig: Entity,
+    /// What a teammate touched (`me` hears of it by the team sense), and what touched `me`.
+    pub told: Entity,
+    pub toucher: Entity,
+}
+
+const RULES_MACHINE: &str = r#"(
+    version: 1,
+    kind: StateMachine,
+    machine: Some((
+        entry: "Idle",
+        states: [(name: "Idle"), (name: "Alert")],
+        transitions: [(from: "Idle", to: "Alert", on: "alert")],
+    )),
+)"#;
+
+const RULES_SCHEMA: &str = r#"(kind: "progress", version: 2, fields: [
+    (name: "coins", type: Int), (name: "visited", type: TextList), (name: "speed", type: Float),
+    (name: "hard", type: Bool), (name: "hero", type: Text)],
+    migrations: [(from: 1, steps: [Rename(from: "gold", to: "coins")])])"#;
+
+/// A world for the game rules probes: their assets under `target/ackee-test-game-rules/<name>`,
+/// the libraries and a client's prediction tick, a match of two teams waiting for two players,
+/// a camera and a first-person rig (loaded), and perception after a teammate touched `told`
+/// and `toucher` touched the probe's entity. The engine's bridges are installed on `host`.
+pub fn game_rules_world(host: &mut ScriptHost, world: &mut World, name: &str) -> RulesWorld {
+    use ackee_engine::gameplay_cameras::{CameraRig, update_cameras};
+    use ackee_engine::perception::{Perceivable, Perceiver, report_touch, update_perception};
+    use ackee_engine::scene::ai::{PerceptionDesc, TeamSenseDesc};
+    use ackee_engine::scene::gameplay::{
+        AbilityLibrary, CameraRigDesc, EffectLibrary, GameplayAttributes, PredictionTick,
+    };
+    let dir = super::workspace_root()
+        .join("target")
+        .join("ackee-test-game-rules")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["ai", "abilities", "effects", "saves"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let strike = r#"(tags: ["Ability.Strike"], cooldown: Some("effects/strike_cooldown.effect.ron"),
+        tasks: [Cue("Cue.Strike.Swing"), WaitEvent(event: "Hit"), External("Aim")],
+        cues: [(cue: "Cue.Strike.Start"), (cue: "Cue.Strike.End", on: End)])"#;
+    let dash = format!(r#"(tasks: [Wait(0.25)], cues: [(cue: "{RULES_LONG_CUE}")])"#);
+    for (path, text) in [
+        ("ai/guard.states.ron", RULES_MACHINE.to_owned()),
+        (RULES_STRIKE, strike.to_owned()),
+        (RULES_DASH, dash),
+        (
+            "effects/strike_cooldown.effect.ron",
+            r#"(duration: Timed(30.0), tags: ["Cooldown.Strike"])"#.to_owned(),
+        ),
+        ("progress.schema.ron", RULES_SCHEMA.to_owned()),
+    ] {
+        std::fs::write(dir.join(path), text).unwrap();
+    }
+    world.insert_resource(ackee_engine::game::GameAssets {
+        root: dir.clone(),
+        scene: dir.join("level.ron"),
+        save_dir: dir.join("saves"),
+    });
+    world.insert_resource(AbilityLibrary::new(&dir));
+    world.insert_resource(EffectLibrary::new(&dir));
+    world.insert_resource(ackee_core::FixedTime::default());
+    world.insert_resource(PredictionTick(RULES_PREDICTION_TICK));
+    ackee_engine::game_rules::start_rules(
+        world,
+        ackee_engine::game_rules::RulesDesc {
+            min_players: 2,
+            warmup: 0.0,
+            respawn_delay: 3.0,
+            kill_score: 10,
+            teams: vec!["Red".into(), RULES_LONG_TEAM.into()],
+            ..Default::default()
+        },
+    );
+    let senses = PerceptionDesc {
+        sight: None,
+        hearing: None,
+        damage: false,
+        touch: true,
+        team_sense: Some(TeamSenseDesc { radius: 10.0 }),
+        memory: 5.0,
+        ..Default::default()
+    };
+    let guard = |team: &str| Perceivable {
+        team: team.into(),
+        height: 1.6,
+    };
+    let at = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
+    let me = world.spawn_bundle((
+        at(0.0),
+        GameplayAttributes::default(),
+        Perceiver::new(senses.clone()),
+        guard("guards"),
+    ));
+    let mate = world.spawn_bundle((at(2.0), Perceiver::new(senses), guard("guards")));
+    let told = world.spawn_bundle((at(3.0), guard("player")));
+    let toucher = world.spawn_bundle((at(1.0), guard("player")));
+    let stranger = world.spawn_bundle((at(50.0),));
+    let camera = world.spawn_bundle((at(0.0), ackee_render::Camera::default()));
+    let rig_desc =
+        ackee_engine::gameplay_cameras::cameras::RigDesc::parse("(mode: FirstPerson(eye: 1.6))")
+            .unwrap();
+    let rig = world.spawn_bundle((
+        at(0.0),
+        CameraRig::new(CameraRigDesc {
+            rig: Some(rig_desc),
+            asset: None,
+            target: None,
+        }),
+    ));
+    update_cameras(world);
+    report_touch(world, mate, told);
+    report_touch(world, me, toucher);
+    update_perception(world);
+    use ackee_engine::perception::{Sense, perceives_entity};
+    assert_eq!(perceives_entity(world, me, toucher), Some(Sense::Touch));
+    assert_eq!(perceives_entity(world, me, told), Some(Sense::Team));
+    ackee_engine::character_api::install(host);
+    RulesWorld {
+        me,
+        stranger,
+        camera,
+        rig,
+        told,
+        toucher,
+    }
+}
+
+/// Gives the probe on `entities.me` the other entities, as its `stranger`, `camera`, `rig`,
+/// `told` and `toucher` properties.
+pub fn give_rules_entities(
+    host: &ScriptHost,
+    world: &mut World,
+    entities: &RulesWorld,
+    type_name: &str,
+) {
+    for (name, entity) in [
+        ("stranger", entities.stranger),
+        ("camera", entities.camera),
+        ("rig", entities.rig),
+        ("told", entities.told),
+        ("toucher", entities.toucher),
+    ] {
+        host.set_property(
+            world,
+            entities.me,
+            type_name,
+            name,
+            PropertyValue::Entity(entity.to_bits()),
+        )
+        .unwrap_or_else(|e| panic!("{type_name}.{name}: {e}"));
+    }
+}
+
+/// What `begin` answers.
+pub fn game_rules_begin_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F64, I32, I64, String, U32, U64};
+    vec![
+        ("has", Bool(true)),
+        ("started", Bool(true)),
+        ("state_before", String("".into())),
+        ("stranger_sent", Bool(false)),
+        ("granted", Bool(true)),
+        ("granted_again", Bool(false)),
+        ("granted_missing", Bool(false)),
+        ("granted_dash", Bool(true)),
+        ("strike_id", U64(1)),
+        ("activate_again", I32(2)),
+        ("active_strike", Bool(true)),
+        ("early_finish", U32(0)),
+        ("evented", Bool(true)),
+        ("finished", U32(1)),
+        ("active_after", Bool(false)),
+        ("cooling", I32(5)),
+        ("dash_id", U64(2)),
+        ("cancelled_missing", Bool(false)),
+        ("revoked", Bool(true)),
+        ("revoked_again", Bool(false)),
+        ("event_stranger", Bool(false)),
+        ("viewed", Bool(true)),
+        ("viewed_stranger", Bool(false)),
+        ("shaken", Bool(true)),
+        ("modifier", U64(1)),
+        ("removed", Bool(true)),
+        ("removed_missing", Bool(false)),
+        ("turned", Bool(true)),
+        ("turned_stranger", Bool(false)),
+        ("phase_before", U32(1)),
+        ("ada", U32(0)),
+        ("bo", U32(1)),
+        ("bo_name", String("Bo".into())),
+        ("bo_team", String(RULES_LONG_TEAM.into())),
+        ("scored_waiting", Bool(false)),
+        ("possessed", Bool(true)),
+        ("pawn_is_me", Bool(true)),
+        ("no_pawn", Bool(true)),
+        ("killed", Bool(true)),
+        ("killed_again", Bool(false)),
+        ("bo_deaths", U32(1)),
+        ("bo_alive", Bool(false)),
+        ("ada_kills", U32(1)),
+        ("no_player", Bool(true)),
+        ("kept_coins", I64(42)),
+        ("kept_hard", Bool(true)),
+        ("kept_speed", F64(2.5)),
+        ("kept_hero", String(rules_long_text())),
+        ("forgot", Bool(true)),
+        ("forgot_again", Bool(false)),
+        ("coins_gone", Bool(true)),
+        ("saved", Bool(true)),
+        ("saved_wrong", Bool(false)),
+        ("written_at", U32(2)),
+        ("record_coins", I64(42)),
+        ("record_visited", String("docks|mill".into())),
+        ("record_speed", F64(2.25)),
+        ("record_hard", Bool(true)),
+        ("record_hero", String(rules_hero())),
+        ("record_fields", I32(5)),
+        ("no_slot", Bool(true)),
+        ("sense_team", U32(4)),
+        ("sense_touch", U32(5)),
+    ]
+}
+
+/// What `begin` did to the world, then the frame's systems run: the machine's first step, the
+/// abilities' cues played, and the match set playing.
+pub fn check_game_rules_begun(world: &mut World, entities: &RulesWorld) {
+    use ackee_engine::scene::gameplay::{GameplayAbilities, Possessed};
+    let me = entities.me;
+    let abilities = &world.get::<GameplayAbilities>(me).expect("granted").0;
+    assert_eq!(
+        abilities.predictions(),
+        [(2, RULES_PREDICTION_TICK)],
+        "the dash was predicted at the client's tick, as the engine's own activations are"
+    );
+    assert!(!abilities.has(RULES_DASH), "revoked");
+    assert_eq!(world.get::<Possessed>(me).map(|p| p.player), Some(0));
+    let director = world
+        .resource::<ackee_engine::gameplay_cameras::CameraDirector>()
+        .expect("started by the view target");
+    assert_eq!(director.camera, Some(entities.camera));
+    assert_eq!(director.director.target, Some(entities.rig.to_bits()));
+    assert_eq!(director.director.shakes().len(), 1);
+    assert_eq!(director.director.shakes()[0].desc.seed, 77);
+    assert_eq!(
+        director.director.shakes()[0].desc.frequency,
+        12.0,
+        "0 is the default"
+    );
+    let modifiers = director.director.modifiers();
+    assert_eq!(modifiers.len(), 1);
+    assert!(modifiers[0].leaving.is_some(), "blending out");
+    let rig = world
+        .get::<ackee_engine::gameplay_cameras::CameraRig>(entities.rig)
+        .unwrap();
+    assert_eq!(rig.rig.yaw, 30f32.to_radians());
+    assert_eq!(rig.rig.pitch, (-10f32).to_radians());
+    assert_eq!(
+        ackee_engine::game_rules::persisted(world, "run.hard"),
+        Some(ackee_engine::game_rules::PersistentValue::Bool(true))
+    );
+    ackee_engine::state_machines::update_state_machines(world);
+    ackee_engine::abilities::play_cues(world);
+    world
+        .resource_mut::<ackee_engine::game_rules::Match>()
+        .unwrap()
+        .rules
+        .phase = ackee_engine::game_rules::MatchPhase::Playing;
+}
+
+/// The cues the probes read in `middle`, oldest first, as they keep them.
+pub fn rules_cues() -> std::string::String {
+    format!(
+        "{RULES_STRIKE}#1#Cue.Strike.Start#false;{RULES_STRIKE}#1#Cue.Strike.Swing#false;\
+         {RULES_STRIKE}#1#Cue.Strike.End#false;{RULES_DASH}#1#{RULES_LONG_CUE}#true;"
+    )
+}
+
+/// What `middle` answers.
+pub fn game_rules_middle_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, I32, String, U32};
+    vec![
+        ("state_first", String("Idle".into())),
+        ("sent", Bool(true)),
+        ("cues", String(rules_cues())),
+        ("cue_count", I32(4)),
+        ("scored", Bool(true)),
+        ("phase_playing", U32(3)),
+        ("ada_score", I32(5)),
+    ]
+}
+
+/// What `finish` answers, after the machine's next step.
+pub fn game_rules_finish_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, String};
+    vec![
+        ("state_after", String("Alert".into())),
+        ("stranger_state", Bool(true)),
+    ]
+}
+
+/// `type_name`'s `begin`, `middle` and `finish` make every ABI 1.51 game rules call; both
+/// probes must report the same.
+pub fn check_game_rules(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let entities = game_rules_world(host, world, &type_name.replace('.', "_"));
+    host.add_script(world, entities.me, type_name).unwrap();
+    give_rules_entities(host, world, &entities, type_name);
+    for (function, want) in [
+        ("begin", game_rules_begin_answers()),
+        ("middle", game_rules_middle_answers()),
+        ("finish", game_rules_finish_answers()),
+    ] {
+        let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+        let got = run(host, world, entities.me, type_name, function, &names);
+        assert_answers(type_name, &got, &want);
+        match function {
+            "begin" => check_game_rules_begun(world, &entities),
+            "middle" => ackee_engine::state_machines::update_state_machines(world),
+            _ => {}
+        }
+    }
+}

@@ -25,6 +25,15 @@ enum Step<'a> {
     CallKeep(&'a str, &'a str, &'a str, &'a str),
     /// A pure node whose output `out` is kept in the variable `var`.
     Read(&'a str, &'a str, &'a str, &'a str),
+    /// A node with pins set from constants and from variables (`with`: pin, variable), its
+    /// outputs kept in variables (`keep`: output, variable); in the chain when `exec`.
+    Node {
+        key: &'a str,
+        pins: &'a str,
+        with: &'a [(&'a str, &'a str)],
+        keep: &'a [(&'a str, &'a str)],
+        exec: bool,
+    },
 }
 
 /// A component graph with `variables` (name, type) and a `probe` function running `steps` in
@@ -58,6 +67,30 @@ fn probe_graph(variables: &[(&str, &str)], steps: &[Step<'_>]) -> String {
                 nodes.push(format!(r#"(id: {id}, key: "self.set.{var}")"#));
                 links.push(format!(r#"(from: ({node}, "{out}"), to: ({id}, "Value"))"#));
                 chain(&mut links, &mut last, id);
+            }
+            Step::Node {
+                key,
+                pins,
+                with,
+                keep,
+                exec,
+            } => {
+                let node = id;
+                nodes.push(format!(r#"(id: {node}, key: "{key}", pins: {{{pins}}})"#));
+                if *exec {
+                    chain(&mut links, &mut last, node);
+                }
+                for (pin, var) in *with {
+                    id += 1;
+                    nodes.push(format!(r#"(id: {id}, key: "self.get.{var}")"#));
+                    links.push(format!(r#"(from: ({id}, "Value"), to: ({node}, "{pin}"))"#));
+                }
+                for (out, var) in *keep {
+                    id += 1;
+                    nodes.push(format!(r#"(id: {id}, key: "self.set.{var}")"#));
+                    links.push(format!(r#"(from: ({node}, "{out}"), to: ({id}, "Value"))"#));
+                    chain(&mut links, &mut last, id);
+                }
             }
         }
     }
@@ -1867,4 +1900,615 @@ fn server_nodes_do_what_the_sdks_calls_do() {
             after: ("probes.After", "probe"),
         },
     );
+}
+
+// ----- ABI 1.51: game rules (Phases 87a-87f) -----------------------------------------------------
+
+/// A node of a game rules probe graph: `key` with constant `pins`, pins read from variables
+/// (`with`), outputs kept (`keep`), in the chain when `exec`.
+fn rules_node<'a>(
+    key: &'a str,
+    pins: &'a str,
+    with: &'a [(&'a str, &'a str)],
+    keep: &'a [(&'a str, &'a str)],
+    exec: bool,
+) -> Step<'a> {
+    Step::Node {
+        key,
+        pins,
+        with,
+        keep,
+        exec,
+    }
+}
+
+/// ABI 1.51: the game rules nodes make the calls `probe_rust.Referee` makes, in three graphs on
+/// the probe's entity (`begin`, `middle` and `finish` as `RulesBegin`, `RulesMiddle` and
+/// `RulesFinish`), in the same world through the same frame, and answer the same.
+#[test]
+fn game_rules_nodes_do_what_the_sdks_calls_do() {
+    use PropertyValue::{Array, Bool, Entity as E, String as S, U32};
+    let strike = format!(r#""path": "{}""#, common::RULES_STRIKE);
+    let dash = format!(r#""path": "{}""#, common::RULES_DASH);
+    let activate_strike = format!(r#"{strike}, "predicted": false"#);
+    let activate_dash = format!(r#"{dash}, "predicted": true"#);
+    let hero = format!(
+        r#""name": "run.hero", "kind": 4, "text": "{}""#,
+        common::rules_long_text()
+    );
+    let ent = |v: &'static str| -> &'static [(&'static str, &'static str)] {
+        match v {
+            "stranger" => &[("entity", "stranger")],
+            _ => &[],
+        }
+    };
+    let none: &[(&str, &str)] = &[];
+    let begin = probe_graph(
+        &[
+            ("stranger", "entity"),
+            ("camera", "entity"),
+            ("rig", "entity"),
+            ("told", "entity"),
+            ("toucher", "entity"),
+            ("names", "array<string>"),
+            ("values", "array<string>"),
+            ("wrong_values", "array<string>"),
+            ("started", "bool"),
+            ("state_before", "string"),
+            ("stranger_sent", "bool"),
+            ("granted", "bool"),
+            ("granted_again", "bool"),
+            ("granted_missing", "bool"),
+            ("granted_dash", "bool"),
+            ("strike_id", "u64"),
+            ("activate_again", "i32"),
+            ("active_strike", "bool"),
+            ("early_finish", "u32"),
+            ("evented", "bool"),
+            ("finished", "u32"),
+            ("active_after", "bool"),
+            ("cooling", "i32"),
+            ("dash_id", "u64"),
+            ("cancelled_missing", "bool"),
+            ("revoked", "bool"),
+            ("revoked_again", "bool"),
+            ("event_stranger", "bool"),
+            ("viewed", "bool"),
+            ("viewed_stranger", "bool"),
+            ("shaken", "bool"),
+            ("modifier", "u64"),
+            ("removed", "bool"),
+            ("removed_missing", "bool"),
+            ("turned", "bool"),
+            ("turned_stranger", "bool"),
+            ("phase_before", "u32"),
+            ("ada", "u32"),
+            ("bo", "u32"),
+            ("bo_name", "string"),
+            ("bo_team", "string"),
+            ("scored_waiting", "bool"),
+            ("possessed", "bool"),
+            ("pawn", "entity"),
+            ("no_pawn", "entity"),
+            ("killed", "bool"),
+            ("killed_again", "bool"),
+            ("bo_deaths", "u32"),
+            ("bo_alive", "bool"),
+            ("ada_kills", "u32"),
+            ("player_found", "bool"),
+            ("kept_coins", "i64"),
+            ("kept_hard", "bool"),
+            ("kept_speed", "f64"),
+            ("kept_hero", "string"),
+            ("forgot", "bool"),
+            ("forgot_again", "bool"),
+            ("coins_found", "bool"),
+            ("saved", "bool"),
+            ("saved_wrong", "bool"),
+            ("written_at", "u32"),
+            ("record_names", "array<string>"),
+            ("record_values", "array<string>"),
+            ("slot_found", "bool"),
+            ("sense_team", "i32"),
+            ("sense_touch", "i32"),
+        ],
+        &[
+            rules_node(
+                "native.start_state_machine",
+                r#""path": "ai/guard.states.ron""#,
+                none,
+                &[("Result", "started")],
+                true,
+            ),
+            Step::Read("native.current_state", "", "Result", "state_before"),
+            rules_node(
+                "native.send_state_event",
+                r#""event": "alert""#,
+                ent("stranger"),
+                &[("Result", "stranger_sent")],
+                true,
+            ),
+            Step::CallKeep("native.grant_ability", &strike, "Result", "granted"),
+            Step::CallKeep("native.grant_ability", &strike, "Result", "granted_again"),
+            Step::CallKeep(
+                "native.grant_ability",
+                r#""path": "abilities/none.ability.ron""#,
+                "Result",
+                "granted_missing",
+            ),
+            Step::CallKeep("native.grant_ability", &dash, "Result", "granted_dash"),
+            Step::CallKeep(
+                "native.activate_ability",
+                &activate_strike,
+                "id",
+                "strike_id",
+            ),
+            Step::CallKeep(
+                "native.activate_ability",
+                &activate_strike,
+                "result",
+                "activate_again",
+            ),
+            Step::Read("native.ability_active", &strike, "Result", "active_strike"),
+            Step::CallKeep(
+                "native.finish_ability_task",
+                r#""name": "Aim", "succeeded": true"#,
+                "Result",
+                "early_finish",
+            ),
+            Step::CallKeep(
+                "native.send_ability_event",
+                r#""event": "Hit""#,
+                "Result",
+                "evented",
+            ),
+            Step::CallKeep(
+                "native.finish_ability_task",
+                r#""name": "Aim", "succeeded": true"#,
+                "Result",
+                "finished",
+            ),
+            Step::Read("native.ability_active", &strike, "Result", "active_after"),
+            Step::CallKeep(
+                "native.activate_ability",
+                &activate_strike,
+                "result",
+                "cooling",
+            ),
+            Step::CallKeep("native.activate_ability", &activate_dash, "id", "dash_id"),
+            Step::CallKeep(
+                "native.cancel_ability",
+                &strike,
+                "Result",
+                "cancelled_missing",
+            ),
+            Step::CallKeep("native.revoke_ability", &dash, "Result", "revoked"),
+            Step::CallKeep("native.revoke_ability", &dash, "Result", "revoked_again"),
+            rules_node(
+                "native.send_ability_event",
+                r#""event": "Hit""#,
+                ent("stranger"),
+                &[("Result", "event_stranger")],
+                true,
+            ),
+            rules_node(
+                "native.set_view_target",
+                r#""seconds": 0.5, "curve": 2"#,
+                &[("camera", "camera"), ("rig", "rig")],
+                &[("Result", "viewed")],
+                true,
+            ),
+            rules_node(
+                "native.set_view_target",
+                r#""seconds": 0.0, "curve": 0"#,
+                &[("camera", "camera"), ("rig", "stranger")],
+                &[("Result", "viewed_stranger")],
+                true,
+            ),
+            Step::CallKeep(
+                "native.shake_camera",
+                r#""duration": 0.5, "frequency": 0.0, "position": [0.0, 0.2, 0.0], "rotation": [2.0, 1.0, 0.0], "blend_out": 0.25, "seed": 77, "scale": 1.5"#,
+                "Result",
+                "shaken",
+            ),
+            Step::CallKeep(
+                "native.add_camera_modifier",
+                r#""fov": 10.0, "offset": [0.0, 0.0, -0.5], "duration": 1.0, "blend_in": 0.1, "blend_out": 0.2"#,
+                "Result",
+                "modifier",
+            ),
+            rules_node(
+                "native.remove_camera_modifier",
+                "",
+                &[("id", "modifier")],
+                &[("Result", "removed")],
+                true,
+            ),
+            Step::CallKeep(
+                "native.remove_camera_modifier",
+                r#""id": 99"#,
+                "Result",
+                "removed_missing",
+            ),
+            rules_node(
+                "native.turn_camera_rig",
+                r#""yaw": 30.0, "pitch": -10.0"#,
+                &[("rig", "rig")],
+                &[("Result", "turned")],
+                true,
+            ),
+            rules_node(
+                "native.turn_camera_rig",
+                r#""yaw": 30.0, "pitch": -10.0"#,
+                &[("rig", "stranger")],
+                &[("Result", "turned_stranger")],
+                true,
+            ),
+            Step::Read("native.match_phase", "", "Result", "phase_before"),
+            Step::CallKeep("native.join_match", r#""name": "Ada""#, "Result", "ada"),
+            Step::CallKeep("native.join_match", r#""name": "Bo""#, "Result", "bo"),
+            rules_node(
+                "native.match_player",
+                r#""player": 1"#,
+                none,
+                &[("name", "bo_name"), ("team", "bo_team")],
+                false,
+            ),
+            Step::CallKeep(
+                "native.add_score",
+                r#""player": 0, "points": 5"#,
+                "Result",
+                "scored_waiting",
+            ),
+            Step::CallKeep("native.possess", r#""player": 0"#, "Result", "possessed"),
+            Step::Read("native.pawn_of", r#""player": 0"#, "Result", "pawn"),
+            Step::Read("native.pawn_of", r#""player": 7"#, "Result", "no_pawn"),
+            Step::CallKeep(
+                "native.player_killed",
+                r#""victim": 1, "by": 0"#,
+                "Result",
+                "killed",
+            ),
+            Step::CallKeep(
+                "native.player_killed",
+                r#""victim": 1, "by": 0"#,
+                "Result",
+                "killed_again",
+            ),
+            rules_node(
+                "native.match_player",
+                r#""player": 1"#,
+                none,
+                &[("deaths", "bo_deaths"), ("alive", "bo_alive")],
+                false,
+            ),
+            Step::Read(
+                "native.match_player",
+                r#""player": 0"#,
+                "kills",
+                "ada_kills",
+            ),
+            Step::Read(
+                "native.match_player",
+                r#""player": 9"#,
+                "found",
+                "player_found",
+            ),
+            Step::Call(
+                "native.set_persisted",
+                r#""name": "run.coins", "kind": 2, "integer": 42"#,
+            ),
+            Step::Call(
+                "native.set_persisted",
+                r#""name": "run.hard", "kind": 1, "boolean": true"#,
+            ),
+            Step::Call(
+                "native.set_persisted",
+                r#""name": "run.speed", "kind": 3, "number": 2.5"#,
+            ),
+            Step::Call("native.set_persisted", &hero),
+            Step::Read(
+                "native.persisted",
+                r#""name": "run.coins""#,
+                "integer",
+                "kept_coins",
+            ),
+            Step::Read(
+                "native.persisted",
+                r#""name": "run.hard""#,
+                "boolean",
+                "kept_hard",
+            ),
+            Step::Read(
+                "native.persisted",
+                r#""name": "run.speed""#,
+                "number",
+                "kept_speed",
+            ),
+            Step::Read(
+                "native.persisted",
+                r#""name": "run.hero""#,
+                "text",
+                "kept_hero",
+            ),
+            Step::CallKeep(
+                "native.set_persisted",
+                r#""name": "run.coins", "kind": 0"#,
+                "Result",
+                "forgot",
+            ),
+            Step::CallKeep(
+                "native.set_persisted",
+                r#""name": "run.coins", "kind": 0"#,
+                "Result",
+                "forgot_again",
+            ),
+            Step::Read(
+                "native.persisted",
+                r#""name": "run.coins""#,
+                "found",
+                "coins_found",
+            ),
+            rules_node(
+                "native.save_record",
+                r#""schema": "progress.schema.ron", "slot": "slot1""#,
+                &[("names", "names"), ("values", "values")],
+                &[("Result", "saved")],
+                true,
+            ),
+            rules_node(
+                "native.save_record",
+                r#""schema": "progress.schema.ron", "slot": "slot2""#,
+                &[("names", "names"), ("values", "wrong_values")],
+                &[("Result", "saved_wrong")],
+                true,
+            ),
+            rules_node(
+                "native.load_record",
+                r#""schema": "progress.schema.ron", "slot": "slot1""#,
+                none,
+                &[
+                    ("written_at", "written_at"),
+                    ("names", "record_names"),
+                    ("values", "record_values"),
+                ],
+                true,
+            ),
+            Step::CallKeep(
+                "native.load_record",
+                r#""schema": "progress.schema.ron", "slot": "missing""#,
+                "found",
+                "slot_found",
+            ),
+            rules_node(
+                "native.perception_sense",
+                "",
+                &[("source", "told")],
+                &[("Result", "sense_team")],
+                false,
+            ),
+            rules_node(
+                "native.perception_sense",
+                "",
+                &[("source", "toucher")],
+                &[("Result", "sense_touch")],
+                false,
+            ),
+        ],
+    );
+    let mut middle_vars = vec![
+        ("state_first", "string"),
+        ("sent", "bool"),
+        ("scored", "bool"),
+        ("phase_playing", "u32"),
+        ("ada_score", "i32"),
+    ];
+    let cue_vars: Vec<[String; 5]> = (0..5)
+        .map(|i| ["found", "ability", "serial", "cue", "predicted"].map(|f| format!("cue{i}_{f}")))
+        .collect();
+    for vars in &cue_vars {
+        for (name, ty) in vars.iter().zip(["bool", "string", "u32", "string", "bool"]) {
+            middle_vars.push((name.as_str(), ty));
+        }
+    }
+    let cue_keeps: Vec<[(&str, &str); 5]> = cue_vars
+        .iter()
+        .map(|v| {
+            [
+                ("found", v[0].as_str()),
+                ("ability", v[1].as_str()),
+                ("serial", v[2].as_str()),
+                ("cue", v[3].as_str()),
+                ("predicted", v[4].as_str()),
+            ]
+        })
+        .collect();
+    let mut middle_steps = vec![
+        Step::Read("native.current_state", "", "Result", "state_first"),
+        Step::CallKeep(
+            "native.send_state_event",
+            r#""event": "alert""#,
+            "Result",
+            "sent",
+        ),
+    ];
+    for keep in &cue_keeps {
+        middle_steps.push(rules_node("native.take_ability_cue", "", none, keep, true));
+    }
+    middle_steps.extend([
+        Step::CallKeep(
+            "native.add_score",
+            r#""player": 0, "points": 5"#,
+            "Result",
+            "scored",
+        ),
+        Step::Read("native.match_phase", "", "Result", "phase_playing"),
+        Step::Read(
+            "native.match_player",
+            r#""player": 0"#,
+            "score",
+            "ada_score",
+        ),
+    ]);
+    let middle = probe_graph(&middle_vars, &middle_steps);
+    let finish = probe_graph(
+        &[
+            ("stranger", "entity"),
+            ("state_after", "string"),
+            ("stranger_state", "string"),
+        ],
+        &[
+            Step::Read("native.current_state", "", "Result", "state_after"),
+            rules_node(
+                "native.current_state",
+                "",
+                ent("stranger"),
+                &[("Result", "stranger_state")],
+                false,
+            ),
+        ],
+    );
+    let (mut world, mut host) = setup(
+        "game_rules",
+        &[
+            ("RulesBegin", begin),
+            ("RulesMiddle", middle),
+            ("RulesFinish", finish),
+        ],
+    );
+    let entities = common::game_rules_world(&mut host, &mut world, "graph");
+    let me = entities.me;
+    for ty in [
+        "probes.RulesBegin",
+        "probes.RulesMiddle",
+        "probes.RulesFinish",
+    ] {
+        host.add_script(&mut world, me, ty).unwrap();
+    }
+    common::give_rules_entities(&host, &mut world, &entities, "probes.RulesBegin");
+    let set = |host: &ScriptHost, world: &mut World, ty: &str, name: &str, value: PropertyValue| {
+        host.set_property(world, me, ty, name, value)
+            .unwrap_or_else(|e| panic!("{ty}.{name}: {e}"));
+    };
+    set(
+        &host,
+        &mut world,
+        "probes.RulesFinish",
+        "stranger",
+        E(entities.stranger.to_bits()),
+    );
+    let texts = |items: &[&str]| Array(items.iter().map(|t| S((*t).to_owned())).collect());
+    let hero = common::rules_hero();
+    let names = ["hero", "hard", "coins", "speed", "visited"];
+    set(
+        &host,
+        &mut world,
+        "probes.RulesBegin",
+        "names",
+        texts(&names),
+    );
+    set(
+        &host,
+        &mut world,
+        "probes.RulesBegin",
+        "values",
+        texts(&[&hero, "true", "42", "2.25", "docks\nmill"]),
+    );
+    set(
+        &host,
+        &mut world,
+        "probes.RulesBegin",
+        "wrong_values",
+        texts(&["Bo", "true", "1.5", "2.25", "docks\nmill"]),
+    );
+
+    // Begin: the same answers as the SDKs' `begin`, read through the graph's variables.
+    probe(&mut host, &mut world, me, "probes.RulesBegin");
+    let read =
+        |host: &ScriptHost, world: &World, ty: &str, name: &str| var(host, world, me, ty, name);
+    let begin_var = |name: &str| read(&host, &world, "probes.RulesBegin", name);
+    let record_values = match begin_var("record_values") {
+        Array(values) => values,
+        other => panic!("record_values: {other:?}"),
+    };
+    let record_names = begin_var("record_names");
+    assert_eq!(
+        record_names,
+        texts(&["coins", "visited", "speed", "hard", "hero"]),
+        "the schema's order"
+    );
+    let value = |i: usize| match &record_values[i] {
+        S(v) => v.clone(),
+        other => panic!("{other:?}"),
+    };
+    for (name, want) in common::game_rules_begin_answers() {
+        let got = match name {
+            "has" => Bool(true),
+            "pawn_is_me" => Bool(begin_var("pawn") == E(me.to_bits())),
+            "no_pawn" => Bool(begin_var("no_pawn") == E(0)),
+            "no_player" => Bool(begin_var("player_found") == Bool(false)),
+            "coins_gone" => Bool(begin_var("coins_found") == Bool(false)),
+            "no_slot" => Bool(begin_var("slot_found") == Bool(false)),
+            "record_fields" => PropertyValue::I32(record_values.len() as i32),
+            "record_coins" => PropertyValue::I64(value(0).parse().unwrap()),
+            "record_visited" => S(value(1).replace('\n', "|")),
+            "record_speed" => PropertyValue::F64(value(2).parse().unwrap()),
+            "record_hard" => Bool(value(3).parse().unwrap()),
+            "record_hero" => S(value(4)),
+            "sense_team" | "sense_touch" => match begin_var(name) {
+                PropertyValue::I32(v) => U32(v as u32),
+                other => other,
+            },
+            _ => begin_var(name),
+        };
+        assert_eq!(got, want, "RulesBegin: {name}");
+    }
+    common::check_game_rules_begun(&mut world, &entities);
+
+    // Middle: the cues as the SDKs keep them, then the rest.
+    probe(&mut host, &mut world, me, "probes.RulesMiddle");
+    let middle_var = |name: &str| read(&host, &world, "probes.RulesMiddle", name);
+    let mut cues = String::new();
+    let mut count = 0;
+    for vars in &cue_vars {
+        if middle_var(&vars[0]) != Bool(true) {
+            continue;
+        }
+        let text = |name: &str| match middle_var(name) {
+            S(v) => v,
+            other => panic!("{other:?}"),
+        };
+        let serial = match middle_var(&vars[2]) {
+            U32(v) => v,
+            other => panic!("{other:?}"),
+        };
+        let predicted = middle_var(&vars[4]) == Bool(true);
+        cues.push_str(&format!(
+            "{}#{serial}#{}#{predicted};",
+            text(&vars[1]),
+            text(&vars[3])
+        ));
+        count += 1;
+    }
+    for (name, want) in common::game_rules_middle_answers() {
+        let got = match name {
+            "cues" => S(cues.clone()),
+            "cue_count" => PropertyValue::I32(count),
+            _ => middle_var(name),
+        };
+        assert_eq!(got, want, "RulesMiddle: {name}");
+    }
+    ackee_engine::state_machines::update_state_machines(&mut world);
+
+    // Finish.
+    probe(&mut host, &mut world, me, "probes.RulesFinish");
+    for (name, want) in common::game_rules_finish_answers() {
+        let got = match name {
+            "stranger_state" => Bool(
+                read(&host, &world, "probes.RulesFinish", "stranger_state") == S(String::new()),
+            ),
+            _ => read(&host, &world, "probes.RulesFinish", name),
+        };
+        assert_eq!(got, want, "RulesFinish: {name}");
+    }
 }

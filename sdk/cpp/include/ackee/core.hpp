@@ -2544,6 +2544,53 @@ protected:
                api().light2d_set_shape(context().host, entity.raw(), height, softness, penetration);
     }
 
+    // ----- ABI 1.51: weather surfaces and the weather an entity feels -----------------------
+    //
+    // Deep snow and mud at a point (Phase 53f) and the weather through the volumes an entity's
+    // tags match (Phase 54a). Zero and empty on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 surface calls and weather_for.
+    [[nodiscard]] bool has_weather_surfaces() const { return api().abi_minor >= ACKEE_WEATHER_SURFACES_MINOR; }
+    /// How hard the deep snow at a world point holds back something wading through it, 0 to 1:
+    /// what a game scales a character's or a vehicle's speed by (the engine slows nothing on its
+    /// own). 0 without deep snow.
+    [[nodiscard]] float deep_snow_resistance(Vec3 at) const {
+        return has_weather_surfaces()
+                   ? api().weather_deep_snow_resistance(context().host, AckeeVec3{at.x, at.y, at.z})
+                   : 0.0f;
+    }
+    /// The deep snow's surface above the ground at a world point, metres: the plain snow cover
+    /// where there is no deep snow, 0 without the surface simulation.
+    [[nodiscard]] float deep_snow_at(Vec3 at) const {
+        return has_weather_surfaces() ? api().weather_deep_snow_depth(context().host, AckeeVec3{at.x, at.y, at.z})
+                                      : 0.0f;
+    }
+    /// The mud's rut at a world point, 0 (none) to 1.
+    [[nodiscard]] float mud_at(Vec3 at) const {
+        return has_weather_surfaces() ? api().weather_mud(context().host, AckeeVec3{at.x, at.y, at.z}) : 0.0f;
+    }
+    /// The weather an entity feels where it stands, through the volumes its gameplay tags match.
+    /// Empty without weather and for an entity that is not placed.
+    [[nodiscard]] std::optional<WeatherSample> weather_for(Entity entity) const {
+        AckeeWeatherSample out{};
+        if (!has_weather_surfaces() || !api().weather_for(context().host, entity.raw(), &out)) {
+            return std::nullopt;
+        }
+        WeatherSample sample;
+        sample.cloud_cover = out.cloud_cover;
+        sample.cloud_type = out.cloud_type;
+        sample.precipitation = out.precipitation;
+        sample.kind = static_cast<PrecipitationKind>(out.kind);
+        sample.temperature = out.temperature;
+        sample.humidity = out.humidity;
+        sample.wind_direction = out.wind_direction;
+        sample.wind_speed = out.wind_speed;
+        sample.fog_density = out.fog_density;
+        sample.lightning_rate = out.lightning_rate;
+        sample.visibility = out.visibility;
+        return sample;
+    }
+
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------
     //
     // Host migration switched from gameplay, why the store is off, deleting a save, the sky's

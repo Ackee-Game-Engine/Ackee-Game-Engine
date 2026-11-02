@@ -25,8 +25,14 @@ pub(crate) fn weather_at(
     }) else {
         return false;
     };
+    out.set(to_abi_sample(&sample));
+    true
+}
+
+/// The ABI's struct for a sample of the weather.
+fn to_abi_sample(sample: &crate::WeatherSampleValues) -> AckeeWeatherSample {
     let v = sample.values;
-    out.set(AckeeWeatherSample {
+    AckeeWeatherSample {
         cloud_cover: v[0],
         cloud_type: v[1],
         precipitation: v[2],
@@ -38,8 +44,7 @@ pub(crate) fn weather_at(
         lightning_rate: v[8],
         visibility: v[9],
         kind: sample.kind,
-    });
-    true
+    }
 }
 
 pub(crate) fn weather_storm_spawn(
@@ -122,5 +127,63 @@ pub(crate) fn season_get(
         progress: season.progress,
         warmth: season.warmth,
     });
+    true
+}
+
+// ----- ABI 1.51 (Phases 53f and 54a) ---------------------------------------------------------
+
+/// A surface value at a world point through the weather bridge: 0 for a point that is not
+/// finite and without the bridge.
+fn surface_at(
+    state: &mut HostState,
+    world: &mut World,
+    at: AckeeVec3,
+    read: impl FnOnce(&dyn crate::WeatherApi, &World, [f32; 3]) -> f32,
+) -> f32 {
+    if ![at.x, at.y, at.z].iter().all(|v| v.is_finite()) {
+        return 0.0;
+    }
+    with_weather(state, world, 0.0, |api, world| {
+        read(api, world, [at.x, at.y, at.z])
+    })
+}
+
+pub(crate) fn weather_deep_snow_resistance(
+    state: &mut HostState,
+    world: &mut World,
+    position: AckeeVec3,
+) -> f32 {
+    surface_at(state, world, position, |api, world, at| {
+        api.deep_snow_resistance(world, at)
+    })
+}
+
+pub(crate) fn weather_deep_snow_depth(
+    state: &mut HostState,
+    world: &mut World,
+    position: AckeeVec3,
+) -> f32 {
+    surface_at(state, world, position, |api, world, at| {
+        api.deep_snow_depth(world, at)
+    })
+}
+
+pub(crate) fn weather_mud(state: &mut HostState, world: &mut World, position: AckeeVec3) -> f32 {
+    surface_at(state, world, position, |api, world, at| api.mud(world, at))
+}
+
+pub(crate) fn weather_for(
+    state: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    out: OptOut<'_, AckeeWeatherSample>,
+) -> bool {
+    let entity = crate::from_abi_entity(entity);
+    let Some(sample) = with_weather(state, world, None, |api, world| {
+        api.weather_for(world, entity)
+    }) else {
+        return false;
+    };
+    out.set(to_abi_sample(&sample));
     true
 }

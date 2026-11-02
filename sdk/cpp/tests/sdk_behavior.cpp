@@ -2349,6 +2349,28 @@ bool fake_light2d_set_shape(void*, AckeeEntity, float height, float softness, fl
     return height >= 0.0f;
 }
 
+// ABI 1.51: weather surfaces and the weather an entity feels.
+struct WeatherSurfacesProbe : ackee::Component {
+    using ackee::Component::deep_snow_at;
+    using ackee::Component::deep_snow_resistance;
+    using ackee::Component::has_weather_surfaces;
+    using ackee::Component::mud_at;
+    using ackee::Component::weather_for;
+};
+
+float fake_weather_deep_snow_resistance(void*, AckeeVec3 at) { return at.x * 0.125f; }
+float fake_weather_deep_snow_depth(void*, AckeeVec3 at) { return at.z + 0.5f; }
+float fake_weather_mud(void*, AckeeVec3 at) { return at.y == 0.0f ? 0.75f : 0.0f; }
+bool fake_weather_for(void*, AckeeEntity entity, AckeeWeatherSample* out) {
+    if (entity.index != 7) {
+        return false;
+    }
+    *out = AckeeWeatherSample{};
+    out->temperature = -20.0f;
+    out->kind = ACKEE_PRECIPITATION_SNOW;
+    return true;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3695,6 +3717,10 @@ const AckeeApi g_api{
     fake_skeleton2d_event_count,
     fake_skeleton2d_event,
     fake_light2d_set_shape,
+    fake_weather_deep_snow_resistance,
+    fake_weather_deep_snow_depth,
+    fake_weather_mud,
+    fake_weather_for,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4599,6 +4625,35 @@ int main() {
         check(!probe.has_2d_extras() && probe.skeleton2d_events(me).empty() &&
                   !probe.set_light_2d_shape(me, 1.0f, 1.0f, 1.0f) && g_light_shape[0] == -1.0f,
               "an older host has no events and shapes nothing");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: weather surfaces and the weather an entity feels, here and on 1.50.
+    {
+        WeatherSurfacesProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity me{AckeeEntity{7, 3}};
+        const ackee::Entity other{AckeeEntity{8, 1}};
+        check(probe.has_weather_surfaces() && probe.deep_snow_resistance({4.0f, 0.0f, 0.0f}) == 0.5f &&
+                  probe.deep_snow_at({0.0f, 0.0f, 1.0f}) == 1.5f && probe.mud_at({0.0f, 0.0f, 0.0f}) == 0.75f,
+              "deep snow and mud at points");
+        const auto felt = probe.weather_for(me);
+        check(felt && felt->temperature == -20.0f && felt->kind == ackee::PrecipitationKind::Snow &&
+                  !probe.weather_for(other),
+              "the weather an entity feels");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_WEATHER_SURFACES_MINOR - 1;
+        old_api.weather_deep_snow_resistance = nullptr;
+        old_api.weather_deep_snow_depth = nullptr;
+        old_api.weather_mud = nullptr;
+        old_api.weather_for = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_weather_surfaces() && probe.deep_snow_resistance({4.0f, 0.0f, 0.0f}) == 0.0f &&
+                  probe.deep_snow_at({0.0f, 0.0f, 1.0f}) == 0.0f && probe.mud_at({0.0f, 0.0f, 0.0f}) == 0.0f &&
+                  !probe.weather_for(me),
+              "an older host has no surfaces and feels no weather");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

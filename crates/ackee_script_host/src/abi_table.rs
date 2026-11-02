@@ -794,4 +794,11 @@ ackee_abi_core::abi_table! {
         own(entity) => crate::api_two_d::skeleton2d_event;
     light2d_set_shape(entity: AckeeEntity, height: f32, softness: f32, penetration: f32) -> bool = false;
         own(entity) => crate::api_two_d::light2d_set_shape;
+    weather_deep_snow_resistance(position: AckeeVec3) -> f32 = 0.0;
+        parallel => crate::api_weather_map::weather_deep_snow_resistance;
+    weather_deep_snow_depth(position: AckeeVec3) -> f32 = 0.0;
+        parallel => crate::api_weather_map::weather_deep_snow_depth;
+    weather_mud(position: AckeeVec3) -> f32 = 0.0; parallel => crate::api_weather_map::weather_mud;
+    weather_for(entity: AckeeEntity, out: OptOut<AckeeWeatherSample>) -> bool = false;
+        parallel => crate::api_weather_map::weather_for;
 }

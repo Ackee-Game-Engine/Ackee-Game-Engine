@@ -285,6 +285,10 @@ pub const ACKEE_DLC_MINOR: u32 = 50;
 /// [`AckeeApi::skeleton2d_event_count`], [`AckeeApi::skeleton2d_event`] and
 /// [`AckeeApi::light2d_set_shape`] (Phases 58d and 58c).
 pub const ACKEE_TWO_D_EXTRAS_MINOR: u32 = 51;
+/// The first minor version with deep snow and mud at a point and the weather an entity
+/// feels, [`AckeeApi::weather_deep_snow_resistance`], [`AckeeApi::weather_deep_snow_depth`],
+/// [`AckeeApi::weather_mud`] and [`AckeeApi::weather_for`] (Phases 53f and 54a).
+pub const ACKEE_WEATHER_SURFACES_MINOR: u32 = 51;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -4408,6 +4412,29 @@ pub struct AckeeApi {
         softness: f32,
         penetration: f32,
     ) -> bool,
+
+    // Weather surfaces and the weather an entity feels (Phases 53f and 54a, ADRs 0090 and
+    // 0091): deep snow and mud where gameplay asks, and the weather through the volumes an
+    // entity's gameplay tags match. `ACKEE_WEATHER_SURFACES_MINOR`.
+    /// How hard the deep snow at a world point holds back something wading through it, 0 to 1:
+    /// what gameplay scales a character's or a vehicle's speed by (the engine slows nothing
+    /// on its own). 0 without deep snow, and for a point that is not finite.
+    pub weather_deep_snow_resistance:
+        unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> f32,
+    /// The deep snow's surface above the ground at a world point, metres: the plain snow
+    /// cover where there is no deep snow, 0 without the surface simulation.
+    pub weather_deep_snow_depth:
+        unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> f32,
+    /// The mud's rut at a world point, 0 (none) to 1: 0 without mud.
+    pub weather_mud: unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> f32,
+    /// The weather an entity feels where it stands: the global weather with the volumes, the
+    /// storms and the climate there, through the volumes its gameplay tags (its own and those
+    /// its effects grant) match. False without weather, and for an entity that is not placed.
+    pub weather_for: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeWeatherSample,
+    ) -> bool,
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5111,7 +5138,11 @@ const _: () = {
     // ABI 1.51's entries begin where 1.50's end; its size grows by 8 bytes per call.
     // 2D: the first of 1.51.
     assert!(std::mem::offset_of!(AckeeApi, skeleton2d_event_count) == ACKEE_API_1_50_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 3 * 8);
+    // Weather surfaces: after 2D's three.
+    assert!(
+        std::mem::offset_of!(AckeeApi, weather_deep_snow_resistance) == ACKEE_API_1_50_SIZE + 3 * 8
+    );
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 7 * 8);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);

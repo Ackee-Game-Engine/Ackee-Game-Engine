@@ -72,6 +72,7 @@ fn read_text(mut read: impl FnMut(ackee_abi_core::TextOut<'_>) -> usize) -> Stri
 pub(crate) fn natives() -> Vec<Native> {
     let mut natives = Vec::new();
     natives.extend(two_d());
+    natives.extend(weather_surfaces());
     natives
 }
 
@@ -156,5 +157,106 @@ fn two_d() -> Vec<Native> {
             },
         )
         .at("2D|Lights", &["light2d_set_shape"]),
+    ]
+}
+
+// ----- Weather surfaces and the weather an entity feels (Phases 53f and 54a) -------------------
+
+/// A surface node: a world point in, a number out, through the row's engine function.
+fn surface_node(
+    name: &'static str,
+    covers: &'static [&'static str],
+    call: crate::natives_context::ContextFn,
+) -> Native {
+    context(
+        name,
+        PURE,
+        &[("location", TypeDesc::Vec3)],
+        Some(TypeDesc::F32),
+        call,
+    )
+    .at("Weather|Surfaces", covers)
+}
+
+fn weather_surfaces() -> Vec<Native> {
+    vec![
+        surface_node(
+            "deep_snow_resistance",
+            &["weather_deep_snow_resistance"],
+            |host, _, args| {
+                let at = v3(&args[0]);
+                let value = parallel(host, 0.0, |state, world| {
+                    crate::api_weather_map::weather_deep_snow_resistance(state, world, at)
+                });
+                Ok(Some(PropertyValue::F32(value)))
+            },
+        ),
+        surface_node(
+            "deep_snow_at",
+            &["weather_deep_snow_depth"],
+            |host, _, args| {
+                let at = v3(&args[0]);
+                let value = parallel(host, 0.0, |state, world| {
+                    crate::api_weather_map::weather_deep_snow_depth(state, world, at)
+                });
+                Ok(Some(PropertyValue::F32(value)))
+            },
+        ),
+        surface_node("mud_at", &["weather_mud"], |host, _, args| {
+            let at = v3(&args[0]);
+            let value = parallel(host, 0.0, |state, world| {
+                crate::api_weather_map::weather_mud(state, world, at)
+            });
+            Ok(Some(PropertyValue::F32(value)))
+        }),
+        context(
+            "weather_for",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "weather_for",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("cloud_cover", TypeDesc::F32),
+                    ("cloud_type", TypeDesc::F32),
+                    ("precipitation", TypeDesc::F32),
+                    ("temperature", TypeDesc::F32),
+                    ("humidity", TypeDesc::F32),
+                    ("wind_direction", TypeDesc::F32),
+                    ("wind_speed", TypeDesc::F32),
+                    ("fog_density", TypeDesc::F32),
+                    ("lightning_rate", TypeDesc::F32),
+                    ("visibility", TypeDesc::F32),
+                    ("kind", TypeDesc::I32),
+                ],
+            )),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let mut out = AckeeWeatherSample::default();
+                let found = parallel(host, false, |state, world| {
+                    crate::api_weather_map::weather_for(
+                        state,
+                        world,
+                        who,
+                        ackee_abi_core::OptOut::to(Some(&mut out)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("cloud_cover", PropertyValue::F32(out.cloud_cover)),
+                    ("cloud_type", PropertyValue::F32(out.cloud_type)),
+                    ("precipitation", PropertyValue::F32(out.precipitation)),
+                    ("temperature", PropertyValue::F32(out.temperature)),
+                    ("humidity", PropertyValue::F32(out.humidity)),
+                    ("wind_direction", PropertyValue::F32(out.wind_direction)),
+                    ("wind_speed", PropertyValue::F32(out.wind_speed)),
+                    ("fog_density", PropertyValue::F32(out.fog_density)),
+                    ("lightning_rate", PropertyValue::F32(out.lightning_rate)),
+                    ("visibility", PropertyValue::F32(out.visibility)),
+                    ("kind", PropertyValue::I32(out.kind as i32)),
+                ])))
+            },
+        )
+        .at("Weather|Map", &["weather_for"]),
     ]
 }

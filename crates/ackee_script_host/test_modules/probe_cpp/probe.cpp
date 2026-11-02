@@ -822,6 +822,36 @@ public:
 };
 ACKEE_REGISTER(CppFlipbook);
 
+// Every ABI 1.51 weather surface call and weather_for, like `Wader` in the Rust probe.
+class CppWader : public ackee::Component {
+    ACKEE_COMPONENT(CppWader)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(float, resistance_path) = 0.0f;
+    ACKEE_PROPERTY(float, resistance_drift) = 0.0f;
+    ACKEE_PROPERTY(float, depth_path) = 0.0f;
+    ACKEE_PROPERTY(float, mud) = 0.0f;
+    ACKEE_PROPERTY(bool, felt) = false;
+    ACKEE_PROPERTY(float, felt_temperature) = 0.0f;
+    ACKEE_PROPERTY(bool, bare_feels) = false;
+
+    void wade() {
+        has = has_weather_surfaces();
+        resistance_path = deep_snow_resistance({5.0f, 0.0f, 0.0f});
+        resistance_drift = deep_snow_resistance({5.0f, 0.0f, 3.0f});
+        depth_path = deep_snow_at({5.0f, 0.0f, 0.0f});
+        mud = mud_at({4.0f, 0.0f, -10.0f});
+        const auto weather = weather_for(entity());
+        felt = weather.has_value();
+        felt_temperature = weather ? weather->temperature : 0.0f;
+        const auto bare = find_entity("Bare");
+        bare_feels = bare && weather_for(*bare).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(wade))
+};
+ACKEE_REGISTER(CppWader);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Wader,
         Flipbook,
         FailsOnFrame,
         PassesQuietly,
@@ -1185,6 +1186,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Wader,
         Flipbook,
         FailsOnFrame,
         PassesQuietly,
@@ -2442,6 +2444,50 @@ impl Flipbook {
 }
 
 impl Behaviour for Flipbook {}
+
+/// Every ABI 1.51 weather surface call and `weather_for` from gameplay code (Phases 53f and
+/// 54a): deep snow on a ploughed path and in the drift beside it, a rut in the mud, and the
+/// weather the probe's own (undead) entity feels and an entity with no place does not.
+/// `CppWader` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Wader {
+    #[property]
+    has: bool,
+    #[property]
+    resistance_path: f32,
+    #[property]
+    resistance_drift: f32,
+    #[property]
+    depth_path: f32,
+    #[property]
+    mud: f32,
+    #[property]
+    felt: bool,
+    #[property]
+    felt_temperature: f32,
+    #[property]
+    bare_feels: bool,
+}
+
+#[ackee::functions]
+impl Wader {
+    #[function]
+    fn wade(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_weather_surfaces();
+        self.resistance_path = ctx.deep_snow_resistance(Vec3::new(5.0, 0.0, 0.0));
+        self.resistance_drift = ctx.deep_snow_resistance(Vec3::new(5.0, 0.0, 3.0));
+        self.depth_path = ctx.deep_snow_at(Vec3::new(5.0, 0.0, 0.0));
+        self.mud = ctx.mud_at(Vec3::new(4.0, 0.0, -10.0));
+        let felt = ctx.weather_for(ctx.entity());
+        self.felt = felt.is_some();
+        self.felt_temperature = felt.map_or(0.0, |w| w.temperature);
+        self.bare_feels = ctx
+            .find_entity("Bare")
+            .is_some_and(|bare| ctx.weather_for(bare).is_some());
+    }
+}
+
+impl Behaviour for Wader {}
 
 // ----- end of the ABI 1.51 probes -----
 

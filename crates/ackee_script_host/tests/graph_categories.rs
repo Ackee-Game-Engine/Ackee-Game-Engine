@@ -756,3 +756,58 @@ fn two_d_extras_nodes_do_what_the_sdks_calls_do() {
     );
     common::check_two_d_extras_world(&world, entity);
 }
+
+/// The ABI 1.51 weather surface nodes and `weather_for` against the world
+/// `common::check_weather_surfaces` gives the probes, held to the same answers as `Wader`.
+#[test]
+fn weather_surface_nodes_do_what_the_sdks_calls_do() {
+    let graph = probe_graph(
+        &[
+            ("resistance_path", "f32"),
+            ("resistance_drift", "f32"),
+            ("depth_path", "f32"),
+            ("mud", "f32"),
+            ("felt", "bool"),
+            ("felt_temperature", "f32"),
+        ],
+        &[
+            Step::Read(
+                "native.deep_snow_resistance",
+                r#""location": [5.0, 0.0, 0.0]"#,
+                "Result",
+                "resistance_path",
+            ),
+            Step::Read(
+                "native.deep_snow_resistance",
+                r#""location": [5.0, 0.0, 3.0]"#,
+                "Result",
+                "resistance_drift",
+            ),
+            Step::Read(
+                "native.deep_snow_at",
+                r#""location": [5.0, 0.0, 0.0]"#,
+                "Result",
+                "depth_path",
+            ),
+            Step::Read(
+                "native.mud_at",
+                r#""location": [4.0, 0.0, -10.0]"#,
+                "Result",
+                "mud",
+            ),
+            Step::Read("native.weather_for", "", "found", "felt"),
+            Step::Read("native.weather_for", "", "temperature", "felt_temperature"),
+        ],
+    );
+    let (mut world, mut host) = setup("weather_surfaces", &[("Wader", graph)]);
+    let ty = "probes.Wader";
+    let entity = common::weather_surfaces_world(&mut host, &mut world);
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    for (name, value) in common::weather_surfaces_answers(&world) {
+        if matches!(name, "has" | "bare_feels") {
+            continue;
+        }
+        assert_eq!(var(&host, &world, entity, ty, name), value, "{name}");
+    }
+}

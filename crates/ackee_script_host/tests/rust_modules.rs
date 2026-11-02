@@ -92,6 +92,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
             "probe_rust.Typist",
+            "probe_rust.Wader",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
@@ -1312,6 +1313,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
             "probe_rust.Typist",
+            "probe_rust.Wader",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
@@ -2191,5 +2193,18 @@ fn two_d_extras_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_two_d_extras(&mut host, &mut world, "probe_rust.Flipbook");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: deep snow, mud and the weather an entity feels from Rust gameplay code. The C++
+/// half is `cpp_weather_surfaces_from_gameplay_code`; both go through
+/// `common::check_weather_surfaces`.
+#[test]
+fn weather_surfaces_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_weather_surfaces(&mut host, &mut world, "probe_rust.Wader");
     host.unload_all(&mut world);
 }

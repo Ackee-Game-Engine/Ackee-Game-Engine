@@ -301,6 +301,11 @@
 // [`AckeeApi::light2d_set_shape`] (Phases 58d and 58c).
 #define ACKEE_TWO_D_EXTRAS_MINOR 51
 
+// The first minor version with deep snow and mud at a point and the weather an entity
+// feels, [`AckeeApi::weather_deep_snow_resistance`], [`AckeeApi::weather_deep_snow_depth`],
+// [`AckeeApi::weather_mud`] and [`AckeeApi::weather_for`] (Phases 53f and 54a).
+#define ACKEE_WEATHER_SURFACES_MINOR 51
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -3867,6 +3872,19 @@ typedef struct {
                               float height,
                               float softness,
                               float penetration);
+    // How hard the deep snow at a world point holds back something wading through it, 0 to 1:
+    // what gameplay scales a character's or a vehicle's speed by (the engine slows nothing
+    // on its own). 0 without deep snow, and for a point that is not finite.
+    float (*weather_deep_snow_resistance)(void *host, AckeeVec3 position);
+    // The deep snow's surface above the ground at a world point, metres: the plain snow
+    // cover where there is no deep snow, 0 without the surface simulation.
+    float (*weather_deep_snow_depth)(void *host, AckeeVec3 position);
+    // The mud's rut at a world point, 0 (none) to 1: 0 without mud.
+    float (*weather_mud)(void *host, AckeeVec3 position);
+    // The weather an entity feels where it stands: the global weather with the volumes, the
+    // storms and the climate there, through the volumes its gameplay tags (its own and those
+    // its effects grant) match. False without weather, and for an entity that is not placed.
+    bool (*weather_for)(void *host, AckeeEntity entity, AckeeWeatherSample *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

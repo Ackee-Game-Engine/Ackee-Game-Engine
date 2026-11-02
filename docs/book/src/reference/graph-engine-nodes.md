@@ -896,6 +896,15 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.spawn_storm` | `location`: vec3, `radius`: f32, `precipitation`: f32, `lightning_rate`: f32, `wind`: f32, `seconds`: f32 | `Result`: i64 | `weather_storm_spawn` |
 | `native.storm_count` (pure) |  | `Result`: i32 | `weather_storms` |
 | `native.weather_at` (pure) | `location`: vec3 | `found`: bool, `cloud_cover`: f32, `cloud_type`: f32, `precipitation`: f32, `temperature`: f32, `humidity`: f32, `wind_direction`: f32, `wind_speed`: f32, `fog_density`: f32, `lightning_rate`: f32, `visibility`: f32, `kind`: i32 | `weather_at` |
+| `native.weather_for` (pure) | `entity`: entity | `found`: bool, `cloud_cover`: f32, `cloud_type`: f32, `precipitation`: f32, `temperature`: f32, `humidity`: f32, `wind_direction`: f32, `wind_speed`: f32, `fog_density`: f32, `lightning_rate`: f32, `visibility`: f32, `kind`: i32 | `weather_for` |
+
+## Weather / Surfaces
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.deep_snow_at` (pure) | `location`: vec3 | `Result`: f32 | `weather_deep_snow_depth` |
+| `native.deep_snow_resistance` (pure) | `location`: vec3 | `Result`: f32 | `weather_deep_snow_resistance` |
+| `native.mud_at` (pure) | `location`: vec3 | `Result`: f32 | `weather_mud` |
 
 ## Weather / Time of Day
 

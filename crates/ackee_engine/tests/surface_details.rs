@@ -287,3 +287,54 @@ fn a_path_ploughed_through_deep_snow_stays_in_the_hash_and_a_save() {
     let image = grid.pack(Vec3::ZERO, grid.extent(), 256);
     assert_eq!(image.deep.len(), 256 * 256 * 4);
 }
+
+/// ABI 1.51: the scripts' weather bridge reads deep snow and mud where the grid has them (and
+/// nothing where there is no grid), and the weather an entity feels through its tags.
+#[test]
+fn the_script_bridge_reads_the_surfaces_and_the_weather_an_entity_feels() {
+    use ackee_engine::script_host::WeatherApi;
+    use ackee_engine::weather::EngineWeather;
+    let mut world = World::new();
+    assert_eq!(EngineWeather.deep_snow_depth(&world, [5.0, 0.0, 0.0]), 0.0);
+    assert_eq!(EngineWeather.mud(&world, [5.0, 0.0, 0.0]), 0.0);
+    let features = SurfaceFeaturesDesc {
+        deep_snow: Some(DeepSnowDesc::default()),
+        mud: true,
+        ..Default::default()
+    };
+    let mut grid = with(features);
+    step(&mut grid, &rain(), 20.0);
+    grid.stamp_track(Vec3::new(4.0, 0.0, 0.0), 0.3, 0.6);
+    step(&mut grid, &snow(0.0), 20.0);
+    let (depth, resistance, mud) = (
+        grid.deep_snow_at(4.0, 0.0),
+        grid.deep_snow_resistance_at(4.0, 0.0),
+        grid.mud_at(4.0, 0.0),
+    );
+    assert!(depth > 0.0 && mud > 0.0, "snow {depth}, a rut {mud}");
+    world.insert_resource(grid);
+    assert_eq!(
+        EngineWeather.deep_snow_depth(&world, [4.0, 9.0, 0.0]),
+        depth
+    );
+    assert_eq!(
+        EngineWeather.deep_snow_resistance(&world, [4.0, 9.0, 0.0]),
+        resistance
+    );
+    assert_eq!(EngineWeather.mud(&world, [4.0, 9.0, 0.0]), mud);
+
+    // Without weather nobody feels any; with it, an entity feels the global weather here.
+    let placed = world.spawn_bundle((Transform::from_xyz(4.0, 0.0, 0.0),));
+    assert!(EngineWeather.weather_for(&world, placed).is_none());
+    let desc = ackee_engine::scene::format::WeatherDesc {
+        temperature: 9.0,
+        ..Default::default()
+    };
+    ackee_engine::weather::insert_weather(&mut world, &desc, 1, std::path::Path::new("."));
+    let felt = EngineWeather
+        .weather_for(&world, placed)
+        .expect("placed and weathered");
+    assert_eq!(felt.values[3], 9.0, "the temperature");
+    let unplaced = world.spawn();
+    assert!(EngineWeather.weather_for(&world, unplaced).is_none());
+}

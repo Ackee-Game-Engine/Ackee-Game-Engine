@@ -883,6 +883,26 @@ pub trait WeatherApi: Send + Sync + std::fmt::Debug {
     fn lens_drops(&self, _world: &World) -> bool {
         false
     }
+
+    // ----- ABI 1.51 (Phases 53f and 54a): the surfaces and the weather an entity feels.
+    // Defaults answer as for a scene without a surface simulation or weather.
+    /// How hard the deep snow at a world point holds back a wader, 0 to 1.
+    fn deep_snow_resistance(&self, _world: &World, _at: [f32; 3]) -> f32 {
+        0.0
+    }
+    /// The deep snow's surface above the ground at a world point, metres.
+    fn deep_snow_depth(&self, _world: &World, _at: [f32; 3]) -> f32 {
+        0.0
+    }
+    /// The mud's rut at a world point, 0 to 1.
+    fn mud(&self, _world: &World, _at: [f32; 3]) -> f32 {
+        0.0
+    }
+    /// The weather an entity feels where it stands, through the volumes its tags match.
+    /// `None` without weather or for an entity that is not placed.
+    fn weather_for(&self, _world: &World, _entity: Entity) -> Option<WeatherSampleValues> {
+        None
+    }
 }
 
 /// The weather at one place, as ABI 1.36 carries it.

@@ -135,3 +135,137 @@ pub fn check_two_d_extras(host: &mut ScriptHost, world: &mut World, type_name: &
     assert_answers(type_name, &got, &two_d_extras_answers());
     check_two_d_extras_world(world, entity);
 }
+
+// ----- Weather surfaces and the weather an entity feels (Phases 53f and 54a) ------------------
+
+/// Where `Wader` and the graph probe ask: a path ploughed through deep snow, the drift beside
+/// it, and a rut in the mud.
+pub const PATH: [f32; 3] = [5.0, 0.0, 0.0];
+pub const DRIFT: [f32; 3] = [5.0, 0.0, 3.0];
+pub const RUT: [f32; 3] = [4.0, 0.0, -10.0];
+
+/// A world with the engine's weather and surface simulation: ground soaked and rutted along
+/// z = -10, then half a metre of snow with a path ploughed along z = 0; weather at 10 C with a
+/// volume of -20 C that only the undead feel. The probe's entity is undead and stands in it;
+/// `Bare` has no place. The engine's bridges are installed on `host`. Returns the entity.
+pub fn weather_surfaces_world(host: &mut ScriptHost, world: &mut World) -> Entity {
+    use ackee_core::math::Vec3;
+    use ackee_engine::scene::weather_map::{
+        DeepSnowDesc, SurfaceFeaturesDesc, WeatherOverrideDesc, WeatherVolumeDesc,
+        WeatherVolumeShapeDesc,
+    };
+    use ackee_engine::surface::{Ground, Precipitation, SurfaceGrid, SurfaceSettings};
+    use ackee_engine::weather_map::{PlacedVolume, WeatherMap};
+    let step = 1.0 / 60.0;
+    let open = |_x: f32, _z: f32| Ground {
+        height: Some(0.0),
+        ..Default::default()
+    };
+    let nothing = |_x: f32, _z: f32, _from: f32| Some(0.0);
+    let mut grid = SurfaceGrid::new(&Precipitation::default(), SurfaceSettings::default());
+    grid.set_features(Some(SurfaceFeaturesDesc {
+        deep_snow: Some(DeepSnowDesc::default()),
+        mud: true,
+        mud_smoothing_seconds: 60.0,
+        ..Default::default()
+    }));
+    let run = |grid: &mut SurfaceGrid, weather: &Precipitation, seconds: f32| {
+        for _ in 0..(seconds / step).round() as u32 {
+            grid.advance(weather, step, Vec3::ZERO, &open);
+            grid.advance_details(weather, step, Vec3::ZERO, &nothing);
+        }
+    };
+    let rain = Precipitation {
+        rain: 1.0,
+        temperature: 12.0,
+        wind: 2.0,
+        wind_direction: [1.0, 0.0],
+        ..Default::default()
+    };
+    run(&mut grid, &rain, 20.0);
+    for x in 0..10 {
+        grid.stamp_track(Vec3::new(x as f32, 0.0, -10.0), 0.3, 0.6);
+    }
+    let snow = Precipitation {
+        snow: 1.0,
+        temperature: -6.0,
+        wind_direction: [1.0, 0.0],
+        ..Default::default()
+    };
+    run(&mut grid, &snow, 50.0);
+    for i in 0..20 {
+        let from = Vec3::new(i as f32 * 0.5, 0.0, 0.0);
+        grid.plough(from, from + Vec3::new(0.5, 0.0, 0.0), 0.35);
+    }
+    world.insert_resource(grid);
+
+    let desc = ackee_scene::format::WeatherDesc {
+        temperature: 10.0,
+        ..Default::default()
+    };
+    ackee_engine::weather::insert_weather(world, &desc, 7, &super::workspace_root());
+    let mut map = WeatherMap::new(None);
+    map.volumes.push(PlacedVolume {
+        desc: WeatherVolumeDesc {
+            shape: WeatherVolumeShapeDesc::Sphere { radius: 100.0 },
+            falloff: 0.0,
+            weather: WeatherOverrideDesc {
+                temperature: Some(-20.0),
+                ..Default::default()
+            },
+            affects: ackee_gameplay::tags::TagQuery::parse("Faction.Undead"),
+            ..Default::default()
+        },
+        center: Vec3::ZERO,
+        rotation: Default::default(),
+        order: 0,
+    });
+    world.insert_resource(map);
+    world.spawn_bundle((ackee_scene::Name("Bare".into()),));
+    ackee_engine::character_api::install(host);
+    world.spawn_bundle((
+        Transform::from_xyz(10.0, 0.0, 0.0),
+        ackee_scene::gameplay::GameplayTags(ackee_gameplay::tags::TagSet::of(["Faction.Undead"])),
+    ))
+}
+
+/// What `wade` answers, read from the engine's own grid and weather.
+pub fn weather_surfaces_answers(world: &World) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32};
+    let grid = world
+        .resource::<ackee_engine::surface::SurfaceGrid>()
+        .unwrap();
+    let path = grid.deep_snow_resistance_at(PATH[0], PATH[2]);
+    let drift = grid.deep_snow_resistance_at(DRIFT[0], DRIFT[2]);
+    let depth = grid.deep_snow_at(PATH[0], PATH[2]);
+    let mud = grid.mud_at(RUT[0], RUT[2]);
+    assert!(
+        path < drift,
+        "the path wades easier: {path} against {drift}"
+    );
+    assert!(
+        depth > 0.0 && mud > 0.0,
+        "snow on the path {depth}, a rut {mud}"
+    );
+    vec![
+        ("has", Bool(true)),
+        ("resistance_path", F32(path)),
+        ("resistance_drift", F32(drift)),
+        ("depth_path", F32(depth)),
+        ("mud", F32(mud)),
+        ("felt", Bool(true)),
+        ("felt_temperature", F32(-20.0)),
+        ("bare_feels", Bool(false)),
+    ]
+}
+
+/// `type_name`'s `wade` makes every ABI 1.51 surface call and `weather_for`; both probes must
+/// report what the engine's grid and weather say.
+pub fn check_weather_surfaces(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let entity = weather_surfaces_world(host, world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = weather_surfaces_answers(world);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "wade", &names);
+    assert_answers(type_name, &got, &want);
+}

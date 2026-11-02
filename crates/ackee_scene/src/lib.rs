@@ -282,6 +282,87 @@ pub enum AudioRequest {
         position: Option<[f32; 3]>,
         volume: f32,
     },
+    /// Set a value control bus (Phase 83e, ABI 1.51's `audio_control_set`).
+    ControlSet { name: String, value: f32 },
+    /// Open or close an envelope control bus's gate (Phase 83e).
+    ControlGate { name: String, on: bool },
+    /// Play a sound on the music's next beat or bar (`quantize` as [`AudioRequest::MusicPlay`]'s),
+    /// at once with no music (Phase 83e).
+    Quantized {
+        handle: u32,
+        bus: u8,
+        path: String,
+        volume: f32,
+        quantize: u8,
+    },
+    /// Give a positional sound a shape (Phase 83c).
+    Shape {
+        handle: u32,
+        shape: SoundShapeRequest,
+    },
+    /// Binaural sound for headphones on or off (Phase 83c); the player's setting is written
+    /// when the request is made.
+    Hrtf(bool),
+    /// Post a middleware event (Phase 83d), on an entity the engine then places as a
+    /// middleware object every frame. `id` is the engine's own number for it
+    /// ([`MiddlewareIds`]), which [`AudioRequest::MiddlewareStop`] names; nothing middleware
+    /// does is in the game report.
+    MiddlewarePost {
+        id: u32,
+        event: String,
+        entity: Option<ackee_ecs::Entity>,
+    },
+    /// Stop a posted middleware event, fading over `fade` seconds.
+    MiddlewareStop { id: u32, fade: f32 },
+    /// Set a middleware parameter (FMOD) or RTPC (Wwise), on an entity or globally.
+    MiddlewareParameter {
+        name: String,
+        value: f32,
+        entity: Option<ackee_ecs::Entity>,
+    },
+}
+
+/// What a positional sound comes from in a request: `ackee_audio::SourceShape` without the
+/// dependency. Rotations are quaternions `[x, y, z, w]`; angles are degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SoundShapeRequest {
+    Point,
+    Sphere {
+        radius: f32,
+    },
+    Box {
+        half_extents: [f32; 3],
+        rotation: [f32; 4],
+    },
+    Capsule {
+        radius: f32,
+        half_height: f32,
+        rotation: [f32; 4],
+    },
+    Cone {
+        forward: [f32; 3],
+        inner: f32,
+        outer: f32,
+        outer_gain: f32,
+    },
+}
+
+/// The engine's numbers for posted middleware events (ABI 1.51's `audio_middleware_post`),
+/// handed out when the post is asked for: present only where the project has middleware
+/// (`[audio.middleware]`). Its own counter, apart from the sounds' handles, so that a project
+/// with middleware numbers its sounds as one without.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MiddlewareIds {
+    /// The last number handed out; 0 before the first.
+    pub last: u32,
+}
+
+impl MiddlewareIds {
+    /// The next number, never 0.
+    pub fn take(&mut self) -> u32 {
+        self.last = self.last.wrapping_add(1).max(1);
+        self.last
+    }
 }
 
 /// Filter settings in a request: `ackee_audio::FilterSettings` without the dependency.

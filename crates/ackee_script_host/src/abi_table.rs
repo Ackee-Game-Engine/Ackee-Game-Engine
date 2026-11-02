@@ -912,4 +912,24 @@ ackee_abi_core::abi_table! {
         host => crate::api_game_rules::record_save;
     record_load(schema: Str, slot: Str, out: SliceOut<AckeeRecordField, u32>, text: TextOut, text_length: OptOut<usize>, written_at: OptOut<u32>) -> i32 = -1;
         host => crate::api_game_rules::record_load;
+    audio_control_set(name: AbiStr, value: f32) -> bool = false; host => crate::api_mix_desk::audio_control_set;
+    audio_control_gate(name: AbiStr, on: bool) -> bool = false; host => crate::api_mix_desk::audio_control_gate;
+    audio_control_get(name: AbiStr) -> f32 = f32::NAN; parallel => crate::api_mix_desk::audio_control_get;
+    sound_play_quantized(bus: u32, path: AbiStr, volume: f32, quantize: u32) -> u32 = 0;
+        host => crate::api_mix_desk::sound_play_quantized;
+    sound_shape_set(sound: u32, shape: SizedIn<AckeeSoundShape>) -> bool = false;
+        host => crate::api_mix_desk::sound_shape_set;
+    audio_curve_find(name: AbiStr) -> i32 = -1; free => crate::api_mix_desk::audio_curve_find;
+    audio_hrtf_set(on: bool); host => crate::api_mix_desk::audio_hrtf_set;
+    audio_hrtf_get() -> bool = false; parallel => crate::api_mix_desk::audio_hrtf_get;
+    audio_middleware_post(event: AbiStr, entity: AckeeEntity) -> u32 = 0;
+        host => crate::api_mix_desk::audio_middleware_post;
+    audio_middleware_stop(playing: u32, fade: f32); host => crate::api_mix_desk::audio_middleware_stop;
+    audio_middleware_parameter(name: AbiStr, value: f32, entity: AckeeEntity);
+        host => crate::api_mix_desk::audio_middleware_parameter;
+    spline_sample(entity: AckeeEntity, distance: f32, out: OptOut<AckeeSplineFrame>) -> bool = false;
+        parallel => crate::api_splines::spline_sample;
+    spline_length(entity: AckeeEntity) -> f32 = -1.0; parallel => crate::api_splines::spline_length;
+    spline_nearest(entity: AckeeEntity, point: AckeeVec3) -> f32 = -1.0;
+        parallel => crate::api_splines::spline_nearest;
 }

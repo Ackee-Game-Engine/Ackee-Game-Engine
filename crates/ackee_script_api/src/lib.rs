@@ -460,6 +460,31 @@ pub const ACKEE_RECORD_FLOAT: u32 = 2;
 pub const ACKEE_RECORD_TEXT: u32 = 3;
 /// A list of texts: the field's text, one item a line (an item holds no line break).
 pub const ACKEE_RECORD_TEXT_LIST: u32 = 4;
+/// The first minor version with the mix desk of Phase 83 from gameplay: control buses
+/// ([`AckeeApi::audio_control_set`], [`AckeeApi::audio_control_gate`],
+/// [`AckeeApi::audio_control_get`]), any sound on the beat ([`AckeeApi::sound_play_quantized`]),
+/// a positional sound's shape ([`AckeeApi::sound_shape_set`]), the logarithmic law and the
+/// project's attenuation curves for [`AckeeSoundSpatial::rolloff`]
+/// ([`ACKEE_ROLLOFF_LOGARITHMIC`], [`ACKEE_ROLLOFF_CURVE_BASE`], [`AckeeApi::audio_curve_find`]),
+/// binaural sound for headphones ([`AckeeApi::audio_hrtf_set`], [`AckeeApi::audio_hrtf_get`])
+/// and middleware ([`AckeeApi::audio_middleware_post`], [`AckeeApi::audio_middleware_stop`],
+/// [`AckeeApi::audio_middleware_parameter`]) (Phases 83c, 83d and 83e).
+pub const ACKEE_MIX_DESK_MINOR: u32 = 51;
+/// The first minor version with an entity's spline at run time (its `spline` section's curve,
+/// in the world): [`AckeeApi::spline_sample`], [`AckeeApi::spline_length`] and
+/// [`AckeeApi::spline_nearest`] (Phase 78b).
+pub const ACKEE_SPLINES_MINOR: u32 = 51;
+/// [`AckeeSoundShape::kind`]: a point (the shape a sound has until one is set).
+pub const ACKEE_SOUND_SHAPE_POINT: u32 = 0;
+/// A ball of `radius` metres round the sound: full volume inside, heard from its surface.
+pub const ACKEE_SOUND_SHAPE_SPHERE: u32 = 1;
+/// A box of `half_extents` turned by `rotation`, centred on the sound.
+pub const ACKEE_SOUND_SHAPE_BOX: u32 = 2;
+/// A capsule: a segment `half_height` either way along `rotation`'s Y, `radius` round it.
+pub const ACKEE_SOUND_SHAPE_CAPSULE: u32 = 3;
+/// A point facing `forward`: full volume within `inner_degrees` (the whole cone's angle),
+/// `outer_gain` beyond `outer_degrees`, eased between.
+pub const ACKEE_SOUND_SHAPE_CONE: u32 = 4;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -622,6 +647,14 @@ pub const ACKEE_ROLLOFF_INVERSE: u32 = 0;
 /// [`AckeeSoundSpatial::rolloff`]: full volume at the minimum distance, falling in a straight
 /// line to silence at the maximum.
 pub const ACKEE_ROLLOFF_LINEAR: u32 = 1;
+/// [`AckeeSoundSpatial::rolloff`]: falling evenly in decibels, from 0 dB at the minimum
+/// distance to -60 dB at the maximum, then silence (ABI 1.51, [`ACKEE_MIX_DESK_MINOR`]; an
+/// older host hears it as [`ACKEE_ROLLOFF_INVERSE`]).
+pub const ACKEE_ROLLOFF_LOGARITHMIC: u32 = 2;
+/// [`AckeeSoundSpatial::rolloff`]: this plus a project curve's number
+/// ([`AckeeApi::audio_curve_find`]) falls as that `[[audio.attenuation]]` curve draws (ABI 1.51;
+/// an older host hears it as [`ACKEE_ROLLOFF_INVERSE`]).
+pub const ACKEE_ROLLOFF_CURVE_BASE: u32 = 16;
 /// [`AckeeSoundSpatial::flags`]: the sound loops until [`AckeeApi::sound_stop`] stops it.
 pub const ACKEE_SOUND_LOOP: u32 = 1;
 /// A font id for the text calls: the engine's default, Hack, with the project's fallback fonts
@@ -1074,8 +1107,9 @@ pub struct AckeeSoundSpatial {
     pub min_distance: f32,
     /// Metres beyond which it is silent; at least the minimum distance.
     pub max_distance: f32,
-    /// How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`] or
-    /// [`ACKEE_ROLLOFF_LINEAR`].
+    /// How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`],
+    /// [`ACKEE_ROLLOFF_LINEAR`], or (ABI 1.51) [`ACKEE_ROLLOFF_LOGARITHMIC`] or
+    /// [`ACKEE_ROLLOFF_CURVE_BASE`] plus a project curve's number.
     pub rolloff: u32,
     /// The mixer bus it plays on (`ACKEE_BUS_*`), whose volume and reverb it takes:
     /// [`ACKEE_BUS_SFX`] for most sounds, [`ACKEE_BUS_AMBIENCE`] for a bed with a place.
@@ -5197,6 +5231,126 @@ pub struct AckeeApi {
         text_length: *mut usize,
         written_at: *mut u32,
     ) -> i32,
+
+    // Mix desk (Phase 83, ADR 0108): control buses, any sound on the beat, a positional sound's
+    // shape, the project's attenuation curves, headphones and middleware. Each change is applied
+    // at the end of the frame with the loops, in the order it was asked for, and refused in a
+    // parallel tick. `ACKEE_MIX_DESK_MINOR`.
+    /// Sets a value control bus (`[[audio.control]] source = "value"`) to `value` at the end of
+    /// the frame: a report line with its frame. False for a name that is no value control bus
+    /// and a value that is not finite. Refused in a parallel tick.
+    pub audio_control_set:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, value: f32) -> bool,
+    /// Opens (`on`) or closes an envelope control bus's gate at the end of the frame: its attack
+    /// starts on that tick, or its release. A report line with its frame. False for a name that
+    /// is no envelope control bus. Refused in a parallel tick.
+    pub audio_control_gate:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, on: bool) -> bool,
+    /// A control bus's value now (a set or a gate asked for this frame shows from the next);
+    /// NaN for a name no control bus has.
+    pub audio_control_get: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> f32,
+    /// Plays the sound at `path` (relative to the asset directory) once on `bus`
+    /// (`ACKEE_BUS_*` or a project bus) at `volume`, starting on the music's next beat or bar
+    /// (`ACKEE_QUANTIZE_*`), at once with no music: a report line with the frame it was asked
+    /// on. Returns its handle, or 0 for a bus or a quantize that is none, a volume that is not
+    /// finite, and in a parallel tick.
+    pub sound_play_quantized: unsafe extern "C" fn(
+        host: *mut c_void,
+        bus: u32,
+        path: AckeeStr,
+        volume: f32,
+        quantize: u32,
+    ) -> u32,
+    /// Gives the positional sound `sound` a shape (a report line) at the end of the frame: heard
+    /// from the shape's nearest surface, or as a cone; [`ACKEE_SOUND_SHAPE_POINT`] makes it a
+    /// point again. False for handle 0, a null `shape` or one whose `struct_size` is below
+    /// 1.51's, a kind that is none, and a value that is not finite. Refused in a parallel tick.
+    pub sound_shape_set:
+        unsafe extern "C" fn(host: *mut c_void, sound: u32, shape: *const AckeeSoundShape) -> bool,
+    /// The number of the project's attenuation curve `name` (`[[audio.attenuation]]`): a sound
+    /// falls as it draws with [`AckeeSoundSpatial::rolloff`] set to
+    /// [`ACKEE_ROLLOFF_CURVE_BASE`] plus it. -1 for a name no curve has.
+    pub audio_curve_find: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> i32,
+    /// Binaural sound for headphones on or off, kept in the player's `audio.hrtf` setting (which
+    /// wins over the project's `hrtf` from the next run on); positional sounds started from the
+    /// end of the frame are heard through it. Not a report line: what the record works out does
+    /// not change. Refused in a parallel tick.
+    pub audio_hrtf_set: unsafe extern "C" fn(host: *mut c_void, on: bool),
+    /// Whether sound is binaural: the player's `audio.hrtf` setting, else the project's.
+    pub audio_hrtf_get: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// Posts the middleware event `event` (FMOD's `event:/...` path or Wwise's event name) at the
+    /// end of the frame, on `entity`, which the engine then places as a middleware object
+    /// every frame while it lives; null for no object. Returns the engine's number for it, to
+    /// stop it with, or 0 without middleware (`[audio.middleware]`), for an entity that is not
+    /// alive, and in a parallel tick. Nothing middleware does is in the game report.
+    pub audio_middleware_post:
+        unsafe extern "C" fn(host: *mut c_void, event: AckeeStr, entity: AckeeEntity) -> u32,
+    /// Stops a posted middleware event, fading over `fade` seconds (0 at once), at the end of the
+    /// frame. Refused in a parallel tick.
+    pub audio_middleware_stop: unsafe extern "C" fn(host: *mut c_void, playing: u32, fade: f32),
+    /// Sets the middleware parameter (FMOD) or RTPC (Wwise) `name` to `value` at the end of the
+    /// frame, on `entity` (placed as a middleware object, as a post's is) or globally for null.
+    /// Ignored for a value that is not finite and an entity that is not alive. Refused in a
+    /// parallel tick.
+    pub audio_middleware_parameter:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, value: f32, entity: AckeeEntity),
+
+    // Splines (Phase 78b, ADR 0111): the curve of an entity's `spline` section, kept at run time
+    // beside the mesh and instances the editor baked from it, for gameplay that follows a road,
+    // a rail or a patrol path. Asked of in the world: the curve carried through the entity's
+    // transform, distances in world metres along it. `ACKEE_SPLINES_MINOR`.
+    /// The frame `distance` metres along `entity`'s spline (clamped to its ends, or wrapped round
+    /// a closed one), in the world, into `out` (or null): where it is and which ways are forward,
+    /// right and up there (upright, turned by the points' roll). False for an entity without a
+    /// spline and a distance that is not finite.
+    pub spline_sample: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        distance: f32,
+        out: *mut AckeeSplineFrame,
+    ) -> bool,
+    /// `entity`'s spline's length in world metres, or -1 for an entity without one.
+    pub spline_length: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> f32,
+    /// How far along `entity`'s spline (world metres from its start) the point of it nearest
+    /// `point` (in the world) is, or -1 for an entity without one and a point that is not finite.
+    pub spline_nearest:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, point: AckeeVec3) -> f32,
+}
+
+/// A frame on a spline ([`AckeeApi::spline_sample`], ABI 1.51): a world position and three unit
+/// directions.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeSplineFrame {
+    pub position: AckeeVec3,
+    pub forward: AckeeVec3,
+    pub right: AckeeVec3,
+    pub up: AckeeVec3,
+}
+
+/// What a positional sound comes from ([`AckeeApi::sound_shape_set`], ABI 1.51): `kind`
+/// (`ACKEE_SOUND_SHAPE_*`) names the fields that count. A versioned struct, so set
+/// `struct_size` to `sizeof(AckeeSoundShape)`. Metres and degrees; `outer_gain` is linear.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeSoundShape {
+    pub struct_size: u32,
+    pub kind: u32,
+    /// A sphere's or a capsule's radius.
+    pub radius: f32,
+    /// Half a capsule's segment, along its rotation's Y.
+    pub half_height: f32,
+    /// A box's half extents.
+    pub half_extents: AckeeVec3,
+    /// A box's or a capsule's rotation (a quaternion; all zeros is none).
+    pub rotation: AckeeQuat,
+    /// Which way a cone faces, in the world.
+    pub forward: AckeeVec3,
+    /// A cone's inner angle (the whole cone's), within which it is at full volume.
+    pub inner_degrees: f32,
+    /// A cone's outer angle, beyond which it is at `outer_gain`.
+    pub outer_degrees: f32,
+    pub outer_gain: f32,
 }
 
 /// A cue an entity's ability played ([`AckeeApi::ability_cue_next`], ABI 1.51): the
@@ -6119,7 +6273,14 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, camera_view_target) == ACKEE_API_1_50_SIZE + 64 * 8);
     assert!(std::mem::offset_of!(AckeeApi, rules_join) == ACKEE_API_1_50_SIZE + 69 * 8);
     assert!(std::mem::offset_of!(AckeeApi, record_save) == ACKEE_API_1_50_SIZE + 78 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 80 * 8);
+    // The mix desk: after the game rules' twenty-seven.
+    assert!(std::mem::offset_of!(AckeeApi, audio_control_set) == ACKEE_API_1_50_SIZE + 80 * 8);
+    // Splines: after the mix desk's eleven.
+    assert!(std::mem::offset_of!(AckeeApi, spline_sample) == ACKEE_API_1_50_SIZE + 91 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 94 * 8);
+    assert!(size_of::<AckeeSplineFrame>() == 48);
+    assert!(size_of::<AckeeSoundShape>() == 68);
+    assert!(std::mem::offset_of!(AckeeSoundShape, outer_gain) == 64);
     assert!(size_of::<AckeeCue>() == 16);
     assert!(size_of::<AckeeShake>() == 44);
     assert!(std::mem::offset_of!(AckeeShake, seed) == 40);

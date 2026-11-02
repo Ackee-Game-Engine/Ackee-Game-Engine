@@ -268,6 +268,22 @@ impl Modulation {
         self.buses.keys().map(String::as_str)
     }
 
+    /// Whether `name` is a value control bus, the kind [`Modulation::set`] moves.
+    pub fn is_value(&self, name: &str) -> bool {
+        matches!(
+            self.get(name).map(|bus| &bus.source),
+            Some(ModSource::Value { .. })
+        )
+    }
+
+    /// Whether `name` is an envelope control bus, the kind [`Modulation::gate`] opens.
+    pub fn is_envelope(&self, name: &str) -> bool {
+        matches!(
+            self.get(name).map(|bus| &bus.source),
+            Some(ModSource::Envelope { .. })
+        )
+    }
+
     /// Opens or closes an envelope's gate on the current tick; whether the bus exists.
     pub fn gate(&mut self, name: &str, on: bool) -> bool {
         let (tick, dt) = (self.tick, self.dt);

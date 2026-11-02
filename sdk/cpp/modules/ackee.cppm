@@ -225,8 +225,8 @@ using ackee::InputBinding;
 using ackee::Wheel;
 
 // A 2D skeleton's events, the streaming grid's cells, a data channel's counts, the IME's
-// composition, styled text, leaderboard rows and lobby search, console variables, game rules
-// (ABI 1.51).
+// composition, styled text, leaderboard rows and lobby search, console variables, game rules,
+// a sound's shape, a curve's rolloff and a frame on a spline (ABI 1.51).
 using ackee::AbilityActivation;
 using ackee::AbilityBlocked;
 using ackee::AbilityCue;
@@ -251,9 +251,12 @@ using ackee::Record;
 using ackee::RecordField;
 using ackee::RecordValue;
 using ackee::ReplayState;
+using ackee::rolloff_curve;
 using ackee::ScoreRange;
 using ackee::Skeleton2dEvent;
 using ackee::Skeleton2dEventKind;
+using ackee::SoundShape;
+using ackee::SplineFrame;
 using ackee::TextStyle;
 
 // Reflection v2.

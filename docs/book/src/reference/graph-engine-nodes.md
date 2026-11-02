@@ -178,7 +178,9 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.audio_bus_volume_get` (pure) | `bus`: i32 | `Result`: f32 | `audio_bus_volume_get` |
 | `native.audio_bus_volume_set` | `bus`: i32, `volume`: f32 | `Result`: bool | `audio_bus_volume_set` |
 | `native.audio_snapshot_blend` | `name`: string, `weight`: f32, `seconds`: f32 | `Result`: bool | `audio_snapshot_blend` |
+| `native.headphones` (pure) |  | `Result`: bool | `audio_hrtf_get` |
 | `native.set_bus_eq` | `bus`: i32, `band`: i32, `frequency`: f32, `gain_db`: f32, `q`: f32, `seconds`: f32 |  | `audio_bus_eq_set` |
+| `native.set_headphones` | `on`: bool |  | `audio_hrtf_set` |
 
 ## Audio / Containers
 
@@ -187,15 +189,32 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.sound_container_play` | `path`: asset, `volume`: f32 | `Result`: u32 | `sound_container_play` |
 | `native.sound_container_play_at` | `path`: asset, `position`: vec3, `volume`: f32 | `Result`: u32 | `sound_container_play_at` |
 
+## Audio / Controls
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.control_bus_value` (pure) | `name`: string | `found`: bool, `value`: f32 | `audio_control_get` |
+| `native.gate_control_bus` | `name`: string, `on`: bool | `Result`: bool | `audio_control_gate` |
+| `native.set_control_bus` | `name`: string, `value`: f32 | `Result`: bool | `audio_control_set` |
+
 ## Audio / Loops
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
 | `native.set_sound_eq` | `sound`: u32, `band`: i32, `frequency`: f32, `gain_db`: f32, `q`: f32, `seconds`: f32 |  | `sound_eq_set` |
+| `native.set_sound_shape` | `sound`: u32, `kind`: u32, `radius`: f32, `half_height`: f32, `half_extents`: vec3, `rotation`: quat, `forward`: vec3, `inner_degrees`: f32, `outer_degrees`: f32, `outer_gain`: f32 | `Result`: bool | `sound_shape_set` |
 | `native.sound_filter_set` | `handle`: u32, `low_pass`: f32, `high_pass`: f32, `seconds`: f32 |  | `sound_filter_set` |
 | `native.sound_play_loop` | `sound`: asset, `volume`: f32 | `Result`: i32 | `sound_play_loop` |
 | `native.sound_set_volume` | `sound`: i32, `volume`: f32 |  | `sound_set_volume` |
 | `native.sound_stop` | `sound`: i32, `seconds`: f32 |  | `sound_stop` |
+
+## Audio / Middleware
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.post_middleware_event` | `event`: string, `on_entity`: bool, `entity`: entity | `Result`: u32 | `audio_middleware_post` |
+| `native.set_middleware_parameter` | `name`: string, `value`: f32, `on_entity`: bool, `entity`: entity |  | `audio_middleware_parameter` |
+| `native.stop_middleware_event` | `playing`: u32, `fade`: f32 |  | `audio_middleware_stop` |
 
 ## Audio / Music
 
@@ -205,11 +224,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.music_play` | `path`: asset, `quantize`: i32, `fade`: f32 |  | `music_play` |
 | `native.music_stinger` | `path`: asset, `quantize`: i32, `volume`: f32 |  | `music_stinger` |
 | `native.music_stop` | `quantize`: i32, `fade`: f32 |  | `music_stop` |
+| `native.play_on_beat` | `bus`: u32, `path`: asset, `volume`: f32, `quantize`: u32 | `Result`: u32 | `sound_play_quantized` |
 
 ## Audio / Positional
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.find_audio_curve` (pure) | `name`: string | `found`: bool, `rolloff`: u32 | `audio_curve_find` |
 | `native.sound_attach` | `handle`: u32, `entity`: entity |  | `sound_attach` |
 | `native.sound_play_at` | `path`: asset, `position`: vec3, `volume`: f32, `min_distance`: f32, `max_distance`: f32, `rolloff`: i32, `bus`: i32, `looping`: bool | `Result`: u32 | `sound_play_at` |
 
@@ -1049,6 +1070,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.rebase_world_origin` | `x`: f64, `y`: f64, `z`: f64 | `Result`: bool | `world_origin_rebase` |
 | `native.world_origin` (pure) |  | `floating`: bool, `x`: f64, `y`: f64, `z`: f64, `epoch`: i64 | `world_origin_get` |
+
+## World / Splines
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.nearest_on_spline` (pure) | `entity`: entity, `point`: vec3 | `Result`: f32 | `spline_nearest` |
+| `native.spline_at_distance` (pure) | `entity`: entity, `distance`: f32 | `found`: bool, `position`: vec3, `forward`: vec3, `right`: vec3, `up`: vec3 | `spline_sample` |
+| `native.spline_length` (pure) | `entity`: entity | `Result`: f32 | `spline_length` |
 
 ## World / Streaming
 

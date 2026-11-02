@@ -40,6 +40,7 @@ mod api_hierarchy;
 mod api_input;
 mod api_instruments;
 mod api_media;
+mod api_mix_desk;
 mod api_nav;
 mod api_net;
 mod api_online;
@@ -53,6 +54,7 @@ mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
 mod api_servers;
+mod api_splines;
 mod api_storefront;
 mod api_synth;
 pub use api_instruments::{CommandQueue, ModuleCommand, ModuleConsole, push_command};
@@ -207,6 +209,7 @@ pub struct ScriptHost {
     world_partition_api: Option<Box<dyn WorldPartitionApi>>,
     text_api: Option<Box<dyn TextApi>>,
     game_rules_api: Option<Box<dyn GameRulesApi>>,
+    spline_api: Option<Box<dyn SplineApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -771,6 +774,31 @@ pub trait WorldPartitionApi: Send + Sync + std::fmt::Debug {
     fn grid_holding(&self, world: &World) -> bool;
 }
 
+/// What the engine answers the ABI 1.51 spline calls with (Phase 78b): an entity's spline
+/// is a component of `ackee_engine`'s, kept from its scene `spline` section. Installed as
+/// [`ActionApi`] is; without one, every entity answers as one without a spline. Positions and
+/// distances are the world's, in metres.
+pub trait SplineApi: Send + Sync + std::fmt::Debug {
+    /// The frame `distance` metres along `entity`'s spline (clamped, or wrapped round a closed
+    /// one); `None` for an entity without one.
+    fn sample(&self, world: &World, entity: Entity, distance: f32) -> Option<SplineFrame>;
+    /// The spline's length; `None` for an entity without one.
+    fn length(&self, world: &World, entity: Entity) -> Option<f32>;
+    /// How far along the spline the point of it nearest `point` is; `None` for an entity
+    /// without one.
+    fn nearest(&self, world: &World, entity: Entity, point: [f32; 3]) -> Option<f32>;
+}
+
+/// A frame on a spline, as [`SplineApi::sample`] answers: a world position and three unit
+/// directions.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SplineFrame {
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+}
+
 /// What the engine answers ABI 1.51's `locale_set` with (Phase 70f): switching the running
 /// game's language loads its string tables from the game's files, which only the engine knows
 /// where to find. Installed as [`ActionApi`] is; without one the call switches the world's
@@ -1307,6 +1335,7 @@ impl ScriptHost {
             world_partition_api: None,
             text_api: None,
             game_rules_api: None,
+            spline_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1498,6 +1527,16 @@ impl ScriptHost {
 
     pub fn game_rules_api(&self) -> Option<&dyn GameRulesApi> {
         self.game_rules_api.as_deref()
+    }
+
+    /// Answers the ABI 1.51 spline calls through `api` (see [`SplineApi`]). `None` makes every
+    /// entity answer as one without a spline.
+    pub fn set_spline_api(&mut self, api: Option<Box<dyn SplineApi>>) {
+        self.spline_api = api;
+    }
+
+    pub fn spline_api(&self) -> Option<&dyn SplineApi> {
+        self.spline_api.as_deref()
     }
 
     pub fn text_api(&self) -> Option<&dyn TextApi> {

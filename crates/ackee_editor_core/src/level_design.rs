@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ackee_engine::asset::{MeshData, ModelData, Primitive, export_glb, load_gltf};
-use ackee_engine::core::math::{DVec3, Mat4, Quat, Vec3};
+use ackee_engine::core::math::{Mat4, Quat, Vec3};
 use ackee_engine::ecs::Entity;
 use ackee_engine::scene::Transform;
 use ackee_engine::scene::format::{EntityDesc, MeshDesc, ShapeDesc, TransformDesc};
@@ -32,7 +32,7 @@ use ackee_engine::scene::level_design::{
 };
 use ackee_geometry::blockout::{self, Cut, Origin, Shape, TriangleMesh};
 use ackee_geometry::exact::Fnv;
-use ackee_geometry::spline::{self, Axis, Deform, Placing, Spline, SplinePoint};
+use ackee_geometry::spline::{self, Axis, Deform, Placing, Spline};
 
 use crate::editor::{Editor, transform_desc};
 use crate::history::{self, Edit};
@@ -163,18 +163,10 @@ pub fn blockout_glb(desc: &BlockoutDesc) -> Result<Vec<u8>, String> {
     Ok(single_glb(mesh_data(&blockout_mesh(desc)?)))
 }
 
-/// The curve a spline section describes, in the entity's space.
+/// The curve a spline section describes, in the entity's space: the engine's conversion
+/// ([`ackee_engine::splines::spline_curve`]), which a running game keeps the curve with.
 pub fn spline_curve(desc: &SplineDesc) -> Result<Spline, String> {
-    let points = desc
-        .points
-        .iter()
-        .map(|p| SplinePoint {
-            position: DVec3::from(p.position.map(f64::from)),
-            handle: p.handle.map(|h| DVec3::from(h.map(f64::from))),
-            roll: p.roll.into(),
-        })
-        .collect();
-    Spline::new(points, desc.closed)
+    ackee_engine::splines::spline_curve(desc)
 }
 
 /// Whether a name is one the editor gives a spline's instances ("Spline Instance 3").

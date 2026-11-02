@@ -18,7 +18,7 @@ use crate::from_abi_entity;
 /// The bus index the engine's audio uses (`ackee_audio::Bus::index`), or `None` for a number
 /// that names no bus. The ABI's `ACKEE_BUS_*` values are those indices, and a project's own
 /// buses (ABI 1.27's `audio_bus_find`) follow them.
-fn bus(bus: u32) -> Option<u8> {
+pub(crate) fn bus(bus: u32) -> Option<u8> {
     match bus {
         ACKEE_BUS_MASTER | ACKEE_BUS_AMBIENCE | ACKEE_BUS_SFX | ACKEE_BUS_MUSIC => Some(bus as u8),
         index => {
@@ -225,7 +225,7 @@ pub(crate) fn sound_container_play_at(
     )
 }
 
-fn quantize(value: u32) -> Option<u8> {
+pub(crate) fn quantize(value: u32) -> Option<u8> {
     match value {
         ACKEE_QUANTIZE_NOW | ACKEE_QUANTIZE_BEAT | ACKEE_QUANTIZE_BAR => Some(value as u8),
         _ => None,
@@ -392,8 +392,28 @@ fn spatial_or_default(spatial: Option<&AckeeSoundSpatial>) -> AckeeSoundSpatial 
     })
 }
 
+/// The rolloff a module asked for, as `ackee_audio::Rolloff::index` numbers it: from ABI 1.51
+/// the logarithmic law and the project's curves too; a module built before hears what 1.50 gave
+/// it (linear, or else the inverse law).
+fn rolloff(caller_minor: u32, rolloff: u32) -> u8 {
+    if caller_minor < ACKEE_MIX_DESK_MINOR {
+        return u8::from(rolloff == ACKEE_ROLLOFF_LINEAR);
+    }
+    match rolloff {
+        ACKEE_ROLLOFF_LINEAR | ACKEE_ROLLOFF_LOGARITHMIC => rolloff as u8,
+        curve
+            if curve >= ACKEE_ROLLOFF_CURVE_BASE
+                && curve - ACKEE_ROLLOFF_CURVE_BASE
+                    < ackee_audio::attenuation::MAX_CURVES as u32 =>
+        {
+            curve as u8
+        }
+        _ => 0,
+    }
+}
+
 pub(crate) fn sound_play_at(
-    _: &mut HostState,
+    state: &mut HostState,
     world: &mut World,
     path: &str,
     position: AckeeVec3,
@@ -422,7 +442,7 @@ pub(crate) fn sound_play_at(
         volume,
         min_distance: spatial.min_distance,
         max_distance: spatial.max_distance,
-        rolloff: u8::from(spatial.rolloff == ACKEE_ROLLOFF_LINEAR),
+        rolloff: rolloff(state.caller_minor, spatial.rolloff),
         looping: spatial.flags & ACKEE_SOUND_LOOP != 0,
     });
     handle
@@ -460,6 +480,21 @@ mod tests {
         assert_eq!(bus(ACKEE_BUS_MUSIC), Some(3));
         assert_eq!(bus(4), None);
         assert_eq!(bus(u32::MAX), None);
+    }
+
+    #[test]
+    fn a_module_built_before_1_51_hears_the_rolloffs_it_knew() {
+        for minor in [50, ACKEE_API_VERSION_MINOR] {
+            assert_eq!(rolloff(minor, ACKEE_ROLLOFF_INVERSE), 0);
+            assert_eq!(rolloff(minor, ACKEE_ROLLOFF_LINEAR), 1);
+            assert_eq!(rolloff(minor, 7), 0);
+        }
+        assert_eq!(rolloff(50, ACKEE_ROLLOFF_LOGARITHMIC), 0);
+        assert_eq!(rolloff(50, ACKEE_ROLLOFF_CURVE_BASE + 3), 0);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_LOGARITHMIC), 2);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_CURVE_BASE + 3), 19);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_CURVE_BASE + 239), 255);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_CURVE_BASE + 240), 0);
     }
 
     #[test]

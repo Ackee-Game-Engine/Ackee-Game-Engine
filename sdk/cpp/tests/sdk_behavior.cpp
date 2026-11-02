@@ -2939,6 +2939,83 @@ std::int32_t fake_record_load(void*, const char* schema, std::size_t schema_leng
     return static_cast<std::int32_t>(g_record_fields.size());
 }
 
+// ABI 1.51: the mix desk.
+struct MixDeskProbe : ackee::Component {
+    using ackee::Component::control;
+    using ackee::Component::entity;
+    using ackee::Component::find_audio_curve;
+    using ackee::Component::gate_control;
+    using ackee::Component::has_mix_desk;
+    using ackee::Component::headphones;
+    using ackee::Component::play_on_beat;
+    using ackee::Component::post_middleware_event;
+    using ackee::Component::set_control;
+    using ackee::Component::set_headphones;
+    using ackee::Component::set_middleware_parameter;
+    using ackee::Component::set_sound_shape;
+    using ackee::Component::stop_middleware_event;
+};
+
+std::string g_mix_calls;
+bool g_hrtf = false;
+AckeeSoundShape g_shape{};
+std::string_view mix_text(AckeeStr text) { return {text.data, text.length}; }
+bool fake_audio_control_set(void*, AckeeStr name, float value) {
+    g_mix_calls += "set " + std::string(mix_text(name)) + " " + std::to_string(value) + ";";
+    return mix_text(name) == "duck";
+}
+bool fake_audio_control_gate(void*, AckeeStr name, bool on) {
+    g_mix_calls += "gate " + std::string(mix_text(name)) + (on ? " on;" : " off;");
+    return mix_text(name) == "swell";
+}
+float fake_audio_control_get(void*, AckeeStr name) {
+    return mix_text(name) == "duck" ? 0.25f : std::numeric_limits<float>::quiet_NaN();
+}
+std::uint32_t fake_sound_play_quantized(void*, std::uint32_t bus, AckeeStr path, float, std::uint32_t quantize) {
+    g_mix_calls += "beat " + std::to_string(bus) + " " + std::string(mix_text(path)) + " " + std::to_string(quantize) + ";";
+    return 41;
+}
+bool fake_sound_shape_set(void*, std::uint32_t sound, const AckeeSoundShape* shape) {
+    if (sound == 0 || shape == nullptr) {
+        return false;
+    }
+    g_shape = *shape;
+    return true;
+}
+std::int32_t fake_audio_curve_find(void*, AckeeStr name) { return mix_text(name) == "muffled" ? 3 : -1; }
+void fake_audio_hrtf_set(void*, bool on) { g_hrtf = on; }
+bool fake_audio_hrtf_get(void*) { return g_hrtf; }
+std::uint32_t fake_audio_middleware_post(void*, AckeeStr event, AckeeEntity entity) {
+    g_mix_calls += "post " + std::string(mix_text(event)) + " " + std::to_string(entity.index) + ";";
+    return mix_text(event).empty() ? 0 : 5;
+}
+void fake_audio_middleware_stop(void*, std::uint32_t playing, float) {
+    g_mix_calls += "stop " + std::to_string(playing) + ";";
+}
+void fake_audio_middleware_parameter(void*, AckeeStr name, float, AckeeEntity entity) {
+    g_mix_calls += "parameter " + std::string(mix_text(name)) + " " + std::to_string(entity.index) + ";";
+}
+
+// ABI 1.51: splines.
+struct SplinesProbe : ackee::Component {
+    using ackee::Component::has_splines;
+    using ackee::Component::spline_at;
+    using ackee::Component::spline_length;
+    using ackee::Component::spline_nearest;
+};
+
+bool fake_spline_sample(void*, AckeeEntity entity, float distance, AckeeSplineFrame* out) {
+    if (entity.index != 9) {
+        return false;
+    }
+    *out = AckeeSplineFrame{{distance, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}};
+    return true;
+}
+float fake_spline_length(void*, AckeeEntity entity) { return entity.index == 9 ? 12.5f : -1.0f; }
+float fake_spline_nearest(void*, AckeeEntity entity, AckeeVec3 point) {
+    return entity.index == 9 ? point.x * 2.0f : -1.0f;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -4362,6 +4439,20 @@ const AckeeApi g_api{
     fake_persist_get,
     fake_record_save,
     fake_record_load,
+    fake_audio_control_set,
+    fake_audio_control_gate,
+    fake_audio_control_get,
+    fake_sound_play_quantized,
+    fake_sound_shape_set,
+    fake_audio_curve_find,
+    fake_audio_hrtf_set,
+    fake_audio_hrtf_get,
+    fake_audio_middleware_post,
+    fake_audio_middleware_stop,
+    fake_audio_middleware_parameter,
+    fake_spline_sample,
+    fake_spline_length,
+    fake_spline_nearest,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -5750,6 +5841,100 @@ int main() {
                   !probe.net_replay_start("replays/a.acknrep") && !probe.net_replay_seek(120) &&
                   !probe.net_replay_state() && !probe.net_anti_cheat_violation() && g_replay_speed == 0.5f,
               "an older host groups, sleeps, records and plays nothing");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: the mix desk, here and on 1.50.
+    {
+        MixDeskProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_mix_calls.clear();
+        g_hrtf = false;
+        check(probe.has_mix_desk() && probe.set_control("duck", 0.5f) && !probe.set_control("swell", 1.0f) &&
+                  probe.gate_control("swell", true) && !probe.gate_control("duck", false) &&
+                  probe.control("duck") == 0.25f && !probe.control("nothing"),
+              "control buses set, gated and read");
+        const ackee::Sound beat = probe.play_on_beat(ackee::Bus::Ambience, "sounds/hit.wav", 0.8f, ackee::Quantize::Bar);
+        check(beat.handle == 41 && probe.set_sound_shape(beat, ackee::SoundShape::sphere(3.0f)) &&
+                  g_shape.struct_size == sizeof(AckeeSoundShape) && g_shape.kind == ACKEE_SOUND_SHAPE_SPHERE &&
+                  g_shape.radius == 3.0f && !probe.set_sound_shape(ackee::Sound{}, ackee::SoundShape::point()),
+              "a sound on the bar, given a sphere");
+        check(probe.set_sound_shape(beat, ackee::SoundShape::cone({0.0f, 0.0f, 1.0f}, 60.0f, 120.0f, 0.25f)) &&
+                  g_shape.kind == ACKEE_SOUND_SHAPE_CONE && g_shape.forward.z == 1.0f && g_shape.outer_gain == 0.25f &&
+                  g_shape.rotation.w == 1.0f,
+              "a cone, its rotation the identity");
+        check(probe.find_audio_curve("muffled") == ackee::rolloff_curve(3) &&
+                  static_cast<std::uint32_t>(ackee::rolloff_curve(3)) == ACKEE_ROLLOFF_CURVE_BASE + 3 &&
+                  !probe.find_audio_curve("none") &&
+                  static_cast<std::uint32_t>(ackee::Rolloff::Logarithmic) == ACKEE_ROLLOFF_LOGARITHMIC,
+              "a curve found as a rolloff");
+        probe.set_headphones(true);
+        check(probe.headphones(), "headphones on");
+        const ackee::Entity me = probe.entity();
+        const auto posted = probe.post_middleware_event("event:/Wind", me);
+        const auto global = probe.post_middleware_event("event:/Music");
+        const auto refused = probe.post_middleware_event("");
+        probe.set_middleware_parameter("Wind", 0.7f, me);
+        probe.set_middleware_parameter("Time", 0.5f);
+        probe.stop_middleware_event(*posted, 1.0f);
+        check(posted == 5u && global == 5u && !refused &&
+                  g_mix_calls == "set duck 0.500000;set swell 1.000000;gate swell on;gate duck off;"
+                                 "beat 1 sounds/hit.wav 2;post event:/Wind 7;post event:/Music 0;post  0;"
+                                 "parameter Wind 7;parameter Time 0;stop 5;",
+              "middleware posted on the entity and on none, a parameter, a stop");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_MIX_DESK_MINOR - 1;
+        old_api.audio_control_set = nullptr;
+        old_api.audio_control_gate = nullptr;
+        old_api.audio_control_get = nullptr;
+        old_api.sound_play_quantized = nullptr;
+        old_api.sound_shape_set = nullptr;
+        old_api.audio_curve_find = nullptr;
+        old_api.audio_hrtf_set = nullptr;
+        old_api.audio_hrtf_get = nullptr;
+        old_api.audio_middleware_post = nullptr;
+        old_api.audio_middleware_stop = nullptr;
+        old_api.audio_middleware_parameter = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        g_mix_calls.clear();
+        probe.set_headphones(false);
+        probe.stop_middleware_event(5, 0.0f);
+        probe.set_middleware_parameter("Wind", 0.1f);
+        check(!probe.has_mix_desk() && !probe.set_control("duck", 0.5f) && !probe.gate_control("swell", true) &&
+                  !probe.control("duck") && !probe.play_on_beat(ackee::Bus::Sfx, "a.wav").is_valid() &&
+                  !probe.set_sound_shape(beat, ackee::SoundShape::sphere(1.0f)) && !probe.find_audio_curve("muffled") &&
+                  !probe.headphones() && !probe.post_middleware_event("event:/Wind") && g_hrtf && g_mix_calls.empty(),
+              "an older host has no mix desk");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: splines, here and on 1.50.
+    {
+        SplinesProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        const ackee::Entity road{AckeeEntity{9, 1}};
+        const ackee::Entity rock{AckeeEntity{4, 1}};
+        const auto frame = probe.spline_at(road, 3.5f);
+        check(probe.has_splines() && frame && frame->position == ackee::Vec3{3.5f, 0.0f, 0.0f} &&
+                  frame->forward == ackee::Vec3{1.0f, 0.0f, 0.0f} && frame->right == ackee::Vec3{0.0f, 0.0f, 1.0f} &&
+                  frame->up == ackee::Vec3{0.0f, 1.0f, 0.0f} && !probe.spline_at(rock, 1.0f),
+              "a frame along a spline, and none without one");
+        check(probe.spline_length(road) == 12.5f && !probe.spline_length(rock) &&
+                  probe.spline_nearest(road, {2.0f, 0.0f, 0.0f}) == 4.0f && !probe.spline_nearest(rock, {}),
+              "a spline's length and the nearest distance along it");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SPLINES_MINOR - 1;
+        old_api.spline_sample = nullptr;
+        old_api.spline_length = nullptr;
+        old_api.spline_nearest = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_splines() && !probe.spline_at(road, 1.0f) && !probe.spline_length(road) &&
+                  !probe.spline_nearest(road, {}),
+              "an older host has no splines");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

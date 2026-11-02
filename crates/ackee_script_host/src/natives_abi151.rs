@@ -81,6 +81,8 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(instruments());
     natives.extend(servers());
     natives.extend(game_rules());
+    natives.extend(mix_desk());
+    natives.extend(splines());
     natives
 }
 
@@ -1905,5 +1907,304 @@ fn records() -> Vec<Native> {
             },
         )
         .at("Game|Saves", &["record_load"]),
+    ]
+}
+
+// ----- The mix desk (Phase 83) ----------------------------------------------------------------
+
+/// A middleware node's object: the entity pin (0 the caller's) when `on_entity`, else none.
+fn middleware_object(
+    me: ackee_ecs::Entity,
+    on_entity: &PropertyValue,
+    entity: &PropertyValue,
+) -> AckeeEntity {
+    if boolean(on_entity) {
+        target(me, entity)
+    } else {
+        AckeeEntity::default()
+    }
+}
+
+fn mix_desk() -> Vec<Native> {
+    vec![
+        context(
+            "set_control_bus",
+            IMPURE,
+            &[("name", TypeDesc::String), ("value", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (name, value) = (text(&args[0]), float(&args[1]));
+                let set = self::host(host, false, |state, world| {
+                    crate::api_mix_desk::audio_control_set(state, world, name, value)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Audio|Controls", &["audio_control_set"]),
+        context(
+            "gate_control_bus",
+            IMPURE,
+            &[("name", TypeDesc::String), ("on", TypeDesc::Bool)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (name, on) = (text(&args[0]), boolean(&args[1]));
+                let gated = self::host(host, false, |state, world| {
+                    crate::api_mix_desk::audio_control_gate(state, world, name, on)
+                });
+                Ok(Some(PropertyValue::Bool(gated)))
+            },
+        )
+        .at("Audio|Controls", &["audio_control_gate"]),
+        context(
+            "control_bus_value",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "control_bus_value",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F32)],
+            )),
+            |host, _, args| {
+                let name = text(&args[0]);
+                let value = parallel(host, f32::NAN, |state, world| {
+                    crate::api_mix_desk::audio_control_get(state, world, name)
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(!value.is_nan())),
+                    (
+                        "value",
+                        PropertyValue::F32(if value.is_nan() { 0.0 } else { value }),
+                    ),
+                ])))
+            },
+        )
+        .at("Audio|Controls", &["audio_control_get"]),
+        context(
+            "play_on_beat",
+            IMPURE,
+            &[
+                ("bus", TypeDesc::U32),
+                ("path", TypeDesc::Asset),
+                ("volume", TypeDesc::F32),
+                ("quantize", TypeDesc::U32),
+            ],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let (bus, path) = (unsigned(&args[0]), text(&args[1]));
+                let (volume, quantize) = (float(&args[2]), unsigned(&args[3]));
+                let sound = self::host(host, 0, |state, world| {
+                    crate::api_mix_desk::sound_play_quantized(
+                        state, world, bus, path, volume, quantize,
+                    )
+                });
+                Ok(Some(PropertyValue::U32(sound)))
+            },
+        )
+        .at("Audio|Music", &["sound_play_quantized"]),
+        context(
+            "set_sound_shape",
+            IMPURE,
+            &[
+                ("sound", TypeDesc::U32),
+                ("kind", TypeDesc::U32),
+                ("radius", TypeDesc::F32),
+                ("half_height", TypeDesc::F32),
+                ("half_extents", TypeDesc::Vec3),
+                ("rotation", TypeDesc::Quat),
+                ("forward", TypeDesc::Vec3),
+                ("inner_degrees", TypeDesc::F32),
+                ("outer_degrees", TypeDesc::F32),
+                ("outer_gain", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let sound = unsigned(&args[0]);
+                let shape = AckeeSoundShape {
+                    struct_size: size_of::<AckeeSoundShape>() as u32,
+                    kind: unsigned(&args[1]),
+                    radius: float(&args[2]),
+                    half_height: float(&args[3]),
+                    half_extents: v3(&args[4]),
+                    rotation: quat(&args[5]),
+                    forward: v3(&args[6]),
+                    inner_degrees: float(&args[7]),
+                    outer_degrees: float(&args[8]),
+                    outer_gain: float(&args[9]),
+                };
+                let set = self::host(host, false, |state, world| {
+                    crate::api_mix_desk::sound_shape_set(state, world, sound, shape)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Audio|Loops", &["sound_shape_set"]),
+        context(
+            "find_audio_curve",
+            PURE,
+            &[("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "find_audio_curve",
+                &[("found", TypeDesc::Bool), ("rolloff", TypeDesc::U32)],
+            )),
+            |_, _, args| {
+                let curve = crate::api_mix_desk::audio_curve_find(text(&args[0]));
+                let rolloff = u32::try_from(curve).map_or(0, |c| ACKEE_ROLLOFF_CURVE_BASE + c);
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(curve >= 0)),
+                    ("rolloff", PropertyValue::U32(rolloff)),
+                ])))
+            },
+        )
+        .at("Audio|Positional", &["audio_curve_find"]),
+        context(
+            "set_headphones",
+            IMPURE,
+            &[("on", TypeDesc::Bool)],
+            None,
+            |host, _, args| {
+                let on = boolean(&args[0]);
+                self::host(host, (), |state, world| {
+                    crate::api_mix_desk::audio_hrtf_set(state, world, on)
+                });
+                Ok(None)
+            },
+        )
+        .at("Audio|Buses", &["audio_hrtf_set"]),
+        context(
+            "headphones",
+            PURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let on = parallel(host, false, crate::api_mix_desk::audio_hrtf_get);
+                Ok(Some(PropertyValue::Bool(on)))
+            },
+        )
+        .at("Audio|Buses", &["audio_hrtf_get"]),
+        context(
+            "post_middleware_event",
+            IMPURE,
+            &[
+                ("event", TypeDesc::String),
+                ("on_entity", TypeDesc::Bool),
+                entity(),
+            ],
+            Some(TypeDesc::U32),
+            |host, me, args| {
+                let event = text(&args[0]);
+                let object = middleware_object(me, &args[1], &args[2]);
+                let id = self::host(host, 0, |state, world| {
+                    crate::api_mix_desk::audio_middleware_post(state, world, event, object)
+                });
+                Ok(Some(PropertyValue::U32(id)))
+            },
+        )
+        .at("Audio|Middleware", &["audio_middleware_post"]),
+        context(
+            "stop_middleware_event",
+            IMPURE,
+            &[("playing", TypeDesc::U32), ("fade", TypeDesc::F32)],
+            None,
+            |host, _, args| {
+                let (playing, fade) = (unsigned(&args[0]), float(&args[1]));
+                self::host(host, (), |state, world| {
+                    crate::api_mix_desk::audio_middleware_stop(state, world, playing, fade)
+                });
+                Ok(None)
+            },
+        )
+        .at("Audio|Middleware", &["audio_middleware_stop"]),
+        context(
+            "set_middleware_parameter",
+            IMPURE,
+            &[
+                ("name", TypeDesc::String),
+                ("value", TypeDesc::F32),
+                ("on_entity", TypeDesc::Bool),
+                entity(),
+            ],
+            None,
+            |host, me, args| {
+                let (name, value) = (text(&args[0]), float(&args[1]));
+                let object = middleware_object(me, &args[2], &args[3]);
+                self::host(host, (), |state, world| {
+                    crate::api_mix_desk::audio_middleware_parameter(
+                        state, world, name, value, object,
+                    )
+                });
+                Ok(None)
+            },
+        )
+        .at("Audio|Middleware", &["audio_middleware_parameter"]),
+    ]
+}
+
+// ----- Splines (Phase 78b) ----------------------------------------------------------------------
+
+fn splines() -> Vec<Native> {
+    vec![
+        context(
+            "spline_at_distance",
+            PURE,
+            &[entity(), ("distance", TypeDesc::F32)],
+            Some(crate::natives::outputs_struct(
+                "spline_at_distance",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("position", TypeDesc::Vec3),
+                    ("forward", TypeDesc::Vec3),
+                    ("right", TypeDesc::Vec3),
+                    ("up", TypeDesc::Vec3),
+                ],
+            )),
+            |host, me, args| {
+                let (who, distance) = (target(me, &args[0]), float(&args[1]));
+                let mut frame = AckeeSplineFrame::default();
+                let found = parallel(host, false, |state, world| {
+                    crate::api_splines::spline_sample(
+                        state,
+                        world,
+                        who,
+                        distance,
+                        ackee_abi_core::OptOut::to(Some(&mut frame)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("position", out_v3(frame.position)),
+                    ("forward", out_v3(frame.forward)),
+                    ("right", out_v3(frame.right)),
+                    ("up", out_v3(frame.up)),
+                ])))
+            },
+        )
+        .at("World|Splines", &["spline_sample"]),
+        context(
+            "spline_length",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::F32),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let length = parallel(host, -1.0, |state, world| {
+                    crate::api_splines::spline_length(state, world, who)
+                });
+                Ok(Some(PropertyValue::F32(length)))
+            },
+        )
+        .at("World|Splines", &["spline_length"]),
+        context(
+            "nearest_on_spline",
+            PURE,
+            &[entity(), ("point", TypeDesc::Vec3)],
+            Some(TypeDesc::F32),
+            |host, me, args| {
+                let (who, point) = (target(me, &args[0]), v3(&args[1]));
+                let distance = parallel(host, -1.0, |state, world| {
+                    crate::api_splines::spline_nearest(state, world, who, point)
+                });
+                Ok(Some(PropertyValue::F32(distance)))
+            },
+        )
+        .at("World|Splines", &["spline_nearest"]),
     ]
 }

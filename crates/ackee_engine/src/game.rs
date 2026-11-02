@@ -375,6 +375,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     );
     schedule.add_system(
         Stage::PostUpdate,
+        // Splines' world curves follow their entities (Phase 78b).
+        system(crate::splines::update_spline_paths).after(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
         // Middleware (Phase 83d) hears from where the listener now is; the debugger's picture
         // (83a) is of the frame's mix, every sound placed.
         system(|world: &mut World| {
@@ -3796,6 +3801,18 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             entity,
             crate::level_streaming::StreamingVolume::from_desc(volume),
         );
+    }
+    // A spline's curve, for gameplay that follows it (Phase 78b, ABI 1.51); the bent mesh and
+    // the instances the editor baked from it are the entity's mesh and children as before.
+    if let Some(spline) = &desc.spline {
+        match crate::splines::spline_curve(spline) {
+            Ok(curve) => {
+                let _ = world.insert(entity, crate::splines::SplinePath::new(curve));
+            }
+            Err(error) => {
+                ackee_core::log::warn!(%error, "a spline section's curve is not kept");
+            }
+        }
     }
     // A runtime point-graph volume (Phase 79d); a stored one's output is its children.
     if let Some(procedural) = desc.procedural.as_ref().filter(|p| p.runtime) {

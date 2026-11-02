@@ -1103,6 +1103,94 @@ struct Record {
     friend bool operator==(const Record&, const Record&) = default;
 };
 
+/// What a positional sound comes from (ABI 1.51), for `Component::set_sound_shape`: `kind` names
+/// the fields that count. Metres and degrees; `outer_gain` is linear.
+struct SoundShape {
+    enum class Kind : std::uint32_t {
+        /// A point: the shape a sound has until one is set.
+        Point = ACKEE_SOUND_SHAPE_POINT,
+        /// A ball round the sound: full volume inside, heard from its surface outside.
+        Sphere = ACKEE_SOUND_SHAPE_SPHERE,
+        /// A box of half extents turned by a rotation, centred on the sound.
+        Box = ACKEE_SOUND_SHAPE_BOX,
+        /// A segment `half_height` either way along the rotation's Y, `radius` round it.
+        Capsule = ACKEE_SOUND_SHAPE_CAPSULE,
+        /// A point facing `forward`: full volume within `inner_degrees` (the whole cone's
+        /// angle), `outer_gain` beyond `outer_degrees`, eased between.
+        Cone = ACKEE_SOUND_SHAPE_CONE,
+    };
+    Kind kind = Kind::Point;
+    float radius = 0.0f;
+    float half_height = 0.0f;
+    Vec3 half_extents{};
+    Quat rotation{};
+    Vec3 forward{0.0f, 0.0f, -1.0f};
+    float inner_degrees = 0.0f;
+    float outer_degrees = 0.0f;
+    float outer_gain = 1.0f;
+
+    [[nodiscard]] static SoundShape point() noexcept { return {}; }
+    [[nodiscard]] static SoundShape sphere(float radius) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Sphere;
+        shape.radius = radius;
+        return shape;
+    }
+    [[nodiscard]] static SoundShape box(Vec3 half_extents, Quat rotation = Quat::identity()) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Box;
+        shape.half_extents = half_extents;
+        shape.rotation = rotation;
+        return shape;
+    }
+    [[nodiscard]] static SoundShape capsule(float radius, float half_height,
+                                            Quat rotation = Quat::identity()) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Capsule;
+        shape.radius = radius;
+        shape.half_height = half_height;
+        shape.rotation = rotation;
+        return shape;
+    }
+    [[nodiscard]] static SoundShape cone(Vec3 forward, float inner_degrees, float outer_degrees,
+                                         float outer_gain) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Cone;
+        shape.forward = forward;
+        shape.inner_degrees = inner_degrees;
+        shape.outer_degrees = outer_degrees;
+        shape.outer_gain = outer_gain;
+        return shape;
+    }
+
+    /// The shape as the ABI carries it.
+    [[nodiscard]] AckeeSoundShape to_abi() const noexcept {
+        return AckeeSoundShape{static_cast<std::uint32_t>(sizeof(AckeeSoundShape)),
+                               static_cast<std::uint32_t>(kind),
+                               radius,
+                               half_height,
+                               AckeeVec3{half_extents.x, half_extents.y, half_extents.z},
+                               AckeeQuat{rotation.x, rotation.y, rotation.z, rotation.w},
+                               AckeeVec3{forward.x, forward.y, forward.z},
+                               inner_degrees,
+                               outer_degrees,
+                               outer_gain};
+    }
+
+    friend bool operator==(const SoundShape&, const SoundShape&) = default;
+};
+
+/// Where along a spline, and which way is which there (ABI 1.51, `Component::spline_at`):
+/// upright in the world, turned about `forward` by the points' roll.
+struct SplineFrame {
+    Vec3 position{};
+    Vec3 forward{};
+    Vec3 right{};
+    Vec3 up{};
+
+    friend bool operator==(const SplineFrame&, const SplineFrame&) = default;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -1189,7 +1277,16 @@ enum class Rolloff : std::uint32_t {
     Inverse = ACKEE_ROLLOFF_INVERSE,
     /// Full volume at the minimum, falling in a straight line to silence at the maximum.
     Linear = ACKEE_ROLLOFF_LINEAR,
+    /// Falling evenly in decibels, 0 dB at the minimum to -60 dB at the maximum, then silence
+    /// (ABI 1.51; an older engine hears it as `Inverse`).
+    Logarithmic = ACKEE_ROLLOFF_LOGARITHMIC,
 };
+
+/// The rolloff that falls as the project's attenuation curve number `curve` draws (ABI 1.51,
+/// `Component::find_audio_curve` finds it by name; an older engine hears it as `Inverse`).
+[[nodiscard]] constexpr Rolloff rolloff_curve(std::uint8_t curve) noexcept {
+    return static_cast<Rolloff>(ACKEE_ROLLOFF_CURVE_BASE + curve);
+}
 
 /// How a positional sound is heard (ABI 1.22): from the active camera, panned by which side of
 /// it the sound is on and quieter with distance. The defaults are a footstep's or a gunshot's.
@@ -3899,6 +3996,155 @@ protected:
             }
             return record;
         }
+    }
+
+    // ----- ABI 1.51: the mix desk --------------------------------------------------------------
+    //
+    // Control buses, any sound on the beat, a positional sound's shape, the project's attenuation
+    // curves, headphones and middleware (Phase 83). Each change applies at the end of the frame
+    // with the loops, in order. False, empty or a dead sound on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 mix desk calls.
+    [[nodiscard]] bool has_mix_desk() const { return api().abi_minor >= ACKEE_MIX_DESK_MINOR; }
+    /// Sets the value control bus `name` (`source = "value"`) at the end of the frame. False for a
+    /// name that is no value control bus and a value that is not finite.
+    bool set_control(std::string_view name, float value) {
+        return has_mix_desk() && api().audio_control_set(context().host, AckeeStr{name.data(), name.size()}, value);
+    }
+    /// Opens (`on`) or closes the envelope control bus `name`'s gate at the end of the frame. False
+    /// for a name that is no envelope control bus.
+    bool gate_control(std::string_view name, bool on) {
+        return has_mix_desk() && api().audio_control_gate(context().host, AckeeStr{name.data(), name.size()}, on);
+    }
+    /// The control bus `name`'s value now (a set or a gate asked for this frame shows from the
+    /// next); empty for a name no control bus has.
+    [[nodiscard]] std::optional<float> control(std::string_view name) const {
+        if (!has_mix_desk()) {
+            return std::nullopt;
+        }
+        const float value = api().audio_control_get(context().host, AckeeStr{name.data(), name.size()});
+        if (std::isnan(value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Plays the sound at `path` once on `bus` at `volume`, starting on the music's next beat or
+    /// bar (`at`), at once with no music; a dead sound when it was refused.
+    Sound play_on_beat(Bus bus, std::string_view path, float volume = 1.0f, Quantize at = Quantize::Beat) {
+        if (!has_mix_desk()) {
+            return Sound{};
+        }
+        return Sound{api().sound_play_quantized(context().host, static_cast<std::uint32_t>(bus),
+                                                AckeeStr{path.data(), path.size()}, volume,
+                                                static_cast<std::uint32_t>(at))};
+    }
+    /// Gives a positional sound a shape at the end of the frame (`SoundShape::point()` makes it a
+    /// point again). False for a dead sound and a value that is not finite.
+    bool set_sound_shape(Sound sound, const SoundShape& shape) {
+        if (!has_mix_desk()) {
+            return false;
+        }
+        const AckeeSoundShape raw = shape.to_abi();
+        return api().sound_shape_set(context().host, sound.handle, &raw);
+    }
+    /// The rolloff that falls as the project's attenuation curve `name` draws
+    /// (`[[audio.attenuation]]`); empty for a name no curve has.
+    [[nodiscard]] std::optional<Rolloff> find_audio_curve(std::string_view name) const {
+        if (!has_mix_desk()) {
+            return std::nullopt;
+        }
+        const std::int32_t curve = api().audio_curve_find(context().host, AckeeStr{name.data(), name.size()});
+        if (curve < 0 || curve > 255) {
+            return std::nullopt;
+        }
+        return rolloff_curve(static_cast<std::uint8_t>(curve));
+    }
+    /// Binaural sound for headphones on or off, kept in the player's settings; positional sounds
+    /// started from the end of the frame are heard through it.
+    void set_headphones(bool on) {
+        if (has_mix_desk()) {
+            api().audio_hrtf_set(context().host, on);
+        }
+    }
+    /// Whether sound is binaural (the player's setting, else the project's).
+    [[nodiscard]] bool headphones() const { return has_mix_desk() && api().audio_hrtf_get(context().host); }
+    /// Posts the middleware event `event` at the end of the frame, on `on` (an entity the engine
+    /// then places as a middleware object every frame) or on no object. The engine's number for
+    /// it, to stop it with; empty without middleware and for an entity that is not alive. Not in
+    /// the game report.
+    std::optional<std::uint32_t> post_middleware_event(std::string_view event,
+                                                       std::optional<Entity> on = std::nullopt) {
+        if (!has_mix_desk()) {
+            return std::nullopt;
+        }
+        const AckeeEntity object = on ? on->raw() : AckeeEntity{0, 0};
+        const std::uint32_t id =
+            api().audio_middleware_post(context().host, AckeeStr{event.data(), event.size()}, object);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// Stops a posted middleware event, fading over `fade` seconds.
+    void stop_middleware_event(std::uint32_t playing, float fade = 0.0f) {
+        if (has_mix_desk()) {
+            api().audio_middleware_stop(context().host, playing, fade);
+        }
+    }
+    /// Sets the middleware parameter (FMOD) or RTPC (Wwise) `name` on `on`, or globally, at the end
+    /// of the frame.
+    void set_middleware_parameter(std::string_view name, float value, std::optional<Entity> on = std::nullopt) {
+        if (has_mix_desk()) {
+            const AckeeEntity object = on ? on->raw() : AckeeEntity{0, 0};
+            api().audio_middleware_parameter(context().host, AckeeStr{name.data(), name.size()}, value, object);
+        }
+    }
+
+    // ----- ABI 1.51: splines -------------------------------------------------------------------
+    //
+    // The curve of an entity's `spline` section at run time (Phase 78b), in the world through the
+    // entity's transform: distances are world metres along it. Empty on an older host, as the
+    // Rust SDK.
+
+    /// Whether the host has the ABI 1.51 spline calls.
+    [[nodiscard]] bool has_splines() const { return api().abi_minor >= ACKEE_SPLINES_MINOR; }
+    /// The frame `distance` metres along `entity`'s spline (clamped to its ends, or wrapped round a
+    /// closed one), in the world; empty for an entity without a spline and a distance that is not
+    /// finite.
+    [[nodiscard]] std::optional<SplineFrame> spline_at(Entity entity, float distance) const {
+        if (!has_splines()) {
+            return std::nullopt;
+        }
+        AckeeSplineFrame out{};
+        if (!api().spline_sample(context().host, entity.raw(), distance, &out)) {
+            return std::nullopt;
+        }
+        const auto v = [](AckeeVec3 a) { return Vec3{a.x, a.y, a.z}; };
+        return SplineFrame{v(out.position), v(out.forward), v(out.right), v(out.up)};
+    }
+    /// `entity`'s spline's length in world metres; empty for an entity without one.
+    [[nodiscard]] std::optional<float> spline_length(Entity entity) const {
+        if (!has_splines()) {
+            return std::nullopt;
+        }
+        const float length = api().spline_length(context().host, entity.raw());
+        if (!(length >= 0.0f)) {
+            return std::nullopt;
+        }
+        return length;
+    }
+    /// How far along `entity`'s spline (world metres from its start) the point of it nearest
+    /// `point` is; empty for an entity without one.
+    [[nodiscard]] std::optional<float> spline_nearest(Entity entity, Vec3 point) const {
+        if (!has_splines()) {
+            return std::nullopt;
+        }
+        const float distance =
+            api().spline_nearest(context().host, entity.raw(), AckeeVec3{point.x, point.y, point.z});
+        if (!(distance >= 0.0f)) {
+            return std::nullopt;
+        }
+        return distance;
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

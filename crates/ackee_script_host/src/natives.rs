@@ -63,7 +63,9 @@ pub(crate) fn asset_types(function: &str) -> &'static [(&'static str, AssetType)
     use AssetType::*;
     let function = function.split('#').next().unwrap_or(function);
     match function {
-        "play_sound" | "sound_play_at" | "music_play" | "music_stinger" => &[("path", Sound)],
+        "play_sound" | "sound_play_at" | "music_play" | "music_stinger" | "play_on_beat" => {
+            &[("path", Sound)]
+        }
         "sound_play_loop" => &[("sound", Sound)],
         "sound_container_play" | "sound_container_play_at" => &[("path", SoundContainer)],
         "spawn_prefab" => &[("path", Prefab)],

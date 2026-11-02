@@ -109,6 +109,7 @@ pub mod sky;
 pub mod soft_bodies;
 pub mod sound_containers;
 pub mod sound_occlusion;
+pub mod splines;
 pub mod state_machines;
 pub mod strings;
 pub mod surface;

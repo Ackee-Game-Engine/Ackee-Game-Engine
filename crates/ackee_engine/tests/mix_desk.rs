@@ -184,7 +184,7 @@ fn the_project_s_space_controls_and_middleware_are_configured() {
         "a quarter-second into a half-second attack: {swell}"
     );
 
-    let before = GameReport::capture(sim.world()).to_json();
+    let before = GameReport::capture(sim.world()).sounds;
     let middleware = sim
         .world()
         .resource::<ackee_engine::mix_desk::AudioMiddleware>()
@@ -195,11 +195,20 @@ fn the_project_s_space_controls_and_middleware_are_configured() {
         "no shim here: the null backend"
     );
     assert!(middleware.0.unavailable().unwrap().contains("FMOD_SDK"));
-    let id = ackee_engine::mix_desk::middleware_post(sim.world_mut(), "event:/Ambience/Wind", 0);
-    ackee_engine::mix_desk::middleware_parameter(sim.world_mut(), "Wind", 0.7, 0);
+    let id = ackee_engine::mix_desk::middleware_post(sim.world_mut(), "event:/Ambience/Wind", None);
+    ackee_engine::mix_desk::middleware_parameter(sim.world_mut(), "Wind", 0.7, None);
     assert_ne!(id, 0);
+    sim.step().unwrap();
+    let calls = sim
+        .world()
+        .resource::<ackee_engine::mix_desk::AudioMiddleware>()
+        .unwrap()
+        .0
+        .calls()
+        .len();
+    assert_eq!(calls, 2, "the post and the parameter reached the backend");
     assert_eq!(
-        GameReport::capture(sim.world()).to_json(),
+        GameReport::capture(sim.world()).sounds,
         before,
         "middleware is kept out of the report"
     );
@@ -260,4 +269,189 @@ fn a_quantized_sound_is_reported_and_the_timeline_scrubs_back() {
     )
     .unwrap();
     assert_eq!(then.reasons[0], ackee_engine::audio::Silence::NotPlaying);
+}
+
+/// What a middleware backend was told, in order, for the test to read after the world owns it.
+#[derive(Debug, Default)]
+struct Told(std::sync::Mutex<Vec<String>>);
+
+/// A backend that writes down every call (the null backend keeps only gameplay's calls).
+#[derive(Debug)]
+struct Recording(std::sync::Arc<Told>);
+
+impl Recording {
+    fn note(&self, line: String) {
+        self.0.0.lock().unwrap().push(line);
+    }
+}
+
+impl ackee_audio_middleware::Middleware for Recording {
+    fn name(&self) -> &str {
+        "recording"
+    }
+    fn load_bank(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn post_event(&mut self, event: &str, object: u64) -> u32 {
+        self.note(format!("post {event} {object}"));
+        100
+    }
+    fn stop(&mut self, playing: u32, fade: f32) {
+        self.note(format!("stop {playing} {fade}"));
+    }
+    fn set_parameter(&mut self, name: &str, value: f32, object: u64) {
+        self.note(format!("parameter {name} {value} {object}"));
+    }
+    fn set_object(&mut self, object: u64, position: [f32; 3], _: [f32; 3], _: [f32; 3]) {
+        self.note(format!("object {object} {:?}", position));
+    }
+    fn remove_object(&mut self, object: u64) {
+        self.note(format!("remove {object}"));
+    }
+    fn set_listener(&mut self, _: [f32; 3], _: [f32; 3], _: [f32; 3]) {}
+    fn update(&mut self) {}
+    fn calls(&self) -> &[ackee_audio_middleware::Call] {
+        &[]
+    }
+}
+
+const CONTROLS: &str = r#"
+[[control]]
+name = "duck"
+source = "value"
+initial = 1.0
+
+[[control]]
+name = "swell"
+source = "envelope"
+attack = 0.5
+sustain = 1.0
+depth = 1.0
+offset = 0.0
+"#;
+
+/// ABI 1.51's road for gameplay: every mix desk change is a request of its own, applied at the
+/// end of the frame in the order asked for (report lines with that frame); what is refused
+/// says so at once; middleware hears posts and parameters on an entity it is told about first,
+/// placed every frame where the entity is, and forgotten when it goes.
+#[test]
+fn gameplay_s_mix_desk_changes_apply_at_the_end_of_the_frame_in_order() {
+    use ackee_engine::mix_desk;
+    let mut sim = run("requests");
+    let section: ackee_project::AudioSection = toml::from_str(CONTROLS).unwrap();
+    ackee_engine::audio::configure_mix(sim.world_mut(), &section).unwrap();
+    let told = std::sync::Arc::new(Told::default());
+    mix_desk::install_middleware(sim.world_mut(), Box::new(Recording(told.clone())));
+    sim.step().unwrap();
+    let speaker = sim
+        .world_mut()
+        .spawn_bundle((ackee_engine::scene::Transform::from_translation(
+            ackee_engine::prelude::Vec3::new(1.0, 2.0, 3.0),
+        ),));
+
+    let world = sim.world_mut();
+    assert!(mix_desk::control_set(world, "duck", 0.5));
+    assert!(
+        !mix_desk::control_set(world, "swell", 0.5),
+        "not a value bus"
+    );
+    assert!(!mix_desk::control_set(world, "duck", f32::NAN));
+    assert!(!mix_desk::control_set(world, "nothing", 0.5));
+    assert!(mix_desk::control_gate(world, "swell", true));
+    assert!(
+        !mix_desk::control_gate(world, "duck", true),
+        "not an envelope"
+    );
+    let beat =
+        mix_desk::play_quantized(world, Bus::Sfx, "sounds/tone.wav", 0.5, Quantize::Bar).unwrap();
+    let hum = ackee_engine::audio::play_at(
+        world,
+        Bus::Ambience,
+        "sounds/tone.wav",
+        ackee_engine::prelude::Vec3::ZERO,
+        1.0,
+        ackee_engine::audio::Spatial::default(),
+        true,
+    );
+    mix_desk::set_sound_shape(
+        world,
+        hum,
+        ackee_engine::audio::SourceShape::Sphere { radius: 4.0 },
+    );
+    mix_desk::set_hrtf(world, true);
+    assert!(mix_desk::hrtf(world), "the setting answers at once");
+    let posted = mix_desk::middleware_post(world, "event:/Hum", Some(speaker));
+    let global = mix_desk::middleware_post(world, "event:/Music", None);
+    assert_eq!((posted, global), (1, 2), "the engine's own numbers");
+    mix_desk::middleware_parameter(world, "Speed", 0.25, Some(speaker));
+    mix_desk::middleware_stop(world, posted, 0.5);
+    // Nothing yet: the value is the initial one and no line is written.
+    assert_eq!(mix_desk::control_value(sim.world(), "duck"), Some(1.0));
+    let lines = |sim: &Simulation| GameReport::capture(sim.world()).sounds;
+    assert!(!lines(&sim).iter().any(|l| l.starts_with("control ")));
+    assert!(told.0.lock().unwrap().is_empty());
+
+    sim.step().unwrap();
+    let frame = sim.world().resource::<Audio>().unwrap().frame();
+    let sounds = lines(&sim);
+    let at = |prefix: &str| {
+        sounds
+            .iter()
+            .position(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix}: {sounds:?}"))
+    };
+    let set = at(&format!("control duck set 0.5 frame {frame}"));
+    let gate = at(&format!("control swell gate on frame {frame}"));
+    let quantized = at(&format!(
+        "quantized {beat} sfx sounds/tone.wav 0.5 bar frame {frame}"
+    ));
+    let shape = at(&format!("spatial {hum} shape sphere"));
+    assert!(
+        set < gate && gate < quantized && quantized < shape,
+        "{sounds:?}"
+    );
+    assert_eq!(mix_desk::control_value(sim.world(), "duck"), Some(0.5));
+    assert!(sim.world().resource::<Audio>().unwrap().hrtf());
+    let object = speaker.to_bits();
+    let calls = told.0.lock().unwrap().clone();
+    assert_eq!(
+        calls[..5],
+        [
+            format!("object {object} [1.0, 2.0, 3.0]"),
+            format!("post event:/Hum {object}"),
+            "post event:/Music 0".to_owned(),
+            format!("parameter Speed 0.25 {object}"),
+            "stop 100 0.5".to_owned(),
+        ],
+        "told of the object before the post that names it; the backend's id stopped"
+    );
+    assert_eq!(
+        calls[5..],
+        [format!("object {object} [1.0, 2.0, 3.0]")],
+        "and placed every frame"
+    );
+
+    // Moved, it is placed where it is; gone, it is forgotten.
+    sim.world_mut()
+        .get_mut::<ackee_engine::scene::Transform>(speaker)
+        .unwrap()
+        .translation = ackee_engine::prelude::Vec3::new(5.0, 0.0, 0.0);
+    told.0.lock().unwrap().clear();
+    sim.step().unwrap();
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        [format!("object {object} [5.0, 0.0, 0.0]")]
+    );
+    assert!(sim.world_mut().despawn(speaker));
+    told.0.lock().unwrap().clear();
+    sim.step().unwrap();
+    sim.step().unwrap();
+    assert_eq!(*told.0.lock().unwrap(), [format!("remove {object}")]);
+    assert!(
+        GameReport::capture(sim.world())
+            .sounds
+            .iter()
+            .all(|l| !l.contains("event:/")),
+        "middleware is kept out of the report"
+    );
 }

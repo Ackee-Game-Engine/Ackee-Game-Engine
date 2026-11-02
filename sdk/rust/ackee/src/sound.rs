@@ -16,14 +16,32 @@ use glam::Vec3;
 use crate::{Bus, Context, Entity, Sound};
 
 /// How a positional sound fades between its minimum and maximum distances.
-#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Rolloff {
     /// The inverse-distance law of a real point source, eased to reach silence at the maximum.
     #[default]
-    Inverse = ACKEE_ROLLOFF_INVERSE,
+    Inverse,
     /// Full volume at the minimum, falling in a straight line to silence at the maximum.
-    Linear = ACKEE_ROLLOFF_LINEAR,
+    Linear,
+    /// Falling evenly in decibels, 0 dB at the minimum to -60 dB at the maximum, then silence
+    /// (ABI 1.51; an older engine hears it as [`Rolloff::Inverse`]).
+    Logarithmic,
+    /// A curve the project draws (`[[audio.attenuation]]`), by the number
+    /// [`Context::find_audio_curve`] gives (ABI 1.51; an older engine hears it as
+    /// [`Rolloff::Inverse`]).
+    Curve(u8),
+}
+
+impl Rolloff {
+    /// The ABI's number for it (`ACKEE_ROLLOFF_*`).
+    pub fn raw(self) -> u32 {
+        match self {
+            Rolloff::Inverse => ACKEE_ROLLOFF_INVERSE,
+            Rolloff::Linear => ACKEE_ROLLOFF_LINEAR,
+            Rolloff::Logarithmic => ACKEE_ROLLOFF_LOGARITHMIC,
+            Rolloff::Curve(curve) => ACKEE_ROLLOFF_CURVE_BASE + u32::from(curve),
+        }
+    }
 }
 
 /// How a positional sound is heard.
@@ -98,7 +116,7 @@ impl Context<'_> {
         let raw = AckeeSoundSpatial {
             min_distance: spatial.min_distance,
             max_distance: spatial.max_distance,
-            rolloff: spatial.rolloff as u32,
+            rolloff: spatial.rolloff.raw(),
             bus: spatial.bus as u32,
             flags: if spatial.looping { ACKEE_SOUND_LOOP } else { 0 },
         };

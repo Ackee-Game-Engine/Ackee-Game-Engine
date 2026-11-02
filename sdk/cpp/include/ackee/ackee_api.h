@@ -316,6 +316,25 @@
 // and [`AckeeApi::material_entity_parameters_clear`] (Phase 74c).
 #define ACKEE_ENTITY_MATERIALS_MINOR 51
 
+// The first minor version with effects' data channels from gameplay,
+// [`AckeeApi::fx_channel_write`] and [`AckeeApi::fx_channel_stats`] (Phases 76d and 76f).
+#define ACKEE_FX_CHANNELS_MINOR 51
+
+// [`AckeeApi::fx_channel_stats`]'s counts, by index: events written.
+#define ACKEE_CHANNEL_WRITTEN 0
+
+// Events drained into the pool.
+#define ACKEE_CHANNEL_TAKEN 1
+
+// Events dropped for their distance from the camera.
+#define ACKEE_CHANNEL_CULLED 2
+
+// Events dropped for the channel's budget.
+#define ACKEE_CHANNEL_OVER_BUDGET 3
+
+// Particles burst.
+#define ACKEE_CHANNEL_PARTICLES 4
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -1741,6 +1760,18 @@ typedef struct {
     // 1 when the impostor casts shadows past its distance.
     uint32_t shadows;
 } AckeeImpostor;
+
+// An event for an effect's data channel (ABI 1.51, [`AckeeApi::fx_channel_write`]): a
+// versioned struct, so set `struct_size` to `sizeof(AckeeChannelEvent)`.
+typedef struct {
+    uint32_t struct_size;
+    // World metres.
+    AckeeVec3 position;
+    // The surface's normal, or the way the event faces: the burst points along it.
+    AckeeVec3 normal;
+    // Scales the burst's particle count, 0 to 1.
+    float strength;
+} AckeeChannelEvent;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3947,6 +3978,16 @@ typedef struct {
     // Drops the entity's own values: it is drawn with its instance's again from the next
     // frame. `ACKEE_ERROR` for a dead entity.
     AckeeStatus (*material_entity_parameters_clear)(void *host, AckeeEntity entity);
+    // Writes an event to the data channel `channel` (an impact, a footstep): it is drained
+    // into the channel's pool at the end of the frame, culled by distance from the camera and
+    // held to the channel's budget, each event a burst along its normal. In order; refused in
+    // a parallel tick. False when no loaded effect declares the channel, for a null event or
+    // a `struct_size` below 1.51's, and for a position or normal that is not finite.
+    bool (*fx_channel_write)(void *host, AckeeStr channel, const AckeeChannelEvent *event);
+    // What a data channel has done since it was made, into `out` (five counts, or null):
+    // events written, taken, culled for distance and dropped for the budget, and particles
+    // burst. False when no loaded effect declares the channel.
+    bool (*fx_channel_stats)(void *host, AckeeStr channel, uint64_t *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

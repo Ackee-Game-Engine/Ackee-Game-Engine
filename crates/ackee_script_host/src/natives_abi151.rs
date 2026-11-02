@@ -75,6 +75,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(weather_surfaces());
     natives.extend(far_field());
     natives.extend(entity_materials());
+    natives.extend(fx_channels());
     natives
 }
 
@@ -402,5 +403,80 @@ fn entity_materials() -> Vec<Native> {
             },
         )
         .at("Rendering|Materials", &["material_entity_parameters_clear"]),
+    ]
+}
+
+// ----- Effects' data channels (Phases 76d and 76f) -------------------------------------------
+
+fn fx_channels() -> Vec<Native> {
+    vec![
+        context(
+            "write_to_channel",
+            IMPURE,
+            &[
+                ("channel", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("normal", TypeDesc::Vec3),
+                ("strength", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let channel = text(&args[0]);
+                let event = AckeeChannelEvent {
+                    struct_size: size_of::<AckeeChannelEvent>() as u32,
+                    position: v3(&args[1]),
+                    normal: v3(&args[2]),
+                    strength: float(&args[3]),
+                };
+                let written = self::host(host, false, |state, world| {
+                    crate::api_render_extras::fx_channel_write(state, world, channel, event)
+                });
+                Ok(Some(PropertyValue::Bool(written)))
+            },
+        )
+        .at("Effects", &["fx_channel_write"]),
+        context(
+            "channel_stats",
+            PURE,
+            &[("channel", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "channel_stats",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("written", TypeDesc::U64),
+                    ("taken", TypeDesc::U64),
+                    ("culled", TypeDesc::U64),
+                    ("over_budget", TypeDesc::U64),
+                    ("particles", TypeDesc::U64),
+                ],
+            )),
+            |host, _, args| {
+                let channel = text(&args[0]);
+                let mut out = [0u64; 5];
+                let found = parallel(host, false, |state, world| {
+                    crate::api_render_extras::fx_channel_stats(
+                        state,
+                        world,
+                        channel,
+                        ackee_abi_core::OptOut::to(Some(&mut out)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("written", PropertyValue::U64(out[ACKEE_CHANNEL_WRITTEN])),
+                    ("taken", PropertyValue::U64(out[ACKEE_CHANNEL_TAKEN])),
+                    ("culled", PropertyValue::U64(out[ACKEE_CHANNEL_CULLED])),
+                    (
+                        "over_budget",
+                        PropertyValue::U64(out[ACKEE_CHANNEL_OVER_BUDGET]),
+                    ),
+                    (
+                        "particles",
+                        PropertyValue::U64(out[ACKEE_CHANNEL_PARTICLES]),
+                    ),
+                ])))
+            },
+        )
+        .at("Effects", &["fx_channel_stats"]),
     ]
 }

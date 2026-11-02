@@ -774,3 +774,9 @@ impl<T> fmt::Debug for SizedOut<'_, T> {
 //
 // Each struct of `ackee_script_api` that begins with `struct_size` (ABI 1.51 on) is `Versioned`
 // here, where the trait is, with its first version's size: the size it had in ABI 1.51.
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, every field a number (valid as zero bytes), and
+// its first size is its size.
+unsafe impl Versioned for ackee_script_api::AckeeChannelEvent {
+    const FIRST_SIZE: u32 = size_of::<Self>() as u32;
+}

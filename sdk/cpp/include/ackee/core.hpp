@@ -761,6 +761,20 @@ enum class GridCell : std::int32_t {
     InWorld = ACKEE_GRID_CELL_IN_WORLD,
 };
 
+/// What an effect's data channel has done since it was made (ABI 1.51).
+struct ChannelStats {
+    /// Events written.
+    std::uint64_t written = 0;
+    /// Events drained into the pool.
+    std::uint64_t taken = 0;
+    /// Events dropped for their distance from the camera.
+    std::uint64_t culled = 0;
+    /// Events dropped for the channel's budget.
+    std::uint64_t over_budget = 0;
+    /// Particles burst.
+    std::uint64_t particles = 0;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -2682,6 +2696,40 @@ protected:
     bool clear_material_parameters(Entity entity) {
         return has_entity_materials() &&
                api().material_entity_parameters_clear(context().host, entity.raw()) == ACKEE_OK;
+    }
+
+    // ----- ABI 1.51: effects' data channels ------------------------------------------------------
+    //
+    // An event written to a channel an effect declares (Phase 76d), drained into its pool at the
+    // end of the frame, and what the channel did (76f). False and empty on an older host, as the
+    // Rust SDK.
+
+    /// Whether the host has the ABI 1.51 data channel calls.
+    [[nodiscard]] bool has_fx_channels() const { return api().abi_minor >= ACKEE_FX_CHANNELS_MINOR; }
+    /// Writes an event to the data channel `channel`: at `position` (world metres), facing
+    /// `normal`, its burst scaled by `strength` (0 to 1). False when no loaded effect declares the
+    /// channel and for a position or normal that is not finite.
+    bool write_channel(std::string_view channel, Vec3 position, Vec3 normal, float strength = 1.0f) {
+        if (!has_fx_channels()) {
+            return false;
+        }
+        const AckeeChannelEvent event{static_cast<std::uint32_t>(sizeof(AckeeChannelEvent)),
+                                      AckeeVec3{position.x, position.y, position.z},
+                                      AckeeVec3{normal.x, normal.y, normal.z}, strength};
+        return api().fx_channel_write(context().host, AckeeStr{channel.data(), channel.size()}, &event);
+    }
+    /// What the data channel `channel` has done since it was made; empty when no loaded effect
+    /// declares it.
+    [[nodiscard]] std::optional<ChannelStats> channel_stats(std::string_view channel) const {
+        if (!has_fx_channels()) {
+            return std::nullopt;
+        }
+        std::array<std::uint64_t, 5> out{};
+        if (!api().fx_channel_stats(context().host, AckeeStr{channel.data(), channel.size()}, out.data())) {
+            return std::nullopt;
+        }
+        return ChannelStats{out[ACKEE_CHANNEL_WRITTEN], out[ACKEE_CHANNEL_TAKEN], out[ACKEE_CHANNEL_CULLED],
+                            out[ACKEE_CHANNEL_OVER_BUDGET], out[ACKEE_CHANNEL_PARTICLES]};
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

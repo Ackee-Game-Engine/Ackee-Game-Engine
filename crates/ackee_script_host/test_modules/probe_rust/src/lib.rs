@@ -1117,6 +1117,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Sparker,
         Painter,
         Cartographer,
         Wader,
@@ -1188,6 +1189,7 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Sparker,
         Painter,
         Cartographer,
         Wader,
@@ -2618,6 +2620,61 @@ impl Painter {
 }
 
 impl Behaviour for Painter {}
+
+/// Every ABI 1.51 data channel call from gameplay code (Phases 76d and 76f): two impacts
+/// written to a channel, one to a channel no effect declares and one at a place that is not
+/// finite, and the channel's counts before and after the frame drains it. `CppSparker` in the
+/// C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Sparker {
+    #[property]
+    has: bool,
+    #[property]
+    written: bool,
+    #[property]
+    nowhere: bool,
+    #[property]
+    refused: bool,
+    #[property]
+    count_written: i64,
+    #[property]
+    count_taken: i64,
+    #[property]
+    count_culled: i64,
+    #[property]
+    count_over_budget: i64,
+    #[property]
+    count_particles: i64,
+    #[property]
+    no_stats: bool,
+}
+
+#[ackee::functions]
+impl Sparker {
+    #[function]
+    fn spark(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_fx_channels();
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        self.written = ctx.write_channel("impacts", Vec3::new(1.0, 0.0, 2.0), up, 1.0)
+            && ctx.write_channel("impacts", Vec3::new(500.0, 0.0, 0.0), up, 0.5);
+        self.nowhere = ctx.write_channel("nowhere", Vec3::ZERO, up, 1.0);
+        self.refused = !ctx.write_channel("impacts", Vec3::new(f32::NAN, 0.0, 0.0), up, 1.0);
+        self.read(ctx);
+    }
+
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>) {
+        let stats = ctx.channel_stats("impacts").unwrap_or_default();
+        self.count_written = stats.written as i64;
+        self.count_taken = stats.taken as i64;
+        self.count_culled = stats.culled as i64;
+        self.count_over_budget = stats.over_budget as i64;
+        self.count_particles = stats.particles as i64;
+        self.no_stats = ctx.channel_stats("nowhere").is_none();
+    }
+}
+
+impl Behaviour for Sparker {}
 
 // ----- end of the ABI 1.51 probes -----
 

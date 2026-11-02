@@ -84,6 +84,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Screener",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
+            "probe_rust.Sparker",
             "probe_rust.Stall",
             "probe_rust.Steward",
             "probe_rust.Storefront",
@@ -1307,6 +1308,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Screener",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
+            "probe_rust.Sparker",
             "probe_rust.Stall",
             "probe_rust.Steward",
             "probe_rust.Storefront",
@@ -2234,5 +2236,17 @@ fn entity_materials_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_entity_materials(&mut host, &mut world, "probe_rust.Painter");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: effects' data channels from Rust gameplay code. The C++ half is
+/// `cpp_fx_channels_from_gameplay_code`; both go through `common::check_fx_channels`.
+#[test]
+fn fx_channels_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_fx_channels(&mut host, &mut world, "probe_rust.Sparker");
     host.unload_all(&mut world);
 }

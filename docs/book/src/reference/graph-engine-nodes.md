@@ -283,6 +283,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.debug_sphere` | `center`: vec3, `radius`: f32, `color`: color, `on_top`: bool |  | `debug_line` |
 | `native.log` | `message`: string |  | `log` |
 
+## Effects
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.channel_stats` (pure) | `channel`: string | `found`: bool, `written`: u64, `taken`: u64, `culled`: u64, `over_budget`: u64, `particles`: u64 | `fx_channel_stats` |
+| `native.write_to_channel` | `channel`: string, `position`: vec3, `normal`: vec3, `strength`: f32 | `Result`: bool | `fx_channel_write` |
+
 ## Entities
 
 | Node | Inputs | Outputs | ABI calls |

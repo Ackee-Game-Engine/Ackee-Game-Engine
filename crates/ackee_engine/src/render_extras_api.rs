@@ -191,4 +191,26 @@ impl RenderExtrasApi for EngineRenderExtras {
     fn clear_material_parameters(&self, world: &mut World, entity: Entity) -> bool {
         crate::entity_materials::clear_parameters(world, entity)
     }
+
+    fn fx_channel_write(
+        &self,
+        world: &mut World,
+        channel: &str,
+        event: ackee_script_host::ChannelEventValues,
+    ) -> bool {
+        crate::effects::write_channel(
+            world,
+            channel,
+            ackee_fx::channels::ChannelEvent {
+                position: event.position,
+                normal: event.normal,
+                strength: event.strength,
+            },
+        )
+    }
+
+    fn fx_channel_stats(&self, world: &World, channel: &str) -> Option<[u64; 5]> {
+        crate::effects::channel_stats(world, channel)
+            .map(|s| [s.written, s.taken, s.culled, s.over_budget, s.particles])
+    }
 }

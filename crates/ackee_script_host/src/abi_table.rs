@@ -814,4 +814,8 @@ ackee_abi_core::abi_table! {
         parallel => crate::api_render_extras::material_entity_parameter_get;
     material_entity_parameters_clear(entity: AckeeEntity) -> AckeeStatus = ACKEE_ERROR;
         host => crate::api_render_extras::material_entity_parameters_clear;
+    fx_channel_write(channel: AbiStr, event: SizedIn<AckeeChannelEvent>) -> bool = false;
+        host => crate::api_render_extras::fx_channel_write;
+    fx_channel_stats(channel: AbiStr, out: OptArrayOut<u64, 5>) -> bool = false;
+        parallel => crate::api_render_extras::fx_channel_stats;
 }

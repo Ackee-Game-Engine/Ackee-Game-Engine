@@ -727,6 +727,15 @@ pub enum GridCellState {
     InWorld,
 }
 
+/// An event for an effect's data channel as [`RenderExtrasApi::fx_channel_write`] takes it
+/// (ABI 1.51): world metres, the way it faces, and how strong it is, 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChannelEventValues {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub strength: f32,
+}
+
 /// What the engine answers the ABI 1.44 calls with (Phase 63): crowds drawn from vertex
 /// animation textures and the game's post effects, whose systems live in `ackee_engine`.
 /// Installed as [`ActionApi`] is; without one, every call answers as for an entity that is not
@@ -804,6 +813,22 @@ pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
     /// Drops the entity's own material parameters; false for a dead entity.
     fn clear_material_parameters(&self, _world: &mut World, _entity: Entity) -> bool {
         false
+    }
+
+    // ----- ABI 1.51 (Phases 76d and 76f): effects' data channels. Defaults answer as for a
+    // game with no effect that declares the channel.
+    /// Writes an event (already checked: finite, its strength 0 to 1) to a data channel.
+    fn fx_channel_write(
+        &self,
+        _world: &mut World,
+        _channel: &str,
+        _event: ChannelEventValues,
+    ) -> bool {
+        false
+    }
+    /// A data channel's counts: written, taken, culled, over budget, particles.
+    fn fx_channel_stats(&self, _world: &World, _channel: &str) -> Option<[u64; 5]> {
+        None
     }
 }
 

@@ -81,6 +81,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppScreener",
             "probe_cpp20.CppShipper",
             "probe_cpp20.CppSkywatcher",
+            "probe_cpp20.CppSparker",
             "probe_cpp20.CppStall",
             "probe_cpp20.CppSteward",
             "probe_cpp20.CppStorefront",
@@ -139,6 +140,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppScreener",
             "probe_cpp23.CppShipper",
             "probe_cpp23.CppSkywatcher",
+            "probe_cpp23.CppSparker",
             "probe_cpp23.CppStall",
             "probe_cpp23.CppSteward",
             "probe_cpp23.CppStorefront",
@@ -1205,6 +1207,21 @@ fn cpp_entity_materials_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_entity_materials(&mut host, &mut world, &format!("{target}.CppPainter"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: effects' data channels from C++ gameplay code, through the same check the Rust
+/// probe runs (`fx_channels_from_gameplay_code`).
+#[test]
+fn cpp_fx_channels_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_fx_channels(&mut host, &mut world, &format!("{target}.CppSparker"));
         host.unload_all(&mut world);
     }
 }

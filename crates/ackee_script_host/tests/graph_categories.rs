@@ -992,3 +992,99 @@ fn entity_material_nodes_do_what_the_sdks_calls_do() {
     );
     common::check_entity_materials_wiped(&world, entity);
 }
+
+/// The ABI 1.51 data channel nodes against the world `common::check_fx_channels` gives the
+/// probes: the same writes, the same counts before and after the frame drains the channel, and
+/// the same burst.
+#[test]
+fn fx_channel_nodes_do_what_the_sdks_calls_do() {
+    let stats = [
+        ("count_written", "written"),
+        ("count_taken", "taken"),
+        ("count_culled", "culled"),
+        ("count_over_budget", "over_budget"),
+        ("count_particles", "particles"),
+    ];
+    let reads: Vec<Step<'_>> = stats
+        .iter()
+        .map(|(var, out)| Step::Read("native.channel_stats", r#""channel": "impacts""#, out, var))
+        .collect();
+    let mut steps = vec![
+        Step::CallKeep(
+            "native.write_to_channel",
+            r#""channel": "impacts", "position": [1.0, 0.0, 2.0], "normal": [0.0, 1.0, 0.0], "strength": 1.0"#,
+            "Result",
+            "written",
+        ),
+        Step::CallKeep(
+            "native.write_to_channel",
+            r#""channel": "impacts", "position": [500.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0], "strength": 0.5"#,
+            "Result",
+            "far",
+        ),
+        Step::CallKeep(
+            "native.write_to_channel",
+            r#""channel": "nowhere", "position": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0], "strength": 1.0"#,
+            "Result",
+            "nowhere",
+        ),
+        Step::Read(
+            "native.channel_stats",
+            r#""channel": "nowhere""#,
+            "found",
+            "no_stats",
+        ),
+    ];
+    let mut variables = vec![
+        ("written", "bool"),
+        ("far", "bool"),
+        ("nowhere", "bool"),
+        ("no_stats", "bool"),
+    ];
+    variables.extend(stats.iter().map(|(var, _)| (*var, "u64")));
+    let read_variables: Vec<(&str, &str)> = stats.iter().map(|(var, _)| (*var, "u64")).collect();
+    let reader = probe_graph(&read_variables, &reads);
+    steps.extend(reads);
+    let graph = probe_graph(&variables, &steps);
+    let (mut world, mut host) = setup("fx_channels", &[("Sparker", graph), ("Reader", reader)]);
+    let (entity, pool) = common::fx_channels_world(&mut host, &mut world);
+    let ty = "probes.Sparker";
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    let as_u64 = |value: PropertyValue| match value {
+        PropertyValue::I64(v) => PropertyValue::U64(v as u64),
+        other => other,
+    };
+    for (name, value) in common::fx_channels_written() {
+        match name {
+            "has" | "refused" => continue,
+            "no_stats" => {
+                assert_eq!(
+                    var(&host, &world, entity, ty, name),
+                    PropertyValue::Bool(false),
+                    "{name}"
+                )
+            }
+            _ => assert_eq!(
+                var(&host, &world, entity, ty, name),
+                as_u64(value),
+                "{name}"
+            ),
+        }
+    }
+    assert_eq!(
+        var(&host, &world, entity, ty, "far"),
+        PropertyValue::Bool(true)
+    );
+    common::drain_fx_channels(&mut world, pool);
+    let ty = "probes.Reader";
+    host.add_script(&mut world, entity, ty).unwrap();
+    probe(&mut host, &mut world, entity, ty);
+    for (name, value) in common::fx_channels_drained() {
+        assert_eq!(
+            var(&host, &world, entity, ty, name),
+            as_u64(value),
+            "{name}"
+        );
+    }
+}

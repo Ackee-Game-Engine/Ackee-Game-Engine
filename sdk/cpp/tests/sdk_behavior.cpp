@@ -2438,6 +2438,37 @@ AckeeStatus fake_material_entity_parameters_clear(void*, AckeeEntity) {
     return ACKEE_OK;
 }
 
+// ABI 1.51: effects' data channels.
+struct FxChannelsProbe : ackee::Component {
+    using ackee::Component::channel_stats;
+    using ackee::Component::has_fx_channels;
+    using ackee::Component::write_channel;
+};
+
+std::uint64_t g_channel_written = 0;
+float g_channel_strength = 0.0f;
+std::uint32_t g_channel_struct_size = 0;
+bool fake_fx_channel_write(void*, AckeeStr channel, const AckeeChannelEvent* event) {
+    if (std::string_view(channel.data, channel.length) != "impacts" || event == nullptr) {
+        return false;
+    }
+    g_channel_struct_size = event->struct_size;
+    g_channel_strength = event->strength;
+    ++g_channel_written;
+    return true;
+}
+bool fake_fx_channel_stats(void*, AckeeStr channel, std::uint64_t* out) {
+    if (std::string_view(channel.data, channel.length) != "impacts") {
+        return false;
+    }
+    out[ACKEE_CHANNEL_WRITTEN] = g_channel_written;
+    out[ACKEE_CHANNEL_TAKEN] = 1;
+    out[ACKEE_CHANNEL_CULLED] = 2;
+    out[ACKEE_CHANNEL_OVER_BUDGET] = 3;
+    out[ACKEE_CHANNEL_PARTICLES] = 12;
+    return true;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -3796,6 +3827,8 @@ const AckeeApi g_api{
     fake_material_entity_parameter_set,
     fake_material_entity_parameter_get,
     fake_material_entity_parameters_clear,
+    fake_fx_channel_write,
+    fake_fx_channel_stats,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -4790,6 +4823,33 @@ int main() {
                   !probe.material_parameter(me, "glow") && !probe.clear_material_parameters(me) &&
                   !g_entity_material_set,
               "an older host sets nothing on an entity");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: effects' data channels, here and on 1.50.
+    {
+        FxChannelsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_channel_written = 0;
+        check(probe.has_fx_channels() && probe.write_channel("impacts", {1.0f, 0.0f, 2.0f}, {0.0f, 1.0f, 0.0f}) &&
+                  g_channel_strength == 1.0f && g_channel_struct_size == sizeof(AckeeChannelEvent) &&
+                  probe.write_channel("impacts", {1.0f, 0.0f, 2.0f}, {0.0f, 1.0f, 0.0f}, 0.5f) &&
+                  g_channel_strength == 0.5f && !probe.write_channel("nowhere", {}, {0.0f, 1.0f, 0.0f}),
+              "events written, at full strength by default");
+        const auto stats = probe.channel_stats("impacts");
+        check(stats && stats->written == 2 && stats->taken == 1 && stats->culled == 2 && stats->over_budget == 3 &&
+                  stats->particles == 12 && !probe.channel_stats("nowhere"),
+              "what a channel did");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_FX_CHANNELS_MINOR - 1;
+        old_api.fx_channel_write = nullptr;
+        old_api.fx_channel_stats = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_fx_channels() && !probe.write_channel("impacts", {}, {0.0f, 1.0f, 0.0f}) &&
+                  !probe.channel_stats("impacts") && g_channel_written == 2,
+              "an older host has no channels");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

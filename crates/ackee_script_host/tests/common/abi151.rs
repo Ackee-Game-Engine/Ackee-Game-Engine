@@ -433,3 +433,89 @@ pub fn check_entity_materials(host: &mut ScriptHost, world: &mut World, type_nam
     );
     check_entity_materials_wiped(world, entity);
 }
+
+// ----- Effects' data channels (Phases 76d and 76f) ---------------------------------------------
+
+/// A world with one data channel, `impacts` (four particles an event, 200 events a second, 400
+/// particles, culled past 40 m from the camera, which is at the origin without one), pooled by
+/// its own emitter, and the engine's bridges on `host`. Returns the probe's entity and the pool.
+pub fn fx_channels_world(host: &mut ScriptHost, world: &mut World) -> (Entity, Entity) {
+    use ackee_engine::effects::DataChannelPools;
+    use ackee_engine::fx::channels::{ChannelDesc, DataChannel};
+    let emitter = ackee_render::ParticleEmitter::new(
+        ackee_scene::format::ParticlesDesc {
+            rate: 0.0,
+            max_particles: 4096,
+            lifetime: [0.5, 0.9],
+            ..Default::default()
+        },
+        None,
+        7,
+    );
+    let pool = world.spawn_bundle((Transform::default(), emitter));
+    let desc = ChannelDesc {
+        name: "impacts".into(),
+        particles_per_event: 4,
+        events_per_second: 200.0,
+        max_particles: 400,
+        cull_distance: 40.0,
+    };
+    world.insert_resource(DataChannelPools {
+        channels: vec![(pool, DataChannel::new(desc))],
+    });
+    ackee_engine::character_api::install(host);
+    (world.spawn_bundle((Transform::default(),)), pool)
+}
+
+/// What `spark` answers: two written, nothing drained yet.
+pub fn fx_channels_written() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, I64};
+    vec![
+        ("has", Bool(true)),
+        ("written", Bool(true)),
+        ("nowhere", Bool(false)),
+        ("refused", Bool(true)),
+        ("count_written", I64(2)),
+        ("count_taken", I64(0)),
+        ("count_culled", I64(0)),
+        ("count_over_budget", I64(0)),
+        ("count_particles", I64(0)),
+        ("no_stats", Bool(true)),
+    ]
+}
+
+/// What `read` answers once the frame has drained the channel: the near impact burst its four
+/// particles, the far one was culled.
+pub fn fx_channels_drained() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::I64;
+    vec![
+        ("count_written", I64(2)),
+        ("count_taken", I64(1)),
+        ("count_culled", I64(1)),
+        ("count_over_budget", I64(0)),
+        ("count_particles", I64(4)),
+    ]
+}
+
+/// Drains the channel as the engine does at the end of a frame, and checks the pool burst.
+pub fn drain_fx_channels(world: &mut World, pool: Entity) {
+    ackee_engine::effects::drain_channels(world, 1.0 / 60.0);
+    let emitter = world.get::<ackee_render::ParticleEmitter>(pool).unwrap();
+    assert_eq!(emitter.particles.len(), 4, "one burst of four");
+}
+
+/// `type_name`'s `spark` and `read` make every ABI 1.51 data channel call; both probes must
+/// report the same and burst the same particles.
+pub fn check_fx_channels(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let (entity, pool) = fx_channels_world(host, world);
+    host.add_script(world, entity, type_name).unwrap();
+    let want = fx_channels_written();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "spark", &names);
+    assert_answers(type_name, &got, &want);
+    drain_fx_channels(world, pool);
+    let want = fx_channels_drained();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, entity, type_name, "read", &names);
+    assert_answers(type_name, &got, &want);
+}

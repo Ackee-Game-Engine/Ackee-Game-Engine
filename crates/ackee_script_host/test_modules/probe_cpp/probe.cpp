@@ -934,6 +934,44 @@ public:
 };
 ACKEE_REGISTER(CppPainter);
 
+// Every ABI 1.51 data channel call, like `Sparker` in the Rust probe.
+class CppSparker : public ackee::Component {
+    ACKEE_COMPONENT(CppSparker)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, written) = false;
+    ACKEE_PROPERTY(bool, nowhere) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(std::int64_t, count_written) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_taken) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_culled) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_over_budget) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_particles) = 0;
+    ACKEE_PROPERTY(bool, no_stats) = false;
+
+    void spark() {
+        has = has_fx_channels();
+        const ackee::Vec3 up{0.0f, 1.0f, 0.0f};
+        written = write_channel("impacts", {1.0f, 0.0f, 2.0f}, up) && write_channel("impacts", {500.0f, 0.0f, 0.0f}, up, 0.5f);
+        nowhere = write_channel("nowhere", {}, up);
+        refused = !write_channel("impacts", {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, up);
+        read();
+    }
+
+    void read() {
+        const ackee::ChannelStats stats = channel_stats("impacts").value_or(ackee::ChannelStats{});
+        count_written = static_cast<std::int64_t>(stats.written);
+        count_taken = static_cast<std::int64_t>(stats.taken);
+        count_culled = static_cast<std::int64_t>(stats.culled);
+        count_over_budget = static_cast<std::int64_t>(stats.over_budget);
+        count_particles = static_cast<std::int64_t>(stats.particles);
+        no_stats = !channel_stats("nowhere").has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(spark), ACKEE_FUNCTION(read))
+};
+ACKEE_REGISTER(CppSparker);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

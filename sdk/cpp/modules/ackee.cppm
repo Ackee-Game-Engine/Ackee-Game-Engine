@@ -224,10 +224,11 @@ using ackee::Impostor;
 using ackee::InputBinding;
 using ackee::Wheel;
 
-// ABI 1.51: 2D skeleton events.
+// A 2D skeleton's events, the streaming grid's cells and a data channel's counts (ABI 1.51).
+using ackee::ChannelStats;
+using ackee::GridCell;
 using ackee::Skeleton2dEvent;
 using ackee::Skeleton2dEventKind;
-using ackee::GridCell;
 
 // Reflection v2.
 using ackee::Array;

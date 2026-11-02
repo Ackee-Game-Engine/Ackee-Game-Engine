@@ -297,6 +297,19 @@ pub const ACKEE_FAR_FIELD_MINOR: u32 = 51;
 /// [`AckeeApi::material_entity_parameter_set`], [`AckeeApi::material_entity_parameter_get`]
 /// and [`AckeeApi::material_entity_parameters_clear`] (Phase 74c).
 pub const ACKEE_ENTITY_MATERIALS_MINOR: u32 = 51;
+/// The first minor version with effects' data channels from gameplay,
+/// [`AckeeApi::fx_channel_write`] and [`AckeeApi::fx_channel_stats`] (Phases 76d and 76f).
+pub const ACKEE_FX_CHANNELS_MINOR: u32 = 51;
+/// [`AckeeApi::fx_channel_stats`]'s counts, by index: events written.
+pub const ACKEE_CHANNEL_WRITTEN: usize = 0;
+/// Events drained into the pool.
+pub const ACKEE_CHANNEL_TAKEN: usize = 1;
+/// Events dropped for their distance from the camera.
+pub const ACKEE_CHANNEL_CULLED: usize = 2;
+/// Events dropped for the channel's budget.
+pub const ACKEE_CHANNEL_OVER_BUDGET: usize = 3;
+/// Particles burst.
+pub const ACKEE_CHANNEL_PARTICLES: usize = 4;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -4505,6 +4518,38 @@ pub struct AckeeApi {
     /// frame. `ACKEE_ERROR` for a dead entity.
     pub material_entity_parameters_clear:
         unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
+
+    // Effects (Phases 76d and 76f, ADR 0121): gameplay writing to an effect's data channel,
+    // and what the channel did. `ACKEE_FX_CHANNELS_MINOR`.
+    /// Writes an event to the data channel `channel` (an impact, a footstep): it is drained
+    /// into the channel's pool at the end of the frame, culled by distance from the camera and
+    /// held to the channel's budget, each event a burst along its normal. In order; refused in
+    /// a parallel tick. False when no loaded effect declares the channel, for a null event or
+    /// a `struct_size` below 1.51's, and for a position or normal that is not finite.
+    pub fx_channel_write: unsafe extern "C" fn(
+        host: *mut c_void,
+        channel: AckeeStr,
+        event: *const AckeeChannelEvent,
+    ) -> bool,
+    /// What a data channel has done since it was made, into `out` (five counts, or null):
+    /// events written, taken, culled for distance and dropped for the budget, and particles
+    /// burst. False when no loaded effect declares the channel.
+    pub fx_channel_stats:
+        unsafe extern "C" fn(host: *mut c_void, channel: AckeeStr, out: *mut u64) -> bool,
+}
+
+/// An event for an effect's data channel (ABI 1.51, [`AckeeApi::fx_channel_write`]): a
+/// versioned struct, so set `struct_size` to `sizeof(AckeeChannelEvent)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeChannelEvent {
+    pub struct_size: u32,
+    /// World metres.
+    pub position: AckeeVec3,
+    /// The surface's normal, or the way the event faces: the burst points along it.
+    pub normal: AckeeVec3,
+    /// Scales the burst's particle count, 0 to 1.
+    pub strength: f32,
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5219,7 +5264,11 @@ const _: () = {
         std::mem::offset_of!(AckeeApi, material_entity_parameter_set)
             == ACKEE_API_1_50_SIZE + 12 * 8
     );
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 15 * 8);
+    // Effects: after the materials' three.
+    assert!(std::mem::offset_of!(AckeeApi, fx_channel_write) == ACKEE_API_1_50_SIZE + 15 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 17 * 8);
+    assert!(size_of::<AckeeChannelEvent>() == 32);
+    assert!(std::mem::offset_of!(AckeeChannelEvent, strength) == 28);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);

@@ -592,6 +592,7 @@ pub(crate) fn natives() -> &'static [Native] {
         ];
         natives.extend(crate::natives_context::natives());
         natives.extend(crate::natives_api::natives());
+        natives.extend(crate::natives_abi151::natives());
         natives
     })
 }

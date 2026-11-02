@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 50
+#define ACKEE_API_VERSION_MINOR 51
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -1112,6 +1112,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
 #define ACKEE_API_1_49_SIZE 3432
+
+// The size of [`AckeeApi`] as ABI 1.50 laid it out, which is where the 1.51 entries begin.
+#define ACKEE_API_1_50_SIZE 3456
 
 typedef int32_t AckeeStatus;
 

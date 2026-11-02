@@ -130,6 +130,15 @@ impl<'a, T> Out<'a, T> {
         })
     }
 
+    /// Somewhere in the host's own memory to write (ABI 1.51): a graph node or a test calls an
+    /// engine function with it as a module's call would, without a raw pointer.
+    pub fn to(value: &'a mut T) -> Self {
+        Self {
+            ptr: NonNull::from(value),
+            _borrow: PhantomData,
+        }
+    }
+
     /// Writes the value. The old value (often uninitialised memory) is not read or dropped.
     pub fn write(&self, value: T) {
         // SAFETY: `new`'s contract: a writable, aligned `T` for `'a`.
@@ -154,6 +163,11 @@ impl<'a, T> OptOut<'a, T> {
     pub unsafe fn new(ptr: *mut T) -> Self {
         // SAFETY: the caller's contract.
         Self(unsafe { Out::new(ptr) })
+    }
+
+    /// [`Out::to`] that may be nowhere, as a module's null pointer is.
+    pub fn to(value: Option<&'a mut T>) -> Self {
+        Self(value.map(Out::to))
     }
 
     /// Writes the value where there is somewhere to; says whether there was.
@@ -202,6 +216,14 @@ impl<'a, T: Copy> InOut<'a, T> {
         })
     }
 
+    /// [`Out::to`] for a value read and written.
+    pub fn to(value: &'a mut T) -> Self {
+        Self {
+            ptr: NonNull::from(value),
+            _borrow: PhantomData,
+        }
+    }
+
     /// The value now.
     pub fn get(&self) -> T {
         // SAFETY: `new`'s contract: a readable, initialised, aligned `T`.
@@ -241,6 +263,24 @@ impl<'a> TextOut<'a> {
         Self {
             ptr: NonNull::new(ptr.cast::<u8>()),
             capacity,
+            _borrow: PhantomData,
+        }
+    }
+
+    /// A buffer of the host's own (ABI 1.51), as [`Out::to`] is for one value.
+    pub fn to(buffer: &'a mut [u8]) -> Self {
+        Self {
+            capacity: buffer.len(),
+            ptr: Some(NonNull::from(buffer).cast::<u8>()),
+            _borrow: PhantomData,
+        }
+    }
+
+    /// No buffer: the call only says how long its text is.
+    pub fn none() -> Self {
+        Self {
+            ptr: None,
+            capacity: 0,
             _borrow: PhantomData,
         }
     }
@@ -297,6 +337,24 @@ impl<'a, T> SliceOut<'a, T> {
         Self {
             ptr: non_null(ptr),
             capacity,
+            _borrow: PhantomData,
+        }
+    }
+
+    /// An array of the host's own (ABI 1.51), as [`Out::to`] is for one value.
+    pub fn to(values: &'a mut [T]) -> Self {
+        Self {
+            capacity: values.len(),
+            ptr: Some(NonNull::from(values).cast::<T>()),
+            _borrow: PhantomData,
+        }
+    }
+
+    /// No array: the call only says how many values there are.
+    pub fn none() -> Self {
+        Self {
+            ptr: None,
+            capacity: 0,
             _borrow: PhantomData,
         }
     }
@@ -671,6 +729,16 @@ impl<'a, T: Versioned> SizedOut<'a, T> {
         })
     }
 
+    /// A struct of the host's own (ABI 1.51), written whole: the host is never older or newer
+    /// than itself.
+    pub fn to(value: &'a mut T) -> Self {
+        Self {
+            ptr: NonNull::from(value),
+            size: size_of::<T>(),
+            _borrow: PhantomData,
+        }
+    }
+
     /// The `struct_size` the module passed.
     pub fn caller_size(&self) -> usize {
         self.size
@@ -701,3 +769,8 @@ impl<T> fmt::Debug for SizedOut<'_, T> {
             .finish()
     }
 }
+
+// ----- ABI 1.51's versioned structs ------------------------------------------------------------
+//
+// Each struct of `ackee_script_api` that begins with `struct_size` (ABI 1.51 on) is `Versioned`
+// here, where the trait is, with its first version's size: the size it had in ABI 1.51.

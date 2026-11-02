@@ -78,6 +78,7 @@ pub use natives_api::shift_latent_moves;
 pub fn graph_coverage() -> Vec<Coverage> {
     natives::coverage()
 }
+mod natives_abi151;
 mod natives_api;
 mod natives_context;
 mod slot;

@@ -39,6 +39,26 @@
     reason = "the Rust side of the C ABI a module exports and calls"
 )]
 
+/// Calls the host's [`AckeeApi`](ackee_script_api::AckeeApi) entry `$call` with the
+/// context's host pointer before `$arg`s: how every ABI 1.51 method reaches the engine, so the
+/// SDK's 1.51 calls add no `unsafe` block of their own (ADR 0125).
+///
+/// The caller has checked the host's `abi_minor`, so the entry is there. Every argument is a
+/// plain value, null, or a pointer made from a live reference or slice beside the length passed
+/// with it (`text.as_ptr().cast(), text.len()`): the host then reads and writes only memory the
+/// module holds for the call, as the ABI's contract for each entry says.
+macro_rules! host_call {
+    ($ctx:expr, $call:ident $(, $arg:expr)* $(,)?) => {{
+        let (call, host) = {
+            let ctx: &$crate::Context<'_> = &$ctx;
+            (ctx.api().$call, ctx.raw.host)
+        };
+        // SAFETY: the host's entry, called with the host pointer the engine passed to this
+        // callback and arguments that are plain values or the module's own live memory (above).
+        unsafe { call(host $(, $arg)*) }
+    }};
+}
+
 mod action;
 mod agents;
 mod audio;

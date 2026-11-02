@@ -15,3 +15,8 @@
 # crate = "crates/ackee_render"
 # extra = 2
 # reason = "the raw acceleration-structure handle for RTX Mega Geometry (ADR 0063)"
+
+[[allow]]
+crate = "crates/ackee_script_host/test_modules/probe_abi_1_50"
+extra = 2
+reason = "the frozen ABI 1.50 probe (ADR 0125): a module written by hand against the raw table, as every frozen probe is, to prove a 1.50 module still loads"

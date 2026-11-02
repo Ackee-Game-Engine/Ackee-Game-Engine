@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 50;
+pub const ACKEE_API_VERSION_MINOR: u32 = 51;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -4368,6 +4368,9 @@ pub struct AckeeApi {
     pub store_open: unsafe extern "C" fn(host: *mut c_void, app_id: u32, add_to_cart: bool) -> bool,
     /// A DLC that finished installing since the last call, one at a time; 0 for none.
     pub dlc_take_installed: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    // ----- ABI 1.51 -------------------------------------------------------------------------
+    // The calls Phases 68g-91 recorded while the ABI was held at 1.50 (ADR 0125), grouped by
+    // area. Each area has an `ACKEE_*_MINOR` of 51 for modules to check.
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5066,7 +5069,10 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, net_set_host_migration) == ACKEE_API_1_48_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_48_SIZE + 20 * 8);
     assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_49_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_49_SIZE + 3 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_take_installed) == ACKEE_API_1_49_SIZE + 2 * 8);
+    assert!(ACKEE_API_1_50_SIZE == ACKEE_API_1_49_SIZE + 3 * 8);
+    // ABI 1.51's entries begin where 1.50's end; its size grows by 8 bytes per call.
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);
@@ -5224,6 +5230,10 @@ pub const ACKEE_API_1_48_SIZE: usize = 3272;
 /// The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_49_SIZE: usize = 3432;
+
+/// The size of [`AckeeApi`] as ABI 1.50 laid it out, which is where the 1.51 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_50_SIZE: usize = 3456;
 
 #[cfg(test)]
 mod tests {

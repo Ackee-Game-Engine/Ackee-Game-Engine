@@ -1120,6 +1120,10 @@ ackee::module!(
         Referee,
         MixDesk,
         Rambler,
+        Choreographer,
+        Groundskeeper,
+        Quartermaster,
+        Bolt,
         Broadcaster,
         Operator,
         Ranker,
@@ -1199,6 +1203,10 @@ ackee::module!(
         Referee,
         MixDesk,
         Rambler,
+        Choreographer,
+        Groundskeeper,
+        Quartermaster,
+        Bolt,
         Broadcaster,
         Operator,
         Ranker,
@@ -3737,6 +3745,280 @@ impl Rambler {
 }
 
 impl Behaviour for Rambler {}
+
+/// Every ABI 1.51 animators' call from gameplay code (Phase 80): the swing's curve and open
+/// windows, a layer linked and unlinked, a warp set and cleared, the clips the hero can play,
+/// and the motion-matching choice of another character (asked once to start the record, then
+/// again a tick later). `CppChoreographer` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Choreographer {
+    #[property]
+    hero: Entity,
+    #[property]
+    matcher: Entity,
+    #[property]
+    rock: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    glow: f32,
+    #[property]
+    no_curve: bool,
+    #[property]
+    rock_no_curve: bool,
+    #[property]
+    trail_open: bool,
+    #[property]
+    hit_open: bool,
+    #[property]
+    linked: bool,
+    #[property]
+    link_refused: bool,
+    #[property]
+    unlinked: bool,
+    #[property]
+    unlink_refused: bool,
+    #[property]
+    warped: bool,
+    #[property]
+    warp_refused: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    clear_refused: bool,
+    #[property]
+    has_swing: bool,
+    #[property]
+    no_fly: bool,
+    #[property]
+    rock_no_clip: bool,
+    #[property]
+    first_match: bool,
+    #[property]
+    matched: bool,
+    #[property]
+    match_clip: AString,
+    #[property]
+    match_time: f32,
+    #[property]
+    match_cost: f32,
+    #[property]
+    match_searched: bool,
+    #[property]
+    match_switched: bool,
+    #[property]
+    hero_no_match: bool,
+}
+
+#[ackee::functions]
+impl Choreographer {
+    #[function]
+    fn observe(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_animators();
+        self.glow = ctx.animation_curve(self.hero, "Glow").unwrap_or(-1.0);
+        self.no_curve = ctx.animation_curve(self.hero, "Nothing").is_none();
+        self.rock_no_curve = ctx.animation_curve(self.rock, "Glow").is_none();
+        self.trail_open = ctx.animation_notify_active(self.hero, "Trail");
+        self.hit_open = ctx.animation_notify_active(self.hero, "Hit");
+        self.linked = ctx.link_animation_layer(self.hero, "Guarded");
+        self.link_refused = !ctx.link_animation_layer(self.hero, "NoSuchLayer");
+        self.unlinked = ctx.unlink_animation_layer(self.hero, "Guarded");
+        self.unlink_refused = !ctx.unlink_animation_layer(self.hero, "Guarded");
+        self.warped = ctx.set_warp_target(self.hero, "Vault", Vec3::new(1.0, 0.0, -3.0), 0.75);
+        self.warp_refused =
+            !ctx.set_warp_target(self.hero, "Vault", Vec3::new(f32::NAN, 0.0, 0.0), 1.0)
+                && !ctx.set_warp_target(self.hero, "Ledge", Vec3::ZERO, 0.0)
+                && !ctx.set_warp_target(self.rock, "Vault", Vec3::ZERO, 1.0);
+        self.cleared = ctx.clear_warp(self.hero, "Vault");
+        self.clear_refused = !ctx.clear_warp(self.hero, "Vault");
+        self.has_swing = ctx.has_clip(self.hero, "Swing");
+        self.no_fly = !ctx.has_clip(self.hero, "Fly");
+        self.rock_no_clip = !ctx.has_clip(self.rock, "Swing");
+        self.first_match = ctx.motion_match_state(self.matcher).is_some();
+    }
+
+    #[function]
+    fn read_match(&mut self, ctx: &mut Context<'_>) {
+        if let Some(choice) = ctx.motion_match_state(self.matcher) {
+            self.matched = true;
+            self.match_clip = AString::from(choice.clip);
+            self.match_time = choice.time;
+            self.match_cost = choice.cost;
+            self.match_searched = choice.searched;
+            self.match_switched = choice.switched;
+        }
+        self.hero_no_match = ctx.motion_match_state(self.hero).is_none();
+    }
+}
+
+impl Behaviour for Choreographer {}
+
+/// Every ABI 1.51 procedural call from gameplay code (Phases 79c, 79d): two cells asked of a
+/// runtime volume, then (after the engine made them) the cells and their hashes, the instances
+/// near a point, the nearest one's key, that instance removed for good, and the volume handed
+/// back to the streaming sources; each asked of an entity that is not a volume too.
+/// `CppGroundskeeper` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Groundskeeper {
+    #[property]
+    meadow: Entity,
+    #[property]
+    walker: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    asked: bool,
+    #[property]
+    ask_refused: bool,
+    #[property]
+    cells: u32,
+    #[property]
+    first_x: i32,
+    #[property]
+    last_x: i32,
+    #[property]
+    first_hash: u64,
+    #[property]
+    last_hash: u64,
+    #[property]
+    no_cells: bool,
+    #[property]
+    near: u32,
+    #[property]
+    nearest: Entity,
+    #[property]
+    farthest: Entity,
+    #[property]
+    key: u64,
+    #[property]
+    no_key: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    remove_refused: bool,
+    #[property]
+    followed: bool,
+    #[property]
+    follow_refused: bool,
+}
+
+#[ackee::functions]
+impl Groundskeeper {
+    #[function]
+    fn ask(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_procedural();
+        self.asked = ctx.request_procedural_cells(self.meadow, &[(0, 0), (1, 0)]);
+        self.ask_refused = !ctx.request_procedural_cells(self.walker, &[(0, 0)]);
+    }
+
+    #[function]
+    fn look(&mut self, ctx: &mut Context<'_>) {
+        let cells = ctx.procedural_cells(self.meadow);
+        self.cells = cells.len() as u32;
+        if let (Some(first), Some(last)) = (cells.first(), cells.last()) {
+            self.first_x = first.cell.0;
+            self.last_x = last.cell.0;
+            self.first_hash = first.hash;
+            self.last_hash = last.hash;
+        }
+        self.no_cells = ctx.procedural_cells(self.walker).is_empty();
+        let near = ctx.procedural_near(self.meadow, Vec3::new(8.0, 0.0, 8.0), 6.0);
+        self.near = near.len() as u32;
+        self.nearest = near.first().copied().unwrap_or_default();
+        self.farthest = near.last().copied().unwrap_or_default();
+        self.key = ctx.procedural_key(self.nearest).unwrap_or(0);
+        self.no_key = ctx.procedural_key(self.walker).is_none();
+        self.removed = ctx.procedural_remove(self.meadow, self.key);
+        self.remove_refused = !ctx.procedural_remove(self.meadow, 0)
+            && !ctx.procedural_remove(self.walker, self.key)
+            && ctx
+                .procedural_near(self.walker, Vec3::ZERO, 100.0)
+                .is_empty();
+        self.followed = ctx.follow_streaming_sources(self.meadow);
+        self.follow_refused = !ctx.follow_streaming_sources(self.walker);
+    }
+}
+
+impl Behaviour for Groundskeeper {}
+
+/// A spawned prefab's component for `Quartermaster` (ABI 1.51's `prefab_spawn_with`): what it
+/// held when it began to play.
+#[derive(Component, Debug, Default)]
+pub struct Bolt {
+    #[property]
+    dir_x: f32,
+    #[property]
+    owner: AString,
+    #[property]
+    hp: i32,
+    #[property]
+    seen_dir_x: f32,
+    #[property]
+    seen_owner: AString,
+    #[property]
+    seen_hp: i32,
+}
+
+impl Behaviour for Bolt {
+    fn on_begin_play(&mut self, _ctx: &mut Context<'_>) {
+        self.seen_dir_x = self.dir_x;
+        self.seen_owner = self.owner.clone();
+        self.seen_hp = self.hp;
+    }
+}
+
+/// ABI 1.51's `prefab_spawn_with` from gameplay code (Phase 91): a bolt spawned with its
+/// direction, owner and hit points set before it begins to play, and three spawns refused (a
+/// type, a field, a value of the wrong type). `CppQuartermaster` in the C++ probe does exactly the
+/// same, with its own bolt type (`bolt_type`).
+#[derive(Component, Debug, Default)]
+pub struct Quartermaster {
+    #[property]
+    bolt_type: AString,
+    #[property]
+    has: bool,
+    #[property]
+    spawned: Entity,
+    #[property]
+    no_type: bool,
+    #[property]
+    no_field: bool,
+    #[property]
+    wrong_value: bool,
+}
+
+#[ackee::functions]
+impl Quartermaster {
+    #[function]
+    fn spawn(&mut self, ctx: &mut Context<'_>) {
+        let bolt: &str = &self.bolt_type;
+        let at = Transform::from_xyz(3.0, 0.0, 0.0);
+        self.has = ctx.has_spawn_with();
+        self.spawned = ctx.spawn_prefab_with(
+            "prefabs/bolt.ron",
+            &at,
+            &[
+                (bolt, "dir_x", Value::F32(0.5)),
+                (bolt, "owner", Value::String("ranger")),
+                (bolt, "hp", Value::I32(3)),
+            ],
+        );
+        let none = Entity::default();
+        self.no_type = ctx.spawn_prefab_with(
+            "prefabs/bolt.ron",
+            &at,
+            &[("NoSuchType", "hp", Value::I32(1))],
+        ) == none;
+        self.no_field =
+            ctx.spawn_prefab_with("prefabs/bolt.ron", &at, &[(bolt, "speed", Value::F32(1.0))])
+                == none;
+        self.wrong_value =
+            ctx.spawn_prefab_with("prefabs/bolt.ron", &at, &[(bolt, "hp", Value::F32(1.0))])
+                == none;
+    }
+}
+
+impl Behaviour for Quartermaster {}
 
 // ----- end of the ABI 1.51 probes -----
 

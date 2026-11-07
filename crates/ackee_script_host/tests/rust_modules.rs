@@ -37,8 +37,10 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Actor",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Bolt",
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
+            "probe_rust.Choreographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
@@ -53,6 +55,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Forager",
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
+            "probe_rust.Groundskeeper",
             "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Layouts",
@@ -78,6 +81,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Quartermaster",
             "probe_rust.Rambler",
             "probe_rust.Ranker",
             "probe_rust.Reacher",
@@ -1269,8 +1273,10 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Bolt",
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
+            "probe_rust.Choreographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
@@ -1284,6 +1290,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Forager",
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
+            "probe_rust.Groundskeeper",
             "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Layouts",
@@ -1309,6 +1316,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Quartermaster",
             "probe_rust.Rambler",
             "probe_rust.Ranker",
             "probe_rust.Reacher",
@@ -2360,5 +2368,40 @@ fn splines_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_splines(&mut host, &mut world, "probe_rust.Rambler");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn animators_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_animators(&mut host, &mut world, "probe_rust.Choreographer");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn procedural_volumes_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_procedural(&mut host, &mut world, "probe_rust.Groundskeeper");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn a_prefab_spawned_with_values_has_them_when_it_begins_to_play() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_spawn_with(
+        &mut host,
+        &mut world,
+        "probe_rust.Quartermaster",
+        "probe_rust.Bolt",
+    );
     host.unload_all(&mut world);
 }

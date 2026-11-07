@@ -2808,3 +2808,579 @@ fn spline_nodes_do_what_the_sdks_calls_do() {
         assert_eq!(got, want, "{name}");
     }
 }
+
+// ----- ABI 1.51: animators, procedural volumes, spawning with values ----------------------------
+
+/// A node step reading or calling `key` on the variable `on`'s entity, with constant pins.
+fn on_entity<'a>(
+    key: &'a str,
+    pins: &'a str,
+    on: &'a [(&'a str, &'a str)],
+    keep: &'a [(&'a str, &'a str)],
+    exec: bool,
+) -> Step<'a> {
+    Step::Node {
+        key,
+        pins,
+        with: on,
+        keep,
+        exec,
+    }
+}
+
+#[test]
+fn animator_nodes_do_what_the_sdks_calls_do() {
+    const HERO: &[(&str, &str)] = &[("entity", "hero")];
+    const ROCK: &[(&str, &str)] = &[("entity", "rock")];
+    const MATCHER: &[(&str, &str)] = &[("entity", "matcher")];
+    let observe = [
+        on_entity(
+            "native.animation_curve",
+            r#""name": "Glow""#,
+            HERO,
+            &[("value", "glow")],
+            false,
+        ),
+        on_entity(
+            "native.animation_curve",
+            r#""name": "Nothing""#,
+            HERO,
+            &[("found", "curve_nothing")],
+            false,
+        ),
+        on_entity(
+            "native.animation_curve",
+            r#""name": "Glow""#,
+            ROCK,
+            &[("found", "curve_rock")],
+            false,
+        ),
+        on_entity(
+            "native.notify_state_active",
+            r#""state": "Trail""#,
+            HERO,
+            &[("Result", "trail_open")],
+            false,
+        ),
+        on_entity(
+            "native.notify_state_active",
+            r#""state": "Hit""#,
+            HERO,
+            &[("Result", "hit_open")],
+            false,
+        ),
+        on_entity(
+            "native.link_animation_layer",
+            r#""layer": "Guarded""#,
+            HERO,
+            &[("Result", "linked")],
+            true,
+        ),
+        on_entity(
+            "native.link_animation_layer",
+            r#""layer": "NoSuchLayer""#,
+            HERO,
+            &[("Result", "link_bad")],
+            true,
+        ),
+        on_entity(
+            "native.unlink_animation_layer",
+            r#""layer": "Guarded""#,
+            HERO,
+            &[("Result", "unlinked")],
+            true,
+        ),
+        on_entity(
+            "native.unlink_animation_layer",
+            r#""layer": "Guarded""#,
+            HERO,
+            &[("Result", "unlink_again")],
+            true,
+        ),
+        on_entity(
+            "native.set_warp_target",
+            r#""name": "Vault", "position": [1.0, 0.0, -3.0], "seconds": 0.75"#,
+            HERO,
+            &[("Result", "warped")],
+            true,
+        ),
+        on_entity(
+            "native.set_warp_target",
+            r#""name": "Ledge", "position": [0.0, 0.0, 0.0], "seconds": 0.0"#,
+            HERO,
+            &[("Result", "warp_zero")],
+            true,
+        ),
+        on_entity(
+            "native.set_warp_target",
+            r#""name": "Vault", "position": [0.0, 0.0, 0.0], "seconds": 1.0"#,
+            ROCK,
+            &[("Result", "warp_rock")],
+            true,
+        ),
+        on_entity(
+            "native.clear_warp",
+            r#""name": "Vault""#,
+            HERO,
+            &[("Result", "cleared")],
+            true,
+        ),
+        on_entity(
+            "native.clear_warp",
+            r#""name": "Vault""#,
+            HERO,
+            &[("Result", "clear_again")],
+            true,
+        ),
+        on_entity(
+            "native.has_clip",
+            r#""clip": "Swing""#,
+            HERO,
+            &[("Result", "has_swing")],
+            false,
+        ),
+        on_entity(
+            "native.has_clip",
+            r#""clip": "Fly""#,
+            HERO,
+            &[("Result", "has_fly")],
+            false,
+        ),
+        on_entity(
+            "native.has_clip",
+            r#""clip": "Swing""#,
+            ROCK,
+            &[("Result", "rock_clip")],
+            false,
+        ),
+        on_entity(
+            "native.motion_match_state",
+            "",
+            MATCHER,
+            &[("found", "first_match")],
+            false,
+        ),
+    ];
+    let read = [
+        on_entity(
+            "native.motion_match_state",
+            "",
+            MATCHER,
+            &[
+                ("found", "matched"),
+                ("clip", "match_clip"),
+                ("time", "match_time"),
+                ("cost", "match_cost"),
+                ("searched", "match_searched"),
+                ("switched", "match_switched"),
+            ],
+            false,
+        ),
+        on_entity(
+            "native.motion_match_state",
+            "",
+            HERO,
+            &[("found", "hero_match")],
+            false,
+        ),
+    ];
+    let entities = [
+        ("hero", "entity"),
+        ("matcher", "entity"),
+        ("rock", "entity"),
+    ];
+    let mut observed: Vec<(&str, &str)> = entities.to_vec();
+    observed.extend([
+        ("glow", "f32"),
+        ("curve_nothing", "bool"),
+        ("curve_rock", "bool"),
+        ("trail_open", "bool"),
+        ("hit_open", "bool"),
+        ("linked", "bool"),
+        ("link_bad", "bool"),
+        ("unlinked", "bool"),
+        ("unlink_again", "bool"),
+        ("warped", "bool"),
+        ("warp_zero", "bool"),
+        ("warp_rock", "bool"),
+        ("cleared", "bool"),
+        ("clear_again", "bool"),
+        ("has_swing", "bool"),
+        ("has_fly", "bool"),
+        ("rock_clip", "bool"),
+        ("first_match", "bool"),
+    ]);
+    let mut matched: Vec<(&str, &str)> = entities.to_vec();
+    matched.extend([
+        ("matched", "bool"),
+        ("match_clip", "string"),
+        ("match_time", "f32"),
+        ("match_cost", "f32"),
+        ("match_searched", "bool"),
+        ("match_switched", "bool"),
+        ("hero_match", "bool"),
+    ]);
+    let (mut world, mut host) = setup(
+        "animators",
+        &[
+            ("Choreographer", probe_graph(&observed, &observe)),
+            ("MatchReader", probe_graph(&matched, &read)),
+        ],
+    );
+    let (hero, matcher, rock) = common::animators_world(&mut host, &mut world);
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    for ty in ["probes.Choreographer", "probes.MatchReader"] {
+        host.add_script(&mut world, me, ty).unwrap();
+        for (name, entity) in [("hero", hero), ("matcher", matcher), ("rock", rock)] {
+            host.set_property(
+                &mut world,
+                me,
+                ty,
+                name,
+                PropertyValue::Entity(entity.to_bits()),
+            )
+            .unwrap();
+        }
+    }
+    let ty = "probes.Choreographer";
+    let want = common::observe_answers(&world, hero);
+    probe(&mut host, &mut world, me, ty);
+    for (name, want) in want {
+        let (var_name, flip) = match name {
+            "has" | "warp_refused" => continue,
+            "no_curve" => ("curve_nothing", true),
+            "rock_no_curve" => ("curve_rock", true),
+            "link_refused" => ("link_bad", true),
+            "unlink_refused" => ("unlink_again", true),
+            "clear_refused" => ("clear_again", true),
+            "no_fly" => ("has_fly", true),
+            "rock_no_clip" => ("rock_clip", true),
+            other => (other, false),
+        };
+        let mut got = var(&host, &world, me, ty, var_name);
+        if flip && let PropertyValue::Bool(b) = got {
+            got = PropertyValue::Bool(!b);
+        }
+        assert_eq!(got, want, "{name}");
+    }
+    for refused in ["warp_zero", "warp_rock"] {
+        assert_eq!(
+            var(&host, &world, me, ty, refused),
+            PropertyValue::Bool(false),
+            "{refused}"
+        );
+    }
+    ackee_engine::animation_graph::update_animation_graphs(&mut world);
+    let ty = "probes.MatchReader";
+    let want = common::match_answers(&world, matcher);
+    probe(&mut host, &mut world, me, ty);
+    for (name, want) in want {
+        let got = match name {
+            "hero_no_match" => PropertyValue::Bool(
+                var(&host, &world, me, ty, "hero_match") == PropertyValue::Bool(false),
+            ),
+            _ => var(&host, &world, me, ty, name),
+        };
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn procedural_nodes_do_what_the_sdks_calls_do() {
+    use PropertyValue::{Array, Bool, I32, U64};
+    const MEADOW: &[(&str, &str)] = &[("entity", "meadow")];
+    const WALKER: &[(&str, &str)] = &[("entity", "walker")];
+    let ask = [
+        Step::Node {
+            key: "native.request_procedural_cells",
+            pins: "",
+            with: &[("entity", "meadow"), ("xs", "xs"), ("zs", "zs")],
+            keep: &[("Result", "asked")],
+            exec: true,
+        },
+        Step::Node {
+            key: "native.request_procedural_cells",
+            pins: "",
+            with: &[("entity", "walker"), ("xs", "xs"), ("zs", "zs")],
+            keep: &[("Result", "walker_asked")],
+            exec: true,
+        },
+    ];
+    let look = [
+        on_entity(
+            "native.procedural_cells",
+            "",
+            MEADOW,
+            &[("xs", "cell_xs"), ("zs", "cell_zs"), ("hashes", "hashes")],
+            false,
+        ),
+        on_entity(
+            "native.procedural_cells",
+            "",
+            WALKER,
+            &[("xs", "walker_cells")],
+            false,
+        ),
+        on_entity(
+            "native.procedural_instances_near",
+            r#""center": [8.0, 0.0, 8.0], "radius": 6.0"#,
+            MEADOW,
+            &[("Result", "near")],
+            false,
+        ),
+        on_entity(
+            "native.procedural_point_key",
+            "",
+            &[("entity", "nearest")],
+            &[("Result", "key")],
+            false,
+        ),
+        on_entity(
+            "native.procedural_point_key",
+            "",
+            WALKER,
+            &[("Result", "walker_key")],
+            false,
+        ),
+        Step::Node {
+            key: "native.remove_procedural_instance",
+            pins: "",
+            with: &[("entity", "meadow"), ("key", "key")],
+            keep: &[("Result", "removed")],
+            exec: true,
+        },
+        Step::Node {
+            key: "native.remove_procedural_instance",
+            pins: "",
+            with: &[("entity", "walker"), ("key", "key")],
+            keep: &[("Result", "walker_removed")],
+            exec: true,
+        },
+        on_entity(
+            "native.follow_streaming_sources",
+            "",
+            MEADOW,
+            &[("Result", "followed")],
+            true,
+        ),
+        on_entity(
+            "native.follow_streaming_sources",
+            "",
+            WALKER,
+            &[("Result", "walker_followed")],
+            true,
+        ),
+    ];
+    let entities = [
+        ("meadow", "entity"),
+        ("walker", "entity"),
+        ("nearest", "entity"),
+    ];
+    let mut asking: Vec<(&str, &str)> = entities.to_vec();
+    asking.extend([
+        ("xs", "array<i32>"),
+        ("zs", "array<i32>"),
+        ("asked", "bool"),
+        ("walker_asked", "bool"),
+    ]);
+    let mut looking: Vec<(&str, &str)> = entities.to_vec();
+    looking.extend([
+        ("cell_xs", "array<i32>"),
+        ("cell_zs", "array<i32>"),
+        ("hashes", "array<u64>"),
+        ("walker_cells", "array<i32>"),
+        ("near", "array<entity>"),
+        ("key", "u64"),
+        ("walker_key", "u64"),
+        ("removed", "bool"),
+        ("walker_removed", "bool"),
+        ("followed", "bool"),
+        ("walker_followed", "bool"),
+    ]);
+    let (mut world, mut host) = setup(
+        "procedural",
+        &[
+            ("Asker", probe_graph(&asking, &ask)),
+            ("Looker", probe_graph(&looking, &look)),
+        ],
+    );
+    let (meadow, walker) = common::procedural_world(&mut host, &mut world);
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    for ty in ["probes.Asker", "probes.Looker"] {
+        host.add_script(&mut world, me, ty).unwrap();
+        for (name, entity) in [("meadow", meadow), ("walker", walker)] {
+            host.set_property(
+                &mut world,
+                me,
+                ty,
+                name,
+                PropertyValue::Entity(entity.to_bits()),
+            )
+            .unwrap();
+        }
+    }
+    let ty = "probes.Asker";
+    host.set_property(&mut world, me, ty, "xs", Array(vec![I32(0), I32(1)]))
+        .unwrap();
+    host.set_property(&mut world, me, ty, "zs", Array(vec![I32(0), I32(0)]))
+        .unwrap();
+    probe(&mut host, &mut world, me, ty);
+    assert_eq!(var(&host, &world, me, ty, "asked"), Bool(true));
+    assert_eq!(var(&host, &world, me, ty, "walker_asked"), Bool(false));
+    ackee_engine::procedural::update_procedural(&mut world);
+    let want = common::look_answers(&world, meadow);
+    let get = |name: &str| want.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+    let ty = "probes.Looker";
+    host.set_property(&mut world, me, ty, "nearest", get("nearest"))
+        .unwrap();
+    probe(&mut host, &mut world, me, ty);
+    assert_eq!(
+        var(&host, &world, me, ty, "cell_xs"),
+        Array(vec![I32(0), I32(1)])
+    );
+    assert_eq!(
+        var(&host, &world, me, ty, "cell_zs"),
+        Array(vec![I32(0), I32(0)])
+    );
+    assert_eq!(
+        var(&host, &world, me, ty, "hashes"),
+        Array(vec![get("first_hash"), get("last_hash")])
+    );
+    assert_eq!(var(&host, &world, me, ty, "walker_cells"), Array(vec![]));
+    let PropertyValue::Array(near) = var(&host, &world, me, ty, "near") else {
+        panic!()
+    };
+    assert_eq!(PropertyValue::U32(near.len() as u32), get("near"));
+    assert_eq!(near.first(), Some(&get("nearest")));
+    assert_eq!(near.last(), Some(&get("farthest")));
+    assert_eq!(var(&host, &world, me, ty, "key"), get("key"));
+    assert_eq!(var(&host, &world, me, ty, "walker_key"), U64(0));
+    for (name, want) in [
+        ("removed", true),
+        ("walker_removed", false),
+        ("followed", true),
+        ("walker_followed", false),
+    ] {
+        assert_eq!(var(&host, &world, me, ty, name), Bool(want), "{name}");
+    }
+    let PropertyValue::Entity(nearest) = get("nearest") else {
+        panic!()
+    };
+    assert!(
+        !world.is_alive(ackee_ecs::Entity::from_bits(nearest)),
+        "despawned"
+    );
+}
+
+#[test]
+fn the_spawn_prefab_with_node_does_what_the_sdks_call_does() {
+    use PropertyValue::{Array, F32, I32, String as S};
+    let steps = [
+        Step::Node {
+            key: "native.spawn_prefab_with",
+            pins: r#""path": "prefabs/bolt.ron", "position": [3.0, 0.0, 0.0]"#,
+            with: &[
+                ("components", "components"),
+                ("fields", "fields"),
+                ("values", "values"),
+            ],
+            keep: &[("Result", "spawned")],
+            exec: true,
+        },
+        Step::Node {
+            key: "native.spawn_prefab_with",
+            pins: r#""path": "prefabs/bolt.ron", "position": [3.0, 0.0, 0.0]"#,
+            with: &[
+                ("components", "components"),
+                ("fields", "fields"),
+                ("values", "wrong"),
+            ],
+            keep: &[("Result", "refused")],
+            exec: true,
+        },
+    ];
+    let variables = [
+        ("components", "array<string>"),
+        ("fields", "array<string>"),
+        ("values", "array<string>"),
+        ("wrong", "array<string>"),
+        ("spawned", "entity"),
+        ("refused", "entity"),
+    ];
+    let (mut world, mut host) = setup(
+        "spawn_with",
+        &[("Spawner", probe_graph(&variables, &steps))],
+    );
+    let bolt = "probe_rust.Bolt";
+    common::spawn_with_world(&mut host, &mut world, bolt);
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    let ty = "probes.Spawner";
+    host.add_script(&mut world, me, ty).unwrap();
+    let texts = |items: &[&str]| Array(items.iter().map(|t| S((*t).to_owned())).collect());
+    for (name, value) in [
+        ("components", texts(&[bolt, bolt, bolt])),
+        ("fields", texts(&["dir_x", "owner", "hp"])),
+        ("values", texts(&["0.5", "ranger", "3"])),
+        ("wrong", texts(&["0.5", "ranger", "three"])),
+    ] {
+        host.set_property(&mut world, me, ty, name, value).unwrap();
+    }
+    probe(&mut host, &mut world, me, ty);
+    assert_eq!(
+        var(&host, &world, me, ty, "refused"),
+        PropertyValue::Entity(0)
+    );
+    let PropertyValue::Entity(spawned) = var(&host, &world, me, ty, "spawned") else {
+        panic!()
+    };
+    let spawned = ackee_ecs::Entity::from_bits(spawned);
+    assert!(world.is_alive(spawned));
+    common::spawn_and_begin(&mut host, &mut world);
+    for (name, value) in [
+        ("dir_x", F32(0.5)),
+        ("owner", S("ranger".into())),
+        ("hp", I32(3)),
+        ("seen_dir_x", F32(0.5)),
+        ("seen_owner", S("ranger".into())),
+        ("seen_hp", I32(3)),
+    ] {
+        assert_eq!(
+            host.get_property(&world, spawned, bolt, name),
+            Some(value),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn play_animation_on_an_entity_with_no_animator_goes_on_as_the_sdks_do() {
+    // Rust's and C++'s `play_animation` answer false for an entity with no animator and the
+    // code goes on; the node did the same only since ABI 1.51 (it raised an error that stopped
+    // the chain). "Has Clip" tells the two apart.
+    let steps = [
+        Step::Call(
+            "native.play_animation",
+            r#""clip": "Run", "blend_seconds": 0.2, "looping": true"#,
+        ),
+        Step::Read("native.has_clip", r#""clip": "Run""#, "Result", "has_run"),
+        Step::Read("native.spline_length", "", "Result", "after"),
+    ];
+    let variables = [("has_run", "bool"), ("after", "f32")];
+    let (mut world, mut host) = setup(
+        "play_animation",
+        &[("Statue", probe_graph(&variables, &steps))],
+    );
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    let ty = "probes.Statue";
+    host.add_script(&mut world, me, ty).unwrap();
+    probe(&mut host, &mut world, me, ty);
+    assert_eq!(
+        var(&host, &world, me, ty, "has_run"),
+        PropertyValue::Bool(false)
+    );
+    assert_eq!(
+        var(&host, &world, me, ty, "after"),
+        PropertyValue::F32(-1.0),
+        "the chain went on past the node"
+    );
+}

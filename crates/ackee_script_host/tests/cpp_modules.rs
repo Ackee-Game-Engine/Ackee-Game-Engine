@@ -40,8 +40,10 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppActor",
             "probe_cpp20.CppAgent",
             "probe_cpp20.CppAlarmWriter",
+            "probe_cpp20.CppBolt",
             "probe_cpp20.CppBroadcaster",
             "probe_cpp20.CppCartographer",
+            "probe_cpp20.CppChoreographer",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppCouch",
             "probe_cpp20.CppCrowded",
@@ -54,6 +56,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppForager",
             "probe_cpp20.CppForecaster",
             "probe_cpp20.CppGamer",
+            "probe_cpp20.CppGroundskeeper",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppLayouts",
@@ -77,6 +80,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
+            "probe_cpp20.CppQuartermaster",
             "probe_cpp20.CppRambler",
             "probe_cpp20.CppRanker",
             "probe_cpp20.CppReacher",
@@ -106,8 +110,10 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppActor",
             "probe_cpp23.CppAgent",
             "probe_cpp23.CppAlarmWriter",
+            "probe_cpp23.CppBolt",
             "probe_cpp23.CppBroadcaster",
             "probe_cpp23.CppCartographer",
+            "probe_cpp23.CppChoreographer",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppCouch",
             "probe_cpp23.CppCrowded",
@@ -120,6 +126,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppForager",
             "probe_cpp23.CppForecaster",
             "probe_cpp23.CppGamer",
+            "probe_cpp23.CppGroundskeeper",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppLayouts",
@@ -143,6 +150,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
+            "probe_cpp23.CppQuartermaster",
             "probe_cpp23.CppRambler",
             "probe_cpp23.CppRanker",
             "probe_cpp23.CppReacher",
@@ -1344,6 +1352,50 @@ fn cpp_splines_from_gameplay_code() {
         host.load_module(&mut world, module_path(&bin, target))
             .unwrap();
         common::check_splines(&mut host, &mut world, &format!("{target}.CppRambler"));
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_animators_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_animators(&mut host, &mut world, &format!("{target}.CppChoreographer"));
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_procedural_volumes_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_procedural(&mut host, &mut world, &format!("{target}.CppGroundskeeper"));
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_prefab_spawned_with_values_has_them_when_it_begins_to_play() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_spawn_with(
+            &mut host,
+            &mut world,
+            &format!("{target}.CppQuartermaster"),
+            &format!("{target}.CppBolt"),
+        );
         host.unload_all(&mut world);
     }
 }

@@ -1629,6 +1629,183 @@ public:
 };
 ACKEE_REGISTER(CppRambler);
 
+// Every ABI 1.51 animators' call, like `Choreographer` in the Rust probe.
+class CppChoreographer : public ackee::Component {
+    ACKEE_COMPONENT(CppChoreographer)
+public:
+    ACKEE_PROPERTY(ackee::Entity, hero);
+    ACKEE_PROPERTY(ackee::Entity, matcher);
+    ACKEE_PROPERTY(ackee::Entity, rock);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(float, glow) = 0.0f;
+    ACKEE_PROPERTY(bool, no_curve) = false;
+    ACKEE_PROPERTY(bool, rock_no_curve) = false;
+    ACKEE_PROPERTY(bool, trail_open) = false;
+    ACKEE_PROPERTY(bool, hit_open) = false;
+    ACKEE_PROPERTY(bool, linked) = false;
+    ACKEE_PROPERTY(bool, link_refused) = false;
+    ACKEE_PROPERTY(bool, unlinked) = false;
+    ACKEE_PROPERTY(bool, unlink_refused) = false;
+    ACKEE_PROPERTY(bool, warped) = false;
+    ACKEE_PROPERTY(bool, warp_refused) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, clear_refused) = false;
+    ACKEE_PROPERTY(bool, has_swing) = false;
+    ACKEE_PROPERTY(bool, no_fly) = false;
+    ACKEE_PROPERTY(bool, rock_no_clip) = false;
+    ACKEE_PROPERTY(bool, first_match) = false;
+    ACKEE_PROPERTY(bool, matched) = false;
+    ACKEE_PROPERTY(ackee::String, match_clip);
+    ACKEE_PROPERTY(float, match_time) = 0.0f;
+    ACKEE_PROPERTY(float, match_cost) = 0.0f;
+    ACKEE_PROPERTY(bool, match_searched) = false;
+    ACKEE_PROPERTY(bool, match_switched) = false;
+    ACKEE_PROPERTY(bool, hero_no_match) = false;
+
+    void observe() {
+        has = has_animators();
+        glow = animation_curve(hero, "Glow").value_or(-1.0f);
+        no_curve = !animation_curve(hero, "Nothing").has_value();
+        rock_no_curve = !animation_curve(rock, "Glow").has_value();
+        trail_open = animation_notify_active(hero, "Trail");
+        hit_open = animation_notify_active(hero, "Hit");
+        linked = link_animation_layer(hero, "Guarded");
+        link_refused = !link_animation_layer(hero, "NoSuchLayer");
+        unlinked = unlink_animation_layer(hero, "Guarded");
+        unlink_refused = !unlink_animation_layer(hero, "Guarded");
+        warped = set_warp_target(hero, "Vault", {1.0f, 0.0f, -3.0f}, 0.75f);
+        warp_refused = !set_warp_target(hero, "Vault", {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, 1.0f) &&
+                       !set_warp_target(hero, "Ledge", {}, 0.0f) && !set_warp_target(rock, "Vault", {}, 1.0f);
+        cleared = clear_warp(hero, "Vault");
+        clear_refused = !clear_warp(hero, "Vault");
+        has_swing = has_clip(hero, "Swing");
+        no_fly = !has_clip(hero, "Fly");
+        rock_no_clip = !has_clip(rock, "Swing");
+        first_match = motion_match_state(matcher).has_value();
+    }
+
+    void read_match() {
+        if (const auto choice = motion_match_state(matcher)) {
+            matched = true;
+            match_clip = choice->clip;
+            match_time = choice->time;
+            match_cost = choice->cost;
+            match_searched = choice->searched;
+            match_switched = choice->switched;
+        }
+        hero_no_match = !motion_match_state(hero).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(observe), ACKEE_FUNCTION(read_match))
+};
+ACKEE_REGISTER(CppChoreographer);
+
+// Every ABI 1.51 procedural call, like `Groundskeeper` in the Rust probe.
+class CppGroundskeeper : public ackee::Component {
+    ACKEE_COMPONENT(CppGroundskeeper)
+public:
+    ACKEE_PROPERTY(ackee::Entity, meadow);
+    ACKEE_PROPERTY(ackee::Entity, walker);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, asked) = false;
+    ACKEE_PROPERTY(bool, ask_refused) = false;
+    ACKEE_PROPERTY(std::uint32_t, cells) = 0;
+    ACKEE_PROPERTY(std::int32_t, first_x) = 0;
+    ACKEE_PROPERTY(std::int32_t, last_x) = 0;
+    ACKEE_PROPERTY(std::uint64_t, first_hash) = 0;
+    ACKEE_PROPERTY(std::uint64_t, last_hash) = 0;
+    ACKEE_PROPERTY(bool, no_cells) = false;
+    ACKEE_PROPERTY(std::uint32_t, near) = 0;
+    ACKEE_PROPERTY(ackee::Entity, nearest);
+    ACKEE_PROPERTY(ackee::Entity, farthest);
+    ACKEE_PROPERTY(std::uint64_t, key) = 0;
+    ACKEE_PROPERTY(bool, no_key) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, remove_refused) = false;
+    ACKEE_PROPERTY(bool, followed) = false;
+    ACKEE_PROPERTY(bool, follow_refused) = false;
+
+    void ask() {
+        has = has_procedural();
+        asked = request_procedural_cells(meadow, {ackee::CellXZ{0, 0}, ackee::CellXZ{1, 0}});
+        ask_refused = !request_procedural_cells(walker, {ackee::CellXZ{0, 0}});
+    }
+
+    void look() {
+        const std::vector<ackee::ProceduralCell> held = procedural_cells(meadow);
+        cells = static_cast<std::uint32_t>(held.size());
+        if (!held.empty()) {
+            first_x = held.front().cell.x;
+            last_x = held.back().cell.x;
+            first_hash = held.front().hash;
+            last_hash = held.back().hash;
+        }
+        no_cells = procedural_cells(walker).empty();
+        const std::vector<ackee::Entity> found = procedural_near(meadow, {8.0f, 0.0f, 8.0f}, 6.0f);
+        near = static_cast<std::uint32_t>(found.size());
+        nearest = found.empty() ? ackee::Entity{} : found.front();
+        farthest = found.empty() ? ackee::Entity{} : found.back();
+        key = procedural_key(nearest).value_or(0);
+        no_key = !procedural_key(walker).has_value();
+        removed = procedural_remove(meadow, key);
+        remove_refused = !procedural_remove(meadow, 0) && !procedural_remove(walker, key) &&
+                         procedural_near(walker, {}, 100.0f).empty();
+        followed = follow_streaming_sources(meadow);
+        follow_refused = !follow_streaming_sources(walker);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(ask), ACKEE_FUNCTION(look))
+};
+ACKEE_REGISTER(CppGroundskeeper);
+
+// A spawned prefab's component for `CppQuartermaster`, like `Bolt` in the Rust probe.
+class CppBolt : public ackee::Component {
+    ACKEE_COMPONENT(CppBolt)
+public:
+    ACKEE_PROPERTY(float, dir_x) = 0.0f;
+    ACKEE_PROPERTY(ackee::String, owner);
+    ACKEE_PROPERTY(std::int32_t, hp) = 0;
+    ACKEE_PROPERTY(float, seen_dir_x) = 0.0f;
+    ACKEE_PROPERTY(ackee::String, seen_owner);
+    ACKEE_PROPERTY(std::int32_t, seen_hp) = 0;
+
+    void on_begin_play() override {
+        seen_dir_x = dir_x.get();
+        seen_owner = std::string(owner->view());
+        seen_hp = hp.get();
+    }
+};
+ACKEE_REGISTER(CppBolt);
+
+// ABI 1.51's `prefab_spawn_with`, like `Quartermaster` in the Rust probe.
+class CppQuartermaster : public ackee::Component {
+    ACKEE_COMPONENT(CppQuartermaster)
+public:
+    ACKEE_PROPERTY(ackee::String, bolt_type);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(ackee::Entity, spawned);
+    ACKEE_PROPERTY(bool, no_type) = false;
+    ACKEE_PROPERTY(bool, no_field) = false;
+    ACKEE_PROPERTY(bool, wrong_value) = false;
+
+    void spawn() {
+        const std::string bolt(bolt_type->view());
+        const ackee::Transform at = ackee::Transform::from_translation({3.0f, 0.0f, 0.0f});
+        has = has_spawn_with();
+        spawned = spawn_prefab_with("prefabs/bolt.ron", at,
+                                    {{bolt, "dir_x", 0.5f},
+                                     {bolt, "owner", std::string_view{"ranger"}},
+                                     {bolt, "hp", std::int32_t{3}}});
+        const ackee::Entity none{};
+        no_type = spawn_prefab_with("prefabs/bolt.ron", at, {{"NoSuchType", "hp", std::int32_t{1}}}) == none;
+        no_field = spawn_prefab_with("prefabs/bolt.ron", at, {{bolt, "speed", 1.0f}}) == none;
+        wrong_value = spawn_prefab_with("prefabs/bolt.ron", at, {{bolt, "hp", 1.0f}}) == none;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(spawn))
+};
+ACKEE_REGISTER(CppQuartermaster);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

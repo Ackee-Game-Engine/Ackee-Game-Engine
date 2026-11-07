@@ -1981,3 +1981,524 @@ pub fn check_splines(host: &mut ScriptHost, world: &mut World, type_name: &str) 
     let got = run(host, world, me, type_name, "ramble", &names);
     assert_answers(type_name, &got, &want);
 }
+
+// ----- Animators (Phase 80) -------------------------------------------------------------------
+
+/// A machine that swings while `attacking` holds.
+const ANIMATORS_MACHINE: &str = r#"(
+    version: 1,
+    kind: Animation,
+    variables: [(name: "attacking", type: "bool")],
+    state_machines: [(
+        name: "Combat",
+        entry: "Ready",
+        states: [(name: "Ready", pose: "ReadyPose"), (name: "Attack", pose: "AttackPose")],
+        transitions: [
+            (from: "Ready", to: "Attack", condition: "Attacking", duration: 0.0),
+            (from: "Attack", to: "Ready", condition: "NotAttacking", duration: 0.0),
+        ],
+    )],
+    event_graphs: [(
+        name: "EventGraph",
+        nodes: [
+            (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
+            (id: 2, key: "anim.StateMachine", pos: (280.0, 120.0), settings: {"machine": "Combat"}),
+            (id: 3, key: "anim.Output", pos: (600.0, 0.0)),
+        ],
+        links: [(from: (1, "then"), to: (3, "exec")), (from: (2, "Pose"), to: (3, "Pose"))],
+    )],
+    functions: [
+        (
+            name: "ReadyPose",
+            outputs: [(name: "Pose", type: "pose")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "Ready"}),
+                (id: 3, key: "function.Return", pos: (560.0, 0.0)),
+            ],
+            links: [(from: (1, "then"), to: (3, "exec")), (from: (2, "Pose"), to: (3, "Pose"))],
+        ),
+        (
+            name: "AttackPose",
+            outputs: [(name: "Pose", type: "pose")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "anim.Clip", pos: (240.0, 120.0), pins: {"Clip": "Swing"}),
+                (id: 3, key: "function.Return", pos: (560.0, 0.0)),
+            ],
+            links: [(from: (1, "then"), to: (3, "exec")), (from: (2, "Pose"), to: (3, "Pose"))],
+        ),
+        (
+            name: "Attacking",
+            outputs: [(name: "Result", type: "bool")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.attacking", pos: (160.0, 120.0)),
+                (id: 3, key: "function.Return", pos: (480.0, 0.0)),
+            ],
+            links: [(from: (1, "then"), to: (3, "exec")), (from: (2, "Value"), to: (3, "Result"))],
+        ),
+        (
+            name: "NotAttacking",
+            outputs: [(name: "Result", type: "bool")],
+            flags: [pure],
+            nodes: [
+                (id: 1, key: "function.Entry", pos: (0.0, 0.0)),
+                (id: 2, key: "self.get.attacking", pos: (160.0, 120.0)),
+                (id: 3, key: "logic.Not", pos: (320.0, 120.0)),
+                (id: 4, key: "function.Return", pos: (480.0, 0.0)),
+            ],
+            links: [
+                (from: (1, "then"), to: (4, "exec")),
+                (from: (2, "Value"), to: (3, "Value")),
+                (from: (3, "Result"), to: (4, "Result")),
+            ],
+        ),
+    ],
+)"#;
+
+/// A motion-matching node over three clips, following the entity.
+const ANIMATORS_MATCHING: &str = r#"(
+    version: 1,
+    kind: Animation,
+    event_graphs: [(
+        name: "EventGraph",
+        nodes: [
+            (id: 1, key: "event.Evaluate", pos: (0.0, 0.0)),
+            (id: 2, key: "anim.MotionMatch", pos: (240.0, 120.0), settings: {"clips": ["March", "Stand", {"clip": "Start", "looping": false}]}, pins: {"FromController": true}),
+            (id: 3, key: "anim.Output", pos: (600.0, 0.0)),
+        ],
+        links: [(from: (1, "then"), to: (3, "exec")), (from: (2, "Pose"), to: (3, "Pose"))],
+    )],
+)"#;
+
+/// The swing's windows and glow, a guard layer, root motion on (so a warp may be set).
+const ANIMATORS_HERO: &str = r#"(
+    model: "models/human.glb",
+    animation_graph: Some("hero.animgraph.ron"),
+    root_motion: true,
+    notify_states: {"Swing": [(name: "Hit", begin: 0.2, end: 0.45), (name: "Trail", begin: 0.1, end: 0.9)]},
+    curves: {"Swing": [(name: "Glow", keys: [(time: 0.0, value: 0.0, mode: Linear), (time: 1.0, value: 1.0, mode: Linear)])]},
+    layers: {"Guarded": {"Ready": "Guard"}},
+)"#;
+
+/// A swinging hero 0.5 s into its swing, a character choosing its clips by motion matching, and
+/// a rock; the bridge installed.
+pub fn animators_world(host: &mut ScriptHost, world: &mut World) -> (Entity, Entity, Entity) {
+    use ackee_core::math::{Quat, Vec3};
+    use ackee_engine::animation_graph::{AnimationGraph, ParameterValue, update_animation_graphs};
+    use ackee_engine::asset::animation::{AnimationClip, Channel, Keyframes};
+    use ackee_engine::asset::export_glb;
+    use ackee_engine::asset::test_human::{TestHumanOptions, test_human};
+    let dir = super::workspace_root()
+        .join("target/ackee-test-scratch/abi151-animators")
+        .join(format!("{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let mut model = test_human(TestHumanOptions {
+        joints: 150,
+        segments: 4,
+        ..Default::default()
+    });
+    let skeleton = model.skeleton.clone().expect("skinned");
+    let held = |name: &str, joint: &str, degrees: f32| AnimationClip {
+        name: name.into(),
+        duration: 1.0,
+        channels: vec![Channel {
+            joint: skeleton.joint_index(joint).unwrap(),
+            times: vec![0.0, 1.0],
+            values: Keyframes::Rotation(vec![Quat::from_rotation_x(degrees.to_radians()); 2]),
+            step: false,
+        }],
+        morph_channels: Vec::new(),
+    };
+    let hips = skeleton.joint_index("hips").unwrap();
+    let march = AnimationClip {
+        name: "March".into(),
+        duration: 1.0,
+        channels: vec![Channel {
+            joint: hips,
+            times: vec![0.0, 1.0],
+            values: Keyframes::Translation(vec![
+                Vec3::new(0.0, 0.95, 0.0),
+                Vec3::new(0.0, 0.95, -2.0),
+            ]),
+            step: false,
+        }],
+        morph_channels: Vec::new(),
+    };
+    model.animations.extend([
+        held("Ready", "rightUpperArm", 10.0),
+        held("Guard", "rightUpperArm", 35.0),
+        held("Swing", "rightUpperArm", 70.0),
+        held("Stand", "leftUpperArm", 40.0),
+        held("Start", "leftUpperArm", 20.0),
+        march,
+    ]);
+    std::fs::write(dir.join("models/human.glb"), export_glb(&model)).unwrap();
+    for (path, text) in [
+        ("hero.animgraph.ron", ANIMATORS_MACHINE),
+        ("matcher.animgraph.ron", ANIMATORS_MATCHING),
+        ("hero.character.ron", ANIMATORS_HERO),
+        (
+            "matcher.character.ron",
+            r#"(model: "models/human.glb", animation_graph: Some("matcher.animgraph.ron"))"#,
+        ),
+    ] {
+        std::fs::write(dir.join(path), text).unwrap();
+    }
+    let scene = r#"(entities: [
+        (name: Some("Hero"), character: Some((asset: "hero.character.ron"))),
+        (name: Some("Matcher"), transform: (translation: (4.0, 0.0, 0.0)), character: Some((asset: "matcher.character.ron"))),
+    ])"#;
+    let file = ackee_scene::format::SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
+    world.insert_resource(ackee_core::FixedTime::default());
+    world.insert_resource(ackee_engine::engine_components::engine_components());
+    world.insert_resource(ackee_engine::game::GameAssets {
+        root: dir.clone(),
+        scene: dir.join("level.ron"),
+        save_dir: dir.join("saves"),
+    });
+    ackee_engine::game::spawn_scene(world, &file, &dir).unwrap();
+    let hero = named(world, "Hero");
+    let matcher = named(world, "Matcher");
+    let rock = world.spawn_bundle((Transform::default(),));
+    assert!(
+        world
+            .get_mut::<AnimationGraph>(hero)
+            .unwrap()
+            .set("attacking", &ParameterValue::Bool(true))
+    );
+    for _ in 0..31 {
+        update_animation_graphs(world);
+    }
+    ackee_engine::character_api::install(host);
+    (hero, matcher, rock)
+}
+
+/// What `observe` answers: the engine's own curve and windows, every change made and undone.
+pub fn observe_answers(world: &World, hero: Entity) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32};
+    use ackee_engine::animation_graph as graphs;
+    let glow = graphs::curve(world, hero, "Glow").expect("the swing's glow");
+    assert!(glow > 0.4 && glow < 0.6, "{glow}");
+    let trail = graphs::notify_active(world, hero, "Trail");
+    let hit = graphs::notify_active(world, hero, "Hit");
+    assert!(
+        trail && !hit,
+        "half way through the swing: inside the trail, past the hit"
+    );
+    vec![
+        ("has", Bool(true)),
+        ("glow", F32(glow)),
+        ("no_curve", Bool(true)),
+        ("rock_no_curve", Bool(true)),
+        ("trail_open", Bool(trail)),
+        ("hit_open", Bool(hit)),
+        ("linked", Bool(true)),
+        ("link_refused", Bool(true)),
+        ("unlinked", Bool(true)),
+        ("unlink_refused", Bool(true)),
+        ("warped", Bool(true)),
+        ("warp_refused", Bool(true)),
+        ("cleared", Bool(true)),
+        ("clear_refused", Bool(true)),
+        ("has_swing", Bool(true)),
+        ("no_fly", Bool(true)),
+        ("rock_no_clip", Bool(true)),
+        ("first_match", Bool(false)),
+    ]
+}
+
+/// What `read_match` answers, a tick after `observe` started the matcher's record: the engine's
+/// own choice.
+pub fn match_answers(world: &World, matcher: Entity) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32, String};
+    let graph = world
+        .get::<ackee_engine::animation_graph::AnimationGraph>(matcher)
+        .unwrap();
+    assert!(graph.records_debug(), "the first ask started the record");
+    let choice = graph.match_choice().expect("a choice on the recorded tick");
+    vec![
+        ("matched", Bool(true)),
+        ("match_clip", String(choice.clip)),
+        ("match_time", F32(choice.time)),
+        ("match_cost", F32(choice.cost)),
+        ("match_searched", Bool(choice.searched)),
+        ("match_switched", Bool(choice.switched)),
+        ("hero_no_match", Bool(true)),
+    ]
+}
+
+/// `type_name`'s `observe` and, a tick later, `read_match` make every ABI 1.51 animators' call;
+/// both probes must answer what the engine answers, and leave the hero as it was.
+pub fn check_animators(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let (hero, matcher, rock) = animators_world(host, world);
+    let me = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, me, type_name).unwrap();
+    for (name, entity) in [("hero", hero), ("matcher", matcher), ("rock", rock)] {
+        host.set_property(
+            world,
+            me,
+            type_name,
+            name,
+            PropertyValue::Entity(entity.to_bits()),
+        )
+        .unwrap_or_else(|e| panic!("{type_name}.{name}: {e}"));
+    }
+    let want = observe_answers(world, hero);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "observe", &names);
+    assert_answers(type_name, &got, &want);
+    let graph = world
+        .get::<ackee_engine::animation_graph::AnimationGraph>(hero)
+        .unwrap();
+    assert!(graph.linked_layers().is_empty() && graph.warps().is_empty());
+    ackee_engine::animation_graph::update_animation_graphs(world);
+    let want = match_answers(world, matcher);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "read_match", &names);
+    assert_answers(type_name, &got, &want);
+}
+
+// ----- Procedural volumes (Phases 79c and 79d) --------------------------------------------------
+
+const PROCEDURAL_MEADOW: &str = r#"(seed: 31, cell: 16.0, nodes: [
+    (id: "grid", op: Grid(spacing: 2.0, jitter: 0.8)),
+    (id: "patches", op: Noise(attribute: "n", scale: 20.0, octaves: 3), inputs: ["grid"]),
+    (id: "dense", op: Density(attribute: Some("n")), inputs: ["patches"]),
+    (id: "thin", op: Thin, inputs: ["dense"]),
+    (id: "flowers", op: Spawn(place: [Prefab("prefabs/flower.ron")]), inputs: ["thin"]),
+])"#;
+
+/// A runtime volume (a meadow of flowers, two cells a frame) and a walker that is not one; the
+/// bridge installed. Nothing is made until a cell is asked for: there are no streaming sources.
+pub fn procedural_world(host: &mut ScriptHost, world: &mut World) -> (Entity, Entity) {
+    let dir = super::workspace_root()
+        .join("target/ackee-test-scratch/abi151-procedural")
+        .join(format!("{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("pcg")).unwrap();
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(dir.join("pcg/meadow.pcg.ron"), PROCEDURAL_MEADOW).unwrap();
+    std::fs::write(dir.join("prefabs/flower.ron"), "(mesh: Some(Sphere))").unwrap();
+    let scene = r#"(entities: [
+        (name: Some("Walker"), transform: (translation: (0.0, 1.0, 0.0))),
+        (name: Some("Meadow"), procedural: Some((graph: "pcg/meadow.pcg.ron",
+            half_extents: (120.0, 10.0, 24.0), runtime: true, budget: 2, radius: 24.0))),
+    ])"#;
+    let file = ackee_scene::format::SceneFile::parse(scene, &dir.join("level.ron")).unwrap();
+    world.insert_resource(ackee_core::FixedTime::default());
+    world.insert_resource(ackee_engine::engine_components::engine_components());
+    world.insert_resource(ackee_engine::game::GameAssets {
+        root: dir.clone(),
+        scene: dir.join("level.ron"),
+        save_dir: dir.join("saves"),
+    });
+    ackee_engine::game::spawn_scene(world, &file, &dir).unwrap();
+    ackee_engine::character_api::install(host);
+    (named(world, "Meadow"), named(world, "Walker"))
+}
+
+/// What `look` answers, from the engine's own cells and instances as they stand before it.
+pub fn look_answers(world: &World, meadow: Entity) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, Entity as E, I32, U32, U64};
+    use ackee_engine::procedural;
+    let cells = procedural::cells(world, meadow).unwrap();
+    assert_eq!(
+        cells.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+        [(0, 0), (1, 0)]
+    );
+    let near = procedural::instances_near(
+        world,
+        meadow,
+        ackee_core::math::Vec3::new(8.0, 0.0, 8.0),
+        6.0,
+    )
+    .unwrap();
+    assert!(near.len() > 2, "{}", near.len());
+    let key = procedural::point_key(world, near[0]).unwrap();
+    vec![
+        ("cells", U32(2)),
+        ("first_x", I32(0)),
+        ("last_x", I32(1)),
+        ("first_hash", U64(cells[0].1)),
+        ("last_hash", U64(cells[1].1)),
+        ("no_cells", Bool(true)),
+        ("near", U32(near.len() as u32)),
+        ("nearest", E(near[0].to_bits())),
+        ("farthest", E(near[near.len() - 1].to_bits())),
+        ("key", U64(key)),
+        ("no_key", Bool(true)),
+        ("removed", Bool(true)),
+        ("remove_refused", Bool(true)),
+        ("followed", Bool(true)),
+        ("follow_refused", Bool(true)),
+    ]
+}
+
+/// `type_name`'s `ask` and, after the engine made the cells, `look` make every ABI 1.51
+/// procedural call; both probes must answer what the engine answers and leave the same behind.
+pub fn check_procedural(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    use ackee_engine::procedural::{self, ProceduralCellRequests, ProceduralVolume};
+    let (meadow, walker) = procedural_world(host, world);
+    let me = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, me, type_name).unwrap();
+    for (name, entity) in [("meadow", meadow), ("walker", walker)] {
+        host.set_property(
+            world,
+            me,
+            type_name,
+            name,
+            PropertyValue::Entity(entity.to_bits()),
+        )
+        .unwrap_or_else(|e| panic!("{type_name}.{name}: {e}"));
+    }
+    let got = run(
+        host,
+        world,
+        me,
+        type_name,
+        "ask",
+        &["has", "asked", "ask_refused"],
+    );
+    assert_answers(
+        type_name,
+        &got,
+        &[
+            ("has", PropertyValue::Bool(true)),
+            ("asked", PropertyValue::Bool(true)),
+            ("ask_refused", PropertyValue::Bool(true)),
+        ],
+    );
+    assert_eq!(
+        world.get::<ProceduralCellRequests>(meadow),
+        Some(&ProceduralCellRequests(vec![(0, 0), (1, 0)]))
+    );
+    procedural::update_procedural(world);
+    let want = look_answers(world, meadow);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "look", &names);
+    assert_answers(type_name, &got, &want);
+    // The nearest instance is gone with the callbacks, kept out by an edit, and the volume
+    // follows the streaming sources again.
+    let PropertyValue::Entity(nearest) = want[7].1 else {
+        panic!()
+    };
+    let PropertyValue::U64(key) = want[9].1 else {
+        panic!()
+    };
+    assert!(!world.is_alive(Entity::from_bits(nearest)), "despawned");
+    let edits = &world.get::<ProceduralVolume>(meadow).unwrap().edits;
+    assert!(edits.contains(&ackee_engine::pcg::edits::ProceduralEdit::Removed(key)));
+    assert!(world.get::<ProceduralCellRequests>(meadow).is_none());
+}
+
+// ----- Spawning with values (Phase 91) ----------------------------------------------------------
+
+/// A bolt prefab with `bolt_type` (one point of health), in a game's assets; the bridge installed.
+pub fn spawn_with_world(host: &mut ScriptHost, world: &mut World, bolt_type: &str) {
+    let dir = super::workspace_root()
+        .join("target/ackee-test-scratch/abi151-spawn-with")
+        .join(format!(
+            "{}-{}",
+            std::process::id(),
+            bolt_type.replace('.', "-")
+        ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(
+        dir.join("prefabs/bolt.ron"),
+        format!(r#"(components: [(type: "{bolt_type}", properties: {{"hp": 1}})])"#),
+    )
+    .unwrap();
+    world.insert_resource(ackee_core::FixedTime::default());
+    world.insert_resource(ackee_engine::engine_components::engine_components());
+    world.insert_resource(ackee_engine::game::GameAssets {
+        root: dir.clone(),
+        scene: dir.join("level.ron"),
+        save_dir: dir.join("saves"),
+    });
+    ackee_engine::character_api::install(host);
+}
+
+/// `quartermaster`'s `spawn` makes ABI 1.51's `prefab_spawn_with` call: the engine instantiates
+/// the bolt at the end of the frame with the three fields set, and the bolt sees them when it
+/// begins to play; three spawns are refused and queue nothing.
+pub fn check_spawn_with(host: &mut ScriptHost, world: &mut World, quartermaster: &str, bolt: &str) {
+    use PropertyValue::{Bool, F32, I32, String};
+    spawn_with_world(host, world, bolt);
+    let me = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, me, quartermaster).unwrap();
+    host.set_property(
+        world,
+        me,
+        quartermaster,
+        "bolt_type",
+        String(bolt.to_owned()),
+    )
+    .unwrap();
+    let got = run(
+        host,
+        world,
+        me,
+        quartermaster,
+        "spawn",
+        &["has", "no_type", "no_field", "wrong_value", "spawned"],
+    );
+    assert_answers(
+        quartermaster,
+        &got,
+        &[
+            ("has", Bool(true)),
+            ("no_type", Bool(true)),
+            ("no_field", Bool(true)),
+            ("wrong_value", Bool(true)),
+        ],
+    );
+    let PropertyValue::Entity(spawned) = got[4].1 else {
+        panic!("{:?}", got[4])
+    };
+    let spawned = Entity::from_bits(spawned);
+    assert!(world.is_alive(spawned));
+    let requests = world.resource::<ackee_scene::EngineRequests>().unwrap();
+    assert_eq!(
+        requests.prefabs.len(),
+        1,
+        "the refused spawns queue nothing"
+    );
+    assert_eq!(requests.prefabs[0].transform.translation.x, 3.0);
+    assert!(
+        host.get_property(world, spawned, bolt, "hp").is_none(),
+        "not yet"
+    );
+    spawn_and_begin(host, world);
+    let field = |name: &str| host.get_property(world, spawned, bolt, name);
+    for (name, value) in [
+        ("dir_x", F32(0.5)),
+        ("owner", String("ranger".into())),
+        ("hp", I32(3)),
+        ("seen_dir_x", F32(0.5)),
+        ("seen_owner", String("ranger".into())),
+        ("seen_hp", I32(3)),
+    ] {
+        assert_eq!(field(name), Some(value), "{bolt}.{name}");
+    }
+    assert!(
+        world
+            .resource::<ackee_script_host::PrefabOverrides>()
+            .is_none_or(|waiting| waiting.0.is_empty())
+    );
+}
+
+/// The engine's end of the frame (the prefab instantiated), then a script update (it begins to
+/// play), with `host` in the world for the first as the engine has it.
+pub fn spawn_and_begin(host: &mut ScriptHost, world: &mut World) {
+    world.insert_resource(std::mem::replace(host, ScriptHost::new()));
+    ackee_engine::game::process_requests(world);
+    *host = world.remove_resource::<ScriptHost>().unwrap();
+    host.update(world, 1.0 / 60.0);
+}

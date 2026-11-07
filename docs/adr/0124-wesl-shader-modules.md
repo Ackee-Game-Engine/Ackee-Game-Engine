@@ -62,6 +62,44 @@ A compile is cached by sources, shader, feature set and the build's own files (a
 material's generated code), and kept while every module it read still reads the same: an edit in
 the shader directory rebuilds the shaders that import that module, and only those.
 
+### The built-in shaders are compiled when the engine is built (2026-11-07)
+Compiling at run time put `wesl` on every start-up: 640 ms for the 86 shaders, against 53 ms
+through the preprocessor. So `ackee_render`'s `build.rs` compiles the built-in WESL shaders
+when the crate is built, with the run-time compiler itself (`src/shader/modules.rs`, included
+by path), and the renderer reads what it wrote (`src/shader/precompiled.rs`).
+
+- **Which feature sets.** A shader's WGSL depends only on the features named by the `@if`
+  conditions of the modules it can reach (its imports followed whatever their conditions), so
+  each shader is compiled once per distinct set of those among every define list the renderer
+  can ask for. The lists are data in `src/shader/features.rs`: the capability defines
+  (`CAPABILITY_FEATURES`), the passes' own (`PASS_FEATURES`: the atmosphere's tables, water
+  refraction, the wide software raster, the guides and object ids, the deferred G-buffer), the
+  rules between them (`can_ask_for`) and `SHADER_FEATURES`. Every combination is 11,512 lists
+  over 79 shaders; seen through what each shader tests they are 248 compiles, which take 3.5 s
+  in the build. Too many to compile without that reduction, few enough with it that the
+  module-parse alternative (keeping `wesl`'s parse of each module across shaders, which its
+  shared names make unsafe anyway) was not needed.
+- **What is kept.** Each compile is taken apart into the module texts it wrote, each kept
+  once however many compiles wrote it (159 texts, 2.36 MB), and per compile its hoisted
+  directives, the files it read with their hashes, and its texts in order with their line
+  numbers. Put back together it is the `Compiled` the run-time compiler returns: the same WGSL
+  byte for byte, so naga reads the same module, and the same line map, so errors still land on
+  the module's line.
+- **When it is used.** Only for the built-in sources and only without a build's own files. A
+  shader directory (`ACKEE_SHADER_DIR`, hot reload) and a graph material's builds compile at run
+  time as before, as does a feature set outside the lists, which then also reports its error
+  the way it always did.
+- **What holds it.** `tests/wesl.rs` compares every precompiled build with the run-time
+  compiler (all 248), checks that every one of the 11,512 lists is precompiled or does not
+  compile at all, compares the built-in sources with the run-time compiler given every feature
+  at each shader's checked feature sets (752 builds), and draws a lit scene on both tiers from
+  the precompiled shaders and from the same files compiled at run time, byte for byte the
+  same frame, with no `wesl` run for the former.
+
+It costs the build `wesl` and its parser a second time, for the build script (cargo keeps
+host and target builds apart when their features differ), and 3.5 s to run it; see
+`docs/perf.md`. Start-up's shader text fell from 477 ms to 11.6 ms on the same machine.
+
 ### The preprocessor stays for eight files, and pastes modules for them
 `wesl` 0.6.0 does not read the mesh stages' `@builtin(triangle_indices)` or the ray scene's
 `binding_array` (a word its parser reserves). Its `naga-ext` feature reads both, but refuses
@@ -127,7 +165,8 @@ that changes no output recompiles nothing.
 
 - `wesl` and its 29 dependencies (all MIT and/or Apache-2.0) are in the build, pure Rust. They
   require Rust 1.97.1: the engine's 1.96 floor has to rise, or `wesl` be vendored with its two
-  uses of `Vec::push_mut` replaced, before the MSRV job passes.
+  uses of `Vec::push_mut` replaced, before the MSRV job passes. *Update (2026-11-07):* the floor
+  rose; the whole engine's minimum is 1.97.1.
 - The library is modules: `common/` is imported by path, and a module says what it uses.
 - Errors name the file and line that holds the mistake: a missing module or an import cycle at
   the `import` that names it, a syntax error at its line and column, a duplicate name at its
@@ -136,5 +175,7 @@ that changes no output recompiles nothing.
   against 53 ms through the preprocessor (`docs/perf.md`), since `wesl` parses each imported
   module again for every shader. Compiling the built-in shaders when the engine is built would
   remove it; a shader directory would still compile at run time, from the cache after the first.
+  *Update (2026-11-07):* built (see above): the built-in shaders' text takes 11.6 ms at
+  start-up; a shader directory still compiles at run time.
 - The mesh shaders and the ray scene wait for a `wesl` that reads them; 92d (retiring the
   preprocessor) waits with them.

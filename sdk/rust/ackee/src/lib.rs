@@ -64,6 +64,7 @@ mod agents;
 mod animators;
 mod audio;
 mod characters;
+mod cinematics;
 mod connection;
 mod context;
 mod crowd_agents;
@@ -132,6 +133,7 @@ pub use audio::{Bus, Reverb};
 pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
 };
+pub use cinematics::CineControl;
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use crowd_agents::CrowdAgent;

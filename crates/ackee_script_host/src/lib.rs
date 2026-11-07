@@ -52,6 +52,7 @@ mod api_procedural;
 mod api_ragdoll;
 mod api_reactivity;
 pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, ScriptObservers};
+mod api_cinematics;
 mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
@@ -645,6 +646,77 @@ pub trait ActionApi: Send + Sync + std::fmt::Debug {
     fn montage_jump(&self, world: &mut World, entity: Entity, slot: &str, section: &str) -> bool;
     /// Where a montage is, as `ACKEE_MONTAGE_*`.
     fn montage_state(&self, world: &World, entity: Entity, id: u32) -> u32;
+
+    // ----- ABI 1.51 (Phase 81) --------------------------------------------------------------
+    // Each default answers as for a game with no sequences, rigs or take recorder.
+    /// Holds a playing sequence where it is, or lets it go on. Whether it is playing.
+    fn sequence_pause(&self, _world: &mut World, _handle: u32, _paused: bool) -> bool {
+        false
+    }
+    /// Jumps a playing sequence to `seconds`, written on its next tick without the moments in
+    /// between. Whether it is playing and the time is one.
+    fn sequence_seek(&self, _world: &mut World, _handle: u32, _seconds: f32) -> bool {
+        false
+    }
+    /// Plays a path's tracks on `entity` instead, before the sequence's first tick. Whether
+    /// the sequence names the path and has not started.
+    fn sequence_bind(
+        &self,
+        _world: &mut World,
+        _handle: u32,
+        _path: &str,
+        _entity: Entity,
+    ) -> bool {
+        false
+    }
+    /// Starts one shot of a sequence file alone, returning its handle; 0 if it does not load or
+    /// has no such shot.
+    fn sequence_play_shot(&self, _world: &mut World, _path: &str, _shot: &str) -> u32 {
+        0
+    }
+    /// How far a sequence has faded the frame, 0 to 1.
+    fn screen_fade(&self, _world: &World) -> f32 {
+        0.0
+    }
+    /// Sets a cinematic rig's keyable number (`ACKEE_CINE_*`). Whether it has one.
+    fn cine_camera_set(
+        &self,
+        _world: &mut World,
+        _camera: Entity,
+        _control: u32,
+        _value: f32,
+    ) -> bool {
+        false
+    }
+    /// A cinematic rig's keyable number (`ACKEE_CINE_*`); `None` without a rig.
+    fn cine_camera_get(&self, _world: &World, _camera: Entity, _control: u32) -> Option<f32> {
+        None
+    }
+    /// Aims a rig at a target by path (empty: none). Whether it has one.
+    fn cine_look_at(&self, _world: &mut World, _camera: Entity, _target: &str, _lag: f32) -> bool {
+        false
+    }
+    /// Focuses a rig's lens on a target by path (empty: none). Whether it has one.
+    fn cine_focus_on(
+        &self,
+        _world: &mut World,
+        _camera: Entity,
+        _target: &str,
+        _offset: f32,
+        _lag: f32,
+    ) -> bool {
+        false
+    }
+    /// Starts recording a take of these paths (`None`: every named top-level entity). False
+    /// while one records.
+    fn take_record_start(&self, _world: &mut World, _targets: Option<Vec<String>>) -> bool {
+        false
+    }
+    /// Stops the take and writes it as `path` (a `*.sequence.ron` under the save directory).
+    /// False with none recording and for a path that leaves the save directory.
+    fn take_record_stop(&self, _world: &mut World, _path: &str) -> bool {
+        false
+    }
 }
 
 /// What the engine answers the ABI 1.42 calls with (Phase 61): voice chat and the

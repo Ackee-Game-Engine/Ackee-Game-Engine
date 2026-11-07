@@ -17,6 +17,11 @@
 //! as 80d's takes are), shots (each a cut to its camera), sub-sequences (played into the
 //! sequence when it starts, [`SequenceDesc::flatten`]), fades over the frame ([`ScreenFade`],
 //! drawn by [`draw_fade`]) and takes posing characters.
+//!
+//! ABI 1.51 (Phase 81) gave gameplay the rest of a player's controls, each kept on the fixed
+//! tick: [`pause`] holds a sequence where it is; [`seek`] jumps it to a time, written on its next
+//! tick without the moments in between; [`bind`] plays a path's tracks on another entity (a
+//! cutscene played on whichever character the player has); [`play_shot`] plays one shot alone.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -66,6 +71,71 @@ pub struct PlayingSequence {
     takes: HashMap<String, Option<Arc<Take>>>,
     /// The characters a take posed on the last tick, whose overrides go when it ends.
     posing: Vec<Entity>,
+    /// Held where it is ([`pause`]): not moved on by the tick, a seek aside.
+    pub paused: bool,
+    /// Whether the moments at `time` itself are still to happen: on the first tick (keys at the
+    /// start), and on the tick after a seek (keys at the time sought).
+    fresh: bool,
+    /// The time [`seek`] asked for, written on the next tick.
+    seek: Option<f32>,
+    /// Where it stops short of its end: a shot's end ([`play_shot`]), where moments are no
+    /// longer reached (a shot is from its start until its end, as [`SequenceDesc::shot_at`]).
+    until: Option<f32>,
+    /// Paths played on other entities ([`bind`]), normalised, in the order bound.
+    bindings: Vec<(String, Entity)>,
+}
+
+impl PlayingSequence {
+    /// The entity a path of this sequence names: under an entity bound to it or a path above
+    /// it, else [`find_path`]'s.
+    pub fn find(&self, world: &World, path: &str) -> Option<Entity> {
+        if !self.bindings.is_empty() {
+            let path = normalise(path);
+            for (bound, entity) in &self.bindings {
+                if path == *bound {
+                    return world.is_alive(*entity).then_some(*entity);
+                }
+                if let Some(rest) = path
+                    .strip_prefix(bound.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
+                    return world
+                        .is_alive(*entity)
+                        .then(|| find_target(world, *entity, rest))
+                        .flatten();
+                }
+            }
+        }
+        find_path(world, path)
+    }
+
+    /// Where the tick stops it: its shot's end, or its end.
+    pub fn end(&self) -> f32 {
+        self.until.unwrap_or_else(|| self.desc.duration())
+    }
+
+    /// Every path its tracks, cuts and takes name.
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        let desc = &*self.desc;
+        desc.properties
+            .iter()
+            .map(|t| t.target.as_str())
+            .chain(desc.curves.iter().map(|t| t.target.as_str()))
+            .chain(desc.camera.iter().map(|k| k.camera.as_str()))
+            .chain(desc.animation.iter().map(|k| k.target.as_str()))
+            .chain(desc.particles.iter().map(|k| k.target.as_str()))
+            .chain(desc.events.iter().map(|k| k.target.as_str()))
+            .chain(desc.takes.iter().map(|k| k.target.as_str()))
+    }
+}
+
+/// A path with its empty parts left out (`"/Hero//Hand"` is `"Hero/Hand"`), as [`find_path`]
+/// reads one.
+fn normalise(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// How far a sequence has faded the frame and to what colour (Phase 81a), drawn over the
@@ -100,23 +170,168 @@ pub struct Sequences {
     ticking: bool,
     /// Sequences asked to stop while [`play_sequences`] was under way.
     stopping: Vec<u32>,
+    /// Pauses and seeks asked of the sequence being moved (by its own events), made once it is
+    /// back in `playing`, in the order asked.
+    asked: Vec<(u32, Asked)>,
+}
+
+/// A pause or seek asked of the sequence being moved.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    Pause(bool),
+    Seek(f32),
+}
+
+impl Asked {
+    fn apply(self, sequence: &mut PlayingSequence) {
+        match self {
+            Asked::Pause(paused) => sequence.paused = paused,
+            Asked::Seek(time) => sequence.seek = Some(time.min(sequence.end())),
+        }
+    }
+}
+
+/// A sequence's path relative to the asset directory, or as given without one.
+fn full_path(world: &World, path: &str) -> PathBuf {
+    match world.resource::<crate::game::GameAssets>() {
+        Some(assets) if Path::new(path).is_relative() => assets.root.join(path),
+        _ => PathBuf::from(path),
+    }
 }
 
 /// Starts the sequence in `path` (relative to the asset directory, or absolute), returning its
 /// handle. Its first moments happen on the next fixed tick.
 pub fn play(world: &mut World, path: &str) -> Result<u32, String> {
-    let full = match world.resource::<crate::game::GameAssets>() {
-        Some(assets) if Path::new(path).is_relative() => assets.root.join(path),
-        _ => PathBuf::from(path),
-    };
+    let full = full_path(world, path);
     let desc = SequenceDesc::load(&full)?;
     Ok(play_desc(world, desc, &full))
+}
+
+/// Starts the shot `shot` of the sequence in `path` alone (ABI 1.51): from the shot's start, as
+/// [`play`] starts a sequence from 0 (its first tick reaches the moments at the start), and
+/// stopped at the shot's end, where its moments are no longer reached (the next shot's cut at
+/// that time is not made); what it leaves is its `stop` setting's. A sub-sequence's shots are
+/// the sequence's too; the first shot of the name is played. Err for a sequence that does not
+/// load, a shot it has not got and one that is empty.
+pub fn play_shot(world: &mut World, path: &str, shot: &str) -> Result<u32, String> {
+    let full = full_path(world, path);
+    let desc = flattened(world, SequenceDesc::load(&full)?, &full);
+    let (start, end) = desc
+        .shots
+        .iter()
+        .find(|s| s.name == shot)
+        .map(|s| (s.start, s.end))
+        .ok_or_else(|| format!("`{}` has no shot `{shot}`", full.display()))?;
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+        return Err(format!("the shot `{shot}` is empty"));
+    }
+    let handle = start_flat(world, desc, &full);
+    let sequences = world.resource_mut::<Sequences>().expect("started above");
+    let sequence = sequences.playing.last_mut().expect("started above");
+    sequence.time = start;
+    sequence.until = Some(end);
+    Ok(handle)
+}
+
+/// Holds a playing sequence where it is (`paused`), or lets it go on (ABI 1.51). Held, its
+/// moments and tracks stop moving; its fade, its takes' poses and its cameras stay as they are;
+/// [`time`] keeps answering. Paused before its first tick, it does not start until let go.
+/// Whether it is playing. Asked from its own event, it is made once the tick has moved it.
+pub fn pause(world: &mut World, handle: u32, paused: bool) -> bool {
+    ask(world, handle, Asked::Pause(paused))
+}
+
+/// Jumps a playing sequence to `seconds` (ABI 1.51): on its next tick, paused or not, its tracks
+/// are written at that time and only the moments exactly at it happen (as the keys at 0 do on
+/// a first tick) -- none of those between, so a cut, a sound or an event skipped over is not
+/// made; from then on it moves on from there. A time past its end (a shot's end, for
+/// [`play_shot`]) is its end, so it ends on that tick. False for a handle not playing and a
+/// time that is not finite or below 0. [`time`] answers the time sought at once.
+pub fn seek(world: &mut World, handle: u32, seconds: f32) -> bool {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return false;
+    }
+    ask(world, handle, Asked::Seek(seconds))
+}
+
+/// A pause or seek of a playing sequence, at once, or once the tick has moved it when it is
+/// the one moving.
+fn ask(world: &mut World, handle: u32, asked: Asked) -> bool {
+    let Some(sequences) = world.resource_mut::<Sequences>() else {
+        return false;
+    };
+    if sequences.stopping.contains(&handle) {
+        return false;
+    }
+    if sequences.moving.is_some_and(|(moving, _)| moving == handle) {
+        sequences.asked.push((handle, asked));
+        return true;
+    }
+    match sequences.playing.iter_mut().find(|s| s.handle == handle) {
+        Some(sequence) => {
+            asked.apply(sequence);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Plays every track, cut, take and key of a sequence that names `path` -- or a path under it,
+/// found under `entity` by the rest -- on `entity` instead (ABI 1.51): a cutscene played on
+/// whichever character the player has. Bound again, the path moves to the new entity. False
+/// once the sequence has had its first tick, for a handle not playing, a dead entity, and a
+/// path none of its tracks names.
+pub fn bind(world: &mut World, handle: u32, path: &str, entity: Entity) -> bool {
+    let path = normalise(path);
+    if path.is_empty() || !world.is_alive(entity) {
+        return false;
+    }
+    let Some(sequences) = world.resource_mut::<Sequences>() else {
+        return false;
+    };
+    let Some(sequence) = sequences
+        .playing
+        .iter_mut()
+        .find(|s| s.handle == handle && !s.started)
+    else {
+        return false;
+    };
+    let named = sequence.paths().any(|named| {
+        let named = normalise(named);
+        named == path
+            || named
+                .strip_prefix(path.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    });
+    if !named {
+        return false;
+    }
+    match sequence
+        .bindings
+        .iter_mut()
+        .find(|(bound, _)| *bound == path)
+    {
+        Some(binding) => binding.1 = entity,
+        None => sequence.bindings.push((path, entity)),
+    }
+    true
+}
+
+/// How far a sequence has faded the frame ([`ScreenFade::amount`]), 0 without a fade.
+pub fn fade(world: &World) -> f32 {
+    world.resource::<ScreenFade>().map_or(0.0, |f| f.amount)
 }
 
 /// Starts a sequence already read. Its sub-sequences are read from the asset directory and
 /// played into it ([`SequenceDesc::flatten`]); one that cannot be is left out, with an error.
 pub fn play_desc(world: &mut World, desc: SequenceDesc, path: &Path) -> u32 {
-    let mut desc = match desc.subsequences.is_empty() && desc.shots.is_empty() {
+    let desc = flattened(world, desc, path);
+    start_flat(world, desc, path)
+}
+
+/// A sequence read, with its sub-sequences played into it and its shots made cuts.
+fn flattened(world: &World, desc: SequenceDesc, path: &Path) -> SequenceDesc {
+    match desc.subsequences.is_empty() && desc.shots.is_empty() {
         true => desc,
         false => {
             let root = asset_root(world, path);
@@ -131,7 +346,11 @@ pub fn play_desc(world: &mut World, desc: SequenceDesc, path: &Path) -> u32 {
                 }
             }
         }
-    };
+    }
+}
+
+/// Starts a sequence already flattened, returning its handle.
+fn start_flat(world: &mut World, mut desc: SequenceDesc, path: &Path) -> u32 {
     for track in &mut desc.properties {
         track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
     }
@@ -153,6 +372,11 @@ pub fn play_desc(world: &mut World, desc: SequenceDesc, path: &Path) -> u32 {
         warned: HashSet::new(),
         takes: HashMap::new(),
         posing: Vec::new(),
+        paused: false,
+        fresh: true,
+        seek: None,
+        until: None,
+        bindings: Vec::new(),
     });
     handle
 }
@@ -227,8 +451,19 @@ pub fn write_curve(
     track: &CurveTrack,
     time: f32,
 ) -> Result<(), String> {
-    let entity =
-        find_path(world, &track.target).ok_or_else(|| format!("no entity `{}`", track.target))?;
+    let entity = find_path(world, &track.target);
+    write_curve_on(world, host, entity, track, time)
+}
+
+/// [`write_curve`] into the entity the sequence found for the track.
+fn write_curve_on(
+    world: &mut World,
+    host: Option<&ScriptHost>,
+    entity: Option<Entity>,
+    track: &CurveTrack,
+    time: f32,
+) -> Result<(), String> {
+    let entity = entity.ok_or_else(|| format!("no entity `{}`", track.target))?;
     let now = read_field(world, host, entity, &track.component, &track.field)
         .ok_or_else(|| format!("no field `{}.{}`", track.component, track.field))?;
     let value = with_channel(now, track.channel, track.curve.evaluate(time)).ok_or_else(|| {
@@ -270,7 +505,7 @@ pub fn stop(world: &mut World, handle: u32) -> bool {
 }
 
 /// Seconds into a playing sequence; `None` once it has stopped. Asked from a sequence's own
-/// event, it is the time this tick moves the sequence to.
+/// event, it is the time this tick moves the sequence to; after a [`seek`], the time sought.
 pub fn time(world: &World, handle: u32) -> Option<f32> {
     let sequences = world.resource::<Sequences>()?;
     if sequences.stopping.contains(&handle) {
@@ -285,7 +520,7 @@ pub fn time(world: &World, handle: u32) -> Option<f32> {
         .playing
         .iter()
         .find(|s| s.handle == handle)
-        .map(|s| s.time)
+        .map(|s| s.seek.unwrap_or(s.time))
 }
 
 /// Whether the sequence `handle` has been asked to stop during this tick.
@@ -316,7 +551,7 @@ pub fn report(world: &World, root: &Path) -> BTreeMap<String, f64> {
             .replace('\\', "/");
         out.insert(format!("{file} time"), f64::from(sequence.time));
         for track in &sequence.desc.properties {
-            let Some(entity) = find_path(world, &track.target) else {
+            let Some(entity) = sequence.find(world, &track.target) else {
                 continue;
             };
             let number = match read_field(world, host, entity, &track.component, &track.field) {
@@ -361,7 +596,8 @@ pub struct StartSequence(pub String);
 /// The sequences move in the order they started, each taken out of the list only while it
 /// moves, so an event can stop or ask after its own sequence or any other. Stops asked for
 /// during the tick are settled at its end, in the order they were asked, then the sequences
-/// that reached their end.
+/// that reached their end. A paused sequence is not moved, unless a seek is waiting: then its
+/// tracks are written at the time sought and it stays paused there.
 pub fn play_sequences(world: &mut World) {
     if let Some(StartSequence(path)) = world.remove_resource::<StartSequence>()
         && let Err(error) = play(world, &path)
@@ -391,12 +627,26 @@ pub fn play_sequences(world: &mut World) {
         let Some(index) = sequences.playing.iter().position(|s| s.handle == handle) else {
             continue;
         };
+        if sequences.playing[index].paused && sequences.playing[index].seek.is_none() {
+            continue;
+        }
         let mut sequence = sequences.playing.remove(index);
-        let to = (sequence.time + step).min(sequence.desc.duration());
+        let to = match sequence.seek {
+            Some(time) => time,
+            None => (sequence.time + step).min(sequence.end()),
+        };
         sequences.moving = Some((handle, to));
         let done = advance(world, host.as_mut(), &mut sequence, step);
         let sequences = world.resource_mut::<Sequences>().expect("checked above");
         sequences.moving = None;
+        // Pauses and seeks its own events asked for, in order.
+        let asked = std::mem::take(&mut sequences.asked);
+        for (asked_of, asked) in asked {
+            if asked_of == handle {
+                asked.apply(&mut sequence);
+            }
+        }
+        let done = done && sequence.seek.is_none();
         if done && !sequences.stopping.contains(&handle) {
             ended.push(sequence);
         } else {
@@ -435,10 +685,23 @@ fn advance(
         sequence.started = true;
         remember(world, host.as_deref(), sequence);
     }
-    let from = sequence.time;
-    let to = from + step;
-    // A key is reached by the step whose time span holds it; keys at 0 by the first step.
-    let reached = |time: f32| (time > from || (from == 0.0 && time >= 0.0)) && time <= to;
+    // A seek jumps to its time without moving on: the step is that instant alone.
+    let jump = sequence.seek.take();
+    let from = jump.unwrap_or(sequence.time);
+    let to = match jump {
+        Some(time) => time,
+        None => from + step,
+    };
+    let fresh = sequence.fresh || jump.is_some();
+    sequence.fresh = false;
+    let until = sequence.until;
+    // A key is reached by the step whose time span holds it; keys at the start by the first
+    // step (and at the time sought by a seek's); a shot's moments stop short of its end.
+    let reached = |time: f32| {
+        (time > from || (fresh && time >= from))
+            && time <= to
+            && until.is_none_or(|until| time < until)
+    };
     let said = |sequence: &mut PlayingSequence, what: String| {
         if sequence.warned.insert(what.clone()) {
             ackee_core::log::warn!(sequence = %sequence.path.display(), %what, "a sequence key is skipped");
@@ -447,7 +710,7 @@ fn advance(
 
     // Moments: cuts, clips, sounds, bursts and events, track by track.
     for cut in desc.camera.iter().filter(|k| reached(k.time)) {
-        match find_path(world, &cut.camera) {
+        match sequence.find(world, &cut.camera) {
             Some(camera) if world.get::<Camera>(camera).is_some() => {
                 cut_to(world, sequence, camera, cut.time, cut.blend)
             }
@@ -455,7 +718,8 @@ fn advance(
         }
     }
     for key in desc.animation.iter().filter(|k| reached(k.time)) {
-        let animator = find_path(world, &key.target)
+        let animator = sequence
+            .find(world, &key.target)
             .and_then(|e| world.get_mut::<ackee_render::animation::Animator>(e));
         match animator {
             Some(animator) => {
@@ -494,7 +758,8 @@ fn advance(
             .push((key.speaker.clone(), key.text.clone(), key.seconds));
     }
     for key in desc.particles.iter().filter(|k| reached(k.time)) {
-        let emitter = find_path(world, &key.target)
+        let emitter = sequence
+            .find(world, &key.target)
             .and_then(|e| world.get_mut::<ackee_render::ParticleEmitter>(e));
         match emitter {
             Some(emitter) => match key.action {
@@ -511,7 +776,8 @@ fn advance(
             continue;
         };
         let result = (|| {
-            let entity = find_path(world, &key.target)
+            let entity = sequence
+                .find(world, &key.target)
                 .ok_or_else(|| format!("no entity `{}`", key.target))?;
             let params = host
                 .function_params(world, entity, &key.component, &key.function)
@@ -545,14 +811,15 @@ fn advance(
     }
 
     // Properties at the new time.
-    let duration = desc.duration();
+    let duration = sequence.end();
     let now = to.min(duration);
     for track in &desc.properties {
         let Some(at) = window_time(track.window, from, now) else {
             continue;
         };
         let result = (|| {
-            let entity = find_path(world, &track.target)
+            let entity = sequence
+                .find(world, &track.target)
                 .ok_or_else(|| format!("no entity `{}`", track.target))?;
             let ty = field_type(
                 world,
@@ -587,7 +854,8 @@ fn advance(
         let Some(at) = window_time(track.window, from, now) else {
             continue;
         };
-        if let Err(reason) = write_curve(world, host.as_deref(), track, at) {
+        let entity = sequence.find(world, &track.target);
+        if let Err(reason) = write_curve_on(world, host.as_deref(), entity, track, at) {
             said(sequence, reason);
         }
     }
@@ -655,7 +923,7 @@ fn pose_takes(
         let Some(at) = window_time(Some([key.time, end]), from, now) else {
             continue;
         };
-        let Some(entity) = find_path(world, &key.target) else {
+        let Some(entity) = sequence.find(world, &key.target) else {
             if sequence
                 .warned
                 .insert(format!("no character `{}`", key.target))
@@ -721,7 +989,7 @@ fn remember(world: &World, host: Option<&ScriptHost>, sequence: &mut PlayingSequ
         return;
     }
     for track in &sequence.desc.properties {
-        let Some(entity) = find_path(world, &track.target) else {
+        let Some(entity) = sequence.find(world, &track.target) else {
             continue;
         };
         let already = sequence
@@ -738,7 +1006,7 @@ fn remember(world: &World, host: Option<&ScriptHost>, sequence: &mut PlayingSequ
         }
     }
     for track in &sequence.desc.curves {
-        let Some(entity) = find_path(world, &track.target) else {
+        let Some(entity) = sequence.find(world, &track.target) else {
             continue;
         };
         let already = sequence

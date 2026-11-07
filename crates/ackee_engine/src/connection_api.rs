@@ -263,7 +263,7 @@ fn joined_client(
 }
 
 /// `path` under the game's save directory: relative, and without `..` or a drive.
-fn save_file(world: &World, path: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn save_file(world: &World, path: &str) -> Option<std::path::PathBuf> {
     use std::path::{Component, Path};
     let relative = Path::new(path);
     let plain = !path.is_empty()
@@ -273,7 +273,7 @@ fn save_file(world: &World, path: &str) -> Option<std::path::PathBuf> {
     if !plain {
         ackee_core::log::warn!(
             path,
-            "a network recording's path must stay in the save directory"
+            "a file gameplay writes or reads must stay in the save directory"
         );
         return None;
     }

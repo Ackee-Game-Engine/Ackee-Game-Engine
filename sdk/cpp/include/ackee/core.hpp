@@ -1239,6 +1239,23 @@ struct FieldOverride {
           value(detail::ValueTraits<std::remove_cvref_t<T>>::to_value(value_)) {}
 };
 
+/// A cinematic rig's keyable numbers (ABI 1.51, `Component::set_cine_camera`), the `CineCamera`
+/// fields a sequence keys.
+enum class CineControl : std::uint32_t {
+    /// Where along its rail the camera is, 0 to 1 (`rail_position`).
+    Rail = ACKEE_CINE_RAIL,
+    /// The crane's turn about the vertical, degrees (`crane_yaw`).
+    CraneYaw = ACKEE_CINE_CRANE_YAW,
+    /// The crane's lift, degrees above the horizontal (`crane_lift`).
+    CraneLift = ACKEE_CINE_CRANE_LIFT,
+    /// The crane's arm, metres (`crane_arm`).
+    CraneArm = ACKEE_CINE_CRANE_ARM,
+    /// Metres added to the focus distance (`focus_offset`).
+    FocusOffset = ACKEE_CINE_FOCUS_OFFSET,
+    /// The handheld shake's scale, 1 as rigged (`shake_scale`).
+    Shake = ACKEE_CINE_SHAKE,
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -4399,6 +4416,104 @@ protected:
     }
     Entity spawn_prefab_with(std::string_view path, const Transform& transform, std::initializer_list<FieldOverride> fields) {
         return spawn_prefab_with(path, transform, std::span<const FieldOverride>(fields.begin(), fields.size()));
+    }
+
+    // ----- ABI 1.51: cinematics ----------------------------------------------------------------
+    //
+    // Pausing, seeking and binding the sequences `play_sequence` starts (the same handles), one
+    // shot alone, the fade, cinematic rigs and the take recorder (Phase 81), all on the fixed
+    // tick. False, empty or 0 on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 cinematics calls.
+    [[nodiscard]] bool has_cinematics() const { return api().abi_minor >= ACKEE_CINEMATICS_MINOR; }
+    /// Holds a playing sequence where it is (`paused`), or lets it go on: held, its moments and
+    /// tracks stop moving and its fade, takes' poses and cameras stay. Paused before its first
+    /// tick, it does not start until let go. False for a sequence not playing.
+    bool pause_sequence(SequenceHandle sequence, bool paused) {
+        return has_cinematics() && api().sequence_pause(context().host, sequence.handle, paused);
+    }
+    /// Jumps a playing sequence to `seconds`: on its next tick its tracks are written at that time
+    /// and only the moments exactly at it happen, none of those skipped over; then it goes on from
+    /// there (paused, it stays there). A time past its end ends it. False for a sequence not
+    /// playing and a time that is not finite or below 0.
+    bool seek_sequence(SequenceHandle sequence, float seconds) {
+        return has_cinematics() && api().sequence_seek(context().host, sequence.handle, seconds);
+    }
+    /// Before the sequence's first tick, plays every track naming `path` (and the paths under it,
+    /// found under `e`) on `e` instead. False once it has started, for a path none of its tracks
+    /// names and a dead entity.
+    bool bind_sequence(SequenceHandle sequence, std::string_view path, Entity e) {
+        return has_cinematics() &&
+               api().sequence_bind(context().host, sequence.handle, AckeeStr{path.data(), path.size()}, e.raw());
+    }
+    /// Plays the shot `shot` of the `*.sequence.ron` at `path` alone: from the shot's start on the
+    /// next fixed tick, stopped at its end. An empty handle for a sequence that does not load and a
+    /// shot it has not got.
+    SequenceHandle play_shot(std::string_view path, std::string_view shot) {
+        if (!has_cinematics()) {
+            return SequenceHandle{};
+        }
+        return SequenceHandle{api().sequence_play_shot(context().host, AckeeStr{path.data(), path.size()},
+                                                       AckeeStr{shot.data(), shot.size()})};
+    }
+    /// How far a sequence's fade covers the frame now, 0 (clear) to 1; 0 without one.
+    [[nodiscard]] float screen_fade() const {
+        return has_cinematics() ? api().sequence_fade(context().host) : 0.0f;
+    }
+    /// Sets a keyable number of the cinematic rig on `camera`, as a sequence's track keys it; the
+    /// camera moves on the next fixed step. False for an entity with no rig and a value that is
+    /// not finite.
+    bool set_cine_camera(Entity camera, CineControl control, float value) {
+        return has_cinematics() &&
+               api().cine_camera_set(context().host, camera.raw(), static_cast<std::uint32_t>(control), value);
+    }
+    /// A keyable number of the cinematic rig on `camera`; empty for an entity with no rig.
+    [[nodiscard]] std::optional<float> cine_camera(Entity camera, CineControl control) const {
+        if (!has_cinematics()) {
+            return std::nullopt;
+        }
+        const float value = api().cine_camera_get(context().host, camera.raw(), static_cast<std::uint32_t>(control));
+        if (std::isnan(value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Aims the rig on `camera` at the entity at the path `target` from the next fixed step, its
+    /// aim closing most of the gap in `lag` seconds; an empty `target` stops it aiming. False for
+    /// an entity with no rig and a lag that is not finite or below 0.
+    bool cine_look_at(Entity camera, std::string_view target, float lag = 0.0f) {
+        return has_cinematics() &&
+               api().cine_camera_look_at(context().host, camera.raw(), AckeeStr{target.data(), target.size()}, lag);
+    }
+    /// Focuses the rig on `camera`'s lens on the entity at the path `target`, `offset` metres
+    /// further, closing most of the gap in `lag` seconds; an empty `target` stops it focusing.
+    /// False for an entity with no rig and an offset or a lag that is not finite (or a lag below 0).
+    bool cine_focus_on(Entity camera, std::string_view target, float offset = 0.0f, float lag = 0.0f) {
+        return has_cinematics() && api().cine_camera_focus_on(context().host, camera.raw(),
+                                                              AckeeStr{target.data(), target.size()}, offset, lag);
+    }
+    /// Starts recording a take of the entities at the paths `targets` (none: every named top-level
+    /// entity): their transforms and the camera, at the end of every fixed tick. False while a take
+    /// records.
+    bool record_take(std::span<const std::string_view> targets) {
+        if (!has_cinematics()) {
+            return false;
+        }
+        std::vector<AckeeStr> raw;
+        raw.reserve(targets.size());
+        for (std::string_view t : targets) {
+            raw.push_back(AckeeStr{t.data(), t.size()});
+        }
+        return api().take_record_start(context().host, raw.data(), raw.size());
+    }
+    bool record_take(std::initializer_list<std::string_view> targets) {
+        return record_take(std::span<const std::string_view>(targets.begin(), targets.size()));
+    }
+    /// Stops the take and writes it to `path` under the save directory as a sequence (relative,
+    /// without `..`, ending in `.sequence.ron`). False with no take recording and for such a path
+    /// (which leaves it recording).
+    bool stop_take(std::string_view path) {
+        return has_cinematics() && api().take_record_stop(context().host, AckeeStr{path.data(), path.size()});
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

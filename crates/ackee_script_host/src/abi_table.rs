@@ -961,4 +961,20 @@ ackee_abi_core::abi_table! {
         host => crate::api_procedural::procedural_remove;
     prefab_spawn_with(path: Str, transform: OptIn<AckeeTransform>, fields: StrPairs<u32>, values: Values<u32>) -> AckeeEntity = AckeeEntity::default();
         host => crate::api_spawn_with::prefab_spawn_with;
+    sequence_pause(handle: u32, paused: bool) -> bool = false; host => crate::api_cinematics::sequence_pause;
+    sequence_seek(handle: u32, seconds: f32) -> bool = false; host => crate::api_cinematics::sequence_seek;
+    sequence_bind(handle: u32, path: AbiStr, entity: AckeeEntity) -> bool = false;
+        host => crate::api_cinematics::sequence_bind;
+    sequence_play_shot(path: AbiStr, shot: AbiStr) -> u32 = 0; host => crate::api_cinematics::sequence_play_shot;
+    sequence_fade() -> f32 = 0.0; parallel => crate::api_cinematics::sequence_fade;
+    cine_camera_set(camera: AckeeEntity, control: u32, value: f32) -> bool = false;
+        own(camera) => crate::api_cinematics::cine_camera_set;
+    cine_camera_get(camera: AckeeEntity, control: u32) -> f32 = f32::NAN;
+        parallel => crate::api_cinematics::cine_camera_get;
+    cine_camera_look_at(camera: AckeeEntity, target: AbiStr, lag: f32) -> bool = false;
+        own(camera) => crate::api_cinematics::cine_camera_look_at;
+    cine_camera_focus_on(camera: AckeeEntity, target: AbiStr, offset: f32, lag: f32) -> bool = false;
+        own(camera) => crate::api_cinematics::cine_camera_focus_on;
+    take_record_start(targets: StrSlice<usize>) -> bool = false; host => crate::api_cinematics::take_record_start;
+    take_record_stop(path: AbiStr) -> bool = false; host => crate::api_cinematics::take_record_stop;
 }

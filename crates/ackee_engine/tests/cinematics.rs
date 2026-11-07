@@ -515,3 +515,135 @@ fn a_recorded_take_plays_back_exactly() {
         assert_eq!(bits(&played), *want, "tick {}", tick + 1);
     }
 }
+
+/// ABI 1.51 (Phase 81): what gameplay reaches through the engine's bridge -- a rig's keyable
+/// numbers, its look-at and focus retargeted, the fade, and a take recorded into the save
+/// directory.
+#[test]
+fn the_script_bridge_drives_rigs_reads_the_fade_and_records_takes() {
+    use ackee_engine::action_api::EngineActions;
+    use ackee_engine::cine_cameras::{CineCamera, update_cine_cameras};
+    use ackee_engine::take_recorder;
+    use ackee_script_host::ActionApi;
+    use ackee_script_host::ffi::{ACKEE_CINE_CRANE_ARM, ACKEE_CINE_FOCUS_OFFSET, ACKEE_CINE_RAIL};
+    let api = EngineActions;
+    let mut world = world();
+    let (hero, camera) = dolly(&mut world);
+    let lamp = lamp(&mut world);
+    // The keyable numbers, as a sequence's track keys them.
+    assert_eq!(
+        api.cine_camera_get(&world, camera, ACKEE_CINE_RAIL),
+        Some(0.0)
+    );
+    assert!(api.cine_camera_set(&mut world, camera, ACKEE_CINE_RAIL, 0.5));
+    assert!(api.cine_camera_set(&mut world, camera, ACKEE_CINE_CRANE_ARM, 2.0));
+    assert!(!api.cine_camera_set(&mut world, camera, ACKEE_CINE_RAIL, f32::INFINITY));
+    assert!(
+        !api.cine_camera_set(&mut world, camera, 6, 1.0),
+        "no such control"
+    );
+    assert!(
+        !api.cine_camera_set(&mut world, lamp, ACKEE_CINE_RAIL, 0.5),
+        "no rig"
+    );
+    assert_eq!(
+        api.cine_camera_get(&world, camera, ACKEE_CINE_RAIL),
+        Some(0.5)
+    );
+    assert_eq!(api.cine_camera_get(&world, camera, 6), None);
+    assert_eq!(api.cine_camera_get(&world, lamp, ACKEE_CINE_RAIL), None);
+    let rig = world.get::<CineCamera>(camera).unwrap();
+    assert_eq!(
+        (rig.controls.rail_position, rig.controls.crane_arm),
+        (0.5, 2.0)
+    );
+    // Aimed at the lamp now, its offset kept; focused on it with a pull of a metre.
+    assert!(api.cine_look_at(&mut world, camera, "Lamp", 0.0));
+    assert!(api.cine_focus_on(&mut world, camera, "Lamp", 1.0, 0.0));
+    assert!(!api.cine_look_at(&mut world, camera, "Lamp", -1.0));
+    assert!(!api.cine_focus_on(&mut world, camera, "Lamp", f32::NAN, 0.0));
+    assert!(!api.cine_look_at(&mut world, lamp, "Hero", 0.0), "no rig");
+    let rig = world.get::<CineCamera>(camera).unwrap();
+    let look = rig.desc.look_at.as_ref().unwrap();
+    assert_eq!(
+        (look.target.as_str(), look.offset),
+        ("Lamp", [0.0, 0.6, 0.0])
+    );
+    assert_eq!(rig.desc.focus.as_ref().unwrap().target, "Lamp");
+    assert_eq!(
+        api.cine_camera_get(&world, camera, ACKEE_CINE_FOCUS_OFFSET),
+        Some(1.0)
+    );
+    update_cine_cameras(&mut world);
+    let pose = *world.get::<Transform>(camera).unwrap();
+    let to_lamp = (Vec3::new(0.0, 2.6, 0.0) - pose.translation).normalize();
+    assert!((pose.rotation * Vec3::NEG_Z).dot(to_lamp) > 0.9999);
+    let focus = world
+        .get::<Camera>(camera)
+        .unwrap()
+        .physical
+        .unwrap()
+        .focus_distance;
+    // The lamp's depth along the view, and the metre's pull.
+    let depth = (Vec3::new(0.0, 2.0, 0.0) - pose.translation).dot(pose.rotation * Vec3::NEG_Z);
+    assert!((focus - (depth + 1.0)).abs() < 1e-3, "{focus} {depth}");
+    // Turned off.
+    assert!(api.cine_look_at(&mut world, camera, "", 0.0));
+    assert!(api.cine_focus_on(&mut world, camera, "", 0.0, 0.0));
+    let rig = world.get::<CineCamera>(camera).unwrap();
+    assert!(rig.desc.look_at.is_none() && rig.desc.focus.is_none());
+
+    // The fade a sequence lays over the frame.
+    assert_eq!(api.screen_fade(&world), 0.0);
+    play_desc(
+        &mut world,
+        sequence("(fades: [(time: 0.0, seconds: 1.0, to: 1.0)])"),
+        Path::new("fade.sequence.ron"),
+    );
+    for _ in 0..30 {
+        play_sequences(&mut world);
+    }
+    let fade = api.screen_fade(&world);
+    assert_eq!(fade, world.resource::<ScreenFade>().unwrap().amount);
+    assert!((fade - 0.5).abs() < 1e-3, "{fade}");
+
+    // A take of the hero, written under the save directory.
+    let dir = scratch("bridge");
+    world.insert_resource(ackee_engine::game::GameAssets {
+        root: dir.clone(),
+        scene: dir.join("level.ron"),
+        save_dir: dir.join("saves"),
+    });
+    assert!(
+        !api.take_record_stop(&mut world, "takes/none.sequence.ron"),
+        "none"
+    );
+    assert!(api.take_record_start(&mut world, Some(vec!["Hero".into()])));
+    assert!(!api.take_record_start(&mut world, None), "one records");
+    for tick in 1..=10 {
+        world.get_mut::<Transform>(hero).unwrap().translation.x = tick as f32 * 0.1;
+        take_recorder::record_take(&mut world);
+    }
+    for refused in [
+        "../escape.sequence.ron",
+        "/abs.sequence.ron",
+        "takes/run.ron",
+        "",
+    ] {
+        assert!(!api.take_record_stop(&mut world, refused), "{refused}");
+    }
+    assert!(
+        world.resource::<take_recorder::TakeRecorder>().is_some(),
+        "still recording"
+    );
+    assert!(api.take_record_stop(&mut world, "takes/run.sequence.ron"));
+    assert!(world.resource::<take_recorder::TakeRecorder>().is_none());
+    let desc = SequenceDesc::load(&dir.join("saves/takes/run.sequence.ron")).unwrap();
+    assert_eq!(desc.properties.len(), 1);
+    assert_eq!(desc.properties[0].target, "Hero");
+    assert_eq!(desc.properties[0].keys.len(), 11, "the start and ten ticks");
+    assert!(
+        !api.take_record_stop(&mut world, "takes/run.sequence.ron"),
+        "stopped"
+    );
+}

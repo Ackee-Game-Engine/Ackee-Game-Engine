@@ -126,3 +126,102 @@ pub fn update_cine_cameras(world: &mut World) {
         }
     }
 }
+
+/// The keyable numbers of a rig by index (ABI 1.51's `ACKEE_CINE_*`): `rail_position`,
+/// `crane_yaw`, `crane_lift`, `crane_arm`, `focus_offset`, `shake_scale`, in that order.
+pub const CONTROLS: [&str; 6] = [
+    "rail_position",
+    "crane_yaw",
+    "crane_lift",
+    "crane_arm",
+    "focus_offset",
+    "shake_scale",
+];
+
+fn control_slot(controls: &mut CineControls, control: usize) -> Option<&mut f32> {
+    Some(match control {
+        0 => &mut controls.rail_position,
+        1 => &mut controls.crane_yaw,
+        2 => &mut controls.crane_lift,
+        3 => &mut controls.crane_arm,
+        4 => &mut controls.focus_offset,
+        5 => &mut controls.shake_scale,
+        _ => return None,
+    })
+}
+
+/// Sets the rig's keyable number `control` (an index of [`CONTROLS`]), as a sequence's track
+/// keys it; the rig moves on the next fixed step. False for an entity with no rig, an index past
+/// the last and a value that is not finite.
+pub fn set_control(world: &mut World, camera: Entity, control: usize, value: f32) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    let Some(rig) = world.get_mut::<CineCamera>(camera) else {
+        return false;
+    };
+    match control_slot(&mut rig.controls, control) {
+        Some(slot) => {
+            *slot = value;
+            true
+        }
+        None => false,
+    }
+}
+
+/// The rig's keyable number `control` now; `None` for an entity with no rig and an index past
+/// the last.
+pub fn control(world: &World, camera: Entity, control: usize) -> Option<f32> {
+    let mut controls = world.get::<CineCamera>(camera)?.controls;
+    control_slot(&mut controls, control).map(|slot| *slot)
+}
+
+/// Aims the rig at the entity at `target` (a path, as a sequence names one) from the next fixed
+/// step, its aim closing most of the gap in `lag` seconds; an empty `target` stops it aiming.
+/// The offset from the target an earlier look-at had is kept. False for an entity with no rig
+/// and a lag that is not finite or below 0.
+pub fn look_at(world: &mut World, camera: Entity, target: &str, lag: f32) -> bool {
+    if !lag.is_finite() || lag < 0.0 {
+        return false;
+    }
+    let Some(rig) = world.get_mut::<CineCamera>(camera) else {
+        return false;
+    };
+    rig.desc.look_at = match target.is_empty() {
+        true => None,
+        false => Some(cine::LookAtDesc {
+            target: target.to_owned(),
+            offset: rig
+                .desc
+                .look_at
+                .as_ref()
+                .map_or([0.0; 3], |look| look.offset),
+            lag,
+        }),
+    };
+    true
+}
+
+/// Focuses the rig's lens on the entity at `target` from the next fixed step, `offset` metres
+/// further (the `focus_offset` control, set too), closing most of the gap in `lag` seconds; an
+/// empty `target` stops it focusing. False for an entity with no rig, and an offset or a lag that
+/// is not finite (or a lag below 0).
+pub fn focus_on(world: &mut World, camera: Entity, target: &str, offset: f32, lag: f32) -> bool {
+    if !offset.is_finite() || !lag.is_finite() || lag < 0.0 {
+        return false;
+    }
+    let Some(rig) = world.get_mut::<CineCamera>(camera) else {
+        return false;
+    };
+    if target.is_empty() {
+        rig.desc.focus = None;
+        return true;
+    }
+    rig.desc.focus = Some(cine::FocusDesc {
+        target: target.to_owned(),
+        offset,
+        lag,
+    });
+    rig.controls.focus_offset = offset;
+    true
+}

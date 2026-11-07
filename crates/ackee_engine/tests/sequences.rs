@@ -401,3 +401,314 @@ fn events_call_gameplay_which_can_stop_and_ask_after_sequences() {
     );
     host.unload_all(&mut world);
 }
+
+// ----- ABI 1.51 (Phase 81): pause, seek, bind and one shot ---------------------------------------
+
+fn intensity(world: &World, lamp: Entity) -> f32 {
+    world.get::<PointLight>(lamp).unwrap().intensity
+}
+
+/// A lamp dimmed from 100 to 0 over a second, with sounds at 0, 0.3, 0.5 and 0.6 s.
+const DIM_WITH_SOUNDS: &str = r#"(
+    properties: [
+        (target: "Lamp", component: "PointLight", field: "intensity", keys: [
+            (time: 0.0, value: 100.0), (time: 1.0, value: 0.0),
+        ]),
+    ],
+    audio: [
+        (time: 0.0, sound: "a.wav"),
+        (time: 0.3, sound: "b.wav"),
+        (time: 0.5, sound: "c.wav"),
+        (time: 0.6, sound: "d.wav"),
+    ],
+)"#;
+
+#[test]
+fn a_paused_sequence_holds_where_it_is_and_goes_on_from_there() {
+    let run = |pause_on: Option<u32>| {
+        let mut world = world();
+        let lamp = lamp(&mut world);
+        let handle = play_desc(
+            &mut world,
+            sequence(DIM_WITH_SOUNDS),
+            Path::new("dim.sequence.ron"),
+        );
+        let mut held = Vec::new();
+        for tick in 1..=40 {
+            if Some(tick) == pause_on {
+                assert!(sequences::pause(&mut world, handle, true));
+                assert!(sequences::pause(&mut world, handle, true), "still playing");
+            }
+            if pause_on.is_some_and(|on| tick == on + 10) {
+                assert!(sequences::pause(&mut world, handle, false));
+            }
+            play_sequences(&mut world);
+            if pause_on.is_some_and(|on| (on..on + 10).contains(&tick)) {
+                held.push((
+                    intensity(&world, lamp).to_bits(),
+                    sequences::time(&world, handle).unwrap().to_bits(),
+                    sounds(&world).len(),
+                ));
+            }
+        }
+        let time = sequences::time(&world, handle).unwrap();
+        (intensity(&world, lamp), time, sounds(&world), held)
+    };
+    // Paused on tick 10 for ten ticks: held there, the lamp, the clock and the sounds still.
+    let (paused_intensity, paused_time, paused_sounds, held) = run(Some(10));
+    assert_eq!(held.len(), 10);
+    assert!(held.windows(2).all(|w| w[0] == w[1]), "{held:?}");
+    // Let go, it goes on from there: 30 ticks moved it as 30 ticks move one never paused, bit
+    // for bit.
+    let (intensity_30, time_30, sounds_30, _) = {
+        let mut world = world();
+        let lamp = lamp(&mut world);
+        let handle = play_desc(
+            &mut world,
+            sequence(DIM_WITH_SOUNDS),
+            Path::new("dim.sequence.ron"),
+        );
+        for _ in 0..30 {
+            play_sequences(&mut world);
+        }
+        let time = sequences::time(&world, handle).unwrap();
+        (intensity(&world, lamp), time, sounds(&world), ())
+    };
+    assert_eq!(paused_time.to_bits(), time_30.to_bits());
+    assert_eq!(paused_intensity.to_bits(), intensity_30.to_bits());
+    assert_eq!(paused_sounds, sounds_30);
+    let (never_paused, ..) = run(None);
+    assert!(
+        never_paused < paused_intensity,
+        "it went on without the pause"
+    );
+    // A handle not playing is refused.
+    let mut world = world();
+    assert!(!sequences::pause(&mut world, 7, true));
+}
+
+#[test]
+fn a_sequence_paused_before_its_first_tick_does_not_start_until_let_go() {
+    let mut world = world();
+    let lamp = lamp(&mut world);
+    let handle = play_desc(
+        &mut world,
+        sequence(DIM_WITH_SOUNDS),
+        Path::new("dim.sequence.ron"),
+    );
+    assert!(sequences::pause(&mut world, handle, true));
+    for _ in 0..5 {
+        play_sequences(&mut world);
+    }
+    assert!(sounds(&world).is_empty(), "not started");
+    assert_eq!(sequences::time(&world, handle), Some(0.0));
+    assert!(sequences::pause(&mut world, handle, false));
+    play_sequences(&mut world);
+    assert_eq!(sounds(&world), ["a.wav"], "its first tick, now");
+    assert!(intensity(&world, lamp) < 100.0);
+}
+
+#[test]
+fn a_seek_writes_the_time_sought_on_the_next_tick_without_the_moments_between() {
+    let mut world = world();
+    let lamp = lamp(&mut world);
+    let handle = play_desc(
+        &mut world,
+        sequence(DIM_WITH_SOUNDS),
+        Path::new("dim.sequence.ron"),
+    );
+    play_sequences(&mut world);
+    assert_eq!(sounds(&world), ["a.wav"]);
+    // Refused: not finite, below 0, a handle not playing.
+    assert!(!sequences::seek(&mut world, handle, f32::NAN));
+    assert!(!sequences::seek(&mut world, handle, -0.5));
+    assert!(!sequences::seek(&mut world, 99, 0.5));
+    assert!(sequences::seek(&mut world, handle, 0.5));
+    assert_eq!(
+        sequences::time(&world, handle),
+        Some(0.5),
+        "the time sought, at once"
+    );
+    play_sequences(&mut world);
+    // Written at 0.5 exactly; the sound at 0.5 plays, the one at 0.3 skipped over does not.
+    assert_eq!(intensity(&world, lamp), 50.0);
+    assert_eq!(sequences::time(&world, handle), Some(0.5));
+    assert_eq!(sounds(&world), ["a.wav", "c.wav"]);
+    // From there it goes on (0.6 is reached by the seventh tick's sum), and the sound at 0.5 is
+    // not heard again.
+    for _ in 0..7 {
+        play_sequences(&mut world);
+    }
+    assert_eq!(sounds(&world), ["a.wav", "c.wav", "d.wav"]);
+    // Paused, a seek is still written on the next tick, and it stays paused there.
+    assert!(sequences::pause(&mut world, handle, true));
+    assert!(sequences::seek(&mut world, handle, 0.25));
+    play_sequences(&mut world);
+    assert_eq!(intensity(&world, lamp), 75.0);
+    play_sequences(&mut world);
+    assert_eq!(sequences::time(&world, handle), Some(0.25), "held");
+    assert_eq!(sounds(&world).len(), 3, "no moment at 0.25");
+    // Back to the start: the keys at 0 happen again, once.
+    assert!(sequences::seek(&mut world, handle, 0.0));
+    assert!(sequences::pause(&mut world, handle, false));
+    play_sequences(&mut world);
+    play_sequences(&mut world);
+    assert_eq!(sounds(&world), ["a.wav", "c.wav", "d.wav", "a.wav"]);
+    // Past the end is the end: it ends on the next tick.
+    assert!(sequences::seek(&mut world, handle, 30.0));
+    assert_eq!(sequences::time(&world, handle), Some(1.0));
+    play_sequences(&mut world);
+    assert_eq!(intensity(&world, lamp), 0.0);
+    assert_eq!(
+        world.resource::<sequences::Sequences>().unwrap().finished,
+        [handle]
+    );
+    assert_eq!(sequences::time(&world, handle), None);
+    assert!(!sequences::seek(&mut world, handle, 0.5), "ended");
+}
+
+#[test]
+fn a_bound_path_plays_on_the_entity_bound_to_it() {
+    use ackee_scene::hierarchy;
+    let mut world = world();
+    let lamp = lamp(&mut world);
+    let stand_in = world.spawn_bundle((
+        Name("Stand-in".into()),
+        Transform::from_xyz(9.0, 2.0, 0.0),
+        PointLight {
+            intensity: 100.0,
+            ..Default::default()
+        },
+    ));
+    // A child of each by the same name, for the track naming a path under the bound one.
+    let shade = |world: &mut World, parent: Entity| {
+        let shade = world.spawn_bundle((Name("Shade".into()), Transform::default()));
+        hierarchy::set_parent(world, shade, Some(parent), false).unwrap();
+        shade
+    };
+    let lamp_shade = shade(&mut world, lamp);
+    let stand_in_shade = shade(&mut world, stand_in);
+    let desc = sequence(
+        r#"(properties: [
+            (target: "Lamp", component: "PointLight", field: "intensity", keys: [
+                (time: 0.0, value: 100.0), (time: 1.0, value: 0.0),
+            ]),
+            (target: "Lamp/Shade", component: "Transform", field: "translation", keys: [
+                (time: 0.0, value: [0.0, 0.0, 0.0]), (time: 1.0, value: [0.0, 2.0, 0.0]),
+            ]),
+        ])"#,
+    );
+    let handle = play_desc(&mut world, desc, Path::new("bound.sequence.ron"));
+    let dead = world.spawn_bundle((Name("Gone".into()),));
+    world.despawn(dead);
+    // Refused: a path none of its tracks names, a dead entity, a handle not playing.
+    assert!(!sequences::bind(&mut world, handle, "Nobody", stand_in));
+    assert!(!sequences::bind(&mut world, handle, "Lam", stand_in));
+    assert!(!sequences::bind(&mut world, handle, "Lamp", dead));
+    assert!(!sequences::bind(&mut world, 99, "Lamp", stand_in));
+    assert!(sequences::bind(&mut world, handle, "/Lamp/", stand_in));
+    for _ in 0..30 {
+        play_sequences(&mut world);
+    }
+    // The stand-in and its shade move; the lamp and its shade are left as they were.
+    assert_eq!(intensity(&world, lamp), 100.0);
+    assert!((intensity(&world, stand_in) - 50.0).abs() < 0.01);
+    assert_eq!(
+        world.get::<Transform>(lamp_shade).unwrap().translation.y,
+        0.0
+    );
+    let y = world
+        .get::<Transform>(stand_in_shade)
+        .unwrap()
+        .translation
+        .y;
+    assert!((y - 1.0).abs() < 1e-3, "{y}");
+    // Started: too late to bind.
+    assert!(!sequences::bind(&mut world, handle, "Lamp", lamp));
+    // The report reads what the sequence drives: the stand-in's number.
+    let report = sequences::report(&world, Path::new(""));
+    let reported = report["bound.sequence.ron Lamp PointLight.intensity"];
+    assert!((reported - 50.0).abs() < 0.01, "{reported}");
+}
+
+/// Three shots, each from its camera, and a sound on each quarter second.
+const SHOTS: &str = r#"(
+    properties: [
+        (target: "Lamp", component: "PointLight", field: "intensity", keys: [
+            (time: 0.0, value: 150.0), (time: 1.5, value: 0.0),
+        ]),
+    ],
+    audio: [
+        (time: 0.25, sound: "a.wav"),
+        (time: 0.5, sound: "b.wav"),
+        (time: 0.75, sound: "c.wav"),
+        (time: 1.0, sound: "d.wav"),
+    ],
+    shots: [
+        (name: "wide", start: 0.0, end: 0.5, camera: "Wide"),
+        (name: "close", start: 0.5, end: 1.0, camera: "Close"),
+        (name: "back", start: 1.0, end: 1.5, camera: "Back"),
+    ],
+)"#;
+
+#[test]
+fn a_shot_plays_alone_from_its_start_to_its_end() {
+    let mut world = world();
+    let lamp = lamp(&mut world);
+    for (name, active) in [("Wide", true), ("Close", false), ("Back", false)] {
+        world.spawn_bundle((
+            Name(name.into()),
+            Transform::default(),
+            Camera {
+                active,
+                ..Default::default()
+            },
+        ));
+    }
+    let dir = std::env::temp_dir()
+        .join("ackee_sequences_tests")
+        .join(format!("shots-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shots.sequence.ron");
+    std::fs::write(&path, SHOTS).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    assert!(sequences::play_shot(&mut world, &path, "missing").is_err());
+    assert!(sequences::play_shot(&mut world, "nowhere.sequence.ron", "close").is_err());
+    assert!(
+        world
+            .resource::<sequences::Sequences>()
+            .is_none_or(|s| s.playing.is_empty()),
+        "nothing started"
+    );
+    let handle = sequences::play_shot(&mut world, &path, "close").unwrap();
+    assert_eq!(
+        sequences::time(&world, handle),
+        Some(0.5),
+        "from the shot's start"
+    );
+    let active = |world: &World| -> Vec<String> {
+        world
+            .query_ref::<(&Name, &Camera)>()
+            .filter(|(_, c)| c.active)
+            .map(|(n, _)| n.0.clone())
+            .collect()
+    };
+    let mut ticks = 0;
+    while sequences::time(&world, handle).is_some() {
+        play_sequences(&mut world);
+        ticks += 1;
+        if ticks == 1 {
+            // Its first tick reaches the moments at its start: the cut and the sound.
+            assert_eq!(active(&world), ["Close"]);
+            assert_eq!(sounds(&world), ["b.wav"]);
+        }
+        assert!(ticks <= 31, "it ends at the shot's end");
+    }
+    assert!((30..=31).contains(&ticks), "{ticks}");
+    // The shot's moments and none after: the next shot's cut and sound at its end are not made.
+    assert_eq!(sounds(&world), ["b.wav", "c.wav"]);
+    assert_eq!(active(&world), ["Close"]);
+    // Its tracks end written at the shot's end, 1 s of 1.5.
+    assert_eq!(intensity(&world, lamp), 50.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

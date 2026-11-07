@@ -262,6 +262,7 @@ using ackee::MatchState;
 using ackee::CellXZ;
 using ackee::ProceduralCell;
 using ackee::FieldOverride;
+using ackee::CineControl;
 
 // Reflection v2.
 using ackee::Array;

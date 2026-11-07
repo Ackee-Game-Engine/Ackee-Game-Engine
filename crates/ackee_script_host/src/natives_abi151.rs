@@ -86,6 +86,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(animators());
     natives.extend(procedural());
     natives.extend(spawn_with());
+    natives.extend(cinematics());
     natives
 }
 
@@ -2595,5 +2596,256 @@ fn spawn_with() -> Vec<Native> {
             },
         )
         .at("Entities", &["prefab_spawn_with"]),
+    ]
+}
+
+// ----- Cinematics (Phase 81) --------------------------------------------------------------------
+
+/// A sequence's handle from a pin: the `u32` the sequence nodes give, or a latent's `u64`.
+fn sequence_handle(value: &PropertyValue) -> u32 {
+    match value {
+        PropertyValue::U64(v) => u32::try_from(*v).unwrap_or(0),
+        other => unsigned(other),
+    }
+}
+
+/// A pause node: holds (`paused`) or lets go of a sequence.
+fn pause_node(name: &'static str, paused: bool) -> Native {
+    let call: crate::natives_context::ContextFn = if paused {
+        |host, _, args| {
+            let handle = sequence_handle(&args[0]);
+            let done = self::host(host, false, |state, world| {
+                crate::api_cinematics::sequence_pause(state, world, handle, true)
+            });
+            Ok(Some(PropertyValue::Bool(done)))
+        }
+    } else {
+        |host, _, args| {
+            let handle = sequence_handle(&args[0]);
+            let done = self::host(host, false, |state, world| {
+                crate::api_cinematics::sequence_pause(state, world, handle, false)
+            });
+            Ok(Some(PropertyValue::Bool(done)))
+        }
+    };
+    context(
+        name,
+        IMPURE,
+        &[("handle", TypeDesc::U32)],
+        Some(TypeDesc::Bool),
+        call,
+    )
+    .at("Sequences", &["sequence_pause"])
+}
+
+fn cinematics() -> Vec<Native> {
+    // `play_shot` waits for the shot to end: its start is the shot's handle (0 when it did not
+    // start, which fails the node), its poll done once the sequence has stopped.
+    let [play_shot, play_shot_poll] = crate::natives::latent(
+        "play_shot",
+        &[("path", TypeDesc::Asset), ("shot", TypeDesc::String)],
+        &[],
+        |host, _, args| {
+            let (path, shot) = (text(&args[0]), text(&args[1]));
+            let handle = self::host(host, 0, |state, world| {
+                crate::api_cinematics::sequence_play_shot(state, world, path, shot)
+            });
+            Ok(Some(PropertyValue::U64(u64::from(handle))))
+        },
+        |host, _, args| {
+            let handle = sequence_handle(&args[0]);
+            let (done, ok) = match handle {
+                0 => (true, false),
+                _ => {
+                    let time = self::host(host, -1.0, |state, world| {
+                        crate::api_action::sequence_time(state, world, handle)
+                    });
+                    (time < 0.0, true)
+                }
+            };
+            Ok(Some(results(vec![
+                ("done", PropertyValue::Bool(done)),
+                ("ok", PropertyValue::Bool(ok)),
+            ])))
+        },
+    );
+    vec![
+        pause_node("pause_sequence", true),
+        pause_node("resume_sequence", false),
+        context(
+            "seek_sequence",
+            IMPURE,
+            &[("handle", TypeDesc::U32), ("seconds", TypeDesc::F32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let (handle, seconds) = (sequence_handle(&args[0]), float(&args[1]));
+                let done = self::host(host, false, |state, world| {
+                    crate::api_cinematics::sequence_seek(state, world, handle, seconds)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Sequences", &["sequence_seek"]),
+        context(
+            "bind_sequence",
+            IMPURE,
+            &[
+                ("handle", TypeDesc::U32),
+                ("path", TypeDesc::String),
+                entity(),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (handle, path) = (sequence_handle(&args[0]), text(&args[1]));
+                let who = target(me, &args[2]);
+                let done = self::host(host, false, |state, world| {
+                    crate::api_cinematics::sequence_bind(state, world, handle, path, who)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Sequences", &["sequence_bind"]),
+        play_shot.at("Sequences", &["sequence_play_shot", "sequence_time"]),
+        play_shot_poll,
+        // Starts one shot without waiting for it: its handle, 0 if it did not start.
+        context(
+            "start_shot",
+            IMPURE,
+            &[("path", TypeDesc::Asset), ("shot", TypeDesc::String)],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let (path, shot) = (text(&args[0]), text(&args[1]));
+                let handle = self::host(host, 0, |state, world| {
+                    crate::api_cinematics::sequence_play_shot(state, world, path, shot)
+                });
+                Ok(Some(PropertyValue::U32(handle)))
+            },
+        )
+        .at("Sequences", &["sequence_play_shot"]),
+        context(
+            "screen_fade",
+            PURE,
+            &[],
+            Some(TypeDesc::F32),
+            |host, _, _| {
+                let fade = parallel(host, 0.0, |state, world| {
+                    crate::api_cinematics::sequence_fade(state, world)
+                });
+                Ok(Some(PropertyValue::F32(fade)))
+            },
+        )
+        .at("Sequences", &["sequence_fade"]),
+        context(
+            "set_cinematic_camera",
+            IMPURE,
+            &[
+                entity(),
+                ("control", TypeDesc::U32),
+                ("value", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let (control, value) = (unsigned(&args[1]), float(&args[2]));
+                let done = own(host, who, false, |state, world| {
+                    crate::api_cinematics::cine_camera_set(state, world, who, control, value)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Camera|Cinematic", &["cine_camera_set"]),
+        context(
+            "cinematic_camera",
+            PURE,
+            &[entity(), ("control", TypeDesc::U32)],
+            Some(crate::natives::outputs_struct(
+                "cinematic_camera",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F32)],
+            )),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let control = unsigned(&args[1]);
+                let value = parallel(host, f32::NAN, |state, world| {
+                    crate::api_cinematics::cine_camera_get(state, world, who, control)
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(!value.is_nan())),
+                    (
+                        "value",
+                        PropertyValue::F32(if value.is_nan() { 0.0 } else { value }),
+                    ),
+                ])))
+            },
+        )
+        .at("Camera|Cinematic", &["cine_camera_get"]),
+        context(
+            "cinematic_look_at",
+            IMPURE,
+            &[
+                entity(),
+                ("target", TypeDesc::String),
+                ("lag", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let (path, lag) = (text(&args[1]), float(&args[2]));
+                let done = own(host, who, false, |state, world| {
+                    crate::api_cinematics::cine_camera_look_at(state, world, who, path, lag)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Camera|Cinematic", &["cine_camera_look_at"]),
+        context(
+            "cinematic_focus_on",
+            IMPURE,
+            &[
+                entity(),
+                ("target", TypeDesc::String),
+                ("offset", TypeDesc::F32),
+                ("lag", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let (path, offset, lag) = (text(&args[1]), float(&args[2]), float(&args[3]));
+                let done = own(host, who, false, |state, world| {
+                    crate::api_cinematics::cine_camera_focus_on(
+                        state, world, who, path, offset, lag,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Camera|Cinematic", &["cine_camera_focus_on"]),
+        context(
+            "record_take",
+            IMPURE,
+            &[("targets", TypeDesc::Array(Box::new(TypeDesc::String)))],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let targets = strings(&args[0]);
+                let done = self::host(host, false, |state, world| {
+                    crate::api_cinematics::start_take(state, world, targets)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Sequences|Takes", &["take_record_start"]),
+        context(
+            "stop_take",
+            IMPURE,
+            &[("path", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let path = text(&args[0]);
+                let done = self::host(host, false, |state, world| {
+                    crate::api_cinematics::take_record_stop(state, world, path)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("Sequences|Takes", &["take_record_stop"]),
     ]
 }

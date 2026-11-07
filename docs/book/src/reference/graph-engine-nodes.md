@@ -300,6 +300,15 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.shake_camera` | `duration`: f32, `frequency`: f32, `position`: vec3, `rotation`: vec3, `blend_out`: f32, `seed`: u32, `scale`: f32 | `Result`: bool | `camera_shake` |
 | `native.turn_camera_rig` | `rig`: entity, `yaw`: f32, `pitch`: f32 | `Result`: bool | `camera_rig_turn` |
 
+## Camera / Cinematic
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.cinematic_camera` (pure) | `entity`: entity, `control`: u32 | `found`: bool, `value`: f32 | `cine_camera_get` |
+| `native.cinematic_focus_on` | `entity`: entity, `target`: string, `offset`: f32, `lag`: f32 | `Result`: bool | `cine_camera_focus_on` |
+| `native.cinematic_look_at` | `entity`: entity, `target`: string, `lag`: f32 | `Result`: bool | `cine_camera_look_at` |
+| `native.set_cinematic_camera` | `entity`: entity, `control`: u32, `value`: f32 | `Result`: bool | `cine_camera_set` |
+
 ## Characters
 
 | Node | Inputs | Outputs | ABI calls |
@@ -881,9 +890,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.bind_sequence` | `handle`: u32, `path`: string, `entity`: entity | `Result`: bool | `sequence_bind` |
+| `native.pause_sequence` | `handle`: u32 | `Result`: bool | `sequence_pause` |
 | `native.play_sequence` (latent) | `path`: asset |  | `sequence_play`, `sequence_time` |
+| `native.play_shot` (latent) | `path`: asset, `shot`: string |  | `sequence_play_shot`, `sequence_time` |
+| `native.resume_sequence` | `handle`: u32 | `Result`: bool | `sequence_pause` |
+| `native.screen_fade` (pure) |  | `Result`: f32 | `sequence_fade` |
+| `native.seek_sequence` | `handle`: u32, `seconds`: f32 | `Result`: bool | `sequence_seek` |
 | `native.sequence_time` (pure) | `handle`: u32 | `Result`: f32 | `sequence_time` |
 | `native.start_sequence` | `path`: asset | `Result`: u32 | `sequence_play` |
+| `native.start_shot` | `path`: asset, `shot`: string | `Result`: u32 | `sequence_play_shot` |
 | `native.stop_sequence` | `handle`: u32 | `Result`: bool | `sequence_stop` |
 
 ## Sequences / Property clips
@@ -892,6 +908,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.play_property_clip` | `entity`: entity, `path`: asset | `Result`: bool | `property_clip_play` |
 | `native.stop_property_clip` | `entity`: entity | `Result`: bool | `property_clip_stop` |
+
+## Sequences / Takes
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.record_take` | `targets`: array<string> | `Result`: bool | `take_record_start` |
+| `native.stop_take` | `path`: string | `Result`: bool | `take_record_stop` |
 
 ## Settings / Display
 

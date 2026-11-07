@@ -3149,6 +3149,71 @@ AckeeEntity fake_prefab_spawn_with(void*, const char* path, std::size_t length, 
     return AckeeEntity{42, 1};
 }
 
+// ABI 1.51: cinematics.
+struct CinematicsProbe : ackee::Component {
+    using ackee::Component::bind_sequence;
+    using ackee::Component::cine_camera;
+    using ackee::Component::cine_focus_on;
+    using ackee::Component::cine_look_at;
+    using ackee::Component::has_cinematics;
+    using ackee::Component::pause_sequence;
+    using ackee::Component::play_shot;
+    using ackee::Component::record_take;
+    using ackee::Component::screen_fade;
+    using ackee::Component::seek_sequence;
+    using ackee::Component::set_cine_camera;
+    using ackee::Component::stop_take;
+};
+
+std::string g_cine_calls;
+
+bool fake_sequence_pause(void*, std::uint32_t handle, bool paused) {
+    g_cine_calls += std::format("pause {} {};", handle, paused);
+    return handle == 3;
+}
+bool fake_sequence_seek(void*, std::uint32_t handle, float seconds) {
+    g_cine_calls += std::format("seek {} {};", handle, seconds);
+    return handle == 3 && seconds >= 0.0f;
+}
+bool fake_sequence_bind(void*, std::uint32_t handle, AckeeStr path, AckeeEntity entity) {
+    g_cine_calls += std::format("bind {} {} {};", handle, std::string_view(path.data, path.length), entity.index);
+    return handle == 3 && std::string_view(path.data, path.length) == "Hero";
+}
+std::uint32_t fake_sequence_play_shot(void*, AckeeStr path, AckeeStr shot) {
+    g_cine_calls += std::format("shot {} {};", std::string_view(path.data, path.length),
+                                std::string_view(shot.data, shot.length));
+    return std::string_view(shot.data, shot.length) == "close" ? 4u : 0u;
+}
+float fake_sequence_fade(void*) { return 0.25f; }
+bool fake_cine_camera_set(void*, AckeeEntity camera, std::uint32_t control, float value) {
+    g_cine_calls += std::format("set {} {} {};", camera.index, control, value);
+    return camera.index == 8;
+}
+float fake_cine_camera_get(void*, AckeeEntity camera, std::uint32_t control) {
+    return camera.index == 8 ? static_cast<float>(control) + 0.5f : std::numeric_limits<float>::quiet_NaN();
+}
+bool fake_cine_camera_look_at(void*, AckeeEntity camera, AckeeStr target, float lag) {
+    g_cine_calls += std::format("look {} {} {};", camera.index, std::string_view(target.data, target.length), lag);
+    return camera.index == 8;
+}
+bool fake_cine_camera_focus_on(void*, AckeeEntity camera, AckeeStr target, float offset, float lag) {
+    g_cine_calls += std::format("focus {} {} {} {};", camera.index, std::string_view(target.data, target.length),
+                                offset, lag);
+    return camera.index == 8;
+}
+bool fake_take_record_start(void*, const AckeeStr* targets, std::size_t count) {
+    g_cine_calls += "record";
+    for (std::size_t i = 0; i < count; ++i) {
+        g_cine_calls += std::format(" {}", std::string_view(targets[i].data, targets[i].length));
+    }
+    g_cine_calls += ";";
+    return true;
+}
+bool fake_take_record_stop(void*, AckeeStr path) {
+    g_cine_calls += std::format("stop {};", std::string_view(path.data, path.length));
+    return std::string_view(path.data, path.length).ends_with(".sequence.ron");
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -4601,6 +4666,17 @@ const AckeeApi g_api{
     fake_procedural_point_key,
     fake_procedural_remove,
     fake_prefab_spawn_with,
+    fake_sequence_pause,
+    fake_sequence_seek,
+    fake_sequence_bind,
+    fake_sequence_play_shot,
+    fake_sequence_fade,
+    fake_cine_camera_set,
+    fake_cine_camera_get,
+    fake_cine_camera_look_at,
+    fake_cine_camera_focus_on,
+    fake_take_record_start,
+    fake_take_record_stop,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -6199,6 +6275,63 @@ int main() {
         check(!probe.has_spawn_with() && probe.spawn_prefab_with("prefabs/bolt.ron", at, {{"Bolt", "dir_x", 0.5f}}) == ackee::Entity{} &&
                   g_spawn_calls.find("dir_x") == g_spawn_calls.rfind("dir_x"),
               "an older host spawns nothing");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: cinematics, here and on 1.50.
+    {
+        CinematicsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_cine_calls.clear();
+        const ackee::SequenceHandle playing{3};
+        const ackee::SequenceHandle gone{9};
+        const ackee::Entity rig{AckeeEntity{8, 1}};
+        const ackee::Entity rock{AckeeEntity{2, 1}};
+        check(probe.has_cinematics() && probe.pause_sequence(playing, true) && !probe.pause_sequence(gone, false) &&
+                  probe.seek_sequence(playing, 0.75f) && !probe.seek_sequence(playing, -1.0f) &&
+                  probe.bind_sequence(playing, "Hero", rock) && !probe.bind_sequence(playing, "Nobody", rock),
+              "a sequence paused, sought and bound");
+        check(probe.play_shot("cut.sequence.ron", "close") == ackee::SequenceHandle{4} &&
+                  !probe.play_shot("cut.sequence.ron", "missing") && probe.screen_fade() == 0.25f,
+              "a shot played, and the fade");
+        check(probe.set_cine_camera(rig, ackee::CineControl::CraneArm, 2.5f) &&
+                  !probe.set_cine_camera(rock, ackee::CineControl::Rail, 0.5f) &&
+                  probe.cine_camera(rig, ackee::CineControl::Shake) == 5.5f &&
+                  !probe.cine_camera(rock, ackee::CineControl::Rail) && probe.cine_look_at(rig, "Hero", 0.5f) &&
+                  probe.cine_focus_on(rig, "Hero", 1.0f, 0.25f) && !probe.cine_look_at(rock, ""),
+              "a rig driven");
+        const std::array<std::string_view, 2> targets{"Hero", "Hero/Sword"};
+        check(probe.record_take(targets) && probe.record_take({}) && probe.stop_take("takes/run.sequence.ron") &&
+                  !probe.stop_take("takes/run.ron"),
+              "a take recorded");
+        check(g_cine_calls == "pause 3 true;pause 9 false;seek 3 0.75;seek 3 -1;bind 3 Hero 2;bind 3 Nobody 2;"
+                              "shot cut.sequence.ron close;shot cut.sequence.ron missing;set 8 3 2.5;set 2 0 0.5;"
+                              "look 8 Hero 0.5;focus 8 Hero 1 0.25;look 2  0;record Hero Hero/Sword;record;"
+                              "stop takes/run.sequence.ron;stop takes/run.ron;",
+              std::format("the calls: {}", g_cine_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_CINEMATICS_MINOR - 1;
+        old_api.sequence_pause = nullptr;
+        old_api.sequence_seek = nullptr;
+        old_api.sequence_bind = nullptr;
+        old_api.sequence_play_shot = nullptr;
+        old_api.sequence_fade = nullptr;
+        old_api.cine_camera_set = nullptr;
+        old_api.cine_camera_get = nullptr;
+        old_api.cine_camera_look_at = nullptr;
+        old_api.cine_camera_focus_on = nullptr;
+        old_api.take_record_start = nullptr;
+        old_api.take_record_stop = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_cinematics() && !probe.pause_sequence(playing, true) && !probe.seek_sequence(playing, 0.5f) &&
+                  !probe.bind_sequence(playing, "Hero", rock) && !probe.play_shot("cut.sequence.ron", "close") &&
+                  probe.screen_fade() == 0.0f && !probe.set_cine_camera(rig, ackee::CineControl::Rail, 0.5f) &&
+                  !probe.cine_camera(rig, ackee::CineControl::Rail) && !probe.cine_look_at(rig, "Hero") &&
+                  !probe.cine_focus_on(rig, "Hero") && !probe.record_take(targets) &&
+                  !probe.stop_take("takes/run.sequence.ron"),
+              "an older host has no cinematics calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

@@ -579,6 +579,34 @@
 // gameplay components' fields set before their first tick (Phase 91).
 #define ACKEE_SPAWN_WITH_MINOR 51
 
+// The first minor version with Phase 81's cinematics from gameplay: pausing, seeking and
+// binding a sequence ([`AckeeApi::sequence_pause`], [`AckeeApi::sequence_seek`],
+// [`AckeeApi::sequence_bind`]), playing one shot ([`AckeeApi::sequence_play_shot`]), the fade
+// ([`AckeeApi::sequence_fade`]), cinematic rigs ([`AckeeApi::cine_camera_set`],
+// [`AckeeApi::cine_camera_get`], [`AckeeApi::cine_camera_look_at`],
+// [`AckeeApi::cine_camera_focus_on`]) and the take recorder ([`AckeeApi::take_record_start`],
+// [`AckeeApi::take_record_stop`]).
+#define ACKEE_CINEMATICS_MINOR 51
+
+// A cinematic rig's keyable numbers ([`AckeeApi::cine_camera_set`], ABI 1.51), the
+// `CineCamera` fields a sequence keys: where along its rail it is, 0 to 1 (`rail_position`).
+#define ACKEE_CINE_RAIL 0
+
+// The crane's turn about the vertical, degrees (`crane_yaw`).
+#define ACKEE_CINE_CRANE_YAW 1
+
+// The crane's lift, degrees above the horizontal (`crane_lift`).
+#define ACKEE_CINE_CRANE_LIFT 2
+
+// The crane's arm, metres (`crane_arm`).
+#define ACKEE_CINE_CRANE_ARM 3
+
+// Metres added to the focus distance (`focus_offset`).
+#define ACKEE_CINE_FOCUS_OFFSET 4
+
+// The handheld shake's scale, 1 as rigged (`shake_scale`).
+#define ACKEE_CINE_SHAKE 5
+
 // [`AckeeSoundShape::kind`]: a point (the shape a sound has until one is set).
 #define ACKEE_SOUND_SHAPE_POINT 0
 
@@ -5035,6 +5063,66 @@ typedef struct {
                                      uint32_t field_count,
                                      const AckeeValue *values,
                                      uint32_t value_count);
+    // Holds the playing sequence `handle` where it is (`paused`), or lets it go on: held, its
+    // moments and tracks stop moving and its fade, takes' poses and cameras stay; `sequence_time`
+    // keeps answering. Paused before its first tick, it does not start until let go. False for a
+    // handle not playing. Refused in a parallel tick.
+    bool (*sequence_pause)(void *host, uint32_t handle, bool paused);
+    // Jumps the playing sequence `handle` to `seconds`: on its next tick (paused or not) its
+    // tracks are written at that time and only the moments exactly at it happen (as keys at 0
+    // do on the first tick), none of those skipped over; then it goes on from there.
+    // `sequence_time` answers the time sought at once. A time past the end is the end. False for
+    // a handle not playing and a time that is not finite or below 0. Refused in a parallel tick.
+    bool (*sequence_seek)(void *host, uint32_t handle, float seconds);
+    // Before the sequence's first tick, plays every track, cut, take and key naming `path` on
+    // `entity` instead, and those naming a path under it on the entity found under `entity` by
+    // the rest (a cutscene played on whichever character the player has). False once it has
+    // started, for a handle not playing, a dead entity and a path none of its tracks names.
+    // Refused in a parallel tick.
+    bool (*sequence_bind)(void *host, uint32_t handle, AckeeStr path, AckeeEntity entity);
+    // Starts the shot `shot` of the `*.sequence.ron` at `path` alone, as `sequence_play` starts a
+    // sequence (its handle, its first moments on the next fixed tick), from the shot's start,
+    // and stops it at the shot's end, where its moments are no longer reached; it leaves what its
+    // `stop` setting says. 0 for a sequence that does not load and a shot it has not got.
+    // Refused in a parallel tick.
+    uint32_t (*sequence_play_shot)(void *host, AckeeStr path, AckeeStr shot);
+    // How far a sequence's fade covers the frame now, 0 (clear) to 1; 0 without one.
+    float (*sequence_fade)(void *host);
+    // Sets the cinematic rig on `camera`'s keyable number `control` (`ACKEE_CINE_*`), as a
+    // sequence's track keys it; the camera moves on the next fixed step. False for an entity
+    // with no rig, an unknown control and a value that is not finite. In a parallel tick only
+    // for the callback's own entity.
+    bool (*cine_camera_set)(void *host, AckeeEntity camera, uint32_t control, float value);
+    // The cinematic rig on `camera`'s keyable number `control` (`ACKEE_CINE_*`); NaN for an
+    // entity with no rig and an unknown control.
+    float (*cine_camera_get)(void *host, AckeeEntity camera, uint32_t control);
+    // Aims the rig on `camera` at the entity at the path `target` from the next fixed step, its
+    // aim closing most of the gap in `lag` seconds (0 at once); an empty `target` stops it
+    // aiming. An earlier look-at's offset from its target is kept. False for an entity with no
+    // rig and a lag that is not finite or below 0. In a parallel tick only for the callback's own
+    // entity.
+    bool (*cine_camera_look_at)(void *host, AckeeEntity camera, AckeeStr target, float lag);
+    // Focuses the rig on `camera`'s lens on the entity at the path `target`, `offset` metres
+    // further (its `ACKEE_CINE_FOCUS_OFFSET`, set too), closing most of the gap in `lag` seconds;
+    // an empty `target` stops it focusing. False for an entity with no rig, an offset that is not
+    // finite and a lag that is not finite or below 0. In a parallel tick only for the callback's
+    // own entity.
+    bool (*cine_camera_focus_on)(void *host,
+                                 AckeeEntity camera,
+                                 AckeeStr target,
+                                 float offset,
+                                 float lag);
+    // Starts recording a take: at the end of every fixed tick, the transforms of the entities at
+    // the `count` paths `targets` (0: every named top-level entity) and the camera the frame is
+    // drawn from, the world as it is now its first key. False while a take records (gameplay's
+    // or `--record-take`'s) and for a path that is not UTF-8. Refused in a parallel tick.
+    bool (*take_record_start)(void *host, const AckeeStr *targets, size_t count);
+    // Stops the take and writes it as a sequence (a property track for each part of a transform
+    // that moved, a cut wherever the camera changed) to `path` under the save directory, which
+    // must be relative, without `..`, and end in `.sequence.ron`. False with no take recording
+    // (the CLI's included) and for such a path, which leaves it recording; a file that cannot be
+    // written also leaves it recording. Refused in a parallel tick.
+    bool (*take_record_stop)(void *host, AckeeStr path);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

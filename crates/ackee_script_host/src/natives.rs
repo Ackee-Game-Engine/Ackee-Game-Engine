@@ -73,7 +73,7 @@ pub(crate) fn asset_types(function: &str) -> &'static [(&'static str, AssetType)
         "load_scene" | "add_scene" | "change_scene" => &[("path", Scene)],
         "ui_image" | "ui_nine_slice" | "ui_quad" => &[("path", Texture)],
         "ui_font" => &[("path", Font)],
-        "play_sequence" | "start_sequence" => &[("path", Sequence)],
+        "play_sequence" | "start_sequence" | "play_shot" | "start_shot" => &[("path", Sequence)],
         "play_property_clip" => &[("path", PropertyClip)],
         "play_animation_graph" => &[("path", AnimationGraph)],
         "play_synth" | "play_synth_at" => &[("path", SynthGraph)],

@@ -4928,4 +4928,38 @@ syntax trees share their names, so a parsed module cannot be kept and reused saf
 the cost that matters, and the fix is not to compile there at all: the built-in shaders are
 fixed text, so their WGSL for each feature set the renderer can ask for could be compiled when
 the engine is built (or cooked, as 92e plans for games' effects) and only a shader directory's
-compiled at run time. Not built yet.
+compiled at run time.
+
+**Compiled when the engine is built (2026-11-07).** `ackee_render`'s `build.rs` now runs the
+run-time compiler over the built-in WESL shaders for every feature set the renderer can ask for
+(ADR 0124), and the renderer reads the result. The same test, which now times the built-in
+sources too, the best of three runs, on the same machine and profile (again shared with other
+builds); the directory and preprocessor columns are the same code as before, measured again:
+
+| | Preprocessor | WESL from a shader directory | Built-in sources |
+|---|---|---|---|
+| Every shader at start-up | 39.4 ms | 477 ms cold | **11.6 ms** (was the directory's cold compile: every shader through `wesl`) |
+| Again, from the cache | — | 72.5 ms | 9.2 ms |
+| Hot reload after editing `common/depth.wesl` | — | 160 ms (19 shaders compiled again) | — (built-in text does not change) |
+
+Start-up's text falls from 477 ms to 11.6 ms (640 ms when first measured); none of the 86
+builds runs `wesl`. What is left is the eight shaders still on the preprocessor and copying
+each shader's text out of the cache, as the second row shows. These are one-off costs at
+start-up, not per frame, so there is no frame rate to give. A shader directory
+(`ACKEE_SHADER_DIR`, and a debug build in a checkout once it starts watching
+`src/shaders`) still compiles at run time, as hot reload needs.
+
+What the build pays, from `cargo build -p ackee_render --lib --timings`, dev profile, two jobs:
+
+| | Time |
+|---|---|
+| `wesl`, `wgsl-parse`, `wgsl-types` and eight small crates built again for the build script (cargo does not share them with the renderer's: their features differ on the host) | 105 s of compile, about 65 s of wall time at two jobs |
+| Compiling `build.rs` | 1.2 s |
+| Running it: 248 compiles of 79 shaders, written as 159 module texts | 3.5 s |
+| `ackee_render` itself | unchanged within the noise of a shared machine (97.5 s after, 164.9 s before in a busier run) |
+
+A shader edit reruns only the script (3.5 s) before the crate compiles again, which it did
+anyway, as the shaders are `include_str!`ed. In a release build the build script's dependencies
+are not optimised (Cargo's `build-override` default): measured with the WESL crates at
+opt-level 0 in the dev profile, they compile in about 25 s and the script runs in 13.8 s. The
+compiled text adds 2.36 MB to the binary, beside the 1.2 MB of sources it already holds.

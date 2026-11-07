@@ -31,3 +31,5 @@ templates and the module loader (which rejects modules built by an older rustc) 
 editor's toolchain floor. CI's MSRV job builds, lints and tests the whole workspace on 1.96,
 and the separate editor-on-1.96 job is gone. `ackee_editor_core` still has no UI dependency;
 the split is about keeping editor logic testable headless, not about toolchains.
+*Update (2026-11-07):* the one minimum is now Rust 1.97.1, for the renderer's `wesl` (Phase 92,
+ADR 0124); the loader still accepts modules built by 1.96.

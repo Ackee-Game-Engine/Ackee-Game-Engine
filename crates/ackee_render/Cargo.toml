@@ -78,5 +78,11 @@ serde_json.workspace = true
 # takes a graph's generated WGSL and never compiles one.
 ackee_material.workspace = true
 
+# `build.rs` compiles the built-in WESL shaders with the run-time compiler itself
+# (`src/shader/modules.rs`), so the same `wesl` as the renderer's (ADR 0124).
+[build-dependencies]
+wesl.workspace = true
+wgsl-parse.workspace = true
+
 [lints]
 workspace = true

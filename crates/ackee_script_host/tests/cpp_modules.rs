@@ -44,6 +44,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppBroadcaster",
             "probe_cpp20.CppCartographer",
             "probe_cpp20.CppChoreographer",
+            "probe_cpp20.CppCinematographer",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppCouch",
             "probe_cpp20.CppCrowded",
@@ -114,6 +115,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppBroadcaster",
             "probe_cpp23.CppCartographer",
             "probe_cpp23.CppChoreographer",
+            "probe_cpp23.CppCinematographer",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppCouch",
             "probe_cpp23.CppCrowded",
@@ -1395,6 +1397,23 @@ fn cpp_prefab_spawned_with_values_has_them_when_it_begins_to_play() {
             &mut world,
             &format!("{target}.CppQuartermaster"),
             &format!("{target}.CppBolt"),
+        );
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_cinematics_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_cinematics(
+            &mut host,
+            &mut world,
+            &format!("{target}.CppCinematographer"),
         );
         host.unload_all(&mut world);
     }

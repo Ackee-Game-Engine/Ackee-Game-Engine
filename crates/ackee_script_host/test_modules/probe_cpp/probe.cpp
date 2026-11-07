@@ -1806,6 +1806,102 @@ public:
 };
 ACKEE_REGISTER(CppQuartermaster);
 
+// Every ABI 1.51 cinematics call from gameplay code, like `Cinematographer` in the Rust probe.
+class CppCinematographer : public ackee::Component {
+    ACKEE_COMPONENT(CppCinematographer)
+public:
+    ACKEE_PROPERTY(ackee::Entity, lamp);
+    ACKEE_PROPERTY(ackee::Entity, stand_in);
+    ACKEE_PROPERTY(ackee::Entity, rig);
+    ACKEE_PROPERTY(std::uint32_t, cut) = 0;
+    ACKEE_PROPERTY(std::uint32_t, shot) = 0;
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, no_path) = false;
+    ACKEE_PROPERTY(bool, bound) = false;
+    ACKEE_PROPERTY(bool, no_shot) = false;
+    ACKEE_PROPERTY(float, fade_before) = 0.0f;
+    ACKEE_PROPERTY(bool, rail_set) = false;
+    ACKEE_PROPERTY(bool, arm_set) = false;
+    ACKEE_PROPERTY(bool, rig_refused) = false;
+    ACKEE_PROPERTY(float, rail) = 0.0f;
+    ACKEE_PROPERTY(bool, no_rig) = false;
+    ACKEE_PROPERTY(bool, looked) = false;
+    ACKEE_PROPERTY(bool, focused) = false;
+    ACKEE_PROPERTY(float, focus_offset) = 0.0f;
+    ACKEE_PROPERTY(bool, look_refused) = false;
+    ACKEE_PROPERTY(bool, recording) = false;
+    ACKEE_PROPERTY(bool, record_refused) = false;
+    ACKEE_PROPERTY(bool, bind_late) = false;
+    ACKEE_PROPERTY(float, time_before) = 0.0f;
+    ACKEE_PROPERTY(bool, paused) = false;
+    ACKEE_PROPERTY(bool, sought) = false;
+    ACKEE_PROPERTY(float, sought_time) = 0.0f;
+    ACKEE_PROPERTY(bool, seek_refused) = false;
+    ACKEE_PROPERTY(bool, pause_refused) = false;
+    ACKEE_PROPERTY(float, shot_time) = 0.0f;
+    ACKEE_PROPERTY(float, fade) = 0.0f;
+    ACKEE_PROPERTY(bool, shot_done) = false;
+    ACKEE_PROPERTY(float, held_time) = 0.0f;
+    ACKEE_PROPERTY(bool, resumed) = false;
+    ACKEE_PROPERTY(bool, stop_refused) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+    ACKEE_PROPERTY(bool, stop_again) = false;
+    ACKEE_PROPERTY(float, fade_after) = 0.0f;
+
+    void begin() {
+        constexpr std::string_view path = "cutscenes/probe.sequence.ron";
+        has = has_cinematics();
+        cut = play_sequence(path).handle;
+        const ackee::SequenceHandle sequence{cut};
+        no_path = !bind_sequence(sequence, "Nobody", stand_in);
+        bound = bind_sequence(sequence, "Lamp", stand_in);
+        shot = play_shot(path, "close").handle;
+        no_shot = !play_shot(path, "missing");
+        fade_before = screen_fade();
+        rail_set = set_cine_camera(rig, ackee::CineControl::Rail, 0.25f);
+        arm_set = set_cine_camera(rig, ackee::CineControl::CraneArm, 3.0f);
+        rig_refused = !set_cine_camera(lamp, ackee::CineControl::Rail, 0.5f) &&
+                      !set_cine_camera(rig, ackee::CineControl::Rail, std::numeric_limits<float>::quiet_NaN());
+        rail = cine_camera(rig, ackee::CineControl::Rail).value_or(-1.0f);
+        no_rig = !cine_camera(lamp, ackee::CineControl::Rail);
+        looked = cine_look_at(rig, "Stand-in", 0.5f);
+        focused = cine_focus_on(rig, "Stand-in", 0.25f, 0.1f);
+        focus_offset = cine_camera(rig, ackee::CineControl::FocusOffset).value_or(-1.0f);
+        look_refused = !cine_look_at(rig, "Lamp", -1.0f) && !cine_focus_on(lamp, "Lamp", 0.0f, 0.0f);
+        recording = record_take({"Stand-in"});
+        record_refused = !record_take({});
+    }
+
+    void middle() {
+        const ackee::SequenceHandle sequence{cut};
+        const ackee::SequenceHandle shot_played{shot};
+        bind_late = !bind_sequence(sequence, "Lamp", lamp);
+        time_before = sequence_time(sequence).value_or(-1.0f);
+        paused = pause_sequence(sequence, true);
+        sought = seek_sequence(sequence, 0.4f);
+        sought_time = sequence_time(sequence).value_or(-1.0f);
+        seek_refused = !seek_sequence(sequence, -1.0f) && !seek_sequence(ackee::SequenceHandle{999}, 0.5f);
+        pause_refused = !pause_sequence(ackee::SequenceHandle{999}, true);
+        shot_time = sequence_time(shot_played).value_or(-1.0f);
+        fade = screen_fade();
+    }
+
+    void finish() {
+        const ackee::SequenceHandle sequence{cut};
+        const ackee::SequenceHandle shot_played{shot};
+        shot_done = !sequence_time(shot_played);
+        held_time = sequence_time(sequence).value_or(-1.0f);
+        resumed = pause_sequence(sequence, false);
+        stop_refused = !stop_take("../escape.sequence.ron") && !stop_take("takes/probe.ron");
+        stopped = stop_take("takes/probe.sequence.ron");
+        stop_again = !stop_take("takes/probe.sequence.ron");
+        fade_after = screen_fade();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(begin), ACKEE_FUNCTION(middle), ACKEE_FUNCTION(finish))
+};
+ACKEE_REGISTER(CppCinematographer);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

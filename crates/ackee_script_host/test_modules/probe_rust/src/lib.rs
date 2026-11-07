@@ -1124,6 +1124,7 @@ ackee::module!(
         Groundskeeper,
         Quartermaster,
         Bolt,
+        Cinematographer,
         Broadcaster,
         Operator,
         Ranker,
@@ -1207,6 +1208,7 @@ ackee::module!(
         Groundskeeper,
         Quartermaster,
         Bolt,
+        Cinematographer,
         Broadcaster,
         Operator,
         Ranker,
@@ -4019,6 +4021,160 @@ impl Quartermaster {
 }
 
 impl Behaviour for Quartermaster {}
+
+/// Every ABI 1.51 cinematics call from gameplay code (Phase 81): `begin` plays the probe's
+/// sequence bound to a stand-in and its close shot alone, drives a rig and starts a take; after
+/// six ticks `middle` pauses the sequence and seeks it; after the shot has ended `finish` lets the
+/// sequence go and writes the take. `CppCinematographer` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Cinematographer {
+    #[property]
+    lamp: Entity,
+    #[property]
+    stand_in: Entity,
+    #[property]
+    rig: Entity,
+    #[property]
+    cut: u32,
+    #[property]
+    shot: u32,
+    #[property]
+    has: bool,
+    #[property]
+    no_path: bool,
+    #[property]
+    bound: bool,
+    #[property]
+    no_shot: bool,
+    #[property]
+    fade_before: f32,
+    #[property]
+    rail_set: bool,
+    #[property]
+    arm_set: bool,
+    #[property]
+    rig_refused: bool,
+    #[property]
+    rail: f32,
+    #[property]
+    no_rig: bool,
+    #[property]
+    looked: bool,
+    #[property]
+    focused: bool,
+    #[property]
+    focus_offset: f32,
+    #[property]
+    look_refused: bool,
+    #[property]
+    recording: bool,
+    #[property]
+    record_refused: bool,
+    #[property]
+    bind_late: bool,
+    #[property]
+    time_before: f32,
+    #[property]
+    paused: bool,
+    #[property]
+    sought: bool,
+    #[property]
+    sought_time: f32,
+    #[property]
+    seek_refused: bool,
+    #[property]
+    pause_refused: bool,
+    #[property]
+    shot_time: f32,
+    #[property]
+    fade: f32,
+    #[property]
+    shot_done: bool,
+    #[property]
+    held_time: f32,
+    #[property]
+    resumed: bool,
+    #[property]
+    stop_refused: bool,
+    #[property]
+    stopped: bool,
+    #[property]
+    stop_again: bool,
+    #[property]
+    fade_after: f32,
+}
+
+#[ackee::functions]
+impl Cinematographer {
+    #[function]
+    fn begin(&mut self, ctx: &mut Context<'_>) {
+        const PATH: &str = "cutscenes/probe.sequence.ron";
+        self.has = ctx.has_cinematics();
+        let cut = ctx.play_sequence(PATH);
+        self.cut = cut.map_or(0, |h| h.0);
+        let cut = ackee::SequenceHandle(self.cut);
+        self.no_path = !ctx.bind_sequence(cut, "Nobody", self.stand_in);
+        self.bound = ctx.bind_sequence(cut, "Lamp", self.stand_in);
+        self.shot = ctx.play_shot(PATH, "close").map_or(0, |h| h.0);
+        self.no_shot = ctx.play_shot(PATH, "missing").is_none();
+        self.fade_before = ctx.screen_fade();
+        self.rail_set = ctx.set_cine_camera(self.rig, ackee::CineControl::Rail, 0.25);
+        self.arm_set = ctx.set_cine_camera(self.rig, ackee::CineControl::CraneArm, 3.0);
+        self.rig_refused = !ctx.set_cine_camera(self.lamp, ackee::CineControl::Rail, 0.5)
+            && !ctx.set_cine_camera(self.rig, ackee::CineControl::Rail, f32::NAN);
+        self.rail = ctx
+            .cine_camera(self.rig, ackee::CineControl::Rail)
+            .unwrap_or(-1.0);
+        self.no_rig = ctx
+            .cine_camera(self.lamp, ackee::CineControl::Rail)
+            .is_none();
+        self.looked = ctx.cine_look_at(self.rig, "Stand-in", 0.5);
+        self.focused = ctx.cine_focus_on(self.rig, "Stand-in", 0.25, 0.1);
+        self.focus_offset = ctx
+            .cine_camera(self.rig, ackee::CineControl::FocusOffset)
+            .unwrap_or(-1.0);
+        self.look_refused = !ctx.cine_look_at(self.rig, "Lamp", -1.0)
+            && !ctx.cine_focus_on(self.lamp, "Lamp", 0.0, 0.0);
+        self.recording = ctx.record_take(&["Stand-in"]);
+        self.record_refused = !ctx.record_take(&[]);
+    }
+
+    #[function]
+    fn middle(&mut self, ctx: &mut Context<'_>) {
+        let (cut, shot) = (
+            ackee::SequenceHandle(self.cut),
+            ackee::SequenceHandle(self.shot),
+        );
+        self.bind_late = !ctx.bind_sequence(cut, "Lamp", self.lamp);
+        self.time_before = ctx.sequence_time(cut).unwrap_or(-1.0);
+        self.paused = ctx.pause_sequence(cut, true);
+        self.sought = ctx.seek_sequence(cut, 0.4);
+        self.sought_time = ctx.sequence_time(cut).unwrap_or(-1.0);
+        self.seek_refused =
+            !ctx.seek_sequence(cut, -1.0) && !ctx.seek_sequence(ackee::SequenceHandle(999), 0.5);
+        self.pause_refused = !ctx.pause_sequence(ackee::SequenceHandle(999), true);
+        self.shot_time = ctx.sequence_time(shot).unwrap_or(-1.0);
+        self.fade = ctx.screen_fade();
+    }
+
+    #[function]
+    fn finish(&mut self, ctx: &mut Context<'_>) {
+        let (cut, shot) = (
+            ackee::SequenceHandle(self.cut),
+            ackee::SequenceHandle(self.shot),
+        );
+        self.shot_done = ctx.sequence_time(shot).is_none();
+        self.held_time = ctx.sequence_time(cut).unwrap_or(-1.0);
+        self.resumed = ctx.pause_sequence(cut, false);
+        self.stop_refused =
+            !ctx.stop_take("../escape.sequence.ron") && !ctx.stop_take("takes/probe.ron");
+        self.stopped = ctx.stop_take("takes/probe.sequence.ron");
+        self.stop_again = !ctx.stop_take("takes/probe.sequence.ron");
+        self.fade_after = ctx.screen_fade();
+    }
+}
+
+impl Behaviour for Cinematographer {}
 
 // ----- end of the ABI 1.51 probes -----
 

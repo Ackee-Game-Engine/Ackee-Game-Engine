@@ -3384,3 +3384,491 @@ fn play_animation_on_an_entity_with_no_animator_goes_on_as_the_sdks_do() {
         "the chain went on past the node"
     );
 }
+
+// ----- ABI 1.51: cinematics ----------------------------------------------------------------------
+
+/// A step calling `key` with the sequence handle in the variable `cut` or `shot`, constant
+/// `pins`, and its result kept as `keep` says.
+fn on_sequence<'a>(
+    key: &'a str,
+    pins: &'a str,
+    shot: bool,
+    keep: &'a [(&'a str, &'a str)],
+) -> Step<'a> {
+    Step::Node {
+        key,
+        pins,
+        with: if shot {
+            &[("handle", "shot")]
+        } else {
+            &[("handle", "cut")]
+        },
+        keep,
+        exec: !key.ends_with("sequence_time"),
+    }
+}
+
+/// The three probe graphs `Cinematographer` is held to: begin, middle and finish.
+fn cinematics_graphs() -> Vec<(&'static str, String)> {
+    const PATH: &str = r#""path": "cutscenes/probe.sequence.ron""#;
+    const RIG: &[(&str, &str)] = &[("entity", "rig")];
+    const LAMP: &[(&str, &str)] = &[("entity", "lamp")];
+    let begin = vec![
+        Step::Node {
+            key: "native.start_sequence",
+            pins: PATH,
+            with: &[],
+            keep: &[("Result", "cut")],
+            exec: true,
+        },
+        Step::Node {
+            key: "native.bind_sequence",
+            pins: r#""path": "Nobody""#,
+            with: &[("handle", "cut"), ("entity", "stand_in")],
+            keep: &[("Result", "nobody_bound")],
+            exec: true,
+        },
+        Step::Node {
+            key: "native.bind_sequence",
+            pins: r#""path": "Lamp""#,
+            with: &[("handle", "cut"), ("entity", "stand_in")],
+            keep: &[("Result", "bound")],
+            exec: true,
+        },
+        Step::CallKeep(
+            "native.start_shot",
+            r#""path": "cutscenes/probe.sequence.ron", "shot": "close""#,
+            "Result",
+            "shot",
+        ),
+        Step::CallKeep(
+            "native.start_shot",
+            r#""path": "cutscenes/probe.sequence.ron", "shot": "missing""#,
+            "Result",
+            "missing_shot",
+        ),
+        Step::Read("native.screen_fade", "", "Result", "fade_before"),
+        on_entity(
+            "native.set_cinematic_camera",
+            r#""control": 0, "value": 0.25"#,
+            RIG,
+            &[("Result", "rail_set")],
+            true,
+        ),
+        on_entity(
+            "native.set_cinematic_camera",
+            r#""control": 3, "value": 3.0"#,
+            RIG,
+            &[("Result", "arm_set")],
+            true,
+        ),
+        on_entity(
+            "native.set_cinematic_camera",
+            r#""control": 0, "value": 0.5"#,
+            LAMP,
+            &[("Result", "lamp_set")],
+            true,
+        ),
+        on_entity(
+            "native.cinematic_camera",
+            r#""control": 0"#,
+            RIG,
+            &[("value", "rail")],
+            false,
+        ),
+        on_entity(
+            "native.cinematic_camera",
+            r#""control": 0"#,
+            LAMP,
+            &[("found", "lamp_found")],
+            false,
+        ),
+        on_entity(
+            "native.cinematic_look_at",
+            r#""target": "Stand-in", "lag": 0.5"#,
+            RIG,
+            &[("Result", "looked")],
+            true,
+        ),
+        on_entity(
+            "native.cinematic_focus_on",
+            r#""target": "Stand-in", "offset": 0.25, "lag": 0.1"#,
+            RIG,
+            &[("Result", "focused")],
+            true,
+        ),
+        on_entity(
+            "native.cinematic_camera",
+            r#""control": 4"#,
+            RIG,
+            &[("value", "focus_offset")],
+            false,
+        ),
+        on_entity(
+            "native.cinematic_look_at",
+            r#""target": "Lamp", "lag": -1.0"#,
+            RIG,
+            &[("Result", "look_lagged")],
+            true,
+        ),
+        on_entity(
+            "native.cinematic_focus_on",
+            r#""target": "Lamp", "offset": 0.0, "lag": 0.0"#,
+            LAMP,
+            &[("Result", "lamp_focused")],
+            true,
+        ),
+        Step::Node {
+            key: "native.record_take",
+            pins: "",
+            with: &[("targets", "targets")],
+            keep: &[("Result", "recording")],
+            exec: true,
+        },
+        Step::Node {
+            key: "native.record_take",
+            pins: "",
+            with: &[("targets", "no_targets")],
+            keep: &[("Result", "recorded_again")],
+            exec: true,
+        },
+    ];
+    let middle = vec![
+        Step::Node {
+            key: "native.bind_sequence",
+            pins: r#""path": "Lamp""#,
+            with: &[("handle", "cut"), ("entity", "lamp")],
+            keep: &[("Result", "late_bound")],
+            exec: true,
+        },
+        on_sequence(
+            "native.sequence_time",
+            "",
+            false,
+            &[("Result", "time_before")],
+        ),
+        on_sequence("native.pause_sequence", "", false, &[("Result", "paused")]),
+        on_sequence(
+            "native.seek_sequence",
+            r#""seconds": 0.4"#,
+            false,
+            &[("Result", "sought")],
+        ),
+        on_sequence(
+            "native.sequence_time",
+            "",
+            false,
+            &[("Result", "sought_time")],
+        ),
+        on_sequence(
+            "native.seek_sequence",
+            r#""seconds": -1.0"#,
+            false,
+            &[("Result", "seek_back")],
+        ),
+        Step::CallKeep(
+            "native.seek_sequence",
+            r#""handle": 999, "seconds": 0.5"#,
+            "Result",
+            "seek_gone",
+        ),
+        Step::CallKeep(
+            "native.pause_sequence",
+            r#""handle": 999"#,
+            "Result",
+            "pause_gone",
+        ),
+        on_sequence("native.sequence_time", "", true, &[("Result", "shot_time")]),
+        Step::Read("native.screen_fade", "", "Result", "fade"),
+    ];
+    let finish = vec![
+        on_sequence(
+            "native.sequence_time",
+            "",
+            true,
+            &[("Result", "shot_after")],
+        ),
+        on_sequence(
+            "native.sequence_time",
+            "",
+            false,
+            &[("Result", "held_time")],
+        ),
+        on_sequence(
+            "native.resume_sequence",
+            "",
+            false,
+            &[("Result", "resumed")],
+        ),
+        Step::CallKeep(
+            "native.stop_take",
+            r#""path": "../escape.sequence.ron""#,
+            "Result",
+            "stop_escape",
+        ),
+        Step::CallKeep(
+            "native.stop_take",
+            r#""path": "takes/probe.ron""#,
+            "Result",
+            "stop_suffix",
+        ),
+        Step::CallKeep(
+            "native.stop_take",
+            r#""path": "takes/probe.sequence.ron""#,
+            "Result",
+            "stopped",
+        ),
+        Step::CallKeep(
+            "native.stop_take",
+            r#""path": "takes/probe.sequence.ron""#,
+            "Result",
+            "stopped_again",
+        ),
+        Step::Read("native.screen_fade", "", "Result", "fade_after"),
+    ];
+    let entities = [
+        ("lamp", "entity"),
+        ("stand_in", "entity"),
+        ("rig", "entity"),
+        ("cut", "u32"),
+        ("shot", "u32"),
+    ];
+    let with = |more: &[(&'static str, &'static str)]| {
+        let mut all: Vec<(&str, &str)> = entities.to_vec();
+        all.extend_from_slice(more);
+        all
+    };
+    let begin_vars = with(&[
+        ("nobody_bound", "bool"),
+        ("bound", "bool"),
+        ("missing_shot", "u32"),
+        ("fade_before", "f32"),
+        ("rail_set", "bool"),
+        ("arm_set", "bool"),
+        ("lamp_set", "bool"),
+        ("rail", "f32"),
+        ("lamp_found", "bool"),
+        ("looked", "bool"),
+        ("focused", "bool"),
+        ("focus_offset", "f32"),
+        ("look_lagged", "bool"),
+        ("lamp_focused", "bool"),
+        ("targets", "array<string>"),
+        ("no_targets", "array<string>"),
+        ("recording", "bool"),
+        ("recorded_again", "bool"),
+    ]);
+    let middle_vars = with(&[
+        ("late_bound", "bool"),
+        ("time_before", "f32"),
+        ("paused", "bool"),
+        ("sought", "bool"),
+        ("sought_time", "f32"),
+        ("seek_back", "bool"),
+        ("seek_gone", "bool"),
+        ("pause_gone", "bool"),
+        ("shot_time", "f32"),
+        ("fade", "f32"),
+    ]);
+    let finish_vars = with(&[
+        ("shot_after", "f32"),
+        ("held_time", "f32"),
+        ("resumed", "bool"),
+        ("stop_escape", "bool"),
+        ("stop_suffix", "bool"),
+        ("stopped", "bool"),
+        ("stopped_again", "bool"),
+        ("fade_after", "f32"),
+    ]);
+    vec![
+        ("CineBegin", probe_graph(&begin_vars, &begin)),
+        ("CineMiddle", probe_graph(&middle_vars, &middle)),
+        ("CineFinish", probe_graph(&finish_vars, &finish)),
+    ]
+}
+
+/// The graph's answer to a probe's answer: what the SDKs negate, the graph keeps as the call
+/// gave it, so it is read back and negated here.
+fn cinematics_graph_answer(
+    host: &ScriptHost,
+    world: &World,
+    me: Entity,
+    ty: &str,
+    name: &str,
+) -> PropertyValue {
+    use PropertyValue::{Bool, F32, U32};
+    let get = |name: &str| var(host, world, me, ty, name);
+    let not = |name: &str| Bool(get(name) == Bool(false));
+    match name {
+        "has" => Bool(true),
+        "no_path" => not("nobody_bound"),
+        "no_shot" => Bool(get("missing_shot") == U32(0)),
+        "rig_refused" => not("lamp_set"),
+        "no_rig" => not("lamp_found"),
+        "look_refused" => {
+            Bool(get("look_lagged") == Bool(false) && get("lamp_focused") == Bool(false))
+        }
+        "record_refused" => not("recorded_again"),
+        "bind_late" => not("late_bound"),
+        "seek_refused" => Bool(get("seek_back") == Bool(false) && get("seek_gone") == Bool(false)),
+        "pause_refused" => not("pause_gone"),
+        "shot_done" => Bool(get("shot_after") == F32(-1.0)),
+        "stop_refused" => {
+            Bool(get("stop_escape") == Bool(false) && get("stop_suffix") == Bool(false))
+        }
+        "stop_again" => not("stopped_again"),
+        _ => get(name),
+    }
+}
+
+#[test]
+fn cinematics_nodes_do_what_the_sdks_calls_do() {
+    use PropertyValue::{Array, String};
+    let (mut world, mut host) = setup("cinematics", &cinematics_graphs());
+    let cine = common::cinematics_world(&mut host, &mut world, "graphs");
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    for ty in ["probes.CineBegin", "probes.CineMiddle", "probes.CineFinish"] {
+        host.add_script(&mut world, me, ty).unwrap();
+        for (name, entity) in [
+            ("lamp", cine.lamp),
+            ("stand_in", cine.stand_in),
+            ("rig", cine.rig),
+        ] {
+            host.set_property(
+                &mut world,
+                me,
+                ty,
+                name,
+                PropertyValue::Entity(entity.to_bits()),
+            )
+            .unwrap();
+        }
+    }
+    let ty = "probes.CineBegin";
+    host.set_property(
+        &mut world,
+        me,
+        ty,
+        "targets",
+        Array(vec![String("Stand-in".into())]),
+    )
+    .unwrap();
+    probe(&mut host, &mut world, me, ty);
+    for (name, want) in common::cinematics_begin_answers() {
+        assert_eq!(
+            cinematics_graph_answer(&host, &world, me, ty, name),
+            want,
+            "{name}"
+        );
+    }
+    let (cut, shot) = (
+        var(&host, &world, me, ty, "cut"),
+        var(&host, &world, me, ty, "shot"),
+    );
+    for ty in ["probes.CineMiddle", "probes.CineFinish"] {
+        host.set_property(&mut world, me, ty, "cut", cut.clone())
+            .unwrap();
+        host.set_property(&mut world, me, ty, "shot", shot.clone())
+            .unwrap();
+    }
+    common::cinematics_tick(&mut world, 6);
+    let want = common::cinematics_middle_answers(&world);
+    let ty = "probes.CineMiddle";
+    probe(&mut host, &mut world, me, ty);
+    for (name, want) in want {
+        assert_eq!(
+            cinematics_graph_answer(&host, &world, me, ty, name),
+            want,
+            "{name}"
+        );
+    }
+    common::cinematics_tick(&mut world, 30);
+    let want = common::cinematics_finish_answers(&world);
+    let ty = "probes.CineFinish";
+    probe(&mut host, &mut world, me, ty);
+    for (name, want) in want {
+        assert_eq!(
+            cinematics_graph_answer(&host, &world, me, ty, name),
+            want,
+            "{name}"
+        );
+    }
+    common::check_cinematics_engine(&world, &cine);
+}
+
+/// A graph waiting on the latent "Play Shot": its `Completed` fires on the first update after the
+/// shot's last tick, and a shot the sequence has not got leaves by `Failed` at once.
+const SHOT_WAITER: &str = r#"(
+    version: 1,
+    kind: Component,
+    variables: [
+        (name: "shot", type: "string"),
+        (name: "done", type: "bool"),
+        (name: "failed", type: "bool"),
+    ],
+    event_graphs: [
+        (
+            name: "EventGraph",
+            nodes: [
+                (id: 1, key: "event.BeginPlay"),
+                (id: 2, key: "self.get.shot"),
+                (id: 3, key: "native.play_shot", pins: {"path": "cutscenes/probe.sequence.ron"}),
+                (id: 4, key: "self.set.done", pins: {"Value": true}),
+                (id: 5, key: "self.set.failed", pins: {"Value": true}),
+            ],
+            links: [
+                (from: (1, "then"), to: (3, "exec")),
+                (from: (2, "Value"), to: (3, "shot")),
+                (from: (3, "Completed"), to: (4, "exec")),
+                (from: (3, "Failed"), to: (5, "exec")),
+            ],
+        ),
+    ],
+)"#;
+
+#[test]
+fn the_play_shot_node_waits_for_the_shot_to_end() {
+    use PropertyValue::{Bool, String};
+    let (mut world, mut host) = setup("play_shot", &[("ShotWaiter", SHOT_WAITER.to_owned())]);
+    common::cinematics_world(&mut host, &mut world, "latent");
+    let ty = "probes.ShotWaiter";
+    let waiter = world.spawn_bundle((ackee_scene::Transform::default(),));
+    let missing = world.spawn_bundle((ackee_scene::Transform::default(),));
+    host.add_script(&mut world, waiter, ty).unwrap();
+    host.add_script(&mut world, missing, ty).unwrap();
+    host.set_property(&mut world, waiter, ty, "shot", String("close".into()))
+        .unwrap();
+    host.set_property(&mut world, missing, ty, "shot", String("missing".into()))
+        .unwrap();
+    let mut ended_on = None;
+    let mut done_on = None;
+    for update in 1..=40 {
+        host.update(&mut world, 1.0 / 60.0);
+        if var(&host, &world, waiter, ty, "done") == Bool(true) && done_on.is_none() {
+            done_on = Some(update);
+        }
+        if update == 1 {
+            assert_eq!(
+                var(&host, &world, missing, ty, "failed"),
+                Bool(true),
+                "no such shot"
+            );
+            assert_eq!(var(&host, &world, missing, ty, "done"), Bool(false));
+        }
+        common::cinematics_tick(&mut world, 1);
+        let sequences = world
+            .resource::<ackee_engine::sequences::Sequences>()
+            .unwrap();
+        if sequences.finished.contains(&1) {
+            ended_on = Some(update);
+        }
+    }
+    let ended_on = ended_on.expect("the shot ended");
+    assert!((30..=31).contains(&ended_on), "{ended_on}");
+    assert_eq!(
+        done_on,
+        Some(ended_on + 1),
+        "completed on the update after its last tick"
+    );
+    assert_eq!(var(&host, &world, waiter, ty, "failed"), Bool(false));
+}

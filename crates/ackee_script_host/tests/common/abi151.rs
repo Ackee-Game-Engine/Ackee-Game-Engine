@@ -2502,3 +2502,291 @@ pub fn spawn_and_begin(host: &mut ScriptHost, world: &mut World) {
     *host = world.remove_resource::<ScriptHost>().unwrap();
     host.update(world, 1.0 / 60.0);
 }
+
+// ----- Cinematics (Phase 81) --------------------------------------------------------------------
+
+/// The probes' sequence: a lamp dimmed and moved over a second, sounds at 0.3 and 0.4 s (the
+/// seek to 0.4 skips the first and plays the second), two shots and a fade in the second.
+pub const CINEMATICS_SEQUENCE: &str = r#"(
+    properties: [
+        (target: "Lamp", component: "PointLight", field: "intensity", keys: [
+            (time: 0.0, value: 100.0), (time: 1.0, value: 0.0),
+        ]),
+        (target: "Lamp", component: "Transform", field: "translation", keys: [
+            (time: 0.0, value: [0.0, 2.0, 0.0]), (time: 1.0, value: [4.0, 2.0, 0.0]),
+        ]),
+    ],
+    audio: [(time: 0.3, sound: "probe/skipped.wav"), (time: 0.4, sound: "probe/sought.wav")],
+    shots: [
+        (name: "wide", start: 0.0, end: 0.5, camera: "Wide"),
+        (name: "close", start: 0.5, end: 1.0, camera: "Close"),
+    ],
+    fades: [(time: 0.5, seconds: 0.5, to: 1.0)],
+)"#;
+
+/// The entities of a cinematics world.
+pub struct CineWorld {
+    pub lamp: Entity,
+    pub stand_in: Entity,
+    pub rig: Entity,
+    pub dir: std::path::PathBuf,
+}
+
+/// A lamp, its stand-in, two cameras and a cinematic rig looking at the lamp, in a game's assets
+/// holding the probes' sequence (a directory of `tag`'s own); the bridges installed.
+pub fn cinematics_world(host: &mut ScriptHost, world: &mut World, tag: &str) -> CineWorld {
+    use ackee_engine::cine_cameras::CineCamera;
+    use ackee_render::{Camera, PointLight};
+    use ackee_scene::Name;
+    let dir = super::workspace_root()
+        .join("target/ackee-test-scratch/abi151-cinematics")
+        .join(format!("{}-{}", std::process::id(), tag.replace('.', "-")));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cutscenes")).unwrap();
+    std::fs::write(
+        dir.join("cutscenes/probe.sequence.ron"),
+        CINEMATICS_SEQUENCE,
+    )
+    .unwrap();
+    world.insert_resource(ackee_core::FixedTime::default());
+    world.insert_resource(ackee_engine::engine_components::engine_components());
+    world.insert_resource(ackee_scene::EngineRequests::default());
+    world.insert_resource(ackee_engine::game::GameAssets {
+        root: dir.clone(),
+        scene: dir.join("level.ron"),
+        save_dir: dir.join("saves"),
+    });
+    let light = |name: &str, x: f32| {
+        (
+            Name(name.into()),
+            Transform::from_xyz(x, 2.0, 0.0),
+            PointLight {
+                intensity: 100.0,
+                ..Default::default()
+            },
+        )
+    };
+    let lamp = world.spawn_bundle(light("Lamp", 0.0));
+    let stand_in = world.spawn_bundle(light("Stand-in", 9.0));
+    for (name, active) in [("Wide", true), ("Close", false)] {
+        world.spawn_bundle((
+            Name(name.into()),
+            Transform::from_xyz(0.0, 1.0, 6.0),
+            Camera {
+                active,
+                ..Default::default()
+            },
+        ));
+    }
+    let desc =
+        ron::from_str(r#"(look_at: Some((target: "Lamp", offset: (0.0, 0.6, 0.0))))"#).unwrap();
+    let rig = world.spawn_bundle((
+        Name("Rig".into()),
+        Transform::from_xyz(0.0, 1.6, 7.0),
+        Camera {
+            active: false,
+            physical: Some(Default::default()),
+            ..Default::default()
+        },
+        CineCamera::new(desc),
+    ));
+    ackee_engine::character_api::install(host);
+    CineWorld {
+        lamp,
+        stand_in,
+        rig,
+        dir,
+    }
+}
+
+/// Gives `type_name` on `me` the world's entities.
+pub fn give_cinematics_entities(
+    host: &mut ScriptHost,
+    world: &mut World,
+    me: Entity,
+    type_name: &str,
+    cine: &CineWorld,
+) {
+    for (name, entity) in [
+        ("lamp", cine.lamp),
+        ("stand_in", cine.stand_in),
+        ("rig", cine.rig),
+    ] {
+        host.set_property(
+            world,
+            me,
+            type_name,
+            name,
+            PropertyValue::Entity(entity.to_bits()),
+        )
+        .unwrap_or_else(|e| panic!("{type_name}.{name}: {e}"));
+    }
+}
+
+/// `ticks` fixed ticks of the sequences and the take recorder, as the engine runs them.
+pub fn cinematics_tick(world: &mut World, ticks: u32) {
+    for _ in 0..ticks {
+        ackee_engine::sequences::play_sequences(world);
+        ackee_engine::take_recorder::record_take(world);
+    }
+}
+
+/// What `begin` answers.
+pub fn cinematics_begin_answers() -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32, U32};
+    vec![
+        ("cut", U32(1)),
+        ("shot", U32(2)),
+        ("has", Bool(true)),
+        ("no_path", Bool(true)),
+        ("bound", Bool(true)),
+        ("no_shot", Bool(true)),
+        ("fade_before", F32(0.0)),
+        ("rail_set", Bool(true)),
+        ("arm_set", Bool(true)),
+        ("rig_refused", Bool(true)),
+        ("rail", F32(0.25)),
+        ("no_rig", Bool(true)),
+        ("looked", Bool(true)),
+        ("focused", Bool(true)),
+        ("focus_offset", F32(0.25)),
+        ("look_refused", Bool(true)),
+        ("recording", Bool(true)),
+        ("record_refused", Bool(true)),
+    ]
+}
+
+/// What `middle` answers six ticks on: the engine's own times and fade as they stand before it.
+pub fn cinematics_middle_answers(world: &World) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32};
+    use ackee_engine::sequences;
+    let fade = sequences::fade(world);
+    assert!(fade > 0.0, "the close shot fades: {fade}");
+    vec![
+        ("bind_late", Bool(true)),
+        ("time_before", F32(sequences::time(world, 1).unwrap())),
+        ("paused", Bool(true)),
+        ("sought", Bool(true)),
+        ("sought_time", F32(0.4)),
+        ("seek_refused", Bool(true)),
+        ("pause_refused", Bool(true)),
+        ("shot_time", F32(sequences::time(world, 2).unwrap())),
+        ("fade", F32(fade)),
+    ]
+}
+
+/// What `finish` answers once the shot has ended.
+pub fn cinematics_finish_answers(world: &World) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32};
+    vec![
+        ("shot_done", Bool(true)),
+        ("held_time", F32(0.4)),
+        ("resumed", Bool(true)),
+        ("stop_refused", Bool(true)),
+        ("stopped", Bool(true)),
+        ("stop_again", Bool(true)),
+        ("fade_after", F32(ackee_engine::sequences::fade(world))),
+    ]
+}
+
+/// What the calls left in the engine: the bound sequence wrote the stand-in at 0.4 and played
+/// only the sound at 0.4, the shot wrote the lamp to its end and cut to its camera, the rig holds
+/// what it was given, and the take is a sequence file of the stand-in's moves.
+pub fn check_cinematics_engine(world: &World, cine: &CineWorld) {
+    use ackee_engine::cine_cameras::CineCamera;
+    use ackee_engine::sequences;
+    use ackee_render::{Camera, PointLight};
+    let intensity = |e: Entity| world.get::<PointLight>(e).unwrap().intensity;
+    let x = |e: Entity| world.get::<Transform>(e).unwrap().translation.x;
+    assert!(
+        (intensity(cine.stand_in) - 60.0).abs() < 1e-3,
+        "{}",
+        intensity(cine.stand_in)
+    );
+    assert!(
+        (x(cine.stand_in) - 1.6).abs() < 1e-5,
+        "{}",
+        x(cine.stand_in)
+    );
+    assert_eq!(
+        (intensity(cine.lamp), x(cine.lamp)),
+        (0.0, 4.0),
+        "the shot's end"
+    );
+    let sounds: Vec<&str> = world
+        .resource::<ackee_scene::EngineRequests>()
+        .unwrap()
+        .sounds
+        .iter()
+        .map(|(s, _)| s.as_str())
+        .collect();
+    assert_eq!(sounds, ["probe/sought.wav"]);
+    let active: Vec<&str> = world
+        .query_ref::<(&ackee_scene::Name, &Camera)>()
+        .filter(|(_, c)| c.active)
+        .map(|(n, _)| n.0.as_str())
+        .collect();
+    assert_eq!(active, ["Close"]);
+    let playing = &world.resource::<sequences::Sequences>().unwrap().playing;
+    assert_eq!(playing.len(), 1);
+    assert!(!playing[0].paused, "let go");
+    assert_eq!(sequences::time(world, 1), Some(0.4));
+    let rig = world.get::<CineCamera>(cine.rig).unwrap();
+    assert_eq!(
+        (rig.controls.rail_position, rig.controls.crane_arm),
+        (0.25, 3.0)
+    );
+    let look = rig.desc.look_at.as_ref().unwrap();
+    assert_eq!(
+        (look.target.as_str(), look.offset, look.lag),
+        ("Stand-in", [0.0, 0.6, 0.0], 0.5)
+    );
+    let focus = rig.desc.focus.as_ref().unwrap();
+    assert_eq!(
+        (focus.target.as_str(), focus.offset, focus.lag),
+        ("Stand-in", 0.25, 0.1)
+    );
+    assert!(
+        world
+            .resource::<ackee_engine::take_recorder::TakeRecorder>()
+            .is_none()
+    );
+    let take =
+        ackee_scene::format::SequenceDesc::load(&cine.dir.join("saves/takes/probe.sequence.ron"))
+            .unwrap();
+    let tracks: Vec<(&str, &str, usize)> = take
+        .properties
+        .iter()
+        .map(|t| (t.target.as_str(), t.field.as_str(), t.keys.len()))
+        .collect();
+    assert_eq!(
+        tracks,
+        [("Stand-in", "translation", 37)],
+        "the start and 36 ticks"
+    );
+    assert!(!cine.dir.join("escape.sequence.ron").exists());
+}
+
+/// `type_name`'s `begin`, `middle` and `finish` make every ABI 1.51 cinematics call; both probes
+/// must answer what the engine answers and leave the same behind.
+pub fn check_cinematics(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    let cine = cinematics_world(host, world, type_name);
+    let me = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, me, type_name).unwrap();
+    give_cinematics_entities(host, world, me, type_name, &cine);
+    let want = cinematics_begin_answers();
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "begin", &names);
+    assert_answers(type_name, &got, &want);
+    cinematics_tick(world, 6);
+    let want = cinematics_middle_answers(world);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "middle", &names);
+    assert_answers(type_name, &got, &want);
+    cinematics_tick(world, 30);
+    let want = cinematics_finish_answers(world);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "finish", &names);
+    assert_answers(type_name, &got, &want);
+    check_cinematics_engine(world, &cine);
+}

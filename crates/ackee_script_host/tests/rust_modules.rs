@@ -41,6 +41,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
+            "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
@@ -1277,6 +1278,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
+            "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
@@ -2403,5 +2405,15 @@ fn a_prefab_spawned_with_values_has_them_when_it_begins_to_play() {
         "probe_rust.Quartermaster",
         "probe_rust.Bolt",
     );
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn cinematics_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_cinematics(&mut host, &mut world, "probe_rust.Cinematographer");
     host.unload_all(&mut world);
 }

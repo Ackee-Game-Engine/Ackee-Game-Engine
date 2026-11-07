@@ -83,6 +83,9 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(game_rules());
     natives.extend(mix_desk());
     natives.extend(splines());
+    natives.extend(animators());
+    natives.extend(procedural());
+    natives.extend(spawn_with());
     natives
 }
 
@@ -2206,5 +2209,391 @@ fn splines() -> Vec<Native> {
             },
         )
         .at("World|Splines", &["spline_nearest"]),
+    ]
+}
+
+// ----- Animators (Phase 80) -------------------------------------------------------------------
+
+fn animators() -> Vec<Native> {
+    vec![
+        context(
+            "animation_curve",
+            PURE,
+            &[entity(), ("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "animation_curve",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F32)],
+            )),
+            |host, me, args| {
+                let (who, name) = (target(me, &args[0]), text(&args[1]));
+                let mut value = 0.0f32;
+                let found = parallel(host, false, |state, world| {
+                    crate::api_animators::animation_curve(
+                        state,
+                        world,
+                        who,
+                        name,
+                        ackee_abi_core::OptOut::to(Some(&mut value)),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("value", PropertyValue::F32(value)),
+                ])))
+            },
+        )
+        .at("Animation|Clips", &["animation_curve"]),
+        context(
+            "notify_state_active",
+            PURE,
+            &[entity(), ("state", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, notify) = (target(me, &args[0]), text(&args[1]));
+                let open = parallel(host, false, |state, world| {
+                    crate::api_animators::animation_notify_active(state, world, who, notify)
+                });
+                Ok(Some(PropertyValue::Bool(open)))
+            },
+        )
+        .at("Animation|Clips", &["animation_notify_active"]),
+        context(
+            "has_clip",
+            PURE,
+            &[entity(), ("clip", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, clip) = (target(me, &args[0]), text(&args[1]));
+                let has = parallel(host, false, |state, world| {
+                    crate::api_animators::animation_has_clip(state, world, who, clip)
+                });
+                Ok(Some(PropertyValue::Bool(has)))
+            },
+        )
+        .at("Animation|Clips", &["animation_has_clip"]),
+        context(
+            "link_animation_layer",
+            IMPURE,
+            &[entity(), ("layer", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, layer) = (target(me, &args[0]), text(&args[1]));
+                let status = own(host, who, ACKEE_ERROR, |state, world| {
+                    crate::api_animators::animation_link_layer(state, world, who, layer)
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Animation|Layers", &["animation_link_layer"]),
+        context(
+            "unlink_animation_layer",
+            IMPURE,
+            &[entity(), ("layer", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, layer) = (target(me, &args[0]), text(&args[1]));
+                let status = own(host, who, ACKEE_ERROR, |state, world| {
+                    crate::api_animators::animation_unlink_layer(state, world, who, layer)
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Animation|Layers", &["animation_unlink_layer"]),
+        context(
+            "set_warp_target",
+            IMPURE,
+            &[
+                entity(),
+                ("name", TypeDesc::String),
+                ("position", TypeDesc::Vec3),
+                ("seconds", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let (name, position, seconds) = (text(&args[1]), v3(&args[2]), float(&args[3]));
+                let status = own(host, who, ACKEE_ERROR, |state, world| {
+                    crate::api_animators::animation_warp_target(
+                        state, world, who, name, position, seconds,
+                    )
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Animation|Root Motion", &["animation_warp_target"]),
+        context(
+            "clear_warp",
+            IMPURE,
+            &[entity(), ("name", TypeDesc::String)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, name) = (target(me, &args[0]), text(&args[1]));
+                let status = own(host, who, ACKEE_ERROR, |state, world| {
+                    crate::api_animators::animation_clear_warp(state, world, who, name)
+                });
+                Ok(Some(PropertyValue::Bool(status == ACKEE_OK)))
+            },
+        )
+        .at("Animation|Root Motion", &["animation_clear_warp"]),
+        context(
+            "motion_match_state",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "motion_match_state",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("clip", TypeDesc::String),
+                    ("time", TypeDesc::F32),
+                    ("cost", TypeDesc::F32),
+                    ("searched", TypeDesc::Bool),
+                    ("switched", TypeDesc::Bool),
+                ],
+            )),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let mut choice = AckeeMatchState::default();
+                let mut found = false;
+                let clip = read_text(|out| {
+                    found = own(host, who, false, |state, world| {
+                        crate::api_animators::animation_match_state(
+                            state,
+                            world,
+                            who,
+                            ackee_abi_core::OptOut::to(Some(&mut choice)),
+                            out,
+                        )
+                    });
+                    if found {
+                        choice.clip_length as usize
+                    } else {
+                        0
+                    }
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("clip", PropertyValue::String(clip)),
+                    ("time", PropertyValue::F32(choice.time)),
+                    ("cost", PropertyValue::F32(choice.cost)),
+                    ("searched", PropertyValue::Bool(choice.searched)),
+                    ("switched", PropertyValue::Bool(choice.switched)),
+                ])))
+            },
+        )
+        .at("Animation|Motion Matching", &["animation_match_state"]),
+    ]
+}
+
+// ----- Procedural volumes (Phases 79c and 79d) --------------------------------------------------
+
+fn ints(value: &PropertyValue) -> Vec<i32> {
+    match value {
+        PropertyValue::Array(items) => items.iter().map(int).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn procedural() -> Vec<Native> {
+    vec![
+        context(
+            "procedural_cells",
+            PURE,
+            &[entity()],
+            Some(crate::natives::outputs_struct(
+                "procedural_cells",
+                &[
+                    ("xs", TypeDesc::Array(Box::new(TypeDesc::I32))),
+                    ("zs", TypeDesc::Array(Box::new(TypeDesc::I32))),
+                    ("hashes", TypeDesc::Array(Box::new(TypeDesc::U64))),
+                ],
+            )),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let mut cells: Vec<AckeeProceduralCell> = Vec::new();
+                loop {
+                    let count = parallel(host, 0, |state, world| {
+                        crate::api_procedural::procedural_cells(
+                            state,
+                            world,
+                            who,
+                            ackee_abi_core::SliceOut::to(&mut cells),
+                        )
+                    }) as usize;
+                    if count <= cells.len() {
+                        cells.truncate(count);
+                        break;
+                    }
+                    cells.resize(count, AckeeProceduralCell::default());
+                }
+                let xs = cells.iter().map(|c| PropertyValue::I32(c.cell.x)).collect();
+                let zs = cells.iter().map(|c| PropertyValue::I32(c.cell.z)).collect();
+                let hashes = cells.iter().map(|c| PropertyValue::U64(c.hash)).collect();
+                Ok(Some(results(vec![
+                    ("xs", PropertyValue::Array(xs)),
+                    ("zs", PropertyValue::Array(zs)),
+                    ("hashes", PropertyValue::Array(hashes)),
+                ])))
+            },
+        )
+        .at("World|Procedural", &["procedural_cells"]),
+        context(
+            "request_procedural_cells",
+            IMPURE,
+            &[
+                entity(),
+                ("xs", TypeDesc::Array(Box::new(TypeDesc::I32))),
+                ("zs", TypeDesc::Array(Box::new(TypeDesc::I32))),
+            ],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let (xs, zs) = (ints(&args[1]), ints(&args[2]));
+                if xs.len() != zs.len() {
+                    return Ok(Some(PropertyValue::Bool(false)));
+                }
+                let cells: Vec<AckeeCellXZ> = xs
+                    .into_iter()
+                    .zip(zs)
+                    .map(|(x, z)| AckeeCellXZ { x, z })
+                    .collect();
+                let set = self::host(host, false, |state, world| {
+                    crate::api_procedural::procedural_request_cells(state, world, who, &cells)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("World|Procedural", &["procedural_request_cells"]),
+        context(
+            "follow_streaming_sources",
+            IMPURE,
+            &[entity()],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let set = self::host(host, false, |state, world| {
+                    crate::api_procedural::procedural_follow_sources(state, world, who)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("World|Procedural", &["procedural_follow_sources"]),
+        context(
+            "procedural_instances_near",
+            PURE,
+            &[
+                entity(),
+                ("center", TypeDesc::Vec3),
+                ("radius", TypeDesc::F32),
+            ],
+            Some(TypeDesc::Array(Box::new(TypeDesc::Entity))),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let (center, radius) = (v3(&args[1]), float(&args[2]));
+                let mut found: Vec<AckeeEntity> = Vec::new();
+                loop {
+                    let count = parallel(host, 0, |state, world| {
+                        crate::api_procedural::procedural_instances_near(
+                            state,
+                            world,
+                            who,
+                            center,
+                            radius,
+                            ackee_abi_core::SliceOut::to(&mut found),
+                        )
+                    }) as usize;
+                    if count <= found.len() {
+                        found.truncate(count);
+                        break;
+                    }
+                    found.resize(count, AckeeEntity::default());
+                }
+                Ok(Some(PropertyValue::Array(
+                    found.into_iter().map(entity_out).collect(),
+                )))
+            },
+        )
+        .at("World|Procedural", &["procedural_instances_near"]),
+        context(
+            "procedural_point_key",
+            PURE,
+            &[entity()],
+            Some(TypeDesc::U64),
+            |host, me, args| {
+                let who = target(me, &args[0]);
+                let key = parallel(host, 0, |state, world| {
+                    crate::api_procedural::procedural_point_key(state, world, who)
+                });
+                Ok(Some(PropertyValue::U64(key)))
+            },
+        )
+        .at("World|Procedural", &["procedural_point_key"]),
+        context(
+            "remove_procedural_instance",
+            IMPURE,
+            &[entity(), ("key", TypeDesc::U64)],
+            Some(TypeDesc::Bool),
+            |host, me, args| {
+                let (who, key) = (target(me, &args[0]), wide(&args[1]));
+                let removed = self::host(host, false, |state, world| {
+                    crate::api_procedural::procedural_remove(state, world, who, key)
+                });
+                Ok(Some(PropertyValue::Bool(removed)))
+            },
+        )
+        .at("World|Procedural", &["procedural_remove"]),
+    ]
+}
+
+// ----- Spawning with values (Phase 91) ----------------------------------------------------------
+
+fn spawn_with() -> Vec<Native> {
+    vec![
+        context(
+            "spawn_prefab_with",
+            IMPURE,
+            &[
+                ("path", TypeDesc::Asset),
+                ("position", TypeDesc::Vec3),
+                ("components", TypeDesc::Array(Box::new(TypeDesc::String))),
+                ("fields", TypeDesc::Array(Box::new(TypeDesc::String))),
+                ("values", TypeDesc::Array(Box::new(TypeDesc::String))),
+            ],
+            Some(TypeDesc::Entity),
+            |host, _, args| {
+                let path = text(&args[0]);
+                let position = v3(&args[1]);
+                let (components, fields, values) =
+                    (strings(&args[2]), strings(&args[3]), strings(&args[4]));
+                let transform = AckeeTransform {
+                    translation: position,
+                    rotation: AckeeQuat {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 1.0,
+                    },
+                    scale: AckeeVec3 {
+                        x: 1.0,
+                        y: 1.0,
+                        z: 1.0,
+                    },
+                };
+                let spawned = self::host(host, AckeeEntity::default(), |state, world| {
+                    let Some(overrides) = state.script_host().and_then(|script_host| {
+                        crate::api_spawn_with::overrides_from_text(
+                            script_host,
+                            &components,
+                            &fields,
+                            &values,
+                        )
+                    }) else {
+                        return AckeeEntity::default();
+                    };
+                    crate::api_spawn_with::spawn_with(world, path, Some(transform), overrides)
+                });
+                Ok(Some(entity_out(spawned)))
+            },
+        )
+        .at("Entities", &["prefab_spawn_with"]),
     ]
 }

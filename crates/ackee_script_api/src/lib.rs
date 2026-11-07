@@ -474,6 +474,22 @@ pub const ACKEE_MIX_DESK_MINOR: u32 = 51;
 /// in the world): [`AckeeApi::spline_sample`], [`AckeeApi::spline_length`] and
 /// [`AckeeApi::spline_nearest`] (Phase 78b).
 pub const ACKEE_SPLINES_MINOR: u32 = 51;
+/// The first minor version with Phase 80's tools for animators from gameplay: a clip's float
+/// curve ([`AckeeApi::animation_curve`]), whether a notify state is open
+/// ([`AckeeApi::animation_notify_active`]), linked layers ([`AckeeApi::animation_link_layer`],
+/// [`AckeeApi::animation_unlink_layer`]), warping root motion to a target
+/// ([`AckeeApi::animation_warp_target`], [`AckeeApi::animation_clear_warp`]), the first
+/// motion-matching node's choice ([`AckeeApi::animation_match_state`]), and whether an entity
+/// can play a clip ([`AckeeApi::animation_has_clip`], Phase 91) (Phases 80a, 80c, 80e, 80f).
+pub const ACKEE_ANIMATORS_MINOR: u32 = 51;
+/// The first minor version with runtime procedural volumes from gameplay (Phases 79c and 79d):
+/// [`AckeeApi::procedural_cells`], [`AckeeApi::procedural_request_cells`],
+/// [`AckeeApi::procedural_follow_sources`], [`AckeeApi::procedural_instances_near`],
+/// [`AckeeApi::procedural_point_key`] and [`AckeeApi::procedural_remove`].
+pub const ACKEE_PROCEDURAL_MINOR: u32 = 51;
+/// The first minor version with [`AckeeApi::prefab_spawn_with`]: a prefab spawned with
+/// gameplay components' fields set before their first tick (Phase 91).
+pub const ACKEE_SPAWN_WITH_MINOR: u32 = 51;
 /// [`AckeeSoundShape::kind`]: a point (the shape a sound has until one is set).
 pub const ACKEE_SOUND_SHAPE_POINT: u32 = 0;
 /// A ball of `radius` metres round the sound: full volume inside, heard from its surface.
@@ -5315,6 +5331,199 @@ pub struct AckeeApi {
     /// `point` (in the world) is, or -1 for an entity without one and a point that is not finite.
     pub spline_nearest:
         unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, point: AckeeVec3) -> f32,
+
+    // Animators (Phase 80, ADR 0112): what an entity's animation graph worked out on its last
+    // fixed tick (a clip's float curves, its notify states, the first motion-matching node's
+    // choice), the character file's linked layers, and warping root motion onto a target.
+    // `ACKEE_ANIMATORS_MINOR`. Notify states themselves need no call: they are clip events named
+    // `<state>:begin`, `<state>:tick` and `<state>:end` (ABI 1.14's `animation_event`).
+    /// The float curve `name`'s value as of the entity's graph's last tick (the mean of the
+    /// playing clips carrying it, by the weight each shows), into `out` (or null). False for an
+    /// entity with no animation graph and a curve no playing clip carries.
+    pub animation_curve: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Whether the notify state `state` is open now: its `<state>:begin` heard on the graph's last
+    /// tick or before, and its `<state>:end` not yet (so a component that starts listening inside
+    /// the window knows it is in it). False for an entity with no animation graph.
+    pub animation_notify_active: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        state: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Links one of the character file's `layers` (clip substitutions; the last linked wins) from
+    /// the graph's next tick. Fails for an entity with no animation graph and a layer the file has
+    /// not got.
+    pub animation_link_layer: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        layer: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Unlinks a linked layer from the graph's next tick. Fails for an entity with no animation
+    /// graph and a layer that is not linked.
+    pub animation_unlink_layer: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        layer: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Warps the entity's root motion onto `position` (in its transform's space, metres) over the
+    /// next `seconds`: each fixed tick the clips' travel is turned and scaled on the ground (and
+    /// its rise scaled) by what turns the travel left onto the way left to the target, so the
+    /// entity arrives there as the time runs out; the turn the clips make is kept. The travel
+    /// left is the tick's own continued at its pace, so a clip that does not travel is not
+    /// warped. Setting a name that is warping again moves its target and restarts its time;
+    /// several names warp one after another in the order they were first set. Fails for an
+    /// entity with no animation graph or whose character's root motion is off, an empty name, a
+    /// position that is not finite and `seconds` not above zero.
+    pub animation_warp_target: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        position: AckeeVec3,
+        seconds: f32,
+    ) -> AckeeStatus,
+    /// Stops the warp `name`, warping or waiting; the root motion is the clips' own again. Fails
+    /// for an entity with no animation graph and a name that is not set.
+    pub animation_clear_warp: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// What the graph's first motion-matching node chose on its last tick, into `out` (or null),
+    /// and the clip it plays into `clip` (up to `capacity` bytes, not terminated;
+    /// `out->clip_length` is the whole length). The first ask starts writing the entity's ticks
+    /// down (the animation debugger's record, kept for it from then on), so it answers from the
+    /// next tick. False for an entity with no animation graph, no motion-matching node, and
+    /// until then. In a parallel tick only for the callback's own entity.
+    pub animation_match_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeMatchState,
+        clip: *mut c_char,
+        capacity: usize,
+    ) -> bool,
+    /// Whether the entity can play the clip `clip` (ABI 1.1's `animation_play` would take it):
+    /// its animator has a clip of that name. False for an entity with no animator.
+    pub animation_has_clip:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, clip: AckeeStr) -> bool,
+
+    // Procedural volumes (Phases 79c and 79d, ADR 0114): a runtime volume (a `procedural`
+    // section marked `runtime`) generates its point graph's cells round the streaming sources,
+    // or the cells gameplay asks for, and spawns what they place as entities named
+    // `<stem>#<key>`. `ACKEE_PROCEDURAL_MINOR`.
+    /// The cells the runtime volume `volume` holds now and each one's output hash (FNV-1a of
+    /// its bytes, the same on every machine), in cell order (x, then z), as many as fit into
+    /// `out` (`capacity` of them; null with 0 to count). Returns how many there are; 0 for an
+    /// entity that is not a runtime volume.
+    pub procedural_cells: unsafe extern "C" fn(
+        host: *mut c_void,
+        volume: AckeeEntity,
+        out: *mut AckeeProceduralCell,
+        capacity: u32,
+    ) -> u32,
+    /// Gives the runtime volume the cells to hold, in the order to make them (within its
+    /// budget a frame), in place of the cells round the streaming sources, from the end of the
+    /// frame; an empty list holds none. False for an entity that is not a runtime volume.
+    /// Refused in a parallel tick.
+    pub procedural_request_cells: unsafe extern "C" fn(
+        host: *mut c_void,
+        volume: AckeeEntity,
+        cells: *const AckeeCellXZ,
+        count: u32,
+    ) -> bool,
+    /// Hands the runtime volume back to the streaming sources (undoes
+    /// [`AckeeApi::procedural_request_cells`]). False for an entity that is not a runtime volume.
+    /// Refused in a parallel tick.
+    pub procedural_follow_sources:
+        unsafe extern "C" fn(host: *mut c_void, volume: AckeeEntity) -> bool,
+    /// The instances the runtime volume has spawned within `radius` metres of `center` (both in
+    /// the world), nearest first (equal distances by entity), as many as fit into `entities`
+    /// (`capacity`; null with 0 to count). Returns how many there are; 0 for an entity that is
+    /// not a runtime volume, and a centre or radius that is not finite.
+    pub procedural_instances_near: unsafe extern "C" fn(
+        host: *mut c_void,
+        volume: AckeeEntity,
+        center: AckeeVec3,
+        radius: f32,
+        entities: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// The key of the point a generated instance stands on (the `#<key>` of its name), the same
+    /// each time its cell is made: what gameplay keeps per-instance state by. 0 for an entity
+    /// that is not a generated instance.
+    pub procedural_point_key: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+    /// Removes the instance `key` from the runtime volume for good: a `Removed` edit, so the
+    /// cell made again leaves it out, and the instance (with its children) despawned at the end
+    /// of the frame if its cell is held now. False for an entity that is not a runtime volume
+    /// and key 0. Refused in a parallel tick.
+    pub procedural_remove:
+        unsafe extern "C" fn(host: *mut c_void, volume: AckeeEntity, key: u64) -> bool,
+
+    // Spawning with values (Phase 91): a prefab whose gameplay components' fields are set from
+    // the start, before any of them ticks. `ACKEE_SPAWN_WITH_MINOR`.
+    /// Spawns the prefab `path` as ABI 1.1's `spawn_prefab` does (its components added at the end
+    /// of the frame), with fields of its gameplay components set as they are added: `fields`
+    /// holds `count` pairs of strings (a component's type, `Type` or `module.Type`, then its
+    /// field's name) and `values` the `count` values, in the same order. Each value must convert
+    /// to its field's type, as `component_set_field` converts it; a component the prefab turns
+    /// out not to have is skipped (logged). Returns the entity, or null (nothing spawned) for an
+    /// empty path, a type or field the host does not know, a value of the wrong type, and the two
+    /// counts differing. Refused in a parallel tick.
+    pub prefab_spawn_with: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        transform: *const AckeeTransform,
+        fields: *const AckeeStr,
+        field_count: u32,
+        values: *const AckeeValue,
+        value_count: u32,
+    ) -> AckeeEntity,
+}
+
+/// What a graph's first motion-matching node chose on its last tick
+/// ([`AckeeApi::animation_match_state`], ABI 1.51). The clip's name goes beside it, in the call's
+/// text buffer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeMatchState {
+    /// Seconds into the clip it plays after the tick.
+    pub time: f32,
+    /// The cheapest candidate's cost (the whole squared distance from the query) on a tick it
+    /// searched; 0 on one it did not.
+    pub cost: f32,
+    /// The clip's name's whole length in bytes.
+    pub clip_length: u32,
+    /// Whether it searched this tick, and whether it switched to what it found.
+    pub searched: bool,
+    pub switched: bool,
+}
+
+/// A cell of a point graph's grid ([`AckeeApi::procedural_request_cells`], ABI 1.51): its x and
+/// z, in cells of the graph's size from the world's origin.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeCellXZ {
+    pub x: i32,
+    pub z: i32,
+}
+
+/// A cell a runtime procedural volume holds ([`AckeeApi::procedural_cells`], ABI 1.51), and the
+/// hash of what it made.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeProceduralCell {
+    pub cell: AckeeCellXZ,
+    pub hash: u64,
 }
 
 /// A frame on a spline ([`AckeeApi::spline_sample`], ABI 1.51): a world position and three unit
@@ -6277,7 +6486,16 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, audio_control_set) == ACKEE_API_1_50_SIZE + 80 * 8);
     // Splines: after the mix desk's eleven.
     assert!(std::mem::offset_of!(AckeeApi, spline_sample) == ACKEE_API_1_50_SIZE + 91 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 94 * 8);
+    // Animators: after the splines' three.
+    assert!(std::mem::offset_of!(AckeeApi, animation_curve) == ACKEE_API_1_50_SIZE + 94 * 8);
+    // Procedural volumes: after the animators' eight.
+    assert!(std::mem::offset_of!(AckeeApi, procedural_cells) == ACKEE_API_1_50_SIZE + 102 * 8);
+    // Spawning with values: after the procedural volumes' six.
+    assert!(std::mem::offset_of!(AckeeApi, prefab_spawn_with) == ACKEE_API_1_50_SIZE + 108 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 109 * 8);
+    assert!(size_of::<AckeeMatchState>() == 16);
+    assert!(size_of::<AckeeCellXZ>() == 8);
+    assert!(size_of::<AckeeProceduralCell>() == 16);
     assert!(size_of::<AckeeSplineFrame>() == 48);
     assert!(size_of::<AckeeSoundShape>() == 68);
     assert!(std::mem::offset_of!(AckeeSoundShape, outer_gain) == 64);

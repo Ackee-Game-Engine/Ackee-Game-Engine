@@ -560,6 +560,25 @@
 // [`AckeeApi::spline_nearest`] (Phase 78b).
 #define ACKEE_SPLINES_MINOR 51
 
+// The first minor version with Phase 80's tools for animators from gameplay: a clip's float
+// curve ([`AckeeApi::animation_curve`]), whether a notify state is open
+// ([`AckeeApi::animation_notify_active`]), linked layers ([`AckeeApi::animation_link_layer`],
+// [`AckeeApi::animation_unlink_layer`]), warping root motion to a target
+// ([`AckeeApi::animation_warp_target`], [`AckeeApi::animation_clear_warp`]), the first
+// motion-matching node's choice ([`AckeeApi::animation_match_state`]), and whether an entity
+// can play a clip ([`AckeeApi::animation_has_clip`], Phase 91) (Phases 80a, 80c, 80e, 80f).
+#define ACKEE_ANIMATORS_MINOR 51
+
+// The first minor version with runtime procedural volumes from gameplay (Phases 79c and 79d):
+// [`AckeeApi::procedural_cells`], [`AckeeApi::procedural_request_cells`],
+// [`AckeeApi::procedural_follow_sources`], [`AckeeApi::procedural_instances_near`],
+// [`AckeeApi::procedural_point_key`] and [`AckeeApi::procedural_remove`].
+#define ACKEE_PROCEDURAL_MINOR 51
+
+// The first minor version with [`AckeeApi::prefab_spawn_with`]: a prefab spawned with
+// gameplay components' fields set before their first tick (Phase 91).
+#define ACKEE_SPAWN_WITH_MINOR 51
+
 // [`AckeeSoundShape::kind`]: a point (the shape a sound has until one is set).
 #define ACKEE_SOUND_SHAPE_POINT 0
 
@@ -2238,6 +2257,36 @@ typedef struct {
     AckeeVec3 right;
     AckeeVec3 up;
 } AckeeSplineFrame;
+
+// What a graph's first motion-matching node chose on its last tick
+// ([`AckeeApi::animation_match_state`], ABI 1.51). The clip's name goes beside it, in the call's
+// text buffer.
+typedef struct {
+    // Seconds into the clip it plays after the tick.
+    float time;
+    // The cheapest candidate's cost (the whole squared distance from the query) on a tick it
+    // searched; 0 on one it did not.
+    float cost;
+    // The clip's name's whole length in bytes.
+    uint32_t clip_length;
+    // Whether it searched this tick, and whether it switched to what it found.
+    bool searched;
+    bool switched;
+} AckeeMatchState;
+
+// A cell of a point graph's grid ([`AckeeApi::procedural_request_cells`], ABI 1.51): its x and
+// z, in cells of the graph's size from the world's origin.
+typedef struct {
+    int32_t x;
+    int32_t z;
+} AckeeCellXZ;
+
+// A cell a runtime procedural volume holds ([`AckeeApi::procedural_cells`], ABI 1.51), and the
+// hash of what it made.
+typedef struct {
+    AckeeCellXZ cell;
+    uint64_t hash;
+} AckeeProceduralCell;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -4871,6 +4920,121 @@ typedef struct {
     // How far along `entity`'s spline (world metres from its start) the point of it nearest
     // `point` (in the world) is, or -1 for an entity without one and a point that is not finite.
     float (*spline_nearest)(void *host, AckeeEntity entity, AckeeVec3 point);
+    // The float curve `name`'s value as of the entity's graph's last tick (the mean of the
+    // playing clips carrying it, by the weight each shows), into `out` (or null). False for an
+    // entity with no animation graph and a curve no playing clip carries.
+    bool (*animation_curve)(void *host,
+                            AckeeEntity entity,
+                            const char *name,
+                            size_t length,
+                            float *out);
+    // Whether the notify state `state` is open now: its `<state>:begin` heard on the graph's last
+    // tick or before, and its `<state>:end` not yet (so a component that starts listening inside
+    // the window knows it is in it). False for an entity with no animation graph.
+    bool (*animation_notify_active)(void *host, AckeeEntity entity, const char *state, size_t length);
+    // Links one of the character file's `layers` (clip substitutions; the last linked wins) from
+    // the graph's next tick. Fails for an entity with no animation graph and a layer the file has
+    // not got.
+    AckeeStatus (*animation_link_layer)(void *host,
+                                        AckeeEntity entity,
+                                        const char *layer,
+                                        size_t length);
+    // Unlinks a linked layer from the graph's next tick. Fails for an entity with no animation
+    // graph and a layer that is not linked.
+    AckeeStatus (*animation_unlink_layer)(void *host,
+                                          AckeeEntity entity,
+                                          const char *layer,
+                                          size_t length);
+    // Warps the entity's root motion onto `position` (in its transform's space, metres) over the
+    // next `seconds`: each fixed tick the clips' travel is turned and scaled on the ground (and
+    // its rise scaled) by what turns the travel left onto the way left to the target, so the
+    // entity arrives there as the time runs out; the turn the clips make is kept. The travel
+    // left is the tick's own continued at its pace, so a clip that does not travel is not
+    // warped. Setting a name that is warping again moves its target and restarts its time;
+    // several names warp one after another in the order they were first set. Fails for an
+    // entity with no animation graph or whose character's root motion is off, an empty name, a
+    // position that is not finite and `seconds` not above zero.
+    AckeeStatus (*animation_warp_target)(void *host,
+                                         AckeeEntity entity,
+                                         const char *name,
+                                         size_t length,
+                                         AckeeVec3 position,
+                                         float seconds);
+    // Stops the warp `name`, warping or waiting; the root motion is the clips' own again. Fails
+    // for an entity with no animation graph and a name that is not set.
+    AckeeStatus (*animation_clear_warp)(void *host,
+                                        AckeeEntity entity,
+                                        const char *name,
+                                        size_t length);
+    // What the graph's first motion-matching node chose on its last tick, into `out` (or null),
+    // and the clip it plays into `clip` (up to `capacity` bytes, not terminated;
+    // `out->clip_length` is the whole length). The first ask starts writing the entity's ticks
+    // down (the animation debugger's record, kept for it from then on), so it answers from the
+    // next tick. False for an entity with no animation graph, no motion-matching node, and
+    // until then. In a parallel tick only for the callback's own entity.
+    bool (*animation_match_state)(void *host,
+                                  AckeeEntity entity,
+                                  AckeeMatchState *out,
+                                  char *clip,
+                                  size_t capacity);
+    // Whether the entity can play the clip `clip` (ABI 1.1's `animation_play` would take it):
+    // its animator has a clip of that name. False for an entity with no animator.
+    bool (*animation_has_clip)(void *host, AckeeEntity entity, AckeeStr clip);
+    // The cells the runtime volume `volume` holds now and each one's output hash (FNV-1a of
+    // its bytes, the same on every machine), in cell order (x, then z), as many as fit into
+    // `out` (`capacity` of them; null with 0 to count). Returns how many there are; 0 for an
+    // entity that is not a runtime volume.
+    uint32_t (*procedural_cells)(void *host,
+                                 AckeeEntity volume,
+                                 AckeeProceduralCell *out,
+                                 uint32_t capacity);
+    // Gives the runtime volume the cells to hold, in the order to make them (within its
+    // budget a frame), in place of the cells round the streaming sources, from the end of the
+    // frame; an empty list holds none. False for an entity that is not a runtime volume.
+    // Refused in a parallel tick.
+    bool (*procedural_request_cells)(void *host,
+                                     AckeeEntity volume,
+                                     const AckeeCellXZ *cells,
+                                     uint32_t count);
+    // Hands the runtime volume back to the streaming sources (undoes
+    // [`AckeeApi::procedural_request_cells`]). False for an entity that is not a runtime volume.
+    // Refused in a parallel tick.
+    bool (*procedural_follow_sources)(void *host, AckeeEntity volume);
+    // The instances the runtime volume has spawned within `radius` metres of `center` (both in
+    // the world), nearest first (equal distances by entity), as many as fit into `entities`
+    // (`capacity`; null with 0 to count). Returns how many there are; 0 for an entity that is
+    // not a runtime volume, and a centre or radius that is not finite.
+    uint32_t (*procedural_instances_near)(void *host,
+                                          AckeeEntity volume,
+                                          AckeeVec3 center,
+                                          float radius,
+                                          AckeeEntity *entities,
+                                          uint32_t capacity);
+    // The key of the point a generated instance stands on (the `#<key>` of its name), the same
+    // each time its cell is made: what gameplay keeps per-instance state by. 0 for an entity
+    // that is not a generated instance.
+    uint64_t (*procedural_point_key)(void *host, AckeeEntity entity);
+    // Removes the instance `key` from the runtime volume for good: a `Removed` edit, so the
+    // cell made again leaves it out, and the instance (with its children) despawned at the end
+    // of the frame if its cell is held now. False for an entity that is not a runtime volume
+    // and key 0. Refused in a parallel tick.
+    bool (*procedural_remove)(void *host, AckeeEntity volume, uint64_t key);
+    // Spawns the prefab `path` as ABI 1.1's `spawn_prefab` does (its components added at the end
+    // of the frame), with fields of its gameplay components set as they are added: `fields`
+    // holds `count` pairs of strings (a component's type, `Type` or `module.Type`, then its
+    // field's name) and `values` the `count` values, in the same order. Each value must convert
+    // to its field's type, as `component_set_field` converts it; a component the prefab turns
+    // out not to have is skipped (logged). Returns the entity, or null (nothing spawned) for an
+    // empty path, a type or field the host does not know, a value of the wrong type, and the two
+    // counts differing. Refused in a parallel tick.
+    AckeeEntity (*prefab_spawn_with)(void *host,
+                                     const char *path,
+                                     size_t length,
+                                     const AckeeTransform *transform,
+                                     const AckeeStr *fields,
+                                     uint32_t field_count,
+                                     const AckeeValue *values,
+                                     uint32_t value_count);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

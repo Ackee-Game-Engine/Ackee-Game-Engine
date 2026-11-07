@@ -239,3 +239,88 @@ fn requested_cells_replace_the_streaming_sources() {
     step(&mut [&mut again], 4);
     assert_eq!(cells(again.world()), cells(game.world()));
 }
+
+#[test]
+fn the_script_bridge_asks_a_runtime_volume_and_removes_an_instance_for_good() {
+    use ackee_engine::procedural::EngineProcedural;
+    use ackee_script_host::ProceduralApi;
+    let bridge = EngineProcedural;
+    let dir = assets("bridge");
+    let mut game = game(&dir);
+    step(&mut [&mut game], 1);
+    let meadow = find(game.world(), "Meadow").unwrap();
+    let walker = find(game.world(), "Walker").unwrap();
+    // Not a volume: nothing, refused.
+    assert_eq!(bridge.cells(game.world(), walker), None);
+    assert!(!bridge.request_cells(game.world_mut(), walker, Some(vec![(0, 0)])));
+    assert_eq!(
+        bridge.instances_near(game.world(), walker, [0.0; 3], 10.0),
+        None
+    );
+    assert_eq!(bridge.remove(game.world_mut(), walker, 5), None);
+    assert_eq!(bridge.point_key(game.world(), walker), None);
+
+    // Two cells asked for; two a frame.
+    assert!(bridge.request_cells(game.world_mut(), meadow, Some(vec![(0, 0), (1, 0)])));
+    step(&mut [&mut game], 1);
+    let held = bridge.cells(game.world(), meadow).unwrap();
+    assert_eq!(held, cells(game.world()));
+    assert_eq!(
+        held.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+        [(0, 0), (1, 0)]
+    );
+
+    // The instances near a point, nearest first, each with its point's key.
+    let center = [8.0, 0.0, 8.0];
+    let near = bridge
+        .instances_near(game.world(), meadow, center, 6.0)
+        .unwrap();
+    assert!(near.len() > 2, "{}", near.len());
+    let distance = |e: Entity| {
+        game.world()
+            .get::<Transform>(e)
+            .unwrap()
+            .translation
+            .distance(Vec3::from_array(center))
+    };
+    assert!(near.windows(2).all(|w| distance(w[0]) <= distance(w[1])));
+    assert!(near.iter().all(|&e| distance(e) <= 6.0));
+    let everything = bridge
+        .instances_near(game.world(), meadow, center, 1000.0)
+        .unwrap();
+    assert_eq!(everything.len(), generated(game.world()));
+    let victim = near[0];
+    let key = bridge
+        .point_key(game.world(), victim)
+        .expect("a generated instance's key");
+
+    // Removed: taken out of its cell for the caller to despawn, and an edit kept.
+    assert_eq!(
+        bridge.remove(game.world_mut(), meadow, key),
+        Some(Some(victim))
+    );
+    assert_eq!(
+        bridge.remove(game.world_mut(), meadow, key),
+        Some(None),
+        "once"
+    );
+    game.world_mut().despawn(victim);
+    let count = generated(game.world());
+    // The cell dropped and made again leaves it out; every other instance comes back.
+    assert!(bridge.request_cells(game.world_mut(), meadow, Some(vec![(1, 0)])));
+    step(&mut [&mut game], 1);
+    assert!(bridge.request_cells(game.world_mut(), meadow, Some(vec![(0, 0), (1, 0)])));
+    step(&mut [&mut game], 1);
+    assert_eq!(generated(game.world()), count);
+    let keys: Vec<u64> = bridge
+        .instances_near(game.world(), meadow, center, 1000.0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| bridge.point_key(game.world(), e))
+        .collect();
+    assert!(!keys.contains(&key));
+
+    // Handed back to the streaming sources.
+    assert!(bridge.request_cells(game.world_mut(), meadow, None));
+    assert!(game.world().get::<ProceduralCellRequests>(meadow).is_none());
+}

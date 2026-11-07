@@ -220,6 +220,33 @@ pub struct AnimationGraph {
     morph_names: Vec<String>,
     /// Each chooser table's choice as of the last tick: the database and its tags.
     chosen: BTreeMap<String, (String, Vec<String>)>,
+    /// The targets root motion is warped onto (ABI 1.51), the first warping and the rest
+    /// waiting, in the order they were first set.
+    warps: Vec<WarpTarget>,
+    /// Whether this entity's ticks are written down for gameplay's questions, whatever the
+    /// debugger does (ABI 1.51's `animation_match_state`).
+    record_own: bool,
+}
+
+/// A target root motion is warped onto (Phase 80f, ABI 1.51's `animation_warp_target`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WarpTarget {
+    pub name: String,
+    /// Where the entity is to arrive, in its transform's space.
+    pub position: ackee_core::math::Vec3,
+    /// The seconds left until it does.
+    pub seconds: f32,
+}
+
+/// What a graph's first motion-matching node chose on a tick, as gameplay asks after it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MatchChoice {
+    pub clip: String,
+    pub time: f32,
+    /// The cheapest candidate's cost on a tick it searched, 0 on one it did not.
+    pub cost: f32,
+    pub searched: bool,
+    pub switched: bool,
 }
 
 /// How many ended montages a graph remembers. Ids only grow, so the oldest go first; asked
@@ -285,6 +312,8 @@ impl AnimationGraph {
             layers: ackee_anim::LinkedLayers::default(),
             morph_names: Vec::new(),
             chosen: BTreeMap::new(),
+            warps: Vec::new(),
+            record_own: false,
         }
     }
 
@@ -336,9 +365,100 @@ impl AnimationGraph {
         self.layers.names()
     }
 
-    /// Whether each tick is written down for the animation debugger (Phase 80e).
+    /// Whether each of this graph's ticks is written down (Phase 80e), from the next one, as the
+    /// animation debugger writes every graph's down while it records: what [`Self::debug`] and
+    /// [`Self::match_choice`] read.
     pub fn set_record_debug(&mut self, record: bool) {
+        self.record_own = record;
         self.state.record_debug = record;
+    }
+
+    /// Whether this graph's ticks are written down for itself ([`Self::set_record_debug`]).
+    pub fn records_debug(&self) -> bool {
+        self.record_own
+    }
+
+    /// What the first motion-matching node chose on the last tick, if that tick was written
+    /// down ([`Self::set_record_debug`]) and the graph has one.
+    pub fn match_choice(&self) -> Option<MatchChoice> {
+        if !self.state.record_debug {
+            return None;
+        }
+        let choice = self.state.debug().matches.first()?;
+        Some(MatchChoice {
+            clip: choice.clip.clone(),
+            time: choice.time,
+            cost: choice.candidates.first().map_or(0.0, |c| c.cost),
+            searched: choice.searched,
+            switched: choice.switched,
+        })
+    }
+
+    /// Whether the notify state `state` is open: walking the last tick's events in order, its
+    /// last `<state>:begin` or `<state>:tick` came after its last `<state>:end`.
+    pub fn notify_active(&self, state: &str) -> bool {
+        let mut open = false;
+        for event in &self.events {
+            let Some(phase) = event
+                .name
+                .strip_prefix(state)
+                .and_then(|rest| rest.strip_prefix(':'))
+            else {
+                continue;
+            };
+            match phase {
+                "begin" | "tick" => open = true,
+                "end" => open = false,
+                _ => {}
+            }
+        }
+        open
+    }
+
+    /// Warps root motion onto `position` (the transform's space) over the next `seconds`
+    /// (ABI 1.51, Phase 80f): each fixed tick the clips' travel is turned and scaled by
+    /// [`ackee_anim::extras::warp_step`] so the steps left add up to the way left. Setting a
+    /// name already set moves its target and restarts its time; names warp one after another.
+    /// False, changing nothing, while root motion is off, for an empty name, a position that is
+    /// not finite and `seconds` not above zero.
+    pub fn set_warp_target(
+        &mut self,
+        name: &str,
+        position: ackee_core::math::Vec3,
+        seconds: f32,
+    ) -> bool {
+        if !self.root_motion
+            || name.is_empty()
+            || !position.is_finite()
+            || !seconds.is_finite()
+            || seconds <= 0.0
+        {
+            return false;
+        }
+        match self.warps.iter_mut().find(|w| w.name == name) {
+            Some(warp) => {
+                warp.position = position;
+                warp.seconds = seconds;
+            }
+            None => self.warps.push(WarpTarget {
+                name: name.to_owned(),
+                position,
+                seconds,
+            }),
+        }
+        true
+    }
+
+    /// Stops the warp `name`. Whether it was set.
+    pub fn clear_warp(&mut self, name: &str) -> bool {
+        let before = self.warps.len();
+        self.warps.retain(|w| w.name != name);
+        self.warps.len() != before
+    }
+
+    /// The warps set, the first warping now.
+    pub fn warps(&self) -> &[WarpTarget] {
+        &self.warps
     }
 
     /// What the last tick looked like to the animation debugger.
@@ -1321,7 +1441,7 @@ pub fn update_animation_graphs(world: &mut World) {
             continue;
         };
         graph.observe(transform.as_ref(), step);
-        graph.state.record_debug = recording;
+        graph.state.record_debug = recording || graph.record_own;
         if let Err(error) = graph.tick(step, matrix)
             && !graph.reported
         {
@@ -1387,7 +1507,20 @@ pub fn update_animation_graphs(world: &mut World) {
         }
         apply_ragdoll_weight(world, entity, result.ragdoll_weight);
         if result.root_motion {
-            apply_root_motion(world, entity, result.root, step);
+            let warp = world
+                .get::<AnimationGraph>(entity)
+                .and_then(|graph| graph.warps.first().cloned());
+            apply_root_motion(world, entity, result.root, step, warp.as_ref());
+            if warp.is_some()
+                && let Some(graph) = world.get_mut::<AnimationGraph>(entity)
+                && let Some(first) = graph.warps.first_mut()
+            {
+                // Arrived: the tick that used the last of its time is its last.
+                first.seconds -= step;
+                if first.seconds <= step * 0.5 {
+                    graph.warps.remove(0);
+                }
+            }
         }
         fired.extend(result.events);
     }
@@ -1420,12 +1553,33 @@ fn apply_ragdoll_weight(world: &mut World, entity: Entity, weight: Option<f32>) 
 /// and climbs steps; one without is moved by its transform, which is what a cut-scene actor
 /// wants. Either way the turn goes on the transform: `move_character` translates and nothing
 /// else.
-fn apply_root_motion(world: &mut World, entity: Entity, root: RootMotion, step: f32) {
+///
+/// With a warp target (ABI 1.51), the travel is warped onto it first: the travel left is this
+/// tick's continued at its pace for the warp's seconds left (at least this tick's), and
+/// [`ackee_anim::extras::warp_step`] turns and scales the tick's travel by what turns that
+/// onto the way left to the target, in the character's space. On the warp's last tick the
+/// travel left is this tick's, so the step lands on the target.
+fn apply_root_motion(
+    world: &mut World,
+    entity: Entity,
+    root: RootMotion,
+    step: f32,
+    warp: Option<&WarpTarget>,
+) {
     let Some(transform) = world.get::<Transform>(entity) else {
         return;
     };
     let facing = transform.rotation;
-    let travel = facing * root.translation;
+    let local = match warp {
+        Some(warp) if step > 0.0 => {
+            let ticks = (warp.seconds / step).max(1.0);
+            let remaining = root.translation * ticks;
+            let wanted = facing.inverse() * (warp.position - transform.translation);
+            ackee_anim::extras::warp_step(root.translation, remaining, wanted)
+        }
+        _ => root.translation,
+    };
+    let travel = facing * local;
     let turn = root.rotation;
     if let Some(transform) = world.get_mut::<Transform>(entity) {
         transform.rotation = (transform.rotation * turn).normalize();
@@ -1539,6 +1693,61 @@ pub fn current_state(world: &World, entity: Entity, machine: &str) -> Option<Str
         .get::<AnimationGraph>(entity)?
         .machine_state(machine)
         .map(ToOwned::to_owned)
+}
+
+/// A float curve's value as of the entity's graph's last tick (Phase 80a); `None` for an entity
+/// with no graph and a curve no playing clip carries.
+pub fn curve(world: &World, entity: Entity, name: &str) -> Option<f32> {
+    world.get::<AnimationGraph>(entity)?.curve(name)
+}
+
+/// Whether a notify state is open on the entity's graph ([`AnimationGraph::notify_active`]).
+pub fn notify_active(world: &World, entity: Entity, state: &str) -> bool {
+    world
+        .get::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.notify_active(state))
+}
+
+/// Links one of the character file's layers on the entity's graph (Phase 80f).
+pub fn link_layer(world: &mut World, entity: Entity, layer: &str) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.link_layer(layer))
+}
+
+/// Unlinks a layer on the entity's graph.
+pub fn unlink_layer(world: &mut World, entity: Entity, layer: &str) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.unlink_layer(layer))
+}
+
+/// Warps the entity's root motion onto a target ([`AnimationGraph::set_warp_target`]).
+pub fn set_warp_target(
+    world: &mut World,
+    entity: Entity,
+    name: &str,
+    position: ackee_core::math::Vec3,
+    seconds: f32,
+) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.set_warp_target(name, position, seconds))
+}
+
+/// Stops one of the entity's warps.
+pub fn clear_warp(world: &mut World, entity: Entity, name: &str) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.clear_warp(name))
+}
+
+/// What the entity's graph's first motion-matching node chose on its last tick. The first ask
+/// starts writing the entity's ticks down, so it answers from the next one.
+pub fn match_choice(world: &mut World, entity: Entity) -> Option<MatchChoice> {
+    let graph = world.get_mut::<AnimationGraph>(entity)?;
+    graph.record_own = true;
+    graph.match_choice()
 }
 
 /// A compiled graph from the cache, compiling it on the first ask.

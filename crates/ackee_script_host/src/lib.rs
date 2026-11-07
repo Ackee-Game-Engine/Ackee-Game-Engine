@@ -24,6 +24,7 @@ mod abi_table;
 mod api;
 mod api_action;
 mod api_agents;
+mod api_animators;
 mod api_audio;
 mod api_characters;
 mod api_connection;
@@ -47,6 +48,7 @@ mod api_online;
 mod api_physics;
 mod api_players;
 mod api_privacy;
+mod api_procedural;
 mod api_ragdoll;
 mod api_reactivity;
 pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, ScriptObservers};
@@ -54,7 +56,9 @@ mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
 mod api_servers;
+mod api_spawn_with;
 mod api_splines;
+pub use api_spawn_with::{FieldOverride, PrefabOverrides};
 mod api_storefront;
 mod api_synth;
 pub use api_instruments::{CommandQueue, ModuleCommand, ModuleConsole, push_command};
@@ -210,6 +214,7 @@ pub struct ScriptHost {
     text_api: Option<Box<dyn TextApi>>,
     game_rules_api: Option<Box<dyn GameRulesApi>>,
     spline_api: Option<Box<dyn SplineApi>>,
+    procedural_api: Option<Box<dyn ProceduralApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -422,6 +427,103 @@ pub trait CharacterApi: Send + Sync + std::fmt::Debug {
     fn set_wind(&self, world: &mut World, wind: [f32; 3]) -> bool;
     /// The wind in force, which is still air where nothing has set any.
     fn wind(&self, world: &World) -> [f32; 3];
+
+    // ----- ABI 1.51: the animators' calls (Phase 80) -----------------------------------------
+
+    /// A float curve's value as of the entity's graph's last tick; `None` for an entity with no
+    /// graph and a curve no playing clip carries.
+    fn animation_curve(&self, world: &World, entity: Entity, name: &str) -> Option<f32> {
+        let _ = (world, entity, name);
+        None
+    }
+    /// Whether the notify state `state` is open on the entity's graph (begun and not ended as of
+    /// its last tick). False for an entity with no graph.
+    fn animation_notify_active(&self, world: &World, entity: Entity, state: &str) -> bool {
+        let _ = (world, entity, state);
+        false
+    }
+    /// Links one of the character file's layers. False for no graph and a layer the file has
+    /// not got.
+    fn link_animation_layer(&self, world: &mut World, entity: Entity, layer: &str) -> bool {
+        let _ = (world, entity, layer);
+        false
+    }
+    /// Unlinks a linked layer. False for no graph and a layer that is not linked.
+    fn unlink_animation_layer(&self, world: &mut World, entity: Entity, layer: &str) -> bool {
+        let _ = (world, entity, layer);
+        false
+    }
+    /// Warps the entity's root motion onto `position` over the next `seconds`. False for no
+    /// graph, root motion off, an empty name, values not finite and `seconds` not above zero.
+    fn set_warp_target(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        name: &str,
+        position: [f32; 3],
+        seconds: f32,
+    ) -> bool {
+        let _ = (world, entity, name, position, seconds);
+        false
+    }
+    /// Stops a warp. False for no graph and a name that is not set.
+    fn clear_warp(&self, world: &mut World, entity: Entity, name: &str) -> bool {
+        let _ = (world, entity, name);
+        false
+    }
+    /// The first motion-matching node's choice on the graph's last tick. The first ask starts
+    /// recording the entity's ticks, so it answers from the next one. `None` for no graph, no
+    /// motion-matching node, and until then.
+    fn motion_match_state(&self, world: &mut World, entity: Entity) -> Option<MatchState> {
+        let _ = (world, entity);
+        None
+    }
+}
+
+/// What a graph's first motion-matching node chose on a tick (ABI 1.51's
+/// `animation_match_state`), in the engine's terms.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MatchState {
+    /// The clip it plays after the tick, and seconds into it.
+    pub clip: String,
+    pub time: f32,
+    /// The cheapest candidate's cost on a tick it searched; 0 on one it did not.
+    pub cost: f32,
+    pub searched: bool,
+    pub switched: bool,
+}
+
+/// What the engine answers the ABI 1.51 procedural calls with (Phases 79c and 79d): a runtime
+/// volume and the cells it has made are components of `ackee_engine`'s. Installed as
+/// [`ActionApi`] is; without one, every entity answers as one that is not a runtime volume.
+/// Positions are the world's, in metres.
+pub trait ProceduralApi: Send + Sync + std::fmt::Debug {
+    /// The cells the volume holds and each one's output hash, in cell order; `None` for an
+    /// entity that is not a runtime volume.
+    fn cells(&self, world: &World, volume: Entity) -> Option<Vec<((i32, i32), u64)>>;
+    /// Gives the volume the cells to hold, in order (`Some`), or hands it back to the streaming
+    /// sources (`None`). False for an entity that is not a runtime volume.
+    fn request_cells(
+        &self,
+        world: &mut World,
+        volume: Entity,
+        cells: Option<Vec<(i32, i32)>>,
+    ) -> bool;
+    /// The volume's spawned instances within `radius` of `center`, nearest first; `None` for an
+    /// entity that is not a runtime volume.
+    fn instances_near(
+        &self,
+        world: &World,
+        volume: Entity,
+        center: [f32; 3],
+        radius: f32,
+    ) -> Option<Vec<Entity>>;
+    /// The key of the point a generated instance stands on; `None` for an entity that is not
+    /// one.
+    fn point_key(&self, world: &World, entity: Entity) -> Option<u64>;
+    /// Adds a `Removed(key)` edit to the volume; answers the instance to despawn when its cell
+    /// is held (`Some(None)` when it is not). `None` for an entity that is not a runtime volume.
+    fn remove(&self, world: &mut World, volume: Entity, key: u64) -> Option<Option<Entity>>;
 }
 
 /// One field of the weather, in the order [`WeatherApi`] and the ABI's `AckeeWeather` carry
@@ -1336,6 +1438,7 @@ impl ScriptHost {
             text_api: None,
             game_rules_api: None,
             spline_api: None,
+            procedural_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1537,6 +1640,16 @@ impl ScriptHost {
 
     pub fn spline_api(&self) -> Option<&dyn SplineApi> {
         self.spline_api.as_deref()
+    }
+
+    /// Answers the ABI 1.51 procedural calls through `api` (see [`ProceduralApi`]). `None` makes
+    /// every entity answer as one that is not a runtime volume.
+    pub fn set_procedural_api(&mut self, api: Option<Box<dyn ProceduralApi>>) {
+        self.procedural_api = api;
+    }
+
+    pub fn procedural_api(&self) -> Option<&dyn ProceduralApi> {
+        self.procedural_api.as_deref()
     }
 
     pub fn text_api(&self) -> Option<&dyn TextApi> {

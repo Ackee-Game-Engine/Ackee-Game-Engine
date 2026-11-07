@@ -12,7 +12,7 @@
 use ackee_core::math::{Quat, Vec3};
 use ackee_ecs::{Entity, World};
 use ackee_render::MorphWeights;
-use ackee_script_host::{CharacterApi, CharacterParameter, FootState, ScriptHost};
+use ackee_script_host::{CharacterApi, CharacterParameter, FootState, MatchState, ScriptHost};
 
 use crate::animation_graph::{self, ParameterValue};
 use crate::characters::{self, MorphNames};
@@ -71,6 +71,8 @@ pub fn install(host: &mut ScriptHost) {
     crate::game_rules_api::install(host);
     // And splines at run time (ABI 1.51).
     crate::splines::install(host);
+    // And runtime procedural volumes (ABI 1.51).
+    crate::procedural::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.
@@ -295,5 +297,46 @@ impl CharacterApi for EngineCharacters {
 
     fn wind(&self, world: &World) -> [f32; 3] {
         crate::simulation::wind(world).to_array()
+    }
+
+    fn animation_curve(&self, world: &World, entity: Entity, name: &str) -> Option<f32> {
+        animation_graph::curve(world, entity, name)
+    }
+
+    fn animation_notify_active(&self, world: &World, entity: Entity, state: &str) -> bool {
+        animation_graph::notify_active(world, entity, state)
+    }
+
+    fn link_animation_layer(&self, world: &mut World, entity: Entity, layer: &str) -> bool {
+        animation_graph::link_layer(world, entity, layer)
+    }
+
+    fn unlink_animation_layer(&self, world: &mut World, entity: Entity, layer: &str) -> bool {
+        animation_graph::unlink_layer(world, entity, layer)
+    }
+
+    fn set_warp_target(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        name: &str,
+        position: [f32; 3],
+        seconds: f32,
+    ) -> bool {
+        animation_graph::set_warp_target(world, entity, name, Vec3::from_array(position), seconds)
+    }
+
+    fn clear_warp(&self, world: &mut World, entity: Entity, name: &str) -> bool {
+        animation_graph::clear_warp(world, entity, name)
+    }
+
+    fn motion_match_state(&self, world: &mut World, entity: Entity) -> Option<MatchState> {
+        animation_graph::match_choice(world, entity).map(|choice| MatchState {
+            clip: choice.clip,
+            time: choice.time,
+            cost: choice.cost,
+            searched: choice.searched,
+            switched: choice.switched,
+        })
     }
 }

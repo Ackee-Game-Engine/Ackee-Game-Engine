@@ -3016,6 +3016,139 @@ float fake_spline_nearest(void*, AckeeEntity entity, AckeeVec3 point) {
     return entity.index == 9 ? point.x * 2.0f : -1.0f;
 }
 
+// ABI 1.51: animators.
+struct AnimatorsProbe : ackee::Component {
+    using ackee::Component::animation_curve;
+    using ackee::Component::animation_notify_active;
+    using ackee::Component::clear_warp;
+    using ackee::Component::has_animators;
+    using ackee::Component::has_clip;
+    using ackee::Component::link_animation_layer;
+    using ackee::Component::motion_match_state;
+    using ackee::Component::set_warp_target;
+    using ackee::Component::unlink_animation_layer;
+};
+
+std::string g_anim_calls;
+const std::string g_match_clip = "locomotion/run_to_stop_left_foot_planted_" + std::string(40, 'x');
+
+bool fake_animation_curve(void*, AckeeEntity entity, const char* name, std::size_t length, float* out) {
+    if (entity.index != 9 || std::string_view(name, length) != "Glow") {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = 0.5f;
+    }
+    return true;
+}
+bool fake_animation_notify_active(void*, AckeeEntity entity, const char* state, std::size_t length) {
+    return entity.index == 9 && std::string_view(state, length) == "Trail";
+}
+AckeeStatus fake_animation_link_layer(void*, AckeeEntity entity, const char* layer, std::size_t length) {
+    g_anim_calls += "link " + std::string(layer, length) + ";";
+    return entity.index == 9 && std::string_view(layer, length) == "Guarded" ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_animation_unlink_layer(void*, AckeeEntity entity, const char* layer, std::size_t length) {
+    g_anim_calls += "unlink " + std::string(layer, length) + ";";
+    return entity.index == 9 && std::string_view(layer, length) == "Guarded" ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_animation_warp_target(void*, AckeeEntity entity, const char* name, std::size_t length,
+                                       AckeeVec3 position, float seconds) {
+    g_anim_calls += std::format("warp {} {} {} {} {};", std::string_view(name, length), position.x, position.y,
+                                position.z, seconds);
+    return entity.index == 9 && seconds > 0.0f ? ACKEE_OK : ACKEE_ERROR;
+}
+AckeeStatus fake_animation_clear_warp(void*, AckeeEntity entity, const char* name, std::size_t length) {
+    return entity.index == 9 && std::string_view(name, length) == "Vault" ? ACKEE_OK : ACKEE_ERROR;
+}
+bool fake_animation_match_state(void*, AckeeEntity entity, AckeeMatchState* out, char* clip, std::size_t capacity) {
+    if (entity.index != 9) {
+        return false;
+    }
+    g_anim_calls += "match;";
+    put_text(clip, capacity, g_match_clip);
+    if (out != nullptr) {
+        *out = AckeeMatchState{0.25f, 1.5f, static_cast<std::uint32_t>(g_match_clip.size()), true, false};
+    }
+    return true;
+}
+bool fake_animation_has_clip(void*, AckeeEntity entity, AckeeStr clip) {
+    return entity.index == 9 && std::string_view(clip.data, clip.length) == "Swing";
+}
+
+// ABI 1.51: procedural volumes.
+struct ProceduralProbe : ackee::Component {
+    using ackee::Component::follow_streaming_sources;
+    using ackee::Component::has_procedural;
+    using ackee::Component::procedural_cells;
+    using ackee::Component::procedural_key;
+    using ackee::Component::procedural_near;
+    using ackee::Component::procedural_remove;
+    using ackee::Component::request_procedural_cells;
+};
+
+std::string g_procedural_calls;
+
+std::uint32_t fake_procedural_cells(void*, AckeeEntity volume, AckeeProceduralCell* out, std::uint32_t capacity) {
+    if (volume.index != 5) {
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < 20 && i < capacity; ++i) {
+        out[i] = AckeeProceduralCell{AckeeCellXZ{static_cast<std::int32_t>(i), -static_cast<std::int32_t>(i)}, 100u + i};
+    }
+    return 20;
+}
+bool fake_procedural_request_cells(void*, AckeeEntity volume, const AckeeCellXZ* cells, std::uint32_t count) {
+    g_procedural_calls += "request";
+    for (std::uint32_t i = 0; i < count; ++i) {
+        g_procedural_calls += std::format(" {},{}", cells[i].x, cells[i].z);
+    }
+    g_procedural_calls += ";";
+    return volume.index == 5;
+}
+bool fake_procedural_follow_sources(void*, AckeeEntity volume) {
+    g_procedural_calls += "follow;";
+    return volume.index == 5;
+}
+std::uint32_t fake_procedural_instances_near(void*, AckeeEntity volume, AckeeVec3 center, float radius,
+                                             AckeeEntity* out, std::uint32_t capacity) {
+    if (volume.index != 5 || center.x != 1.0f || radius != 8.0f) {
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < 40 && i < capacity; ++i) {
+        out[i] = AckeeEntity{200u + i, 1};
+    }
+    return 40;
+}
+std::uint64_t fake_procedural_point_key(void*, AckeeEntity entity) { return entity.index == 6 ? 0xabu : 0u; }
+bool fake_procedural_remove(void*, AckeeEntity volume, std::uint64_t key) {
+    return volume.index == 5 && key == 0xabu;
+}
+
+// ABI 1.51: spawning with values.
+struct SpawnWithProbe : ackee::Component {
+    using ackee::Component::has_spawn_with;
+    using ackee::Component::spawn_prefab_with;
+};
+
+std::string g_spawn_calls;
+
+AckeeEntity fake_prefab_spawn_with(void*, const char* path, std::size_t length, const AckeeTransform* transform,
+                                   const AckeeStr* fields, std::uint32_t field_count, const AckeeValue* values,
+                                   std::uint32_t value_count) {
+    if (field_count != value_count || transform == nullptr) {
+        return AckeeEntity{};
+    }
+    g_spawn_calls += std::format("{} at {}:", std::string_view(path, length), transform->translation.x);
+    for (std::uint32_t i = 0; i < field_count; ++i) {
+        g_spawn_calls += std::format(" {}.{}={}", std::string_view(fields[2 * i].data, fields[2 * i].length),
+                                     std::string_view(fields[2 * i + 1].data, fields[2 * i + 1].length),
+                                     values[i].type_);
+    }
+    g_spawn_calls += ";";
+    return AckeeEntity{42, 1};
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -4453,6 +4586,21 @@ const AckeeApi g_api{
     fake_spline_sample,
     fake_spline_length,
     fake_spline_nearest,
+    fake_animation_curve,
+    fake_animation_notify_active,
+    fake_animation_link_layer,
+    fake_animation_unlink_layer,
+    fake_animation_warp_target,
+    fake_animation_clear_warp,
+    fake_animation_match_state,
+    fake_animation_has_clip,
+    fake_procedural_cells,
+    fake_procedural_request_cells,
+    fake_procedural_follow_sources,
+    fake_procedural_instances_near,
+    fake_procedural_point_key,
+    fake_procedural_remove,
+    fake_prefab_spawn_with,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -5935,6 +6083,122 @@ int main() {
         check(!probe.has_splines() && !probe.spline_at(road, 1.0f) && !probe.spline_length(road) &&
                   !probe.spline_nearest(road, {}),
               "an older host has no splines");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: animators, here and on 1.50.
+    {
+        AnimatorsProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_anim_calls.clear();
+        const ackee::Entity hero{AckeeEntity{9, 1}};
+        const ackee::Entity rock{AckeeEntity{4, 1}};
+        check(probe.has_animators() && probe.animation_curve(hero, "Glow") == 0.5f && !probe.animation_curve(hero, "Nope") &&
+                  !probe.animation_curve(rock, "Glow"),
+              "a curve, and none");
+        check(probe.animation_notify_active(hero, "Trail") && !probe.animation_notify_active(hero, "Hit"),
+              "an open notify state");
+        check(probe.link_animation_layer(hero, "Guarded") && !probe.link_animation_layer(hero, "Nope") &&
+                  probe.unlink_animation_layer(hero, "Guarded") && !probe.unlink_animation_layer(rock, "Guarded"),
+              "layers linked and unlinked");
+        check(probe.set_warp_target(hero, "Vault", {2.0f, 0.5f, -3.0f}, 0.75f) && probe.clear_warp(hero, "Vault") &&
+                  !probe.clear_warp(hero, "Ledge") && !probe.set_warp_target(rock, "Vault", {}, 1.0f),
+              "a warp set and cleared");
+        const auto choice = probe.motion_match_state(hero);
+        check(choice && choice->clip == g_match_clip && choice->time == 0.25f && choice->cost == 1.5f && choice->searched &&
+                  !choice->switched && !probe.motion_match_state(rock),
+              "the motion-matching choice, its long clip read again");
+        check(probe.has_clip(hero, "Swing") && !probe.has_clip(hero, "Fly") && !probe.has_clip(rock, "Swing"), "has a clip");
+        check(g_anim_calls == "link Guarded;link Nope;unlink Guarded;unlink Guarded;warp Vault 2 0.5 -3 0.75;warp Vault 0 0 0 1;match;match;",
+              std::format("the calls: {}", g_anim_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_ANIMATORS_MINOR - 1;
+        old_api.animation_curve = nullptr;
+        old_api.animation_notify_active = nullptr;
+        old_api.animation_link_layer = nullptr;
+        old_api.animation_unlink_layer = nullptr;
+        old_api.animation_warp_target = nullptr;
+        old_api.animation_clear_warp = nullptr;
+        old_api.animation_match_state = nullptr;
+        old_api.animation_has_clip = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_animators() && !probe.animation_curve(hero, "Glow") && !probe.animation_notify_active(hero, "Trail") &&
+                  !probe.link_animation_layer(hero, "Guarded") && !probe.unlink_animation_layer(hero, "Guarded") &&
+                  !probe.set_warp_target(hero, "Vault", {}, 1.0f) && !probe.clear_warp(hero, "Vault") &&
+                  !probe.motion_match_state(hero) && !probe.has_clip(hero, "Swing"),
+              "an older host has no animators' calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: procedural volumes, here and on 1.50.
+    {
+        ProceduralProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_procedural_calls.clear();
+        const ackee::Entity meadow{AckeeEntity{5, 1}};
+        const ackee::Entity rock{AckeeEntity{4, 1}};
+        const auto cells = probe.procedural_cells(meadow);
+        check(probe.has_procedural() && cells.size() == 20 && cells[19] == ackee::ProceduralCell{{19, -19}, 119} &&
+                  probe.procedural_cells(rock).empty(),
+              "twenty cells, past the first sixteen");
+        const std::array<ackee::CellXZ, 2> wanted{ackee::CellXZ{3, 0}, ackee::CellXZ{-6, -1}};
+        check(probe.request_procedural_cells(meadow, wanted) && probe.request_procedural_cells(meadow, {}) &&
+                  !probe.request_procedural_cells(rock, {{1, 1}}) && probe.follow_streaming_sources(meadow) &&
+                  !probe.follow_streaming_sources(rock),
+              "cells asked for, and the sources followed again");
+        check(g_procedural_calls == "request 3,0 -6,-1;request;request 1,1;follow;follow;",
+              std::format("the calls: {}", g_procedural_calls));
+        const auto near = probe.procedural_near(meadow, {1.0f, 0.0f, 0.0f}, 8.0f);
+        check(near.size() == 40 && near[39] == ackee::Entity{AckeeEntity{239, 1}} &&
+                  probe.procedural_near(rock, {1.0f, 0.0f, 0.0f}, 8.0f).empty(),
+              "forty instances near, past the first thirty-two");
+        check(probe.procedural_key(ackee::Entity{AckeeEntity{6, 1}}) == 0xabu && !probe.procedural_key(rock),
+              "a generated instance's key");
+        check(probe.procedural_remove(meadow, 0xab) && !probe.procedural_remove(rock, 0xab), "an instance removed");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_PROCEDURAL_MINOR - 1;
+        old_api.procedural_cells = nullptr;
+        old_api.procedural_request_cells = nullptr;
+        old_api.procedural_follow_sources = nullptr;
+        old_api.procedural_instances_near = nullptr;
+        old_api.procedural_point_key = nullptr;
+        old_api.procedural_remove = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_procedural() && probe.procedural_cells(meadow).empty() &&
+                  !probe.request_procedural_cells(meadow, wanted) && !probe.follow_streaming_sources(meadow) &&
+                  probe.procedural_near(meadow, {1.0f, 0.0f, 0.0f}, 8.0f).empty() &&
+                  !probe.procedural_key(ackee::Entity{AckeeEntity{6, 1}}) && !probe.procedural_remove(meadow, 0xab),
+              "an older host has no procedural calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: spawning with values, here and on 1.50.
+    {
+        SpawnWithProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_spawn_calls.clear();
+        ackee::Transform at;
+        at.translation = ackee::Vec3{3.0f, 0.0f, 0.0f};
+        const auto bolt = probe.spawn_prefab_with("prefabs/bolt.ron", at,
+                                                  {{"Bolt", "dir_x", 0.5f}, {"Bolt", "owner", std::string_view{"ranger"}},
+                                                   {"probe_cpp20.Health", "hp", std::int32_t{3}}});
+        check(probe.has_spawn_with() && bolt == ackee::Entity{AckeeEntity{42, 1}}, "a prefab spawned with values");
+        check(g_spawn_calls == std::format("prefabs/bolt.ron at 3: Bolt.dir_x={} Bolt.owner={} probe_cpp20.Health.hp={};",
+                                           ACKEE_PROPERTY_F32, ACKEE_PROPERTY_STRING, ACKEE_PROPERTY_I32),
+              std::format("the call: {}", g_spawn_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_SPAWN_WITH_MINOR - 1;
+        old_api.prefab_spawn_with = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_spawn_with() && probe.spawn_prefab_with("prefabs/bolt.ron", at, {{"Bolt", "dir_x", 0.5f}}) == ackee::Entity{} &&
+                  g_spawn_calls.find("dir_x") == g_spawn_calls.rfind("dir_x"),
+              "an older host spawns nothing");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

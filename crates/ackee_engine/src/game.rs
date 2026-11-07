@@ -2088,6 +2088,9 @@ pub fn process_requests(world: &mut World) {
         crate::world_origin::rebase_to(world, target);
     }
     for prefab in requests.prefabs {
+        // The fields gameplay asked to set as the prefab's components are added (ABI 1.51's
+        // `prefab_spawn_with`), taken whether or not the prefab spawns.
+        let overrides = ackee_script_host::PrefabOverrides::take(world, prefab.entity);
         // A prefab still preloading is waited for rather than decoded a second time, so what
         // this frame spawns never depends on how fast the disk was (Phase 32b).
         crate::preload::wait_for(world, &prefab.path);
@@ -2104,6 +2107,7 @@ pub fn process_requests(world: &mut World) {
             Ok(resolved) => {
                 if world.is_alive(prefab.entity) {
                     attach_entity_tree(world, prefab.entity, &resolved.entities[0], &assets.root);
+                    set_spawned_fields(world, prefab.entity, &prefab.path, overrides);
                     let _ = world.insert(prefab.entity, PrefabSource(prefab.path.clone()));
                     // A networked spawn's owner, now that the prefab's `Replicated` exists.
                     if let Some(ackee_net::SpawnOwner(owner)) =
@@ -3539,6 +3543,33 @@ fn release_shared_material(
     if free && let Some(renderer) = renderer {
         renderer.remove_material(material);
     }
+}
+
+/// Sets the fields gameplay gave a spawned prefab (ABI 1.51's `prefab_spawn_with`) on the
+/// components [`attach_entity_tree`] has just added, before any of them begins to play. A
+/// component the prefab has not got is skipped, and logged.
+fn set_spawned_fields(
+    world: &mut World,
+    entity: Entity,
+    path: &str,
+    overrides: Vec<ackee_script_host::FieldOverride>,
+) {
+    if overrides.is_empty() || world.resource::<ScriptHost>().is_none() {
+        return;
+    }
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        for o in overrides {
+            if let Err(error) = host.set_property(world, entity, &o.component, &o.field, o.value) {
+                ackee_core::log::warn!(
+                    prefab = %path,
+                    component = %o.component,
+                    field = %o.field,
+                    %error,
+                    "prefab_spawn_with: the field was not set"
+                );
+            }
+        }
+    });
 }
 
 /// Adds the components described by a (prefab-resolved) entity description. Children in

@@ -61,6 +61,7 @@ macro_rules! host_call {
 
 mod action;
 mod agents;
+mod animators;
 mod audio;
 mod characters;
 mod connection;
@@ -92,6 +93,7 @@ mod pad;
 mod physics;
 mod players;
 mod privacy;
+mod procedural;
 mod ragdoll;
 mod reactivity;
 mod reflect;
@@ -99,6 +101,7 @@ mod render_extras;
 mod servers;
 mod sky;
 mod sound;
+mod spawn_with;
 mod splines;
 mod storefront;
 mod streaming;
@@ -124,6 +127,7 @@ use std::ffi::CStr;
 pub use ackee_macros::{Component, Enum, Struct, functions, test};
 pub use action::{MontageId, MontageState, SequenceHandle};
 pub use agents::{QueryItem, Sense};
+pub use animators::MatchState;
 pub use audio::{Bus, Reverb};
 pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
@@ -158,6 +162,7 @@ pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use players::{PadCapabilities, PadMotion, PlayerEvent, PlayerInfo, TriggerEffect};
 pub use privacy::{Consent, Sharing};
+pub use procedural::ProceduralCell;
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reactivity::Observe;
 pub use reflect::{

@@ -68,7 +68,7 @@ pub(crate) fn asset_types(function: &str) -> &'static [(&'static str, AssetType)
         }
         "sound_play_loop" => &[("sound", Sound)],
         "sound_container_play" | "sound_container_play_at" => &[("path", SoundContainer)],
-        "spawn_prefab" => &[("path", Prefab)],
+        "spawn_prefab" | "spawn_prefab_with" => &[("path", Prefab)],
         "net_spawn" => &[("prefab", Prefab)],
         "load_scene" | "add_scene" | "change_scene" => &[("path", Scene)],
         "ui_image" | "ui_nine_slice" | "ui_quad" => &[("path", Texture)],

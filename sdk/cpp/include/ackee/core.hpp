@@ -1191,6 +1191,54 @@ struct SplineFrame {
     friend bool operator==(const SplineFrame&, const SplineFrame&) = default;
 };
 
+/// What a graph's first motion-matching node chose on its last tick (ABI 1.51,
+/// `Component::motion_match_state`).
+struct MatchState {
+    /// The clip it plays after the tick, and seconds into it.
+    std::string clip;
+    float time = 0.0f;
+    /// The cheapest candidate's cost on a tick it searched; 0 on one it did not.
+    float cost = 0.0f;
+    /// Whether it searched this tick, and whether it switched to what it found.
+    bool searched = false;
+    bool switched = false;
+
+    friend bool operator==(const MatchState&, const MatchState&) = default;
+};
+
+/// A cell of a point graph's grid (ABI 1.51, `Component::request_procedural_cells`).
+struct CellXZ {
+    std::int32_t x = 0;
+    std::int32_t z = 0;
+
+    friend bool operator==(const CellXZ&, const CellXZ&) = default;
+};
+
+/// A cell a runtime procedural volume holds and the hash of what it made (ABI 1.51,
+/// `Component::procedural_cells`), the same on every machine.
+struct ProceduralCell {
+    CellXZ cell{};
+    std::uint64_t hash = 0;
+
+    friend bool operator==(const ProceduralCell&, const ProceduralCell&) = default;
+};
+
+/// A field of a spawned prefab's gameplay component, set as it is added (ABI 1.51,
+/// `Component::spawn_prefab_with`): the component's type (`Type` or `module.Type`), the field
+/// and a value of the field's own type. Text values borrow the caller's bytes for the call.
+struct FieldOverride {
+    std::string_view component;
+    std::string_view field;
+    AckeeValue value{};
+
+    template <class T>
+        requires detail::FunctionValue<std::remove_cvref_t<T>>
+    FieldOverride(std::string_view component_, std::string_view field_, const T& value_)
+        : component(component_),
+          field(field_),
+          value(detail::ValueTraits<std::remove_cvref_t<T>>::to_value(value_)) {}
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -4145,6 +4193,212 @@ protected:
             return std::nullopt;
         }
         return distance;
+    }
+
+    // ----- ABI 1.51: animators -----------------------------------------------------------------
+    //
+    // Phase 80 from gameplay: a clip's float curves, notify states that are open, linked layers,
+    // warping root motion onto a target, the first motion-matching node's choice, and whether an
+    // entity can play a clip. Notify states themselves are clip events (`animation_events`).
+    // Empty or false on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 animators' calls.
+    [[nodiscard]] bool has_animators() const { return api().abi_minor >= ACKEE_ANIMATORS_MINOR; }
+    /// The float curve `name`'s value as of `entity`'s graph's last tick (the playing clips' mean
+    /// by weight); empty for an entity with no graph and a curve no playing clip carries.
+    [[nodiscard]] std::optional<float> animation_curve(Entity entity, std::string_view name) const {
+        if (!has_animators()) {
+            return std::nullopt;
+        }
+        float value = 0.0f;
+        if (!api().animation_curve(context().host, entity.raw(), name.data(), name.size(), &value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Whether the notify state `state` is open on `entity`'s graph now (begun, not ended).
+    [[nodiscard]] bool animation_notify_active(Entity entity, std::string_view state) const {
+        return has_animators() &&
+               api().animation_notify_active(context().host, entity.raw(), state.data(), state.size());
+    }
+    /// Links one of the character file's `layers` from the graph's next tick (the last linked
+    /// wins); false for no graph and a layer the file has not got.
+    bool link_animation_layer(Entity entity, std::string_view layer) {
+        return has_animators() &&
+               api().animation_link_layer(context().host, entity.raw(), layer.data(), layer.size()) == ACKEE_OK;
+    }
+    /// Unlinks a linked layer; false for no graph and a layer that is not linked.
+    bool unlink_animation_layer(Entity entity, std::string_view layer) {
+        return has_animators() &&
+               api().animation_unlink_layer(context().host, entity.raw(), layer.data(), layer.size()) == ACKEE_OK;
+    }
+    /// Warps `entity`'s root motion onto `position` (its transform's space) over the next
+    /// `seconds`, so it arrives there as the time runs out; setting `name` again moves the target.
+    /// False for no graph, root motion off, an empty name, values not finite and `seconds` not
+    /// above zero.
+    bool set_warp_target(Entity entity, std::string_view name, Vec3 position, float seconds) {
+        return has_animators() &&
+               api().animation_warp_target(context().host, entity.raw(), name.data(), name.size(),
+                                           AckeeVec3{position.x, position.y, position.z}, seconds) == ACKEE_OK;
+    }
+    /// Stops the warp `name`; false for no graph and a name that is not set.
+    bool clear_warp(Entity entity, std::string_view name) {
+        return has_animators() &&
+               api().animation_clear_warp(context().host, entity.raw(), name.data(), name.size()) == ACKEE_OK;
+    }
+    /// What `entity`'s graph's first motion-matching node chose on its last tick. The first ask
+    /// starts writing the entity's ticks down, so it answers from the next tick; empty for no
+    /// graph, no motion-matching node, and until then.
+    std::optional<MatchState> motion_match_state(Entity entity) {
+        if (!has_animators()) {
+            return std::nullopt;
+        }
+        AckeeMatchState raw{};
+        std::string clip(64, '\0');
+        if (!api().animation_match_state(context().host, entity.raw(), &raw, clip.data(), clip.size())) {
+            return std::nullopt;
+        }
+        if (raw.clip_length > clip.size()) {
+            clip.resize(raw.clip_length);
+            if (!api().animation_match_state(context().host, entity.raw(), &raw, clip.data(), clip.size())) {
+                return std::nullopt;
+            }
+        }
+        clip.resize(std::min<std::size_t>(raw.clip_length, clip.size()));
+        return MatchState{std::move(clip), raw.time, raw.cost, raw.searched, raw.switched};
+    }
+    /// Whether `entity` can play the clip `clip` (`play_animation` would take it); false for an
+    /// entity with no animator.
+    [[nodiscard]] bool has_clip(Entity entity, std::string_view clip) const {
+        return has_animators() &&
+               api().animation_has_clip(context().host, entity.raw(), AckeeStr{clip.data(), clip.size()});
+    }
+
+    // ----- ABI 1.51: procedural volumes ---------------------------------------------------------
+    //
+    // Runtime procedural volumes (Phases 79c and 79d): the cells a volume holds, the cells to hold
+    // instead of those round the streaming sources, the instances near a point, an instance's
+    // point key and removing an instance for good. Empty or false for an entity that is not a
+    // runtime volume and on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 procedural calls.
+    [[nodiscard]] bool has_procedural() const { return api().abi_minor >= ACKEE_PROCEDURAL_MINOR; }
+    /// The cells the runtime volume `volume` holds now, in cell order.
+    [[nodiscard]] std::vector<ProceduralCell> procedural_cells(Entity volume) const {
+        std::vector<ProceduralCell> out;
+        if (!has_procedural()) {
+            return out;
+        }
+        std::vector<AckeeProceduralCell> raw(16);
+        for (;;) {
+            const std::uint32_t count = api().procedural_cells(context().host, volume.raw(), raw.data(),
+                                                               static_cast<std::uint32_t>(raw.size()));
+            if (count <= raw.size()) {
+                raw.resize(count);
+                break;
+            }
+            raw.resize(count);
+        }
+        out.reserve(raw.size());
+        for (const AckeeProceduralCell& c : raw) {
+            out.push_back(ProceduralCell{CellXZ{c.cell.x, c.cell.z}, c.hash});
+        }
+        return out;
+    }
+    /// Gives the runtime volume the cells to hold, in the order to make them, in place of the
+    /// cells round the streaming sources (from the end of the frame).
+    bool request_procedural_cells(Entity volume, std::span<const CellXZ> cells) {
+        if (!has_procedural()) {
+            return false;
+        }
+        std::vector<AckeeCellXZ> raw;
+        raw.reserve(cells.size());
+        for (const CellXZ& c : cells) {
+            raw.push_back(AckeeCellXZ{c.x, c.z});
+        }
+        return api().procedural_request_cells(context().host, volume.raw(), raw.data(),
+                                              static_cast<std::uint32_t>(raw.size()));
+    }
+    bool request_procedural_cells(Entity volume, std::initializer_list<CellXZ> cells) {
+        return request_procedural_cells(volume, std::span<const CellXZ>(cells.begin(), cells.size()));
+    }
+    /// Hands the runtime volume back to the streaming sources.
+    bool follow_streaming_sources(Entity volume) {
+        return has_procedural() && api().procedural_follow_sources(context().host, volume.raw());
+    }
+    /// The instances the runtime volume has spawned within `radius` metres of `center`, nearest
+    /// first.
+    [[nodiscard]] std::vector<Entity> procedural_near(Entity volume, Vec3 center, float radius) const {
+        std::vector<Entity> out;
+        if (!has_procedural()) {
+            return out;
+        }
+        std::vector<AckeeEntity> raw(32);
+        const AckeeVec3 at{center.x, center.y, center.z};
+        for (;;) {
+            const std::uint32_t count = api().procedural_instances_near(
+                context().host, volume.raw(), at, radius, raw.data(), static_cast<std::uint32_t>(raw.size()));
+            if (count <= raw.size()) {
+                raw.resize(count);
+                break;
+            }
+            raw.resize(count);
+        }
+        out.reserve(raw.size());
+        for (const AckeeEntity& e : raw) {
+            out.emplace_back(e);
+        }
+        return out;
+    }
+    /// The key of the point a generated instance stands on (the `#<key>` of its name); empty for
+    /// an entity that is not one.
+    [[nodiscard]] std::optional<std::uint64_t> procedural_key(Entity entity) const {
+        if (!has_procedural()) {
+            return std::nullopt;
+        }
+        const std::uint64_t key = api().procedural_point_key(context().host, entity.raw());
+        if (key == 0) {
+            return std::nullopt;
+        }
+        return key;
+    }
+    /// Removes the instance `key` from the runtime volume for good (the cell made again leaves it
+    /// out); the instance is despawned at the end of the frame if its cell is held.
+    bool procedural_remove(Entity volume, std::uint64_t key) {
+        return has_procedural() && api().procedural_remove(context().host, volume.raw(), key);
+    }
+
+    // ----- ABI 1.51: spawning with values -------------------------------------------------------
+    //
+    // A prefab whose gameplay components' fields are set from the start (Phase 91): a spawned
+    // prefab's components are added at the end of the frame, so `set_field` straight after
+    // `spawn_prefab` finds nothing to set. The null entity on an older host.
+
+    /// Whether the host has `spawn_prefab_with`.
+    [[nodiscard]] bool has_spawn_with() const { return api().abi_minor >= ACKEE_SPAWN_WITH_MINOR; }
+    /// Spawns a prefab as `spawn_prefab` does, with each override set on its gameplay components
+    /// as they are added, before any of them ticks. The null entity (nothing spawned) for a type
+    /// or field the host does not know and a value of the wrong type.
+    Entity spawn_prefab_with(std::string_view path, const Transform& transform, std::span<const FieldOverride> fields) {
+        if (!has_spawn_with()) {
+            return Entity{};
+        }
+        const AckeeTransform raw = transform.to_abi();
+        std::vector<AckeeStr> names;
+        std::vector<AckeeValue> values;
+        names.reserve(fields.size() * 2);
+        values.reserve(fields.size());
+        for (const FieldOverride& f : fields) {
+            names.push_back(AckeeStr{f.component.data(), f.component.size()});
+            names.push_back(AckeeStr{f.field.data(), f.field.size()});
+            values.push_back(f.value);
+        }
+        return Entity{api().prefab_spawn_with(context().host, path.data(), path.size(), &raw, names.data(),
+                                              static_cast<std::uint32_t>(fields.size()), values.data(),
+                                              static_cast<std::uint32_t>(values.size()))};
+    }
+    Entity spawn_prefab_with(std::string_view path, const Transform& transform, std::initializer_list<FieldOverride> fields) {
+        return spawn_prefab_with(path, transform, std::span<const FieldOverride>(fields.begin(), fields.size()));
     }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------

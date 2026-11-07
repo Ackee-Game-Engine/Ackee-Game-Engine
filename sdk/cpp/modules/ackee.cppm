@@ -258,6 +258,10 @@ using ackee::Skeleton2dEventKind;
 using ackee::SoundShape;
 using ackee::SplineFrame;
 using ackee::TextStyle;
+using ackee::MatchState;
+using ackee::CellXZ;
+using ackee::ProceduralCell;
+using ackee::FieldOverride;
 
 // Reflection v2.
 using ackee::Array;

@@ -108,6 +108,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.play_animation` | `entity`: entity, `clip`: string, `blend_seconds`: f32, `looping`: bool |  | `animation_play` |
 | `native.set_animation_speed` | `entity`: entity, `speed`: f32 |  | `animation_set_speed` |
 
+## Animation / Clips
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.animation_curve` (pure) | `entity`: entity, `name`: string | `found`: bool, `value`: f32 | `animation_curve` |
+| `native.has_clip` (pure) | `entity`: entity, `clip`: string | `Result`: bool | `animation_has_clip` |
+| `native.notify_state_active` (pure) | `entity`: entity, `state`: string | `Result`: bool | `animation_notify_active` |
+
 ## Animation / Events
 
 | Node | Inputs | Outputs | ABI calls |
@@ -137,6 +145,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.animation_state` (pure) | `entity`: entity, `machine`: string | `Result`: string | `animation_state` |
 | `native.play_animation_graph` | `entity`: entity, `path`: asset |  | `animation_play_graph` |
 
+## Animation / Layers
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.link_animation_layer` | `entity`: entity, `layer`: string | `Result`: bool | `animation_link_layer` |
+| `native.unlink_animation_layer` | `entity`: entity, `layer`: string | `Result`: bool | `animation_unlink_layer` |
+
 ## Animation / Montages
 
 | Node | Inputs | Outputs | ABI calls |
@@ -145,6 +160,12 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.montage_state` (pure) | `entity`: entity, `id`: u32 | `Result`: i32 | `montage_state` |
 | `native.play_montage` (latent) | `entity`: entity, `slot`: string, `montage`: string, `section`: string | `interrupted`: bool | `montage_play`, `montage_state` |
 | `native.stop_montage` | `entity`: entity, `slot`: string, `seconds`: f32 | `Result`: bool | `montage_stop` |
+
+## Animation / Motion Matching
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.motion_match_state` (pure) | `entity`: entity | `found`: bool, `clip`: string, `time`: f32, `cost`: f32, `searched`: bool, `switched`: bool | `animation_match_state` |
 
 ## Animation / Parameters
 
@@ -162,6 +183,13 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_animation_parameter_text` | `entity`: entity, `name`: string, `value`: string |  | `animation_set_parameter` |
 | `native.set_animation_parameter_vec2` | `entity`: entity, `name`: string, `value`: vec2 |  | `animation_set_parameter` |
 | `native.set_animation_parameter_vec3` | `entity`: entity, `name`: string, `value`: vec3 |  | `animation_set_parameter` |
+
+## Animation / Root Motion
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.clear_warp` | `entity`: entity, `name`: string | `Result`: bool | `animation_clear_warp` |
+| `native.set_warp_target` | `entity`: entity, `name`: string, `position`: vec3, `seconds`: f32 | `Result`: bool | `animation_warp_target` |
 
 ## Audio
 
@@ -351,6 +379,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.is_alive` (pure) | `entity`: entity | `Result`: bool | `entity_is_alive` |
 | `native.spawn` |  | `Result`: entity | `spawn` |
 | `native.spawn_prefab` | `path`: asset, `position`: vec3 | `Result`: entity | `spawn_prefab` |
+| `native.spawn_prefab_with` | `path`: asset, `position`: vec3, `components`: array<string>, `fields`: array<string>, `values`: array<string> | `Result`: entity | `prefab_spawn_with` |
 
 ## Entities / Components
 
@@ -1070,6 +1099,17 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 |---|---|---|---|
 | `native.rebase_world_origin` | `x`: f64, `y`: f64, `z`: f64 | `Result`: bool | `world_origin_rebase` |
 | `native.world_origin` (pure) |  | `floating`: bool, `x`: f64, `y`: f64, `z`: f64, `epoch`: i64 | `world_origin_get` |
+
+## World / Procedural
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.follow_streaming_sources` | `entity`: entity | `Result`: bool | `procedural_follow_sources` |
+| `native.procedural_cells` (pure) | `entity`: entity | `xs`: array<i32>, `zs`: array<i32>, `hashes`: array<u64> | `procedural_cells` |
+| `native.procedural_instances_near` (pure) | `entity`: entity, `center`: vec3, `radius`: f32 | `Result`: array<entity> | `procedural_instances_near` |
+| `native.procedural_point_key` (pure) | `entity`: entity | `Result`: u64 | `procedural_point_key` |
+| `native.remove_procedural_instance` | `entity`: entity, `key`: u64 | `Result`: bool | `procedural_remove` |
+| `native.request_procedural_cells` | `entity`: entity, `xs`: array<i32>, `zs`: array<i32> | `Result`: bool | `procedural_request_cells` |
 
 ## World / Splines
 

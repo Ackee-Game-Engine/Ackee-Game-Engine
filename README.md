@@ -29,7 +29,7 @@ A 3D and 2D game engine written in Rust, inspired by Unity and Unreal. Write gam
   - *Tools:* the editor with a graph editor and debugger, a sequencer, a particle editor, prefab editing, a frame debugger, a memory profiler and editor extensions; a frame profiler; `ackee render` for offline capture; GPU paths for heavy cook and bake tasks, held to the CPU's results; and an MCP server (`ackee mcp`) that lets an AI assistant read and edit a project, build it and run it.
 - **Two GPU tiers.** Everything above runs on the Full tier (DirectX 12 and Vulkan). A Downlevel tier for WebGL2-class GPUs stands in cheaper techniques for the same scenes, and CI renders samples on it through Mesa's software rasterizer.
 - **Deterministic.** The same module, scene and input recording produce the same result, down to the rendered pixels. Every sample is checked for it, C++ against Rust.
-- **Modern baselines only.** C++20 or newer and Rust edition 2024 or newer (Rust 1.96 or newer).
+- **Modern baselines only.** C++20 or newer and Rust edition 2024 or newer (Rust 1.97.1 or newer).
 - **Platforms:** Windows and Linux, using wgpu (DirectX 12 and Vulkan).
 
 ## Play the samples
@@ -221,7 +221,7 @@ The running game swaps in the new code. Properties you changed at runtime keep t
 ## Building
 
 Requirements:
-- Rust 1.96 or newer (installed with [rustup](https://rustup.rs)) for the engine, editor, player and SDK. On Windows, use the MSVC toolchain.
+- Rust 1.97.1 or newer (installed with [rustup](https://rustup.rs)) for the engine, editor, player and SDK. On Windows, use the MSVC toolchain.
 - C++ gameplay and the C++ SDK: CMake 3.28+ and one of MSVC 19.38+ (VS 2022 17.8), Clang 17+, or GCC 13+. `import ackee;` additionally needs Ninja (or VS 17.8+) and GCC 14+ on Linux.
 - A GPU with Vulkan or DirectX 12. Ray-traced reflections and mesh shaders are used where the GPU has them and fall back where it does not; on DirectX 12, ray tracing needs the DXC shader compiler (`dxcompiler.dll`) beside the executable.
 
@@ -247,7 +247,7 @@ cmake --build build/sdk
 ctest --test-dir build/sdk --output-on-failure
 ```
 
-Run the checks from the CI workflow locally; logs go to `target/ci-local/`. The steps are the Rust edition guard, formatting, clippy on stable and 1.96, all tests on stable and 1.96 with GPU and C++ tests required, C++/Rust replay parity for every sample in `samples/parity.toml` (dynamic and packaged, on one thread and on many), the physics determinism hash, Miri, the book, the C++ SDK with MSVC and, through WSL, with GCC 13/14 and Clang 18, a wasm32 check of the runtime crates, and the lights, terrain and villa samples on the Downlevel tier through Mesa llvmpipe. A full run takes about two hours, so pass step names to run only some of them:
+Run the checks from the CI workflow locally; logs go to `target/ci-local/`. The steps are the Rust edition guard, formatting, clippy on stable and 1.97.1, all tests on stable and 1.97.1 with GPU and C++ tests required, C++/Rust replay parity for every sample in `samples/parity.toml` (dynamic and packaged, on one thread and on many), the physics determinism hash, Miri, the book, the C++ SDK with MSVC and, through WSL, with GCC 13/14 and Clang 18, a wasm32 check of the runtime crates, and the lights, terrain and villa samples on the Downlevel tier through Mesa llvmpipe. A full run takes about two hours, so pass step names to run only some of them:
 ```bash
 scripts/ci-local.sh
 ```

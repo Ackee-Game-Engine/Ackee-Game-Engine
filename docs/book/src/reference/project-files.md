@@ -371,7 +371,7 @@ project's own import presets, and replace the engine's of the same name.
 ## Rust projects
 
 `Cargo.toml` builds a `cdylib` that depends on the `ackee` SDK crate, with `edition = "2024"`
-or newer (and `rust-version = "1.96"`, the engine's minimum):
+or newer (and `rust-version = "1.97.1"`, the engine's minimum):
 
 ```toml
 [lib]

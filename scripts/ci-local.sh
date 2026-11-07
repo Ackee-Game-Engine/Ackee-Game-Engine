@@ -11,10 +11,10 @@
 #                 allow-list entry naming why (scripts/count_unsafe.py, scripts/unsafe-allow.toml)
 #   fmt           cargo fmt --check
 #   clippy        clippy on stable, the whole workspace
-#   clippy-msrv   clippy on Rust 1.96 (the engine's minimum), the whole workspace
+#   clippy-msrv   clippy on Rust 1.97.1 (the engine's minimum), the whole workspace
 #   test          tests on stable under cargo-nextest (.config/nextest.toml), plus the doc
 #                 tests, with GPU and C++ tests required
-#   test-msrv     the same on Rust 1.96
+#   test-msrv     the same on Rust 1.97.1
 #   parity        the spinning cube, `ackee parity` (every sample in samples/parity.toml
 #                 in C++ and Rust, dynamic and packaged), and editor screenshots
 #   regress       Phase 33c: every parity screenshot and report against a local baseline from
@@ -51,7 +51,7 @@
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
 #
-# Needs: rustup with the stable, 1.96 and nightly (miri) toolchains and the
+# Needs: rustup with the stable, 1.97.1 and nightly (miri) toolchains and the
 # cargo-nextest binary (`cargo install cargo-nextest --locked`) and the
 # wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; Python 3; on Windows, Visual
 # Studio or its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
@@ -146,7 +146,7 @@ step_clippy() {
 }
 
 step_clippy_msrv() {
-    RUSTUP_TOOLCHAIN=1.96 cargo clippy --workspace --all-targets -- -D warnings
+    RUSTUP_TOOLCHAIN=1.97.1 cargo clippy --workspace --all-targets -- -D warnings
 }
 
 # The CLI's package test runs `ackee_player` from the target directory when it exists, so
@@ -178,10 +178,10 @@ step_test() {
 
 step_test_msrv() {
     need_nextest || return 1
-    RUSTUP_TOOLCHAIN=1.96 cargo build -p ackee_player -p ackee_cli || return 1
+    RUSTUP_TOOLCHAIN=1.97.1 cargo build -p ackee_player -p ackee_cli || return 1
     local status=0
-    RUSTUP_TOOLCHAIN=1.96 cargo nextest run --workspace --no-fail-fast || status=1
-    RUSTUP_TOOLCHAIN=1.96 cargo test --workspace --doc --no-fail-fast || status=1
+    RUSTUP_TOOLCHAIN=1.97.1 cargo nextest run --workspace --no-fail-fast || status=1
+    RUSTUP_TOOLCHAIN=1.97.1 cargo test --workspace --doc --no-fail-fast || status=1
     return $status
 }
 

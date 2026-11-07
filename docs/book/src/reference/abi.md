@@ -134,7 +134,9 @@ so every component that polls sees the same events in the same order.
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules
-older than edition 2024 or built by a rustc older than 1.96.
+older than edition 2024 or built by a rustc older than 1.96. The SDK itself needs Rust 1.97.1,
+the engine's minimum since Phase 92 (2026-11); the loader keeps the 1.96 floor so modules
+built before the rise, among them the frozen ABI probes, still load.
 
 ## The header
 

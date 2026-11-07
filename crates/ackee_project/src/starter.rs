@@ -138,7 +138,7 @@ name = "{name}"
 version = "0.1.0"
 # Ackee gameplay modules require Rust edition 2024 or newer.
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.97.1"
 publish = false
 
 [lib]

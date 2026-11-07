@@ -5,7 +5,10 @@
 //! sources have one. Modules import each other by path (`import package::common::depth::...`)
 //! and choose code with `@if`, on the same feature names the preprocessor's defines used. What a
 //! compile produced is cached by shader, feature set and the text of every module it read (see
-//! [`ShaderSources::compile`]).
+//! [`ShaderSources::compile`]). The built-in sources are compiled when the crate is built, for
+//! every feature set the renderer can ask for ([`precompiled`], `build.rs`), so only a shader
+//! directory, a build with files of its own (a graph material) or a feature set outside those
+//! runs `wesl` at run time.
 //!
 //! **The preprocessor**, for the shaders that have not moved. Directives sit on their own lines:
 //! - `#include "path.wgsl"`: pastes another file, relative to the shader directory. Each
@@ -21,7 +24,9 @@
 //! `enable ...;`, it is lifted out of the expansion and written once, in order, at the top of
 //! the result. A file can therefore ask for what it needs where it is read.
 
+pub mod features;
 pub mod modules;
+pub mod precompiled;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -29,6 +34,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
+pub use features::SHADER_FEATURES;
 pub use modules::Compiled;
 
 /// The shaders compiled into the engine, by file name.
@@ -477,37 +483,6 @@ pub fn checked_feature_sets(name: &str) -> Vec<&'static [&'static str]> {
         .collect()
 }
 
-/// Features a WESL shader is always compiled with, in place of the `#define`s its WGSL had:
-/// WESL has no defines, so what a shader sets for the modules it imports is set here.
-pub const SHADER_FEATURES: &[(&str, &[&str])] = &[
-    ("deferred_lighting.wgsl", &["MATERIAL_TABLE"]),
-    ("deferred_surface.wgsl", &["MATERIAL_TABLE"]),
-    ("foliage_shadow.wgsl", &["NO_MIP_BIAS"]),
-    ("forward.wgsl", &["SKINNING"]),
-    ("impostor_bake.wgsl", &["NO_MIP_BIAS"]),
-    ("meshlet_shadow.wgsl", &["NO_MIP_BIAS"]),
-    (
-        "motion.wgsl",
-        &["SKINNING", "SKIN_PREVIOUS", "GRAPH_DEPTH_PASS"],
-    ),
-    ("probe_rays_traced.wgsl", &["PARAMETERS_STORAGE"]),
-    ("ray_reflections.wgsl", &["PARAMETERS_STORAGE"]),
-    ("ray_terrain.wgsl", &["PARAMETERS_TERRAIN"]),
-    (
-        "shadow.wgsl",
-        &["SKINNING", "NO_MIP_BIAS", "GRAPH_DEPTH_PASS"],
-    ),
-    ("terrain.wgsl", &["PARAMETERS_TERRAIN"]),
-    ("terrain_motion.wgsl", &["PARAMETERS_TERRAIN"]),
-    ("terrain_shadow.wgsl", &["PARAMETERS_TERRAIN"]),
-    (
-        "trace_rays.wgsl",
-        &["RAY_COUNT_CANDIDATES", "PARAMETERS_STORAGE"],
-    ),
-    ("vat_shadow.wgsl", &["NO_MIP_BIAS"]),
-    ("voxel_terrain.wgsl", &["PARAMETERS_TERRAIN"]),
-];
-
 /// A shader error, with the file, line and (where known, else 0) column it happened at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderError {
@@ -632,7 +607,9 @@ impl ShaderSources {
     ///
     /// The result is cached by these sources, the shader, the feature set and the build's own
     /// `files`, and is kept for as long as every module it read still reads the same: a module
-    /// edited in a shader directory rebuilds the shaders that import it, and only those.
+    /// edited in a shader directory rebuilds the shaders that import it, and only those. The
+    /// built-in sources without files of the build's own come from [`precompiled`] when the build
+    /// compiled that shader and feature set, which is every one the renderer asks for.
     pub fn compile(
         &self,
         name: &str,
@@ -703,8 +680,20 @@ impl ShaderSources {
                 return Ok(compiled);
             }
         }
-        WESL_COMPILES.with(|count| count.set(count.get() + 1));
-        let compiled = Arc::new(modules::compile(&module, &load, &features)?);
+        // The built-in sources were compiled when the crate was built, for every feature set
+        // the renderer can ask for; anything else (a shader directory, a build with files of
+        // its own, a feature set outside those) compiles here.
+        let builtin = matches!(self, Self::Builtin) && files.is_empty();
+        let compiled = match builtin
+            .then(|| precompiled::find(&module, &features))
+            .flatten()
+        {
+            Some(compiled) => Arc::new(compiled),
+            None => {
+                WESL_COMPILES.with(|count| count.set(count.get() + 1));
+                Arc::new(modules::compile(&module, &load, &features)?)
+            }
+        };
         WESL_CACHE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -833,7 +822,8 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// How many WESL compiles this thread has run (rather than taken from the cache).
+/// How many WESL compiles this thread has run (rather than taken from the cache or from the
+/// shaders compiled when the crate was built).
 pub fn wesl_compiles() -> u64 {
     WESL_COMPILES.with(Cell::get)
 }

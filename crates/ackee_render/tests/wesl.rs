@@ -1,14 +1,20 @@
 //! WESL shader modules (Phase 92): the WESL path beside the preprocessor, its cache and hot
 //! reload, its errors, and the contract that moving a shader to WESL changes nothing naga reads.
 //!
-//! No GPU is needed except by the frame test at the end, which skips without one unless
+//! And the built-in shaders compiled when the crate is built (`build.rs`): every build the same
+//! as the run-time compiler's, and every feature set the renderer asks for among them.
+//!
+//! No GPU is needed except by the frame tests, which skip without one unless
 //! `ACKEE_REQUIRE_GPU=1` is set.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use ackee_render::shader::modules::top_level_items;
-use ackee_render::shader::{BUILTIN_SHADERS, ShaderSources, preprocess, wesl_compiles};
+use ackee_render::shader::modules::{self, top_level_items};
+use ackee_render::shader::{
+    BUILTIN_SHADERS, Compiled, SHADER_FEATURES, ShaderError, ShaderSources, checked_feature_sets,
+    features, precompiled, preprocess, shader_names, wesl_compiles,
+};
 
 /// A scratch directory of its own for each test.
 fn scratch(name: &str) -> PathBuf {
@@ -883,20 +889,16 @@ fn a_type_error_two_imports_deep_is_reported_at_that_modules_line() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Prints how long building every shader's text takes, the preprocessor's way (from the copy in
-/// `ACKEE_WESL_REFERENCE`) and the WESL way (cold, then from the cache), and how long a hot
-/// reload after editing one library module takes. For `docs/perf.md`; run with
-/// `--ignored --exact --nocapture` in the dev profile (dependencies, `wesl` among them, are
-/// optimised there).
+/// Prints how long building every shader's text takes: from the built-in sources (compiled
+/// when the crate was built: cold, then from the cache), the preprocessor's way (from the copy
+/// in `ACKEE_WESL_REFERENCE`, when it is set) and the WESL way from a shader directory (cold,
+/// then from the cache), and how long a hot reload after editing one library module takes. For
+/// `docs/perf.md`; run with `--ignored --exact --nocapture` in the dev profile (dependencies,
+/// `wesl` among them, are optimised there).
 #[test]
 #[ignore = "a measurement"]
 fn shader_build_times() {
-    use ackee_render::shader::{checked_feature_sets, shader_names};
     use std::time::Instant;
-    let Some(reference) = std::env::var_os("ACKEE_WESL_REFERENCE") else {
-        eprintln!("skipping: ACKEE_WESL_REFERENCE names no reference shader directory");
-        return;
-    };
     let builds: Vec<(String, Vec<&str>)> = shader_names()
         .into_iter()
         .map(|name| {
@@ -911,8 +913,17 @@ fn shader_build_times() {
         }
         started.elapsed().as_secs_f64() * 1000.0
     };
-    let legacy = ShaderSources::Directory(PathBuf::from(reference));
-    let preprocessed = (0..5).map(|_| build_all(&legacy)).fold(f64::MAX, f64::min);
+    // First, before anything is cached: the start-up a game pays.
+    let compiles = wesl_compiles();
+    let builtin_cold = build_all(&ShaderSources::Builtin);
+    let builtin_compiles = wesl_compiles() - compiles;
+    let builtin_warm = (0..5)
+        .map(|_| build_all(&ShaderSources::Builtin))
+        .fold(f64::MAX, f64::min);
+    let preprocessed = std::env::var_os("ACKEE_WESL_REFERENCE").map(|reference| {
+        let legacy = ShaderSources::Directory(PathBuf::from(reference));
+        (0..5).map(|_| build_all(&legacy)).fold(f64::MAX, f64::min)
+    });
     // A directory of its own, so nothing another test cached is reused.
     let dir = scratch("timing");
     for (name, text) in BUILTIN_SHADERS {
@@ -927,11 +938,207 @@ fn shader_build_times() {
     std::fs::write(&depth, format!("{text}\n// edited\n")).unwrap();
     let reload = build_all(&sources);
     let recompiled = wesl_compiles() - before;
+    let preprocessed = preprocessed.map_or("not measured (no ACKEE_WESL_REFERENCE)".into(), |ms| {
+        format!("{ms:.1} ms")
+    });
     eprintln!(
-        "{} shader builds: preprocessor {preprocessed:.1} ms; WESL cold {cold:.1} ms, cached \
-         {warm:.1} ms; after editing common/depth.wesl {reload:.1} ms ({recompiled} shaders \
-         compiled again)",
+        "{} shader builds: built-in {builtin_cold:.1} ms cold ({builtin_compiles} compiled at run \
+         time), {builtin_warm:.1} ms cached; preprocessor {preprocessed}; WESL from a directory \
+         cold {cold:.1} ms, cached {warm:.1} ms; after editing common/depth.wesl {reload:.1} ms \
+         ({recompiled} shaders compiled again)",
         builds.len()
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The built-in shaders compiled when the crate was built (`build.rs`).
+// ---------------------------------------------------------------------------------------------
+
+/// The built-in modules, as the run-time compiler reads them.
+fn builtin(file: &str) -> Result<String, String> {
+    ShaderSources::Builtin.load(file)
+}
+
+/// The run-time compile of the built-in shader `name` (`forward.wgsl`) at `defines`, with the
+/// features `ShaderSources::compile` adds, and every one of them handed to the compiler.
+fn run_time(name: &str, defines: &[&str]) -> Result<Compiled, ShaderError> {
+    let module = ShaderSources::Builtin.wesl_module(name).unwrap();
+    modules::compile(&module, &builtin, &with_shader_features(name, defines))
+}
+
+fn with_shader_features<'a>(name: &str, defines: &[&'a str]) -> Vec<&'a str> {
+    let mut features = defines.to_vec();
+    if let Some((_, extra)) = SHADER_FEATURES.iter().find(|(n, _)| *n == name) {
+        features.extend_from_slice(extra);
+    }
+    features.sort_unstable();
+    features.dedup();
+    features
+}
+
+/// Every build compiled with the crate is what the run-time compiler gives for its shader and
+/// features: the same WGSL byte for byte, the same files read, with the same hashes, and the
+/// same line map.
+#[test]
+fn every_precompiled_shader_is_what_the_run_time_compiler_gives() {
+    // The build read the modules the binary holds.
+    let wesl: BTreeSet<&str> = BUILTIN_SHADERS
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| n.ends_with(".wesl"))
+        .collect();
+    assert_eq!(
+        precompiled::files(),
+        wesl.into_iter().collect::<Vec<_>>().as_slice()
+    );
+    let mut shaders = BTreeSet::new();
+    let mut count = 0;
+    for (module, features) in precompiled::builds() {
+        let expected = modules::compile(module, &builtin, features)
+            .unwrap_or_else(|e| panic!("{module} {features:?}: {e}"));
+        let got = precompiled::find(module, features).unwrap();
+        assert!(
+            got == expected,
+            "{module} {features:?}: {}",
+            first_difference(&expected.wgsl, &got.wgsl)
+        );
+        shaders.insert(module);
+        count += 1;
+    }
+    let wesl_shaders = shader_names()
+        .iter()
+        .filter(|name| ShaderSources::Builtin.wesl_module(name).is_some())
+        .count();
+    assert_eq!(
+        shaders.len(),
+        wesl_shaders,
+        "every WESL shader is precompiled"
+    );
+    eprintln!("{count} precompiled builds of {wesl_shaders} shaders match");
+}
+
+/// Every feature set the renderer can ask a WESL shader for is among the builds compiled with
+/// the crate, or does not compile at all (the deferred passes on the Downlevel tier): nothing
+/// the renderer asks for runs `wesl` at run time. And at every feature set `ackee shaders
+/// check` builds a shader at, the built-in sources give what the run-time compiler gives with
+/// every feature handed to it, so leaving out the features no module of the shader tests
+/// changes nothing.
+#[test]
+fn every_feature_set_the_renderer_asks_for_is_precompiled() {
+    let mut missing = Vec::new();
+    let mut failing: BTreeSet<(String, Vec<&str>)> = BTreeSet::new();
+    let mut requests = 0;
+    for name in shader_names() {
+        let Some(module) = ShaderSources::Builtin.wesl_module(&name) else {
+            continue;
+        };
+        let tested = precompiled::tested_features(&module).unwrap();
+        for defines in features::requests(&name) {
+            requests += 1;
+            let all = with_shader_features(&name, &defines);
+            if precompiled::find(&module, &all).is_some() {
+                continue;
+            }
+            let key: Vec<&str> = all.iter().copied().filter(|f| tested.contains(f)).collect();
+            if failing.contains(&(module.clone(), key.clone())) {
+                continue;
+            }
+            match modules::compile(&module, &builtin, &all) {
+                Ok(_) => missing.push(format!("{name} {defines:?}")),
+                Err(_) => {
+                    failing.insert((module.clone(), key));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "asked for, compiles, and not precompiled: {missing:#?}"
+    );
+    let mut compared = 0;
+    for name in shader_names() {
+        if ShaderSources::Builtin.wesl_module(&name).is_none() {
+            continue;
+        }
+        for set in checked_feature_sets(&name) {
+            let got = ShaderSources::Builtin.compile(&name, set, &[]);
+            match (got, run_time(&name, set)) {
+                (Ok(got), Ok(expected)) => assert!(
+                    *got == expected,
+                    "{name} {set:?}: {}",
+                    first_difference(&expected.wgsl, &got.wgsl)
+                ),
+                (Err(_), Err(_)) => {}
+                (got, expected) => panic!(
+                    "{name} {set:?}: built in {:?}, at run time {:?}",
+                    got.map(|_| ()),
+                    expected.map(|_| ())
+                ),
+            }
+            compared += 1;
+        }
+    }
+    eprintln!(
+        "{requests} requests: {} feature sets do not compile; {compared} builds compared",
+        failing.len()
+    );
+}
+
+/// The frames the built-in shaders draw, compiled with the crate, are byte for byte the frames
+/// the same sources draw compiled at run time (`src/shaders` as a shader directory), on both
+/// tiers; and building the renderer's shaders from the built-in sources runs `wesl` for none of
+/// them. Skipped without a GPU unless `ACKEE_REQUIRE_GPU=1` is set.
+#[test]
+fn the_precompiled_shaders_draw_what_the_run_time_compiler_draws() {
+    use ackee_render::{RenderError, Renderer, Tier};
+    let mut compiles = wesl_compiles();
+    let mut renderer = match pollster::block_on(Renderer::headless(96, 64)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    let world = frame_scene(&mut renderer);
+    let mut tiers = vec![Tier::Downlevel];
+    if renderer.info().tier == Tier::Full {
+        tiers.insert(0, Tier::Full);
+    }
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+    for tier in tiers {
+        renderer.set_tier(tier).unwrap();
+        let frame = |renderer: &mut Renderer| {
+            for _ in 0..3 {
+                renderer.render_world(&world).unwrap();
+            }
+            renderer.read_pixels().unwrap().rgba8
+        };
+        let precompiled = frame(&mut renderer);
+        assert_eq!(
+            wesl_compiles(),
+            compiles,
+            "{tier:?}: the built-in shaders ran `wesl`"
+        );
+        renderer
+            .set_shader_sources(ShaderSources::Directory(checkout.clone()))
+            .unwrap();
+        let run_time = frame(&mut renderer);
+        assert!(
+            wesl_compiles() > compiles,
+            "{tier:?}: the directory compiled"
+        );
+        renderer.set_shader_sources(ShaderSources::Builtin).unwrap();
+        compiles = wesl_compiles();
+        assert!(
+            precompiled.iter().any(|&c| c > 0),
+            "{tier:?}: the frame drew something"
+        );
+        assert!(
+            precompiled == run_time,
+            "{tier:?}: the precompiled shaders draw another frame"
+        );
+        eprintln!("{tier:?}: {} bytes identical", precompiled.len());
+    }
 }

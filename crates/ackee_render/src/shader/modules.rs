@@ -1248,6 +1248,89 @@ pub fn top_level_items(text: &str) -> Result<Vec<(String, String)>, ShaderError>
     Ok(items)
 }
 
+/// What a module could read and reach, whatever its features: the feature names its `@if` and
+/// `@elif` conditions name, and the module files its `import` statements name (each resolved as
+/// a compile resolves it, a file being there when `exists` says so), both in the order written,
+/// once each. What decides which features a shader's WGSL can depend on: the names of the
+/// modules it can reach, and no others (`build.rs`, [`super::precompiled`]).
+pub fn outline(
+    text: &str,
+    exists: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<String>, Vec<String>), ShaderError> {
+    let fail = |(line, message): Fail| ShaderError {
+        file: String::new(),
+        line,
+        column: 0,
+        message,
+    };
+    let text = text.replace("\r\n", "\n");
+    let tokens = tokenize(&text).map_err(fail)?;
+    let writer = Writer {
+        text: &text,
+        tokens,
+        feature: &|_| false,
+        removed: Vec::new(),
+        imports: Vec::new(),
+        directives: Vec::new(),
+    };
+    let count = writer.tokens.len();
+    let mut names: Vec<String> = Vec::new();
+    for i in 0..count {
+        if writer.is(i, b'@')
+            && matches!(writer.word(i + 1), "if" | "elif")
+            && writer.is(i + 2, b'(')
+        {
+            let end = writer.close(i + 2).map_err(fail)?;
+            for j in i + 3..end - 1 {
+                let word = writer.word(j);
+                if writer.tokens[j].kind == Tok::Ident
+                    && !matches!(word, "true" | "false")
+                    && !names.iter().any(|n| n == word)
+                {
+                    names.push(word.to_owned());
+                }
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    let mut i = 0;
+    while i < count {
+        if writer.is(i, b';') {
+            i += 1;
+            continue;
+        }
+        let (body, _) = writer.attributes(i, count).map_err(fail)?;
+        let end = writer
+            .item_end(Context::Module, body, count)
+            .map_err(fail)?;
+        if writer.word(body) == "import" {
+            writer
+                .import_tree(body + 1, end - 1, &mut Vec::new(), &mut paths)
+                .map_err(fail)?;
+        }
+        i = end;
+    }
+    let mut files: Vec<String> = Vec::new();
+    for path in &paths {
+        let Some((first, rest)) = path.split_first() else {
+            continue;
+        };
+        if first != "package" || rest.len() < 2 {
+            continue;
+        }
+        let module = ModulePath::new(PathOrigin::Absolute, rest[..rest.len() - 1].to_vec());
+        let module = resolve_import(module, &rest[rest.len() - 1], &|p: &ModulePath| {
+            module_file(p).is_some_and(|f| exists(&f))
+        });
+        if let Some(file) = module_file(&module)
+            && !files.contains(&file)
+        {
+            files.push(file);
+        }
+    }
+    Ok((names, files))
+}
+
 /// A module's text for a feature set, as `(line, its 1-based number in the file)`: its imports
 /// and directives taken out, and with `@if`/`@elif`/`@else` applied. A line that a removal left
 /// blank goes; one that was blank stays.

@@ -3872,3 +3872,536 @@ fn the_play_shot_node_waits_for_the_shot_to_end() {
     );
     assert_eq!(var(&host, &world, waiter, ty, "failed"), Bool(false));
 }
+
+// ----- UI designer (Phase 82) -------------------------------------------------------------------
+
+const LAYOUT: &[(&str, &str)] = &[("layout", "layout")];
+const MENU: &[(&str, &str)] = &[("layout", "menu")];
+const CONFIRM: &[(&str, &str)] = &[("layout", "confirm")];
+
+/// A node of the layout in the variable that `with` names, its output `out` kept in `var`.
+fn on_layout(
+    key: &'static str,
+    pins: &'static str,
+    with: &'static [(&'static str, &'static str)],
+    out: &'static str,
+    var: &'static str,
+    exec: bool,
+) -> Step<'static> {
+    Step::Node {
+        key,
+        pins,
+        with,
+        keep: Box::leak(Box::new([(out, var)])),
+        exec,
+    }
+}
+
+/// The designer probes as graphs: `LayoutOpen` does what the probes' `open` does with the
+/// engine's layout, `LayoutDraw` their `draw_engine`, and the `Screens*` their `screens_*`.
+fn ui_designer_graphs() -> Vec<(&'static str, String)> {
+    let mut open = vec![
+        Step::CallKeep(
+            "native.open_layout",
+            r#""path": "ui/parity.ui.ron""#,
+            "Result",
+            "layout",
+        ),
+        Step::CallKeep(
+            "native.open_layout",
+            r#""path": "ui/missing.ui.ron""#,
+            "Result",
+            "missing_layout",
+        ),
+        Step::CallKeep(
+            "native.open_layout",
+            r#""path": "ui/binary.ui.ron""#,
+            "Result",
+            "binary_layout",
+        ),
+    ];
+    let numbers = [
+        r#""name": "score", "value": 1234.0"#,
+        r#""name": "hp", "value": 0.456"#,
+        r#""name": "lives", "value": 3.0"#,
+        r#""name": "volume", "value": 0.5"#,
+        r#""name": "difficulty", "value": 1.0"#,
+        r#""name": "scroll", "value": 10.0"#,
+        r#""name": "fade", "value": 0.75"#,
+    ];
+    let sets = [
+        "set_0", "set_1", "set_2", "set_3", "set_4", "set_5", "set_6",
+    ];
+    for (pins, var) in numbers.into_iter().zip(sets) {
+        open.push(on_layout(
+            "native.set_layout_number",
+            pins,
+            LAYOUT,
+            "Result",
+            var,
+            true,
+        ));
+    }
+    open.extend([
+        on_layout(
+            "native.set_layout_text",
+            r#""name": "name", "value": "Ada""#,
+            LAYOUT,
+            "Result",
+            "set_7",
+            true,
+        ),
+        on_layout(
+            "native.set_layout_bool",
+            r#""name": "subtitles", "value": true"#,
+            LAYOUT,
+            "Result",
+            "set_8",
+            true,
+        ),
+        on_layout(
+            "native.set_layout_bool",
+            r#""name": "alive", "value": true"#,
+            LAYOUT,
+            "Result",
+            "set_9",
+            true,
+        ),
+        on_layout(
+            "native.set_layout_bool",
+            r#""name": "debug", "value": false"#,
+            LAYOUT,
+            "Result",
+            "set_10",
+            true,
+        ),
+        on_layout(
+            "native.set_layout_number",
+            r#""name": "", "value": 1.0"#,
+            LAYOUT,
+            "Result",
+            "set_empty",
+            true,
+        ),
+        Step::CallKeep(
+            "native.set_layout_text",
+            r#""layout": 999, "name": "name", "value": "x""#,
+            "Result",
+            "set_gone",
+        ),
+        on_layout(
+            "native.set_layout_theme",
+            r#""theme": "contrast""#,
+            LAYOUT,
+            "Result",
+            "themed",
+            true,
+        ),
+        on_layout(
+            "native.play_layout_animation",
+            r#""animation": "intro""#,
+            LAYOUT,
+            "Result",
+            "played",
+            true,
+        ),
+        on_layout(
+            "native.play_layout_animation",
+            r#""animation": "nope""#,
+            LAYOUT,
+            "Result",
+            "played_nope",
+            true,
+        ),
+        on_layout(
+            "native.go_to_layout_state",
+            r#""state": "open""#,
+            LAYOUT,
+            "Result",
+            "went",
+            true,
+        ),
+        on_layout(
+            "native.go_to_layout_state",
+            r#""state": "nope""#,
+            LAYOUT,
+            "Result",
+            "went_nope",
+            true,
+        ),
+        Step::Node {
+            key: "native.layout_number",
+            pins: r#""name": "score""#,
+            with: LAYOUT,
+            keep: &[("found", "number_found"), ("value", "number")],
+            exec: false,
+        },
+        Step::Read(
+            "native.layout_number",
+            r#""layout": 999, "name": "score""#,
+            "found",
+            "gone_found",
+        ),
+        on_layout(
+            "native.layout_text",
+            r#""name": "name""#,
+            LAYOUT,
+            "Result",
+            "text",
+            false,
+        ),
+    ]);
+    let mut open_vars = vec![
+        ("layout", "u32"),
+        ("missing_layout", "u32"),
+        ("binary_layout", "u32"),
+        ("set_empty", "bool"),
+        ("set_gone", "bool"),
+        ("themed", "bool"),
+        ("played", "bool"),
+        ("played_nope", "bool"),
+        ("went", "bool"),
+        ("went_nope", "bool"),
+        ("number_found", "bool"),
+        ("number", "f64"),
+        ("gone_found", "bool"),
+        ("text", "string"),
+    ];
+    for i in 0..=10 {
+        open_vars.push((Box::leak(format!("set_{i}").into_boxed_str()), "bool"));
+    }
+    let mut draw = vec![Step::Node {
+        key: "native.draw_layout",
+        pins: "",
+        with: LAYOUT,
+        keep: &[("Result", "back")],
+        exec: true,
+    }];
+    let mut draw_vars = vec![("layout", "u32"), ("back", "bool"), ("subtitles", "f64")];
+    for id in common::DESIGNER_IDS {
+        let var: &'static str = Box::leak(format!("fired_{id}").into_boxed_str());
+        let pins: &'static str = Box::leak(format!(r#""id": "{id}""#).into_boxed_str());
+        draw.push(on_layout(
+            "native.layout_fired",
+            pins,
+            LAYOUT,
+            "Result",
+            var,
+            false,
+        ));
+        draw_vars.push((var, "bool"));
+    }
+    draw.push(Step::Node {
+        key: "native.layout_number",
+        pins: r#""name": "subtitles""#,
+        with: LAYOUT,
+        keep: &[("value", "subtitles")],
+        exec: false,
+    });
+    let screens_open = vec![
+        Step::CallKeep(
+            "native.open_layout",
+            r#""path": "ui/menu.ui.ron""#,
+            "Result",
+            "menu",
+        ),
+        Step::CallKeep(
+            "native.open_layout",
+            r#""path": "ui/confirm.ui.ron""#,
+            "Result",
+            "confirm",
+        ),
+        on_layout(
+            "native.push_screen",
+            r#""name": "menu""#,
+            MENU,
+            "Result",
+            "pushed_menu",
+            true,
+        ),
+        on_layout(
+            "native.push_screen",
+            r#""name": "again""#,
+            MENU,
+            "Result",
+            "pushed_again",
+            true,
+        ),
+        on_layout(
+            "native.push_screen",
+            r#""name": """#,
+            CONFIRM,
+            "Result",
+            "pushed_empty",
+            true,
+        ),
+        Step::CallKeep(
+            "native.push_screen",
+            r#""layout": 999, "name": "gone""#,
+            "Result",
+            "pushed_gone",
+        ),
+        on_layout(
+            "native.push_screen",
+            r#""name": "confirm""#,
+            CONFIRM,
+            "Result",
+            "pushed_confirm",
+            true,
+        ),
+        Step::Read("native.top_screen", "", "Result", "top"),
+    ];
+    let screens_open_vars = [
+        ("menu", "u32"),
+        ("confirm", "u32"),
+        ("pushed_menu", "bool"),
+        ("pushed_again", "bool"),
+        ("pushed_empty", "bool"),
+        ("pushed_gone", "bool"),
+        ("pushed_confirm", "bool"),
+        ("top", "string"),
+    ];
+    let mut screens_draw = vec![
+        Step::CallKeep("native.draw_screens", "", "Result", "back"),
+        Step::Read("native.top_screen", "", "Result", "top_after"),
+    ];
+    let mut screens_draw_vars = vec![("menu", "u32"), ("back", "bool"), ("top_after", "string")];
+    for id in common::DESIGNER_SCREEN_IDS {
+        let var: &'static str = Box::leak(format!("fired_{id}").into_boxed_str());
+        let pins: &'static str = Box::leak(format!(r#""id": "{id}""#).into_boxed_str());
+        screens_draw.push(on_layout(
+            "native.layout_fired",
+            pins,
+            MENU,
+            "Result",
+            var,
+            false,
+        ));
+        screens_draw_vars.push((var, "bool"));
+    }
+    let screens_close = vec![
+        Step::CallKeep("native.pop_screen", "", "Result", "popped"),
+        Step::CallKeep("native.pop_screen", "", "Result", "popped_again"),
+        Step::Read("native.top_screen", "", "Result", "top_none"),
+        on_layout(
+            "native.push_screen",
+            r#""name": "confirm""#,
+            CONFIRM,
+            "Result",
+            "pushed_back",
+            true,
+        ),
+        on_layout("native.close_layout", "", CONFIRM, "Result", "closed", true),
+        Step::Read("native.top_screen", "", "Result", "top_closed"),
+        on_layout(
+            "native.close_layout",
+            "",
+            CONFIRM,
+            "Result",
+            "closed_again",
+            true,
+        ),
+        on_layout(
+            "native.close_layout",
+            "",
+            MENU,
+            "Result",
+            "closed_menu",
+            true,
+        ),
+    ];
+    let screens_close_vars = [
+        ("menu", "u32"),
+        ("confirm", "u32"),
+        ("popped", "bool"),
+        ("popped_again", "bool"),
+        ("top_none", "string"),
+        ("pushed_back", "bool"),
+        ("closed", "bool"),
+        ("top_closed", "string"),
+        ("closed_again", "bool"),
+        ("closed_menu", "bool"),
+    ];
+    vec![
+        ("LayoutOpen", probe_graph(&open_vars, &open)),
+        ("LayoutDraw", probe_graph(&draw_vars, &draw)),
+        (
+            "ScreensOpen",
+            probe_graph(&screens_open_vars, &screens_open),
+        ),
+        (
+            "ScreensDraw",
+            probe_graph(&screens_draw_vars, &screens_draw),
+        ),
+        (
+            "ScreensClose",
+            probe_graph(&screens_close_vars, &screens_close),
+        ),
+    ]
+}
+
+/// The designer graphs draw, frame by frame, exactly what the Rust SDK's `Ui` and `Screens` draw
+/// in `Designer`'s run (and so what the engine's layouts and C++'s draw: `check_ui_designer`
+/// holds those to it), through the file's hot reload, with the probes' answers.
+#[test]
+fn ui_designer_nodes_draw_what_the_sdks_draw() {
+    use PropertyValue::{Bool, F64, String, U32};
+    let reference = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let draws = common::check_ui_designer(
+            &mut host,
+            &mut world,
+            "probe_rust.Designer",
+            "graphs-reference",
+        );
+        host.unload_all(&mut world);
+        draws
+    };
+    assert_eq!(
+        reference.len(),
+        common::DESIGNER_FRAMES + common::DESIGNER_SCREEN_FRAMES
+    );
+    let (mut world, mut host) = setup("ui_designer", &ui_designer_graphs());
+    let dir = common::ui_designer_assets("graphs");
+    common::ui_designer_world(&mut host, &mut world, &dir);
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    for ty in [
+        "probes.LayoutOpen",
+        "probes.LayoutDraw",
+        "probes.ScreensOpen",
+        "probes.ScreensDraw",
+        "probes.ScreensClose",
+    ] {
+        host.add_script(&mut world, me, ty).unwrap();
+    }
+    let ty = "probes.LayoutOpen";
+    probe(&mut host, &mut world, me, ty);
+    let get =
+        |host: &ScriptHost, world: &World, ty: &str, name: &str| var(host, world, me, ty, name);
+    assert_eq!(get(&host, &world, ty, "layout"), U32(1));
+    assert_eq!(get(&host, &world, ty, "missing_layout"), U32(0));
+    assert_eq!(get(&host, &world, ty, "binary_layout"), U32(0));
+    for i in 0..=10 {
+        assert_eq!(
+            get(&host, &world, ty, &format!("set_{i}")),
+            Bool(true),
+            "set_{i}"
+        );
+    }
+    for (name, want) in [
+        ("set_empty", Bool(false)),
+        ("set_gone", Bool(false)),
+        ("themed", Bool(true)),
+        ("played", Bool(true)),
+        ("played_nope", Bool(false)),
+        ("went", Bool(true)),
+        ("went_nope", Bool(false)),
+        ("number_found", Bool(true)),
+        ("number", F64(1234.0)),
+        ("gone_found", Bool(false)),
+        ("text", String("Ada".into())),
+    ] {
+        assert_eq!(get(&host, &world, ty, name), want, "{name}");
+    }
+    assert_eq!(common::take_ui_draws(&mut world), "[]\n[]");
+    let ty = "probes.LayoutDraw";
+    host.set_property(&mut world, me, ty, "layout", U32(1))
+        .unwrap();
+    let keys = common::designer_keys();
+    for (frame, wanted) in reference.iter().enumerate().take(common::DESIGNER_FRAMES) {
+        if frame == common::DESIGNER_RELOAD_FRAME {
+            common::designer_save(&dir);
+        }
+        common::ui_designer_input(&mut world, frame, &keys);
+        probe(&mut host, &mut world, me, ty);
+        let draws = common::take_ui_draws(&mut world);
+        assert_eq!(
+            &draws, wanted,
+            "frame {frame}: the graph's layout draws what the Rust SDK's draws"
+        );
+        let fired: Vec<&str> = common::DESIGNER_IDS
+            .into_iter()
+            .filter(|id| get(&host, &world, ty, &format!("fired_{id}")) == Bool(true))
+            .collect();
+        let (want_fired, want_back) = common::designer_frame_answers(frame);
+        assert_eq!(fired.join(","), want_fired, "frame {frame}");
+        assert_eq!(
+            get(&host, &world, ty, "back"),
+            Bool(want_back),
+            "frame {frame}"
+        );
+    }
+    let layouts = world.resource::<ackee_script_host::UiLayouts>().unwrap();
+    assert_eq!(
+        layouts.get(1).unwrap().generation,
+        2,
+        "the graph's layout reloaded"
+    );
+    let ty = "probes.ScreensOpen";
+    probe(&mut host, &mut world, me, ty);
+    for (name, want) in [
+        ("menu", U32(2)),
+        ("confirm", U32(3)),
+        ("pushed_menu", Bool(true)),
+        ("pushed_again", Bool(false)),
+        ("pushed_empty", Bool(false)),
+        ("pushed_gone", Bool(false)),
+        ("pushed_confirm", Bool(true)),
+        ("top", String("confirm".into())),
+    ] {
+        assert_eq!(get(&host, &world, ty, name), want, "{name}");
+    }
+    for ty in ["probes.ScreensDraw", "probes.ScreensClose"] {
+        host.set_property(&mut world, me, ty, "menu", U32(2))
+            .unwrap();
+        host.set_property(&mut world, me, ty, "confirm", U32(3))
+            .ok();
+    }
+    let ty = "probes.ScreensDraw";
+    let keys = common::designer_screen_keys();
+    for frame in 0..common::DESIGNER_SCREEN_FRAMES {
+        common::ui_designer_input(&mut world, frame, &keys);
+        probe(&mut host, &mut world, me, ty);
+        let draws = common::take_ui_draws(&mut world);
+        assert_eq!(
+            draws,
+            reference[common::DESIGNER_FRAMES + frame],
+            "screens frame {frame}: the graph's stack draws what the Rust SDK's draws"
+        );
+        assert_eq!(
+            get(&host, &world, ty, "back"),
+            Bool(frame == 1),
+            "frame {frame}"
+        );
+        assert_eq!(
+            get(&host, &world, ty, "top_after"),
+            String(if frame == 0 { "confirm" } else { "menu" }.into()),
+            "frame {frame}"
+        );
+        assert_eq!(
+            get(&host, &world, ty, "fired_play"),
+            Bool(frame == 3),
+            "frame {frame}"
+        );
+    }
+    let ty = "probes.ScreensClose";
+    probe(&mut host, &mut world, me, ty);
+    for (name, want) in [
+        ("popped", Bool(true)),
+        ("popped_again", Bool(false)),
+        ("top_none", String(std::string::String::new())),
+        ("pushed_back", Bool(true)),
+        ("closed", Bool(true)),
+        ("top_closed", String(std::string::String::new())),
+        ("closed_again", Bool(false)),
+        ("closed_menu", Bool(true)),
+    ] {
+        assert_eq!(get(&host, &world, ty, name), want, "{name}");
+    }
+    let layouts = world.resource::<ackee_script_host::UiLayouts>().unwrap();
+    assert!(layouts.screens().is_empty());
+    assert_eq!(layouts.handles(), [1]);
+}

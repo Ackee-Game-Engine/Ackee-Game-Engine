@@ -1902,6 +1902,226 @@ public:
 };
 ACKEE_REGISTER(CppCinematographer);
 
+// Every ABI 1.51 UI designer call from gameplay code, like `Designer` in the Rust probe: the C++
+// SDK's own `Ui` and `Screens` and the engine's layouts and screens, drawing the same.
+namespace designer {
+constexpr std::string_view designed = "ui/parity.ui.ron";
+constexpr std::array<std::string_view, 7> ids{"tabs", "play", "subtitles", "volume", "difficulty", "name", "pick"};
+constexpr std::array<std::string_view, 3> screen_ids{"play", "options", "quit"};
+} // namespace designer
+
+class CppDesigner : public ackee::Component {
+    ACKEE_COMPONENT(CppDesigner)
+public:
+    ACKEE_PROPERTY(std::uint32_t, text_length) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, escape) = false;
+    ACKEE_PROPERTY(bool, binary) = false;
+    ACKEE_PROPERTY(std::uint64_t, generation) = 0;
+    ACKEE_PROPERTY(bool, no_generation) = false;
+    ACKEE_PROPERTY(bool, loaded) = false;
+    ACKEE_PROPERTY(bool, no_load) = false;
+    ACKEE_PROPERTY(std::uint32_t, layout) = 0;
+    ACKEE_PROPERTY(bool, no_layout) = false;
+    ACKEE_PROPERTY(bool, set_all) = false;
+    ACKEE_PROPERTY(bool, set_refused) = false;
+    ACKEE_PROPERTY(bool, themed) = false;
+    ACKEE_PROPERTY(bool, played) = false;
+    ACKEE_PROPERTY(bool, no_animation) = false;
+    ACKEE_PROPERTY(bool, went) = false;
+    ACKEE_PROPERTY(bool, no_state) = false;
+    ACKEE_PROPERTY(double, number) = 0.0;
+    ACKEE_PROPERTY(bool, no_number) = false;
+    ACKEE_PROPERTY(ackee::String, text);
+    ACKEE_PROPERTY(bool, local_back) = false;
+    ACKEE_PROPERTY(ackee::String, local_fired);
+    ACKEE_PROPERTY(double, local_subtitles) = 0.0;
+    ACKEE_PROPERTY(bool, engine_back) = false;
+    ACKEE_PROPERTY(ackee::String, engine_fired);
+    ACKEE_PROPERTY(double, engine_subtitles) = 0.0;
+    ACKEE_PROPERTY(bool, reloaded) = false;
+    ACKEE_PROPERTY(std::uint64_t, generation_after) = 0;
+    ACKEE_PROPERTY(bool, reload_again) = false;
+    ACKEE_PROPERTY(std::uint32_t, menu) = 0;
+    ACKEE_PROPERTY(std::uint32_t, confirm) = 0;
+    ACKEE_PROPERTY(bool, pushed) = false;
+    ACKEE_PROPERTY(bool, push_refused) = false;
+    ACKEE_PROPERTY(ackee::String, top);
+    ACKEE_PROPERTY(ackee::String, local_closed);
+    ACKEE_PROPERTY(ackee::String, top_after);
+    ACKEE_PROPERTY(bool, popped) = false;
+    ACKEE_PROPERTY(bool, pop_empty) = false;
+    ACKEE_PROPERTY(bool, top_none) = false;
+    ACKEE_PROPERTY(bool, closed_on_stack) = false;
+    ACKEE_PROPERTY(bool, close_again) = false;
+
+    void open() {
+        using ackee::layout::Ui;
+        const std::optional<std::string> source = read_asset_text(designer::designed);
+        text_length = source ? static_cast<std::uint32_t>(source->size()) : 0u;
+        missing = !read_asset_text("ui/missing.ui.ron");
+        escape = !read_asset_text("../escape.ui.ron");
+        binary = !read_asset_text("ui/binary.ui.ron");
+        generation = asset_generation(designer::designed).value_or(0);
+        no_generation = !asset_generation("ui/missing.ui.ron");
+        ui_ = Ui::load(*this, designer::designed);
+        loaded = ui_.has_value();
+        no_load = !Ui::load(*this, "ui/missing.ui.ron") && !Ui::load(*this, "ui/binary.ui.ron");
+        layout = open_layout(designer::designed).handle;
+        no_layout = !open_layout("ui/missing.ui.ron") && !open_layout("ui/binary.ui.ron");
+        const ackee::LayoutHandle h{layout};
+        const ackee::LayoutHandle gone{999};
+        bool all = true;
+        const std::array<std::pair<std::string_view, double>, 7> numbers{{
+            {"score", 1234.0},
+            {"hp", 0.456},
+            {"lives", 3.0},
+            {"volume", 0.5},
+            {"difficulty", 1.0},
+            {"scroll", 10.0},
+            {"fade", 0.75},
+        }};
+        for (const auto& [name, value] : numbers) {
+            all = set_layout_number(h, name, value) && all;
+            if (ui_) {
+                ui_->set(name, value);
+            }
+        }
+        all = set_layout_text(h, "name", "Ada") && all;
+        const std::array<std::pair<std::string_view, bool>, 3> flags{{
+            {"subtitles", true},
+            {"alive", true},
+            {"debug", false},
+        }};
+        for (const auto& [name, value] : flags) {
+            all = set_layout_bool(h, name, value) && all;
+            if (ui_) {
+                ui_->set(name, value);
+            }
+        }
+        set_all = all;
+        set_refused = !set_layout_number(h, "", 1.0) && !set_layout_text(gone, "name", "x") &&
+                      !set_layout_bool(gone, "alive", true);
+        themed = set_layout_theme(h, "contrast") && !set_layout_theme(gone, "contrast");
+        played = play_layout_animation(h, "intro");
+        no_animation = !play_layout_animation(h, "nope");
+        went = go_to_layout_state(h, "open");
+        no_state = !go_to_layout_state(h, "nope");
+        if (ui_) {
+            ui_->set("name", "Ada");
+            ui_->theme = "contrast";
+            ui_->play("intro");
+            ui_->go_to("open");
+        }
+        number = layout_number(h, "score").value_or(-1.0);
+        no_number = !layout_number(gone, "score");
+        text = layout_text(h, "name");
+    }
+
+    void draw_local(float dt) {
+        if (!ui_) {
+            return;
+        }
+        ui_->update(dt);
+        local_back = ui_->draw(*this);
+        std::string fired;
+        for (std::string_view id : designer::ids) {
+            if (ui_->fired(id)) {
+                fired += fired.empty() ? std::string(id) : "," + std::string(id);
+            }
+        }
+        local_fired = fired;
+        local_subtitles = ui_->number("subtitles");
+    }
+
+    void draw_engine() {
+        const ackee::LayoutHandle h{layout};
+        engine_back = draw_layout(h);
+        std::string fired;
+        for (std::string_view id : designer::ids) {
+            if (layout_fired(h, id)) {
+                fired += fired.empty() ? std::string(id) : "," + std::string(id);
+            }
+        }
+        engine_fired = fired;
+        engine_subtitles = layout_number(h, "subtitles").value_or(-1.0);
+    }
+
+    void reload() {
+        if (!ui_) {
+            return;
+        }
+        reloaded = ui_->reload_if_changed(*this);
+        generation_after = asset_generation(designer::designed).value_or(0);
+        reload_again = ui_->reload_if_changed(*this);
+    }
+
+    void screens_open() {
+        using ackee::layout::Ui;
+        menu = open_layout("ui/menu.ui.ron").handle;
+        confirm = open_layout("ui/confirm.ui.ron").handle;
+        const ackee::LayoutHandle menu_layout{menu};
+        const ackee::LayoutHandle confirm_layout{confirm};
+        std::optional<Ui> menu_ui = Ui::load(*this, "ui/menu.ui.ron");
+        std::optional<Ui> confirm_ui = Ui::load(*this, "ui/confirm.ui.ron");
+        if (!menu_ui || !confirm_ui) {
+            return;
+        }
+        screens_.push(*this, "menu", std::move(*menu_ui));
+        pushed = push_screen(menu_layout, "menu");
+        push_refused = !push_screen(menu_layout, "again") && !push_screen(confirm_layout, "") &&
+                       !push_screen(ackee::LayoutHandle{999}, "gone");
+        screens_.push(*this, "confirm", std::move(*confirm_ui));
+        pushed = push_screen(confirm_layout, "confirm") && pushed;
+        top = top_screen().value_or("");
+    }
+
+    void screens_local() {
+        local_closed = screens_.draw(*this).value_or("");
+        std::string fired;
+        if (ackee::layout::Screen* m = screens_.get(std::string_view("menu"))) {
+            for (std::string_view id : designer::screen_ids) {
+                if (m->ui.fired(id)) {
+                    fired += fired.empty() ? std::string(id) : "," + std::string(id);
+                }
+            }
+        }
+        local_fired = fired;
+    }
+
+    void screens_engine() {
+        const ackee::LayoutHandle menu_layout{menu};
+        engine_back = draw_screens();
+        top_after = top_screen().value_or("");
+        std::string fired;
+        for (std::string_view id : designer::screen_ids) {
+            if (layout_fired(menu_layout, id)) {
+                fired += fired.empty() ? std::string(id) : "," + std::string(id);
+            }
+        }
+        engine_fired = fired;
+    }
+
+    void screens_close() {
+        const ackee::LayoutHandle menu_layout{menu};
+        const ackee::LayoutHandle confirm_layout{confirm};
+        popped = pop_screen();
+        pop_empty = !pop_screen();
+        top_none = !top_screen();
+        closed_on_stack = push_screen(confirm_layout, "confirm") && close_layout(confirm_layout) && !top_screen();
+        close_again = !close_layout(confirm_layout) && close_layout(menu_layout);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(open), ACKEE_FUNCTION(draw_local, ackee::params("dt")), ACKEE_FUNCTION(draw_engine),
+                    ACKEE_FUNCTION(reload), ACKEE_FUNCTION(screens_open), ACKEE_FUNCTION(screens_local),
+                    ACKEE_FUNCTION(screens_engine), ACKEE_FUNCTION(screens_close))
+
+private:
+    std::optional<ackee::layout::Ui> ui_;
+    ackee::layout::Screens screens_;
+};
+ACKEE_REGISTER(CppDesigner);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

@@ -1125,6 +1125,7 @@ ackee::module!(
         Quartermaster,
         Bolt,
         Cinematographer,
+        Designer,
         Broadcaster,
         Operator,
         Ranker,
@@ -1209,6 +1210,7 @@ ackee::module!(
         Quartermaster,
         Bolt,
         Cinematographer,
+        Designer,
         Broadcaster,
         Operator,
         Ranker,
@@ -4175,6 +4177,281 @@ impl Cinematographer {
 }
 
 impl Behaviour for Cinematographer {}
+
+/// Every ABI 1.51 UI designer call from gameplay code (Phase 82): `open` reads `ui/parity.ui.ron`
+/// from the assets, loads it as this SDK's own `Ui` and opens it as the engine's, and gives both
+/// the same values, theme, animation and state; each frame `draw_local` draws the SDK's and
+/// `draw_engine` the engine's, which must make the very same draws; `reload` reloads the SDK's
+/// after the file changed (the engine's reloads itself as it draws); the `screens_*` functions do
+/// the same with a stack of screens. `CppDesigner` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Designer {
+    #[property]
+    text_length: u32,
+    #[property]
+    missing: bool,
+    #[property]
+    escape: bool,
+    #[property]
+    binary: bool,
+    #[property]
+    generation: u64,
+    #[property]
+    no_generation: bool,
+    #[property]
+    loaded: bool,
+    #[property]
+    no_load: bool,
+    #[property]
+    layout: u32,
+    #[property]
+    no_layout: bool,
+    #[property]
+    set_all: bool,
+    #[property]
+    set_refused: bool,
+    #[property]
+    themed: bool,
+    #[property]
+    played: bool,
+    #[property]
+    no_animation: bool,
+    #[property]
+    went: bool,
+    #[property]
+    no_state: bool,
+    #[property]
+    number: f64,
+    #[property]
+    no_number: bool,
+    #[property]
+    text: AString,
+    #[property]
+    local_back: bool,
+    #[property]
+    local_fired: AString,
+    #[property]
+    local_subtitles: f64,
+    #[property]
+    engine_back: bool,
+    #[property]
+    engine_fired: AString,
+    #[property]
+    engine_subtitles: f64,
+    #[property]
+    reloaded: bool,
+    #[property]
+    generation_after: u64,
+    #[property]
+    reload_again: bool,
+    #[property]
+    menu: u32,
+    #[property]
+    confirm: u32,
+    #[property]
+    pushed: bool,
+    #[property]
+    push_refused: bool,
+    #[property]
+    top: AString,
+    #[property]
+    local_closed: AString,
+    #[property]
+    top_after: AString,
+    #[property]
+    popped: bool,
+    #[property]
+    pop_empty: bool,
+    #[property]
+    top_none: bool,
+    #[property]
+    closed_on_stack: bool,
+    #[property]
+    close_again: bool,
+    ui: Option<ackee::layout::Ui>,
+    screens: ackee::layout::Screens,
+}
+
+/// The layout the designer probes open, and the ids whose firing they report.
+const DESIGNED: &str = "ui/parity.ui.ron";
+const DESIGNED_IDS: [&str; 7] = [
+    "tabs",
+    "play",
+    "subtitles",
+    "volume",
+    "difficulty",
+    "name",
+    "pick",
+];
+const SCREEN_IDS: [&str; 3] = ["play", "options", "quit"];
+
+#[ackee::functions]
+impl Designer {
+    #[function]
+    fn open(&mut self, ctx: &mut Context<'_>) {
+        use ackee::LayoutHandle;
+        use ackee::layout::Ui;
+        self.text_length = ctx.read_asset_text(DESIGNED).map_or(0, |t| t.len() as u32);
+        self.missing = ctx.read_asset_text("ui/missing.ui.ron").is_none();
+        self.escape = ctx.read_asset_text("../escape.ui.ron").is_none();
+        self.binary = ctx.read_asset_text("ui/binary.ui.ron").is_none();
+        self.generation = ctx.asset_generation(DESIGNED).unwrap_or(0);
+        self.no_generation = ctx.asset_generation("ui/missing.ui.ron").is_none();
+        let mut ui = Ui::load(ctx, DESIGNED).ok();
+        self.loaded = ui.is_some();
+        self.no_load = Ui::load(ctx, "ui/missing.ui.ron").is_err()
+            && Ui::load(ctx, "ui/binary.ui.ron").is_err();
+        self.layout = ctx.open_layout(DESIGNED).map_or(0, |h| h.0);
+        self.no_layout = ctx.open_layout("ui/missing.ui.ron").is_none()
+            && ctx.open_layout("ui/binary.ui.ron").is_none();
+        let h = LayoutHandle(self.layout);
+        let gone = LayoutHandle(999);
+        let mut set_all = true;
+        for (name, value) in [
+            ("score", 1234.0),
+            ("hp", 0.456),
+            ("lives", 3.0),
+            ("volume", 0.5),
+            ("difficulty", 1.0),
+            ("scroll", 10.0),
+            ("fade", 0.75),
+        ] {
+            set_all &= ctx.set_layout_number(h, name, value);
+            if let Some(ui) = &mut ui {
+                ui.set(name, value);
+            }
+        }
+        set_all &= ctx.set_layout_text(h, "name", "Ada");
+        for (name, value) in [("subtitles", true), ("alive", true), ("debug", false)] {
+            set_all &= ctx.set_layout_bool(h, name, value);
+            if let Some(ui) = &mut ui {
+                ui.set(name, value);
+            }
+        }
+        self.set_all = set_all;
+        self.set_refused = !ctx.set_layout_number(h, "", 1.0)
+            && !ctx.set_layout_text(gone, "name", "x")
+            && !ctx.set_layout_bool(gone, "alive", true);
+        self.themed =
+            ctx.set_layout_theme(h, "contrast") && !ctx.set_layout_theme(gone, "contrast");
+        self.played = ctx.play_layout_animation(h, "intro");
+        self.no_animation = !ctx.play_layout_animation(h, "nope");
+        self.went = ctx.go_to_layout_state(h, "open");
+        self.no_state = !ctx.go_to_layout_state(h, "nope");
+        if let Some(ui) = &mut ui {
+            ui.set("name", "Ada");
+            ui.theme = "contrast".into();
+            ui.play("intro");
+            ui.go_to("open");
+        }
+        self.number = ctx.layout_number(h, "score").unwrap_or(-1.0);
+        self.no_number = ctx.layout_number(gone, "score").is_none();
+        self.text = AString::from(ctx.layout_text(h, "name").as_str());
+        self.ui = ui;
+    }
+
+    /// The SDK's own layout, moved on by `dt` and drawn.
+    #[function]
+    fn draw_local(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        ui.update(dt);
+        self.local_back = ui.draw(ctx);
+        let fired: Vec<&str> = DESIGNED_IDS.into_iter().filter(|id| ui.fired(id)).collect();
+        self.local_fired = AString::from(fired.join(",").as_str());
+        self.local_subtitles = ui.number("subtitles");
+    }
+
+    /// The engine's, drawn (it moves itself on by the frame's time).
+    #[function]
+    fn draw_engine(&mut self, ctx: &mut Context<'_>) {
+        let h = ackee::LayoutHandle(self.layout);
+        self.engine_back = ctx.draw_layout(h);
+        let fired: Vec<&str> = DESIGNED_IDS
+            .into_iter()
+            .filter(|id| ctx.layout_fired(h, id))
+            .collect();
+        self.engine_fired = AString::from(fired.join(",").as_str());
+        self.engine_subtitles = ctx.layout_number(h, "subtitles").unwrap_or(-1.0);
+    }
+
+    /// The SDK's layout after its file changed.
+    #[function]
+    fn reload(&mut self, ctx: &mut Context<'_>) {
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        self.reloaded = ui.reload_if_changed(ctx);
+        self.generation_after = ctx.asset_generation(DESIGNED).unwrap_or(0);
+        self.reload_again = ui.reload_if_changed(ctx);
+    }
+
+    /// A menu and a modal confirmation on the SDK's stack of screens and on the engine's.
+    #[function]
+    fn screens_open(&mut self, ctx: &mut Context<'_>) {
+        use ackee::LayoutHandle;
+        use ackee::layout::Ui;
+        self.menu = ctx.open_layout("ui/menu.ui.ron").map_or(0, |h| h.0);
+        self.confirm = ctx.open_layout("ui/confirm.ui.ron").map_or(0, |h| h.0);
+        let (menu, confirm) = (LayoutHandle(self.menu), LayoutHandle(self.confirm));
+        let (Ok(menu_ui), Ok(confirm_ui)) = (
+            Ui::load(ctx, "ui/menu.ui.ron"),
+            Ui::load(ctx, "ui/confirm.ui.ron"),
+        ) else {
+            return;
+        };
+        self.screens.push(ctx, "menu", menu_ui);
+        self.pushed = ctx.push_screen(menu, "menu");
+        self.push_refused = !ctx.push_screen(menu, "again")
+            && !ctx.push_screen(confirm, "")
+            && !ctx.push_screen(LayoutHandle(999), "gone");
+        self.screens.push(ctx, "confirm", confirm_ui);
+        self.pushed &= ctx.push_screen(confirm, "confirm");
+        self.top = AString::from(ctx.top_screen().unwrap_or_default().as_str());
+    }
+
+    #[function]
+    fn screens_local(&mut self, ctx: &mut Context<'_>) {
+        let closed = self.screens.draw(ctx);
+        self.local_closed = AString::from(closed.unwrap_or_default().as_str());
+        let fired: Vec<&str> = match self.screens.get_mut("menu") {
+            Some(menu) => SCREEN_IDS
+                .into_iter()
+                .filter(|id| menu.ui.fired(id))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.local_fired = AString::from(fired.join(",").as_str());
+    }
+
+    #[function]
+    fn screens_engine(&mut self, ctx: &mut Context<'_>) {
+        let menu = ackee::LayoutHandle(self.menu);
+        self.engine_back = ctx.draw_screens();
+        self.top_after = AString::from(ctx.top_screen().unwrap_or_default().as_str());
+        let fired: Vec<&str> = SCREEN_IDS
+            .into_iter()
+            .filter(|id| ctx.layout_fired(menu, id))
+            .collect();
+        self.engine_fired = AString::from(fired.join(",").as_str());
+    }
+
+    #[function]
+    fn screens_close(&mut self, ctx: &mut Context<'_>) {
+        use ackee::LayoutHandle;
+        let (menu, confirm) = (LayoutHandle(self.menu), LayoutHandle(self.confirm));
+        self.popped = ctx.pop_screen();
+        self.pop_empty = !ctx.pop_screen();
+        self.top_none = ctx.top_screen().is_none();
+        self.closed_on_stack = ctx.push_screen(confirm, "confirm")
+            && ctx.close_layout(confirm)
+            && ctx.top_screen().is_none();
+        self.close_again = !ctx.close_layout(confirm) && ctx.close_layout(menu);
+    }
+}
+
+impl Behaviour for Designer {}
 
 // ----- end of the ABI 1.51 probes -----
 

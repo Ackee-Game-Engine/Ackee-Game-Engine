@@ -49,6 +49,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppCouch",
             "probe_cpp20.CppCrowded",
             "probe_cpp20.CppCrowder",
+            "probe_cpp20.CppDesigner",
             "probe_cpp20.CppDirector",
             "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
@@ -120,6 +121,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppCouch",
             "probe_cpp23.CppCrowded",
             "probe_cpp23.CppCrowder",
+            "probe_cpp23.CppDesigner",
             "probe_cpp23.CppDirector",
             "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
@@ -1414,6 +1416,27 @@ fn cpp_cinematics_from_gameplay_code() {
             &mut host,
             &mut world,
             &format!("{target}.CppCinematographer"),
+        );
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the UI designer from C++ gameplay code, C++20 and C++23: a layout read from the
+/// assets and reloaded, and the engine's own layouts and screens drawing what the C++ SDK's
+/// `Ui` and `Screens` draw. The Rust half is `ui_designer_from_gameplay_code`.
+#[test]
+fn cpp_ui_designer_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_ui_designer(
+            &mut host,
+            &mut world,
+            &format!("{target}.CppDesigner"),
+            target,
         );
         host.unload_all(&mut world);
     }

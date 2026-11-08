@@ -46,6 +46,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Couch",
             "probe_rust.Crowded",
             "probe_rust.Crowder",
+            "probe_rust.Designer",
             "probe_rust.Despawner",
             "probe_rust.Director",
             "probe_rust.Diver",
@@ -1283,6 +1284,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Couch",
             "probe_rust.Crowded",
             "probe_rust.Crowder",
+            "probe_rust.Designer",
             "probe_rust.Director",
             "probe_rust.Diver",
             "probe_rust.Driver",
@@ -2415,5 +2417,19 @@ fn cinematics_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_cinematics(&mut host, &mut world, "probe_rust.Cinematographer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: the UI designer from Rust gameplay code: a layout read from the assets and
+/// reloaded, and the engine's own layouts and screens drawing what the Rust SDK's `Ui` and
+/// `Screens` draw. The C++ half is `cpp_ui_designer_from_gameplay_code`; both go through
+/// `common::check_ui_designer`.
+#[test]
+fn ui_designer_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_ui_designer(&mut host, &mut world, "probe_rust.Designer", "rust");
     host.unload_all(&mut world);
 }

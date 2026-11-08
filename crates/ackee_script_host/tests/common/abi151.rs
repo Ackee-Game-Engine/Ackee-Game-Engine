@@ -2790,3 +2790,409 @@ pub fn check_cinematics(host: &mut ScriptHost, world: &mut World, type_name: &st
     assert_answers(type_name, &got, &want);
     check_cinematics_engine(world, &cine);
 }
+
+// ----- UI designer (Phase 82) -------------------------------------------------------------------
+
+/// The layout the designer probes open, and what its play button says once the file changed.
+pub const DESIGNED: &str = "ui/parity.ui.ron";
+pub const RELOADED_LABEL: &str = "Start the game";
+/// How long each scripted frame is: exact in binary, so every language moves the same bits.
+pub const DESIGNER_DT: f32 = 0.0625;
+/// The scripted frames of the designer probes' run of the parity layout, and the frame before
+/// which its file is changed (the hot reload).
+pub const DESIGNER_FRAMES: usize = 7;
+pub const DESIGNER_RELOAD_FRAME: usize = 5;
+/// The ids the probes report the firing of, in their order.
+pub const DESIGNER_IDS: [&str; 7] = [
+    "tabs",
+    "play",
+    "subtitles",
+    "volume",
+    "difficulty",
+    "name",
+    "pick",
+];
+pub const DESIGNER_SCREEN_IDS: [&str; 3] = ["play", "options", "quit"];
+pub const DESIGNER_SCREEN_FRAMES: usize = 4;
+
+fn layouts_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/layouts")
+}
+
+/// A fresh asset directory for one run (`name`): the layout tests' parity layout, menu and
+/// modal confirmation under `ui/`, and `ui/binary.ui.ron`, which is not UTF-8.
+pub fn ui_designer_assets(name: &str) -> std::path::PathBuf {
+    let dir = super::workspace_root()
+        .join("target")
+        .join("ackee-test-ui-designer")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    for layout in ["parity", "menu", "confirm"] {
+        std::fs::copy(
+            layouts_dir().join(format!("{layout}.ui.ron")),
+            dir.join("ui").join(format!("{layout}.ui.ron")),
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("ui/binary.ui.ron"), [0xff, 0xfe, b'(', b')']).unwrap();
+    dir
+}
+
+/// What the designer probes' world holds: the game's files at `dir` (through the engine's own
+/// bridge), a 1280 by 720 UI screen and a clock.
+pub fn ui_designer_world(host: &mut ScriptHost, world: &mut World, dir: &std::path::Path) {
+    world.insert_resource(ackee_engine::game::GameAssets {
+        root: dir.to_path_buf(),
+        scene: std::path::PathBuf::new(),
+        save_dir: dir.join("saves"),
+    });
+    ackee_engine::character_api::install(host);
+    world.insert_resource(ackee_core::Time::default());
+    world.insert_resource(ackee_scene::ui::UiCanvas::default());
+}
+
+/// Frame `frame`'s input (a key pressed: Down, Enter, Right, Escape, ...) and its clock.
+pub fn ui_designer_input(
+    world: &mut World,
+    frame: usize,
+    keys: &[Option<ackee_platform::KeyCode>],
+) {
+    let mut input = ackee_platform::Input::default();
+    if let Some(Some(key)) = keys.get(frame) {
+        input.set_key(*key, true);
+    }
+    world.insert_resource(input);
+    world
+        .resource_mut::<ackee_core::Time>()
+        .unwrap()
+        .update_with_delta(std::time::Duration::from_secs_f32(DESIGNER_DT));
+}
+
+/// The parity layout's scripted keys, frame by frame.
+pub fn designer_keys() -> Vec<Option<ackee_platform::KeyCode>> {
+    use ackee_platform::KeyCode;
+    vec![
+        None,
+        Some(KeyCode::ArrowDown),
+        Some(KeyCode::Enter),
+        Some(KeyCode::ArrowDown),
+        Some(KeyCode::Escape),
+        Some(KeyCode::Enter),
+        None,
+    ]
+}
+
+/// The stack of screens' scripted keys: Escape closes the confirmation, Enter plays.
+pub fn designer_screen_keys() -> Vec<Option<ackee_platform::KeyCode>> {
+    use ackee_platform::KeyCode;
+    vec![
+        None,
+        Some(KeyCode::Escape),
+        Some(KeyCode::Escape),
+        Some(KeyCode::Enter),
+    ]
+}
+
+/// What was drawn since the last call (the UI commands and the widgets told to a screen
+/// reader), as `Debug` prints them, and gone from the canvas.
+pub fn take_ui_draws(world: &mut World) -> String {
+    let canvas = world
+        .resource_mut::<ackee_scene::ui::UiCanvas>()
+        .expect("a canvas");
+    let commands = std::mem::take(&mut canvas.commands);
+    let accessible = std::mem::take(&mut canvas.accessible);
+    format!("{commands:?}\n{accessible:?}")
+}
+
+/// The parity layout written again with its play button's label changed: the designer saving.
+pub fn designer_save(dir: &std::path::Path) {
+    let path = dir.join(DESIGNED);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let changed = text.replace(
+        r#"Button(label: "Play")"#,
+        &format!(r#"Button(label: "{RELOADED_LABEL}")"#),
+    );
+    assert_ne!(text, changed);
+    std::fs::write(&path, changed).unwrap();
+}
+
+/// What the probes' `open` answers.
+pub fn ui_designer_open_answers(text_length: u32) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F64, String, U32, U64};
+    vec![
+        ("text_length", U32(text_length)),
+        ("missing", Bool(true)),
+        ("escape", Bool(true)),
+        ("binary", Bool(true)),
+        ("generation", U64(1)),
+        ("no_generation", Bool(true)),
+        ("loaded", Bool(true)),
+        ("no_load", Bool(true)),
+        ("layout", U32(1)),
+        ("no_layout", Bool(true)),
+        ("set_all", Bool(true)),
+        ("set_refused", Bool(true)),
+        ("themed", Bool(true)),
+        ("played", Bool(true)),
+        ("no_animation", Bool(true)),
+        ("went", Bool(true)),
+        ("no_state", Bool(true)),
+        ("number", F64(1234.0)),
+        ("no_number", Bool(true)),
+        ("text", String("Ada".into())),
+    ]
+}
+
+/// What each frame of the parity layout's run fires (the probes' reports) and whether back was
+/// asked for: Down moves the focus to the subtitles' toggle and Enter turns them off; Down moves
+/// on to the volume's slider; Escape asks to go back; Enter on a slider fires nothing.
+pub fn designer_frame_answers(frame: usize) -> (String, bool) {
+    let fired = if frame == 2 { "subtitles" } else { "" };
+    (fired.to_owned(), frame == 4)
+}
+
+fn property_text(value: &PropertyValue) -> String {
+    match value {
+        PropertyValue::String(s) => s.clone(),
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+/// `type_name`'s `open`, `draw_local`, `draw_engine`, `reload` and `screens_*` (see the Rust
+/// probe's `Designer`): every answer, and the engine's layouts and screens drawing exactly what
+/// the probe's SDK draws, frame by frame, through a hot reload. Returns the draws, frame by
+/// frame (the parity layout's, then the screens'), for the graph probe to be held to.
+pub fn check_ui_designer(
+    host: &mut ScriptHost,
+    world: &mut World,
+    type_name: &str,
+    name: &str,
+) -> Vec<String> {
+    let dir = ui_designer_assets(name);
+    ui_designer_world(host, world, &dir);
+    let me = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, me, type_name).unwrap();
+    let text_length = std::fs::metadata(dir.join(DESIGNED)).unwrap().len() as u32;
+    let want = ui_designer_open_answers(text_length);
+    let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+    let got = run(host, world, me, type_name, "open", &names);
+    assert_answers(type_name, &got, &want);
+    assert_eq!(take_ui_draws(world), "[]\n[]", "nothing drawn by opening");
+    let keys = designer_keys();
+    let mut draws = Vec::new();
+    for frame in 0..DESIGNER_FRAMES {
+        if frame == DESIGNER_RELOAD_FRAME {
+            designer_save(&dir);
+            let got = run(
+                host,
+                world,
+                me,
+                type_name,
+                "reload",
+                &["reloaded", "generation_after", "reload_again"],
+            );
+            assert_answers(
+                type_name,
+                &got,
+                &[
+                    ("reloaded", PropertyValue::Bool(true)),
+                    ("generation_after", PropertyValue::U64(2)),
+                    ("reload_again", PropertyValue::Bool(false)),
+                ],
+            );
+        }
+        ui_designer_input(world, frame, &keys);
+        host.call_function(
+            world,
+            me,
+            type_name,
+            "draw_local",
+            &[PropertyValue::F32(DESIGNER_DT)],
+        )
+        .unwrap_or_else(|e| panic!("{type_name}.draw_local: {e}"));
+        let local = take_ui_draws(world);
+        let got_local = run(
+            host,
+            world,
+            me,
+            type_name,
+            "draw_engine",
+            &[
+                "local_fired",
+                "local_back",
+                "local_subtitles",
+                "engine_fired",
+                "engine_back",
+                "engine_subtitles",
+            ],
+        );
+        let engine = take_ui_draws(world);
+        assert!(local.len() > 100, "{type_name} frame {frame}: {local}");
+        assert_eq!(
+            engine, local,
+            "{type_name} frame {frame}: the engine's layout draws what the SDK's draws"
+        );
+        let value = |n: &str| got_local.iter().find(|(k, _)| k == n).unwrap().1.clone();
+        assert_eq!(value("engine_fired"), value("local_fired"), "frame {frame}");
+        assert_eq!(value("engine_back"), value("local_back"), "frame {frame}");
+        assert_eq!(
+            value("engine_subtitles"),
+            value("local_subtitles"),
+            "frame {frame}"
+        );
+        let (fired, back) = designer_frame_answers(frame);
+        assert_eq!(
+            property_text(&value("engine_fired")),
+            fired,
+            "frame {frame}"
+        );
+        assert_eq!(
+            value("engine_back"),
+            PropertyValue::Bool(back),
+            "frame {frame}"
+        );
+        assert_eq!(
+            local.contains(RELOADED_LABEL),
+            frame >= DESIGNER_RELOAD_FRAME,
+            "{type_name} frame {frame}: the reloaded label"
+        );
+        draws.push(local);
+    }
+    let layouts = world.resource::<ackee_script_host::UiLayouts>().unwrap();
+    assert_eq!(layouts.handles(), [1]);
+    assert_eq!(
+        layouts.get(1).unwrap().generation,
+        2,
+        "the engine's layout reloaded"
+    );
+    draws.extend(check_designer_screens(host, world, me, type_name));
+    draws
+}
+
+/// The stack of screens: a menu under a modal confirmation on the probe SDK's `Screens` and on
+/// the engine's, drawing the same, Escape closing the confirmation and not the menu.
+fn check_designer_screens(
+    host: &mut ScriptHost,
+    world: &mut World,
+    me: Entity,
+    type_name: &str,
+) -> Vec<String> {
+    use PropertyValue::{Bool, String, U32};
+    let got = run(
+        host,
+        world,
+        me,
+        type_name,
+        "screens_open",
+        &["menu", "confirm", "pushed", "push_refused", "top"],
+    );
+    assert_answers(
+        type_name,
+        &got,
+        &[
+            ("menu", U32(2)),
+            ("confirm", U32(3)),
+            ("pushed", Bool(true)),
+            ("push_refused", Bool(true)),
+            ("top", String("confirm".into())),
+        ],
+    );
+    assert_eq!(
+        world
+            .resource::<ackee_script_host::UiLayouts>()
+            .unwrap()
+            .screens(),
+        ["menu", "confirm"]
+    );
+    let keys = designer_screen_keys();
+    let mut draws = Vec::new();
+    for frame in 0..DESIGNER_SCREEN_FRAMES {
+        ui_designer_input(world, frame, &keys);
+        let local_answers = run(
+            host,
+            world,
+            me,
+            type_name,
+            "screens_local",
+            &["local_closed", "local_fired"],
+        );
+        let local = take_ui_draws(world);
+        let engine_answers = run(
+            host,
+            world,
+            me,
+            type_name,
+            "screens_engine",
+            &["engine_back", "top_after", "engine_fired"],
+        );
+        let engine = take_ui_draws(world);
+        assert_eq!(
+            engine, local,
+            "{type_name} screens frame {frame}: the engine's stack draws what the SDK's draws"
+        );
+        let value = |answers: &[(std::string::String, PropertyValue)], n: &str| {
+            answers.iter().find(|(k, _)| k == n).unwrap().1.clone()
+        };
+        let closed = property_text(&value(&local_answers, "local_closed"));
+        assert_eq!(
+            closed,
+            if frame == 1 { "confirm" } else { "" },
+            "frame {frame}"
+        );
+        assert_eq!(
+            value(&engine_answers, "engine_back"),
+            Bool(frame == 1),
+            "frame {frame}"
+        );
+        assert_eq!(
+            property_text(&value(&engine_answers, "top_after")),
+            if frame == 0 { "confirm" } else { "menu" },
+            "frame {frame}"
+        );
+        assert_eq!(
+            value(&engine_answers, "engine_fired"),
+            value(&local_answers, "local_fired"),
+            "frame {frame}"
+        );
+        assert_eq!(
+            property_text(&value(&engine_answers, "engine_fired")),
+            if frame == 3 { "play" } else { "" },
+            "frame {frame}"
+        );
+        draws.push(local);
+    }
+    let got = run(
+        host,
+        world,
+        me,
+        type_name,
+        "screens_close",
+        &[
+            "popped",
+            "pop_empty",
+            "top_none",
+            "closed_on_stack",
+            "close_again",
+        ],
+    );
+    assert_answers(
+        type_name,
+        &got,
+        &[
+            ("popped", Bool(true)),
+            ("pop_empty", Bool(true)),
+            ("top_none", Bool(true)),
+            ("closed_on_stack", Bool(true)),
+            ("close_again", Bool(true)),
+        ],
+    );
+    let layouts = world.resource::<ackee_script_host::UiLayouts>().unwrap();
+    assert!(layouts.screens().is_empty());
+    assert_eq!(
+        layouts.handles(),
+        [1],
+        "the menu and the confirmation closed"
+    );
+    draws
+}

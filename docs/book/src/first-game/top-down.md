@@ -29,7 +29,10 @@ The report's globals: `wave`, `alive`, `score`, `kills`, `shots`, `hits`, `hurts
 - **Bigger waves.** In `Arena`, `to_spawn` is set to `2 + wave * 2`; make it `3 + wave * 3`.
 - **A tougher drone.** Raise the `health` in `top_down/drone.ron` and the `points` it is worth.
 - **A spread shot.** Spawn three bolts in `Ranger` where it spawns one; the second and third
-  need their own direction, which is the reason `Bolt` reads a global (an ABI 1.51 call will set
-  a spawned entity's properties directly).
+  need their own direction. The template's `Bolt` reads its direction from a global on its first
+  tick; with `spawn_prefab_with` (ABI 1.51) each bolt can be given its own instead:
+  `ctx.spawn_prefab_with("top_down/bolt.ron", &at, &[("Bolt", "dir_x", Value::F32(x)), ("Bolt",
+  "dir_z", Value::F32(z))])` in Rust, `spawn_prefab_with("top_down/bolt.ron", at, {{"Bolt",
+  "dir_x", x}, {"Bolt", "dir_z", z}})` in C++, and **Spawn Prefab With** in a graph.
 - **Pickups.** Make a drone spawn a gem (`third_person/gem.ron` from the third-person template,
   or the starter pack's `models/gem.glb`) where it goes.

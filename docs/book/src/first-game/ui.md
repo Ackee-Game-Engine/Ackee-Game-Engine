@@ -61,10 +61,15 @@ In C++, `CMakeLists.txt` embeds the file (`ackee_embed_text(my_shooter FILE
 assets/fps/hud.ui.ron NAME hud_layout)`), `src/range.cpp` includes `hud_layout.hpp`, and the
 calls are the same (`ackee::layout::Ui::parse(hud_layout)`, `ui_->set(...)`, `ui_->show(*this)`).
 The module carries the layout's text, so after changing it in the designer build the module
-again (`ackee build`) and a running game picks it up.
+again (`ackee build`) and a running game picks it up. To skip the rebuild, read the file from the
+assets instead: `ackee::layout::Ui::load(ctx, "fps/hud.ui.ron")` in Rust (`Ui::load(*this,
+...)` in C++), and call `ui.reload_if_changed(ctx)` before drawing, so a save in the designer
+shows in the running game.
 
-Graphs draw by hand only: the layout calls reach graphs with ABI 1.51, until when a graph game
-keeps the `UI` nodes (`UI Rect`, `UI Text`) the template uses.
+In a graph the engine holds the layout: **Open Layout** (`fps/hud.ui.ron`) once, kept in a
+variable, then each tick **Set Layout Number** or **Set Layout Bool** for each value and **Draw
+Layout**, all under UI|Layouts. It draws exactly what the Rust and C++ versions draw. The
+template itself still draws its HUD with the `UI` nodes (`UI Rect`, `UI Text`).
 
 Menus are layouts too, with buttons and sliders and a stack of screens ([Layouts and the UI
 designer](../ui.md#layouts-and-the-ui-designer)).

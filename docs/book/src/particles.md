@@ -349,8 +349,13 @@ channel: Some((name: "impacts", particles_per_event: 6, events_per_second: 120.0
                max_particles: 1024, cull_distance: 60.0)),
 ```
 
-From Rust engine code: `ackee_engine::effects::write_channel(world, "impacts", event)`. The script
-call (`fx_channel_write`) arrives with ABI 1.51.
+Gameplay writes with `ctx.write_channel("impacts", position, normal, strength)` (strength 0 to
+1 scales the burst; C++ `write_channel(name, position, normal, strength = 1.0f)`) and reads what
+the channel did with `ctx.channel_stats("impacts")`: how many events were written, taken,
+culled and over budget, and the particles alive (ABI 1.51). Graphs have **Write To Channel** and
+the pure **Channel Stats** under Effects. A write is refused in a parallel tick and answers false
+when no loaded effect declares the channel. Rust engine code calls
+`ackee_engine::effects::write_channel(world, "impacts", event)`.
 
 **The debugger.** Opening a `*.fx.ron` in the Particles tab shows:
 

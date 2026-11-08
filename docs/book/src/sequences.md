@@ -93,6 +93,25 @@ if let Some(intro) = intro && ctx.sequence_time(intro).is_none() { /* it has end
 In a graph, **Play Sequence** waits until the sequence has ended (`Completed`) or fails if it does
 not load; **Start Sequence** starts one without waiting and gives its handle.
 
+Since ABI 1.51 gameplay also holds and moves a playing sequence:
+
+```rust
+ctx.bind_sequence(intro, "Guard", guard);   // before its first tick: the track for "Guard" plays on `guard`
+ctx.pause_sequence(intro, true);            // holds where it is; false goes on from there
+ctx.seek_sequence(intro, 4.0);              // written at 4 s on its next tick, without the moments between
+let close = ctx.play_shot("cutscenes/intro.sequence.ron", "Close"); // one shot alone, start to end
+let fade = ctx.screen_fade();                // how far the frame is faded, 0 to 1
+```
+
+C++ has the same names. A binding names a path one of the sequence's tracks, cuts or keys uses,
+or a path under one (`"Lamp/Shade"` with `"Lamp"` bound), and is refused once the sequence has
+started. A seek makes only the moments exactly at the time sought; back to 0 fires the keys at 0
+once. A shot plays from its start, firing what is keyed there, and stops at its end without
+reaching the next shot's cut. Every handle works with every sequence call, whichever call
+started it. Graphs have **Pause Sequence**, **Resume Sequence**, **Seek Sequence**, **Bind
+Sequence**, the latent **Play Shot** (it waits for the shot to end), **Start Shot** and **Screen
+Fade** under Sequences.
+
 An event's function can stop or ask after any playing sequence, its own included. Asked from
 its own sequence's event, `sequence_time` is the time this tick moves the sequence to. A stop
 takes effect at once -- `sequence_time` answers none from then on, and a sequence that stops
@@ -200,6 +219,13 @@ rig runs, scaled by `shake_scale`. All six numbers are the `CineCamera` componen
 sequences key them with property or curve tracks; lenses are the camera's own
 (`Camera.focal_length`, `aperture`, `focus_distance`).
 
+Gameplay drives a rig too (ABI 1.51): `ctx.set_cine_camera(camera, CineControl::Rail, 0.5)` and
+`ctx.cine_camera(camera, CineControl::CraneYaw)` set and read the six controls (`Rail`,
+`CraneYaw`, `CraneLift`, `CraneArm`, `FocusOffset`, `Shake`; `ACKEE_CINE_*`), and
+`ctx.cine_look_at(camera, "Hero", lag)` and `ctx.cine_focus_on(camera, "Hero", offset, lag)`
+retarget it by name (an empty name turns it off). The same in C++, and under Camera|Cinematic in
+graphs.
+
 ### The movie render
 
 ```sh
@@ -233,6 +259,13 @@ without `--take-targets`) and which camera shows the frame. Each transform that 
 on every tick, on the sequence's own clock, so the sequence plays the run back exactly wherever
 nothing else moves those entities -- and a replay makes the run itself exact. Edit it in the
 Sequencer like any other: add shots, cut it into a trailer, key a camera over it.
+
+Gameplay records one as well, for a kill-cam or a photo mode (ABI 1.51):
+`ctx.record_take(&["Player", "Drone"])` (an empty list: every named top-level entity) and
+`ctx.stop_take("takes/run.sequence.ron")`, which writes it under the save directory. A start is
+refused while any take records; a path that is not plain and relative, or does not end in
+`.sequence.ron`, is refused and the take goes on recording. Graphs have **Record Take** and
+**Stop Take** under Sequences|Takes.
 
 ### Captions on the timeline
 

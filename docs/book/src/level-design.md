@@ -94,7 +94,13 @@ those and keeps every other child. Rename one to keep it as your own.
 While you drag a handle, only the curve is drawn; the bend and the instances are rebuilt when
 you let go, and the whole drag is one undo step. The same spline always builds the same mesh
 and the same instances, so undoing and redoing, or saving and opening again, changes nothing.
-Scripts cannot follow a spline at run time yet: that waits for a call in ABI 1.51.
+The curve is kept at run time too (ABI 1.51), in world metres through the entity's transform,
+so gameplay can follow it: `ctx.spline_at(road, distance)` gives the position and the forward,
+right and up directions that far along (clamped to the ends), `ctx.spline_length(road)` its
+length and `ctx.spline_nearest(road, point)` the distance along it nearest a point. C++ has the
+same names (`std::optional`), graphs **Spline At Distance**, **Spline Length** and **Nearest On
+Spline** under World|Splines. A spline on a moving entity follows it, its curve remade when the
+transform changes.
 
 ## Vertex paint
 

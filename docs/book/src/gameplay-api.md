@@ -19,6 +19,7 @@ or empty means the entity is gone or lacks the needed component.
 | `ctx.entity_name(e)` | `entity_name(e)` | |
 | `ctx.spawn()` / `ctx.despawn(e)` / `ctx.is_alive(e)` | `spawn()` / `despawn(e)` / `is_alive(e)` | |
 | `ctx.spawn_prefab(path, &t)` | `spawn_prefab(path, t)` | Instantiate a prefab file |
+| `ctx.spawn_prefab_with(path, &t, &[("Bolt", "dir_x", Value::F32(0.5))])` | `spawn_prefab_with(path, t, {{"Bolt", "dir_x", 0.5f}})` | Instantiate a prefab with its gameplay components' fields set before any begins to play; the null entity, and nothing spawned, for a type or field the host does not know or a value of the wrong type (ABI 1.51; the graph node **Spawn Prefab With**) |
 | `ctx.local_transform()` / `ctx.set_local_transform(&t)` | `get_local_transform()` / `set_local_transform(t)` | Relative to the parent (also `_of(e)` / `(e, t)` forms) |
 | `ctx.parent_of(e)` / `ctx.children_of(e)` | `parent_of(e)` / `children_of(e)` | The hierarchy |
 | `ctx.set_parent(e, Some(p), keep_world)` | `set_parent(e, p, keep_world)` | Parent (or detach with `None` / `std::nullopt`) |

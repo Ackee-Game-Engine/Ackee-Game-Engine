@@ -124,8 +124,10 @@ of a paragraph stretched to the width, at its spaces or, in Chinese and Japanese
 characters), a most number of lines with an ellipsis where the text is cut short (or where one
 word will not fit), an outline and a drop shadow. With the default style it draws exactly what
 a text box draws. Engine-side Rust (the editor, tools, the engine's own overlays) draws it with
-`UiCanvas::styled_text`; gameplay modules wait for the ABI call (`ui_text_styled`) planned for
-the next ABI step.
+`UiCanvas::styled_text`. Gameplay draws it with `ctx.ui_text_styled(font, position, size,
+max_width, text, color, align, &style)` and a `TextStyle` (C++ the same, ABI 1.51; graphs the
+node **UI Text Styled** under UI|Text, every field of the style a pin). An older host draws a
+plain text box instead.
 
 With `distance_field` the glyphs come from a second atlas of **multi-channel signed distance
 fields** instead of the coverage atlas: a field per glyph, 48 texels to the em with an 8-texel
@@ -289,11 +291,17 @@ a word at a time with Ctrl; Shift selects; Ctrl+A selects everything; Ctrl+C, Ct
 copy, cut and paste through the kit's `clipboard`; Ctrl+Z and Ctrl+Y undo and redo inside the
 field (a hundred edits deep); and typing replaces the selection. What an IME is composing is
 drawn in place at the caret, underlined, with the IME's own caret in it, and `ime_area` is the
-caret's rectangle, where the IME's candidate window goes. The kit's clipboard is its own until
-the ABI has calls for the system's (`copied` says when to hand it over); Home, End and Delete,
-the IME's composition and the candidate window's place also reach a module through calls the
-next ABI step adds, and until then `begin_with` takes them from the caller. The engine already
-records and replays the IME's composition with the rest of the input.
+caret's rectangle, where the IME's candidate window goes. Since ABI 1.51 `Widgets::begin` does
+all of it with the engine: it takes the system clipboard before a paste and hands a copy or cut
+to it (`ctx.clipboard()`, `ctx.set_clipboard(text)`), reads Home, End and Delete
+(`Key::Home`, `Key::End`, `Key::Delete`) and the IME's composition (`ctx.input_composition()`),
+and puts the candidate window beside the caret on the frame the field draws it
+(`ctx.set_ime_area(Some(rect))`). The C++ kit does the same through the same names. `begin_with`
+does none of it: a replay or a scripted test keeps its own clipboard and input. The engine
+records and replays the IME's composition with the rest of the input; what a paste reads from
+the system clipboard is not recorded, so a replay of a run that pasted from outside the game
+pastes what the machine holds then. Graphs have **Composition**, **Set IME Area**,
+**Clipboard** and **Set Clipboard** under Input|Text.
 
 `clicked` and `hovered` say a widget was used or the focus moved onto one, for the game to play
 its own sounds. `Widgets::theme` holds the colours and sizes. `begin_with` takes a
@@ -366,9 +374,13 @@ const bool back = ui_->draw(*this);
 if (ui_->fired("play")) start();
 ```
 
-Until the ABI can read a file from the assets, a module carries its layout's text:
-`include_str!` in Rust, and CMake's `ackee_embed_text`, which writes it into a header, in C++.
-A change made in the designer therefore needs the module built again.
+A module can also read the layout from the assets (ABI 1.51), so a change made in the designer
+shows without building the module again: `Ui::load(ctx, "ui/hud.ui.ron")` in Rust (a
+`Result`), `ackee::layout::Ui::load(*this, "ui/hud.ui.ron")` in C++ (a `std::optional`), and
+`ui.reload_if_changed(ctx)` each frame, which takes the file again when it has changed and keeps
+the values, theme, animations and focus (a file that no longer parses is not taken). Embedded
+text (`include_str!` in Rust, CMake's `ackee_embed_text`, which writes it into a header, in C++)
+still works and needs no file at run time.
 
 **Animation.** A layout's `animations` move a node's `X`, `Y`, `Width`, `Height`, `Opacity` or
 `Scale` from a value to a value, after a `delay`, over a `duration`, by an easing curve
@@ -387,6 +399,17 @@ if let Some(top) = screens.top() && top.ui.fired("options") {
 }
 screens.draw(ctx);
 ```
+
+**Layouts in graphs.** A graph cannot hold an SDK object, so the engine holds its layouts
+(ABI 1.51): **Open Layout** loads a `*.ui.ron` and gives a handle, **Set Layout Number**, **Set
+Layout Text** and **Set Layout Bool** bind values, **Draw Layout** draws it and answers whether
+back was pressed, and **Layout Fired** asks after a draw whether a widget fired, in the same
+chain. **Set Layout Theme**, **Play Layout Animation**, **Go To Layout State**, **Push
+Screen**, **Pop Screen**, **Top Screen** and **Draw Screens** do what `Ui` and `Screens` do;
+they are under UI|Layouts. The engine draws them with the Rust SDK's own layout code and kit, so
+a graph's layout draws exactly what a module's does, and reloads itself when its file changes.
+Modules have the same calls (`ctx.open_layout`, `ctx.draw_layout`, `ctx.push_screen`, ...) but
+rarely need them, since `Ui::load` is their own.
 
 **The designer.** The UI Designer tab opens a layout under the asset directory (or makes one from
 the `empty`, `menu` or `hud` template), shows the tree and a palette of kinds on the left, the

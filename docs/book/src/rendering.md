@@ -801,6 +801,30 @@ a parameter wins. A scene can also name a graph inline: `material: Some((parent:
 Some("x.matgraph.ron")))`. The flags `double_sided`, `cast_shadows`, `weather`, `porosity`,
 `sway`, `view_model` and `toon` still apply. The template's maps and factors do not.
 
+### One entity's parameters
+
+Gameplay can also set a graph material's parameter on one entity, over its material file's value
+(ABI 1.51): the entity draws with a copy of each graph material it wears, the shared material is
+untouched, and the values replicate with the entity.
+
+```rust
+ctx.set_material_parameter_on(crate_entity, "Glow", [9.0, 2.6, 0.45, 1.0]);
+let glow = ctx.material_parameter_on(crate_entity, "Glow"); // Option<[f32; 4]>
+ctx.clear_material_parameters_on(crate_entity); // back to the shared material
+```
+
+```cpp
+const float glow[4] = {9.0f, 2.6f, 0.45f, 1.0f};
+set_material_parameter(crate_entity, "Glow", glow);
+auto value = material_parameter(crate_entity, "Glow"); // std::optional<std::array<float, 4>>
+clear_material_parameters(crate_entity);
+```
+
+A read gives the entity's own value, else the material file's, else the graph's default. Graphs
+have **Set Entity Material Parameter**, **Entity Material Parameter** and **Clear Entity Material
+Parameters** under Rendering|Materials. A name no material has is kept and ignored, so gameplay
+answers the same in a headless run.
+
 ### Nodes
 
 - **Inputs:** texture coordinate (set 0 or 1), world position, vertex normal, view direction,

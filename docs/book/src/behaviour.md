@@ -108,9 +108,13 @@ old state's `exit` and the new one's `enter`. Times are whole fixed steps, so a 
 by hand in Rust or C++ that follows this order reports the same numbers, which the sentry sample
 checks.
 
-Events come from the engine (`state_machines::send_event`), from a blackboard key the machine
-binds (`Key("knock")`: set it from any language and the machine raises the event and puts the
-key back to its zero) and from an input action pressed (`Action("Ping")`). The editor's
+Events come from the engine (`state_machines::send_event`), from gameplay
+(`ctx.send_state_event(entity, "knock")` in Rust and C++, **Send State Event** in graphs; ABI
+1.51), from a blackboard key the machine binds (`Key("knock")`: set it from any language and
+the machine raises the event and puts the key back to its zero) and from an input action pressed
+(`Action("Ping")`). Gameplay also starts a machine on an entity (`start_state_machine(entity,
+path)`; it loads and takes its first step on the next fixed step) and reads the state it is in
+(`current_state(entity)`). The editor's
 **Machine** panel lists states and transitions, edits the machine as text, and while playing
 lights the state of the first entity running it and lists its last changes, with why each
 happened (`Editor::state_of` and `state_changes` read the same headless). A state graph has no
@@ -149,6 +153,11 @@ if (auto target = blackboard_entity(entity(), "target")) { /* ... */ }
 - **Team** (`team_sense: Some((radius: 20.0))`, Phase 87f): what teammates (perceivables of its
   own team) within the radius saw, touched or felt themselves this step is known to the agent,
   as the weakest sense, and never passed on again in the same step.
+
+Gameplay reads which sense found the target with `perception_sense`, which since ABI 1.51 also
+answers `Sense::Touch` and `Sense::Team` (`ACKEE_SENSE_TOUCH`, `ACKEE_SENSE_TEAM`); a module
+built before 1.51 is told sight or damage for those, as 1.50 told it. `report_touch` is still the
+engine's only.
 
 What is sensed is remembered for `memory` seconds. The source the agent is most aware of (sensed
 most recently, then damage over touch over sight over hearing over the team's word, then

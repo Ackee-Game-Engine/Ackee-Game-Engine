@@ -52,8 +52,11 @@ for (const ackee::AnimationEvent& event : animation_events(entity())) {
 A **float curve** is keys with tangents (`Auto`, the default, which never overshoots a key;
 `Flat`, `Linear`, `Step` and `Free` with `in_tangent` and `out_tangent`). Each tick the graph
 evaluates the curves of the clips it plays and averages each by how much of its clip shows;
-engine code reads them with `AnimationGraph::curve("Trail")`. Gameplay's call for it is in the
-ABI 1.51 list.
+engine code reads them with `AnimationGraph::curve("Trail")`, gameplay with
+`ctx.animation_curve(entity, "Trail")` (`Option<f32>`; C++ `std::optional<float>`, the node
+**Animation Curve** under Animation|Clips; ABI 1.51). `ctx.animation_notify_active(entity, "Hit")`
+answers whether a notify state's window is open on the last tick, without counting events, and
+`ctx.has_clip(entity, "Swing")` whether the entity can play a clip.
 
 In the **Clips** view, name the character (or select one and press *Use selection*), pick a
 clip, and the timeline shows its events, markers, montage sections, windows and curves. Drag a
@@ -156,6 +159,11 @@ ackee run my_game --simulate --replay replays/boss.ron --anim-trace boss.animtra
 
 and MCP's `animation.debug` reads the same record from the game being played.
 
+Gameplay reads one character's motion-matching choice with `ctx.motion_match_state(entity)`
+(the clip, the time in it, the best candidate's cost, and whether the node searched and switched
+on the last tick; the node **Motion Match State**; ABI 1.51). The first ask starts that
+character's record, so it answers from the next tick on.
+
 ## The smaller pose nodes
 
 - **Aim Offset** (Animation|Blending): single-frame poses placed by yaw and pitch, added over
@@ -164,11 +172,19 @@ and MCP's `animation.debug` reads the same record from the game being played.
 - **Orientation Warp** (Animation|Rig): the legs turned toward the movement, the chest kept.
 - **Slope Warp** (Animation|Rig): the feet on the slope, the pelvis lowered for the downhill leg.
 
-A character's `layers` are named clip substitutions engine code links at run time
-(`AnimationGraph::link_layer("Rifle")`), and its `correctives` drive morph targets from joint
-poses:
+A character's `layers` are named clip substitutions linked at run time, by engine code
+(`AnimationGraph::link_layer("Rifle")`) or gameplay (`ctx.link_animation_layer(entity, "Rifle")`
+and `unlink_animation_layer`, the nodes under Animation|Layers; ABI 1.51), and its `correctives`
+drive morph targets from joint poses:
 
 ```ron
 correctives: [(morph: "elbowFix", joint: "leftLowerArm", pose: (0.0, 0.0, 120.0), radius: 40.0)],
 layers: {"Rifle": {"Idle": "RifleIdle", "Walk": "RifleWalk"}},
 ```
+
+**Warping to a target.** `ctx.set_warp_target(entity, "Vault", ledge, 0.6)` bends a character's
+root motion so that it lands on `ledge` (a world position for an unparented entity) when 0.6
+seconds have passed, keeping the clips' pace and turn; `clear_warp` drops it. Several names wait
+in order, and setting a name again moves its target. A clip that does not travel is not warped,
+and a character whose root motion is off is refused. C++ has the same names, graphs **Set Warp
+Target** and **Clear Warp** under Animation|Root Motion (ABI 1.51).

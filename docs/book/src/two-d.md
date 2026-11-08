@@ -189,6 +189,11 @@ light_2d: Some((radius: 6.0, height: 1.5, softness: 0.6, penetration: 0.25)),
 A frame shades with at most 16 lights; with more on, the 16 nearest the camera. A scene
 without `ambient_2d` draws its sprites exactly as it always has.
 
+Gameplay changes a light's shape with `ctx.set_light_2d_shape(light, height, softness,
+penetration)` (C++ `set_light_2d_shape`, the graph node **Set Light 2D Shape** under 2D|Lights;
+ABI 1.51). It answers false for an entity without a 2D light or a value that is negative or not
+finite.
+
 ## Nine-slices
 
 A sprite with `nine_slice: Some((left, top, right, bottom))` keeps those borders at their size
@@ -222,6 +227,12 @@ The importer reads:
 
 It does not read IK, colour or slot timelines, armature displays or skews other than
 rotations. Sound events are reported, not played.
+
+Gameplay reads the events of the frame (ABI 1.51): `ctx.skeleton2d_events(entity)` in Rust and
+`skeleton2d_events(entity)` in C++ give each one's name and kind (`Skeleton2dEventKind::Event`
+or `Sound`), and the pure node **Skeleton 2D Events** under 2D|Skeletons gives them as two
+arrays, `names` and `kinds`. They stand for the frame, so every component that reads them sees
+the same list.
 
 ## Sprite atlases
 

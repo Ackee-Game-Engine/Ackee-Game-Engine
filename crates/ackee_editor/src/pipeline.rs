@@ -1,9 +1,9 @@
 //! The Pipeline panel and the content browser's source control (Phase 84).
 //!
-//! - **Source control** (84b): the provider `[source_control]` opens (Git with LFS, or
-//!   Perforce), whether files are checked out on edit, a badge on each content browser tile
-//!   (`M` modified, `A` added, `?` untracked, `E` opened for edit, a lock), and Check Out,
-//!   Lock and Unlock in its right-click menu.
+//! - **Source control** (84b): a badge on each content browser tile (`M` modified, `A` added,
+//!   `?` untracked, `E` opened for edit, a lock), Check Out, Lock and Unlock in its
+//!   right-click menu, and here a summary with a button to the Source Control tab
+//!   (`crate::source_control`), which lists every file a page at a time.
 //! - **Batch actions** (84c): rename by rule, resize textures and reimport models across the
 //!   content browser's selection or a search, previewed first, each one undo step. They are
 //!   `ackee_editor_core::pipeline`'s, which `batch.*` over MCP and the Python package call too.
@@ -18,9 +18,9 @@ use ackee_editor_core::assets::AssetEntry;
 use ackee_editor_core::pipeline::{
     BatchOutcome, Case, Numbering, RenameRule, ResizeRule, Selection,
 };
-use ackee_editor_core::source_control::{FileState, FileStatus};
+use ackee_editor_core::source_control::{FileState, FileStatus, TaskKind};
 use ackee_engine::assetdb::Query;
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText};
+use egui::{Align2, Color32, CornerRadius, Rect, RichText};
 
 use crate::app::UiState;
 use crate::theme;
@@ -45,12 +45,12 @@ pub const VCS_ACTIONS: &[(&str, VcsAction)] = &[
 /// A tile's source control mark.
 #[derive(Debug, Clone)]
 pub struct Badge {
-    letter: String,
-    color: Color32,
-    tooltip: String,
+    pub(crate) letter: String,
+    pub(crate) color: Color32,
+    pub(crate) tooltip: String,
 }
 
-fn badge_of(status: &FileStatus) -> Option<Badge> {
+pub(crate) fn badge_of(status: &FileStatus) -> Option<Badge> {
     let (letter, color) = match (&status.lock, status.state) {
         (Some(lock), _) if !lock.mine => ("L".to_owned(), theme::ERROR),
         (Some(_), _) => ("L".to_owned(), theme::OK),
@@ -108,7 +108,9 @@ pub fn paint_badge(ui: &egui::Ui, response: egui::Response, badge: &Badge) -> eg
     response.on_hover_text(&badge.tooltip)
 }
 
-/// Runs a Source Control submenu item on one asset.
+/// Runs a Source Control submenu item on one asset: a lock, unlock or check-out goes to a
+/// worker thread (`source_control::finish_task` says what came of it), so the editor never
+/// waits for the server.
 pub fn source_control_command(
     editor: &mut Editor,
     state: &mut UiState,
@@ -116,37 +118,21 @@ pub fn source_control_command(
     path: &Path,
     action: VcsAction,
 ) {
-    let Some(provider) = editor.source_control().cloned() else {
+    if editor.source_control().is_none() {
         state.report::<()>(Err("the project is under neither Git nor Perforce".into()));
         return;
-    };
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let paths = [path.to_path_buf()];
-    match action {
-        VcsAction::CheckOut => {
-            if let Some(done) = state.report(provider.check_out(&paths)) {
-                state.notify(match done.first() {
-                    Some(line) => format!("Source control: {line}"),
-                    None => format!("{name} needs no check-out"),
-                });
-            }
-        }
-        VcsAction::Lock => {
-            if state.report(provider.lock(&paths)).is_some() {
-                state.notify(format!("Locked {name}"));
-            }
-        }
-        VcsAction::Unlock => {
-            if state.report(provider.unlock(&paths, false)).is_some() {
-                state.notify(format!("Unlocked {name}"));
-            }
-        }
-        VcsAction::Refresh => {}
     }
-    editor.source_status(&[dir.to_path_buf()], true);
+    let paths = vec![path.to_path_buf()];
+    let kind = match action {
+        VcsAction::CheckOut => TaskKind::CheckOut,
+        VcsAction::Lock => TaskKind::Lock,
+        VcsAction::Unlock => TaskKind::Unlock { force: false },
+        VcsAction::Refresh => {
+            editor.source_status(&[dir.to_path_buf()], true);
+            return;
+        }
+    };
+    state.report(editor.start_source_task(kind, paths));
 }
 
 // ----- The panel ---------------------------------------------------------------------------
@@ -292,7 +278,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            source_control(ui, editor);
+            source_control(ui, editor, state);
             ui.separator();
             batch(ui, editor, state, &mut form);
             ui.separator();
@@ -320,9 +306,10 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     ui.data_mut(|data| data.insert_temp(id, form));
 }
 
-fn source_control(ui: &mut egui::Ui, editor: &mut Editor) {
+/// A summary of the source control tab: the provider and how many files are changed or
+/// locked, with a button to the tab.
+fn source_control(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     section(ui, "Source Control");
-    let root = editor.asset_root().to_path_buf();
     let Some(provider) = editor.source_control().cloned() else {
         let why = editor
             .source_control_error()
@@ -345,51 +332,46 @@ fn source_control(ui: &mut egui::Ui, editor: &mut Editor) {
         );
         ui.label(RichText::new(provider.root().display().to_string()).color(theme::TEXT_TERTIARY));
     });
-    let mut checkout = editor.checkout_on_edit();
-    if ui
-        .checkbox(&mut checkout, "Check out on edit")
-        .on_hover_text(
-            "Lock a Git LFS lockable file, or open a Perforce file for edit, before the editor \
-             writes it. `checkout_on_edit` in ackee.toml sets it for the project.",
-        )
-        .changed()
-    {
-        editor.set_checkout_on_edit(checkout);
-    }
-    let refresh = ui.button("Refresh").clicked();
-    let cache = editor.source_status(std::slice::from_ref(&root), refresh);
-    if let Some(error) = &cache.error {
+    let cache = editor.source_overview(false);
+    let error = cache.error.clone();
+    let summary = cache.has_read().then(|| {
+        let changed = cache
+            .files
+            .values()
+            .filter(|status| status.state != FileState::Unchanged)
+            .count();
+        let locked = cache
+            .files
+            .values()
+            .filter(|status| status.lock.is_some())
+            .count();
+        (changed, locked)
+    });
+    if let Some(error) = error {
         ui.label(RichText::new(error).color(theme::ERROR));
     }
-    let mut changed: Vec<&FileStatus> = cache
-        .files
-        .values()
-        .filter(|status| status.state != FileState::Unchanged || status.lock.is_some())
-        .collect();
-    changed.sort_by(|a, b| a.path.cmp(&b.path));
-    if changed.is_empty() {
-        ui.label(RichText::new("Nothing changed or locked under the asset folder.").weak());
-    }
-    for status in changed.iter().take(200) {
-        ui.horizontal(|ui| {
-            let badge = badge_of(status);
-            let (letter, color) = badge.as_ref().map_or((" ".to_owned(), theme::TEXT), |b| {
-                (b.letter.clone(), b.color)
-            });
-            ui.label(
-                RichText::new(letter)
-                    .font(FontId::monospace(11.0))
-                    .color(color),
-            );
-            let row = ui.label(&status.path);
-            if let Some(badge) = badge {
-                row.on_hover_text(badge.tooltip);
-            }
-        });
-    }
-    if changed.len() > 200 {
-        ui.label(RichText::new(format!("and {} more", changed.len() - 200)).weak());
-    }
+    ui.horizontal(|ui| {
+        match summary {
+            Some((changed, locked)) => ui.label(
+                RichText::new(format!(
+                    "{changed} changed and {locked} locked under the asset folder"
+                ))
+                .color(theme::TEXT_SECONDARY),
+            ),
+            None => ui.label(RichText::new("Reading the status…").weak()),
+        };
+        if ui
+            .button("Open Source Control")
+            .on_hover_text(
+                "Every file a page at a time, with locks, check-outs and the team's locks",
+            )
+            .clicked()
+        {
+            state.pending = Some(crate::app::PendingAction::ShowTab(
+                crate::app::Tab::SourceControl,
+            ));
+        }
+    });
 }
 
 fn batch(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, form: &mut Form) {

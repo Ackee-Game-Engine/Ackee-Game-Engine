@@ -84,12 +84,30 @@ The editor finds Git or Perforce by itself and shows what it says about each fil
 content browser: a badge on the tile (`M` modified, `A` added, `D` deleted, `R` renamed,
 `?` untracked, `U` conflicted, `E` opened for edit, `↓` out of date, `L` locked, green when
 the lock is yours), with the details on hover. Status is read in the background every few
-seconds for the folder shown. The Pipeline panel lists everything changed or locked under the
-asset folder.
+seconds for the folder shown.
 
 Right-click an asset ▸ **Source Control** to **Check Out**, **Lock** or **Unlock** it. Over
-MCP and in Python these are `vcs.status`, `vcs.locks`, `vcs.lock`, `vcs.unlock` and
-`vcs.checkout`.
+MCP, in Python and from an editor extension's `run_action` these are `vcs.status` (a page at
+a time with `offset` and `limit`), `vcs.locks`, `vcs.lock`, `vcs.unlock` and `vcs.checkout`.
+
+### The Source Control tab
+
+**Window ▸ Source Control** (or **Open Source Control** in the Pipeline panel) lists every
+file Git or Perforce names under the asset folder, a page at a time (25 to 200 a page):
+
+- **Show** what is **Changed** (anything not unchanged, or locked), **Locked**, **Lockable**,
+  or **Everything**, and filter by path.
+- Each row has its badge, its path, who holds its lock (green when it is you) and the buttons
+  that apply: **Lock** for a lockable file, **Unlock** for one you hold, **Check Out** on
+  Perforce. Tick rows (or a whole page) to **Lock**, **Unlock** or **Check Out** them together.
+- **Team Locks ▸ Ask the Server** lists every lock the server holds (`git lfs locks --verify`,
+  or Perforce's `ourLock` and `otherLock`), a page at a time, with **Unlock** for yours and
+  **Break Lock** for someone else's, which asks again before it takes the lock away (Git LFS
+  `--force`; Perforce needs an admin). The server is asked only when you press the button.
+
+Status, the server's locks and every lock, unlock and check-out run in the background, so the
+editor never waits for `git` or `p4`; a notice says what came of each. The tab keeps its own
+status of the whole asset folder, apart from the content browser's.
 
 - **Git with LFS:** files marked `lockable` (`git lfs track --lockable "*.png"`) take a lock
   through `git lfs lock`. Git LFS makes them read-only until then.
@@ -112,7 +130,7 @@ checkout_on_edit = true
 # p4 = "p4"
 ```
 
-The panel's **Check out on edit** box changes it for the session.
+The Source Control tab's **Check out on edit** box changes it for the session.
 
 Committing, submitting, diffs and history stay in your own tools; the editor shows status
 and takes locks.

@@ -423,6 +423,101 @@ pub struct Workspace {
     pub(crate) error: Option<String>,
     /// The content browser's last status, refreshed on a thread of its own.
     pub(crate) cache: StatusCache,
+    /// The Source Control tab's status of the whole asset folder, kept apart from the content
+    /// browser's so the two never take turns reading.
+    pub(crate) overview: StatusCache,
+    /// Everyone's locks as the server last said, read only when asked.
+    pub(crate) server_locks: ServerLocks,
+    /// A lock, unlock or check-out running on a worker thread.
+    pub(crate) task: Option<RunningTask>,
+}
+
+/// What a background source control task does to its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    Lock,
+    Unlock { force: bool },
+    CheckOut,
+}
+
+impl TaskKind {
+    /// The verb for a message: "Locked 3 files".
+    pub fn done(self) -> &'static str {
+        match self {
+            TaskKind::Lock => "Locked",
+            TaskKind::Unlock { .. } => "Unlocked",
+            TaskKind::CheckOut => "Checked out",
+        }
+    }
+}
+
+/// A finished background task: what it was, how many files, and what came of it (each
+/// file's line on success, the provider's refusal otherwise).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskOutcome {
+    pub kind: TaskKind,
+    pub files: usize,
+    pub result: Result<Vec<String>, String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RunningTask {
+    kind: TaskKind,
+    files: usize,
+    receive: std::sync::mpsc::Receiver<Result<Vec<String>, String>>,
+}
+
+/// Every lock the server holds under the asset folder, read on a worker thread.
+#[derive(Debug, Default)]
+pub struct ServerLocks {
+    pub locks: Vec<Lock>,
+    /// Why the last read failed.
+    pub error: Option<String>,
+    /// When the last read finished; `None` before the first.
+    pub read_at: Option<std::time::Instant>,
+    pending: Option<std::sync::mpsc::Receiver<Result<Vec<Lock>, String>>>,
+}
+
+impl ServerLocks {
+    /// Whether a read is on its way.
+    pub fn reading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn poll(&mut self, provider: &SourceControl, folders: &[PathBuf], refresh: bool) {
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(result) => {
+                    self.pending = None;
+                    self.read_at = Some(std::time::Instant::now());
+                    match result {
+                        Ok(mut locks) => {
+                            locks.sort_by(|a, b| a.path.cmp(&b.path));
+                            self.locks = locks;
+                            self.error = None;
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.pending = None,
+            }
+        }
+        if !refresh {
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        let provider = provider.clone();
+        let folders = folders.to_vec();
+        let started = std::thread::Builder::new()
+            .name("ackee-source-control-locks".into())
+            .spawn(move || {
+                let _ = send.send(provider.locks(&folders));
+            });
+        if started.is_ok() {
+            self.pending = Some(receive);
+        }
+    }
 }
 
 /// Status read on a worker thread, so the content browser never waits for `git status`.
@@ -438,6 +533,8 @@ pub struct StatusCache {
     read_at: Option<std::time::Instant>,
     folders: Vec<PathBuf>,
     pending: Option<std::sync::mpsc::Receiver<Result<Vec<FileStatus>, String>>>,
+    /// Whether a read has finished.
+    finished: bool,
     /// Why the last read failed.
     pub error: Option<String>,
 }
@@ -453,6 +550,7 @@ impl StatusCache {
             match pending.try_recv() {
                 Ok(result) => {
                     self.pending = None;
+                    self.finished = true;
                     match result {
                         Ok(files) => {
                             self.files = files
@@ -489,6 +587,21 @@ impl StatusCache {
         if started.is_ok() {
             self.pending = Some(receive);
         }
+    }
+
+    /// Whether a read is on its way.
+    pub fn reading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Whether any read has finished yet.
+    pub fn has_read(&self) -> bool {
+        self.finished
+    }
+
+    /// Makes the next poll read again.
+    fn stale(&mut self) {
+        self.read_at = None;
     }
 
     /// The status of one file, by absolute path; `None` when unchanged or not read yet.
@@ -562,6 +675,9 @@ impl crate::Editor {
         self.source_control.checkout_on_edit = Some(checkout_on_edit);
         self.source_control.error = None;
         self.source_control.cache = StatusCache::default();
+        self.source_control.overview = StatusCache::default();
+        self.source_control.server_locks = ServerLocks::default();
+        self.source_control.task = None;
     }
 
     /// Whether the editor checks files out before it writes them: what
@@ -585,6 +701,105 @@ impl crate::Editor {
             self.source_control.cache.poll(&provider, folders, force);
         }
         &self.source_control.cache
+    }
+
+    /// The Source Control tab's status of the whole asset folder, read on a worker thread as
+    /// [`Self::source_status`] reads a folder's, but kept apart from the content browser's.
+    pub fn source_overview(&mut self, force: bool) -> &StatusCache {
+        if let Some(provider) = self.source_control().cloned() {
+            let root = vec![self.asset_root().to_path_buf()];
+            self.source_control.overview.poll(&provider, &root, force);
+        }
+        &self.source_control.overview
+    }
+
+    /// Everyone's locks under the asset folder as the server last said; `refresh` asks it
+    /// again on a worker thread (the server is never asked unless something asks).
+    pub fn server_locks(&mut self, refresh: bool) -> &ServerLocks {
+        if let Some(provider) = self.source_control().cloned() {
+            let root = vec![self.asset_root().to_path_buf()];
+            self.source_control
+                .server_locks
+                .poll(&provider, &root, refresh);
+        }
+        &self.source_control.server_locks
+    }
+
+    /// Makes the content browser's and the Source Control tab's status read again, after
+    /// something changed what source control says (a lock, an unlock, a check-out).
+    pub fn refresh_source_status(&mut self) {
+        self.source_control.cache.stale();
+        self.source_control.overview.stale();
+    }
+
+    /// Starts locking, unlocking or checking out `paths` on a worker thread, so the editor
+    /// does not wait for the server. One task runs at a time; [`Self::poll_source_task`]
+    /// hands back what came of it.
+    pub fn start_source_task(&mut self, kind: TaskKind, paths: Vec<PathBuf>) -> Result<(), String> {
+        if self.source_control.task.is_some() {
+            return Err("a source control task is still running".into());
+        }
+        if paths.is_empty() {
+            return Err("no files are selected".into());
+        }
+        let Some(provider) = self.source_control().cloned() else {
+            return Err("the project is under neither Git nor Perforce".into());
+        };
+        let files = paths.len();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("ackee-source-control-task".into())
+            .spawn(move || {
+                let names = || {
+                    paths
+                        .iter()
+                        .map(|path| provider.relative(path).unwrap_or_default())
+                        .collect::<Vec<_>>()
+                };
+                let result = match kind {
+                    TaskKind::Lock => provider
+                        .lock(&paths)
+                        .map(|locks| locks.into_iter().map(|lock| lock.path).collect()),
+                    TaskKind::Unlock { force } => provider.unlock(&paths, force).map(|()| names()),
+                    TaskKind::CheckOut => provider.check_out(&paths),
+                };
+                let _ = send.send(result);
+            })
+            .map_err(|error| format!("cannot start a thread: {error}"))?;
+        self.source_control.task = Some(RunningTask {
+            kind,
+            files,
+            receive,
+        });
+        Ok(())
+    }
+
+    /// Whether a lock, unlock or check-out is running.
+    pub fn source_task_running(&self) -> bool {
+        self.source_control.task.is_some()
+    }
+
+    /// What the running task came to, once it has finished; the status and the server's
+    /// locks are read again then.
+    pub fn poll_source_task(&mut self) -> Option<TaskOutcome> {
+        let task = self.source_control.task.as_ref()?;
+        let result = match task.receive.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the source control task stopped without an answer".into())
+            }
+        };
+        let task = self.source_control.task.take()?;
+        self.refresh_source_status();
+        if self.source_control.server_locks.read_at.is_some() {
+            self.server_locks(true);
+        }
+        Some(TaskOutcome {
+            kind: task.kind,
+            files: task.files,
+            result,
+        })
     }
 
     /// Checks a file out before the editor writes it, when the project asks for that. A

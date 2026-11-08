@@ -128,7 +128,12 @@ pub fn tab_topic(tab: Tab) -> Option<Topic> {
             "editor.md",
             "the-asset-library",
         ),
-        Tab::Pipeline => topic("Source control and batch actions", "pipeline.md", ""),
+        Tab::Pipeline => topic("Batch actions and scripts", "pipeline.md", ""),
+        Tab::SourceControl => topic(
+            "Status, locks and check-outs",
+            "pipeline.md",
+            "source-control",
+        ),
         Tab::Animation => topic(
             "Clips, retargeting, motion matching and keying",
             "animators-desk.md",

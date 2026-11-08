@@ -492,6 +492,209 @@ fn the_editor_locks_a_lockable_file_before_it_writes_it() {
     assert_eq!(calls(&tools).len(), count);
 }
 
+/// Waits up to 30 s for `ready` to say yes, polling every 20 ms.
+fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "{what} never happened"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_extension_locks_unlocks_lists_locks_and_pages_the_status() {
+    use ackee_editor_core::extension_actions::run_action;
+    use serde_json::json;
+
+    let (repo, tools) = project_in_repository("extension-locks");
+    std::fs::write(
+        tools.join("git-locks--verify.out"),
+        r#"{"ours":[{"id":"9","path":"assets/level.ron","owner":{"name":"Ada"}}],"theirs":[{"id":"7","path":"assets/textures/moss.png","owner":{"name":"Bo"}}]}"#,
+    )
+    .unwrap();
+    let mut editor = open(&repo);
+    let mut group = None;
+    let run = |editor: &mut Editor, action: &str, args: serde_json::Value| {
+        let answer = run_action(editor, &mut None, action, &args);
+        assert!(answer.get("error").is_none(), "{action}: {answer}");
+        answer
+    };
+
+    // Everyone's locks, from the server, with paths as the extension names files.
+    let locks = run(&mut editor, "vcs.locks", json!({}));
+    assert_eq!(
+        locks["locks"],
+        json!([
+            { "path": "level.ron", "owner": "Ada", "mine": true, "id": "9" },
+            { "path": "textures/moss.png", "owner": "Bo", "mine": false, "id": "7" },
+        ]),
+        "{locks}"
+    );
+    let locked = run(&mut editor, "vcs.lock", json!({ "paths": ["level.ron"] }));
+    assert_eq!(locked["locks"][0]["path"], "level.ron", "{locked}");
+    assert_eq!(locked["locks"][0]["mine"], true, "{locked}");
+    let unlocked = run(
+        &mut editor,
+        "vcs.unlock",
+        json!({ "paths": ["textures/moss.png"], "force": true }),
+    );
+    assert_eq!(unlocked["unlocked"], json!(["textures/moss.png"]));
+    let calls = calls(&tools);
+    assert!(
+        calls.contains(&"lfs lock --json assets/level.ron".to_owned()),
+        "{calls:#?}"
+    );
+    assert!(
+        calls.contains(&"lfs unlock --json --force assets/textures/moss.png".to_owned()),
+        "{calls:#?}"
+    );
+
+    // Locking and unlocking name their files, and stay inside the asset folder.
+    for action in ["vcs.lock", "vcs.unlock"] {
+        let refused = run_action(&mut editor, &mut group, action, &json!({}));
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("name the files")),
+            "{refused}"
+        );
+        let refused = run_action(
+            &mut editor,
+            &mut group,
+            action,
+            &json!({ "paths": ["../ackee.toml"] }),
+        );
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("goes up a directory")),
+            "{refused}"
+        );
+    }
+
+    // The status a page at a time: lockable files are listed unchanged, so there are several.
+    let whole = run(&mut editor, "vcs.status", json!({}));
+    let total = whole["total"].as_u64().unwrap() as usize;
+    assert!(total >= 3, "{whole}");
+    assert!(whole.get("nextOffset").is_none(), "{whole}");
+    let mut seen = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = run(
+            &mut editor,
+            "vcs.status",
+            json!({ "offset": offset, "limit": 2 }),
+        );
+        assert_eq!(page["total"], total);
+        let files = page["files"].as_array().unwrap();
+        assert!(files.len() <= 2, "{page}");
+        seen.extend(files.iter().map(|file| file["path"].clone()));
+        match page.get("nextOffset") {
+            Some(next) => offset = next.as_u64().unwrap() as usize,
+            None => break,
+        }
+    }
+    let every: Vec<serde_json::Value> = whole["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].clone())
+        .collect();
+    assert_eq!(
+        seen, every,
+        "the pages together are the whole list, in order"
+    );
+    let past = run(&mut editor, "vcs.status", json!({ "offset": 1000 }));
+    assert_eq!(past["files"], json!([]));
+    let refused = run_action(
+        &mut editor,
+        &mut group,
+        "vcs.status",
+        &json!({ "limit": 0 }),
+    );
+    assert!(refused.get("error").is_some(), "{refused}");
+}
+
+#[test]
+fn a_lock_runs_on_a_worker_thread_and_the_tabs_status_reads_again() {
+    use ackee_editor_core::source_control::TaskKind;
+
+    let (repo, tools) = project_in_repository("worker-lock");
+    std::fs::write(
+        tools.join("git-locks--verify.out"),
+        r#"{"ours":[],"theirs":[{"id":"7","path":"assets/textures/moss.png","owner":{"name":"Bo"}}]}"#,
+    )
+    .unwrap();
+    let mut editor = open(&repo);
+
+    // The tab's status is the whole asset folder, apart from the content browser's.
+    wait_for("the tab's status", || {
+        editor.source_overview(false).has_read()
+    });
+    let overview = editor.source_overview(false);
+    assert!(overview.error.is_none(), "{:?}", overview.error);
+    assert!(
+        overview.files.contains_key("assets/textures/rock.png"),
+        "{:?}",
+        overview.files.keys()
+    );
+    // The server is asked only when something asks.
+    assert!(editor.server_locks(false).read_at.is_none());
+    assert!(!calls(&tools).iter().any(|call| call.contains("--verify")));
+    editor.server_locks(true);
+    wait_for("the server's locks", || {
+        editor.server_locks(false).read_at.is_some()
+    });
+    let locks = editor.server_locks(false);
+    assert_eq!(locks.locks.len(), 1);
+    assert_eq!(locks.locks[0].owner, "Bo");
+
+    // A lock goes to a thread; a second task waits for the first.
+    editor
+        .start_source_task(TaskKind::Lock, vec![repo.join("assets/level.ron")])
+        .unwrap();
+    assert!(editor.source_task_running());
+    let busy = editor
+        .start_source_task(TaskKind::CheckOut, vec![repo.join("assets/level.ron")])
+        .expect_err("one task at a time");
+    assert!(busy.contains("still running"), "{busy}");
+    let mut outcome = None;
+    wait_for("the lock", || {
+        outcome = editor.poll_source_task();
+        outcome.is_some()
+    });
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.kind, TaskKind::Lock);
+    assert_eq!(outcome.files, 1);
+    assert_eq!(outcome.result, Ok(vec!["assets/level.ron".to_owned()]));
+    assert!(!editor.source_task_running());
+    assert!(
+        calls(&tools).contains(&"lfs lock --json assets/level.ron".to_owned()),
+        "{:#?}",
+        calls(&tools)
+    );
+
+    // A refusal comes back as the task's result, not a panic or a hang.
+    std::fs::write(tools.join("git-lock--json.fail"), "Lock exists: held by Bo").unwrap();
+    editor
+        .start_source_task(TaskKind::Lock, vec![repo.join("assets/textures/moss.png")])
+        .unwrap();
+    let mut outcome = None;
+    wait_for("the refused lock", || {
+        outcome = editor.poll_source_task();
+        outcome.is_some()
+    });
+    let error = outcome.unwrap().result.expect_err("Bo holds it");
+    assert!(error.contains("held by Bo"), "{error}");
+    let none = editor
+        .start_source_task(TaskKind::Lock, Vec::new())
+        .expect_err("no files");
+    assert!(none.contains("no files"), "{none}");
+}
+
 #[test]
 fn the_content_browsers_status_is_read_on_a_thread_and_found_by_path() {
     let (repo, _tools) = project_in_repository("browser");

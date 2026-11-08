@@ -48,6 +48,7 @@ mod profiler;
 mod sequencer;
 mod settings;
 mod sky;
+mod source_control;
 mod terrain;
 pub mod theme;
 mod thumbnails;

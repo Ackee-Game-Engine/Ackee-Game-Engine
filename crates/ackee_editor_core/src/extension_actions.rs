@@ -7,9 +7,13 @@
 //!   (`find`, `replace`, `case`, `prefix`, `suffix`, `number_from`, `number_digits`,
 //!   `number_separator`; `max_size`, `scale`, `downlevel`). The result is `{dryRun, changes,
 //!   failed, skipped, undo}`.
-//! - `vcs.status` (`paths`, the asset root when left out) gives `{provider, root,
-//!   checkoutOnEdit, files: [{path, state, lockable, lock}]}`; `vcs.checkout` (`paths`) gives
-//!   `{done}` ([`crate::source_control`]).
+//! - `vcs.status` (`paths`, the asset root when left out; `offset` and `limit`, 200 a page
+//!   when left out and at most 2000) gives `{provider, root, checkoutOnEdit, files: [{path,
+//!   state, lockable, lock}], total, nextOffset}`, `nextOffset` only when more files follow;
+//!   `vcs.locks` (`paths`, the asset root when left out) asks the server and gives `{locks:
+//!   [{path, owner, mine, id}]}`; `vcs.lock` (`paths`) gives the locks taken as `{locks}`;
+//!   `vcs.unlock` (`paths`, `force` to break someone else's) gives `{unlocked}`;
+//!   `vcs.checkout` (`paths`) gives `{done}` ([`crate::source_control`]).
 //! - `history.begin_group` gives `{open: true}`; `history.end_group` (`label`) gives `{steps,
 //!   undo}`. One group is open at a time, for every extension in the editor.
 //!
@@ -23,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::editor::Editor;
 use crate::pipeline::{BatchOutcome, Case, Numbering, RenameRule, ResizeRule, Selection};
+use crate::source_control::{Lock, SourceControl};
 
 /// The actions [`run_action`] knows, in the order the table's documentation lists them.
 pub const ACTIONS: &[&str] = &[
@@ -30,6 +35,9 @@ pub const ACTIONS: &[&str] = &[
     "batch.resize",
     "batch.reimport",
     "vcs.status",
+    "vcs.locks",
+    "vcs.lock",
+    "vcs.unlock",
     "vcs.checkout",
     "history.begin_group",
     "history.end_group",
@@ -53,6 +61,9 @@ pub fn run_action(
         "batch.resize" => resize(editor, args),
         "batch.reimport" => reimport(editor, args),
         "vcs.status" => vcs_status(editor, args),
+        "vcs.locks" => vcs_locks(editor, args),
+        "vcs.lock" => vcs_lock(editor, args),
+        "vcs.unlock" => vcs_unlock(editor, args),
         "vcs.checkout" => vcs_checkout(editor, args),
         "history.begin_group" => match group {
             Some(_) => Err("an undo group is already open; `history.end_group` it first".into()),
@@ -247,7 +258,7 @@ fn reimport(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 }
 
 /// The project's source control, or why there is none.
-fn provider(editor: &mut Editor) -> Result<crate::source_control::SourceControl, String> {
+fn provider(editor: &mut Editor) -> Result<SourceControl, String> {
     if let Some(provider) = editor.source_control() {
         return Ok(provider.clone());
     }
@@ -267,23 +278,44 @@ fn vcs_paths(editor: &Editor, args: &Value) -> Result<Vec<PathBuf>, String> {
         .collect()
 }
 
+/// How many files a `vcs.status` page holds when the call does not say, and the most it can
+/// ask for: the MCP tool's numbers.
+pub const STATUS_PAGE: usize = 200;
+pub const STATUS_PAGE_MAX: usize = 2000;
+
+/// A workspace path as the extension names files: relative to the asset root when inside it.
+fn client_path(root: &Path, provider: &SourceControl, path: &str) -> String {
+    let full = provider.root().join(path);
+    crate::source_control::relative(root, &full).unwrap_or_else(|| path.to_owned())
+}
+
+fn lock_json(root: &Path, provider: &SourceControl, lock: &Lock) -> Value {
+    json!({
+        "path": client_path(root, provider, &lock.path),
+        "owner": lock.owner,
+        "mine": lock.mine,
+        "id": lock.id,
+    })
+}
+
 fn vcs_status(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let mut paths = vcs_paths(editor, args)?;
+    let offset = integer(args, "offset", 0, i64::MAX)?.unwrap_or(0) as usize;
+    let limit =
+        integer(args, "limit", 1, STATUS_PAGE_MAX as i64)?.map_or(STATUS_PAGE, |n| n as usize);
     let provider = provider(editor)?;
     let root = editor.asset_root().to_path_buf();
     if paths.is_empty() {
         paths.push(root.clone());
     }
-    let client = |path: &str| {
-        let full = provider.root().join(path);
-        crate::source_control::relative(&root, &full).unwrap_or_else(|| path.to_owned())
-    };
-    let files: Vec<Value> = provider
-        .status(&paths)?
+    let all = provider.status(&paths)?;
+    let start = offset.min(all.len());
+    let end = (start + limit).min(all.len());
+    let files: Vec<Value> = all[start..end]
         .iter()
         .map(|status| {
             json!({
-                "path": client(&status.path),
+                "path": client_path(&root, &provider, &status.path),
                 "state": status.state.name(),
                 "lockable": status.lockable,
                 "lock": status.lock.as_ref().map(|lock| json!({
@@ -293,21 +325,72 @@ fn vcs_status(editor: &mut Editor, args: &Value) -> Result<Value, String> {
             })
         })
         .collect();
-    Ok(json!({
+    let mut answer = json!({
         "provider": provider.kind().name(),
         "root": provider.root().display().to_string(),
         "checkoutOnEdit": editor.checkout_on_edit(),
         "files": files,
-    }))
+        "total": all.len(),
+    });
+    if end < all.len() {
+        answer["nextOffset"] = json!(end);
+    }
+    Ok(answer)
 }
 
-fn vcs_checkout(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+fn vcs_locks(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let mut paths = vcs_paths(editor, args)?;
+    let provider = provider(editor)?;
+    let root = editor.asset_root().to_path_buf();
+    if paths.is_empty() {
+        paths.push(root.clone());
+    }
+    let locks: Vec<Value> = provider
+        .locks(&paths)?
+        .iter()
+        .map(|lock| lock_json(&root, &provider, lock))
+        .collect();
+    Ok(json!({ "locks": locks }))
+}
+
+/// The files a call that changes the server must name.
+fn named_files(editor: &Editor, args: &Value) -> Result<Vec<PathBuf>, String> {
     let paths = vcs_paths(editor, args)?;
     if paths.is_empty() {
         return Err("name the files: `paths`".into());
     }
+    Ok(paths)
+}
+
+fn vcs_lock(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let paths = named_files(editor, args)?;
+    let provider = provider(editor)?;
+    let root = editor.asset_root().to_path_buf();
+    let locks: Vec<Value> = provider
+        .lock(&paths)?
+        .iter()
+        .map(|lock| lock_json(&root, &provider, lock))
+        .collect();
+    editor.refresh_source_status();
+    Ok(json!({ "locks": locks }))
+}
+
+fn vcs_unlock(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let paths = named_files(editor, args)?;
+    let force = flag(args, "force")?;
+    let provider = provider(editor)?;
+    provider.unlock(&paths, force)?;
+    let root = editor.asset_root().to_path_buf();
+    let names: Vec<String> = paths.iter().map(|path| asset_name(&root, path)).collect();
+    editor.refresh_source_status();
+    Ok(json!({ "unlocked": names }))
+}
+
+fn vcs_checkout(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    let paths = named_files(editor, args)?;
     let provider = provider(editor)?;
     let done = provider.check_out(&paths)?;
+    editor.refresh_source_status();
     Ok(json!({ "done": done }))
 }
 

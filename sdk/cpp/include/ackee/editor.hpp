@@ -164,7 +164,8 @@ public:
 
     /// Runs one of the editor's actions (Phase 84c) with the MCP tool of the same name's
     /// arguments as a JSON object: `batch.rename`, `batch.resize`, `batch.reimport`,
-    /// `vcs.status`, `vcs.checkout`, `history.begin_group`, `history.end_group`. The JSON result
+    /// `vcs.status`, `vcs.locks`, `vcs.lock`, `vcs.unlock`, `vcs.checkout`,
+    /// `history.begin_group`, `history.end_group`. The JSON result
     /// as the tool gives it, or `{"error": why}` (also when the editor is older than the call).
     std::string run_action(std::string_view action, std::string_view args_json = "{}") {
         const AckeeEditorApi& api = detail::api();

@@ -59,8 +59,11 @@ pub enum Tab {
     Problems,
     /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
     Library,
-    /// Source control and batch actions (Phase 84).
+    /// Batch actions, scripts and a source control summary (Phase 84).
     Pipeline,
+    /// Every file Git or Perforce names under the asset folder, a page at a time, with locks,
+    /// check-outs and the team's locks (Phase 84b).
+    SourceControl,
     /// The Animator's Desk (Phase 80): clips, retargeting, motion matching, keying and the
     /// animation debugger.
     Animation,
@@ -91,7 +94,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -118,6 +121,7 @@ impl Tab {
         Self::FindInGraphs,
         Self::LevelDesign,
         Self::Pipeline,
+        Self::SourceControl,
         Self::Animation,
         Self::UiDesigner,
         Self::Procedural,
@@ -152,6 +156,7 @@ impl Tab {
             Self::Problems => "Problems",
             Self::Library => "Library",
             Self::Pipeline => "Pipeline",
+            Self::SourceControl => "Source Control",
             Self::Animation => "Animation",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
@@ -1282,6 +1287,7 @@ impl EditorApp {
             ackee_engine::core::log::info!("{line}");
         }
         crate::library::finish_download(&mut self.editor, &mut self.ui);
+        crate::source_control::finish_task(&mut self.editor, &mut self.ui);
         self.autosave();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
@@ -3550,6 +3556,7 @@ impl TabViewer for Panels<'_> {
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
             Tab::Library => crate::library::show(ui, self.editor, self.ui),
             Tab::Pipeline => crate::pipeline::show(ui, self.editor, self.ui),
+            Tab::SourceControl => crate::source_control::show(ui, self.editor, self.ui),
             Tab::World => crate::world_panel::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
@@ -3630,6 +3637,7 @@ impl TabViewer for Panels<'_> {
             | Tab::Preview
             | Tab::Library
             | Tab::FindInGraphs
+            | Tab::SourceControl
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

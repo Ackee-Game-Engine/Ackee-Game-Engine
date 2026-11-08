@@ -72,7 +72,9 @@ ackee_editor_api::editor_extension! {
   so an extension's edits undo with the editor's.
 - `run_action` runs one of the pipeline's actions with the MCP tool's JSON arguments and gives
   its JSON answer: `batch.rename`, `batch.resize` and `batch.reimport` (Phase 84c's batch
-  actions, each with a dry run), `vcs.status` and `vcs.checkout`, and `history.begin_group` and
+  actions, each with a dry run), source control's `vcs.status` (a page at a time with
+  `offset` and `limit`), `vcs.locks`, `vcs.lock`, `vcs.unlock` and `vcs.checkout`, and
+  `history.begin_group` and
   `history.end_group`, which make every edit between them one undo step:
 
   ```rust

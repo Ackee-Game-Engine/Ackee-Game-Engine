@@ -44,7 +44,7 @@ fn error(result: &Value) -> &str {
 fn an_extensions_actions_answer_as_the_mcp_tools_do() {
     let (dir, mut editor) = editor("answers");
     let mut group = None;
-    assert_eq!(ACTIONS.len(), 7);
+    assert_eq!(ACTIONS.len(), 10);
 
     // Refusals: an action there is not, arguments that are not an object, a path that leaves
     // the asset root, assets not named.
@@ -101,6 +101,18 @@ fn an_extensions_actions_answer_as_the_mcp_tools_do() {
         error(&refused).contains("neither Git nor Perforce"),
         "{refused}"
     );
+    for action in ["vcs.locks", "vcs.lock", "vcs.unlock"] {
+        let refused = run_action(
+            &mut editor,
+            &mut group,
+            action,
+            &json!({ "paths": ["level.ron"] }),
+        );
+        assert!(
+            error(&refused).contains("neither Git nor Perforce"),
+            "{action}: {refused}"
+        );
+    }
     let refused = run_action(&mut editor, &mut group, "vcs.checkout", &json!({}));
     assert!(error(&refused).contains("name the files"), "{refused}");
 

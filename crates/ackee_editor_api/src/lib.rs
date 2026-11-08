@@ -118,7 +118,8 @@ pub struct AckeeEditorApi {
     // ----- Phase 84c: the table's `size` grew; null in an older editor's. -----
     /// Runs one of the editor's actions with the MCP tool of the same name's arguments, as a
     /// JSON object (null or empty for none): `batch.rename`, `batch.resize`, `batch.reimport`,
-    /// `vcs.status`, `vcs.checkout`, `history.begin_group` or `history.end_group`. Writes the
+    /// `vcs.status`, `vcs.locks`, `vcs.lock`, `vcs.unlock`, `vcs.checkout`,
+    /// `history.begin_group` or `history.end_group`. Writes the
     /// JSON result, or `{"error": why}`, into `out` (terminated) and returns its length; when
     /// `out_len` is too small, writes nothing and returns minus the size needed, terminator
     /// included, and a call with a null `action` then writes that result again without running
@@ -341,7 +342,8 @@ impl Host {
 
     /// Runs one of the editor's actions (Phase 84c) with the MCP tool of the same name's
     /// arguments: `batch.rename`, `batch.resize`, `batch.reimport`, `vcs.status`,
-    /// `vcs.checkout`, `history.begin_group`, `history.end_group`. The result as the tool gives
+    /// `vcs.locks`, `vcs.lock`, `vcs.unlock`, `vcs.checkout`, `history.begin_group`,
+    /// `history.end_group`. The result as the tool gives
     /// it, or why it was refused (also when the editor is older than the call).
     pub fn run_action(
         &mut self,

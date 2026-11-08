@@ -31,9 +31,20 @@ struct Running {
     /// Whether the pads were reaching the game last frame, so that they let go of it when
     /// they stop.
     pads_live: bool,
+    /// How long the start took, logged when the first frame is presented (68e).
+    startup: Option<Startup>,
+}
+
+/// The start's milestones, from `run_with_launch` being called.
+struct Startup {
+    launched: Instant,
+    renderer_ms: f64,
+    project_ms: f64,
 }
 
 struct Shell {
+    /// When `run_with_launch` was called, for the start-up line.
+    launched: Instant,
     options: Option<EditorOptions>,
     frame_limit: Option<u64>,
     frames: u64,
@@ -91,6 +102,7 @@ pub fn run_with_launch(
         .build()
         .map_err(|e| e.to_string())?;
     let mut shell = Shell {
+        launched: Instant::now(),
         proxy: event_loop.create_proxy(),
         options: Some(options),
         frame_limit,
@@ -153,8 +165,10 @@ impl Shell {
         // The editor shows every texture whole, whatever a game's budget says (Phase 28i).
         renderer.set_texture_streaming_allowed(false);
         ackee_engine::render::insert_renderer(&mut world, renderer);
+        let renderer_ms = self.launched.elapsed().as_secs_f64() * 1000.0;
         let options = self.options.take().expect("started once");
         let editor = Editor::new(world, options)?;
+        let project_ms = self.launched.elapsed().as_secs_f64() * 1000.0;
 
         let context = egui::Context::default();
         crate::style(&context);
@@ -196,6 +210,11 @@ impl Shell {
             title: String::new(),
             pads: ackee_engine::platform::GamepadBackend::new(),
             pads_live: false,
+            startup: Some(Startup {
+                launched: self.launched,
+                renderer_ms,
+                project_ms,
+            }),
         })
     }
 }
@@ -368,6 +387,16 @@ impl Running {
                 [self.config.width, self.config.height],
             );
             self.painter.queue().present(frame);
+        }
+        // The start, as docs/perf.md's "The editor's start" reads it: the window and
+        // renderer, then the project and its scene, then this first presented frame.
+        if let Some(startup) = self.startup.take() {
+            ackee_engine::core::log::info!(
+                renderer_ms = startup.renderer_ms.round() as u64,
+                project_ms = startup.project_ms.round() as u64,
+                first_frame_ms = startup.launched.elapsed().as_millis() as u64,
+                "editor start-up: first frame presented"
+            );
         }
         self.app.editor.end_frame();
         drop(frame_scope);

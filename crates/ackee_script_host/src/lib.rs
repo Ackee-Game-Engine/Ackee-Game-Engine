@@ -3453,12 +3453,16 @@ impl ScriptHost {
         ready
             .into_iter()
             .map(|index| {
+                let started = Instant::now();
                 let result = self.reload_module(world, ModuleId(index));
                 match &result {
                     Ok(report) => ackee_core::log::info!(
                         module = %report.module,
                         instances = report.instances_migrated,
                         properties = report.properties_restored,
+                        // Loading the new copy and moving the state over, which
+                        // docs/perf.md's hot reload row reads.
+                        reload_us = started.elapsed().as_micros() as u64,
                         "hot reloaded gameplay module"
                     ),
                     Err(error) => ackee_core::log::error!(%error, "hot reload failed; keeping the previous version"),

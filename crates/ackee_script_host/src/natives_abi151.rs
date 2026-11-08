@@ -7,8 +7,6 @@
 //! therefore gets exactly what a module's call gets, the decoding of the module's pointers
 //! aside, and the nodes add no `unsafe`.
 
-#![allow(dead_code, unused_imports)]
-
 use std::ffi::c_void;
 
 use ackee_ecs::World;
@@ -18,8 +16,7 @@ use ackee_script_api::*;
 use crate::api::HostState;
 use crate::natives::{Native, results};
 use crate::natives_api::{
-    Answer, IMPURE, PURE, boolean, color, entity, int, number, out_quat, out_v2, out_v3, quat,
-    rect, unsigned, v2, v3, wide,
+    IMPURE, PURE, boolean, color, entity, int, number, out_v3, quat, rect, unsigned, v3, wide,
 };
 use crate::natives_context::{context, float, target, text, vec};
 

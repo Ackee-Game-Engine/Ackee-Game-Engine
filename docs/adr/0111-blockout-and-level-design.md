@@ -104,7 +104,11 @@ stretched to fit, and the mapping of axes is right-handed so the mesh is never t
 out. A test holds the bend to a million-step walk of the curve within a millimetre. Instances
 are spaced along it with seeded jitter. The editor bakes both, so a game sees a static mesh and
 child entities. A script that wants to follow a spline at run time needs a call that ABI 1.51
-does not have yet (recorded under "blockout (p78)" in the 1.51 needs).
+does not have yet (recorded under "blockout (p78)" in the 1.51 needs). *(2026-11-07: ABI 1.51
+has it, [ADR 0125](0125-abi-1-51.md). `ackee_engine::splines` keeps the section at run time as a `SplinePath`,
+the curve carried through the entity's transform into world metres, and `spline_sample`,
+`spline_length` and `spline_nearest` answer from it; the editor builds the same curve through the
+function that moved there.)*
 
 ### Vertex paint is a copy of the model with `COLOR_0`
 

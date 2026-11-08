@@ -33,7 +33,8 @@ following the documented order, and the parity row requires the three to report 
 
 Events come from the engine (`send_event`), from a bound blackboard key (set by any gameplay
 language, consumed by the machine) and from a bound input action. The key binding is how C++,
-Rust and component graphs raise a machine's events before ABI 1.51 carries `send_event`.
+Rust and component graphs raise a machine's events before ABI 1.51 carries `send_event`
+(since 2026-11-07 they also call `state_machine_send`).
 
 Rejected: compiling a machine into a component graph's event graph. The state, the schedule and
 the reasons would be graph variables and branches, unreadable to the debugger, and nothing about
@@ -115,6 +116,9 @@ by `tree_layout`, with the running branch lit.
   `rules_player`, `rules_score`, `rules_killed`, `rules_phase`, `pawn_possess`, `pawn_of`,
   `persist_set`, `persist_get`), records (`record_save`, `record_load` over a schema), and
   `ACKEE_SENSE_TEAM` and `ACKEE_SENSE_TOUCH` (until then the call reports a team sighting as
-  sight and a touch as damage). The report of Phase 87 lists the signatures.
+  sight and a touch as damage). The report of Phase 87 lists the signatures. *(2026-11-07: all
+  added in ABI 1.51, [ADR 0125](0125-abi-1-51.md), with text kept out of the structs: a cue's
+  names, a player's name and team, a persisted text and a record's fields go beside them. A
+  module built before 1.51 is still told sight or damage for a team sighting or a touch.)*
 - A state graph keeps no variables: its state is the blackboard, globals and components, as a
   behaviour tree's is.

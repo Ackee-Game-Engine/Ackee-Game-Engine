@@ -56,6 +56,13 @@ from the assets (a module embeds its layout's text until then: `include_str!` in
 `ackee_embed_text` in C++), reloading it when the designer saves, and layouts in graphs, which
 cannot hold an SDK object: those are in the ABI 1.51 list.
 
+*ABI 1.51 (2026-11-07, [ADR 0125](0125-abi-1-51.md)).* `asset_read_text` and `asset_generation` read a layout
+from the assets and count its changes, behind both SDKs' `Ui::load` and `reload_if_changed`.
+Graphs reach layouts the engine holds through plain `AckeeApi` entries (`ui_layout_*`,
+`ui_screen*`) rather than the sketched extension table, and the engine lays them out and draws
+them with the Rust SDK's own `ackee::layout` and widget kit, which now draw on a `Canvas` trait
+the host implements. The ABI stays immediate: a layout is still evaluated into the kit's draws.
+
 ### 82b: the designer previews with the engine's copy
 
 The editor's UI Designer tab opens a layout under the asset directory or makes one from a
@@ -113,6 +120,7 @@ are follow-up work in its own repository.
 - The layout code is in three places. The parity tests compare all three to the bit, as the
   easing curves, the maths and the strings already are.
 - A layout reaches a module as embedded text until ABI 1.51 reads assets; until then a change in
-  the designer needs the module rebuilt.
+  the designer needs the module rebuilt. *(2026-11-07: ABI 1.51 reads assets, so a module that
+  loads its layout with `Ui::load` takes a change at run time; embedded text still works.)*
 - The kit's widgets draw in the kit's colours, not faded by a node's opacity; text, rectangles
   and images fade.

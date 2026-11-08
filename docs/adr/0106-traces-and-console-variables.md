@@ -187,4 +187,8 @@ roadmap's *Before a public release*).
   (`r.render_tier`, `r.ray_tracing`, `r.dlss`, `core.threads`) is shipping; the ones that fake
   or inject (`platform.fake_dlc`, `r.backend_fail`, `r.shader_dir`) are development.
 - Gameplay cvars and console commands from modules need the ABI (listed in the Phase 85 notes);
-  until then modules cannot register their own.
+  until then modules cannot register their own. *(2026-11-07: added in ABI 1.51, [ADR 0125](0125-abi-1-51.md):
+  `cvar_register` and the getters put a module's variables in the one registry, and
+  `console_command_register`, `console_command_next` and `console_print` its commands in the
+  drop-down. The session's welcome now says whether the host allows cheats, so a client runs
+  them where its host does.)*

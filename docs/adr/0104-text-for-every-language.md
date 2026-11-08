@@ -76,7 +76,10 @@ no calls): the IME's composition and its candidate window's place, the system cl
 End and Delete, styled text and switching language. The engine side of each is built: the
 window's `Ime::Preedit` becomes `Input::composition`, recorded and replayed (recording format
 6); `TextCapture` carries the candidate window's place and the runner applies it;
-`strings::set_locale` switches a running game.
+`strings::set_locale` switches a running game. *(2026-11-07: added in ABI 1.51, [ADR 0125](0125-abi-1-51.md):
+`input_composition`, `input_ime_area`, `clipboard_get`, `clipboard_set`, `ui_text_styled` and
+`locale_set`, and the keys `ACKEE_KEY_HOME`, `_END` and `_DELETE`; the system clipboard is
+`ackee_platform::Clipboard` through `arboard`. What a paste reads from it is not recorded.)*
 
 ### Formatting is ICU4X, through the templates the tables already have
 

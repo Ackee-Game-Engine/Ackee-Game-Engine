@@ -106,4 +106,6 @@ spot painted twice adds nothing; a stroke is one undo step (`Edit::File`). A
   `render_extras` tests that failed on the integration branch.
 - Open: the 6 GB-card run of the 4 × 4 km sample; the Veilwood (Fogbound's, in its own
   repository) measured with HLOD; more than `MAX_SENT_SCENES` (64) cells in networked play;
-  the ABI 1.51 calls listed under "far field (p77)".
+  the ABI 1.51 calls listed under "far field (p77)" *(added 2026-11-07, [ADR 0125](0125-abi-1-51.md):
+  `data_layer_set`, switched at the end of the frame, `data_layer_get`, `grid_cell_state`,
+  `grid_ready_at` and `grid_hold_clock`)*.

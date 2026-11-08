@@ -39,10 +39,32 @@
     reason = "the Rust side of the C ABI a module exports and calls"
 )]
 
+/// Calls the host's [`AckeeApi`](ackee_script_api::AckeeApi) entry `$call` with the
+/// context's host pointer before `$arg`s: how every ABI 1.51 method reaches the engine, so the
+/// SDK's 1.51 calls add no `unsafe` block of their own (ADR 0125).
+///
+/// The caller has checked the host's `abi_minor`, so the entry is there. Every argument is a
+/// plain value, null, or a pointer made from a live reference or slice beside the length passed
+/// with it (`text.as_ptr().cast(), text.len()`): the host then reads and writes only memory the
+/// module holds for the call, as the ABI's contract for each entry says.
+macro_rules! host_call {
+    ($ctx:expr, $call:ident $(, $arg:expr)* $(,)?) => {{
+        let (call, host) = {
+            let ctx: &$crate::Context<'_> = &$ctx;
+            (ctx.api().$call, ctx.raw.host)
+        };
+        // SAFETY: the host's entry, called with the host pointer the engine passed to this
+        // callback and arguments that are plain values or the module's own live memory (above).
+        unsafe { call(host $(, $arg)*) }
+    }};
+}
+
 mod action;
 mod agents;
+mod animators;
 mod audio;
 mod characters;
+mod cinematics;
 mod connection;
 mod context;
 mod crowd_agents;
@@ -50,27 +72,38 @@ mod debug;
 mod destruction;
 mod display;
 pub mod ease;
+mod entity_materials;
+mod far_field;
 mod full_body;
 mod functions;
+mod fx_channels;
+mod game_rules;
 mod gameplay;
 mod hierarchy;
+mod instruments;
 mod key;
 pub mod layout;
 pub mod mathf;
 mod media;
+mod mix_desk;
 mod music;
 mod nav;
 mod net;
+mod online;
 mod pad;
 mod physics;
 mod players;
 mod privacy;
+mod procedural;
 mod ragdoll;
 mod reactivity;
 mod reflect;
 mod render_extras;
+mod servers;
 mod sky;
 mod sound;
+mod spawn_with;
+mod splines;
 mod storefront;
 mod streaming;
 pub mod strings;
@@ -78,10 +111,12 @@ mod synth;
 mod terrain;
 mod terrain_gen;
 mod text;
+mod text_extras;
 mod time;
 mod transform;
 mod two_d;
 mod ui;
+mod ui_designer;
 mod vehicles;
 mod water;
 mod weather;
@@ -94,28 +129,43 @@ use std::ffi::CStr;
 pub use ackee_macros::{Component, Enum, Struct, functions, test};
 pub use action::{MontageId, MontageState, SequenceHandle};
 pub use agents::{QueryItem, Sense};
+pub use animators::MatchState;
 pub use audio::{Bus, Reverb};
 pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
 };
+pub use cinematics::CineControl;
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use crowd_agents::CrowdAgent;
 pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
+pub use far_field::GridCell;
 pub use functions::OwnedValue;
+pub use fx_channels::ChannelStats;
+pub use game_rules::{
+    AbilityBlocked, AbilityCue, CameraBlend, CameraModifier, CameraShake, MatchPhase, MatchPlayer,
+    PersistValue, Record, RecordValue,
+};
 pub use gameplay::{InputBinding, SmartSlot, TableCell, Wheel};
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+pub use instruments::{CvarDef, CvarKind};
 pub use key::Key;
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
+pub use mix_desk::SoundShape;
 pub use music::{BusId, EqBand, Quantize};
 pub use nav::{NavAgent, NavHit, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
+pub use online::{
+    LeaderboardEntry, LobbyComparison, LobbyDistance, LobbyFilter, LobbyListing, LobbyQuery,
+    LobbyValue, ScoreRange,
+};
 pub use pad::{InputDevice, Pad, PadAxis, PadButton, PadFamily, PadStick};
 pub use physics::{JointAxis, LayerMask, Shape, ShapeHit};
 pub use players::{PadCapabilities, PadMotion, PlayerEvent, PlayerInfo, TriggerEffect};
 pub use privacy::{Consent, Sharing};
+pub use procedural::ProceduralCell;
 pub use ragdoll::{BoneHit, RagdollMode, RagdollModeKind, RagdollState};
 pub use reactivity::Observe;
 pub use reflect::{
@@ -123,16 +173,20 @@ pub use reflect::{
     Value,
 };
 pub use render_extras::{CrowdBands, CrowdMember, Impostor};
+pub use servers::ReplayState;
 pub use sound::{Rolloff, Spatial};
+pub use splines::SplineFrame;
 pub use streaming::{AddedScene, SceneHandle};
 pub use synth::SynthHandle;
 pub use terrain::TerrainLayer;
 pub use terrain_gen::{Biome, ScatterPoint};
 pub use text::Font;
+pub use text_extras::TextStyle;
 pub use time::AssetState;
 pub use transform::Transform;
-pub use two_d::Move2d;
+pub use two_d::{Move2d, Skeleton2dEvent, Skeleton2dEventKind};
 pub use ui::AccessRole;
+pub use ui_designer::LayoutHandle;
 pub use vehicles::{VehicleInput, VehicleState, VehicleWheel};
 pub use weather::{Precipitation, Sound, Weather, WeatherEvent};
 pub use weather_map::{PrecipitationKind, Season, SeasonInfo, Storm, StormCell, WeatherSample};

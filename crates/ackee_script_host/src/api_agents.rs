@@ -349,9 +349,21 @@ pub(crate) fn perception_sense(
     entity: AckeeEntity,
     source: AckeeEntity,
 ) -> u32 {
-    with_agents(state, world, ACKEE_SENSE_NONE, |api, world| {
+    let sense = with_agents(state, world, ACKEE_SENSE_NONE, |api, world| {
         api.perception_sense(world, from_abi_entity(entity), from_abi_entity(source))
-    })
+    });
+    sense_for(state.caller_minor, sense)
+}
+
+/// A sense as a module built against ABI minor `minor` reads it: before 1.51 there was no team
+/// or touch sense, and a teammate's report was answered as the sight it was, a touch as
+/// something felt.
+pub(crate) fn sense_for(minor: u32, sense: u32) -> u32 {
+    match sense {
+        ACKEE_SENSE_TEAM if minor < ACKEE_GAME_RULES_MINOR => ACKEE_SENSE_SIGHT,
+        ACKEE_SENSE_TOUCH if minor < ACKEE_GAME_RULES_MINOR => ACKEE_SENSE_DAMAGE,
+        sense => sense,
+    }
 }
 
 pub(crate) fn perception_forget(
@@ -382,4 +394,113 @@ pub(crate) fn env_query(
         score: *score,
     }));
     put(&count, u32::try_from(items.len()).unwrap_or(u32::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AgentApi, ScriptHost};
+
+    /// Perception that has sensed entity 4 by the team sense and entity 5 by touch.
+    #[derive(Debug)]
+    struct Senses;
+
+    impl AgentApi for Senses {
+        fn blackboard_get(
+            &self,
+            _: &World,
+            _: Entity,
+            _: &str,
+        ) -> Option<ackee_scene::ai::BlackboardValue> {
+            None
+        }
+        fn blackboard_set(
+            &self,
+            _: &mut World,
+            _: Entity,
+            _: &str,
+            _: ackee_scene::ai::BlackboardValue,
+        ) -> bool {
+            false
+        }
+        fn blackboard_clear(&self, _: &mut World, _: Entity, _: &str) -> bool {
+            false
+        }
+        fn behaviour_start(&self, _: &mut World, _: Entity, _: &str) -> bool {
+            false
+        }
+        fn behaviour_set_running(&self, _: &mut World, _: Entity, _: bool) -> bool {
+            false
+        }
+        fn behaviour_running(&self, _: &World, _: Entity) -> bool {
+            false
+        }
+        fn behaviour_task(&self, _: &World, _: Entity) -> Option<String> {
+            None
+        }
+        fn behaviour_finish_task(&self, _: &mut World, _: Entity, _: &str, _: bool) -> bool {
+            false
+        }
+        fn noise(&self, _: &mut World, _: [f32; 3], _: f32, _: Option<Entity>) {}
+        fn damage(&self, _: &mut World, _: Entity, _: Option<Entity>, _: f32) {}
+        fn perception_target(&self, _: &World, _: Entity) -> Option<Entity> {
+            None
+        }
+        fn perception_sense(&self, _: &World, _: Entity, source: Entity) -> u32 {
+            match source.index() {
+                4 => ACKEE_SENSE_TEAM,
+                5 => ACKEE_SENSE_TOUCH,
+                _ => ACKEE_SENSE_HEARING,
+            }
+        }
+        fn perception_forget(&self, _: &mut World, _: Entity) -> bool {
+            false
+        }
+        fn env_query(&self, _: &World, _: Entity, _: &str) -> Option<Vec<([f32; 3], f32)>> {
+            None
+        }
+    }
+
+    /// A module built against ABI 1.50 hears the team sense as sight and touch as damage, as
+    /// it did; one built against 1.51 (and graphs, which are the host's own) hears them.
+    #[test]
+    fn an_older_module_hears_the_senses_it_knew() {
+        let mut host = ScriptHost::new();
+        host.set_agent_api(Some(Box::new(Senses)));
+        let mut world = World::new();
+        let mut state = HostState::new(&host);
+        let at = |index| AckeeEntity {
+            index,
+            generation: 0,
+        };
+        let mut sense = |state: &mut HostState, minor, source| {
+            state.caller_minor = minor;
+            perception_sense(state, &mut world, at(1), at(source))
+        };
+        assert_eq!(
+            state.caller_minor, ACKEE_API_VERSION_MINOR,
+            "the host's own"
+        );
+        assert_eq!(sense(&mut state, 50, 4), ACKEE_SENSE_SIGHT);
+        assert_eq!(sense(&mut state, 50, 5), ACKEE_SENSE_DAMAGE);
+        assert_eq!(sense(&mut state, 50, 6), ACKEE_SENSE_HEARING);
+        assert_eq!(
+            sense(&mut state, ACKEE_GAME_RULES_MINOR, 4),
+            ACKEE_SENSE_TEAM
+        );
+        assert_eq!(
+            sense(&mut state, ACKEE_GAME_RULES_MINOR, 5),
+            ACKEE_SENSE_TOUCH
+        );
+        // A callback runs at its type's module's minor and the outer one comes back after.
+        state.caller_minor = ACKEE_API_VERSION_MINOR;
+        state.call_object_for(
+            &mut world,
+            Entity::from_bits(1),
+            std::ptr::null_mut(),
+            50,
+            |_| ACKEE_OK,
+        );
+        assert_eq!(state.caller_minor, ACKEE_API_VERSION_MINOR);
+    }
 }

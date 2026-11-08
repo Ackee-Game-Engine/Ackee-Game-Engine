@@ -18,9 +18,10 @@
 //! Ctrl+V copy, cut and paste through the kit's clipboard ([`Widgets::clipboard`]), Ctrl+Z and
 //! Ctrl+Y undo and redo inside the field, typing replaces the selection, and what an IME is
 //! composing is drawn in place, underlined, with [`Widgets::ime_area`] saying where its
-//! candidate window goes. Home, End and Delete, the system clipboard and the IME's
-//! composition reach a module through calls the ABI does not have yet; until it does,
-//! [`Widgets::begin_with`] takes them from the caller.
+//! candidate window goes. With [`Widgets::begin`] (ABI 1.51) Home, End and Delete edit, the
+//! IME's composition comes from the engine and its candidate window is put beside the caret,
+//! and Ctrl+C, Ctrl+X and Ctrl+V go through the system's clipboard; [`Widgets::begin_with`]
+//! takes all of them from the caller, and the kit's clipboard stays its own.
 //!
 //! Each widget also tells a screen reader what it is (ABI 1.49's `ui_accessible`): its role,
 //! its label with its value (`Volume: 80%`, `Invert Y: on`) and whether it has the focus, so
@@ -42,8 +43,126 @@
 //!
 //! [`Widgets::begin_with`] takes the input from the caller instead of the engine: for a
 //! scripted run, a replay, or a menu driven by something else.
+//!
+//! The kit draws on, and reads its input from, a [`Canvas`]: a callback's [`Context`], or
+//! (ABI 1.51) the engine itself, which draws the layouts it holds for graphs with this kit so
+//! they draw exactly what a module's do.
 
-use crate::{AccessRole, Align, Color, Context, Key, MouseButton, Pad, PadButton, Rect, Vec2};
+use crate::{
+    AccessRole, Align, Color, Context, Font, Key, MouseButton, Pad, PadButton, Rect, Vec2,
+};
+
+/// What the kit and [`crate::layout`] draw on and read the input from: the calls of a
+/// callback's [`Context`] they make, and nothing else. A module draws on its `Context`; the
+/// engine implements this over its own engine functions (ABI 1.51, Phase 82) to draw the
+/// layouts it holds for graphs, so a graph's layout makes the very draws a module's does.
+/// Each method is the `Context` method of the same name.
+pub trait Canvas {
+    fn ui_screen_size(&mut self) -> Vec2;
+    fn ui_rect(&mut self, rect: Rect, color: Color);
+    fn ui_rounded_rect(&mut self, rect: Rect, radius: f32, color: Color);
+    fn ui_text(&mut self, position: Vec2, size: f32, text: &str, color: Color, align: Align);
+    fn ui_image(&mut self, rect: Rect, path: &str, color: Color) -> bool;
+    fn ui_set_clip(&mut self, rect: Option<Rect>);
+    fn ui_measure_text(&mut self, font: Font, size: f32, text: &str, max_width: f32) -> Vec2;
+    fn ui_accessible(&mut self, role: AccessRole, label: &str, focused: bool);
+    /// The string `key` in the run's locale ([`Context::text`]).
+    fn text(&mut self, key: &str, args: &[(&str, &str)]) -> String;
+    fn key_pressed(&mut self, key: Key) -> bool;
+    fn key_down(&mut self, key: Key) -> bool;
+    fn pad_pressed(&mut self, pad: Pad, button: PadButton) -> bool;
+    fn mouse_position(&mut self) -> Option<Vec2>;
+    fn mouse_pressed(&mut self, button: MouseButton) -> bool;
+    fn mouse_down(&mut self, button: MouseButton) -> bool;
+    fn mouse_wheel(&mut self) -> Vec2;
+    fn input_text(&mut self) -> String;
+    fn input_composition(&mut self) -> Option<Composition>;
+    fn set_text_capture(&mut self, on: bool);
+    fn set_ime_area(&mut self, area: Option<Rect>);
+    fn has_text_extras(&mut self) -> bool;
+    fn clipboard(&mut self) -> String;
+    fn set_clipboard(&mut self, text: &str);
+    fn push_input_context(&mut self, name: &str) -> bool;
+    fn pop_input_context(&mut self, name: &str) -> bool;
+}
+
+impl Canvas for Context<'_> {
+    fn ui_screen_size(&mut self) -> Vec2 {
+        Context::ui_screen_size(self)
+    }
+    fn ui_rect(&mut self, rect: Rect, color: Color) {
+        Context::ui_rect(self, rect, color);
+    }
+    fn ui_rounded_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        Context::ui_rounded_rect(self, rect, radius, color);
+    }
+    fn ui_text(&mut self, position: Vec2, size: f32, text: &str, color: Color, align: Align) {
+        Context::ui_text(self, position, size, text, color, align);
+    }
+    fn ui_image(&mut self, rect: Rect, path: &str, color: Color) -> bool {
+        Context::ui_image(self, rect, path, color)
+    }
+    fn ui_set_clip(&mut self, rect: Option<Rect>) {
+        Context::ui_set_clip(self, rect);
+    }
+    fn ui_measure_text(&mut self, font: Font, size: f32, text: &str, max_width: f32) -> Vec2 {
+        Context::ui_measure_text(self, font, size, text, max_width)
+    }
+    fn ui_accessible(&mut self, role: AccessRole, label: &str, focused: bool) {
+        Context::ui_accessible(self, role, label, focused);
+    }
+    fn text(&mut self, key: &str, args: &[(&str, &str)]) -> String {
+        Context::text(self, key, args)
+    }
+    fn key_pressed(&mut self, key: Key) -> bool {
+        Context::key_pressed(self, key)
+    }
+    fn key_down(&mut self, key: Key) -> bool {
+        Context::key_down(self, key)
+    }
+    fn pad_pressed(&mut self, pad: Pad, button: PadButton) -> bool {
+        Context::pad_pressed(self, pad, button)
+    }
+    fn mouse_position(&mut self) -> Option<Vec2> {
+        Context::mouse_position(self)
+    }
+    fn mouse_pressed(&mut self, button: MouseButton) -> bool {
+        Context::mouse_pressed(self, button)
+    }
+    fn mouse_down(&mut self, button: MouseButton) -> bool {
+        Context::mouse_down(self, button)
+    }
+    fn mouse_wheel(&mut self) -> Vec2 {
+        Context::mouse_wheel(self)
+    }
+    fn input_text(&mut self) -> String {
+        Context::input_text(self)
+    }
+    fn input_composition(&mut self) -> Option<Composition> {
+        Context::input_composition(self)
+    }
+    fn set_text_capture(&mut self, on: bool) {
+        Context::set_text_capture(self, on);
+    }
+    fn set_ime_area(&mut self, area: Option<Rect>) {
+        Context::set_ime_area(self, area);
+    }
+    fn has_text_extras(&mut self) -> bool {
+        Context::has_text_extras(self)
+    }
+    fn clipboard(&mut self) -> String {
+        Context::clipboard(self)
+    }
+    fn set_clipboard(&mut self, text: &str) {
+        Context::set_clipboard(self, text);
+    }
+    fn push_input_context(&mut self, name: &str) -> bool {
+        Context::push_input_context(self, name)
+    }
+    fn pop_input_context(&mut self, name: &str) -> bool {
+        Context::pop_input_context(self, name)
+    }
+}
 
 /// The kit's colours and sizes; [`Theme::default`] is Breachline's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -141,44 +260,79 @@ impl WidgetInput {
     /// This frame's mouse, keyboard and the player's pad. With `typing` (a text field has the
     /// focus) letters and Space are text, not movement, and the typed text is read.
     pub fn read(ctx: &Context<'_>, typing: bool) -> Self {
-        let key = |k| ctx.key_pressed(k);
-        let pad = |b| ctx.pad_pressed(Pad::PLAYER, b);
+        Self::read_from(&mut Context { raw: ctx.raw }, typing)
+    }
+
+    /// As [`WidgetInput::read`], from any [`Canvas`]. The reads are made in the same order.
+    pub fn read_from(ctx: &mut impl Canvas, typing: bool) -> Self {
+        let key = |ctx: &mut _, k| Canvas::key_pressed(ctx, k);
         let letters = !typing;
         let control = typing && (ctx.key_down(Key::ControlLeft) || ctx.key_down(Key::ControlRight));
         let shift = typing && (ctx.key_down(Key::ShiftLeft) || ctx.key_down(Key::ShiftRight));
-        let chord = |k| control && key(k);
+        let mouse = ctx.mouse_position();
+        let click = ctx.mouse_pressed(MouseButton::Left);
+        let held = ctx.mouse_down(MouseButton::Left);
+        let wheel = ctx.mouse_wheel().y;
+        let pad = |ctx: &mut _, b| Canvas::pad_pressed(ctx, Pad::PLAYER, b);
+        let accept =
+            key(ctx, Key::Enter) || (letters && key(ctx, Key::Space)) || pad(ctx, PadButton::South);
+        let back = key(ctx, Key::Escape) || pad(ctx, PadButton::East);
+        let up = key(ctx, Key::Up) || (letters && key(ctx, Key::W)) || pad(ctx, PadButton::DPadUp);
+        let down = key(ctx, Key::Down)
+            || (letters && key(ctx, Key::S))
+            || key(ctx, Key::Tab)
+            || pad(ctx, PadButton::DPadDown);
+        let left =
+            key(ctx, Key::Left) || (letters && key(ctx, Key::A)) || pad(ctx, PadButton::DPadLeft);
+        let right =
+            key(ctx, Key::Right) || (letters && key(ctx, Key::D)) || pad(ctx, PadButton::DPadRight);
+        let previous_tab = (letters && key(ctx, Key::Q)) || pad(ctx, PadButton::LeftBumper);
+        let next_tab = (letters && key(ctx, Key::E)) || pad(ctx, PadButton::RightBumper);
+        let typed = if typing {
+            ctx.input_text()
+        } else {
+            String::new()
+        };
+        let erase = typing && key(ctx, Key::Backspace);
+        let chord = |ctx: &mut _, k| control && key(ctx, k);
+        let select_all = chord(ctx, Key::A);
+        let copy = chord(ctx, Key::C);
+        let cut = chord(ctx, Key::X);
+        let paste = chord(ctx, Key::V);
+        let undo = chord(ctx, Key::Z);
+        let redo = chord(ctx, Key::Y);
         Self {
-            mouse: ctx.mouse_position(),
-            click: ctx.mouse_pressed(MouseButton::Left),
-            held: ctx.mouse_down(MouseButton::Left),
-            wheel: ctx.mouse_wheel().y,
-            accept: key(Key::Enter) || (letters && key(Key::Space)) || pad(PadButton::South),
-            back: key(Key::Escape) || pad(PadButton::East),
-            up: key(Key::Up) || (letters && key(Key::W)) || pad(PadButton::DPadUp),
-            down: key(Key::Down)
-                || (letters && key(Key::S))
-                || key(Key::Tab)
-                || pad(PadButton::DPadDown),
-            left: key(Key::Left) || (letters && key(Key::A)) || pad(PadButton::DPadLeft),
-            right: key(Key::Right) || (letters && key(Key::D)) || pad(PadButton::DPadRight),
-            previous_tab: (letters && key(Key::Q)) || pad(PadButton::LeftBumper),
-            next_tab: (letters && key(Key::E)) || pad(PadButton::RightBumper),
-            typed: if typing {
-                ctx.input_text()
-            } else {
-                String::new()
-            },
-            erase: typing && key(Key::Backspace),
+            mouse,
+            click,
+            held,
+            wheel,
+            accept,
+            back,
+            up,
+            down,
+            left,
+            right,
+            previous_tab,
+            next_tab,
+            typed,
+            erase,
             word: control,
             select: shift,
-            select_all: chord(Key::A),
-            copy: chord(Key::C),
-            cut: chord(Key::X),
-            paste: chord(Key::V),
-            undo: chord(Key::Z),
-            redo: chord(Key::Y),
-            // Home, End, Delete and the IME's composition wait for the ABI (Phase 70d).
-            ..Default::default()
+            select_all,
+            copy,
+            cut,
+            paste,
+            undo,
+            redo,
+            // ABI 1.51 (Phase 70d): Home, End, Delete and the IME's composition.
+            delete: typing && key(ctx, Key::Delete),
+            home: typing && key(ctx, Key::Home),
+            end: typing && key(ctx, Key::End),
+            composing: if typing {
+                ctx.input_composition()
+            } else {
+                None
+            },
         }
     }
 }
@@ -401,6 +555,9 @@ pub struct Widgets {
     /// Where the focused text field's caret is, in UI units: where an IME's candidate window
     /// goes, under the text being composed. `None` while no field has the focus.
     pub ime_area: Option<Rect>,
+    /// This frame's input came from the engine ([`Widgets::begin`]): copies and pastes go
+    /// through the system's clipboard and the candidate window is put beside the caret.
+    engine_input: bool,
 }
 
 impl Widgets {
@@ -419,15 +576,27 @@ impl Widgets {
     /// Starts a frame with the engine's input. Returns whether the player asked to go back
     /// (Escape, the pad's east button). `capturing` is for while a key is being bound: the
     /// key is for the binding, and must not also move the focus or press a widget.
-    pub fn begin(&mut self, ctx: &mut Context<'_>, capturing: bool) -> bool {
+    ///
+    /// With ABI 1.51 a paste takes the system's clipboard and a copy or cut is handed to it,
+    /// and the IME's candidate window follows the focused field's caret
+    /// ([`Context::set_ime_area`]).
+    pub fn begin(&mut self, ctx: &mut impl Canvas, capturing: bool) -> bool {
         let typing = !capturing && self.typing();
         ctx.set_text_capture(typing);
-        let input = WidgetInput::read(ctx, typing);
-        self.begin_with(input, capturing)
+        let input = WidgetInput::read_from(ctx, typing);
+        if typing && input.paste && ctx.has_text_extras() {
+            self.clipboard = ctx.clipboard();
+        }
+        // No field has the caret until one draws it this frame.
+        ctx.set_ime_area(None);
+        let back = self.begin_with(input, capturing);
+        self.engine_input = true;
+        back
     }
 
     /// Starts a frame with this input. As [`Widgets::begin`].
     pub fn begin_with(&mut self, input: WidgetInput, capturing: bool) -> bool {
+        self.engine_input = false;
         self.last_count = self.count;
         self.count = 0;
         self.last_enabled = std::mem::take(&mut self.enabled);
@@ -532,7 +701,7 @@ impl Widgets {
     }
 
     /// A panel behind a screen's widgets.
-    pub fn panel(&self, ctx: &mut Context<'_>, rect: Rect) {
+    pub fn panel(&self, ctx: &mut impl Canvas, rect: Rect) {
         ctx.ui_rect(rect, self.theme.panel);
         ctx.ui_rect(
             Rect::new(rect.x, rect.y, rect.width, 2.0),
@@ -541,7 +710,7 @@ impl Widgets {
     }
 
     /// A heading centred on `centre`.
-    pub fn heading(&self, ctx: &mut Context<'_>, centre: f32, y: f32, text: &str) {
+    pub fn heading(&self, ctx: &mut impl Canvas, centre: f32, y: f32, text: &str) {
         ctx.ui_text(
             Vec2::new(centre, y),
             30.0,
@@ -551,7 +720,7 @@ impl Widgets {
         );
     }
 
-    fn frame(&self, ctx: &mut Context<'_>, rect: Rect, lit: bool, enabled: bool) {
+    fn frame(&self, ctx: &mut impl Canvas, rect: Rect, lit: bool, enabled: bool) {
         let fill = match (enabled, lit) {
             (false, _) => self.theme.off,
             (true, true) => self.theme.lit,
@@ -567,7 +736,7 @@ impl Widgets {
     }
 
     /// The label at a row's left, and the y its text sits at.
-    fn label(&self, ctx: &mut Context<'_>, rect: Rect, label: &str, enabled: bool) -> f32 {
+    fn label(&self, ctx: &mut impl Canvas, rect: Rect, label: &str, enabled: bool) -> f32 {
         let size = self.theme.text_size;
         let y = rect.y + (rect.height - size) / 2.0;
         let colour = if enabled {
@@ -598,7 +767,7 @@ impl Widgets {
     /// A button. True on the frame it is clicked, or accepted with the focus on it.
     pub fn button(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         label: &str,
         enabled: bool,
@@ -633,7 +802,7 @@ impl Widgets {
     /// click, by accepting, or by Left or Right.
     pub fn toggle(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         label: &str,
         value: bool,
@@ -671,7 +840,7 @@ impl Widgets {
     /// and Right, and accepting steps forward.
     pub fn cycle(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         label: &str,
         value: &str,
@@ -735,7 +904,7 @@ impl Widgets {
     /// with Left and Right.
     pub fn slider(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         label: &str,
         value: f32,
@@ -793,7 +962,7 @@ impl Widgets {
     /// accepted.
     pub fn list(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         items: &[&str],
         selected: usize,
@@ -870,7 +1039,7 @@ impl Widgets {
     /// bumpers) step through them. The tab to show, on the frame it changes.
     pub fn tabs(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         labels: &[&str],
         selected: usize,
@@ -938,7 +1107,7 @@ impl Widgets {
     /// composition drawn in place (Phase 70d). True on a frame the text changed.
     pub fn text_field(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         label: &str,
         text: &mut String,
@@ -975,6 +1144,9 @@ impl Widgets {
                 &mut self.copied,
                 max_chars,
             );
+            if self.copied && self.engine_input {
+                ctx.set_clipboard(&self.clipboard);
+            }
             self.input.typed.clear();
             self.input.erase = false;
         } else if self.edit.field == Some(index) {
@@ -991,7 +1163,7 @@ impl Widgets {
             None => text.clone(),
         };
         let left = well.x + 8.0;
-        let x = |ctx: &Context<'_>, at: usize| {
+        let x = |ctx: &mut dyn Canvas, at: usize| {
             left + ctx
                 .ui_measure_text(crate::Font::DEFAULT, size, &shown[..at], 0.0)
                 .x
@@ -1025,6 +1197,9 @@ impl Widgets {
             let caret_x = x(ctx, at);
             ctx.ui_rect(Rect::new(caret_x, y, 2.0, size), self.theme.accent);
             self.ime_area = Some(Rect::new(caret_x, y, 2.0, size));
+            if self.engine_input {
+                ctx.set_ime_area(self.ime_area);
+            }
         }
         changed
     }
@@ -1034,7 +1209,7 @@ impl Widgets {
     /// True on the frame the player asks to rebind it.
     pub fn rebind(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         rect: Rect,
         action: &str,
         binding: &str,

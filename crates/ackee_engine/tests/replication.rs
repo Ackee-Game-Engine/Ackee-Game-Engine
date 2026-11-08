@@ -59,8 +59,8 @@ fn load_with_probe() -> World {
 fn the_registry_lists_engine_state_and_replicated_gameplay_fields() {
     let mut world = load_with_probe();
     let registry = build_registry(&world);
-    // Phase 45b replicates blackboards, Phase 54 gameplay tags and attributes, and Phase 87b
-    // abilities' activation counts.
+    // Phase 45b replicates blackboards, Phase 54 gameplay tags and attributes, Phase 87b
+    // abilities' activation counts, and Phase 74c an entity's own material parameters.
     assert_eq!(
         names(&registry),
         [
@@ -72,6 +72,7 @@ fn the_registry_lists_engine_state_and_replicated_gameplay_fields() {
             "GameplayAbilities",
             "GameplayAttributes",
             "GameplayTags",
+            "MaterialParameters",
             "Ragdoll",
             "Transform",
             "Velocity",
@@ -237,7 +238,7 @@ fn velocities_and_controllers_replicate_from_a_running_game() {
     let registry = world
         .remove_resource::<ReplicationRegistry>()
         .expect("the game plugin builds the registry");
-    assert_eq!(registry.len(), 13, "{:?}", names(&registry));
+    assert_eq!(registry.len(), 14, "{:?}", names(&registry));
 
     let crate_ = find(&world, "Crate");
     let velocity = registry.index_of("Velocity").unwrap();
@@ -448,6 +449,64 @@ fn ragdoll_modes_replicate() {
     assert!(
         registry
             .write(&mut world, entity, index, 1, &PropertyValue::I32(9))
+            .is_err()
+    );
+}
+
+/// Phase 74c, ABI 1.51: an entity's own material parameters replicate as one block, through the
+/// wire's encoding, and a client's copy draws the server's values; a cleared entity sends an
+/// empty block.
+#[test]
+fn material_parameters_replicate_as_one_block() {
+    use ackee_engine::materials::EntityParameters;
+    let registry = engine_registry();
+    let index = registry.index_of("MaterialParameters").unwrap();
+    let mut server = World::new();
+    let entity = server.spawn();
+    assert!(registry.read(&server, entity, index).is_none());
+    let mut parameters = EntityParameters::default();
+    parameters.set("Glow", [9.0, 2.6, 0.45, 1.0]);
+    parameters.set("Fade", [0.25, 0.0, 0.0, 0.0]);
+    let _ = server.insert(entity, parameters.clone());
+    let values = registry.read(&server, entity, index).unwrap();
+    let mut writer = BitWriter::new();
+    registry
+        .encode_field(&server, &mut writer, index, 0, &values[0])
+        .unwrap();
+    let bytes = writer.finish();
+    let mut reader = BitReader::new(&bytes);
+    let decoded = registry
+        .decode_field(&server, &mut reader, index, 0)
+        .unwrap();
+    let mut client = World::new();
+    let copy = client.spawn();
+    registry
+        .write(&mut client, copy, index, 0, &decoded)
+        .unwrap();
+    assert_eq!(client.get::<EntityParameters>(copy), Some(&parameters));
+
+    // Cleared: an empty block, which empties the client's.
+    server
+        .get_mut::<EntityParameters>(entity)
+        .unwrap()
+        .values
+        .clear();
+    let values = registry.read(&server, entity, index).unwrap();
+    registry
+        .write(&mut client, copy, index, 0, &values[0])
+        .unwrap();
+    assert!(
+        client
+            .get::<EntityParameters>(copy)
+            .unwrap()
+            .values
+            .is_empty()
+    );
+    // A block that does not decode is refused.
+    let broken = PropertyValue::Array(vec![PropertyValue::I32(5)]);
+    assert!(
+        registry
+            .write(&mut client, copy, index, 0, &broken)
             .is_err()
     );
 }

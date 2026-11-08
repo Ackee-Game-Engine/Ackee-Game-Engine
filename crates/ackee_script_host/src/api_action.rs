@@ -12,7 +12,7 @@ use ackee_script_api::*;
 use crate::{ActionApi, ScriptHost, from_abi_entity};
 
 /// Runs `f` with the action API the engine installed, or answers `default` without one.
-fn with_actions<T>(
+pub(crate) fn with_actions<T>(
     state: &mut HostState,
     world: &mut World,
     default: T,

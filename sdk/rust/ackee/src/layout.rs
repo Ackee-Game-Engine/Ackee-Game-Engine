@@ -23,8 +23,11 @@
 //!
 //! The C++ SDK has the same (`ackee/layout.hpp`), operation for operation, and the engine's
 //! copy (`ackee_scene::ui_layout`) is the editor's: the three lay a layout out to the same bits
-//! at every resolution and UI scale (the `layouts_lay_out_the_same` tests). Until the ABI can
-//! read a file from the assets, a module holds its layout's text: `include_str!` it.
+//! at every resolution and UI scale (the `layouts_lay_out_the_same` tests). With ABI 1.51 a
+//! module reads its layout from the assets ([`Ui::load`]) and reloads it in place when the
+//! editor's designer saves it ([`Ui::reload_if_changed`]); on an older host it holds the text
+//! (`include_str!`) and parses it ([`Ui::parse`]). The engine draws the layouts it holds for
+//! graphs with this very code over its own [`Canvas`] (ABI 1.51's `ui_layout_*` calls).
 //!
 //! [`Animator`] runs the layout's tweens and state transitions (82c) with [`crate::ease`]'s
 //! curves, reached through [`TweenCurve`], and [`Screens`] is a stack of layouts (82d): input
@@ -35,7 +38,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::ease::Ease;
-use crate::widgets::{Theme, WidgetInput, Widgets};
+use crate::widgets::{Canvas, Theme, WidgetInput, Widgets};
 use crate::{Align, Color, Context, Rect, Vec2};
 
 /// A layout file that could not be read: where and why.
@@ -1805,6 +1808,10 @@ pub struct Ui {
     pub widgets: Widgets,
     /// The safe area's insets in UI units: left, top, right, bottom.
     pub safe: [f32; 4],
+    /// The asset the layout was loaded from ([`Ui::load`]), empty for one parsed from text.
+    pub path: String,
+    /// The asset's generation when it was read (ABI 1.51's `asset_generation`), 0 for none.
+    pub generation: u64,
     fired: Vec<String>,
     /// Each list's top row, by node.
     firsts: BTreeMap<usize, usize>,
@@ -1821,6 +1828,8 @@ impl Ui {
             animator: Animator::default(),
             widgets,
             safe: [0.0; 4],
+            path: String::new(),
+            generation: 0,
             fired: Vec::new(),
             firsts: BTreeMap::new(),
         }
@@ -1829,6 +1838,63 @@ impl Ui {
     /// Reads a layout's text.
     pub fn parse(text: &str) -> Result<Self, LayoutError> {
         Layout::parse(text).map(Self::new)
+    }
+
+    /// Reads the layout at `path` in the assets (ABI 1.51's [`Context::read_asset_text`]),
+    /// remembering where it came from for [`Ui::reload_if_changed`]. An error at line 0 for a
+    /// file that is not there or not UTF-8, and on an older host.
+    pub fn load(ctx: &Context<'_>, path: &str) -> Result<Self, LayoutError> {
+        let generation = ctx.asset_generation(path).unwrap_or(0);
+        Self::load_with(path, generation, ctx.read_asset_text(path))
+    }
+
+    /// As [`Ui::load`], for a host that read the asset itself: its `generation` and its `text`
+    /// (`None` when it did not read).
+    pub fn load_with(
+        path: &str,
+        generation: u64,
+        text: Option<String>,
+    ) -> Result<Self, LayoutError> {
+        let Some(text) = text else {
+            return Err(LayoutError {
+                line: 0,
+                message: format!("`{path}` is not in the assets, or is not UTF-8 text"),
+            });
+        };
+        let mut ui = Self::parse(&text)?;
+        ui.path = path.to_owned();
+        ui.generation = generation;
+        Ok(ui)
+    }
+
+    /// Reads the layout's file again when it has changed since it was read (its asset's
+    /// generation moved: the editor's designer saved it), keeping the values, the theme, the
+    /// animations and the widgets' focus. True when it reloaded; false when nothing changed, for
+    /// a layout not loaded from the assets, and on an older host. A file that no longer reads
+    /// as a layout is not taken (the layout drawn stays) until it changes again.
+    pub fn reload_if_changed(&mut self, ctx: &Context<'_>) -> bool {
+        if self.path.is_empty() {
+            return false;
+        }
+        let generation = ctx.asset_generation(&self.path).unwrap_or(0);
+        let path = self.path.clone();
+        self.reload_with(generation, || ctx.read_asset_text(&path))
+    }
+
+    /// As [`Ui::reload_if_changed`], for a host: the asset's `generation` now, and how to read
+    /// its text.
+    pub fn reload_with(&mut self, generation: u64, read: impl FnOnce() -> Option<String>) -> bool {
+        if generation == 0 || generation == self.generation {
+            return false;
+        }
+        self.generation = generation;
+        let Some(Ok(layout)) = read().map(|text| Layout::parse(&text)) else {
+            return false;
+        };
+        self.layout = layout;
+        self.widgets.theme = self.layout.kit_theme(&self.theme);
+        self.firsts.clear();
+        true
     }
 
     /// Sets a value the layout reads.
@@ -1887,20 +1953,20 @@ impl Ui {
 
     /// Lays the layout out on the screen and draws it with the engine's input. Returns whether
     /// the player asked to go back.
-    pub fn draw(&mut self, ctx: &mut Context<'_>) -> bool {
+    pub fn draw(&mut self, ctx: &mut impl Canvas) -> bool {
         let typing = self.widgets.typing();
         ctx.set_text_capture(typing);
-        let input = WidgetInput::read(ctx, typing);
+        let input = WidgetInput::read_from(ctx, typing);
         self.draw_with(ctx, input)
     }
 
     /// Lays the layout out and draws it without taking input: a HUD, which has no widget to use.
-    pub fn show(&mut self, ctx: &mut Context<'_>) {
+    pub fn show(&mut self, ctx: &mut impl Canvas) {
         self.draw_with(ctx, WidgetInput::default());
     }
 
     /// As [`Ui::draw`], with this input.
-    pub fn draw_with(&mut self, ctx: &mut Context<'_>, input: WidgetInput) -> bool {
+    pub fn draw_with(&mut self, ctx: &mut impl Canvas, input: WidgetInput) -> bool {
         let screen = ctx.ui_screen_size();
         let placed = self.lay_out(screen);
         self.widgets.theme = self.layout.kit_theme(&self.theme);
@@ -1932,7 +1998,7 @@ impl Ui {
     /// Draws one node; true when it changed the clip.
     fn draw_node(
         &mut self,
-        ctx: &mut Context<'_>,
+        ctx: &mut impl Canvas,
         p: &Placed,
         mouse: Option<Vec2>,
         wheel: f32,
@@ -2097,7 +2163,7 @@ pub struct Screens {
 
 impl Screens {
     /// Opens a screen on top, making its input context active.
-    pub fn push(&mut self, ctx: &mut Context<'_>, name: &str, ui: Ui) {
+    pub fn push(&mut self, ctx: &mut impl Canvas, name: &str, ui: Ui) {
         let context = ui.layout.screen.input_context.clone();
         if !context.is_empty() {
             ctx.push_input_context(&context);
@@ -2109,7 +2175,7 @@ impl Screens {
     }
 
     /// Closes the top screen, making its input context inactive.
-    pub fn pop(&mut self, ctx: &mut Context<'_>) -> Option<Screen> {
+    pub fn pop(&mut self, ctx: &mut impl Canvas) -> Option<Screen> {
         let screen = self.stack.pop()?;
         let context = &screen.ui.layout.screen.input_context;
         if !context.is_empty() {
@@ -2146,43 +2212,56 @@ impl Screens {
 
     /// Draws every screen, bottom first, with the engine's input for the top one. Returns the
     /// name of a screen back closed.
-    pub fn draw(&mut self, ctx: &mut Context<'_>) -> Option<String> {
+    pub fn draw(&mut self, ctx: &mut impl Canvas) -> Option<String> {
         let typing = self.top().is_some_and(|s| s.ui.widgets.typing());
         ctx.set_text_capture(typing);
-        let input = WidgetInput::read(ctx, typing);
+        let input = WidgetInput::read_from(ctx, typing);
         self.draw_with(ctx, input)
     }
 
     /// As [`Screens::draw`], with this input for the top screen.
-    pub fn draw_with(&mut self, ctx: &mut Context<'_>, input: WidgetInput) -> Option<String> {
-        let count = self.stack.len();
-        let mut input = Some(input);
-        let mut back = false;
-        for (i, screen) in self.stack.iter_mut().enumerate() {
-            let top = i + 1 == count;
-            if top && screen.ui.layout.screen.modal {
-                let size = ctx.ui_screen_size();
-                let dim = screen.ui.layout.screen.dim;
-                ctx.ui_rect(
-                    Rect::new(0.0, 0.0, size.x, size.y),
-                    Color::rgba(dim[0], dim[1], dim[2], dim[3]),
-                );
-            }
-            let given = if top {
-                input.take().unwrap_or_default()
-            } else {
-                WidgetInput::default()
-            };
-            let pressed = screen.ui.draw_with(ctx, given);
-            if top {
-                back = pressed && screen.ui.layout.screen.back;
-            }
-        }
+    pub fn draw_with(&mut self, ctx: &mut impl Canvas, input: WidgetInput) -> Option<String> {
+        let back = draw_stack(ctx, self.stack.iter_mut().map(|s| &mut s.ui), input);
         if back {
             return self.pop(ctx).map(|s| s.name);
         }
         None
     }
+}
+
+/// Draws a stack of screens' layouts, bottom first, as [`Screens::draw_with`] does: `input` for
+/// the top one only, a modal top screen dimming those under it. Returns whether back should
+/// close the top screen (it was pressed and its layout allows it); closing it is the caller's.
+/// The engine draws the stack it holds for graphs with this (ABI 1.51's `ui_screens_draw`).
+pub fn draw_stack<'u>(
+    ctx: &mut impl Canvas,
+    uis: impl ExactSizeIterator<Item = &'u mut Ui>,
+    input: WidgetInput,
+) -> bool {
+    let count = uis.len();
+    let mut input = Some(input);
+    let mut back = false;
+    for (i, ui) in uis.enumerate() {
+        let top = i + 1 == count;
+        if top && ui.layout.screen.modal {
+            let size = ctx.ui_screen_size();
+            let dim = ui.layout.screen.dim;
+            ctx.ui_rect(
+                Rect::new(0.0, 0.0, size.x, size.y),
+                Color::rgba(dim[0], dim[1], dim[2], dim[3]),
+            );
+        }
+        let given = if top {
+            input.take().unwrap_or_default()
+        } else {
+            WidgetInput::default()
+        };
+        let pressed = ui.draw_with(ctx, given);
+        if top {
+            back = pressed && ui.layout.screen.back;
+        }
+    }
+    back
 }
 
 #[cfg(test)]

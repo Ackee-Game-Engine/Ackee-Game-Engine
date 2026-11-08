@@ -264,6 +264,17 @@ pub fn write_channel(world: &mut World, name: &str, event: ChannelEvent) -> bool
         .is_some()
 }
 
+/// What a data channel has done since it was made (76f): `None` when no loaded effect
+/// declares it.
+pub fn channel_stats(world: &World, name: &str) -> Option<ackee_fx::channels::ChannelStats> {
+    world
+        .resource::<DataChannelPools>()?
+        .channels
+        .iter()
+        .find(|(_, c)| c.desc.name == name)
+        .map(|(_, c)| c.stats)
+}
+
 /// Drains every data channel into its pool's emitter (76d): culled by distance from the
 /// active camera, within the channel's budget, each event a burst along its normal.
 pub fn drain_channels(world: &mut World, delta: f32) {

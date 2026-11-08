@@ -1659,11 +1659,11 @@ pub(crate) fn natives() -> Vec<Native> {
                         looping,
                     )
                 };
-                if status == ACKEE_OK {
-                    Ok(None)
-                } else {
-                    Err(format!("the entity can't play `{clip}`"))
-                }
+                // An entity that cannot play the clip (no animator, or no such clip) is not an
+                // error that stops the chain: `play_animation` in Rust and C++ answers false and
+                // goes on, and so does the node (ABI 1.51's "Has Clip" tells the two apart).
+                let _ = status;
+                Ok(None)
             },
         )
         .at("Animation", &["animation_play"]),

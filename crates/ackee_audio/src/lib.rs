@@ -2207,6 +2207,20 @@ impl Audio {
         quantize: Quantize,
     ) -> SoundHandle {
         let handle = self.next_handle();
+        self.play_quantized_with_handle(handle, bus, path, volume, quantize);
+        handle
+    }
+
+    /// [`Audio::play_quantized`] under a handle taken from [`Audio::next_handle`] earlier: what
+    /// a request made by gameplay applies at the end of the frame.
+    pub fn play_quantized_with_handle(
+        &mut self,
+        handle: SoundHandle,
+        bus: Bus,
+        path: impl AsRef<Path>,
+        volume: f32,
+        quantize: Quantize,
+    ) {
         let path = path.as_ref().to_path_buf();
         self.events.push(AudioEvent::Quantized {
             handle,
@@ -2227,7 +2241,6 @@ impl Audio {
             volume,
             quantize,
         });
-        handle
     }
 
     fn mix_now(&self, bus: Bus) -> BusMix {
@@ -3694,6 +3707,10 @@ fn audio_thread(
         });
     }
 }
+
+/// The player setting binaural sound (headphones) is kept under (Phase 83c): 1 on, 0 off. It
+/// wins over a project's `hrtf`.
+pub const HRTF_SETTING: &str = "audio.hrtf";
 
 /// The player setting a bus's volume is kept under (Phase 39b): `audio.music_volume` and so
 /// on, beside the game's other player settings.

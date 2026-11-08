@@ -34,22 +34,22 @@ use crate::natives::{Native, latent, latent_cancel, results};
 use crate::natives_context::{ContextFn, context, float, target, text, vec};
 use crate::{from_abi_entity, to_abi_entity};
 
-const PURE: FunctionFlags = FunctionFlags::PURE;
-const IMPURE: FunctionFlags = FunctionFlags(0);
+pub(crate) const PURE: FunctionFlags = FunctionFlags::PURE;
+pub(crate) const IMPURE: FunctionFlags = FunctionFlags(0);
 
-type Answer = Result<Option<PropertyValue>, String>;
+pub(crate) type Answer = Result<Option<PropertyValue>, String>;
 
-fn entity() -> (&'static str, TypeDesc) {
+pub(crate) fn entity() -> (&'static str, TypeDesc) {
     ("entity", TypeDesc::Entity)
 }
 
-fn v3(value: &PropertyValue) -> AckeeVec3 {
+pub(crate) fn v3(value: &PropertyValue) -> AckeeVec3 {
     let [x, y, z, _] = vec(value);
     AckeeVec3 { x, y, z }
 }
 
 /// A rotation pin's quaternion; an unset pin (all zeros) is the identity.
-fn quat(value: &PropertyValue) -> AckeeQuat {
+pub(crate) fn quat(value: &PropertyValue) -> AckeeQuat {
     match vec(value) {
         [0.0, 0.0, 0.0, 0.0] => AckeeQuat {
             x: 0.0,
@@ -61,13 +61,13 @@ fn quat(value: &PropertyValue) -> AckeeQuat {
     }
 }
 
-fn color(value: &PropertyValue) -> AckeeColor {
+pub(crate) fn color(value: &PropertyValue) -> AckeeColor {
     let [r, g, b, a] = vec(value);
     AckeeColor { r, g, b, a }
 }
 
 /// A `vec4` pin as a rectangle: x, y, width, height.
-fn rect(value: &PropertyValue) -> AckeeRect {
+pub(crate) fn rect(value: &PropertyValue) -> AckeeRect {
     let [x, y, width, height] = vec(value);
     AckeeRect {
         x,
@@ -77,11 +77,11 @@ fn rect(value: &PropertyValue) -> AckeeRect {
     }
 }
 
-fn boolean(value: &PropertyValue) -> bool {
+pub(crate) fn boolean(value: &PropertyValue) -> bool {
     matches!(value, PropertyValue::Bool(true))
 }
 
-fn int(value: &PropertyValue) -> i32 {
+pub(crate) fn int(value: &PropertyValue) -> i32 {
     match value {
         PropertyValue::I32(v) | PropertyValue::Enum(v) => *v,
         PropertyValue::U32(v) => i32::try_from(*v).unwrap_or(i32::MAX),
@@ -90,7 +90,7 @@ fn int(value: &PropertyValue) -> i32 {
 }
 
 /// An index, count or bit set: a negative `i32` is 0.
-fn unsigned(value: &PropertyValue) -> u32 {
+pub(crate) fn unsigned(value: &PropertyValue) -> u32 {
     match value {
         PropertyValue::U32(v) => *v,
         PropertyValue::I32(v) | PropertyValue::Enum(v) => u32::try_from(*v).unwrap_or(0),
@@ -98,7 +98,7 @@ fn unsigned(value: &PropertyValue) -> u32 {
     }
 }
 
-fn wide(value: &PropertyValue) -> u64 {
+pub(crate) fn wide(value: &PropertyValue) -> u64 {
     match value {
         PropertyValue::U64(v) => *v,
         PropertyValue::U32(v) => u64::from(*v),
@@ -106,7 +106,7 @@ fn wide(value: &PropertyValue) -> u64 {
     }
 }
 
-fn number(value: &PropertyValue) -> f64 {
+pub(crate) fn number(value: &PropertyValue) -> f64 {
     match value {
         PropertyValue::F64(v) => *v,
         PropertyValue::F32(v) => f64::from(*v),
@@ -115,22 +115,22 @@ fn number(value: &PropertyValue) -> f64 {
 }
 
 /// A layer mask pin: 0 means every layer.
-fn mask(value: &PropertyValue) -> u32 {
+pub(crate) fn mask(value: &PropertyValue) -> u32 {
     match unsigned(value) {
         0 => u32::MAX,
         bits => bits,
     }
 }
 
-fn out_v2(v: AckeeVec2) -> PropertyValue {
+pub(crate) fn out_v2(v: AckeeVec2) -> PropertyValue {
     PropertyValue::Vec2([v.x, v.y])
 }
 
-fn out_v3(v: AckeeVec3) -> PropertyValue {
+pub(crate) fn out_v3(v: AckeeVec3) -> PropertyValue {
     PropertyValue::Vec3([v.x, v.y, v.z])
 }
 
-fn out_quat(q: AckeeQuat) -> PropertyValue {
+pub(crate) fn out_quat(q: AckeeQuat) -> PropertyValue {
     PropertyValue::Quat([q.x, q.y, q.z, q.w])
 }
 
@@ -6032,7 +6032,7 @@ fn two_d() -> Vec<Native> {
 
 // ----- UI and accessibility (ABI 1.40) --------------------------------------------------------
 
-fn v2(value: &PropertyValue) -> AckeeVec2 {
+pub(crate) fn v2(value: &PropertyValue) -> AckeeVec2 {
     let [x, y, ..] = vec(value);
     AckeeVec2 { x, y }
 }

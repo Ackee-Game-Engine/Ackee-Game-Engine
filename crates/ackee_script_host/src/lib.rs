@@ -24,6 +24,7 @@ mod abi_table;
 mod api;
 mod api_action;
 mod api_agents;
+mod api_animators;
 mod api_audio;
 mod api_characters;
 mod api_connection;
@@ -33,32 +34,48 @@ mod api_destruction;
 mod api_display;
 mod api_frameworks;
 mod api_full_body;
+mod api_game_rules;
 mod api_gameplay;
 mod api_graphics;
 mod api_hierarchy;
 mod api_input;
+mod api_instruments;
 mod api_media;
+mod api_mix_desk;
 mod api_nav;
 mod api_net;
+mod api_online;
 mod api_physics;
 mod api_players;
 mod api_privacy;
+mod api_procedural;
 mod api_ragdoll;
 mod api_reactivity;
 pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, ScriptObservers};
+mod api_cinematics;
 mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
+mod api_servers;
+mod api_spawn_with;
+mod api_splines;
+pub use api_spawn_with::{FieldOverride, PrefabOverrides};
 mod api_storefront;
 mod api_synth;
+pub use api_instruments::{CommandQueue, ModuleCommand, ModuleConsole, push_command};
+pub use api_online::LobbySearchResults;
 pub use api_storefront::TestState;
 mod api_sky;
 mod api_terrain;
 mod api_terrain_gen;
+mod api_text;
 mod api_time;
 mod api_two_d;
 mod api_ui;
+mod api_ui_designer;
 pub use api_ui::CaptionRequests;
+pub use api_ui_designer::UiLayouts;
+mod api_far_field;
 mod api_vehicles;
 mod api_water;
 mod api_weather;
@@ -78,6 +95,7 @@ pub use natives_api::shift_latent_moves;
 pub fn graph_coverage() -> Vec<Coverage> {
     natives::coverage()
 }
+mod natives_abi151;
 mod natives_api;
 mod natives_context;
 mod slot;
@@ -128,6 +146,8 @@ pub(crate) struct PreparedCall {
     pub(crate) invoke: AckeeInvokeFn,
     /// Set when the component is a graph: the host runs the function itself.
     pub(crate) graph: Option<Arc<graph::GraphRuntime>>,
+    /// The ABI minor the component's module was built against.
+    pub(crate) abi_minor: u32,
 }
 
 /// Identifies a loaded module within a [`ScriptHost`].
@@ -193,6 +213,12 @@ pub struct ScriptHost {
     full_body_api: Option<Box<dyn FullBodyApi>>,
     reactivity_api: Option<Box<dyn ReactivityApi>>,
     crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
+    world_partition_api: Option<Box<dyn WorldPartitionApi>>,
+    text_api: Option<Box<dyn TextApi>>,
+    game_rules_api: Option<Box<dyn GameRulesApi>>,
+    spline_api: Option<Box<dyn SplineApi>>,
+    procedural_api: Option<Box<dyn ProceduralApi>>,
+    asset_api: Option<Box<dyn AssetApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -405,6 +431,103 @@ pub trait CharacterApi: Send + Sync + std::fmt::Debug {
     fn set_wind(&self, world: &mut World, wind: [f32; 3]) -> bool;
     /// The wind in force, which is still air where nothing has set any.
     fn wind(&self, world: &World) -> [f32; 3];
+
+    // ----- ABI 1.51: the animators' calls (Phase 80) -----------------------------------------
+
+    /// A float curve's value as of the entity's graph's last tick; `None` for an entity with no
+    /// graph and a curve no playing clip carries.
+    fn animation_curve(&self, world: &World, entity: Entity, name: &str) -> Option<f32> {
+        let _ = (world, entity, name);
+        None
+    }
+    /// Whether the notify state `state` is open on the entity's graph (begun and not ended as of
+    /// its last tick). False for an entity with no graph.
+    fn animation_notify_active(&self, world: &World, entity: Entity, state: &str) -> bool {
+        let _ = (world, entity, state);
+        false
+    }
+    /// Links one of the character file's layers. False for no graph and a layer the file has
+    /// not got.
+    fn link_animation_layer(&self, world: &mut World, entity: Entity, layer: &str) -> bool {
+        let _ = (world, entity, layer);
+        false
+    }
+    /// Unlinks a linked layer. False for no graph and a layer that is not linked.
+    fn unlink_animation_layer(&self, world: &mut World, entity: Entity, layer: &str) -> bool {
+        let _ = (world, entity, layer);
+        false
+    }
+    /// Warps the entity's root motion onto `position` over the next `seconds`. False for no
+    /// graph, root motion off, an empty name, values not finite and `seconds` not above zero.
+    fn set_warp_target(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        name: &str,
+        position: [f32; 3],
+        seconds: f32,
+    ) -> bool {
+        let _ = (world, entity, name, position, seconds);
+        false
+    }
+    /// Stops a warp. False for no graph and a name that is not set.
+    fn clear_warp(&self, world: &mut World, entity: Entity, name: &str) -> bool {
+        let _ = (world, entity, name);
+        false
+    }
+    /// The first motion-matching node's choice on the graph's last tick. The first ask starts
+    /// recording the entity's ticks, so it answers from the next one. `None` for no graph, no
+    /// motion-matching node, and until then.
+    fn motion_match_state(&self, world: &mut World, entity: Entity) -> Option<MatchState> {
+        let _ = (world, entity);
+        None
+    }
+}
+
+/// What a graph's first motion-matching node chose on a tick (ABI 1.51's
+/// `animation_match_state`), in the engine's terms.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MatchState {
+    /// The clip it plays after the tick, and seconds into it.
+    pub clip: String,
+    pub time: f32,
+    /// The cheapest candidate's cost on a tick it searched; 0 on one it did not.
+    pub cost: f32,
+    pub searched: bool,
+    pub switched: bool,
+}
+
+/// What the engine answers the ABI 1.51 procedural calls with (Phases 79c and 79d): a runtime
+/// volume and the cells it has made are components of `ackee_engine`'s. Installed as
+/// [`ActionApi`] is; without one, every entity answers as one that is not a runtime volume.
+/// Positions are the world's, in metres.
+pub trait ProceduralApi: Send + Sync + std::fmt::Debug {
+    /// The cells the volume holds and each one's output hash, in cell order; `None` for an
+    /// entity that is not a runtime volume.
+    fn cells(&self, world: &World, volume: Entity) -> Option<Vec<((i32, i32), u64)>>;
+    /// Gives the volume the cells to hold, in order (`Some`), or hands it back to the streaming
+    /// sources (`None`). False for an entity that is not a runtime volume.
+    fn request_cells(
+        &self,
+        world: &mut World,
+        volume: Entity,
+        cells: Option<Vec<(i32, i32)>>,
+    ) -> bool;
+    /// The volume's spawned instances within `radius` of `center`, nearest first; `None` for an
+    /// entity that is not a runtime volume.
+    fn instances_near(
+        &self,
+        world: &World,
+        volume: Entity,
+        center: [f32; 3],
+        radius: f32,
+    ) -> Option<Vec<Entity>>;
+    /// The key of the point a generated instance stands on; `None` for an entity that is not
+    /// one.
+    fn point_key(&self, world: &World, entity: Entity) -> Option<u64>;
+    /// Adds a `Removed(key)` edit to the volume; answers the instance to despawn when its cell
+    /// is held (`Some(None)` when it is not). `None` for an entity that is not a runtime volume.
+    fn remove(&self, world: &mut World, volume: Entity, key: u64) -> Option<Option<Entity>>;
 }
 
 /// One field of the weather, in the order [`WeatherApi`] and the ABI's `AckeeWeather` carry
@@ -526,6 +649,77 @@ pub trait ActionApi: Send + Sync + std::fmt::Debug {
     fn montage_jump(&self, world: &mut World, entity: Entity, slot: &str, section: &str) -> bool;
     /// Where a montage is, as `ACKEE_MONTAGE_*`.
     fn montage_state(&self, world: &World, entity: Entity, id: u32) -> u32;
+
+    // ----- ABI 1.51 (Phase 81) --------------------------------------------------------------
+    // Each default answers as for a game with no sequences, rigs or take recorder.
+    /// Holds a playing sequence where it is, or lets it go on. Whether it is playing.
+    fn sequence_pause(&self, _world: &mut World, _handle: u32, _paused: bool) -> bool {
+        false
+    }
+    /// Jumps a playing sequence to `seconds`, written on its next tick without the moments in
+    /// between. Whether it is playing and the time is one.
+    fn sequence_seek(&self, _world: &mut World, _handle: u32, _seconds: f32) -> bool {
+        false
+    }
+    /// Plays a path's tracks on `entity` instead, before the sequence's first tick. Whether
+    /// the sequence names the path and has not started.
+    fn sequence_bind(
+        &self,
+        _world: &mut World,
+        _handle: u32,
+        _path: &str,
+        _entity: Entity,
+    ) -> bool {
+        false
+    }
+    /// Starts one shot of a sequence file alone, returning its handle; 0 if it does not load or
+    /// has no such shot.
+    fn sequence_play_shot(&self, _world: &mut World, _path: &str, _shot: &str) -> u32 {
+        0
+    }
+    /// How far a sequence has faded the frame, 0 to 1.
+    fn screen_fade(&self, _world: &World) -> f32 {
+        0.0
+    }
+    /// Sets a cinematic rig's keyable number (`ACKEE_CINE_*`). Whether it has one.
+    fn cine_camera_set(
+        &self,
+        _world: &mut World,
+        _camera: Entity,
+        _control: u32,
+        _value: f32,
+    ) -> bool {
+        false
+    }
+    /// A cinematic rig's keyable number (`ACKEE_CINE_*`); `None` without a rig.
+    fn cine_camera_get(&self, _world: &World, _camera: Entity, _control: u32) -> Option<f32> {
+        None
+    }
+    /// Aims a rig at a target by path (empty: none). Whether it has one.
+    fn cine_look_at(&self, _world: &mut World, _camera: Entity, _target: &str, _lag: f32) -> bool {
+        false
+    }
+    /// Focuses a rig's lens on a target by path (empty: none). Whether it has one.
+    fn cine_focus_on(
+        &self,
+        _world: &mut World,
+        _camera: Entity,
+        _target: &str,
+        _offset: f32,
+        _lag: f32,
+    ) -> bool {
+        false
+    }
+    /// Starts recording a take of these paths (`None`: every named top-level entity). False
+    /// while one records.
+    fn take_record_start(&self, _world: &mut World, _targets: Option<Vec<String>>) -> bool {
+        false
+    }
+    /// Stops the take and writes it as `path` (a `*.sequence.ron` under the save directory).
+    /// False with none recording and for a path that leaves the save directory.
+    fn take_record_stop(&self, _world: &mut World, _path: &str) -> bool {
+        false
+    }
 }
 
 /// What the engine answers the ABI 1.42 calls with (Phase 61): voice chat and the
@@ -553,6 +747,52 @@ pub trait ConnectionApi: Send + Sync + std::fmt::Debug {
     fn set_host_migration(&self, world: &mut World, on: bool) -> bool {
         crate::api_net::store_host_migration(world, on);
         false
+    }
+
+    // ----- ABI 1.51 (Phase 69c) -------------------------------------------------------------
+    /// Why the server refused this client the last time it tried; the default answers as for a
+    /// game that never connected.
+    fn net_refusal(&self, _world: &World) -> Option<String> {
+        None
+    }
+
+    // ----- ABI 1.51 (Phases 88c, 88d and 88e) -----------------------------------------------
+    // Each default answers as for a game with no session running.
+    /// The replication groups a joined client sees (server only); whether it was set.
+    fn set_client_groups(&self, _world: &mut World, _client: u32, _groups: u64) -> bool {
+        false
+    }
+    /// Lets every entity through to a joined client (server only); whether it was set.
+    fn set_spectator(&self, _world: &mut World, _client: u32, _on: bool) -> bool {
+        false
+    }
+    /// Starts recording this server's session: ticks between keyframes (0 for the default),
+    /// the ticks kept (0 for all).
+    fn record_start(&self, _world: &mut World, _keyframe_ticks: u32, _window_ticks: u32) -> bool {
+        false
+    }
+    /// Writes the recording to `path` under the save directory (stopping it unless it keeps a
+    /// window).
+    fn record_save(&self, _world: &mut World, _path: &str) -> bool {
+        false
+    }
+    /// Plays the recording at `path` under the save directory in this world.
+    fn replay_start(&self, _world: &mut World, _path: &str) -> bool {
+        false
+    }
+    fn replay_seek(&self, _world: &mut World, _tick: u64) -> bool {
+        false
+    }
+    /// Ticks played per tick of real time, already finite and not below 0.
+    fn replay_set_speed(&self, _world: &mut World, _speed: f32) {}
+    fn replay_stop(&self, _world: &mut World) {}
+    /// Where the playing replay is; `None` with none playing.
+    fn replay_state(&self, _world: &World) -> Option<ffi::AckeeReplayState> {
+        None
+    }
+    /// What the anti-cheat service last found wrong with this machine.
+    fn anti_cheat_violation(&self, _world: &World) -> Option<String> {
+        None
     }
 }
 
@@ -691,6 +931,211 @@ pub struct CrowdMember {
     pub speed: f32,
 }
 
+/// What the engine answers the ABI 1.51 far field calls with (Phase 77): data layers and the
+/// streaming grid, whose systems live in `ackee_engine`. Installed as [`ActionApi`] is;
+/// without one, every call answers as for a scene with no world partition. Points are the
+/// world's, relative to a moved origin.
+pub trait WorldPartitionApi: Send + Sync + std::fmt::Debug {
+    /// Whether a data layer is on, with the switches asked for this frame; `None` for a layer
+    /// the scene does not declare.
+    fn data_layer(&self, world: &World, name: &str) -> Option<bool>;
+    /// Asks for a data layer to be switched at the end of the frame. False for a layer the
+    /// scene does not declare and on a machine without authority over the layers.
+    fn set_data_layer(&self, world: &mut World, name: &str, on: bool) -> bool;
+    /// The cell of `layer` under a point: `None` without a grid or where the partition has no
+    /// such cell.
+    fn grid_cell(&self, world: &World, layer: &str, at: [f32; 3]) -> Option<GridCellState>;
+    /// Whether every grid layer's cells around a point are in the world; true without a grid.
+    fn grid_ready_at(&self, world: &World, at: [f32; 3]) -> bool;
+    /// Whether the grid holds the game's clock this frame.
+    fn grid_holding(&self, world: &World) -> bool;
+}
+
+/// What the engine answers the ABI 1.51 spline calls with (Phase 78b): an entity's spline
+/// is a component of `ackee_engine`'s, kept from its scene `spline` section. Installed as
+/// [`ActionApi`] is; without one, every entity answers as one without a spline. Positions and
+/// distances are the world's, in metres.
+pub trait SplineApi: Send + Sync + std::fmt::Debug {
+    /// The frame `distance` metres along `entity`'s spline (clamped, or wrapped round a closed
+    /// one); `None` for an entity without one.
+    fn sample(&self, world: &World, entity: Entity, distance: f32) -> Option<SplineFrame>;
+    /// The spline's length; `None` for an entity without one.
+    fn length(&self, world: &World, entity: Entity) -> Option<f32>;
+    /// How far along the spline the point of it nearest `point` is; `None` for an entity
+    /// without one.
+    fn nearest(&self, world: &World, entity: Entity, point: [f32; 3]) -> Option<f32>;
+}
+
+/// A frame on a spline, as [`SplineApi::sample`] answers: a world position and three unit
+/// directions.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SplineFrame {
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+}
+
+/// What the engine answers ABI 1.51's asset calls with (Phase 82): the game's files, from its
+/// mounted packs or its asset directory, which only the engine knows where to find. Installed
+/// as [`ActionApi`] is; without one no asset is there. The host has checked each path: not
+/// empty, relative, and going nowhere up (no `..`).
+pub trait AssetApi: Send + Sync + std::fmt::Debug {
+    /// The asset at `path` (relative to the asset directory); `None` when it is not there.
+    fn read(&self, world: &mut World, path: &str) -> Option<Vec<u8>>;
+    /// A number that changes whenever the asset at `path` changes: 1 the first time it is asked
+    /// of, one more each time it is found changed since it was last asked of; 0 when it is not
+    /// there.
+    fn generation(&self, world: &mut World, path: &str) -> u64;
+}
+
+/// What the engine answers ABI 1.51's `locale_set` with (Phase 70f): switching the running
+/// game's language loads its string tables from the game's files, which only the engine knows
+/// where to find. Installed as [`ActionApi`] is; without one the call switches the world's
+/// `Strings` to the tables it already has, and the UI's fonts by locale with it.
+pub trait TextApi: Send + Sync + std::fmt::Debug {
+    /// Switches the running game to `locale` (not empty). False when the world has no strings.
+    fn set_locale(&self, world: &mut World, locale: &str) -> bool;
+}
+
+/// What the engine answers the ABI 1.51 game rules calls with (Phase 87): state graphs,
+/// ability cues, gameplay cameras, the match and its players, persistent values and typed
+/// records, whose systems live in `ackee_engine`. (Granting and activating abilities is
+/// `ackee_scene::gameplay`'s, which the host calls itself.) Installed as [`ActionApi`] is;
+/// without one, every call answers as for a game without those systems.
+pub trait GameRulesApi: Send + Sync + std::fmt::Debug {
+    /// Gives `entity` the state graph at `path` and starts it. False for a dead entity.
+    fn start_state_machine(&self, world: &mut World, entity: Entity, path: &str) -> bool;
+    /// Queues an event for `entity`'s machine. False without one.
+    fn send_state_event(&self, world: &mut World, entity: Entity, event: &str) -> bool;
+    /// The state `entity`'s machine is in.
+    fn current_state(&self, world: &World, entity: Entity) -> Option<String>;
+    /// The oldest cue `entity`'s abilities played that gameplay has not taken, taken when
+    /// `take`.
+    fn next_ability_cue(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        take: bool,
+    ) -> Option<ackee_gameplay::abilities::CueEvent>;
+    /// Shows `rig`'s view on `camera`, blending over `seconds`.
+    fn set_view_target(
+        &self,
+        world: &mut World,
+        camera: Entity,
+        rig: Entity,
+        seconds: f32,
+        curve: ackee_gameplay::cameras::BlendCurve,
+    ) -> bool;
+    /// Shakes the directed camera. False without a director.
+    fn shake_camera(
+        &self,
+        world: &mut World,
+        shake: ackee_gameplay::cameras::ShakeDesc,
+        scale: f32,
+    ) -> bool;
+    /// Lays a modifier over the directed camera's view; its id. `None` without a director.
+    fn add_camera_modifier(
+        &self,
+        world: &mut World,
+        modifier: ackee_gameplay::cameras::ModifierDesc,
+    ) -> Option<u64>;
+    /// Blends a modifier out. Whether it was there.
+    fn remove_camera_modifier(&self, world: &mut World, id: u64) -> bool;
+    /// Turns a rig by degrees. False for an entity without a loaded rig.
+    fn turn_camera_rig(&self, world: &mut World, rig: Entity, yaw: f32, pitch: f32) -> bool;
+    /// A player joins the match; their id. `None` without a match.
+    fn join_match(&self, world: &mut World, name: &str) -> Option<u32>;
+    /// A player's state.
+    fn match_player(
+        &self,
+        world: &World,
+        player: u32,
+    ) -> Option<ackee_gameplay::rules::PlayerState>;
+    /// Points for a player. Whether they counted.
+    fn add_score(&self, world: &mut World, player: u32, points: i32) -> bool;
+    /// A player was killed, by another or by nothing. Whether it counted.
+    fn player_killed(&self, world: &mut World, victim: u32, by: Option<u32>) -> bool;
+    /// The match's phase; `None` without a match.
+    fn match_phase(&self, world: &World) -> Option<ackee_gameplay::rules::MatchPhase>;
+    /// A player possesses `pawn`. False for a dead entity.
+    fn possess(&self, world: &mut World, player: u32, pawn: Entity) -> bool;
+    /// The pawn a player possesses.
+    fn pawn_of(&self, world: &World, player: u32) -> Option<Entity>;
+    /// Keeps a value across scene changes, or forgets it (`None`; false when it was not kept).
+    fn persist(&self, world: &mut World, name: &str, value: Option<PersistValue>) -> bool;
+    /// A value kept across scene changes.
+    fn persisted(&self, world: &World, name: &str) -> Option<PersistValue>;
+    /// Saves a record of the schema at `schema` to `slot` on the worker. False for a schema
+    /// that does not load, a bad slot and a record the schema refuses.
+    fn save_record(
+        &self,
+        world: &mut World,
+        schema: &str,
+        slot: &str,
+        fields: &[(String, RecordValue)],
+    ) -> bool;
+    /// Reads the record in `slot`, migrated and checked: its fields in the schema's order and
+    /// the version it was written at.
+    fn load_record(&self, world: &mut World, schema: &str, slot: &str) -> Option<LoadedRecord>;
+    /// The schema at `path` (relative to the asset root), for the graph nodes that read a
+    /// record's values as text by its fields' types.
+    fn record_schema(
+        &self,
+        world: &World,
+        path: &str,
+    ) -> Option<ackee_scene::save_records::RecordSchema>;
+}
+
+/// A value kept across scene changes ([`GameRulesApi::persist`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PersistValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+/// One field's value in a typed record ([`GameRulesApi::save_record`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecordValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    TextList(Vec<String>),
+}
+
+/// A record read back ([`GameRulesApi::load_record`]): its fields in the schema's order and
+/// the version it was written at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedRecord {
+    pub fields: Vec<(String, RecordValue)>,
+    pub written_at: u32,
+}
+
+/// How far a streaming grid's cell has got, as [`WorldPartitionApi::grid_cell`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridCellState {
+    /// Not asked for: out of every source's reach.
+    Idle,
+    /// Being read, or its preload decoding.
+    Loading,
+    /// Read and decoded, waiting to be due.
+    Loaded,
+    /// In the world.
+    InWorld,
+}
+
+/// An event for an effect's data channel as [`RenderExtrasApi::fx_channel_write`] takes it
+/// (ABI 1.51): world metres, the way it faces, and how strong it is, 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChannelEventValues {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub strength: f32,
+}
+
 /// What the engine answers the ABI 1.44 calls with (Phase 63): crowds drawn from vertex
 /// animation textures and the game's post effects, whose systems live in `ackee_engine`.
 /// Installed as [`ActionApi`] is; without one, every call answers as for an entity that is not
@@ -745,6 +1190,44 @@ pub trait RenderExtrasApi: Send + Sync + std::fmt::Debug {
     }
     /// An entity's live particles and their hash, as the game report counts and hashes them.
     fn particles(&self, _world: &World, _entity: Entity) -> Option<(u32, u64)> {
+        None
+    }
+
+    // ----- ABI 1.51 (Phase 74c): material parameters on one entity. Defaults answer as for
+    // an entity that cannot have them.
+    /// Sets one of the entity's own material parameters; false for a dead entity, an empty
+    /// name or a value that is not finite.
+    fn set_material_parameter(
+        &self,
+        _world: &mut World,
+        _entity: Entity,
+        _name: &str,
+        _value: [f32; 4],
+    ) -> bool {
+        false
+    }
+    /// A material parameter as the entity draws: its own, else its graph material's.
+    fn material_parameter(&self, _world: &World, _entity: Entity, _name: &str) -> Option<[f32; 4]> {
+        None
+    }
+    /// Drops the entity's own material parameters; false for a dead entity.
+    fn clear_material_parameters(&self, _world: &mut World, _entity: Entity) -> bool {
+        false
+    }
+
+    // ----- ABI 1.51 (Phases 76d and 76f): effects' data channels. Defaults answer as for a
+    // game with no effect that declares the channel.
+    /// Writes an event (already checked: finite, its strength 0 to 1) to a data channel.
+    fn fx_channel_write(
+        &self,
+        _world: &mut World,
+        _channel: &str,
+        _event: ChannelEventValues,
+    ) -> bool {
+        false
+    }
+    /// A data channel's counts: written, taken, culled, over budget, particles.
+    fn fx_channel_stats(&self, _world: &World, _channel: &str) -> Option<[u64; 5]> {
         None
     }
 }
@@ -881,6 +1364,26 @@ pub trait WeatherApi: Send + Sync + std::fmt::Debug {
     /// Whether the lens drops are on.
     fn lens_drops(&self, _world: &World) -> bool {
         false
+    }
+
+    // ----- ABI 1.51 (Phases 53f and 54a): the surfaces and the weather an entity feels.
+    // Defaults answer as for a scene without a surface simulation or weather.
+    /// How hard the deep snow at a world point holds back a wader, 0 to 1.
+    fn deep_snow_resistance(&self, _world: &World, _at: [f32; 3]) -> f32 {
+        0.0
+    }
+    /// The deep snow's surface above the ground at a world point, metres.
+    fn deep_snow_depth(&self, _world: &World, _at: [f32; 3]) -> f32 {
+        0.0
+    }
+    /// The mud's rut at a world point, 0 to 1.
+    fn mud(&self, _world: &World, _at: [f32; 3]) -> f32 {
+        0.0
+    }
+    /// The weather an entity feels where it stands, through the volumes its tags match.
+    /// `None` without weather or for an entity that is not placed.
+    fn weather_for(&self, _world: &World, _entity: Entity) -> Option<WeatherSampleValues> {
+        None
     }
 }
 
@@ -1019,6 +1522,12 @@ impl ScriptHost {
             full_body_api: None,
             reactivity_api: None,
             crowd_agents_api: None,
+            world_partition_api: None,
+            text_api: None,
+            game_rules_api: None,
+            spline_api: None,
+            procedural_api: None,
+            asset_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1186,6 +1695,66 @@ impl ScriptHost {
         self.crowd_agents_api.as_deref()
     }
 
+    /// Answers the ABI 1.51 data layer and streaming grid calls through `api` (see
+    /// [`WorldPartitionApi`]). `None` makes them answer as for a scene with no world partition.
+    pub fn set_world_partition_api(&mut self, api: Option<Box<dyn WorldPartitionApi>>) {
+        self.world_partition_api = api;
+    }
+
+    pub fn world_partition_api(&self) -> Option<&dyn WorldPartitionApi> {
+        self.world_partition_api.as_deref()
+    }
+
+    /// Answers ABI 1.51's `locale_set` through `api` (see [`TextApi`]). `None` switches to
+    /// string tables already loaded.
+    pub fn set_text_api(&mut self, api: Option<Box<dyn TextApi>>) {
+        self.text_api = api;
+    }
+
+    /// Answers the ABI 1.51 game rules calls the engine owns through `api` (see
+    /// [`GameRulesApi`]). `None` makes them answer as for a game without those systems.
+    pub fn set_game_rules_api(&mut self, api: Option<Box<dyn GameRulesApi>>) {
+        self.game_rules_api = api;
+    }
+
+    pub fn game_rules_api(&self) -> Option<&dyn GameRulesApi> {
+        self.game_rules_api.as_deref()
+    }
+
+    /// Answers the ABI 1.51 spline calls through `api` (see [`SplineApi`]). `None` makes every
+    /// entity answer as one without a spline.
+    pub fn set_spline_api(&mut self, api: Option<Box<dyn SplineApi>>) {
+        self.spline_api = api;
+    }
+
+    pub fn spline_api(&self) -> Option<&dyn SplineApi> {
+        self.spline_api.as_deref()
+    }
+
+    /// Answers the ABI 1.51 procedural calls through `api` (see [`ProceduralApi`]). `None` makes
+    /// every entity answer as one that is not a runtime volume.
+    pub fn set_procedural_api(&mut self, api: Option<Box<dyn ProceduralApi>>) {
+        self.procedural_api = api;
+    }
+
+    pub fn procedural_api(&self) -> Option<&dyn ProceduralApi> {
+        self.procedural_api.as_deref()
+    }
+
+    /// Answers the ABI 1.51 asset calls through `api` (see [`AssetApi`]). `None` makes every
+    /// asset answer as one that is not there (and no layout open).
+    pub fn set_asset_api(&mut self, api: Option<Box<dyn AssetApi>>) {
+        self.asset_api = api;
+    }
+
+    pub fn asset_api(&self) -> Option<&dyn AssetApi> {
+        self.asset_api.as_deref()
+    }
+
+    pub fn text_api(&self) -> Option<&dyn TextApi> {
+        self.text_api.as_deref()
+    }
+
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &ModuleInfo)> {
         self.modules
             .iter()
@@ -1194,6 +1763,14 @@ impl ScriptHost {
     }
 
     /// Qualified names (`module.Type`) of all loaded component types.
+    /// The ABI minor the module of `type_name` was built against (its
+    /// `AckeeModuleDesc::abi_minor`; the host's own for a graph component): the version whose
+    /// answers its calls get where an answer changed (ABI 1.51's senses).
+    pub fn type_abi_minor(&self, type_name: &str) -> Option<u32> {
+        let index = *self.type_by_name.get(type_name)?;
+        Some(self.ty(index).abi_minor)
+    }
+
     pub fn type_names(&self) -> Vec<String> {
         let mut names: Vec<_> = self
             .type_by_name
@@ -1579,6 +2156,7 @@ impl ScriptHost {
             vtable: Some(component.vtable),
             graph: component.graph.clone(),
             parallel: component.parallel,
+            abi_minor: component.abi_minor,
         });
         let index = self.types.len();
         self.types.push(NonNull::from(Box::leak(record)));
@@ -1884,6 +2462,7 @@ impl ScriptHost {
             desc: desc.clone(),
             invoke: *invoke,
             graph: ty.graph.clone(),
+            abi_minor: ty.abi_minor,
         })
     }
 
@@ -1959,7 +2538,7 @@ impl ScriptHost {
                 args.iter().map(ackee_graph::Value::from).collect();
             let mut state = HostState::new(self);
             let mut result = Err(String::new());
-            let status = state.call_object(world, entity, call.object, |ctx| {
+            let status = state.call_object_for(world, entity, call.object, call.abi_minor, |ctx| {
                 // SAFETY: `ctx` is valid for the call and the object is live and active.
                 result = unsafe {
                     graph::run_call(&graph, call.object, (*ctx).host, entity, function, &values)
@@ -1996,7 +2575,7 @@ impl ScriptHost {
         let mut state = HostState::new(self);
         // SAFETY: a zeroed value is a valid "no result".
         let mut result: AckeeValue = unsafe { std::mem::zeroed() };
-        let status = state.call_object(world, entity, call.object, |ctx| {
+        let status = state.call_object_for(world, entity, call.object, call.abi_minor, |ctx| {
             // SAFETY: `object` is a live object of the function's type, the arguments match
             // its parameters, and `result` is writable.
             unsafe {
@@ -2325,7 +2904,7 @@ impl ScriptHost {
                 if object.is_null() || !begun {
                     continue;
                 }
-                let status = state.call_object(world, entity, object, |ctx| {
+                let status = state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
                     // SAFETY: `object` is a live object of this type and `ctx` is valid.
                     unsafe { function(object.cast(), ctx, client) }
                 });
@@ -2367,7 +2946,7 @@ impl ScriptHost {
                     type_name: qualified.clone(),
                 })?;
             let mut state = HostState::new(self);
-            state.call_object(world, entity, object, |ctx| {
+            state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
                 // SAFETY: the object is live and active; `ctx` is valid.
                 unsafe { graph::run_notify(&graph, object, (*ctx).host, entity, field) };
                 ACKEE_OK
@@ -2392,7 +2971,7 @@ impl ScriptHost {
                 type_name: qualified.clone(),
             })?;
         let mut state = HostState::new(self);
-        let status = state.call_object(world, entity, object, |ctx| {
+        let status = state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
             let name = ackee_script_api::AckeeStr {
                 data: field.as_ptr().cast(),
                 length: field.len(),
@@ -2450,7 +3029,7 @@ impl ScriptHost {
                 if slot.object.is_null() || !slot.begun {
                     continue;
                 }
-                state.call_object(world, event.entity, slot.object, |ctx| {
+                state.call_object_for(world, event.entity, slot.object, ty.abi_minor, |ctx| {
                     // SAFETY: the object is live and active; `ctx` is valid for the call.
                     unsafe {
                         graph::run_component_event(
@@ -2529,7 +3108,7 @@ impl ScriptHost {
                         }),
                     ];
                     for call in calls.into_iter().flatten() {
-                        state.call_object(world, entity, object, |ctx| {
+                        state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
                             // SAFETY: the object is live and active; `ctx` is valid.
                             unsafe {
                                 graph::run_lifecycle(graph, object, (*ctx).host, entity, call)
@@ -2543,18 +3122,20 @@ impl ScriptHost {
                     // SAFETY: as above; set before the callback in case it moves the slot.
                     unsafe { (*slot_ptr).begun = true };
                     if let Some(begin) = vtable.on_begin_play {
-                        let status = state.call_object(world, entity, object, |ctx| {
-                            // SAFETY: `object` is a live object of this type and `ctx` is valid for the call.
-                            unsafe { begin(object.cast(), ctx) }
-                        });
+                        let status =
+                            state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
+                                // SAFETY: `object` is a live object of this type and `ctx` is valid for the call.
+                                unsafe { begin(object.cast(), ctx) }
+                            });
                         report_failure(status, "on_begin_play", ty, entity);
                     }
                 }
                 if let Some(tick) = tick {
-                    let status = state.call_object(world, entity, object, |ctx| {
-                        // SAFETY: as above.
-                        unsafe { tick(object.cast(), ctx, seconds) }
-                    });
+                    let status =
+                        state.call_object_for(world, entity, object, ty.abi_minor, |ctx| {
+                            // SAFETY: as above.
+                            unsafe { tick(object.cast(), ctx, seconds) }
+                        });
                     report_failure(status, callback_name, ty, entity);
                 }
             }
@@ -2639,6 +3220,7 @@ impl ScriptHost {
             // engine API refuses anything else (see `HostState::parallel`) — so the workers'
             // reaches into the world are disjoint, and nothing here changes its shape.
             let mut worker = unsafe { HostState::for_chunk(&*shared.host, shared.world, name) };
+            worker.caller_minor = ty.abi_minor;
             for entry in chunk {
                 let (entity, object) = (entry.entity, entry.object);
                 let status = worker.call_object_raw(entity, object, |ctx| {
@@ -2698,7 +3280,7 @@ impl ScriptHost {
             if let (Some(graph), true, false) =
                 (ty.graph.clone(), slot.begun, slot.object.is_null())
             {
-                state.call_object(world, entity, slot.object, |ctx| {
+                state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
                     // SAFETY: the object is live and active; `ctx` is valid.
                     unsafe {
                         graph::run_lifecycle(
@@ -2716,10 +3298,11 @@ impl ScriptHost {
             if let (Some(end), true, false) =
                 (vtable.on_end_play, slot.begun, slot.object.is_null())
             {
-                let status = state.call_object(world, entity, slot.object, |ctx| {
-                    // SAFETY: `object` is a live object of this type.
-                    unsafe { end(slot.object.cast(), ctx) }
-                });
+                let status =
+                    state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
+                        // SAFETY: `object` is a live object of this type.
+                        unsafe { end(slot.object.cast(), ctx) }
+                    });
                 report_failure(status, "on_end_play", ty, entity);
             }
         }
@@ -2770,7 +3353,7 @@ impl ScriptHost {
             if slot.object.is_null() || !slot.begun {
                 continue;
             }
-            state.call_object(world, event.entity, slot.object, |ctx| {
+            state.call_object_for(world, event.entity, slot.object, ty.abi_minor, |ctx| {
                 // SAFETY: the object is live and active; `ctx` is valid for the call.
                 unsafe {
                     graph::run_component_event(
@@ -2808,7 +3391,7 @@ impl ScriptHost {
         }
         let mut state = HostState::new(self);
         if let Some(graph) = ty.graph.clone() {
-            state.call_object(world, entity, slot.object, |ctx| {
+            state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
                 // SAFETY: the object is live and active; `ctx` is valid.
                 unsafe {
                     graph::run_lifecycle(
@@ -2822,7 +3405,7 @@ impl ScriptHost {
                 ACKEE_OK
             });
         } else if let Some(end) = vtable.on_end_play {
-            let status = state.call_object(world, entity, slot.object, |ctx| {
+            let status = state.call_object_for(world, entity, slot.object, ty.abi_minor, |ctx| {
                 // SAFETY: `object` is a live object of this type.
                 unsafe { end(slot.object.cast(), ctx) }
             });
@@ -3011,6 +3594,7 @@ impl ScriptHost {
                         (*ty_ptr).vtable = Some(component.vtable);
                         (*ty_ptr).graph = component.graph.clone();
                         (*ty_ptr).parallel = component.parallel;
+                        (*ty_ptr).abi_minor = component.abi_minor;
                     }
                     new_types.push(type_index);
                 }

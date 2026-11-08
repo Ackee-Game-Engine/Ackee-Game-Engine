@@ -28,6 +28,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <deque>
 #include <vector>
 
@@ -620,6 +621,12 @@ enum class Sense : std::uint32_t {
     Hearing = ACKEE_SENSE_HEARING,
     Sight = ACKEE_SENSE_SIGHT,
     Damage = ACKEE_SENSE_DAMAGE,
+    /// A teammate within its team sense's radius sensed it and passed it on: the weakest
+    /// (ABI 1.51; an older host reports it as `Sight`).
+    Team = ACKEE_SENSE_TEAM,
+    /// It touched it, or gameplay reported a touch: between sight and damage (ABI 1.51; an older
+    /// host reports it as `Damage`).
+    Touch = ACKEE_SENSE_TOUCH,
 };
 
 /// A biome under a point (ABI 1.34): its index in the terrain's biome map, and its name.
@@ -733,6 +740,529 @@ struct Velocity2d {
     float angular = 0.0f;
 };
 
+/// What a 2D skeleton's event is (ABI 1.51).
+enum class Skeleton2dEventKind : std::int32_t {
+    /// A named event: a footstep, a hit frame.
+    Event = ACKEE_SKELETON_EVENT_EVENT,
+    /// A sound to play, by name.
+    Sound = ACKEE_SKELETON_EVENT_SOUND,
+};
+
+/// An event a 2D skeleton's clip passed this frame (ABI 1.51).
+struct Skeleton2dEvent {
+    std::string name;
+    Skeleton2dEventKind kind = Skeleton2dEventKind::Event;
+};
+
+/// The streaming grid's state for one cell (ABI 1.51).
+enum class GridCell : std::int32_t {
+    /// No grid, or the partition has no such cell.
+    None = ACKEE_GRID_CELL_NONE,
+    /// Not asked for: out of every source's reach.
+    Idle = ACKEE_GRID_CELL_IDLE,
+    /// Being read, or its preload decoding.
+    Loading = ACKEE_GRID_CELL_LOADING,
+    /// Read and decoded, waiting to be due.
+    Loaded = ACKEE_GRID_CELL_LOADED,
+    /// In the world.
+    InWorld = ACKEE_GRID_CELL_IN_WORLD,
+};
+
+/// What an effect's data channel has done since it was made (ABI 1.51).
+struct ChannelStats {
+    /// Events written.
+    std::uint64_t written = 0;
+    /// Events drained into the pool.
+    std::uint64_t taken = 0;
+    /// Events dropped for their distance from the camera.
+    std::uint64_t culled = 0;
+    /// Events dropped for the channel's budget.
+    std::uint64_t over_budget = 0;
+    /// Particles burst.
+    std::uint64_t particles = 0;
+};
+
+/// What an IME is composing and has not committed (ABI 1.51, Phase 70d): the text and the IME's
+/// caret in it, in bytes. What it commits arrives as typed text. The widget kit draws it in place.
+struct Composition {
+    std::string text;
+    std::size_t caret = 0;
+
+    friend bool operator==(const Composition&, const Composition&) = default;
+};
+
+/// How `Component::ui_text_styled` draws text (ABI 1.51, Phase 70c). The default draws exactly
+/// what `ui_text_box` draws.
+struct TextStyle {
+    /// Drawn from the multi-channel signed distance field atlas: sharp at any scale, with true
+    /// outlines and soft shadows. The coverage atlas otherwise.
+    bool distance_field = false;
+    /// Wrapped lines but the last of each paragraph stretched to the width.
+    bool justify = false;
+    /// Text cut short by `max_lines`, or a line that will not fit the width, ends in "...".
+    bool ellipsis = false;
+    /// At most this many lines; zero is any number.
+    std::uint32_t max_lines = 0;
+    /// UI units added between characters.
+    float letter_spacing = 0.0f;
+    /// Lines this many times the size apart; zero is one.
+    float line_height = 0.0f;
+    /// An outline round each glyph this many UI units wide; zero is none.
+    float outline_width = 0.0f;
+    Color outline_color = Color::rgba(0.0f, 0.0f, 0.0f, 0.0f);
+    /// A shadow this far right and down in UI units, behind the outline; a transparent
+    /// `shadow_color` is none.
+    Vec2 shadow_offset{};
+    /// How far the shadow's edge spreads in UI units.
+    float shadow_softness = 0.0f;
+    Color shadow_color = Color::rgba(0.0f, 0.0f, 0.0f, 0.0f);
+
+    /// As the ABI carries it.
+    [[nodiscard]] AckeeTextStyle to_abi() const noexcept {
+        return AckeeTextStyle{static_cast<std::uint32_t>(sizeof(AckeeTextStyle)),
+                              (distance_field ? ACKEE_TEXT_DISTANCE_FIELD : 0u) | (justify ? ACKEE_TEXT_JUSTIFY : 0u) |
+                                  (ellipsis ? ACKEE_TEXT_ELLIPSIS : 0u),
+                              max_lines,
+                              letter_spacing,
+                              line_height,
+                              outline_width,
+                              outline_color.to_abi(),
+                              AckeeVec2{shadow_offset.x, shadow_offset.y},
+                              shadow_softness,
+                              shadow_color.to_abi()};
+    }
+};
+
+/// Which rows of a leaderboard to download (ABI 1.51, Phase 69b), for
+/// `Component::request_scores`.
+struct ScoreRange {
+    std::int32_t kind = ACKEE_SCORES_TOP;
+    std::uint32_t first_or_before = 1;
+    std::uint32_t last_or_after = 10;
+
+    /// Ranks `first` to `last`, from 1 (the best).
+    [[nodiscard]] static constexpr ScoreRange top(std::uint32_t first, std::uint32_t last) noexcept {
+        return {ACKEE_SCORES_TOP, first, last};
+    }
+    /// The player's own row, with `before` rows above it and `after` below.
+    [[nodiscard]] static constexpr ScoreRange around_player(std::uint32_t before, std::uint32_t after) noexcept {
+        return {ACKEE_SCORES_AROUND_PLAYER, before, after};
+    }
+    /// The player and their friends.
+    [[nodiscard]] static constexpr ScoreRange friends() noexcept { return {ACKEE_SCORES_FRIENDS, 0, 0}; }
+};
+
+/// A row of a leaderboard (ABI 1.51): its rank (from 1), the player's name and score.
+struct LeaderboardEntry {
+    std::uint32_t rank = 0;
+    std::string name;
+    std::int64_t score = 0;
+
+    friend bool operator==(const LeaderboardEntry&, const LeaderboardEntry&) = default;
+};
+
+/// How a lobby search compares a lobby's data with a filter's value (ABI 1.51).
+enum class LobbyComparison : std::int32_t {
+    Equal = ACKEE_LOBBY_EQUAL,
+    NotEqual = ACKEE_LOBBY_NOT_EQUAL,
+    Less = ACKEE_LOBBY_LESS,
+    LessOrEqual = ACKEE_LOBBY_LESS_OR_EQUAL,
+    Greater = ACKEE_LOBBY_GREATER,
+    GreaterOrEqual = ACKEE_LOBBY_GREATER_OR_EQUAL,
+};
+
+/// How far afield a lobby search looks (ABI 1.51); `Any` is the store's own reach.
+enum class LobbyDistance : std::int32_t {
+    Any = ACKEE_LOBBY_DISTANCE_ANY,
+    Close = ACKEE_LOBBY_DISTANCE_CLOSE,
+    Default = ACKEE_LOBBY_DISTANCE_DEFAULT,
+    Far = ACKEE_LOBBY_DISTANCE_FAR,
+    Worldwide = ACKEE_LOBBY_DISTANCE_WORLDWIDE,
+};
+
+/// One condition on a lobby's data: compared with `text`, or with `number` when `is_number` (a
+/// lobby whose data is not a number fails a number filter).
+struct LobbyFilter {
+    std::string key;
+    LobbyComparison comparison = LobbyComparison::Equal;
+    bool is_number = false;
+    std::string text;
+    std::int64_t number = 0;
+};
+
+/// What `Component::search_lobbies` looks for (ABI 1.51).
+struct LobbyQuery {
+    /// Every one must hold; at most eight (`ACKEE_LOBBY_FILTERS_MAX`).
+    std::vector<LobbyFilter> filters;
+    /// Lobbies with at least this many places free; zero for any.
+    std::uint32_t open_slots = 0;
+    LobbyDistance distance = LobbyDistance::Any;
+    /// At most this many lobbies; zero for the store's limit.
+    std::uint32_t max_results = 0;
+
+    /// Adds a filter on text.
+    LobbyQuery& text(std::string_view key, LobbyComparison comparison, std::string_view value) {
+        filters.push_back(LobbyFilter{std::string(key), comparison, false, std::string(value), 0});
+        return *this;
+    }
+    /// Adds a filter on a number.
+    LobbyQuery& number(std::string_view key, LobbyComparison comparison, std::int64_t value) {
+        filters.push_back(LobbyFilter{std::string(key), comparison, true, {}, value});
+        return *this;
+    }
+};
+
+/// A lobby a search found (ABI 1.51): enough to choose one to join.
+struct LobbyListing {
+    std::uint64_t id = 0;
+    std::uint32_t members = 0;
+    std::uint32_t max_members = 0;
+    /// The lobby's data under the keys the search asked for, in their order; a key the lobby has
+    /// not got is left out.
+    std::vector<std::pair<std::string, std::string>> data;
+
+    /// The lobby's data under `key`, if the search asked for it and the lobby has it.
+    [[nodiscard]] std::optional<std::string_view> get(std::string_view key) const {
+        for (const auto& [k, v] : data) {
+            if (k == key) {
+                return std::string_view(v);
+            }
+        }
+        return std::nullopt;
+    }
+};
+
+/// Where a network replay is (ABI 1.51, `Component::net_replay_state`).
+struct ReplayState {
+    /// The tick shown.
+    std::uint64_t tick = 0;
+    /// The recording's first and last ticks.
+    std::uint64_t first = 0;
+    std::uint64_t last = 0;
+    /// How many keyframes it has: the ticks a seek starts from.
+    std::uint32_t keyframes = 0;
+    /// Whether it has played to its end.
+    bool finished = false;
+
+    friend bool operator==(const ReplayState&, const ReplayState&) = default;
+};
+
+/// What a console variable of the game's own holds (ABI 1.51).
+enum class CvarKind : std::uint32_t {
+    Bool = ACKEE_CVAR_BOOL,
+    Switch = ACKEE_CVAR_SWITCH,
+    Int = ACKEE_CVAR_INT,
+    Float = ACKEE_CVAR_FLOAT,
+    Text = ACKEE_CVAR_TEXT,
+    Choice = ACKEE_CVAR_CHOICE,
+};
+
+/// A console variable of the game's own, for `Component::register_cvar` (ABI 1.51).
+struct CvarDef {
+    /// `category.name`, one word: `game.gravity`.
+    std::string_view name;
+    CvarKind kind = CvarKind::Bool;
+    /// The default, as the console would type it: `9.8`, `true`, `normal`.
+    std::string_view default_value;
+    std::string_view help;
+    /// An int's or a float's range, inclusive; equal for any.
+    double min = 0.0;
+    double max = 0.0;
+    /// A choice's words.
+    std::span<const std::string_view> choices = {};
+    /// Honoured by a shipped game too; otherwise a development variable.
+    bool shipping = false;
+    /// Refused by the console in a networked session unless the host allows cheats.
+    bool cheat = false;
+};
+
+/// Why an ability did not activate (ABI 1.51, `Component::activate_ability`).
+enum class AbilityBlocked : std::int32_t {
+    /// The call was refused (a parallel tick, or an older host).
+    Refused = ACKEE_ABILITY_REFUSED,
+    NotGranted = ACKEE_ABILITY_NOT_GRANTED,
+    Active = ACKEE_ABILITY_ACTIVE,
+    MissingTags = ACKEE_ABILITY_MISSING_TAGS,
+    BlockedByTags = ACKEE_ABILITY_BLOCKED_BY_TAGS,
+    OnCooldown = ACKEE_ABILITY_ON_COOLDOWN,
+    CannotAfford = ACKEE_ABILITY_CANNOT_AFFORD,
+    MissingEffect = ACKEE_ABILITY_MISSING_EFFECT,
+};
+
+/// An activation, or why there was none (ABI 1.51, `Component::activate_ability`).
+struct AbilityActivation {
+    /// The activation's id; 0 when it did not activate.
+    std::uint64_t id = 0;
+    /// Why it did not; meaningless when `id` is set.
+    AbilityBlocked blocked = AbilityBlocked::Refused;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return id != 0; }
+    friend bool operator==(const AbilityActivation&, const AbilityActivation&) = default;
+};
+
+/// A cue an entity's ability played (ABI 1.51, `Component::next_ability_cue`).
+struct AbilityCue {
+    /// The ability's path.
+    std::string ability;
+    /// The activation's serial: the ability's activation count when it started.
+    std::uint32_t serial = 0;
+    std::string cue;
+    /// Played by a client's prediction the server has not answered yet.
+    bool predicted = false;
+
+    friend bool operator==(const AbilityCue&, const AbilityCue&) = default;
+};
+
+/// How `Component::set_view_target` blends from what was shown (ABI 1.51).
+enum class CameraBlend : std::uint32_t {
+    Linear = ACKEE_CAMERA_BLEND_LINEAR,
+    /// Slow at both ends.
+    EaseInOut = ACKEE_CAMERA_BLEND_EASE_IN_OUT,
+    /// Fast, then slow.
+    EaseOut = ACKEE_CAMERA_BLEND_EASE_OUT,
+};
+
+/// A camera shake (ABI 1.51, `Component::shake_camera`): seeded value noise, faded out at its end.
+struct CameraShake {
+    /// Seconds.
+    float duration = 0.0f;
+    /// Noise cycles a second; 0 for the default, 12.
+    float frequency = 0.0f;
+    /// Metres along the camera's right, up and back.
+    Vec3 position{};
+    /// Degrees of pitch, yaw and roll.
+    Vec3 rotation{};
+    /// Seconds at the end it fades out over.
+    float blend_out = 0.0f;
+    std::uint32_t seed = 0;
+};
+
+/// A modifier laid over the directed camera's view (ABI 1.51, `Component::add_camera_modifier`).
+struct CameraModifier {
+    /// Degrees added to the field of view.
+    float fov = 0.0f;
+    /// Metres along the camera's right, up and back.
+    Vec3 offset{};
+    /// Seconds in all; 0 lasts until it is removed.
+    float duration = 0.0f;
+    float blend_in = 0.0f;
+    float blend_out = 0.0f;
+};
+
+/// The match's phase (ABI 1.51, `Component::match_phase`).
+enum class MatchPhase : std::uint32_t {
+    Waiting = ACKEE_MATCH_WAITING,
+    Warmup = ACKEE_MATCH_WARMUP,
+    Playing = ACKEE_MATCH_PLAYING,
+    Ended = ACKEE_MATCH_ENDED,
+};
+
+/// A player of the match (ABI 1.51, `Component::match_player`).
+struct MatchPlayer {
+    std::uint32_t id = 0;
+    std::string name;
+    /// Their team, when the rules have teams.
+    std::optional<std::string> team;
+    std::int32_t score = 0;
+    std::uint32_t kills = 0;
+    std::uint32_t deaths = 0;
+    bool alive = false;
+    /// Seconds until they respawn, while dead.
+    float respawn_in = 0.0f;
+
+    friend bool operator==(const MatchPlayer&, const MatchPlayer&) = default;
+};
+
+/// A value a scene change keeps (ABI 1.51, `Component::persist`).
+using PersistValue = std::variant<bool, std::int64_t, double, std::string>;
+
+/// One field's value in a typed record (ABI 1.51): a text list's items hold no line break.
+using RecordValue = std::variant<bool, std::int64_t, double, std::string, std::vector<std::string>>;
+
+/// One field of a record to save (ABI 1.51, `Component::save_record`).
+struct RecordField {
+    std::string_view name;
+    RecordValue value;
+};
+
+/// A record read back (ABI 1.51, `Component::load_record`): its fields in the schema's order, and
+/// the version it was written at.
+struct Record {
+    std::vector<std::pair<std::string, RecordValue>> fields;
+    std::uint32_t written_at = 0;
+
+    /// The field `name`, or null.
+    [[nodiscard]] const RecordValue* get(std::string_view name) const {
+        for (const auto& [field, value] : fields) {
+            if (field == name) {
+                return &value;
+            }
+        }
+        return nullptr;
+    }
+    friend bool operator==(const Record&, const Record&) = default;
+};
+
+/// What a positional sound comes from (ABI 1.51), for `Component::set_sound_shape`: `kind` names
+/// the fields that count. Metres and degrees; `outer_gain` is linear.
+struct SoundShape {
+    enum class Kind : std::uint32_t {
+        /// A point: the shape a sound has until one is set.
+        Point = ACKEE_SOUND_SHAPE_POINT,
+        /// A ball round the sound: full volume inside, heard from its surface outside.
+        Sphere = ACKEE_SOUND_SHAPE_SPHERE,
+        /// A box of half extents turned by a rotation, centred on the sound.
+        Box = ACKEE_SOUND_SHAPE_BOX,
+        /// A segment `half_height` either way along the rotation's Y, `radius` round it.
+        Capsule = ACKEE_SOUND_SHAPE_CAPSULE,
+        /// A point facing `forward`: full volume within `inner_degrees` (the whole cone's
+        /// angle), `outer_gain` beyond `outer_degrees`, eased between.
+        Cone = ACKEE_SOUND_SHAPE_CONE,
+    };
+    Kind kind = Kind::Point;
+    float radius = 0.0f;
+    float half_height = 0.0f;
+    Vec3 half_extents{};
+    Quat rotation{};
+    Vec3 forward{0.0f, 0.0f, -1.0f};
+    float inner_degrees = 0.0f;
+    float outer_degrees = 0.0f;
+    float outer_gain = 1.0f;
+
+    [[nodiscard]] static SoundShape point() noexcept { return {}; }
+    [[nodiscard]] static SoundShape sphere(float radius) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Sphere;
+        shape.radius = radius;
+        return shape;
+    }
+    [[nodiscard]] static SoundShape box(Vec3 half_extents, Quat rotation = Quat::identity()) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Box;
+        shape.half_extents = half_extents;
+        shape.rotation = rotation;
+        return shape;
+    }
+    [[nodiscard]] static SoundShape capsule(float radius, float half_height,
+                                            Quat rotation = Quat::identity()) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Capsule;
+        shape.radius = radius;
+        shape.half_height = half_height;
+        shape.rotation = rotation;
+        return shape;
+    }
+    [[nodiscard]] static SoundShape cone(Vec3 forward, float inner_degrees, float outer_degrees,
+                                         float outer_gain) noexcept {
+        SoundShape shape;
+        shape.kind = Kind::Cone;
+        shape.forward = forward;
+        shape.inner_degrees = inner_degrees;
+        shape.outer_degrees = outer_degrees;
+        shape.outer_gain = outer_gain;
+        return shape;
+    }
+
+    /// The shape as the ABI carries it.
+    [[nodiscard]] AckeeSoundShape to_abi() const noexcept {
+        return AckeeSoundShape{static_cast<std::uint32_t>(sizeof(AckeeSoundShape)),
+                               static_cast<std::uint32_t>(kind),
+                               radius,
+                               half_height,
+                               AckeeVec3{half_extents.x, half_extents.y, half_extents.z},
+                               AckeeQuat{rotation.x, rotation.y, rotation.z, rotation.w},
+                               AckeeVec3{forward.x, forward.y, forward.z},
+                               inner_degrees,
+                               outer_degrees,
+                               outer_gain};
+    }
+
+    friend bool operator==(const SoundShape&, const SoundShape&) = default;
+};
+
+/// Where along a spline, and which way is which there (ABI 1.51, `Component::spline_at`):
+/// upright in the world, turned about `forward` by the points' roll.
+struct SplineFrame {
+    Vec3 position{};
+    Vec3 forward{};
+    Vec3 right{};
+    Vec3 up{};
+
+    friend bool operator==(const SplineFrame&, const SplineFrame&) = default;
+};
+
+/// What a graph's first motion-matching node chose on its last tick (ABI 1.51,
+/// `Component::motion_match_state`).
+struct MatchState {
+    /// The clip it plays after the tick, and seconds into it.
+    std::string clip;
+    float time = 0.0f;
+    /// The cheapest candidate's cost on a tick it searched; 0 on one it did not.
+    float cost = 0.0f;
+    /// Whether it searched this tick, and whether it switched to what it found.
+    bool searched = false;
+    bool switched = false;
+
+    friend bool operator==(const MatchState&, const MatchState&) = default;
+};
+
+/// A cell of a point graph's grid (ABI 1.51, `Component::request_procedural_cells`).
+struct CellXZ {
+    std::int32_t x = 0;
+    std::int32_t z = 0;
+
+    friend bool operator==(const CellXZ&, const CellXZ&) = default;
+};
+
+/// A cell a runtime procedural volume holds and the hash of what it made (ABI 1.51,
+/// `Component::procedural_cells`), the same on every machine.
+struct ProceduralCell {
+    CellXZ cell{};
+    std::uint64_t hash = 0;
+
+    friend bool operator==(const ProceduralCell&, const ProceduralCell&) = default;
+};
+
+/// A field of a spawned prefab's gameplay component, set as it is added (ABI 1.51,
+/// `Component::spawn_prefab_with`): the component's type (`Type` or `module.Type`), the field
+/// and a value of the field's own type. Text values borrow the caller's bytes for the call.
+struct FieldOverride {
+    std::string_view component;
+    std::string_view field;
+    AckeeValue value{};
+
+    template <class T>
+        requires detail::FunctionValue<std::remove_cvref_t<T>>
+    FieldOverride(std::string_view component_, std::string_view field_, const T& value_)
+        : component(component_),
+          field(field_),
+          value(detail::ValueTraits<std::remove_cvref_t<T>>::to_value(value_)) {}
+};
+
+/// A cinematic rig's keyable numbers (ABI 1.51, `Component::set_cine_camera`), the `CineCamera`
+/// fields a sequence keys.
+enum class CineControl : std::uint32_t {
+    /// Where along its rail the camera is, 0 to 1 (`rail_position`).
+    Rail = ACKEE_CINE_RAIL,
+    /// The crane's turn about the vertical, degrees (`crane_yaw`).
+    CraneYaw = ACKEE_CINE_CRANE_YAW,
+    /// The crane's lift, degrees above the horizontal (`crane_lift`).
+    CraneLift = ACKEE_CINE_CRANE_LIFT,
+    /// The crane's arm, metres (`crane_arm`).
+    CraneArm = ACKEE_CINE_CRANE_ARM,
+    /// Metres added to the focus distance (`focus_offset`).
+    FocusOffset = ACKEE_CINE_FOCUS_OFFSET,
+    /// The handheld shake's scale, 1 as rigged (`shake_scale`).
+    Shake = ACKEE_CINE_SHAKE,
+};
+
+/// A layout the engine holds (ABI 1.51, `Component::open_layout`); 0 is none.
+struct LayoutHandle {
+    std::uint32_t handle = 0;
+    explicit operator bool() const { return handle != 0; }
+    bool operator==(const LayoutHandle&) const = default;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -819,7 +1349,16 @@ enum class Rolloff : std::uint32_t {
     Inverse = ACKEE_ROLLOFF_INVERSE,
     /// Full volume at the minimum, falling in a straight line to silence at the maximum.
     Linear = ACKEE_ROLLOFF_LINEAR,
+    /// Falling evenly in decibels, 0 dB at the minimum to -60 dB at the maximum, then silence
+    /// (ABI 1.51; an older engine hears it as `Inverse`).
+    Logarithmic = ACKEE_ROLLOFF_LOGARITHMIC,
 };
+
+/// The rolloff that falls as the project's attenuation curve number `curve` draws (ABI 1.51,
+/// `Component::find_audio_curve` finds it by name; an older engine hears it as `Inverse`).
+[[nodiscard]] constexpr Rolloff rolloff_curve(std::uint8_t curve) noexcept {
+    return static_cast<Rolloff>(ACKEE_ROLLOFF_CURVE_BASE + curve);
+}
 
 /// How a positional sound is heard (ABI 1.22): from the active camera, panned by which side of
 /// it the sound is on and quieter with distance. The defaults are a footstep's or a gunshot's.
@@ -913,7 +1452,7 @@ struct InputBinding {
         switch (raw.kind) {
         case ACKEE_BINDING_KEY:
             return InputBinding{Kind::Key,
-                                raw.code >= ACKEE_KEY_A && raw.code <= ACKEE_KEY_F1 ? raw.code : ACKEE_KEY_UNKNOWN};
+                                raw.code >= ACKEE_KEY_A && raw.code <= ACKEE_KEY_DELETE ? raw.code : ACKEE_KEY_UNKNOWN};
         case ACKEE_BINDING_MOUSE:
             if (raw.code < ACKEE_MOUSE_LEFT || raw.code > ACKEE_MOUSE_MIDDLE) {
                 return std::nullopt;
@@ -2486,6 +3025,1661 @@ protected:
         }
         return SeasonInfo{static_cast<Season>(out.season), out.progress, out.warmth};
     }
+
+    // ----- ABI 1.51: 2D extras ----------------------------------------------------------------
+    //
+    // The events a 2D skeleton's clip passed this frame (Phase 58d) and a 2D light's shape (58c).
+    // Empty and false on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 2D calls.
+    [[nodiscard]] bool has_2d_extras() const { return api().abi_minor >= ACKEE_TWO_D_EXTRAS_MINOR; }
+    /// The events the entity's 2D skeleton's clip passed in its last step, in order. Empty
+    /// without a 2D skeleton.
+    [[nodiscard]] std::vector<Skeleton2dEvent> skeleton2d_events(Entity entity) const {
+        std::vector<Skeleton2dEvent> events;
+        if (!has_2d_extras()) {
+            return events;
+        }
+        const std::uint32_t count = api().skeleton2d_event_count(context().host, entity.raw());
+        for (std::uint32_t index = 0; index < count; ++index) {
+            std::string name(64, '\0');
+            std::int32_t kind = ACKEE_SKELETON_EVENT_EVENT;
+            std::int32_t length = api().skeleton2d_event(context().host, entity.raw(), index, name.data(),
+                                                         static_cast<std::uint32_t>(name.size()), &kind);
+            if (length < 0) {
+                continue;
+            }
+            if (static_cast<std::size_t>(length) > name.size()) {
+                name.resize(static_cast<std::size_t>(length));
+                length = std::min(length, api().skeleton2d_event(context().host, entity.raw(), index, name.data(),
+                                                                 static_cast<std::uint32_t>(name.size()), &kind));
+            }
+            name.resize(static_cast<std::size_t>(std::max(length, 0)));
+            events.push_back(Skeleton2dEvent{std::move(name), kind == ACKEE_SKELETON_EVENT_SOUND
+                                                                  ? Skeleton2dEventKind::Sound
+                                                                  : Skeleton2dEventKind::Event});
+        }
+        return events;
+    }
+    /// Shapes a 2D light: its height above the plane (world units), which normal-mapped sprites
+    /// are shaded from; how far its shadows' edges soften at its radius; and how far it reaches
+    /// into the occluders it falls on. False without a 2D light and for a negative value.
+    bool set_light_2d_shape(Entity entity, float height, float softness, float penetration) {
+        return has_2d_extras() &&
+               api().light2d_set_shape(context().host, entity.raw(), height, softness, penetration);
+    }
+
+    // ----- ABI 1.51: weather surfaces and the weather an entity feels -----------------------
+    //
+    // Deep snow and mud at a point (Phase 53f) and the weather through the volumes an entity's
+    // tags match (Phase 54a). Zero and empty on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 surface calls and weather_for.
+    [[nodiscard]] bool has_weather_surfaces() const { return api().abi_minor >= ACKEE_WEATHER_SURFACES_MINOR; }
+    /// How hard the deep snow at a world point holds back something wading through it, 0 to 1:
+    /// what a game scales a character's or a vehicle's speed by (the engine slows nothing on its
+    /// own). 0 without deep snow.
+    [[nodiscard]] float deep_snow_resistance(Vec3 at) const {
+        return has_weather_surfaces()
+                   ? api().weather_deep_snow_resistance(context().host, AckeeVec3{at.x, at.y, at.z})
+                   : 0.0f;
+    }
+    /// The deep snow's surface above the ground at a world point, metres: the plain snow cover
+    /// where there is no deep snow, 0 without the surface simulation.
+    [[nodiscard]] float deep_snow_at(Vec3 at) const {
+        return has_weather_surfaces() ? api().weather_deep_snow_depth(context().host, AckeeVec3{at.x, at.y, at.z})
+                                      : 0.0f;
+    }
+    /// The mud's rut at a world point, 0 (none) to 1.
+    [[nodiscard]] float mud_at(Vec3 at) const {
+        return has_weather_surfaces() ? api().weather_mud(context().host, AckeeVec3{at.x, at.y, at.z}) : 0.0f;
+    }
+    /// The weather an entity feels where it stands, through the volumes its gameplay tags match.
+    /// Empty without weather and for an entity that is not placed.
+    [[nodiscard]] std::optional<WeatherSample> weather_for(Entity entity) const {
+        AckeeWeatherSample out{};
+        if (!has_weather_surfaces() || !api().weather_for(context().host, entity.raw(), &out)) {
+            return std::nullopt;
+        }
+        WeatherSample sample;
+        sample.cloud_cover = out.cloud_cover;
+        sample.cloud_type = out.cloud_type;
+        sample.precipitation = out.precipitation;
+        sample.kind = static_cast<PrecipitationKind>(out.kind);
+        sample.temperature = out.temperature;
+        sample.humidity = out.humidity;
+        sample.wind_direction = out.wind_direction;
+        sample.wind_speed = out.wind_speed;
+        sample.fog_density = out.fog_density;
+        sample.lightning_rate = out.lightning_rate;
+        sample.visibility = out.visibility;
+        return sample;
+    }
+
+    // ----- ABI 1.51: the far field -----------------------------------------------------------
+    //
+    // Data layers switched from gameplay and the streaming grid's cells (Phase 77). Points are
+    // the world's, relative to a moved origin. On an older host: false, empty, GridCell::None,
+    // and world_ready_at true (no grid to wait for), as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 data layer and streaming grid calls.
+    [[nodiscard]] bool has_far_field() const { return api().abi_minor >= ACKEE_FAR_FIELD_MINOR; }
+    /// Switches a data layer on or off: its entities come into the world or leave it at the end
+    /// of this frame, and data_layer answers with the switch at once. False for a layer the scene
+    /// does not declare and on a networked client.
+    bool set_data_layer(std::string_view name, bool on) {
+        return has_far_field() && api().data_layer_set(context().host, AckeeStr{name.data(), name.size()}, on);
+    }
+    /// Whether a data layer is on; empty for a layer the scene does not declare.
+    [[nodiscard]] std::optional<bool> data_layer(std::string_view name) const {
+        if (!has_far_field()) {
+            return std::nullopt;
+        }
+        const std::int32_t on = api().data_layer_get(context().host, AckeeStr{name.data(), name.size()});
+        if (on < 0) {
+            return std::nullopt;
+        }
+        return on == 1;
+    }
+    /// The streaming grid's state for the cell of `layer` under a world point.
+    [[nodiscard]] GridCell grid_cell(std::string_view layer, Vec3 at) const {
+        if (!has_far_field()) {
+            return GridCell::None;
+        }
+        const std::int32_t state =
+            api().grid_cell_state(context().host, AckeeStr{layer.data(), layer.size()}, AckeeVec3{at.x, at.y, at.z});
+        return state >= ACKEE_GRID_CELL_IDLE && state <= ACKEE_GRID_CELL_IN_WORLD ? static_cast<GridCell>(state)
+                                                                                 : GridCell::None;
+    }
+    /// Whether every grid layer's cells around a world point are in the world: what a spawn or a
+    /// teleport there waits for. True where there is no grid.
+    [[nodiscard]] bool world_ready_at(Vec3 at) const {
+        return !has_far_field() || api().grid_ready_at(context().host, AckeeVec3{at.x, at.y, at.z});
+    }
+    /// Whether the grid is holding the game's clock this frame (a due cell is still loading).
+    [[nodiscard]] bool world_streaming_held() const {
+        return has_far_field() && api().grid_hold_clock(context().host);
+    }
+
+    // ----- ABI 1.51: material parameters on one entity ----------------------------------------
+    //
+    // A graph material's parameters set on one entity, over its instance's values (Phase 74c).
+    // The values replicate and record into replays, with or without a renderer. False and empty
+    // on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 per-entity material calls.
+    [[nodiscard]] bool has_entity_materials() const { return api().abi_minor >= ACKEE_ENTITY_MATERIALS_MINOR; }
+    /// Sets a scalar or vector parameter (a scalar reads value[0]) of the graph materials `entity`
+    /// is drawn with, over its instance's values. False for a dead entity, an empty name and a
+    /// value that is not finite.
+    bool set_material_parameter(Entity entity, std::string_view name, const float (&value)[4]) {
+        return has_entity_materials() && api().material_entity_parameter_set(context().host, entity.raw(), name.data(),
+                                                                            name.size(), value) == ACKEE_OK;
+    }
+    /// A parameter as `entity` is drawn with it: its own value, else its first graph material's.
+    /// Empty where it has neither (and without a renderer, for one it has not set).
+    [[nodiscard]] std::optional<std::array<float, 4>> material_parameter(Entity entity, std::string_view name) const {
+        if (!has_entity_materials()) {
+            return std::nullopt;
+        }
+        std::array<float, 4> value{};
+        if (api().material_entity_parameter_get(context().host, entity.raw(), name.data(), name.size(),
+                                                value.data()) != ACKEE_OK) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Drops `entity`'s own parameters: it is drawn with its instance's again.
+    bool clear_material_parameters(Entity entity) {
+        return has_entity_materials() &&
+               api().material_entity_parameters_clear(context().host, entity.raw()) == ACKEE_OK;
+    }
+
+    // ----- ABI 1.51: effects' data channels ------------------------------------------------------
+    //
+    // An event written to a channel an effect declares (Phase 76d), drained into its pool at the
+    // end of the frame, and what the channel did (76f). False and empty on an older host, as the
+    // Rust SDK.
+
+    /// Whether the host has the ABI 1.51 data channel calls.
+    [[nodiscard]] bool has_fx_channels() const { return api().abi_minor >= ACKEE_FX_CHANNELS_MINOR; }
+    /// Writes an event to the data channel `channel`: at `position` (world metres), facing
+    /// `normal`, its burst scaled by `strength` (0 to 1). False when no loaded effect declares the
+    /// channel and for a position or normal that is not finite.
+    bool write_channel(std::string_view channel, Vec3 position, Vec3 normal, float strength = 1.0f) {
+        if (!has_fx_channels()) {
+            return false;
+        }
+        const AckeeChannelEvent event{static_cast<std::uint32_t>(sizeof(AckeeChannelEvent)),
+                                      AckeeVec3{position.x, position.y, position.z},
+                                      AckeeVec3{normal.x, normal.y, normal.z}, strength};
+        return api().fx_channel_write(context().host, AckeeStr{channel.data(), channel.size()}, &event);
+    }
+    /// What the data channel `channel` has done since it was made; empty when no loaded effect
+    /// declares it.
+    [[nodiscard]] std::optional<ChannelStats> channel_stats(std::string_view channel) const {
+        if (!has_fx_channels()) {
+            return std::nullopt;
+        }
+        std::array<std::uint64_t, 5> out{};
+        if (!api().fx_channel_stats(context().host, AckeeStr{channel.data(), channel.size()}, out.data())) {
+            return std::nullopt;
+        }
+        return ChannelStats{out[ACKEE_CHANNEL_WRITTEN], out[ACKEE_CHANNEL_TAKEN], out[ACKEE_CHANNEL_CULLED],
+                            out[ACKEE_CHANNEL_OVER_BUDGET], out[ACKEE_CHANNEL_PARTICLES]};
+    }
+
+    // ----- ABI 1.51: text ----------------------------------------------------------------------
+    //
+    // What a text field needs of the platform (the IME's composition and where its candidate
+    // window goes, the clipboard; Home, End and Delete are `Key`s), styled text and switching the
+    // running game's language (Phases 70c, 70d, 70f). On an older host nothing is composed, the
+    // clipboard is empty, styled text draws as `ui_text_box` and the language does not switch, as
+    // the Rust SDK.
+
+    /// Whether the host has ABI 1.51's text calls.
+    [[nodiscard]] bool has_text_extras() const { return api().abi_minor >= ACKEE_TEXT_EXTRAS_MINOR; }
+    /// What the IME is composing and has not committed, with its caret in bytes; empty while
+    /// nothing is being composed.
+    [[nodiscard]] std::optional<Composition> input_composition() const {
+        if (!has_text_extras()) {
+            return std::nullopt;
+        }
+        std::uint32_t caret = 0;
+        std::string text(64, '\0');
+        std::size_t length = api().input_composition(context().host, text.data(), text.size(), &caret);
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min<std::size_t>(length,
+                                           api().input_composition(context().host, text.data(), text.size(), &caret));
+        }
+        text.resize(length);
+        if (text.empty()) {
+            return std::nullopt;
+        }
+        const std::size_t at = std::min<std::size_t>(caret, text.size());
+        return Composition{std::move(text), at};
+    }
+    /// Where the focused text field's caret is, in UI units: the IME puts its candidate window
+    /// beside it. Empty lets the platform place it.
+    void set_ime_area(std::optional<Rect> area) {
+        if (!has_text_extras()) {
+            return;
+        }
+        if (area) {
+            const AckeeRect raw = area->to_abi();
+            api().input_ime_area(context().host, &raw);
+        } else {
+            api().input_ime_area(context().host, nullptr);
+        }
+    }
+    /// The clipboard's text: the system's in a windowed game, the run's own elsewhere.
+    [[nodiscard]] std::string clipboard() const {
+        if (!has_text_extras()) {
+            return {};
+        }
+        std::string text(64, '\0');
+        std::size_t length = api().clipboard_get(context().host, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().clipboard_get(context().host, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Copies `text` to the clipboard (the system's too in a windowed game).
+    void set_clipboard(std::string_view text) {
+        if (has_text_extras()) {
+            api().clipboard_set(context().host, text.data(), text.size());
+        }
+    }
+    /// Draws text as `ui_text_box` does, with a `TextStyle`; as `ui_text_box` on an older host.
+    void ui_text_styled(Font font, Vec2 position, float size, float max_width, std::string_view text, Color color,
+                        Align align, const TextStyle& style) {
+        if (!has_text_extras()) {
+            ui_text_box(font, position, size, max_width, text, color, align);
+            return;
+        }
+        const AckeeColor raw = color.to_abi();
+        const AckeeTextStyle raw_style = style.to_abi();
+        api().ui_text_styled(context().host, font.id, position.x, position.y, size, max_width, &raw,
+                             static_cast<std::uint32_t>(align), text.data(), text.size(), &raw_style);
+    }
+    /// Switches the running game's language (`pt-BR`, `ja`, or the pseudo-locale `qps-ploc`):
+    /// every string from now on is in it, and the UI's fonts follow it. False for an empty locale
+    /// and a game without strings.
+    bool set_locale(std::string_view locale) {
+        return has_text_extras() && api().locale_set(context().host, locale.data(), locale.size());
+    }
+
+    // ----- ABI 1.51: online --------------------------------------------------------------------
+    //
+    // A leaderboard's rows asked for and read once they arrive, the store's lobby search, and why
+    // the server refused this client (Phases 69b and 69c); outside the run's record, as what a
+    // store holds differs between players and days. Nothing is found on an older host, as the
+    // Rust SDK.
+
+    /// Whether the host has the ABI 1.51 leaderboard rows, lobby search and refusal.
+    [[nodiscard]] bool has_online_extras() const { return api().abi_minor >= ACKEE_ONLINE_EXTRAS_MINOR; }
+    /// Asks the store for a range of `board`'s rows; `scores` has them once they arrive. False
+    /// without a store and for an empty top range.
+    bool request_scores(std::string_view board, ScoreRange range) {
+        const auto clamp = [](std::uint32_t n) {
+            return static_cast<std::int32_t>(std::min<std::uint32_t>(n, 0x7fffffffu));
+        };
+        return has_online_extras() && api().leaderboard_request(context().host, board.data(), board.size(), range.kind,
+                                                                clamp(range.first_or_before),
+                                                                clamp(range.last_or_after));
+    }
+    /// `board`'s rows as last downloaded, best first; empty until any arrive.
+    [[nodiscard]] std::optional<std::vector<LeaderboardEntry>> scores(std::string_view board) const {
+        if (!has_online_extras()) {
+            return std::nullopt;
+        }
+        const std::int32_t count = api().leaderboard_count(context().host, board.data(), board.size());
+        if (count < 0) {
+            return std::nullopt;
+        }
+        std::vector<LeaderboardEntry> rows;
+        for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(count); ++index) {
+            LeaderboardEntry row;
+            std::string name(64, '\0');
+            std::size_t length = 0;
+            if (!api().leaderboard_entry(context().host, board.data(), board.size(), index, &row.rank, &row.score,
+                                         name.data(), name.size(), &length)) {
+                break;
+            }
+            if (length > name.size()) {
+                name.resize(length);
+                std::size_t again = 0;
+                api().leaderboard_entry(context().host, board.data(), board.size(), index, nullptr, nullptr,
+                                        name.data(), name.size(), &again);
+                length = std::min(length, again);
+            }
+            name.resize(length);
+            row.name = std::move(name);
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    }
+    /// The store's lobbies that `query` finds, each with its data under `keys`; empty without a
+    /// store or before it answers (search again later), and for more than eight filters.
+    std::optional<std::vector<LobbyListing>> search_lobbies(const LobbyQuery& query,
+                                                            std::span<const std::string_view> keys = {}) {
+        if (!has_online_extras() || query.filters.size() > ACKEE_LOBBY_FILTERS_MAX) {
+            return std::nullopt;
+        }
+        AckeeLobbyQuery raw{};
+        raw.filter_count = static_cast<std::uint32_t>(query.filters.size());
+        raw.open_slots = query.open_slots;
+        raw.distance = static_cast<std::int32_t>(query.distance);
+        raw.max_results = query.max_results;
+        for (std::size_t i = 0; i < query.filters.size(); ++i) {
+            const LobbyFilter& filter = query.filters[i];
+            AckeeLobbyFilter& slot = raw.filters[i];
+            slot.key = AckeeStr{filter.key.data(), filter.key.size()};
+            slot.comparison = static_cast<std::int32_t>(filter.comparison);
+            slot.is_number = filter.is_number;
+            if (filter.is_number) {
+                slot.number = filter.number;
+            } else {
+                slot.text = AckeeStr{filter.text.data(), filter.text.size()};
+            }
+        }
+        const std::int32_t count = api().lobby_search(context().host, &raw);
+        if (count < 0) {
+            return std::nullopt;
+        }
+        std::vector<LobbyListing> found;
+        for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(count); ++index) {
+            LobbyListing lobby;
+            lobby.id = api().lobby_search_result(context().host, index, &lobby.members, &lobby.max_members);
+            if (lobby.id == 0) {
+                break;
+            }
+            for (const std::string_view key : keys) {
+                std::string value(64, '\0');
+                std::size_t length =
+                    api().lobby_search_data(context().host, index, key.data(), key.size(), value.data(), value.size());
+                if (length > value.size()) {
+                    value.resize(length);
+                    length = std::min(length, api().lobby_search_data(context().host, index, key.data(), key.size(),
+                                                                      value.data(), value.size()));
+                }
+                value.resize(length);
+                if (!value.empty()) {
+                    lobby.data.emplace_back(std::string(key), std::move(value));
+                }
+            }
+            found.push_back(std::move(lobby));
+        }
+        return found;
+    }
+    /// Why the server refused this client the last time it tried; empty when it was not.
+    [[nodiscard]] std::optional<std::string> net_refusal() const {
+        if (!has_online_extras()) {
+            return std::nullopt;
+        }
+        std::string why(64, '\0');
+        std::size_t length = api().net_refusal(context().host, why.data(), why.size());
+        if (length > why.size()) {
+            why.resize(length);
+            length = std::min(length, api().net_refusal(context().host, why.data(), why.size()));
+        }
+        why.resize(length);
+        if (why.empty()) {
+            return std::nullopt;
+        }
+        return why;
+    }
+
+    // ----- ABI 1.51: instruments --------------------------------------------------------------
+    //
+    // Console variables and commands of the game's own (Phases 85b and 85c), in the engine's one
+    // registry beside `r.*` and `net.*`: the console, `--cvar`, profiles and MCP set them. On an
+    // older host nothing registers, every variable reads as unknown and no line waits, as the
+    // Rust SDK.
+
+    /// Whether the host has ABI 1.51's console variable and command calls.
+    [[nodiscard]] bool has_instruments() const { return api().abi_minor >= ACKEE_INSTRUMENTS_MINOR; }
+    /// Registers a console variable; values a profile or the command line gave its name before
+    /// apply now. False for a bad name, range or default, and a name another definition has.
+    bool register_cvar(const CvarDef& def) {
+        if (!has_instruments()) {
+            return false;
+        }
+        std::string choices;
+        for (std::string_view word : def.choices) {
+            if (!choices.empty()) {
+                choices += '|';
+            }
+            choices += word;
+        }
+        AckeeCvarDesc desc{};
+        desc.struct_size = sizeof(AckeeCvarDesc);
+        desc.kind = static_cast<std::uint32_t>(def.kind);
+        desc.min = def.min;
+        desc.max = def.max;
+        desc.flags = (def.shipping ? ACKEE_CVAR_SHIPPING : 0u) | (def.cheat ? ACKEE_CVAR_CHEAT : 0u);
+        return api().cvar_register(context().host, AckeeStr{def.name.data(), def.name.size()},
+                                   AckeeStr{def.default_value.data(), def.default_value.size()},
+                                   AckeeStr{def.help.data(), def.help.size()},
+                                   AckeeStr{choices.data(), choices.size()}, &desc) == ACKEE_OK;
+    }
+    /// A flag's value (a switch is false only when `off`); false for any other variable and a
+    /// name nothing registered.
+    [[nodiscard]] bool cvar_bool(std::string_view name) const {
+        return has_instruments() && api().cvar_get_bool(context().host, AckeeStr{name.data(), name.size()});
+    }
+    /// An int's or a float's value (a flag 1 or 0); empty for any other variable and a name
+    /// nothing registered.
+    [[nodiscard]] std::optional<double> cvar_number(std::string_view name) const {
+        if (!has_instruments()) {
+            return std::nullopt;
+        }
+        const double value = api().cvar_get_number(context().host, AckeeStr{name.data(), name.size()});
+        if (value != value) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Any variable's value as the console shows it; empty for a name nothing registered.
+    [[nodiscard]] std::string cvar_text(std::string_view name) const {
+        if (!has_instruments()) {
+            return {};
+        }
+        const AckeeStr raw{name.data(), name.size()};
+        std::string text(64, '\0');
+        std::size_t length = api().cvar_get_text(context().host, raw, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length, api().cvar_get_text(context().host, raw, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Sets a variable as the console does, from text its kind reads. False for a name nothing
+    /// registered, a value it does not take and a development variable in a shipping build.
+    bool set_cvar(std::string_view name, std::string_view value) {
+        return has_instruments() && api().cvar_set(context().host, AckeeStr{name.data(), name.size()},
+                                                   AckeeStr{value.data(), value.size()}) == ACKEE_OK;
+    }
+    /// Goes up whenever any console variable may have changed; 0 on an older host.
+    [[nodiscard]] std::uint64_t cvar_generation() const {
+        return has_instruments() ? api().cvar_generation(context().host) : 0;
+    }
+    /// Registers (or replaces) a console command; `usage` names its arguments for help. False
+    /// for a name that is not one word, a built-in's or a variable's.
+    bool register_console_command(std::string_view name, std::string_view usage, std::string_view help,
+                                  bool cheat = false) {
+        return has_instruments() &&
+               api().console_command_register(context().host, AckeeStr{name.data(), name.size()},
+                                              AckeeStr{usage.data(), usage.size()},
+                                              AckeeStr{help.data(), help.size()},
+                                              cheat ? ACKEE_CVAR_CHEAT : 0u) == ACKEE_OK;
+    }
+    /// Takes the oldest line typed for the command `name`: its arguments (the words after the
+    /// name, one space apart), or empty when none waits.
+    std::optional<std::string> take_console_command(std::string_view name) {
+        if (!has_instruments()) {
+            return std::nullopt;
+        }
+        const AckeeStr raw{name.data(), name.size()};
+        std::string args(64, '\0');
+        std::int64_t length = api().console_command_next(context().host, raw, args.data(), args.size());
+        if (length > static_cast<std::int64_t>(args.size())) {
+            // Not taken when it did not fit: again with room.
+            args.resize(static_cast<std::size_t>(length));
+            length = api().console_command_next(context().host, raw, args.data(), args.size());
+        }
+        if (length < 0) {
+            return std::nullopt;
+        }
+        args.resize(std::min(static_cast<std::size_t>(length), args.size()));
+        return args;
+    }
+    /// Prints a line in the console and the log.
+    void console_print(std::string_view line) {
+        if (has_instruments()) {
+            api().console_print(context().host, AckeeStr{line.data(), line.size()});
+        }
+    }
+
+    // ----- ABI 1.51: servers -------------------------------------------------------------------
+    //
+    // Replication groups, dormancy, spectators, network replays and anti-cheat (Phases 88c, 88d
+    // and 88e). Which fields go to whom is a property's flags (`ackee::owner_only` and friends).
+    // On an older host nothing is grouped, put to sleep, recorded or played, as the Rust SDK.
+
+    /// Whether the host has ABI 1.51's server calls.
+    [[nodiscard]] bool has_servers() const { return api().abi_minor >= ACKEE_SERVERS_MINOR; }
+    /// Puts a replicated entity in replication groups (a mask of up to 64): it then goes only to
+    /// clients that see one of them, and to its owner. 0 takes it out of every group. False for an
+    /// entity that is not live and replicated.
+    bool net_set_groups(Entity entity, std::uint64_t groups) {
+        return has_servers() && api().net_set_groups(context().host, entity.raw(), groups);
+    }
+    /// The entity's replication groups; 0 for none.
+    [[nodiscard]] std::uint64_t net_groups(Entity entity) const {
+        return has_servers() ? api().net_groups(context().host, entity.raw()) : 0;
+    }
+    /// The groups a joined client sees (server only).
+    bool net_set_client_groups(std::uint32_t client, std::uint64_t groups) {
+        return has_servers() && api().net_set_client_groups(context().host, client, groups);
+    }
+    /// Puts a replicated entity to sleep or wakes it.
+    bool net_set_dormant(Entity entity, bool dormant) {
+        return has_servers() && api().net_set_dormant(context().host, entity.raw(), dormant);
+    }
+    /// Sends a sleeping entity's values as they are now, then sleeps again; false when it is not
+    /// asleep.
+    bool net_flush_dormancy(Entity entity) {
+        return has_servers() && api().net_flush_dormancy(context().host, entity.raw());
+    }
+    /// Lets every entity through to a joined client, a spectator (server only).
+    bool net_set_spectator(std::uint32_t client, bool on) {
+        return has_servers() && api().net_set_spectator(context().host, client, on);
+    }
+    /// Starts recording this server's session: `keyframe_ticks` between whole snapshots (0 for
+    /// the default), keeping the last `window_ticks` (0 for everything).
+    bool net_record_start(std::uint32_t keyframe_ticks = 0, std::uint32_t window_ticks = 0) {
+        return has_servers() && api().net_record_start(context().host, keyframe_ticks, window_ticks);
+    }
+    /// Writes the recording to `path` under the save directory: the window, recording on, when
+    /// one is kept; otherwise everything, and recording stops.
+    bool net_record_save(std::string_view path) {
+        return has_servers() && api().net_record_save(context().host, path.data(), path.size());
+    }
+    /// Plays the recording at `path` under the save directory in this world, from its first tick.
+    bool net_replay_start(std::string_view path) {
+        return has_servers() && api().net_replay_start(context().host, path.data(), path.size());
+    }
+    /// Moves the playing replay to `tick`; false with none playing.
+    bool net_replay_seek(std::uint64_t tick) { return has_servers() && api().net_replay_seek(context().host, tick); }
+    /// Ticks played per tick of real time: 1 is real time, 0 pauses.
+    void net_replay_set_speed(float speed) {
+        if (has_servers()) {
+            api().net_replay_set_speed(context().host, speed);
+        }
+    }
+    /// Ends the replay and the session it plays through.
+    void net_replay_stop() {
+        if (has_servers()) {
+            api().net_replay_stop(context().host);
+        }
+    }
+    /// Where the playing replay is; empty with none playing.
+    [[nodiscard]] std::optional<ReplayState> net_replay_state() const {
+        if (!has_servers()) {
+            return std::nullopt;
+        }
+        AckeeReplayState raw{};
+        if (!api().net_replay_state(context().host, &raw)) {
+            return std::nullopt;
+        }
+        return ReplayState{raw.tick, raw.first, raw.last, raw.keyframes, raw.finished};
+    }
+    /// What the anti-cheat service last found wrong with this machine; empty for nothing.
+    [[nodiscard]] std::optional<std::string> net_anti_cheat_violation() const {
+        if (!has_servers()) {
+            return std::nullopt;
+        }
+        std::string why(64, '\0');
+        std::size_t length = api().net_anti_cheat_violation(context().host, why.data(), why.size());
+        if (length > why.size()) {
+            why.resize(length);
+            length = std::min(length, api().net_anti_cheat_violation(context().host, why.data(), why.size()));
+        }
+        why.resize(length);
+        if (why.empty()) {
+            return std::nullopt;
+        }
+        return why;
+    }
+
+    // ----- ABI 1.51: game rules ----------------------------------------------------------------
+    //
+    // State graphs, abilities, gameplay cameras, the match and its players, values a scene change
+    // keeps, and typed records (Phases 87a-87e). A client passes `predicted = true` to
+    // `activate_ability` for an activation it guesses at: the server's state confirms it or takes
+    // it back, as the engine's own predictions are; a server passes false. On an older host every
+    // call answers false, empty, 0 or `AbilityBlocked::Refused`, as the Rust SDK.
+
+    /// Whether the host has ABI 1.51's game rules calls.
+    [[nodiscard]] bool has_game_rules() const { return api().abi_minor >= ACKEE_GAME_RULES_MINOR; }
+    /// Gives `entity` the state graph at `path` and starts it, replacing any machine it ran; it
+    /// takes its first step on the next fixed step. False for a dead entity.
+    bool start_state_machine(Entity entity, std::string_view path) {
+        return has_game_rules() && api().state_machine_start(context().host, entity.raw(), path.data(), path.size());
+    }
+    /// Queues an event for `entity`'s machine's next step; false without a machine.
+    bool send_state_event(Entity entity, std::string_view event) {
+        return has_game_rules() && api().state_machine_send(context().host, entity.raw(), event.data(), event.size());
+    }
+    /// The state `entity`'s machine is in; empty without one and before its first step.
+    [[nodiscard]] std::optional<std::string> current_state(Entity entity) const {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        std::string state(64, '\0');
+        std::size_t length = api().state_machine_state(context().host, entity.raw(), state.data(), state.size());
+        if (length > state.size()) {
+            state.resize(length);
+            length = std::min(length, api().state_machine_state(context().host, entity.raw(), state.data(), state.size()));
+        }
+        state.resize(length);
+        if (state.empty()) {
+            return std::nullopt;
+        }
+        return state;
+    }
+    /// Grants `entity` the ability at `path`; false when it had it, for an ability that does not
+    /// load and a dead entity.
+    bool grant_ability(Entity entity, std::string_view path) {
+        return has_game_rules() && api().ability_grant(context().host, entity.raw(), path.data(), path.size());
+    }
+    /// Takes an ability away, cancelling it if it runs; false when it was not granted.
+    bool revoke_ability(Entity entity, std::string_view path) {
+        return has_game_rules() && api().ability_revoke(context().host, entity.raw(), path.data(), path.size());
+    }
+    /// Activates `entity`'s ability: the activation's id, or why not.
+    AbilityActivation activate_ability(Entity entity, std::string_view path, bool predicted = false) {
+        if (!has_game_rules()) {
+            return {};
+        }
+        std::uint64_t id = 0;
+        const std::int32_t code =
+            api().ability_activate(context().host, entity.raw(), path.data(), path.size(), predicted, &id);
+        if (code == ACKEE_ABILITY_OK) {
+            return AbilityActivation{id, AbilityBlocked::Refused};
+        }
+        switch (code) {
+        case ACKEE_ABILITY_NOT_GRANTED:
+        case ACKEE_ABILITY_ACTIVE:
+        case ACKEE_ABILITY_MISSING_TAGS:
+        case ACKEE_ABILITY_BLOCKED_BY_TAGS:
+        case ACKEE_ABILITY_ON_COOLDOWN:
+        case ACKEE_ABILITY_CANNOT_AFFORD:
+        case ACKEE_ABILITY_MISSING_EFFECT:
+            return AbilityActivation{0, static_cast<AbilityBlocked>(code)};
+        default:
+            return AbilityActivation{0, AbilityBlocked::Refused};
+        }
+    }
+    /// Ends the running activation of an ability, cancelled; false when none ran.
+    bool cancel_ability(Entity entity, std::string_view path) {
+        return has_game_rules() && api().ability_cancel(context().host, entity.raw(), path.data(), path.size());
+    }
+    /// Whether `entity`'s ability is running.
+    [[nodiscard]] bool ability_active(Entity entity, std::string_view path) const {
+        return has_game_rules() && api().ability_active(context().host, entity.raw(), path.data(), path.size());
+    }
+    /// Sends a gameplay event to `entity`'s abilities; false for an entity without abilities.
+    bool send_ability_event(Entity entity, std::string_view event) {
+        return has_game_rules() && api().ability_event(context().host, entity.raw(), event.data(), event.size());
+    }
+    /// Finishes the external task `name` of `entity`'s activations on it: how many were.
+    std::uint32_t finish_ability_task(Entity entity, std::string_view name, bool succeeded) {
+        return has_game_rules()
+                   ? api().ability_finish_task(context().host, entity.raw(), name.data(), name.size(), succeeded)
+                   : 0;
+    }
+    /// Takes the oldest cue `entity`'s abilities played that this has not taken. The engine keeps
+    /// the last 256 cues of every entity together, so read them each tick.
+    std::optional<AbilityCue> next_ability_cue(Entity entity) {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        std::string text(64, '\0');
+        for (;;) {
+            AckeeCue raw{};
+            const std::int64_t length =
+                api().ability_cue_next(context().host, entity.raw(), &raw, text.data(), text.size());
+            if (length < 0) {
+                return std::nullopt;
+            }
+            if (static_cast<std::size_t>(length) > text.size()) {
+                text.resize(static_cast<std::size_t>(length));
+                continue;
+            }
+            const std::size_t split = std::min<std::size_t>(raw.ability_length, static_cast<std::size_t>(length));
+            return AbilityCue{text.substr(0, split), raw.serial,
+                              text.substr(split, static_cast<std::size_t>(length) - split), raw.predicted};
+        }
+    }
+    /// Shows `rig`'s view on `camera` from now on, blending from what was shown over `seconds`
+    /// (0 cuts). Starts the director the other camera calls need. False for an entity without a rig.
+    bool set_view_target(Entity camera, Entity rig, float seconds, CameraBlend blend = CameraBlend::Linear) {
+        return has_game_rules() && api().camera_view_target(context().host, camera.raw(), rig.raw(), seconds,
+                                                            static_cast<std::uint32_t>(blend));
+    }
+    /// Shakes the directed camera, `scale` times as hard; false without a director.
+    bool shake_camera(const CameraShake& shake, float scale = 1.0f) {
+        if (!has_game_rules()) {
+            return false;
+        }
+        AckeeShake raw{};
+        raw.struct_size = sizeof(AckeeShake);
+        raw.duration = shake.duration;
+        raw.frequency = shake.frequency;
+        raw.position = AckeeVec3{shake.position.x, shake.position.y, shake.position.z};
+        raw.rotation = AckeeVec3{shake.rotation.x, shake.rotation.y, shake.rotation.z};
+        raw.blend_out = shake.blend_out;
+        raw.seed = shake.seed;
+        return api().camera_shake(context().host, &raw, scale);
+    }
+    /// Lays a modifier over the directed camera's view: its id; empty without a director.
+    std::optional<std::uint64_t> add_camera_modifier(const CameraModifier& modifier) {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        AckeeCameraModifier raw{};
+        raw.struct_size = sizeof(AckeeCameraModifier);
+        raw.fov = modifier.fov;
+        raw.offset = AckeeVec3{modifier.offset.x, modifier.offset.y, modifier.offset.z};
+        raw.duration = modifier.duration;
+        raw.blend_in = modifier.blend_in;
+        raw.blend_out = modifier.blend_out;
+        const std::uint64_t id = api().camera_modifier_add(context().host, &raw);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// Blends a modifier out; false when it was not there.
+    bool remove_camera_modifier(std::uint64_t id) {
+        return has_game_rules() && api().camera_modifier_remove(context().host, id);
+    }
+    /// Turns a rig by degrees, as its look axes would; false for an entity without a loaded rig.
+    bool turn_camera_rig(Entity rig, float yaw, float pitch) {
+        return has_game_rules() && api().camera_rig_turn(context().host, rig.raw(), yaw, pitch);
+    }
+    /// A player joins the match, onto the smallest team: their id; empty without a match.
+    std::optional<std::uint32_t> join_match(std::string_view name) {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        const std::uint32_t id = api().rules_join(context().host, name.data(), name.size());
+        if (id == ACKEE_RULES_NO_PLAYER) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// A player of the match; empty for no such player and no match.
+    [[nodiscard]] std::optional<MatchPlayer> match_player(std::uint32_t id) const {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        std::string name(64, '\0');
+        std::string team(64, '\0');
+        for (;;) {
+            AckeePlayerState raw{};
+            raw.struct_size = sizeof(AckeePlayerState);
+            if (!api().rules_player(context().host, id, &raw, name.data(), name.size(), team.data(), team.size())) {
+                return std::nullopt;
+            }
+            if (raw.name_length > name.size() || raw.team_length > team.size()) {
+                name.resize(std::max<std::size_t>(raw.name_length, name.size()));
+                team.resize(std::max<std::size_t>(raw.team_length, team.size()));
+                continue;
+            }
+            MatchPlayer player;
+            player.id = raw.id;
+            player.name = name.substr(0, raw.name_length);
+            if (raw.has_team) {
+                player.team = team.substr(0, raw.team_length);
+            }
+            player.score = raw.score;
+            player.kills = raw.kills;
+            player.deaths = raw.deaths;
+            player.alive = raw.alive;
+            player.respawn_in = raw.respawn_in;
+            return player;
+        }
+    }
+    /// Points for a player (negative takes them away); false for no such player, no match and a
+    /// match not playing.
+    bool add_score(std::uint32_t player, std::int32_t points) {
+        return has_game_rules() && api().rules_score(context().host, player, points);
+    }
+    /// A player was killed, by another player or by nothing; their pawn is let go of. False for no
+    /// such player, one already dead and no match.
+    bool player_killed(std::uint32_t victim, std::optional<std::uint32_t> by = std::nullopt) {
+        return has_game_rules() &&
+               api().rules_killed(context().host, victim, by ? static_cast<std::int64_t>(*by) : -1);
+    }
+    /// The match's phase; empty without a match.
+    [[nodiscard]] std::optional<MatchPhase> match_phase() const {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        const std::uint32_t phase = api().rules_phase(context().host);
+        if (phase < ACKEE_MATCH_WAITING || phase > ACKEE_MATCH_ENDED) {
+            return std::nullopt;
+        }
+        return static_cast<MatchPhase>(phase);
+    }
+    /// A player possesses `pawn`, letting go of any pawn they had; false for a dead entity.
+    bool possess(std::uint32_t player, Entity pawn) {
+        return has_game_rules() && api().pawn_possess(context().host, player, pawn.raw());
+    }
+    /// The pawn a player possesses.
+    [[nodiscard]] std::optional<Entity> pawn_of(std::uint32_t player) const {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        const AckeeEntity pawn = api().pawn_of(context().host, player);
+        if (pawn.index == 0 && pawn.generation == 0) {
+            return std::nullopt;
+        }
+        return Entity{pawn};
+    }
+    /// Keeps a named value across scene changes; false for a float that is not finite.
+    bool persist(std::string_view name, const PersistValue& value) {
+        if (!has_game_rules()) {
+            return false;
+        }
+        AckeePersistValue raw{};
+        std::string_view text;
+        if (const bool* b = std::get_if<bool>(&value)) {
+            raw.kind = ACKEE_PERSIST_BOOL;
+            raw.boolean = *b;
+        } else if (const std::int64_t* i = std::get_if<std::int64_t>(&value)) {
+            raw.kind = ACKEE_PERSIST_INT;
+            raw.integer = *i;
+        } else if (const double* f = std::get_if<double>(&value)) {
+            raw.kind = ACKEE_PERSIST_FLOAT;
+            raw.number = *f;
+        } else {
+            raw.kind = ACKEE_PERSIST_TEXT;
+            text = std::get<std::string>(value);
+        }
+        return api().persist_set(context().host, name.data(), name.size(), &raw, text.data(), text.size());
+    }
+    /// Forgets a kept value; false when it was not kept.
+    bool forget_persisted(std::string_view name) {
+        const AckeePersistValue raw{};
+        return has_game_rules() && api().persist_set(context().host, name.data(), name.size(), &raw, nullptr, 0);
+    }
+    /// A value kept across scene changes.
+    [[nodiscard]] std::optional<PersistValue> persisted(std::string_view name) const {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        std::string text(64, '\0');
+        for (;;) {
+            AckeePersistValue raw{};
+            const std::int64_t length =
+                api().persist_get(context().host, name.data(), name.size(), &raw, text.data(), text.size());
+            if (length < 0) {
+                return std::nullopt;
+            }
+            if (static_cast<std::size_t>(length) > text.size()) {
+                text.resize(static_cast<std::size_t>(length));
+                continue;
+            }
+            switch (raw.kind) {
+            case ACKEE_PERSIST_BOOL:
+                return PersistValue{raw.boolean};
+            case ACKEE_PERSIST_INT:
+                return PersistValue{std::int64_t{raw.integer}};
+            case ACKEE_PERSIST_FLOAT:
+                return PersistValue{raw.number};
+            case ACKEE_PERSIST_TEXT:
+                return PersistValue{text.substr(0, static_cast<std::size_t>(length))};
+            default:
+                return std::nullopt;
+            }
+        }
+    }
+    /// Saves a record of the schema at `schema` to the save slot `slot`, on the engine's worker:
+    /// every field the schema has, of its type, in any order. False for a schema that does not
+    /// load and a record it refuses.
+    bool save_record(std::string_view schema, std::string_view slot, std::span<const RecordField> fields) {
+        if (!has_game_rules()) {
+            return false;
+        }
+        std::string text;
+        std::vector<AckeeRecordField> raw;
+        raw.reserve(fields.size());
+        const auto put = [&text](std::string_view piece, std::uint32_t& start, std::uint32_t& length) {
+            start = static_cast<std::uint32_t>(text.size());
+            length = static_cast<std::uint32_t>(piece.size());
+            text += piece;
+        };
+        for (const RecordField& field : fields) {
+            AckeeRecordField out{};
+            put(field.name, out.name_start, out.name_length);
+            if (const bool* b = std::get_if<bool>(&field.value)) {
+                out.type_ = ACKEE_RECORD_BOOL;
+                out.boolean = *b;
+            } else if (const std::int64_t* i = std::get_if<std::int64_t>(&field.value)) {
+                out.type_ = ACKEE_RECORD_INT;
+                out.integer = *i;
+            } else if (const double* f = std::get_if<double>(&field.value)) {
+                out.type_ = ACKEE_RECORD_FLOAT;
+                out.number = *f;
+            } else if (const std::string* t = std::get_if<std::string>(&field.value)) {
+                out.type_ = ACKEE_RECORD_TEXT;
+                put(*t, out.text_start, out.text_length);
+            } else {
+                std::string joined;
+                bool first = true;
+                for (const std::string& item : std::get<std::vector<std::string>>(field.value)) {
+                    if (!first) {
+                        joined += '\n';
+                    }
+                    first = false;
+                    joined += item;
+                }
+                out.type_ = ACKEE_RECORD_TEXT_LIST;
+                put(joined, out.text_start, out.text_length);
+            }
+            raw.push_back(out);
+        }
+        return api().record_save(context().host, schema.data(), schema.size(), slot.data(), slot.size(), raw.data(),
+                                 static_cast<std::uint32_t>(raw.size()), text.data(), text.size());
+    }
+    /// `save_record` with the fields written in place: `{{"coins", std::int64_t{42}}, ...}`.
+    bool save_record(std::string_view schema, std::string_view slot, std::initializer_list<RecordField> fields) {
+        return save_record(schema, slot, std::span<const RecordField>(fields.begin(), fields.size()));
+    }
+    /// Reads the record in `slot`, migrated to the schema's version (a save still being written is
+    /// waited for). Empty for a schema that does not load, a missing or damaged record, one of
+    /// another kind or newer than the schema.
+    [[nodiscard]] std::optional<Record> load_record(std::string_view schema, std::string_view slot) const {
+        if (!has_game_rules()) {
+            return std::nullopt;
+        }
+        std::vector<AckeeRecordField> raw(16);
+        std::string text(256, '\0');
+        for (;;) {
+            std::size_t text_length = 0;
+            std::uint32_t written_at = 0;
+            const std::int32_t count = api().record_load(
+                context().host, schema.data(), schema.size(), slot.data(), slot.size(), raw.data(),
+                static_cast<std::uint32_t>(raw.size()), text.data(), text.size(), &text_length, &written_at);
+            if (count < 0) {
+                return std::nullopt;
+            }
+            if (static_cast<std::size_t>(count) > raw.size() || text_length > text.size()) {
+                raw.resize(std::max<std::size_t>(static_cast<std::size_t>(count), raw.size()));
+                text.resize(std::max(text_length, text.size()));
+                continue;
+            }
+            const std::string_view all(text.data(), text_length);
+            const auto range = [&all](std::uint32_t start, std::uint32_t length) -> std::optional<std::string> {
+                if (start > all.size() || length > all.size() - start) {
+                    return std::nullopt;
+                }
+                return std::string(all.substr(start, length));
+            };
+            Record record;
+            record.written_at = written_at;
+            for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+                const AckeeRecordField& field = raw[i];
+                std::optional<std::string> name = range(field.name_start, field.name_length);
+                if (!name) {
+                    return std::nullopt;
+                }
+                RecordValue value;
+                switch (field.type_) {
+                case ACKEE_RECORD_BOOL:
+                    value = field.boolean;
+                    break;
+                case ACKEE_RECORD_INT:
+                    value = std::int64_t{field.integer};
+                    break;
+                case ACKEE_RECORD_FLOAT:
+                    value = field.number;
+                    break;
+                case ACKEE_RECORD_TEXT: {
+                    std::optional<std::string> t = range(field.text_start, field.text_length);
+                    if (!t) {
+                        return std::nullopt;
+                    }
+                    value = std::move(*t);
+                    break;
+                }
+                case ACKEE_RECORD_TEXT_LIST: {
+                    std::optional<std::string> t = range(field.text_start, field.text_length);
+                    if (!t) {
+                        return std::nullopt;
+                    }
+                    std::vector<std::string> items;
+                    if (!t->empty()) {
+                        std::size_t from = 0;
+                        for (;;) {
+                            const std::size_t at = t->find('\n', from);
+                            items.push_back(t->substr(from, at == std::string::npos ? std::string::npos : at - from));
+                            if (at == std::string::npos) {
+                                break;
+                            }
+                            from = at + 1;
+                        }
+                    }
+                    value = std::move(items);
+                    break;
+                }
+                default:
+                    return std::nullopt;
+                }
+                record.fields.emplace_back(std::move(*name), std::move(value));
+            }
+            return record;
+        }
+    }
+
+    // ----- ABI 1.51: the mix desk --------------------------------------------------------------
+    //
+    // Control buses, any sound on the beat, a positional sound's shape, the project's attenuation
+    // curves, headphones and middleware (Phase 83). Each change applies at the end of the frame
+    // with the loops, in order. False, empty or a dead sound on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 mix desk calls.
+    [[nodiscard]] bool has_mix_desk() const { return api().abi_minor >= ACKEE_MIX_DESK_MINOR; }
+    /// Sets the value control bus `name` (`source = "value"`) at the end of the frame. False for a
+    /// name that is no value control bus and a value that is not finite.
+    bool set_control(std::string_view name, float value) {
+        return has_mix_desk() && api().audio_control_set(context().host, AckeeStr{name.data(), name.size()}, value);
+    }
+    /// Opens (`on`) or closes the envelope control bus `name`'s gate at the end of the frame. False
+    /// for a name that is no envelope control bus.
+    bool gate_control(std::string_view name, bool on) {
+        return has_mix_desk() && api().audio_control_gate(context().host, AckeeStr{name.data(), name.size()}, on);
+    }
+    /// The control bus `name`'s value now (a set or a gate asked for this frame shows from the
+    /// next); empty for a name no control bus has.
+    [[nodiscard]] std::optional<float> control(std::string_view name) const {
+        if (!has_mix_desk()) {
+            return std::nullopt;
+        }
+        const float value = api().audio_control_get(context().host, AckeeStr{name.data(), name.size()});
+        if (std::isnan(value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Plays the sound at `path` once on `bus` at `volume`, starting on the music's next beat or
+    /// bar (`at`), at once with no music; a dead sound when it was refused.
+    Sound play_on_beat(Bus bus, std::string_view path, float volume = 1.0f, Quantize at = Quantize::Beat) {
+        if (!has_mix_desk()) {
+            return Sound{};
+        }
+        return Sound{api().sound_play_quantized(context().host, static_cast<std::uint32_t>(bus),
+                                                AckeeStr{path.data(), path.size()}, volume,
+                                                static_cast<std::uint32_t>(at))};
+    }
+    /// Gives a positional sound a shape at the end of the frame (`SoundShape::point()` makes it a
+    /// point again). False for a dead sound and a value that is not finite.
+    bool set_sound_shape(Sound sound, const SoundShape& shape) {
+        if (!has_mix_desk()) {
+            return false;
+        }
+        const AckeeSoundShape raw = shape.to_abi();
+        return api().sound_shape_set(context().host, sound.handle, &raw);
+    }
+    /// The rolloff that falls as the project's attenuation curve `name` draws
+    /// (`[[audio.attenuation]]`); empty for a name no curve has.
+    [[nodiscard]] std::optional<Rolloff> find_audio_curve(std::string_view name) const {
+        if (!has_mix_desk()) {
+            return std::nullopt;
+        }
+        const std::int32_t curve = api().audio_curve_find(context().host, AckeeStr{name.data(), name.size()});
+        if (curve < 0 || curve > 255) {
+            return std::nullopt;
+        }
+        return rolloff_curve(static_cast<std::uint8_t>(curve));
+    }
+    /// Binaural sound for headphones on or off, kept in the player's settings; positional sounds
+    /// started from the end of the frame are heard through it.
+    void set_headphones(bool on) {
+        if (has_mix_desk()) {
+            api().audio_hrtf_set(context().host, on);
+        }
+    }
+    /// Whether sound is binaural (the player's setting, else the project's).
+    [[nodiscard]] bool headphones() const { return has_mix_desk() && api().audio_hrtf_get(context().host); }
+    /// Posts the middleware event `event` at the end of the frame, on `on` (an entity the engine
+    /// then places as a middleware object every frame) or on no object. The engine's number for
+    /// it, to stop it with; empty without middleware and for an entity that is not alive. Not in
+    /// the game report.
+    std::optional<std::uint32_t> post_middleware_event(std::string_view event,
+                                                       std::optional<Entity> on = std::nullopt) {
+        if (!has_mix_desk()) {
+            return std::nullopt;
+        }
+        const AckeeEntity object = on ? on->raw() : AckeeEntity{0, 0};
+        const std::uint32_t id =
+            api().audio_middleware_post(context().host, AckeeStr{event.data(), event.size()}, object);
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return id;
+    }
+    /// Stops a posted middleware event, fading over `fade` seconds.
+    void stop_middleware_event(std::uint32_t playing, float fade = 0.0f) {
+        if (has_mix_desk()) {
+            api().audio_middleware_stop(context().host, playing, fade);
+        }
+    }
+    /// Sets the middleware parameter (FMOD) or RTPC (Wwise) `name` on `on`, or globally, at the end
+    /// of the frame.
+    void set_middleware_parameter(std::string_view name, float value, std::optional<Entity> on = std::nullopt) {
+        if (has_mix_desk()) {
+            const AckeeEntity object = on ? on->raw() : AckeeEntity{0, 0};
+            api().audio_middleware_parameter(context().host, AckeeStr{name.data(), name.size()}, value, object);
+        }
+    }
+
+    // ----- ABI 1.51: splines -------------------------------------------------------------------
+    //
+    // The curve of an entity's `spline` section at run time (Phase 78b), in the world through the
+    // entity's transform: distances are world metres along it. Empty on an older host, as the
+    // Rust SDK.
+
+    /// Whether the host has the ABI 1.51 spline calls.
+    [[nodiscard]] bool has_splines() const { return api().abi_minor >= ACKEE_SPLINES_MINOR; }
+    /// The frame `distance` metres along `entity`'s spline (clamped to its ends, or wrapped round a
+    /// closed one), in the world; empty for an entity without a spline and a distance that is not
+    /// finite.
+    [[nodiscard]] std::optional<SplineFrame> spline_at(Entity entity, float distance) const {
+        if (!has_splines()) {
+            return std::nullopt;
+        }
+        AckeeSplineFrame out{};
+        if (!api().spline_sample(context().host, entity.raw(), distance, &out)) {
+            return std::nullopt;
+        }
+        const auto v = [](AckeeVec3 a) { return Vec3{a.x, a.y, a.z}; };
+        return SplineFrame{v(out.position), v(out.forward), v(out.right), v(out.up)};
+    }
+    /// `entity`'s spline's length in world metres; empty for an entity without one.
+    [[nodiscard]] std::optional<float> spline_length(Entity entity) const {
+        if (!has_splines()) {
+            return std::nullopt;
+        }
+        const float length = api().spline_length(context().host, entity.raw());
+        if (!(length >= 0.0f)) {
+            return std::nullopt;
+        }
+        return length;
+    }
+    /// How far along `entity`'s spline (world metres from its start) the point of it nearest
+    /// `point` is; empty for an entity without one.
+    [[nodiscard]] std::optional<float> spline_nearest(Entity entity, Vec3 point) const {
+        if (!has_splines()) {
+            return std::nullopt;
+        }
+        const float distance =
+            api().spline_nearest(context().host, entity.raw(), AckeeVec3{point.x, point.y, point.z});
+        if (!(distance >= 0.0f)) {
+            return std::nullopt;
+        }
+        return distance;
+    }
+
+    // ----- ABI 1.51: animators -----------------------------------------------------------------
+    //
+    // Phase 80 from gameplay: a clip's float curves, notify states that are open, linked layers,
+    // warping root motion onto a target, the first motion-matching node's choice, and whether an
+    // entity can play a clip. Notify states themselves are clip events (`animation_events`).
+    // Empty or false on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 animators' calls.
+    [[nodiscard]] bool has_animators() const { return api().abi_minor >= ACKEE_ANIMATORS_MINOR; }
+    /// The float curve `name`'s value as of `entity`'s graph's last tick (the playing clips' mean
+    /// by weight); empty for an entity with no graph and a curve no playing clip carries.
+    [[nodiscard]] std::optional<float> animation_curve(Entity entity, std::string_view name) const {
+        if (!has_animators()) {
+            return std::nullopt;
+        }
+        float value = 0.0f;
+        if (!api().animation_curve(context().host, entity.raw(), name.data(), name.size(), &value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Whether the notify state `state` is open on `entity`'s graph now (begun, not ended).
+    [[nodiscard]] bool animation_notify_active(Entity entity, std::string_view state) const {
+        return has_animators() &&
+               api().animation_notify_active(context().host, entity.raw(), state.data(), state.size());
+    }
+    /// Links one of the character file's `layers` from the graph's next tick (the last linked
+    /// wins); false for no graph and a layer the file has not got.
+    bool link_animation_layer(Entity entity, std::string_view layer) {
+        return has_animators() &&
+               api().animation_link_layer(context().host, entity.raw(), layer.data(), layer.size()) == ACKEE_OK;
+    }
+    /// Unlinks a linked layer; false for no graph and a layer that is not linked.
+    bool unlink_animation_layer(Entity entity, std::string_view layer) {
+        return has_animators() &&
+               api().animation_unlink_layer(context().host, entity.raw(), layer.data(), layer.size()) == ACKEE_OK;
+    }
+    /// Warps `entity`'s root motion onto `position` (its transform's space) over the next
+    /// `seconds`, so it arrives there as the time runs out; setting `name` again moves the target.
+    /// False for no graph, root motion off, an empty name, values not finite and `seconds` not
+    /// above zero.
+    bool set_warp_target(Entity entity, std::string_view name, Vec3 position, float seconds) {
+        return has_animators() &&
+               api().animation_warp_target(context().host, entity.raw(), name.data(), name.size(),
+                                           AckeeVec3{position.x, position.y, position.z}, seconds) == ACKEE_OK;
+    }
+    /// Stops the warp `name`; false for no graph and a name that is not set.
+    bool clear_warp(Entity entity, std::string_view name) {
+        return has_animators() &&
+               api().animation_clear_warp(context().host, entity.raw(), name.data(), name.size()) == ACKEE_OK;
+    }
+    /// What `entity`'s graph's first motion-matching node chose on its last tick. The first ask
+    /// starts writing the entity's ticks down, so it answers from the next tick; empty for no
+    /// graph, no motion-matching node, and until then.
+    std::optional<MatchState> motion_match_state(Entity entity) {
+        if (!has_animators()) {
+            return std::nullopt;
+        }
+        AckeeMatchState raw{};
+        std::string clip(64, '\0');
+        if (!api().animation_match_state(context().host, entity.raw(), &raw, clip.data(), clip.size())) {
+            return std::nullopt;
+        }
+        if (raw.clip_length > clip.size()) {
+            clip.resize(raw.clip_length);
+            if (!api().animation_match_state(context().host, entity.raw(), &raw, clip.data(), clip.size())) {
+                return std::nullopt;
+            }
+        }
+        clip.resize(std::min<std::size_t>(raw.clip_length, clip.size()));
+        return MatchState{std::move(clip), raw.time, raw.cost, raw.searched, raw.switched};
+    }
+    /// Whether `entity` can play the clip `clip` (`play_animation` would take it); false for an
+    /// entity with no animator.
+    [[nodiscard]] bool has_clip(Entity entity, std::string_view clip) const {
+        return has_animators() &&
+               api().animation_has_clip(context().host, entity.raw(), AckeeStr{clip.data(), clip.size()});
+    }
+
+    // ----- ABI 1.51: procedural volumes ---------------------------------------------------------
+    //
+    // Runtime procedural volumes (Phases 79c and 79d): the cells a volume holds, the cells to hold
+    // instead of those round the streaming sources, the instances near a point, an instance's
+    // point key and removing an instance for good. Empty or false for an entity that is not a
+    // runtime volume and on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 procedural calls.
+    [[nodiscard]] bool has_procedural() const { return api().abi_minor >= ACKEE_PROCEDURAL_MINOR; }
+    /// The cells the runtime volume `volume` holds now, in cell order.
+    [[nodiscard]] std::vector<ProceduralCell> procedural_cells(Entity volume) const {
+        std::vector<ProceduralCell> out;
+        if (!has_procedural()) {
+            return out;
+        }
+        std::vector<AckeeProceduralCell> raw(16);
+        for (;;) {
+            const std::uint32_t count = api().procedural_cells(context().host, volume.raw(), raw.data(),
+                                                               static_cast<std::uint32_t>(raw.size()));
+            if (count <= raw.size()) {
+                raw.resize(count);
+                break;
+            }
+            raw.resize(count);
+        }
+        out.reserve(raw.size());
+        for (const AckeeProceduralCell& c : raw) {
+            out.push_back(ProceduralCell{CellXZ{c.cell.x, c.cell.z}, c.hash});
+        }
+        return out;
+    }
+    /// Gives the runtime volume the cells to hold, in the order to make them, in place of the
+    /// cells round the streaming sources (from the end of the frame).
+    bool request_procedural_cells(Entity volume, std::span<const CellXZ> cells) {
+        if (!has_procedural()) {
+            return false;
+        }
+        std::vector<AckeeCellXZ> raw;
+        raw.reserve(cells.size());
+        for (const CellXZ& c : cells) {
+            raw.push_back(AckeeCellXZ{c.x, c.z});
+        }
+        return api().procedural_request_cells(context().host, volume.raw(), raw.data(),
+                                              static_cast<std::uint32_t>(raw.size()));
+    }
+    bool request_procedural_cells(Entity volume, std::initializer_list<CellXZ> cells) {
+        return request_procedural_cells(volume, std::span<const CellXZ>(cells.begin(), cells.size()));
+    }
+    /// Hands the runtime volume back to the streaming sources.
+    bool follow_streaming_sources(Entity volume) {
+        return has_procedural() && api().procedural_follow_sources(context().host, volume.raw());
+    }
+    /// The instances the runtime volume has spawned within `radius` metres of `center`, nearest
+    /// first.
+    [[nodiscard]] std::vector<Entity> procedural_near(Entity volume, Vec3 center, float radius) const {
+        std::vector<Entity> out;
+        if (!has_procedural()) {
+            return out;
+        }
+        std::vector<AckeeEntity> raw(32);
+        const AckeeVec3 at{center.x, center.y, center.z};
+        for (;;) {
+            const std::uint32_t count = api().procedural_instances_near(
+                context().host, volume.raw(), at, radius, raw.data(), static_cast<std::uint32_t>(raw.size()));
+            if (count <= raw.size()) {
+                raw.resize(count);
+                break;
+            }
+            raw.resize(count);
+        }
+        out.reserve(raw.size());
+        for (const AckeeEntity& e : raw) {
+            out.emplace_back(e);
+        }
+        return out;
+    }
+    /// The key of the point a generated instance stands on (the `#<key>` of its name); empty for
+    /// an entity that is not one.
+    [[nodiscard]] std::optional<std::uint64_t> procedural_key(Entity entity) const {
+        if (!has_procedural()) {
+            return std::nullopt;
+        }
+        const std::uint64_t key = api().procedural_point_key(context().host, entity.raw());
+        if (key == 0) {
+            return std::nullopt;
+        }
+        return key;
+    }
+    /// Removes the instance `key` from the runtime volume for good (the cell made again leaves it
+    /// out); the instance is despawned at the end of the frame if its cell is held.
+    bool procedural_remove(Entity volume, std::uint64_t key) {
+        return has_procedural() && api().procedural_remove(context().host, volume.raw(), key);
+    }
+
+    // ----- ABI 1.51: spawning with values -------------------------------------------------------
+    //
+    // A prefab whose gameplay components' fields are set from the start (Phase 91): a spawned
+    // prefab's components are added at the end of the frame, so `set_field` straight after
+    // `spawn_prefab` finds nothing to set. The null entity on an older host.
+
+    /// Whether the host has `spawn_prefab_with`.
+    [[nodiscard]] bool has_spawn_with() const { return api().abi_minor >= ACKEE_SPAWN_WITH_MINOR; }
+    /// Spawns a prefab as `spawn_prefab` does, with each override set on its gameplay components
+    /// as they are added, before any of them ticks. The null entity (nothing spawned) for a type
+    /// or field the host does not know and a value of the wrong type.
+    Entity spawn_prefab_with(std::string_view path, const Transform& transform, std::span<const FieldOverride> fields) {
+        if (!has_spawn_with()) {
+            return Entity{};
+        }
+        const AckeeTransform raw = transform.to_abi();
+        std::vector<AckeeStr> names;
+        std::vector<AckeeValue> values;
+        names.reserve(fields.size() * 2);
+        values.reserve(fields.size());
+        for (const FieldOverride& f : fields) {
+            names.push_back(AckeeStr{f.component.data(), f.component.size()});
+            names.push_back(AckeeStr{f.field.data(), f.field.size()});
+            values.push_back(f.value);
+        }
+        return Entity{api().prefab_spawn_with(context().host, path.data(), path.size(), &raw, names.data(),
+                                              static_cast<std::uint32_t>(fields.size()), values.data(),
+                                              static_cast<std::uint32_t>(values.size()))};
+    }
+    Entity spawn_prefab_with(std::string_view path, const Transform& transform, std::initializer_list<FieldOverride> fields) {
+        return spawn_prefab_with(path, transform, std::span<const FieldOverride>(fields.begin(), fields.size()));
+    }
+
+    // ----- ABI 1.51: cinematics ----------------------------------------------------------------
+    //
+    // Pausing, seeking and binding the sequences `play_sequence` starts (the same handles), one
+    // shot alone, the fade, cinematic rigs and the take recorder (Phase 81), all on the fixed
+    // tick. False, empty or 0 on an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 cinematics calls.
+    [[nodiscard]] bool has_cinematics() const { return api().abi_minor >= ACKEE_CINEMATICS_MINOR; }
+    /// Holds a playing sequence where it is (`paused`), or lets it go on: held, its moments and
+    /// tracks stop moving and its fade, takes' poses and cameras stay. Paused before its first
+    /// tick, it does not start until let go. False for a sequence not playing.
+    bool pause_sequence(SequenceHandle sequence, bool paused) {
+        return has_cinematics() && api().sequence_pause(context().host, sequence.handle, paused);
+    }
+    /// Jumps a playing sequence to `seconds`: on its next tick its tracks are written at that time
+    /// and only the moments exactly at it happen, none of those skipped over; then it goes on from
+    /// there (paused, it stays there). A time past its end ends it. False for a sequence not
+    /// playing and a time that is not finite or below 0.
+    bool seek_sequence(SequenceHandle sequence, float seconds) {
+        return has_cinematics() && api().sequence_seek(context().host, sequence.handle, seconds);
+    }
+    /// Before the sequence's first tick, plays every track naming `path` (and the paths under it,
+    /// found under `e`) on `e` instead. False once it has started, for a path none of its tracks
+    /// names and a dead entity.
+    bool bind_sequence(SequenceHandle sequence, std::string_view path, Entity e) {
+        return has_cinematics() &&
+               api().sequence_bind(context().host, sequence.handle, AckeeStr{path.data(), path.size()}, e.raw());
+    }
+    /// Plays the shot `shot` of the `*.sequence.ron` at `path` alone: from the shot's start on the
+    /// next fixed tick, stopped at its end. An empty handle for a sequence that does not load and a
+    /// shot it has not got.
+    SequenceHandle play_shot(std::string_view path, std::string_view shot) {
+        if (!has_cinematics()) {
+            return SequenceHandle{};
+        }
+        return SequenceHandle{api().sequence_play_shot(context().host, AckeeStr{path.data(), path.size()},
+                                                       AckeeStr{shot.data(), shot.size()})};
+    }
+    /// How far a sequence's fade covers the frame now, 0 (clear) to 1; 0 without one.
+    [[nodiscard]] float screen_fade() const {
+        return has_cinematics() ? api().sequence_fade(context().host) : 0.0f;
+    }
+    /// Sets a keyable number of the cinematic rig on `camera`, as a sequence's track keys it; the
+    /// camera moves on the next fixed step. False for an entity with no rig and a value that is
+    /// not finite.
+    bool set_cine_camera(Entity camera, CineControl control, float value) {
+        return has_cinematics() &&
+               api().cine_camera_set(context().host, camera.raw(), static_cast<std::uint32_t>(control), value);
+    }
+    /// A keyable number of the cinematic rig on `camera`; empty for an entity with no rig.
+    [[nodiscard]] std::optional<float> cine_camera(Entity camera, CineControl control) const {
+        if (!has_cinematics()) {
+            return std::nullopt;
+        }
+        const float value = api().cine_camera_get(context().host, camera.raw(), static_cast<std::uint32_t>(control));
+        if (std::isnan(value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// Aims the rig on `camera` at the entity at the path `target` from the next fixed step, its
+    /// aim closing most of the gap in `lag` seconds; an empty `target` stops it aiming. False for
+    /// an entity with no rig and a lag that is not finite or below 0.
+    bool cine_look_at(Entity camera, std::string_view target, float lag = 0.0f) {
+        return has_cinematics() &&
+               api().cine_camera_look_at(context().host, camera.raw(), AckeeStr{target.data(), target.size()}, lag);
+    }
+    /// Focuses the rig on `camera`'s lens on the entity at the path `target`, `offset` metres
+    /// further, closing most of the gap in `lag` seconds; an empty `target` stops it focusing.
+    /// False for an entity with no rig and an offset or a lag that is not finite (or a lag below 0).
+    bool cine_focus_on(Entity camera, std::string_view target, float offset = 0.0f, float lag = 0.0f) {
+        return has_cinematics() && api().cine_camera_focus_on(context().host, camera.raw(),
+                                                              AckeeStr{target.data(), target.size()}, offset, lag);
+    }
+    /// Starts recording a take of the entities at the paths `targets` (none: every named top-level
+    /// entity): their transforms and the camera, at the end of every fixed tick. False while a take
+    /// records.
+    bool record_take(std::span<const std::string_view> targets) {
+        if (!has_cinematics()) {
+            return false;
+        }
+        std::vector<AckeeStr> raw;
+        raw.reserve(targets.size());
+        for (std::string_view t : targets) {
+            raw.push_back(AckeeStr{t.data(), t.size()});
+        }
+        return api().take_record_start(context().host, raw.data(), raw.size());
+    }
+    bool record_take(std::initializer_list<std::string_view> targets) {
+        return record_take(std::span<const std::string_view>(targets.begin(), targets.size()));
+    }
+    /// Stops the take and writes it to `path` under the save directory as a sequence (relative,
+    /// without `..`, ending in `.sequence.ron`). False with no take recording and for such a path
+    /// (which leaves it recording).
+    bool stop_take(std::string_view path) {
+        return has_cinematics() && api().take_record_stop(context().host, AckeeStr{path.data(), path.size()});
+    }
+
+    // ----- ABI 1.51: ui designer ---------------------------------------------------------------
+    //
+    // Text assets, which `ackee::layout::Ui::load` reads a layout with and `reload_if_changed`
+    // reloads it with, and layouts the engine holds itself, by handle, on a stack of screens of
+    // its own (what graphs draw with), laid out and drawn with the Rust SDK's layout code and
+    // widget kit, so they draw what this SDK's `Ui` draws (Phase 82). False, empty or nothing on
+    // an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 UI designer calls.
+    [[nodiscard]] bool has_ui_designer() const { return api().abi_minor >= ACKEE_UI_DESIGNER_MINOR; }
+    /// The UTF-8 text asset at `path` (relative to the asset directory; from a mounted pack or the
+    /// disk). Empty for a file that is not there, a path that is absolute or goes up, and a file
+    /// that is not UTF-8.
+    [[nodiscard]] std::optional<std::string> read_asset_text(std::string_view path) const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        std::string text(4096, '\0');
+        // A file that grows between the asking and the reading is read again, a few times.
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            const std::size_t length =
+                api().asset_read_text(context().host, path.data(), path.size(), text.data(), text.size());
+            if (length == ACKEE_ASSET_MISSING) {
+                return std::nullopt;
+            }
+            if (length <= text.size()) {
+                text.resize(length);
+                return text;
+            }
+            text.resize(length);
+        }
+        return std::nullopt;
+    }
+    /// A number that changes whenever the asset at `path` changes (1 the first time it is asked of,
+    /// one more each time it is found changed): what `Ui::reload_if_changed` watches. Empty for a
+    /// file that is not there.
+    [[nodiscard]] std::optional<std::uint64_t> asset_generation(std::string_view path) const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        const std::uint64_t generation = api().asset_generation(context().host, path.data(), path.size());
+        if (generation == 0) {
+            return std::nullopt;
+        }
+        return generation;
+    }
+    /// Opens the `*.ui.ron` layout at `path` as one the engine holds and draws (reloaded in place
+    /// when its file changes). An empty handle when the file does not read or is not a layout.
+    LayoutHandle open_layout(std::string_view path) {
+        if (!has_ui_designer()) {
+            return LayoutHandle{};
+        }
+        return LayoutHandle{api().ui_layout_open(context().host, path.data(), path.size())};
+    }
+    /// Closes a layout the engine holds, taking it off the stack of screens if it is on it.
+    bool close_layout(LayoutHandle layout) {
+        return has_ui_designer() && api().ui_layout_close(context().host, layout.handle);
+    }
+    /// Sets a value the layout reads to a number. False for a layout not open and an empty name.
+    bool set_layout_number(LayoutHandle layout, std::string_view name, double value) {
+        return has_ui_designer() &&
+               api().ui_layout_set_number(context().host, layout.handle, AckeeStr{name.data(), name.size()}, value);
+    }
+    /// Sets a value the layout reads to text.
+    bool set_layout_text(LayoutHandle layout, std::string_view name, std::string_view value) {
+        return has_ui_designer() && api().ui_layout_set_text(context().host, layout.handle,
+                                                             AckeeStr{name.data(), name.size()},
+                                                             AckeeStr{value.data(), value.size()});
+    }
+    /// Sets a value the layout reads to a bool.
+    bool set_layout_bool(LayoutHandle layout, std::string_view name, bool value) {
+        return has_ui_designer() &&
+               api().ui_layout_set_bool(context().host, layout.handle, AckeeStr{name.data(), name.size()}, value);
+    }
+    /// A value of the layout as a number (a bool is 1 or 0; text and a value not set are 0). Empty
+    /// for a layout not open.
+    [[nodiscard]] std::optional<double> layout_number(LayoutHandle layout, std::string_view name) const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        const double value =
+            api().ui_layout_get_number(context().host, layout.handle, AckeeStr{name.data(), name.size()});
+        if (std::isnan(value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// A value of the layout as text (a text field's); empty for one that is not text.
+    [[nodiscard]] std::string layout_text(LayoutHandle layout, std::string_view name) const {
+        if (!has_ui_designer()) {
+            return {};
+        }
+        const AckeeStr key{name.data(), name.size()};
+        std::string text(64, '\0');
+        std::size_t length = api().ui_layout_get_text(context().host, layout.handle, key, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length,
+                              api().ui_layout_get_text(context().host, layout.handle, key, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Draws the layout with its theme `theme` (the base styles for an empty or unknown name).
+    bool set_layout_theme(LayoutHandle layout, std::string_view theme) {
+        return has_ui_designer() &&
+               api().ui_layout_set_theme(context().host, layout.handle, AckeeStr{theme.data(), theme.size()});
+    }
+    /// Starts one of the layout's animations. False for an animation it has not got.
+    bool play_layout_animation(LayoutHandle layout, std::string_view animation) {
+        return has_ui_designer() &&
+               api().ui_layout_play(context().host, layout.handle, AckeeStr{animation.data(), animation.size()});
+    }
+    /// Tweens the layout to one of its states. False for a state it has not got.
+    bool go_to_layout_state(LayoutHandle layout, std::string_view state) {
+        return has_ui_designer() &&
+               api().ui_layout_go_to(context().host, layout.handle, AckeeStr{state.data(), state.size()});
+    }
+    /// Draws the layout this frame as `ackee::layout::Ui::draw` does, with the engine's input,
+    /// after reloading its file if it changed and moving its animations on by the frame's time
+    /// (once a frame). Whether the player asked to go back.
+    bool draw_layout(LayoutHandle layout) {
+        return has_ui_designer() && api().ui_layout_draw(context().host, layout.handle);
+    }
+    /// Whether the node with the id `id` was used in the layout's last draw.
+    [[nodiscard]] bool layout_fired(LayoutHandle layout, std::string_view id) const {
+        return has_ui_designer() &&
+               api().ui_layout_fired(context().host, layout.handle, AckeeStr{id.data(), id.size()});
+    }
+    /// Opens a layout the engine holds as the screen `name` on top of the engine's stack of
+    /// screens. False for a layout not open, one already on the stack and an empty name.
+    bool push_screen(LayoutHandle layout, std::string_view name) {
+        return has_ui_designer() &&
+               api().ui_screen_push(context().host, layout.handle, AckeeStr{name.data(), name.size()});
+    }
+    /// Closes the engine's top screen (its layout stays open). False with no screen.
+    bool pop_screen() { return has_ui_designer() && api().ui_screen_pop(context().host); }
+    /// The name of the engine's top screen; empty with no screen.
+    [[nodiscard]] std::optional<std::string> top_screen() const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        std::string name(64, '\0');
+        std::size_t length = api().ui_screen_top(context().host, name.data(), name.size());
+        if (length > name.size()) {
+            name.resize(length);
+            length = std::min(length, api().ui_screen_top(context().host, name.data(), name.size()));
+        }
+        name.resize(length);
+        if (name.empty()) {
+            return std::nullopt;
+        }
+        return name;
+    }
+    /// Draws the engine's stack of screens as `ackee::layout::Screens::draw` does. Whether back
+    /// closed the top screen.
+    bool draw_screens() { return has_ui_designer() && api().ui_screens_draw(context().host); }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------
     //

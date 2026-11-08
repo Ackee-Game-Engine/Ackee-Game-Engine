@@ -113,5 +113,8 @@ cells a frame, and its client makes every cell it makes with the same hash, late
   splines (and a plain polyline). Phase 78's `ackee_geometry::spline::Spline` (on its own branch)
   gets an implementation once both are merged.
 - Scripts and graphs cannot yet ask for a volume's cells or regenerate one: the calls are listed
-  for ABI 1.51.
+  for ABI 1.51. *(2026-11-07: added in ABI 1.51, [ADR 0125](0125-abi-1-51.md): `procedural_cells`,
+  `procedural_request_cells`, `procedural_follow_sources`, `procedural_instances_near`,
+  `procedural_point_key` and `procedural_remove`, the last an edit kept on the volume and not
+  replicated.)*
 - No sample uses a point graph yet, so no parity row, frame or report changed.

@@ -563,6 +563,13 @@ responses are generated from a spherical-head model rather than measured (see AD
 a binaural voice about 6 ms of the audio thread a second of audio (0.1 ms a 60 fps frame), and it
 changes nothing in the report.
 
+From gameplay (ABI 1.51): `ctx.set_sound_shape(sound, SoundShape::Box { .. })` gives a playing
+sound a shape (`SoundShape::point()`, `sphere`, `box`, `capsule`, `cone` in C++),
+`ctx.find_audio_curve("muffled")` answers a project curve as a `Rolloff` for `play_sound_at`
+(beside the new `Rolloff::Logarithmic`), and `ctx.set_headphones(on)` and `ctx.headphones()`
+write and read the player's `audio.hrtf` setting. Graphs have them under Audio|Loops,
+Audio|Positional and Audio|Buses. A module built before 1.51 still gets the rolloffs 1.50 gave it.
+
 **Rooms.** A bus can be heard through a room's impulse response: a convolution reverb whose output
 is the same however the audio is cut into buffers, 5.3 ms late. A two-second room costs about 17
 to 26 ms of the audio thread a second of audio (0.3 to 0.4 ms a frame).
@@ -584,9 +591,13 @@ FMOD Studio and Wwise are loaded at run time through `ackee_audio_shim.dll`, whi
 whichever SDK the `FMOD_SDK` or `WWISE_SDK` environment variable names (neither SDK is in the
 repository; each has its own licence). Without the DLL, or one built without that backend, the
 game runs with no middleware and logs why. The engine places the middleware's listener every
-frame; events and parameters are posted through `ackee_engine::mix_desk` (and, from ABI 1.51,
-from gameplay). Nothing middleware plays is in the game report, so replays and parity are
-unaffected.
+frame; events and parameters are posted through `ackee_engine::mix_desk`, and from gameplay
+(ABI 1.51) with `ctx.post_middleware_event("event:/Ambience/Wind", Some(entity))` (its number, for
+`stop_middleware_event(number, fade)`) and `ctx.set_middleware_parameter(name, value, Some(entity))`
+(`None` for a global one), the same in C++ and under Audio|Middleware in graphs. An entity named
+in a post or a parameter becomes a middleware object, placed where the entity is every frame
+and removed when it is gone. Nothing middleware plays is in the game report, so replays and
+parity are unaffected.
 
 ## Control buses and the beat (Phase 83e)
 
@@ -610,3 +621,10 @@ so a replay hears it exactly. An envelope is gated on and off by gameplay, a val
 it; both are report lines (`control gusts gate on frame 120`). Any sound can be started on the
 music's next beat or bar (`quantized 7 sfx sounds/hit.wav 0.8 bar frame 300`); the device starts
 it on the exact sample.
+
+From gameplay (ABI 1.51): `ctx.set_control("gusts", 0.8)` sets a value bus, `ctx.gate_control(
+"swell", true)` gates an envelope, `ctx.control("gusts")` reads a bus's value (from the next
+frame for one just set), and `ctx.play_on_beat(bus, "sounds/hit.wav", 0.8, Quantize::Bar)` starts
+a sound on the beat and gives its handle. C++ has the same names, graphs the nodes under
+Audio|Controls and Audio|Music. Every mix desk call is applied at the end of the frame in the
+order it was made, and is refused in a parallel tick.

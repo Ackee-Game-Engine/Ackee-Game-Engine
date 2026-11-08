@@ -336,3 +336,59 @@ fn a_walk_across_four_kilometres_replays_byte_identically_on_a_slow_disk() {
     // The night's lamps are held back: the layer is off.
     assert!(fast.at.iter().all(|s| !s.contains("lamp")));
 }
+
+/// ABI 1.51: the scripts' bridge answers each cell's state (none, idle, loading, loaded, in
+/// the world) and readiness at points relative to a moved origin, and whether the clock is
+/// held; without a grid, every place is ready.
+#[test]
+fn the_script_bridge_reads_the_grid_through_the_moved_origin() {
+    use ackee_engine::far_field_api::EngineWorldPartition;
+    use ackee_engine::scene::far_field::{CellCoord, CellKey};
+    use ackee_engine::script_host::{GridCellState, WorldPartitionApi};
+    use ackee_engine::world_grid::GridSource;
+    let mut world = World::new();
+    let bridge = EngineWorldPartition;
+    assert!(bridge.grid_ready_at(&world, [0.0; 3]));
+    assert_eq!(bridge.grid_cell(&world, "main", [0.0; 3]), None);
+    assert!(!bridge.grid_holding(&world));
+    let key = |x: i32, z: i32| CellKey {
+        layer: "main".into(),
+        cell: CellCoord { x, z },
+    };
+    let cells = [key(0, 0), key(1, 0), key(0, 1), key(1, 1)]
+        .into_iter()
+        .map(|k| (k, SceneFile::default()))
+        .collect();
+    let mut grid = WorldGrid::new(
+        WorldPartitionDesc::default(),
+        "level.cells".into(),
+        GridSource::Memory(cells),
+    );
+    grid.cells.insert(
+        key(0, 0),
+        CellState::Added {
+            handle: 1,
+            namespace: 9,
+        },
+    );
+    grid.cells.insert(key(1, 0), CellState::Loading);
+    grid.cells.insert(key(1, 1), CellState::Loaded);
+    grid.stats.held = true;
+    world.insert_resource(grid);
+    world.insert_resource(ackee_engine::scene::world_origin::WorldOrigin {
+        offset: [256.0, 0.0, 0.0],
+        epoch: 1,
+        settings: None,
+    });
+    // 256 m short of the grid's absolute metres.
+    let cell = |x: f32, z: f32| bridge.grid_cell(&world, "main", [x - 256.0, 0.0, z]);
+    assert_eq!(cell(10.0, 10.0), Some(GridCellState::InWorld));
+    assert_eq!(cell(300.0, 10.0), Some(GridCellState::Loading));
+    assert_eq!(cell(10.0, 300.0), Some(GridCellState::Idle));
+    assert_eq!(cell(300.0, 300.0), Some(GridCellState::Loaded));
+    assert_eq!(cell(-300.0, 10.0), None, "no such cell");
+    assert_eq!(bridge.grid_cell(&world, "far", [-246.0, 0.0, 10.0]), None);
+    assert!(bridge.grid_ready_at(&world, [-246.0, 0.0, 10.0]));
+    assert!(!bridge.grid_ready_at(&world, [44.0, 0.0, 10.0]));
+    assert!(bridge.grid_holding(&world));
+}

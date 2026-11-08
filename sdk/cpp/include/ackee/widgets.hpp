@@ -16,9 +16,10 @@
 // copy, cut and paste through the kit's clipboard (`Widgets::clipboard`), Ctrl+Z and Ctrl+Y undo
 // and redo inside the field, typing replaces the selection, and what an IME is composing is
 // drawn in place, underlined, with `Widgets::ime_area` saying where its candidate window goes.
-// Home, End and Delete, the system clipboard and the IME's composition reach a module through
-// calls the ABI does not have yet; until it does, `Widgets::begin_with` takes them from the
-// caller.
+// With `Widgets::begin` (ABI 1.51) Home, End and Delete edit, the IME's composition comes from
+// the engine and its candidate window is put beside the caret, and Ctrl+C, Ctrl+X and Ctrl+V go
+// through the system's clipboard; `Widgets::begin_with` takes all of them from the caller, and the
+// kit's clipboard stays its own.
 //
 // Each widget also tells a screen reader what it is (ABI 1.49's `ui_accessible`): its role, its
 // label with its value (`Volume: 80%`, `Invert Y: on`) and whether it has the focus.
@@ -58,13 +59,6 @@ struct Theme {
     Color well = Color::rgba(0.0f, 0.0f, 0.0f, 0.6f);
     float text_size = 17.0f;
     float row = 36.0f;
-};
-
-/// What an IME is composing in a text field, not yet committed (Phase 70d): the text and the
-/// IME's caret in it, in bytes. What it commits arrives as typed text.
-struct Composition {
-    std::string text;
-    std::size_t caret = 0;
 };
 
 /// One frame's input to the kit: what `WidgetInput::read` gathers from the engine, or what a
@@ -352,14 +346,26 @@ public:
 
     /// Starts a frame with the engine's input. Returns whether the player asked to go back
     /// (Escape, the pad's east button). `capturing` is for while a key is being bound.
+    ///
+    /// With ABI 1.51 a paste takes the system's clipboard and a copy or cut is handed to it, and
+    /// the IME's candidate window follows the focused field's caret (`Component::set_ime_area`).
     bool begin(Component& c, bool capturing) {
         const bool typing_now = !capturing && typing();
         c.set_text_capture(typing_now);
-        return begin_with(WidgetInput::read(c, typing_now), capturing);
+        WidgetInput input = WidgetInput::read(c, typing_now);
+        if (typing_now && input.paste && c.has_text_extras()) {
+            clipboard = c.clipboard();
+        }
+        // No field has the caret until one draws it this frame.
+        c.set_ime_area(std::nullopt);
+        const bool back = begin_with(std::move(input), capturing);
+        engine_input_ = true;
+        return back;
     }
 
     /// Starts a frame with this input. As `begin`.
     bool begin_with(WidgetInput input, bool capturing) {
+        engine_input_ = false;
         last_count_ = count_;
         count_ = 0;
         last_enabled_ = std::exchange(enabled_, {});
@@ -638,6 +644,9 @@ public:
                 edit.anchor = text.size();
             }
             changed = edit.apply(text, input_, clipboard, copied, max_chars);
+            if (copied && engine_input_) {
+                c.set_clipboard(clipboard);
+            }
             input_.typed.clear();
             input_.erase = false;
         } else if (edit.field == index) {
@@ -672,6 +681,9 @@ public:
             const float caret_x = x(at);
             c.ui_rect(Rect{caret_x, y, 2.0f, size}, theme.accent);
             ime_area = Rect{caret_x, y, 2.0f, size};
+            if (engine_input_) {
+                c.set_ime_area(ime_area);
+            }
         }
         return changed;
     }
@@ -708,6 +720,9 @@ private:
     std::vector<std::size_t> last_text_fields_;
     std::optional<Vec2> last_mouse_;
     bool mouse_moved_ = false;
+    /// This frame's input came from the engine (`begin`): copies and pastes go through the
+    /// system's clipboard and the candidate window is put beside the caret.
+    bool engine_input_ = false;
     WidgetInput input_;
     std::optional<std::size_t> dragging_;
     std::optional<std::size_t> hovered_last_;
@@ -807,7 +822,13 @@ inline WidgetInput WidgetInput::read(const Component& c, bool typing) {
     in.paste = chord(Key::V);
     in.undo = chord(Key::Z);
     in.redo = chord(Key::Y);
-    // Home, End, Delete and the IME's composition wait for the ABI (Phase 70d).
+    // ABI 1.51 (Phase 70d): Home, End, Delete and the IME's composition.
+    in.delete_ = typing && key(Key::Delete);
+    in.home = typing && key(Key::Home);
+    in.end = typing && key(Key::End);
+    if (typing) {
+        in.composing = c.input_composition();
+    }
     return in;
 }
 

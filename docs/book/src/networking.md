@@ -506,7 +506,18 @@ ackee package my_game --server --target linux --server-exe linux/ackee_server
 
 A condition never changes a message's shape: a client that may not have a field keeps the
 type's zero (or what it first got), so the client needs to know nothing about it. The session
-protocol is 9.
+protocol is 10 (10 added whether the host allows cheats to the welcome).
+
+From gameplay (ABI 1.51) a field takes a condition beside `replicated`:
+`#[property(replicated, owner_only)]` (or `skip_owner`, `initial_only`) in Rust,
+`ackee::owner_only` (and `ackee::skip_owner`, `ackee::initial_only`) in C++'s field list, and
+`flags: [replicated, owner_only]` on a graph variable; one condition a field. On the server,
+`ctx.net_set_groups(entity, groups)` and `ctx.net_set_client_groups(client, groups)` (bit masks;
+an entity reaches the clients sharing a bit), `ctx.net_set_dormant(entity, true)` and
+`ctx.net_flush_dormancy(entity)`, and `ctx.net_set_spectator(client, true)`, with the same names
+in C++ and nodes under Networking|Groups, Networking|Dormancy and Networking. They answer false
+for an entity that is not replicated or a client that has not joined. A connection filter is
+still Rust engine code only.
 
 ### Recording and replays
 
@@ -529,6 +540,16 @@ Playing it makes the world a client of the recording, so a replay looks exactly 
 did to a client that saw everything. `ackee_server --record match.acknrep [--record-window 10]`
 records from the command line.
 
+Gameplay records and plays them too (ABI 1.51): `ctx.net_record_start(keyframe_ticks,
+window_ticks)` on the server (0 for the default keyframes and for keeping everything), `ctx.net_record_save("killcams/last.acknrep")`
+under the save directory (a recording with a window saves a copy and goes on recording; one
+without stops), and on a client world `ctx.net_replay_start(path)`, `net_replay_seek(tick)`,
+`net_replay_set_speed(speed)` (0 pauses), `net_replay_stop()` and `net_replay_state()` (the
+tick, the first and last, the keyframes and whether it has finished). A replay starts and stops
+at the end of the frame, so its state answers from the next one; the call checks the file and its
+protocol at once. C++ has the same names and graphs have them under Networking|Replays. The
+player has no `--net-replay <file>` yet.
+
 ### Anti-cheat and EOS
 
 `netplay::use_anti_cheat_server` and `use_anti_cheat_client` give a session an anti-cheat
@@ -538,6 +559,9 @@ shim (`ackee_eos`, built against Epic's SDK by whoever ships with it, to the tab
 `crates/ackee_platform_services/include/ackee_eos.h`), which also gives `EosServices`: sign-in,
 achievements, stats, presence, lobbies, the P2P relay and voice rooms, as a `PlatformServices`
 backend. No shim is built in this repository; `eos::fake` stands in for one in tests.
+Gameplay reads the newest violation the service reported with `ctx.net_anti_cheat_violation()`
+(C++ the same, the node **Anti Cheat Violation** under Networking; ABI 1.51). A game cannot yet
+choose EOS in `game.toml` as it chooses Steam.
 
 ## Playing in the editor
 
@@ -566,7 +590,9 @@ replication schema hash of its build and the hash of the terrain it loaded. The 
 answers with a welcome (the client's id, the current tick, the rates) or a refusal: another
 protocol, another schema, another terrain, a full server, or a first message that was not a
 hello. A client that says nothing for five seconds is dropped. Both sides report
-`SessionEvent`s: `Joined`, `Left` and `Refused`.
+`SessionEvent`s: `Joined`, `Left` and `Refused`. Gameplay on a refused client reads why with
+`ctx.net_refusal()` (`Option<String>`, the refusal as text, until the next connection starts;
+C++ `net_refusal`, the node **Net Refusal** under Networking; ABI 1.51).
 
 ```rust
 use std::time::Duration;

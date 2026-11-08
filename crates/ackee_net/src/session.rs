@@ -43,7 +43,9 @@ use crate::transport::{Channel, DisconnectReason, PeerId, Transport, TransportEv
 /// 9: Phase 88's servers at scale (a changed array may come element by element, packed
 /// messages, [`crate::wire::PACKED`], and anti-cheat messages, [`crate::wire::ANTI_CHEAT`]); a
 /// session that replicates no arrays and does not compress sends the bytes 8 did.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// 10: ABI 1.51's welcome says whether the host allows cheats (a byte after the rejoin), so a
+/// client's console runs cheats only where the host allows them.
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// How long a server waits for the store to check a client's auth ticket.
 pub const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
@@ -173,6 +175,8 @@ enum Handshake {
         token: u64,
         /// The id the client had, when it rejoined its seat; 0 for a new seat.
         rejoined_from: u64,
+        /// Whether the host allows cheats (`net.allow_cheats`) in this session.
+        allows_cheats: bool,
     },
     Refused(Refusal),
 }
@@ -215,6 +219,7 @@ impl Handshake {
                 snapshot_rate,
                 token,
                 rejoined_from,
+                allows_cheats,
             } => {
                 bytes.push(WELCOME);
                 bytes.extend_from_slice(&client_id.to_le_bytes());
@@ -223,6 +228,7 @@ impl Handshake {
                 bytes.extend_from_slice(&snapshot_rate.to_le_bytes());
                 bytes.extend_from_slice(&token.to_le_bytes());
                 bytes.extend_from_slice(&rejoined_from.to_le_bytes());
+                bytes.push(u8::from(*allows_cheats));
             }
             Handshake::Refused(refusal) => {
                 bytes.push(REFUSED);
@@ -274,6 +280,11 @@ impl Handshake {
                 snapshot_rate: reader.u32()?,
                 token: reader.u64()?,
                 rejoined_from: reader.u64()?,
+                allows_cheats: match reader.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                },
             },
             REFUSED => {
                 let code = reader.u8()?;
@@ -329,6 +340,7 @@ pub fn replay_welcome(client_id: u64, tick: u64, tick_rate: u32, snapshot_rate: 
         snapshot_rate,
         token: 0,
         rejoined_from: 0,
+        allows_cheats: false,
     }
     .encode()
 }
@@ -380,6 +392,7 @@ pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
             snapshot_rate: 30,
             token: 99,
             rejoined_from: 0,
+            allows_cheats: true,
         },
         Handshake::Refused(Refusal::Schema {
             server: 1,
@@ -465,6 +478,8 @@ pub struct NetServer {
     /// Peers whose auth ticket the store checked, by the store's id for them: the store is
     /// told when they go.
     ticket_users: HashMap<PeerId, u64>,
+    /// Whether the welcome tells clients this host allows cheats (ABI 1.51).
+    allow_cheats: bool,
 }
 
 /// Whom a server lets in (Phase 69c): see the module's documentation.
@@ -575,7 +590,20 @@ impl NetServer {
             tokens: TokenSource::new(),
             admission: Admission::Open,
             ticket_users: HashMap::new(),
+            allow_cheats: false,
         }
+    }
+
+    /// Tells clients that join from now on whether this host allows cheats
+    /// (`net.allow_cheats`), so their consoles run cheats only where it does. Off until set;
+    /// clients already in keep what they were told.
+    pub fn set_allow_cheats(&mut self, allow: bool) {
+        self.allow_cheats = allow;
+    }
+
+    /// Whether the welcome says this host allows cheats.
+    pub fn allows_cheats(&self) -> bool {
+        self.allow_cheats
     }
 
     /// Lets in only whom `admission` says (Phase 69c). A server is [`Admission::Open`] until
@@ -981,6 +1009,7 @@ impl NetServer {
                     snapshot_rate: self.config.snapshot_rate,
                     token,
                     rejoined_from: rejoined_from.map_or(0, |old| old.0),
+                    allows_cheats: self.allow_cheats,
                 };
                 if let Err(error) =
                     self.transport
@@ -1104,6 +1133,8 @@ pub struct NetClient {
     ticket: Option<Rejoin>,
     /// Who this client is, for a server that asks (Phase 69c).
     credential: Credential,
+    /// Whether the host's welcome said it allows cheats (ABI 1.51).
+    host_allows_cheats: bool,
 }
 
 impl NetClient {
@@ -1124,6 +1155,7 @@ impl NetClient {
             rejoin: None,
             ticket: None,
             credential: Credential::None,
+            host_allows_cheats: false,
         }
     }
 
@@ -1174,6 +1206,7 @@ impl NetClient {
             rejoin: None,
             ticket: None,
             credential: Credential::None,
+            host_allows_cheats: false,
         }
     }
 
@@ -1210,6 +1243,11 @@ impl NetClient {
 
     pub fn is_joined(&self) -> bool {
         matches!(self.state, ClientState::Joined { .. })
+    }
+
+    /// Whether the host said in its welcome that it allows cheats; false before the welcome.
+    pub fn host_allows_cheats(&self) -> bool {
+        self.host_allows_cheats
     }
 
     /// The id the server knows this client by, once joined.
@@ -1275,7 +1313,9 @@ impl NetClient {
                 snapshot_rate,
                 token,
                 rejoined_from,
+                allows_cheats,
             }) => {
+                self.host_allows_cheats = allows_cheats;
                 let rejoined_from = (rejoined_from != 0).then_some(rejoined_from);
                 self.state = ClientState::Joined {
                     client_id,
@@ -1379,6 +1419,7 @@ mod tests {
                 snapshot_rate: 30,
                 token: 42,
                 rejoined_from: 3,
+                allows_cheats: false,
             },
             Handshake::Refused(Refusal::Protocol {
                 server: 2,

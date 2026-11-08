@@ -205,3 +205,61 @@ fn a_data_channel_keeps_a_thousand_impacts_a_second_inside_its_budget() {
         }
     ));
 }
+
+/// ABI 1.51 (76d, 76f): the scripts' bridge writes to a channel an effect declares (and not to
+/// one none does), and reads the channel's counts back, before and after the frame drains it.
+#[test]
+fn the_script_bridge_writes_to_a_channel_and_reads_its_counts() {
+    use ackee_engine::effects::{DataChannelPools, channel_stats, drain_channels};
+    use ackee_engine::fx::channels::{ChannelDesc, DataChannel};
+    use ackee_engine::render_extras_api::EngineRenderExtras;
+    use ackee_engine::script_host::{ChannelEventValues, RenderExtrasApi};
+    let mut world = ackee_engine::prelude::World::new();
+    let bridge = EngineRenderExtras;
+    let event = |x: f32| ChannelEventValues {
+        position: [x, 0.0, 0.0],
+        normal: [0.0, 1.0, 0.0],
+        strength: 1.0,
+    };
+    assert!(
+        !bridge.fx_channel_write(&mut world, "impacts", event(1.0)),
+        "no effects loaded"
+    );
+    assert_eq!(bridge.fx_channel_stats(&world, "impacts"), None);
+    let pool = world.spawn_bundle((ParticleEmitter::new(
+        ackee_scene::format::ParticlesDesc {
+            rate: 0.0,
+            max_particles: 64,
+            ..Default::default()
+        },
+        None,
+        3,
+    ),));
+    let desc = ChannelDesc {
+        name: "impacts".into(),
+        particles_per_event: 2,
+        events_per_second: 100.0,
+        max_particles: 64,
+        cull_distance: 10.0,
+    };
+    world.insert_resource(DataChannelPools {
+        channels: vec![(pool, DataChannel::new(desc))],
+    });
+    assert!(bridge.fx_channel_write(&mut world, "impacts", event(1.0)));
+    assert!(bridge.fx_channel_write(&mut world, "impacts", event(50.0)));
+    assert!(!bridge.fx_channel_write(&mut world, "sparks", event(1.0)));
+    assert_eq!(
+        bridge.fx_channel_stats(&world, "impacts"),
+        Some([2, 0, 0, 0, 0])
+    );
+    drain_channels(&mut world, 1.0 / 60.0);
+    assert_eq!(
+        bridge.fx_channel_stats(&world, "impacts"),
+        Some([2, 1, 1, 0, 2])
+    );
+    assert_eq!(channel_stats(&world, "impacts").unwrap().particles, 2);
+    assert_eq!(
+        world.get::<ParticleEmitter>(pool).unwrap().particles.len(),
+        2
+    );
+}

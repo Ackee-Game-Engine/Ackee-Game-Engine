@@ -80,7 +80,8 @@ and the `windows` crate's console API.
 ### 88c: replication at scale
 
 All in `ackee_net::snapshot` and the registry, with the wire's shape changed only where it must
-be (protocol 9):
+be (protocol 9; 10 since ABI 1.51, whose welcome also says whether the host allows cheats,
+[ADR 0125](0125-abi-1-51.md)):
 
 - **Per-field conditions** (`FieldCondition`: skip-owner, owner-only, initial-only, from new
   `FieldFlags` bits or `set_condition`). A condition changes the values a client is *shown*,
@@ -156,6 +157,12 @@ service nothing is sent.
   or systemd, and stopped cleanly; matches can be recorded and replayed with seeking; the
   snapshot pass scales across cores; EOS and EAC have a defined seam.
 - **Protocol 9:** a session that replicates no arrays, compresses nothing and has no anti-cheat
-  sends what 8 did, but 8 and 9 cannot meet.
+  sends what 8 did, but 8 and 9 cannot meet. *(2026-11-07: protocol 10. The welcome carries
+  `allows_cheats`, one byte after `rejoined_from`, for Phase 85c's module commands; 9 and 10
+  cannot meet.)*
+- **From gameplay (2026-11-07, ABI 1.51, [ADR 0125](0125-abi-1-51.md)):** the field conditions
+  are `ACKEE_FIELD_REP_*` flags in both SDKs and graphs, and groups, dormancy, spectators,
+  recordings, replays and the anti-cheat's newest violation are `net_*` calls. A replay started or
+  stopped from a script takes effect at the end of the frame (`netplay::ReplayRequest`).
 - **Bad:** the server still links the renderer (88a's main work is deferred); the Linux server
   and the container have been written but not built or run on Linux here; no EOS shim exists.

@@ -129,7 +129,12 @@ in the editor, and the MCP tool reads the live one.
 ## Consequences
 
 - No ABI change. Scripts and graphs hear notify states today; reading curves, linking layers,
-  setting a warp target and asking the debugger need calls, listed for ABI 1.51.
+  setting a warp target and asking the debugger need calls, listed for ABI 1.51. *(2026-11-07:
+  added in ABI 1.51, [ADR 0125](0125-abi-1-51.md): `animation_curve`, `animation_notify_active`,
+  `animation_link_layer`, `animation_unlink_layer`, `animation_warp_target`,
+  `animation_clear_warp`, `animation_match_state` and `animation_has_clip`. Warping to a target
+  is now applied to root motion in the engine, so the entity lands on the target as its time runs
+  out.)*
 - Characters, graphs and samples that name none of this load and evaluate as before: the replay
   hash and every parity report are unchanged, and the physics hash is untouched.
 - The cook copies the new files (`*.chainmap.ron`, `*.mmdb.ron`, `*.chooser.ron`, `*.take.ron`)

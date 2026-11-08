@@ -672,3 +672,67 @@ fn the_server_disconnects_the_client_its_anti_cheat_service_says_to() {
     }
     assert!(!kinds.contains(&Some(wire::ANTI_CHEAT)));
 }
+
+/// ABI 1.51's bridge: gameplay records a killcam's window, saves it and goes on recording; the
+/// file plays in another world from the end of the frame gameplay asked in, and stops the same
+/// way; a path out of the save directory is refused.
+#[test]
+fn gameplay_saves_a_killcam_window_and_plays_it_at_the_end_of_the_frame() {
+    use ackee_engine::connection_api::EngineConnection;
+    use ackee_script_host::ConnectionApi;
+
+    let dir = assets("bridge", 2);
+    let hub = LoopbackHub::with_seed(90);
+    let mut server = game(&dir, "saves", net());
+    let bridge = EngineConnection;
+    assert!(
+        !bridge.record_start(server.world_mut(), 20, 60),
+        "not a server yet"
+    );
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    assert!(bridge.record_start(server.world_mut(), 20, 60));
+    assert!(
+        !bridge.record_start(server.world_mut(), 20, 60),
+        "already recording"
+    );
+    for _ in 0..150 {
+        server.step().unwrap();
+    }
+    assert!(!bridge.record_save(server.world_mut(), "../out.acknrep"));
+    assert!(!bridge.record_save(server.world_mut(), ""));
+    assert!(bridge.record_save(server.world_mut(), "killcams/one.acknrep"));
+    assert!(
+        netplay::recording(server.world()).is_some(),
+        "a window keeps recording"
+    );
+    let file = dir.join("saves").join("killcams").join("one.acknrep");
+    let window = NetRecording::decode(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(window.first_tick().unwrap() + 100 >= window.last_tick().unwrap());
+
+    let mut viewer = game(&dir, "saves", net());
+    assert!(!bridge.replay_start(viewer.world_mut(), "killcams/none.acknrep"));
+    assert!(bridge.replay_start(viewer.world_mut(), "killcams/one.acknrep"));
+    assert!(!bridge.replay_start(viewer.world_mut(), "killcams/one.acknrep"));
+    assert!(
+        bridge.replay_state(viewer.world()).is_none(),
+        "not until the frame ends"
+    );
+    viewer.step().unwrap();
+    let state = bridge.replay_state(viewer.world()).unwrap();
+    assert_eq!(state.first, window.first_tick().unwrap());
+    assert_eq!(state.keyframes as usize, window.keyframe_ticks().len());
+    for _ in 0..30 {
+        viewer.step().unwrap();
+    }
+    assert!(bridge.replay_state(viewer.world()).unwrap().tick > state.first);
+    bridge.replay_stop(viewer.world_mut());
+    assert!(viewer.world().resource::<ClientSession>().is_some());
+    viewer.step().unwrap();
+    assert!(viewer.world().resource::<ClientSession>().is_none());
+    assert!(bridge.replay_state(viewer.world()).is_none());
+}

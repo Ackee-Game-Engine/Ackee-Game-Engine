@@ -65,7 +65,7 @@ them: Ackee's versions are its own, written from its own design and from public 
 | `ackee_audio` | kira integration: one-shots, looping sounds by handle (volume, pitch, fades, stop), the master / ambience / sfx / music buses, `ogg` decoding and a decoded-sound cache under a byte budget |
 | `ackee_synth` | Procedural audio (Phase 64): synth graphs of oscillators, noise, samples, envelopes, Phase 40's filters and effects and sequencers, run as one voice on the audio thread and rendered offline to the same bytes |
 | `ackee_script_api` | The `extern "C"` API; cbindgen generates `ackee_api.h` from it |
-| `ackee_script_host` | Module loading (C++ and Rust libraries, linked modules, graph module directories), validation, hot reload, state migration |
+| `ackee_script_host` | Module loading (C++ and Rust libraries, linked modules, graph module directories), validation, hot reload, state migration; the ABI's host side as one table of rows over safe engine functions ([ADR 0123](adr/0123-generated-abi-shims.md)); since ABI 1.51 it depends on the Rust SDK (`ackee`), whose layout code and widget kit draw the layouts the engine holds for graphs ([ADR 0125](adr/0125-abi-1-51.md)) |
 | `ackee_engine` | App, plugins, the parallel schedule and main loop, the game plugin, render volumes, the weather and the time of day (the state, the wind field, the surface grid, lightning, probe keyframes), navigation in a scene (collecting its input from the world, cooked or baked at load, rebuilds), offline capture, asset cooking |
 | `ackee_project` | `ackee.toml` project files and `game.toml` launcher files, shared by the CLI, player and editor |
 | `ackee_editor_core` | Editor logic without UI: scene documents, undo/redo, world sync, picking, play-in-editor |
@@ -91,6 +91,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 ### 2. Stable C ABI instead of `cxx`/`autocxx` ([ADR 0001](adr/0001-c-abi-over-cxx.md))
 - The engine passes a versioned function table (`AckeeApiV1`) to each module's `ackee_module_init`. The module registers its component types in return.
 - Major version must match. The host's minor version must be at least the module's.
+- Minors only append to the end of the table: 568 calls at ABI 1.51. Since 1.51 each area of calls has its own `ACKEE_<AREA>_MINOR`, which the SDKs' `has_*` checks read, a struct that may grow starts with `struct_size`, and no text goes inside one ([ADR 0125](adr/0125-abi-1-51.md)).
 - Handles cross the boundary instead of raw pointers. Entities and assets are generational indices, checked on every call.
 - Rust panics are caught with `catch_unwind` at the boundary, and the C++ SDK stops exceptions from crossing it. A bug in gameplay code is logged and doesn't corrupt the engine.
 

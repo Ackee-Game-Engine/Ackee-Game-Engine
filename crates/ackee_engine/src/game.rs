@@ -375,6 +375,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     );
     schedule.add_system(
         Stage::PostUpdate,
+        // Splines' world curves follow their entities (Phase 78b).
+        system(crate::splines::update_spline_paths).after(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
         // Middleware (Phase 83d) hears from where the listener now is; the debugger's picture
         // (83a) is of the frame's mix, every sound placed.
         system(|world: &mut World| {
@@ -2023,6 +2028,11 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
 
 /// Applies [`EngineRequests`] made by gameplay code this frame.
 pub fn process_requests(world: &mut World) {
+    // The data layers gameplay switched this frame (ABI 1.51), first: what comes back joins
+    // the world before the frame's prefabs and loads.
+    crate::data_layers::apply_switches(world);
+    // A network replay gameplay started or stopped (ABI 1.51).
+    crate::netplay::apply_replay_request(world);
     let Some(requests) = world.resource_mut::<EngineRequests>().map(std::mem::take) else {
         return;
     };
@@ -2078,6 +2088,9 @@ pub fn process_requests(world: &mut World) {
         crate::world_origin::rebase_to(world, target);
     }
     for prefab in requests.prefabs {
+        // The fields gameplay asked to set as the prefab's components are added (ABI 1.51's
+        // `prefab_spawn_with`), taken whether or not the prefab spawns.
+        let overrides = ackee_script_host::PrefabOverrides::take(world, prefab.entity);
         // A prefab still preloading is waited for rather than decoded a second time, so what
         // this frame spawns never depends on how fast the disk was (Phase 32b).
         crate::preload::wait_for(world, &prefab.path);
@@ -2094,6 +2107,7 @@ pub fn process_requests(world: &mut World) {
             Ok(resolved) => {
                 if world.is_alive(prefab.entity) {
                     attach_entity_tree(world, prefab.entity, &resolved.entities[0], &assets.root);
+                    set_spawned_fields(world, prefab.entity, &prefab.path, overrides);
                     let _ = world.insert(prefab.entity, PrefabSource(prefab.path.clone()));
                     // A networked spawn's owner, now that the prefab's `Replicated` exists.
                     if let Some(ackee_net::SpawnOwner(owner)) =
@@ -3379,6 +3393,9 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 pub fn release_entity(world: &mut World, member: Entity) {
     // Remove observers first (Phase 66b), while everything the entity holds is still there.
     world.notify_despawn(member);
+    // An entity with material parameters of its own (Phase 74c) wears its shared materials
+    // again, so they are given back below, and its copies are freed.
+    crate::entity_materials::release(world, member);
     {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
@@ -3526,6 +3543,33 @@ fn release_shared_material(
     if free && let Some(renderer) = renderer {
         renderer.remove_material(material);
     }
+}
+
+/// Sets the fields gameplay gave a spawned prefab (ABI 1.51's `prefab_spawn_with`) on the
+/// components [`attach_entity_tree`] has just added, before any of them begins to play. A
+/// component the prefab has not got is skipped, and logged.
+fn set_spawned_fields(
+    world: &mut World,
+    entity: Entity,
+    path: &str,
+    overrides: Vec<ackee_script_host::FieldOverride>,
+) {
+    if overrides.is_empty() || world.resource::<ScriptHost>().is_none() {
+        return;
+    }
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        for o in overrides {
+            if let Err(error) = host.set_property(world, entity, &o.component, &o.field, o.value) {
+                ackee_core::log::warn!(
+                    prefab = %path,
+                    component = %o.component,
+                    field = %o.field,
+                    %error,
+                    "prefab_spawn_with: the field was not set"
+                );
+            }
+        }
+    });
 }
 
 /// Adds the components described by a (prefab-resolved) entity description. Children in
@@ -3788,6 +3832,18 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             entity,
             crate::level_streaming::StreamingVolume::from_desc(volume),
         );
+    }
+    // A spline's curve, for gameplay that follows it (Phase 78b, ABI 1.51); the bent mesh and
+    // the instances the editor baked from it are the entity's mesh and children as before.
+    if let Some(spline) = &desc.spline {
+        match crate::splines::spline_curve(spline) {
+            Ok(curve) => {
+                let _ = world.insert(entity, crate::splines::SplinePath::new(curve));
+            }
+            Err(error) => {
+                ackee_core::log::warn!(%error, "a spline section's curve is not kept");
+            }
+        }
     }
     // A runtime point-graph volume (Phase 79d); a stored one's output is its children.
     if let Some(procedural) = desc.procedural.as_ref().filter(|p| p.runtime) {
@@ -4559,6 +4615,19 @@ struct RenderAssetCache {
     watched: HashMap<PathBuf, Option<SystemTime>>,
     /// Compiled material graphs and the ones registered with the renderer (Phase 74).
     material_graphs: crate::material_graphs::GraphCache,
+}
+
+/// A registered material graph's parameters, in block order (Phase 74c): what names the
+/// blocks of the materials drawn with it. `None` before the graph is registered.
+pub(crate) fn graph_layout(
+    world: &World,
+    id: ackee_render::GraphId,
+) -> Option<Vec<ackee_material::program::Parameter>> {
+    world
+        .resource::<RenderAssetCache>()?
+        .material_graphs
+        .layout(id)
+        .map(<[_]>::to_vec)
 }
 
 /// Textures and meshes by the file each was read from.

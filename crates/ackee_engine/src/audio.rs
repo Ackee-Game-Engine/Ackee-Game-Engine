@@ -707,11 +707,22 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             );
         }
     }
-    if requests.is_empty() || world.resource::<Audio>().is_none() {
+    if requests.is_empty() {
+        return;
+    }
+    if world.resource::<Audio>().is_none() {
+        // Middleware has no need of the record.
+        for request in requests {
+            crate::mix_desk::apply_request(world, root, request);
+        }
         return;
     }
     stamp_frame(world);
     for request in requests {
+        // The mix desk's own (Phase 83, ABI 1.51), in their place in the order.
+        let Some(request) = crate::mix_desk::apply_request(world, root, request) else {
+            continue;
+        };
         // An attachment needs the entity's place and name as well as the audio.
         let request = match request {
             AudioRequest::Attach { handle, entity } => {
@@ -903,7 +914,15 @@ pub fn apply_requests(world: &mut World, root: &Path, requests: Vec<AudioRequest
             | AudioRequest::ClearBusReverb { .. }
             | AudioRequest::Attach { .. }
             | AudioRequest::Container { .. }
-            | AudioRequest::MusicPlay { .. } => {}
+            | AudioRequest::MusicPlay { .. }
+            | AudioRequest::ControlSet { .. }
+            | AudioRequest::ControlGate { .. }
+            | AudioRequest::Quantized { .. }
+            | AudioRequest::Shape { .. }
+            | AudioRequest::Hrtf(_)
+            | AudioRequest::MiddlewarePost { .. }
+            | AudioRequest::MiddlewareStop { .. }
+            | AudioRequest::MiddlewareParameter { .. } => {}
             AudioRequest::MusicStinger {
                 path,
                 quantize,

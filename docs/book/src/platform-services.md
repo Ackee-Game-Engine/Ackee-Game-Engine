@@ -191,8 +191,8 @@ hands it the lobby, so players who join later find the game.
 
 ## Leaderboards, lobby search and who a player is (Phase 69b)
 
-These are engine-side calls today (`ackee_engine::platform_services`); the ABI step after the
-68g build agents adds them for gameplay in both languages (see the roadmap's Phase 69 notes).
+The engine's calls are in `ackee_engine::platform_services`; gameplay has them in both SDKs and
+graphs since ABI 1.51 (*From gameplay*, below).
 
 **Leaderboard rows** come down by range and arrive a moment later, as Steam sends them:
 
@@ -231,6 +231,32 @@ them for connect tokens ([Networking](networking.md#who-may-join)): a host whose
 tickets takes only players the store vouches for.
 
 **DLC ownership** is `dlc_owned` (Phase 44f, ABI 1.50), above.
+
+**From gameplay (ABI 1.51).** The same in a module, checked by `has_online_extras()`:
+
+```rust,ignore
+use ackee::{LobbyComparison, LobbyQuery, LogLevel, ScoreRange};
+ctx.request_scores("Feet Traveled", ScoreRange::Top { first: 1, last: 10 });
+// ...a few frames later:
+if let Some(rows) = ctx.scores("Feet Traveled") {
+    for row in rows {
+        ctx.log(LogLevel::Info, format!("{}. {} {}", row.rank, row.name, row.score));
+    }
+}
+let query = LobbyQuery { open_slots: 1, max_results: 20, ..LobbyQuery::default() }
+    .text("mode", LobbyComparison::Equal, "coop")
+    .number("level", LobbyComparison::LessOrEqual, 5);
+for lobby in ctx.search_lobbies(&query, &["name"]).unwrap_or_default() {
+    let name = lobby.get("name").unwrap_or("?");
+}
+```
+
+C++ has `request_scores(board, ackee::ScoreRange::top(1, 10))`, `scores(board)` (a
+`std::optional<std::vector<LeaderboardEntry>>`) and `search_lobbies(query, keys)`. A search
+takes at most eight filters (`ACKEE_LOBBY_FILTERS_MAX`) and reads back the data keys it is given.
+Graphs have **Request Scores**, **Score Count**, **Score At**, **Search Lobbies** (one filter)
+and **Lobby Result** under Game|Platform. Steam's search waits for its answer, so a search holds
+the frame it is made in, as the engine's own does.
 
 ## Restarting through Steam
 

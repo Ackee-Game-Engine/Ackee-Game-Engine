@@ -127,8 +127,9 @@ A stat turns the profiler on while it shows, as the performance overlay does.
 ### Cheats
 
 A command or variable can be a cheat. Playing alone, cheats run. In a networked session they are
-refused unless the host allows them: a host with `net.allow_cheats` on runs them, and a client is
-refused them (the host's answer is not yet sent to clients).
+refused unless the host allows them: a host with `net.allow_cheats` on runs them, and so does a
+client whose host allowed them when it joined (the session's welcome says so, wire protocol 10;
+a client that joined before the host changed it keeps what it was told).
 
 ### Replaying a session
 
@@ -151,7 +152,48 @@ The editor's **Console** tab has a command line: lines run there act on the edit
 
 ## Modules' own variables and commands
 
-Gameplay modules cannot register variables or commands yet: that takes a step of the C ABI
-(planned as 1.51), with `cvar_register`, `cvar_get` and `console_command_register`. Until then a
-profile or `--cvar` may already name a module's variable; the value waits for the name to be
-registered.
+Gameplay registers variables and commands of its own (ABI 1.51). A variable goes into the same
+registry as the engine's, so the console, `--cvar`, profiles in `ackee.toml` and MCP set it; a
+value one of them gave the name before it was registered applies when it is. Without `shipping`
+it is a development variable, which a shipping build refuses.
+
+```rust
+use ackee::{CvarDef, CvarKind};
+
+ctx.register_cvar(&CvarDef {
+    name: "game.gravity",
+    kind: CvarKind::Float { min: 0.0, max: 50.0 },
+    default: "9.8",
+    help: "How hard things fall, in m/s²",
+    shipping: false,
+    cheat: true,
+});
+ctx.register_console_command("give", "give <item> [count]", "Gives the player an item", true);
+
+// Each tick:
+let gravity = ctx.cvar_number("game.gravity").unwrap_or(9.8);
+while let Some(args) = ctx.take_console_command("give") {
+    ctx.console_print(&format!("gave {args}"));
+}
+```
+
+```cpp
+register_cvar({.name = "game.gravity", .kind = ackee::CvarKind::Float, .default_value = "9.8",
+               .help = "How hard things fall, in m/s²", .min = 0.0, .max = 50.0, .cheat = true});
+register_console_command("give", "give <item> [count]", "Gives the player an item", true);
+
+const double gravity = cvar_number("game.gravity").value_or(9.8);
+while (auto args = take_console_command("give")) console_print("gave " + *args);
+```
+
+`cvar_bool`, `cvar_text` and `set_cvar` read and set a variable (`set_cvar` as the console
+does), and `cvar_generation` moves whenever any variable changes, for code that reads only then.
+A command's arguments are the words typed after its name, joined by one space; each line waits
+for `take_console_command`, oldest first, and is taken only when the whole of it fits, so
+nothing is lost. What `console_print` writes shows under the line in the drop-down. In a graph,
+the event **On Console Command** (with the command's name in its settings) fires once for each
+line typed, before the object's Tick, and registers the command itself; **Register Console
+Variable**, **Console Variable**, **Set Console Variable**, **Register Console Command**, **Take
+Console Command** and **Console Print** are under Debug|Console. A module's commands are in the
+windowed development console and `dev_console::run_line`; a headless server has no console for
+them yet.

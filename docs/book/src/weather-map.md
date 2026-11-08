@@ -50,7 +50,9 @@ A volume can be felt by some and not others: `affects` is a
 grave chill only the undead feel; `affects: "!Status.Sheltered"` is felt by everyone but the
 sheltered. `weather_for(world, entity)` answers with the volumes an entity's tags match, where
 it stands. A place has no tags, so `weather_at`, the camera's weather, the ground and the wind
-leave out a volume that asks for a tag and keep one that only excludes.
+leave out a volume that asks for a tag and keep one that only excludes. From gameplay it is
+`ctx.weather_for(entity)` (`Option<WeatherSample>`; C++ `std::optional<WeatherSample>`, ABI
+1.51), and the pure node **Weather For** under Weather|Map, with `weather_at`'s outputs.
 
 ## Storms
 
@@ -152,6 +154,11 @@ and bodies plough a trench with a berm beside it, the terrain is raised by what 
 trench is kept in a save, and `SurfaceGrid::deep_snow_resistance_at` says how hard the snow
 holds back whatever wades through it. A scene without the section has the surface state it had.
 
+Gameplay asks the grid at a point (ABI 1.51): `ctx.deep_snow_resistance(position)` (0 to 1),
+`ctx.deep_snow_at(position)` (the depth in metres) and `ctx.mud_at(position)`, with the same
+names in C++ and the pure nodes **Deep Snow Resistance**, **Deep Snow At** and **Mud At** under
+Weather|Surfaces. A character controller that should wade scales its speed by the resistance.
+
 `tracks` in the weather section is a tag query for who presses footprints into snow:
 `tracks: "!Trait.Weightless"` keeps a ghost's feet off it. Left out, every character and resting
 body does.
@@ -187,10 +194,12 @@ at that hour without changing the scene, and *Back to now* puts it back. MCP has
 The drops on the camera's lens are switched with `set_lens_drops` and read with `lens_drops`
 (ABI 1.49). They are the camera's, not the simulation's, so any machine may switch them.
 
+ABI 1.51 added `deep_snow_resistance`, `deep_snow_at`, `mud_at` and `weather_for` (see
+above); `has_weather_surfaces()` says whether the host has them.
+
 ## What is not here yet
 
 - Clouds and swaying materials read the frame's one wind, not the wind volume.
 - What falls round the camera is the camera's own region's kind.
 - Volumes and storm cells are placed with the ordinary move gizmo, not handles of their own.
 - Characters are not slowed by deep snow on their own; gameplay reads the resistance.
-- Lens drops are switched off from gameplay only through the engine until ABI 1.49.

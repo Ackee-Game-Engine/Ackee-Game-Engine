@@ -248,3 +248,45 @@ fn over_a_lossy_link_a_switch_is_never_early_and_always_arrives() {
     let (on, seen) = switch_and_follow(lossy, 11);
     assert!(seen >= on, "seen at {seen}, switched at {on}");
 }
+
+/// ABI 1.51: a switch gameplay asks for is answered at once and made at the end of the frame,
+/// in order, by the game's own requests; a layer the scene lacks is refused, and a client's
+/// switch is refused as `set_active` refuses it.
+#[test]
+fn a_switch_gameplay_asks_for_is_made_at_the_end_of_the_frame() {
+    use ackee_engine::data_layers::{request_switch, requested_or_active};
+    use ackee_engine::script_host::WorldPartitionApi;
+    let dir = assets("requested");
+    let mut sim = game(&dir);
+    sim.step().unwrap();
+    let world = sim.world_mut();
+    let bridge = ackee_engine::far_field_api::EngineWorldPartition;
+    assert!(!bridge.set_data_layer(world, "nowhere", true));
+    assert_eq!(bridge.data_layer(world, "nowhere"), None);
+    assert!(bridge.set_data_layer(world, "night", true));
+    assert!(request_switch(world, "day", false));
+    assert!(request_switch(world, "day", true));
+    assert_eq!(
+        requested_or_active(world, "night"),
+        Some(true),
+        "answered at once"
+    );
+    assert_eq!(
+        is_active(world, "night"),
+        Some(false),
+        "made at the frame's end"
+    );
+    assert!(find(world, "Night lamp").is_none());
+    sim.step().unwrap();
+    let world = sim.world_mut();
+    assert_eq!(is_active(world, "night"), Some(true));
+    assert!(find(world, "Night lamp").is_some(), "the lamp came in");
+    assert!(
+        find(world, "Market stall").is_some(),
+        "off, then on again, in order"
+    );
+    assert_eq!(world.resource::<DataLayers>().unwrap().generation, 3);
+    // A client's layers are the server's.
+    world.insert_resource(NetRole::Client);
+    assert!(!bridge.set_data_layer(world, "night", false));
+}

@@ -248,6 +248,10 @@ fn property_ext(ty: &Type, attr: Option<&Attribute>) -> syn::Result<TokenStream2
             ("transient", Meta::Path(_)) => flag("ACKEE_FIELD_TRANSIENT"),
             ("read_only", Meta::Path(_)) => flag("ACKEE_FIELD_EDIT_READ_ONLY"),
             ("hidden", Meta::Path(_)) => flag("ACKEE_FIELD_HIDDEN"),
+            // With `replicated` (ABI 1.51): which clients the field goes to.
+            ("skip_owner", Meta::Path(_)) => flag("ACKEE_FIELD_REP_SKIP_OWNER"),
+            ("owner_only", Meta::Path(_)) => flag("ACKEE_FIELD_REP_OWNER_ONLY"),
+            ("initial_only", Meta::Path(_)) => flag("ACKEE_FIELD_REP_INITIAL_ONLY"),
             ("notify", Meta::NameValue(nv)) => {
                 let function = match &nv.value {
                     Expr::Path(p) if p.path.get_ident().is_some() => {
@@ -299,9 +303,10 @@ fn property_ext(ty: &Type, attr: Option<&Attribute>) -> syn::Result<TokenStream2
             _ => {
                 return Err(syn::Error::new_spanned(
                     &item,
-                    "unknown property option (expected replicated, notify = f, save_game, \
-                     transient, read_only, hidden, range(min, max), step = x, tooltip = \"..\", \
-                     category = \"..\" or quantize(min, max, bits))",
+                    "unknown property option (expected replicated, skip_owner, owner_only, \
+                     initial_only, notify = f, save_game, transient, read_only, hidden, \
+                     range(min, max), step = x, tooltip = \"..\", category = \"..\" or \
+                     quantize(min, max, bits))",
                 ));
             }
         });

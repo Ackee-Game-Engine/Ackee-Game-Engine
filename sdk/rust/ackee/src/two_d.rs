@@ -3,10 +3,32 @@
 //!
 //! The plane is the world's XY: x right, y up, angles counter-clockwise. A tilemap's cells
 //! are `(x, y)` with rows growing downward from its entity.
+//!
+//! ABI 1.51 adds the events a 2D skeleton's clip passed ([`Context::skeleton2d_events`],
+//! Phase 58d) and a 2D light's shape ([`Context::set_light_2d_shape`], Phase 58c); on an older
+//! host they answer nothing and `false`.
 
 use ackee_script_api::*;
 
+use crate::text::read_text;
 use crate::{Context, Entity, RayHit, Vec2, Vec3};
+
+/// What a 2D skeleton's event is ([`Skeleton2dEvent::kind`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Skeleton2dEventKind {
+    /// A named event: a footstep, a hit frame.
+    #[default]
+    Event,
+    /// A sound to play, by name.
+    Sound,
+}
+
+/// An event a 2D skeleton's clip passed this frame (ABI 1.51).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Skeleton2dEvent {
+    pub name: String,
+    pub kind: Skeleton2dEventKind,
+}
 
 /// What [`Context::move_character_2d`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -202,5 +224,70 @@ impl Context<'_> {
             && unsafe {
                 (self.api().light2d_set)(self.raw.host, entity.0, &color, intensity, radius)
             }
+    }
+
+    /// Whether the host has the ABI 1.51 2D calls: skeleton events and light shapes.
+    pub fn has_2d_extras(&self) -> bool {
+        self.api().abi_minor >= ACKEE_TWO_D_EXTRAS_MINOR
+    }
+
+    /// The events the entity's 2D skeleton's clip passed in its last step, in order: what a
+    /// game plays footsteps and sounds from. Empty without a 2D skeleton, or on an older host.
+    pub fn skeleton2d_events(&self, entity: Entity) -> Vec<Skeleton2dEvent> {
+        if !self.has_2d_extras() {
+            return Vec::new();
+        }
+        let count = host_call!(self, skeleton2d_event_count, entity.0);
+        let mut events = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let kind = std::cell::Cell::new(ACKEE_SKELETON_EVENT_EVENT);
+            let found = std::cell::Cell::new(true);
+            let name = read_text(|buffer| {
+                let mut answer = ACKEE_SKELETON_EVENT_EVENT;
+                let length = host_call!(
+                    self,
+                    skeleton2d_event,
+                    entity.0,
+                    index,
+                    buffer.as_mut_ptr().cast(),
+                    u32::try_from(buffer.len()).unwrap_or(u32::MAX),
+                    &mut answer,
+                );
+                kind.set(answer);
+                found.set(length >= 0);
+                usize::try_from(length).unwrap_or(0)
+            });
+            if found.get() {
+                let kind = if kind.get() == ACKEE_SKELETON_EVENT_SOUND {
+                    Skeleton2dEventKind::Sound
+                } else {
+                    Skeleton2dEventKind::Event
+                };
+                events.push(Skeleton2dEvent { name, kind });
+            }
+        }
+        events
+    }
+
+    /// Shapes a 2D light: its height above the plane (world units), which normal-mapped
+    /// sprites are shaded from; how far its shadows' edges soften at its radius; and how far it
+    /// reaches into the occluders it falls on. False without a 2D light, for a negative or
+    /// non-finite value, and on an older host.
+    pub fn set_light_2d_shape(
+        &mut self,
+        entity: Entity,
+        height: f32,
+        softness: f32,
+        penetration: f32,
+    ) -> bool {
+        self.has_2d_extras()
+            && host_call!(
+                self,
+                light2d_set_shape,
+                entity.0,
+                height,
+                softness,
+                penetration
+            )
     }
 }

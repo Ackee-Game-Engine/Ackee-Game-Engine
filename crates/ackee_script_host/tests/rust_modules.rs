@@ -37,19 +37,27 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Actor",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Bolt",
+            "probe_rust.Broadcaster",
+            "probe_rust.Cartographer",
+            "probe_rust.Choreographer",
+            "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
             "probe_rust.Crowder",
+            "probe_rust.Designer",
             "probe_rust.Despawner",
             "probe_rust.Director",
             "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
+            "probe_rust.Flipbook",
             "probe_rust.FollowUp",
             "probe_rust.Forager",
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
+            "probe_rust.Groundskeeper",
             "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Layouts",
@@ -58,13 +66,16 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Mechanic",
             "probe_rust.Medic",
             "probe_rust.Menus",
+            "probe_rust.MixDesk",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Notifier",
             "probe_rust.Observer",
+            "probe_rust.Operator",
             "probe_rust.OwnsTheFakedDlc",
+            "probe_rust.Painter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Patient",
@@ -72,15 +83,21 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Quartermaster",
+            "probe_rust.Rambler",
+            "probe_rust.Ranker",
             "probe_rust.Reacher",
+            "probe_rust.Referee",
             "probe_rust.Rig",
             "probe_rust.Rubble",
             "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
             "probe_rust.Screener",
+            "probe_rust.Scribe",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
+            "probe_rust.Sparker",
             "probe_rust.Stall",
             "probe_rust.Steward",
             "probe_rust.Storefront",
@@ -91,6 +108,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
             "probe_rust.Typist",
+            "probe_rust.Wader",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
@@ -1257,18 +1275,26 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Added",
             "probe_rust.Agent",
             "probe_rust.AlarmReader",
+            "probe_rust.Bolt",
+            "probe_rust.Broadcaster",
+            "probe_rust.Cartographer",
+            "probe_rust.Choreographer",
+            "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
             "probe_rust.Crowded",
             "probe_rust.Crowder",
+            "probe_rust.Designer",
             "probe_rust.Director",
             "probe_rust.Diver",
             "probe_rust.Driver",
             "probe_rust.FailsOnFrame",
+            "probe_rust.Flipbook",
             "probe_rust.FollowUp",
             "probe_rust.Forager",
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
+            "probe_rust.Groundskeeper",
             "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Layouts",
@@ -1277,13 +1303,16 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Mechanic",
             "probe_rust.Medic",
             "probe_rust.Menus",
+            "probe_rust.MixDesk",
             "probe_rust.Mixer",
             "probe_rust.Mover",
             "probe_rust.Navigator",
             "probe_rust.Netter",
             "probe_rust.Notifier",
             "probe_rust.Observer",
+            "probe_rust.Operator",
             "probe_rust.OwnsTheFakedDlc",
+            "probe_rust.Painter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
             "probe_rust.Patient",
@@ -1291,15 +1320,21 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Plateau",
             "probe_rust.Probe",
             "probe_rust.Puppet",
+            "probe_rust.Quartermaster",
+            "probe_rust.Rambler",
+            "probe_rust.Ranker",
             "probe_rust.Reacher",
+            "probe_rust.Referee",
             "probe_rust.Rig",
             "probe_rust.Rubble",
             "probe_rust.Ruler",
             "probe_rust.SavesFirst",
             "probe_rust.SavesSecond",
             "probe_rust.Screener",
+            "probe_rust.Scribe",
             "probe_rust.Shipper",
             "probe_rust.Skywatcher",
+            "probe_rust.Sparker",
             "probe_rust.Stall",
             "probe_rust.Steward",
             "probe_rust.Storefront",
@@ -1310,6 +1345,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Thruster",
             "probe_rust.Timekeeper",
             "probe_rust.Typist",
+            "probe_rust.Wader",
             "probe_rust.Waiter",
             "probe_rust.Wayfarer",
             "probe_rust.Weatherman"
@@ -1618,6 +1654,34 @@ fn declared_requirements_from_a_rust_module() {
         "probe_rust",
         ["Patient", "Medic", "Waiter"],
     );
+}
+
+/// A module built against ABI 1.50 (Phase 44f's DLC) loads on a newer host and finds
+/// `dlc_owned` where 1.50 put it (ABI 1.51, ADR 0125).
+#[test]
+fn frozen_abi_1_50_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_50())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_50");
+    assert!(host.declared_requirements().is_empty());
+    let ty = "probe_abi_1_50.Keeper";
+    // Its calls are answered as 1.50 answered them where an answer changed (the senses).
+    assert_eq!(host.type_abi_minor(ty), Some(50));
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_50"), Some(PropertyValue::Bool(true)));
+    assert_eq!(get("particles"), Some(PropertyValue::I32(0)), "no emitter");
+    assert_eq!(get("dlc"), Some(PropertyValue::Bool(false)), "no store");
+    host.unload_all(&mut world);
 }
 
 /// A module built against ABI 1.49 (the follow-ups of Phases 40a to 67c) loads on a newer host
@@ -2149,5 +2213,223 @@ fn layouts_lay_out_the_same() {
     let mut world = World::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_screens(&mut host, &mut world, "probe_rust.Layouts");
+    host.unload_all(&mut world);
+}
+
+// ----- ABI 1.51 ------------------------------------------------------------------------------
+
+/// ABI 1.51: a 2D skeleton's events and a 2D light's shape from Rust gameplay code. The C++
+/// half is `cpp_two_d_extras_from_gameplay_code`; both go through `common::check_two_d_extras`.
+#[test]
+fn two_d_extras_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_two_d_extras(&mut host, &mut world, "probe_rust.Flipbook");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: deep snow, mud and the weather an entity feels from Rust gameplay code. The C++
+/// half is `cpp_weather_surfaces_from_gameplay_code`; both go through
+/// `common::check_weather_surfaces`.
+#[test]
+fn weather_surfaces_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_weather_surfaces(&mut host, &mut world, "probe_rust.Wader");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: data layers and the streaming grid from Rust gameplay code. The C++ half is
+/// `cpp_far_field_from_gameplay_code`; both go through `common::check_far_field`.
+#[test]
+fn far_field_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_far_field(&mut host, &mut world, "probe_rust.Cartographer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: material parameters on one entity from Rust gameplay code. The C++ half is
+/// `cpp_entity_materials_from_gameplay_code`; both go through `common::check_entity_materials`.
+#[test]
+fn entity_materials_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_entity_materials(&mut host, &mut world, "probe_rust.Painter");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: effects' data channels from Rust gameplay code. The C++ half is
+/// `cpp_fx_channels_from_gameplay_code`; both go through `common::check_fx_channels`.
+#[test]
+fn fx_channels_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_fx_channels(&mut host, &mut world, "probe_rust.Sparker");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: text from Rust gameplay code. The C++ half is `cpp_text_extras_from_gameplay_code`;
+/// both go through `common::check_text_extras`.
+#[test]
+fn text_extras_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_text_extras(&mut host, &mut world, "probe_rust.Scribe");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: leaderboard rows, lobby search and the refusal from Rust gameplay code, against
+/// the recording store. The C++ half is `cpp_online_from_gameplay_code`; both go through
+/// `common::check_online`.
+#[test]
+fn online_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_online(&mut host, &mut world, "probe_rust.Ranker");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: console variables and commands from Rust gameplay code, through the engine's
+/// console. The C++ half is `cpp_instruments_from_gameplay_code`; both go through
+/// `common::check_instruments`.
+#[test]
+fn instruments_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_instruments(&mut host, &mut world, "probe_rust.Operator");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: the server calls and the replication field flags from Rust gameplay code, on a
+/// dedicated server, its client and a replay world over the loopback. The C++ half is
+/// `cpp_servers_from_gameplay_code`; both go through `common::check_servers`.
+#[test]
+fn servers_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let load = |app: &mut ackee_engine::App| {
+        app.load_module(&path).unwrap();
+    };
+    common::check_servers(
+        "rust",
+        &load,
+        common::ServersProbe::one("probe_rust.Broadcaster"),
+    );
+}
+
+/// ABI 1.51: the game rules from Rust gameplay code: a state graph, abilities (one predicted),
+/// the camera director and a rig, the match and pawns, persistent values, a typed record and the
+/// team and touch senses. The C++ half is `cpp_game_rules_from_gameplay_code`; both go through
+/// `common::check_game_rules`.
+#[test]
+fn game_rules_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    assert_eq!(
+        host.type_abi_minor("probe_rust.Referee"),
+        Some(ackee_script_host::ffi::ACKEE_API_VERSION_MINOR)
+    );
+    common::check_game_rules(&mut host, &mut world, "probe_rust.Referee");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: the mix desk from Rust gameplay code. The C++ half is
+/// `cpp_mix_desk_from_gameplay_code`; both go through `common::check_mix_desk`.
+#[test]
+fn mix_desk_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_mix_desk(&mut host, &mut world, "probe_rust.MixDesk");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: splines from Rust gameplay code. The C++ half is `cpp_splines_from_gameplay_code`;
+/// both go through `common::check_splines`.
+#[test]
+fn splines_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_splines(&mut host, &mut world, "probe_rust.Rambler");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn animators_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_animators(&mut host, &mut world, "probe_rust.Choreographer");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn procedural_volumes_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_procedural(&mut host, &mut world, "probe_rust.Groundskeeper");
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn a_prefab_spawned_with_values_has_them_when_it_begins_to_play() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_spawn_with(
+        &mut host,
+        &mut world,
+        "probe_rust.Quartermaster",
+        "probe_rust.Bolt",
+    );
+    host.unload_all(&mut world);
+}
+
+#[test]
+fn cinematics_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_cinematics(&mut host, &mut world, "probe_rust.Cinematographer");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: the UI designer from Rust gameplay code: a layout read from the assets and
+/// reloaded, and the engine's own layouts and screens drawing what the Rust SDK's `Ui` and
+/// `Screens` draw. The C++ half is `cpp_ui_designer_from_gameplay_code`; both go through
+/// `common::check_ui_designer`.
+#[test]
+fn ui_designer_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_ui_designer(&mut host, &mut world, "probe_rust.Designer", "rust");
     host.unload_all(&mut world);
 }

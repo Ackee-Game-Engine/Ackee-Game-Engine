@@ -1117,6 +1117,24 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Referee,
+        MixDesk,
+        Rambler,
+        Choreographer,
+        Groundskeeper,
+        Quartermaster,
+        Bolt,
+        Cinematographer,
+        Designer,
+        Broadcaster,
+        Operator,
+        Ranker,
+        Scribe,
+        Sparker,
+        Painter,
+        Cartographer,
+        Wader,
+        Flipbook,
         FailsOnFrame,
         PassesQuietly,
         SavesFirst,
@@ -1184,6 +1202,24 @@ ackee::module!(
         Streamer,
         Storefront,
         Stall,
+        Referee,
+        MixDesk,
+        Rambler,
+        Choreographer,
+        Groundskeeper,
+        Quartermaster,
+        Bolt,
+        Cinematographer,
+        Designer,
+        Broadcaster,
+        Operator,
+        Ranker,
+        Scribe,
+        Sparker,
+        Painter,
+        Cartographer,
+        Wader,
+        Flipbook,
         FailsOnFrame,
         PassesQuietly,
         SavesFirst,
@@ -2397,6 +2433,2028 @@ impl Stall {
 
 impl Behaviour for Stall {}
 
+/// Every ABI 1.51 2D call from gameplay code (Phases 58d and 58c): the events a 2D
+/// skeleton's clip passed, one with a name longer than the SDK's first buffer, and a 2D light
+/// shaped and refused a negative softness. `CppFlipbook` in the C++ probe does exactly the
+/// same.
+#[derive(Component, Debug, Default)]
+pub struct Flipbook {
+    #[property]
+    has: bool,
+    #[property]
+    count: i32,
+    #[property]
+    first_step: bool,
+    #[property]
+    second_length: i32,
+    #[property]
+    second_sound: bool,
+    #[property]
+    shaped: bool,
+    #[property]
+    refused: bool,
+}
+
+#[ackee::functions]
+impl Flipbook {
+    #[function]
+    fn listen(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.has = ctx.has_2d_extras();
+        let events = ctx.skeleton2d_events(me);
+        self.count = events.len() as i32;
+        self.first_step = events
+            .first()
+            .is_some_and(|e| e.name == "step" && e.kind == ackee::Skeleton2dEventKind::Event);
+        self.second_length = events.get(1).map_or(-1, |e| e.name.len() as i32);
+        self.second_sound = events
+            .get(1)
+            .is_some_and(|e| e.kind == ackee::Skeleton2dEventKind::Sound);
+        self.shaped = ctx.set_light_2d_shape(me, 2.5, 0.75, 0.125);
+        self.refused = !ctx.set_light_2d_shape(me, 1.0, -1.0, 0.0);
+    }
+}
+
+impl Behaviour for Flipbook {}
+
+/// Every ABI 1.51 weather surface call and `weather_for` from gameplay code (Phases 53f and
+/// 54a): deep snow on a ploughed path and in the drift beside it, a rut in the mud, and the
+/// weather the probe's own (undead) entity feels and an entity with no place does not.
+/// `CppWader` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Wader {
+    #[property]
+    has: bool,
+    #[property]
+    resistance_path: f32,
+    #[property]
+    resistance_drift: f32,
+    #[property]
+    depth_path: f32,
+    #[property]
+    mud: f32,
+    #[property]
+    felt: bool,
+    #[property]
+    felt_temperature: f32,
+    #[property]
+    bare_feels: bool,
+}
+
+#[ackee::functions]
+impl Wader {
+    #[function]
+    fn wade(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_weather_surfaces();
+        self.resistance_path = ctx.deep_snow_resistance(Vec3::new(5.0, 0.0, 0.0));
+        self.resistance_drift = ctx.deep_snow_resistance(Vec3::new(5.0, 0.0, 3.0));
+        self.depth_path = ctx.deep_snow_at(Vec3::new(5.0, 0.0, 0.0));
+        self.mud = ctx.mud_at(Vec3::new(4.0, 0.0, -10.0));
+        let felt = ctx.weather_for(ctx.entity());
+        self.felt = felt.is_some();
+        self.felt_temperature = felt.map_or(0.0, |w| w.temperature);
+        self.bare_feels = ctx
+            .find_entity("Bare")
+            .is_some_and(|bare| ctx.weather_for(bare).is_some());
+    }
+}
+
+impl Behaviour for Wader {}
+
+/// Every ABI 1.51 far field call from gameplay code (Phase 77): a data layer switched and one
+/// the scene lacks, the grid's cells in the world, loading, not asked for and missing, and
+/// whether a place is ready and the clock held, at points relative to a moved origin.
+/// `CppCartographer` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Cartographer {
+    #[property]
+    has: bool,
+    #[property]
+    night_before: i32,
+    #[property]
+    switched: bool,
+    #[property]
+    night_after: i32,
+    #[property]
+    day: i32,
+    #[property]
+    nowhere_switched: bool,
+    #[property]
+    nowhere: i32,
+    #[property]
+    in_world: i32,
+    #[property]
+    loading: i32,
+    #[property]
+    idle: i32,
+    #[property]
+    no_cell: i32,
+    #[property]
+    no_layer: i32,
+    #[property]
+    ready: bool,
+    #[property]
+    not_ready: bool,
+    #[property]
+    held: bool,
+}
+
+/// A layer's state as the probes keep it: 1 on, 0 off, -1 not declared.
+fn layer_code(on: Option<bool>) -> i32 {
+    on.map_or(-1, i32::from)
+}
+
+/// A cell's state as the probes keep it: the ABI's numbers.
+fn cell_code(cell: ackee::GridCell) -> i32 {
+    match cell {
+        ackee::GridCell::None => -1,
+        ackee::GridCell::Idle => 0,
+        ackee::GridCell::Loading => 1,
+        ackee::GridCell::Loaded => 2,
+        ackee::GridCell::InWorld => 3,
+    }
+}
+
+#[ackee::functions]
+impl Cartographer {
+    #[function]
+    fn survey(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_far_field();
+        self.night_before = layer_code(ctx.data_layer("night"));
+        self.switched = ctx.set_data_layer("night", true);
+        self.night_after = layer_code(ctx.data_layer("night"));
+        self.day = layer_code(ctx.data_layer("day"));
+        self.nowhere_switched = ctx.set_data_layer("nowhere", true);
+        self.nowhere = layer_code(ctx.data_layer("nowhere"));
+        let home = Vec3::new(-246.0, 0.0, 10.0);
+        self.in_world = cell_code(ctx.grid_cell("main", home));
+        self.loading = cell_code(ctx.grid_cell("main", Vec3::new(44.0, 0.0, 10.0)));
+        self.idle = cell_code(ctx.grid_cell("main", Vec3::new(-246.0, 0.0, 300.0)));
+        self.no_cell = cell_code(ctx.grid_cell("main", Vec3::new(-556.0, 0.0, 10.0)));
+        self.no_layer = cell_code(ctx.grid_cell("far", home));
+        self.ready = ctx.world_ready_at(home);
+        self.not_ready = ctx.world_ready_at(Vec3::new(44.0, 0.0, 10.0));
+        self.held = ctx.world_streaming_held();
+    }
+}
+
+impl Behaviour for Cartographer {}
+
+/// Every ABI 1.51 per-entity material call from gameplay code (Phase 74c), headless: a
+/// parameter set on the probe's own entity and read back, one never set (which without a
+/// renderer has no graph to answer it), refusals, and then the values cleared. `CppPainter`
+/// in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Painter {
+    #[property]
+    has: bool,
+    #[property]
+    set: bool,
+    #[property]
+    read_y: f32,
+    #[property]
+    missing: bool,
+    #[property]
+    refused_nan: bool,
+    #[property]
+    refused_empty: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    gone: bool,
+}
+
+#[ackee::functions]
+impl Painter {
+    #[function]
+    fn paint(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.has = ctx.has_entity_materials();
+        self.set = ctx.set_material_parameter_on(me, "glow", [1.0, 0.5, 0.25, 1.0]);
+        self.read_y = ctx.material_parameter_on(me, "glow").map_or(-1.0, |v| v[1]);
+        self.missing = ctx.material_parameter_on(me, "never").is_none();
+        self.refused_nan = !ctx.set_material_parameter_on(me, "glow", [f32::NAN, 0.0, 0.0, 0.0]);
+        self.refused_empty = !ctx.set_material_parameter_on(me, "", [1.0; 4]);
+    }
+
+    #[function]
+    fn wipe(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.cleared = ctx.clear_material_parameters_on(me);
+        self.gone = ctx.material_parameter_on(me, "glow").is_none();
+    }
+}
+
+impl Behaviour for Painter {}
+
+/// Every ABI 1.51 data channel call from gameplay code (Phases 76d and 76f): two impacts
+/// written to a channel, one to a channel no effect declares and one at a place that is not
+/// finite, and the channel's counts before and after the frame drains it. `CppSparker` in the
+/// C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Sparker {
+    #[property]
+    has: bool,
+    #[property]
+    written: bool,
+    #[property]
+    nowhere: bool,
+    #[property]
+    refused: bool,
+    #[property]
+    count_written: i64,
+    #[property]
+    count_taken: i64,
+    #[property]
+    count_culled: i64,
+    #[property]
+    count_over_budget: i64,
+    #[property]
+    count_particles: i64,
+    #[property]
+    no_stats: bool,
+}
+
+#[ackee::functions]
+impl Sparker {
+    #[function]
+    fn spark(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_fx_channels();
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        self.written = ctx.write_channel("impacts", Vec3::new(1.0, 0.0, 2.0), up, 1.0)
+            && ctx.write_channel("impacts", Vec3::new(500.0, 0.0, 0.0), up, 0.5);
+        self.nowhere = ctx.write_channel("nowhere", Vec3::ZERO, up, 1.0);
+        self.refused = !ctx.write_channel("impacts", Vec3::new(f32::NAN, 0.0, 0.0), up, 1.0);
+        self.read(ctx);
+    }
+
+    #[function]
+    fn read(&mut self, ctx: &mut Context<'_>) {
+        let stats = ctx.channel_stats("impacts").unwrap_or_default();
+        self.count_written = stats.written as i64;
+        self.count_taken = stats.taken as i64;
+        self.count_culled = stats.culled as i64;
+        self.count_over_budget = stats.over_budget as i64;
+        self.count_particles = stats.particles as i64;
+        self.no_stats = ctx.channel_stats("nowhere").is_none();
+    }
+}
+
+impl Behaviour for Sparker {}
+
+/// Every ABI 1.51 text call from gameplay code (Phases 70c, 70d and 70f): the IME's
+/// composition, its candidate window, Home, End and Delete, the clipboard, styled text and the
+/// language switched; then the widget kit over the engine's input, three frames of a text field
+/// whose last pastes the clipboard, goes Home and shows the composition, and a fourth that
+/// selects everything and copies it to the clipboard. `CppScribe` in the C++ probe does exactly the
+/// same.
+#[derive(Component, Debug, Default)]
+pub struct Scribe {
+    #[property]
+    has: bool,
+    #[property]
+    composing: AString,
+    #[property]
+    composing_caret: i64,
+    #[property]
+    pressed_home: bool,
+    #[property]
+    pressed_end: bool,
+    #[property]
+    pressed_delete: bool,
+    #[property]
+    pasted: AString,
+    #[property]
+    switched: bool,
+    #[property]
+    refused: bool,
+    #[property]
+    locale: AString,
+    #[property]
+    field: AString,
+    #[property]
+    field_caret: i64,
+    #[property]
+    field_ime: i64,
+    #[property]
+    field_copied: bool,
+    /// The kit between the calls, and the field's text.
+    ui: ackee::widgets::Widgets,
+    text: String,
+}
+
+impl Scribe {
+    fn frame(&mut self, ctx: &mut Context<'_>) {
+        self.ui.begin(ctx, false);
+        self.ui.text_field(
+            ctx,
+            ackee::Rect::new(40.0, 20.0, 400.0, 36.0),
+            "Name",
+            &mut self.text,
+            24,
+        );
+        self.field = AString::from(self.text.as_str());
+        self.field_caret = self.ui.edit.caret as i64;
+        self.field_ime = self
+            .ui
+            .ime_area
+            .map_or(-1, |area| (area.x * 100.0).round() as i64);
+        self.field_copied = self.ui.copied;
+    }
+}
+
+#[ackee::functions]
+impl Scribe {
+    #[function]
+    fn write(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{Align, Color, Font, Key, Rect, TextStyle, Vec2};
+        self.has = ctx.has_text_extras();
+        let composition = ctx.input_composition().unwrap_or_default();
+        self.composing = AString::from(composition.text.as_str());
+        self.composing_caret = composition.caret as i64;
+        self.pressed_home = ctx.key_pressed(Key::Home);
+        self.pressed_end = ctx.key_pressed(Key::End);
+        self.pressed_delete = ctx.key_pressed(Key::Delete);
+        ctx.set_ime_area(Some(Rect::new(10.0, 20.0, 2.0, 17.0)));
+        ctx.set_clipboard("\u{30B3}\u{30D4}\u{30FC} copied");
+        self.pasted = AString::from(ctx.clipboard().as_str());
+        let style = TextStyle {
+            distance_field: true,
+            ellipsis: true,
+            max_lines: 2,
+            letter_spacing: 1.5,
+            line_height: 1.25,
+            outline_width: 2.0,
+            outline_color: Color::rgb(0.0, 0.0, 0.0),
+            shadow_offset: Vec2::new(2.0, 3.0),
+            shadow_softness: 1.5,
+            shadow_color: Color::rgba(0.0, 0.0, 0.0, 0.5),
+            ..Default::default()
+        };
+        ctx.ui_text_styled(
+            Font::DEFAULT,
+            Vec2::new(40.0, 60.0),
+            24.0,
+            300.0,
+            "Styled \u{65E5}\u{672C}",
+            Color::rgba(1.0, 0.5, 0.25, 1.0),
+            Align::Center,
+            &style,
+        );
+        self.switched = ctx.set_locale("de");
+        self.refused = !ctx.set_locale("");
+        self.locale = AString::from(ctx.locale().as_str());
+    }
+
+    #[function]
+    fn edit(&mut self, ctx: &mut Context<'_>) {
+        // The field has the keyboard from the third frame: the kit knows a text field has the
+        // focus from the frame after the one that drew it.
+        self.text = "xyz".into();
+        for _ in 0..3 {
+            self.frame(ctx);
+        }
+    }
+
+    #[function]
+    fn copy(&mut self, ctx: &mut Context<'_>) {
+        self.frame(ctx);
+    }
+}
+
+impl Behaviour for Scribe {}
+
+/// Every ABI 1.51 online call from gameplay code (Phases 69b and 69c): a board that has no
+/// rows, the top of a board asked for and read (one name past the SDKs' first buffer), an empty
+/// top range refused, the friends' rows, a lobby search with a text and a number filter and
+/// places free (each lobby's name read back, a key it has not got left out), a search with
+/// more filters than a query holds, and why the server refused this client. `CppRanker` in the
+/// C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Ranker {
+    #[property]
+    has: bool,
+    #[property]
+    none_before: bool,
+    #[property]
+    requested: bool,
+    #[property]
+    top: AString,
+    #[property]
+    refused: bool,
+    #[property]
+    friends: AString,
+    #[property]
+    found: i64,
+    #[property]
+    lobbies: AString,
+    #[property]
+    too_many: bool,
+    #[property]
+    refusal: AString,
+}
+
+fn rows_text(rows: &[ackee::LeaderboardEntry]) -> String {
+    rows.iter()
+        .map(|row| format!("{}:{}:{};", row.rank, row.name, row.score))
+        .collect()
+}
+
+#[ackee::functions]
+impl Ranker {
+    #[function]
+    fn rank(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{LobbyComparison, LobbyDistance, LobbyQuery, ScoreRange};
+        self.has = ctx.has_online_extras();
+        self.none_before = ctx.scores("ghost").is_none();
+        self.requested = ctx.request_scores("arena", ScoreRange::Top { first: 2, last: 4 });
+        self.top = AString::from(rows_text(&ctx.scores("arena").unwrap_or_default()).as_str());
+        self.refused = !ctx.request_scores("arena", ScoreRange::Top { first: 3, last: 1 });
+        ctx.request_scores("arena", ScoreRange::Friends);
+        self.friends = AString::from(rows_text(&ctx.scores("arena").unwrap_or_default()).as_str());
+        let query = LobbyQuery {
+            open_slots: 1,
+            distance: Some(LobbyDistance::Worldwide),
+            max_results: 10,
+            ..Default::default()
+        }
+        .text("mode", LobbyComparison::Equal, "coop")
+        .number("level", LobbyComparison::GreaterOrEqual, 5);
+        let found = ctx
+            .search_lobbies(&query, &["name", "missing"])
+            .unwrap_or_default();
+        self.found = found.len() as i64;
+        let lobbies: String = found
+            .iter()
+            .map(|lobby| {
+                format!(
+                    "{}:{}/{}:{}:{};",
+                    lobby.id,
+                    lobby.members,
+                    lobby.max_members,
+                    lobby.get("name").unwrap_or("-"),
+                    lobby.data.len()
+                )
+            })
+            .collect();
+        self.lobbies = AString::from(lobbies.as_str());
+        let mut crowded = LobbyQuery::default();
+        for i in 0..9 {
+            crowded = crowded.number(&format!("k{i}"), LobbyComparison::Equal, i);
+        }
+        self.too_many = ctx.search_lobbies(&crowded, &[]).is_none();
+        self.refusal = AString::from(ctx.net_refusal().unwrap_or_default().as_str());
+    }
+}
+
+impl Behaviour for Ranker {}
+
+/// Every ABI 1.51 console call from gameplay code (Phases 85b and 85c): four variables
+/// registered (a float, a cheat flag, a choice, an int) and one with a default out of its range
+/// refused, the same definition again and another refused, values read and set (out of range
+/// refused, the generation moving), a cheat command registered (a built-in's and a variable's
+/// names refused), nothing waiting; then, after the console ran lines, the lines taken (one past
+/// the SDKs' first buffer), the values the console set, and lines printed. `CppOperator` in
+/// the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Operator {
+    #[property]
+    has: bool,
+    #[property]
+    registered: i32,
+    #[property]
+    bad_default: bool,
+    #[property]
+    same_again: bool,
+    #[property]
+    other_def: bool,
+    #[property]
+    gravity: f64,
+    #[property]
+    god: bool,
+    #[property]
+    mode: AString,
+    #[property]
+    lives_text: AString,
+    #[property]
+    unknown: bool,
+    #[property]
+    set_ok: bool,
+    #[property]
+    set_refused: bool,
+    #[property]
+    lives_after: f64,
+    #[property]
+    generation_moved: bool,
+    #[property]
+    command_ok: bool,
+    #[property]
+    built_in_refused: bool,
+    #[property]
+    variable_refused: bool,
+    #[property]
+    none_waiting: bool,
+    #[property]
+    first: AString,
+    #[property]
+    second_length: i32,
+    #[property]
+    third_none: bool,
+    #[property]
+    mode_now: AString,
+    #[property]
+    god_now: bool,
+}
+
+#[ackee::functions]
+impl Operator {
+    #[function]
+    fn configure(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{CvarDef, CvarKind};
+        self.has = ctx.has_instruments();
+        let gravity = CvarDef {
+            name: "probe.gravity",
+            kind: CvarKind::Float {
+                min: 0.0,
+                max: 100.0,
+            },
+            default: "9.5",
+            help: "how fast things fall",
+            shipping: true,
+            cheat: false,
+        };
+        let defs = [
+            gravity,
+            CvarDef {
+                name: "probe.god",
+                kind: CvarKind::Bool,
+                default: "false",
+                help: "nothing hurts",
+                shipping: false,
+                cheat: true,
+            },
+            CvarDef {
+                name: "probe.mode",
+                kind: CvarKind::Choice(&["easy", "normal", "hard"]),
+                default: "normal",
+                help: "how hard",
+                shipping: true,
+                cheat: false,
+            },
+            CvarDef {
+                name: "probe.lives",
+                kind: CvarKind::Int { min: 1, max: 9 },
+                default: "3",
+                help: "lives at the start",
+                shipping: false,
+                cheat: false,
+            },
+        ];
+        self.registered = defs.iter().filter(|def| ctx.register_cvar(def)).count() as i32;
+        self.bad_default = !ctx.register_cvar(&CvarDef {
+            name: "probe.bad",
+            kind: CvarKind::Int { min: 1, max: 9 },
+            default: "12",
+            help: "",
+            shipping: false,
+            cheat: false,
+        });
+        self.same_again = ctx.register_cvar(&gravity);
+        self.other_def = !ctx.register_cvar(&CvarDef {
+            default: "1",
+            ..gravity
+        });
+        self.gravity = ctx.cvar_number("probe.gravity").unwrap_or(-1.0);
+        self.god = ctx.cvar_bool("probe.god");
+        self.mode = AString::from(ctx.cvar_text("probe.mode").as_str());
+        self.lives_text = AString::from(ctx.cvar_text("probe.lives").as_str());
+        self.unknown =
+            ctx.cvar_number("probe.none").is_none() && ctx.cvar_text("probe.none").is_empty();
+        let before = ctx.cvar_generation();
+        self.set_ok = ctx.set_cvar("probe.lives", "5");
+        self.set_refused = !ctx.set_cvar("probe.lives", "12");
+        self.lives_after = ctx.cvar_number("probe.lives").unwrap_or(-1.0);
+        self.generation_moved = ctx.cvar_generation() > before;
+        self.command_ok = ctx.register_console_command(
+            "probe.give",
+            "<item> [count]",
+            "gives the player something",
+            true,
+        );
+        self.built_in_refused = !ctx.register_console_command("help", "", "", false);
+        self.variable_refused = !ctx.register_console_command("probe.gravity", "", "", false);
+        self.none_waiting = ctx.take_console_command("probe.give").is_none();
+        ctx.console_print("probe ready");
+    }
+
+    #[function]
+    fn listen(&mut self, ctx: &mut Context<'_>) {
+        let first = ctx.take_console_command("probe.give").unwrap_or_default();
+        self.first = AString::from(first.as_str());
+        self.second_length = ctx
+            .take_console_command("probe.give")
+            .map_or(-1, |args| args.len() as i32);
+        self.third_none = ctx.take_console_command("probe.give").is_none();
+        self.mode_now = AString::from(ctx.cvar_text("probe.mode").as_str());
+        self.god_now = ctx.cvar_bool("probe.god");
+        ctx.console_print(&format!("gave {first}"));
+    }
+}
+
+impl Behaviour for Operator {}
+
+/// Every ABI 1.51 server call from gameplay code (Phases 88c, 88d and 88e), on a server's
+/// replicated crate: three fields that replicate under conditions (owner only, skip owner,
+/// initial only); `serve` groups the crate and the client, puts the crate to sleep, flushes and
+/// wakes it, makes the client a spectator and starts recording; `save` writes the recording
+/// (a path out of the save directory refused); in a third world `watch` plays it (from the end
+/// of the frame), `scrub` reads where it is, seeks to tick 100, pauses it and reads the
+/// anti-cheat's word, `finish` stops it (at the end of the frame) and `after` sees it gone.
+/// Refusals are kept as the calls answered, so the graph probe keeps the same.
+/// `CppBroadcaster` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Broadcaster {
+    #[property(replicated, owner_only)]
+    secret: i32,
+    #[property(replicated, skip_owner)]
+    score: i32,
+    #[property(replicated, initial_only)]
+    motd: i32,
+    #[property]
+    grouped: bool,
+    #[property]
+    groups: u64,
+    #[property]
+    client_grouped: bool,
+    #[property]
+    stranger: bool,
+    #[property]
+    slept: bool,
+    #[property]
+    flushed: bool,
+    #[property]
+    woke: bool,
+    #[property]
+    flush_awake: bool,
+    #[property]
+    spectating: bool,
+    #[property]
+    recording: bool,
+    #[property]
+    record_again: bool,
+    #[property]
+    server_violation: AString,
+    #[property]
+    saved: bool,
+    #[property]
+    save_escape: bool,
+    #[property]
+    save_again: bool,
+    #[property]
+    play_missing: bool,
+    #[property]
+    playing: bool,
+    #[property]
+    play_twice: bool,
+    #[property]
+    playing_at_once: bool,
+    #[property]
+    first: u64,
+    #[property]
+    last: u64,
+    #[property]
+    keyframes: u32,
+    #[property]
+    start_tick: u64,
+    #[property]
+    seek_ok: bool,
+    #[property]
+    seek_tick: u64,
+    #[property]
+    violation: AString,
+    #[property]
+    playing_after: bool,
+    #[property]
+    seek_after: bool,
+}
+
+#[ackee::functions]
+impl Broadcaster {
+    #[function]
+    fn serve(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.secret = 7;
+        self.score = 11;
+        self.motd = 3;
+        self.grouped = ctx.net_set_groups(me, 0b101);
+        self.groups = ctx.net_groups(me);
+        self.client_grouped = ctx.net_set_client_groups(1, 0b100);
+        self.stranger = ctx.net_set_client_groups(99, 1);
+        self.slept = ctx.net_set_dormant(me, true);
+        self.flushed = ctx.net_flush_dormancy(me);
+        self.woke = ctx.net_set_dormant(me, false);
+        self.flush_awake = ctx.net_flush_dormancy(me);
+        self.spectating = ctx.net_set_spectator(1, true);
+        self.recording = ctx.net_record_start(30, 0);
+        self.record_again = ctx.net_record_start(30, 0);
+        self.server_violation =
+            AString::from(ctx.net_anti_cheat_violation().unwrap_or_default().as_str());
+    }
+
+    #[function]
+    fn save(&mut self, ctx: &mut Context<'_>) {
+        self.save_escape = ctx.net_record_save("../escape.acknrep");
+        self.saved = ctx.net_record_save("replays/probe.acknrep");
+        self.save_again = ctx.net_record_save("replays/again.acknrep");
+    }
+
+    #[function]
+    fn watch(&mut self, ctx: &mut Context<'_>) {
+        self.play_missing = ctx.net_replay_start("replays/none.acknrep");
+        self.playing = ctx.net_replay_start("replays/probe.acknrep");
+        self.play_twice = ctx.net_replay_start("replays/probe.acknrep");
+        self.playing_at_once = ctx.net_replay_state().is_some();
+    }
+
+    #[function]
+    fn scrub(&mut self, ctx: &mut Context<'_>) {
+        let state = ctx.net_replay_state().unwrap_or_default();
+        self.first = state.first;
+        self.last = state.last;
+        self.keyframes = state.keyframes;
+        self.start_tick = state.tick;
+        self.seek_ok = ctx.net_replay_seek(100);
+        ctx.net_replay_set_speed(0.0);
+        self.seek_tick = ctx.net_replay_state().map_or(0, |state| state.tick);
+        self.violation = AString::from(ctx.net_anti_cheat_violation().unwrap_or_default().as_str());
+    }
+
+    #[function]
+    fn finish(&mut self, ctx: &mut Context<'_>) {
+        ctx.net_replay_stop();
+    }
+
+    #[function]
+    fn after(&mut self, ctx: &mut Context<'_>) {
+        self.playing_after = ctx.net_replay_state().is_some();
+        self.seek_after = ctx.net_replay_seek(5);
+    }
+}
+
+impl Behaviour for Broadcaster {}
+
+/// Every ABI 1.51 game rules call (Phases 87a-87f): a state graph started, told and read; abilities
+/// granted, activated (one as a client's prediction), told, finished, cancelled, revoked and
+/// their cues read; the camera directed, shaken, kicked and a rig turned; a match joined, scored,
+/// a player killed and a pawn possessed; values kept across scene changes; a typed record saved
+/// and read back; and the team and touch senses. `common::check_game_rules` runs `begin`, then
+/// the frame's systems, `middle`, the machine's next step and `finish`. `CppReferee` in the C++
+/// probe does exactly the same.
+#[derive(Debug, Default, Component)]
+pub struct Referee {
+    #[property]
+    stranger: Entity,
+    #[property]
+    camera: Entity,
+    #[property]
+    rig: Entity,
+    #[property]
+    told: Entity,
+    #[property]
+    toucher: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    started: bool,
+    #[property]
+    state_before: AString,
+    #[property]
+    stranger_sent: bool,
+    #[property]
+    granted: bool,
+    #[property]
+    granted_again: bool,
+    #[property]
+    granted_missing: bool,
+    #[property]
+    granted_dash: bool,
+    #[property]
+    strike_id: u64,
+    #[property]
+    activate_again: i32,
+    #[property]
+    active_strike: bool,
+    #[property]
+    early_finish: u32,
+    #[property]
+    evented: bool,
+    #[property]
+    finished: u32,
+    #[property]
+    active_after: bool,
+    #[property]
+    cooling: i32,
+    #[property]
+    dash_id: u64,
+    #[property]
+    cancelled_missing: bool,
+    #[property]
+    revoked: bool,
+    #[property]
+    revoked_again: bool,
+    #[property]
+    event_stranger: bool,
+    #[property]
+    viewed: bool,
+    #[property]
+    viewed_stranger: bool,
+    #[property]
+    shaken: bool,
+    #[property]
+    modifier: u64,
+    #[property]
+    removed: bool,
+    #[property]
+    removed_missing: bool,
+    #[property]
+    turned: bool,
+    #[property]
+    turned_stranger: bool,
+    #[property]
+    phase_before: u32,
+    #[property]
+    ada: u32,
+    #[property]
+    bo: u32,
+    #[property]
+    bo_name: AString,
+    #[property]
+    bo_team: AString,
+    #[property]
+    scored_waiting: bool,
+    #[property]
+    possessed: bool,
+    #[property]
+    pawn_is_me: bool,
+    #[property]
+    no_pawn: bool,
+    #[property]
+    killed: bool,
+    #[property]
+    killed_again: bool,
+    #[property]
+    bo_deaths: u32,
+    #[property]
+    bo_alive: bool,
+    #[property]
+    ada_kills: u32,
+    #[property]
+    no_player: bool,
+    #[property]
+    kept_coins: i64,
+    #[property]
+    kept_hard: bool,
+    #[property]
+    kept_speed: f64,
+    #[property]
+    kept_hero: AString,
+    #[property]
+    forgot: bool,
+    #[property]
+    forgot_again: bool,
+    #[property]
+    coins_gone: bool,
+    #[property]
+    saved: bool,
+    #[property]
+    saved_wrong: bool,
+    #[property]
+    written_at: u32,
+    #[property]
+    record_coins: i64,
+    #[property]
+    record_visited: AString,
+    #[property]
+    record_speed: f64,
+    #[property]
+    record_hard: bool,
+    #[property]
+    record_hero: AString,
+    #[property]
+    record_fields: i32,
+    #[property]
+    no_slot: bool,
+    #[property]
+    sense_team: u32,
+    #[property]
+    sense_touch: u32,
+    #[property]
+    state_first: AString,
+    #[property]
+    sent: bool,
+    #[property]
+    cues: AString,
+    #[property]
+    cue_count: i32,
+    #[property]
+    scored: bool,
+    #[property]
+    phase_playing: u32,
+    #[property]
+    ada_score: i32,
+    #[property]
+    state_after: AString,
+    #[property]
+    stranger_state: bool,
+}
+
+const REFEREE_STRIKE: &str = "abilities/strike.ability.ron";
+const REFEREE_DASH: &str = "abilities/dash.ability.ron";
+const REFEREE_SCHEMA: &str = "progress.schema.ron";
+
+/// Why an activation was refused, as the ABI numbers it (0 when it activated).
+fn blocked_code(result: Result<u64, ackee::AbilityBlocked>) -> i32 {
+    match result {
+        Ok(_) => 0,
+        Err(ackee::AbilityBlocked::Refused) => -1,
+        Err(ackee::AbilityBlocked::NotGranted) => 1,
+        Err(ackee::AbilityBlocked::Active) => 2,
+        Err(ackee::AbilityBlocked::MissingTags) => 3,
+        Err(ackee::AbilityBlocked::BlockedByTags) => 4,
+        Err(ackee::AbilityBlocked::OnCooldown) => 5,
+        Err(ackee::AbilityBlocked::CannotAfford) => 6,
+        Err(ackee::AbilityBlocked::MissingEffect) => 7,
+    }
+}
+
+/// The match's phase as the ABI numbers it (0 for none).
+fn phase_code(phase: Option<ackee::MatchPhase>) -> u32 {
+    match phase {
+        None => 0,
+        Some(ackee::MatchPhase::Waiting) => 1,
+        Some(ackee::MatchPhase::Warmup) => 2,
+        Some(ackee::MatchPhase::Playing) => 3,
+        Some(ackee::MatchPhase::Ended) => 4,
+    }
+}
+
+/// A sense as the ABI numbers it (0 for none).
+fn sense_code(sense: Option<ackee::Sense>) -> u32 {
+    match sense {
+        None => 0,
+        Some(ackee::Sense::Hearing) => 1,
+        Some(ackee::Sense::Sight) => 2,
+        Some(ackee::Sense::Damage) => 3,
+        Some(ackee::Sense::Team) => 4,
+        Some(ackee::Sense::Touch) => 5,
+    }
+}
+
+fn referee_hero() -> String {
+    format!("Ada {}", "h".repeat(300))
+}
+
+#[ackee::functions]
+impl Referee {
+    #[function]
+    fn begin(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{CameraBlend, CameraModifier, CameraShake, PersistValue, RecordValue};
+        let me = ctx.entity();
+        self.has = ctx.has_game_rules();
+        // State graphs.
+        self.started = ctx.start_state_machine(me, "ai/guard.states.ron");
+        self.state_before = AString::from(ctx.current_state(me).unwrap_or_default().as_str());
+        self.stranger_sent = ctx.send_state_event(self.stranger, "alert");
+        // Abilities.
+        self.granted = ctx.grant_ability(me, REFEREE_STRIKE);
+        self.granted_again = ctx.grant_ability(me, REFEREE_STRIKE);
+        self.granted_missing = ctx.grant_ability(me, "abilities/none.ability.ron");
+        self.granted_dash = ctx.grant_ability(me, REFEREE_DASH);
+        self.strike_id = ctx.activate_ability(me, REFEREE_STRIKE, false).unwrap_or(0);
+        self.activate_again = blocked_code(ctx.activate_ability(me, REFEREE_STRIKE, false));
+        self.active_strike = ctx.ability_active(me, REFEREE_STRIKE);
+        self.early_finish = ctx.finish_ability_task(me, "Aim", true);
+        self.evented = ctx.send_ability_event(me, "Hit");
+        self.finished = ctx.finish_ability_task(me, "Aim", true);
+        self.active_after = ctx.ability_active(me, REFEREE_STRIKE);
+        self.cooling = blocked_code(ctx.activate_ability(me, REFEREE_STRIKE, false));
+        self.dash_id = ctx.activate_ability(me, REFEREE_DASH, true).unwrap_or(0);
+        self.cancelled_missing = ctx.cancel_ability(me, REFEREE_STRIKE);
+        self.revoked = ctx.revoke_ability(me, REFEREE_DASH);
+        self.revoked_again = ctx.revoke_ability(me, REFEREE_DASH);
+        self.event_stranger = ctx.send_ability_event(self.stranger, "Hit");
+        // Cameras.
+        self.viewed = ctx.set_view_target(self.camera, self.rig, 0.5, CameraBlend::EaseOut);
+        self.viewed_stranger =
+            ctx.set_view_target(self.camera, self.stranger, 0.0, CameraBlend::Linear);
+        let shake = CameraShake {
+            duration: 0.5,
+            position: Vec3::new(0.0, 0.2, 0.0),
+            rotation: Vec3::new(2.0, 1.0, 0.0),
+            blend_out: 0.25,
+            seed: 77,
+            ..CameraShake::default()
+        };
+        self.shaken = ctx.shake_camera(&shake, 1.5);
+        let kick = CameraModifier {
+            fov: 10.0,
+            offset: Vec3::new(0.0, 0.0, -0.5),
+            duration: 1.0,
+            blend_in: 0.1,
+            blend_out: 0.2,
+        };
+        self.modifier = ctx.add_camera_modifier(&kick).unwrap_or(0);
+        self.removed = ctx.remove_camera_modifier(self.modifier);
+        self.removed_missing = ctx.remove_camera_modifier(99);
+        self.turned = ctx.turn_camera_rig(self.rig, 30.0, -10.0);
+        self.turned_stranger = ctx.turn_camera_rig(self.stranger, 30.0, -10.0);
+        // The match.
+        self.phase_before = phase_code(ctx.match_phase());
+        self.ada = ctx.join_match("Ada").unwrap_or(u32::MAX);
+        self.bo = ctx.join_match("Bo").unwrap_or(u32::MAX);
+        let bo = ctx.match_player(self.bo).unwrap_or_default();
+        self.bo_name = AString::from(bo.name.as_str());
+        self.bo_team = AString::from(bo.team.unwrap_or_default().as_str());
+        self.scored_waiting = ctx.add_score(self.ada, 5);
+        self.possessed = ctx.possess(self.ada, me);
+        self.pawn_is_me = ctx.pawn_of(self.ada) == Some(me);
+        self.no_pawn = ctx.pawn_of(7).is_none();
+        self.killed = ctx.player_killed(self.bo, Some(self.ada));
+        self.killed_again = ctx.player_killed(self.bo, Some(self.ada));
+        let bo = ctx.match_player(self.bo).unwrap_or_default();
+        self.bo_deaths = bo.deaths;
+        self.bo_alive = bo.alive;
+        self.ada_kills = ctx.match_player(self.ada).map_or(0, |p| p.kills);
+        self.no_player = ctx.match_player(9).is_none();
+        // Values kept across scene changes.
+        let hero = format!("a name kept across levels: {}", "n".repeat(60));
+        ctx.persist("run.coins", &PersistValue::Int(42));
+        ctx.persist("run.hard", &PersistValue::Bool(true));
+        ctx.persist("run.speed", &PersistValue::Float(2.5));
+        ctx.persist("run.hero", &PersistValue::Text(hero));
+        if let Some(PersistValue::Int(v)) = ctx.persisted("run.coins") {
+            self.kept_coins = v;
+        }
+        self.kept_hard = ctx.persisted("run.hard") == Some(PersistValue::Bool(true));
+        if let Some(PersistValue::Float(v)) = ctx.persisted("run.speed") {
+            self.kept_speed = v;
+        }
+        if let Some(PersistValue::Text(v)) = ctx.persisted("run.hero") {
+            self.kept_hero = AString::from(v.as_str());
+        }
+        self.forgot = ctx.forget_persisted("run.coins");
+        self.forgot_again = ctx.forget_persisted("run.coins");
+        self.coins_gone = ctx.persisted("run.coins").is_none();
+        // A typed record.
+        let visited = RecordValue::TextList(vec!["docks".into(), "mill".into()]);
+        let fields = [
+            ("hero", RecordValue::Text(referee_hero())),
+            ("hard", RecordValue::Bool(true)),
+            ("coins", RecordValue::Int(42)),
+            ("speed", RecordValue::Float(2.25)),
+            ("visited", visited.clone()),
+        ];
+        self.saved = ctx.save_record(REFEREE_SCHEMA, "slot1", &fields);
+        let wrong = [
+            ("hero", RecordValue::Text("Bo".into())),
+            ("hard", RecordValue::Bool(true)),
+            ("coins", RecordValue::Float(1.0)),
+            ("speed", RecordValue::Float(2.25)),
+            ("visited", visited),
+        ];
+        self.saved_wrong = ctx.save_record(REFEREE_SCHEMA, "slot2", &wrong);
+        if let Some(record) = ctx.load_record(REFEREE_SCHEMA, "slot1") {
+            self.written_at = record.written_at;
+            self.record_fields = record.fields.len() as i32;
+            for (name, value) in &record.fields {
+                match (name.as_str(), value) {
+                    ("coins", RecordValue::Int(v)) => self.record_coins = *v,
+                    ("visited", RecordValue::TextList(items)) => {
+                        self.record_visited = AString::from(items.join("|").as_str());
+                    }
+                    ("speed", RecordValue::Float(v)) => self.record_speed = *v,
+                    ("hard", RecordValue::Bool(v)) => self.record_hard = *v,
+                    ("hero", RecordValue::Text(v)) => self.record_hero = AString::from(v.as_str()),
+                    _ => {}
+                }
+            }
+        }
+        self.no_slot = ctx.load_record(REFEREE_SCHEMA, "missing").is_none();
+        // The senses.
+        self.sense_team = sense_code(ctx.perception_sense(me, self.told));
+        self.sense_touch = sense_code(ctx.perception_sense(me, self.toucher));
+    }
+
+    #[function]
+    fn middle(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.state_first = AString::from(ctx.current_state(me).unwrap_or_default().as_str());
+        self.sent = ctx.send_state_event(me, "alert");
+        let mut cues = String::new();
+        while let Some(cue) = ctx.next_ability_cue(me) {
+            cues.push_str(&format!(
+                "{}#{}#{}#{};",
+                cue.ability, cue.serial, cue.cue, cue.predicted
+            ));
+            self.cue_count += 1;
+        }
+        self.cues = AString::from(cues.as_str());
+        self.scored = ctx.add_score(self.ada, 5);
+        self.phase_playing = phase_code(ctx.match_phase());
+        self.ada_score = ctx.match_player(self.ada).map_or(0, |p| p.score);
+    }
+
+    #[function]
+    fn finish(&mut self, ctx: &mut Context<'_>) {
+        let me = ctx.entity();
+        self.state_after = AString::from(ctx.current_state(me).unwrap_or_default().as_str());
+        self.stranger_state = ctx.current_state(self.stranger).is_none();
+    }
+}
+
+impl Behaviour for Referee {}
+
+/// Every ABI 1.51 mix desk call from gameplay code (Phase 83): a value bus set and an envelope
+/// gated (each refused for the other kind), a bus read, a sound on the bar, a hum fading by the
+/// project's curve and given a box, a click falling logarithmically, headphones on, and
+/// middleware told of an event on this entity and one on none, a parameter and a stop.
+/// `CppMixDesk` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct MixDesk {
+    #[property]
+    has: bool,
+    #[property]
+    set: bool,
+    #[property]
+    set_wrong: bool,
+    #[property]
+    gated: bool,
+    #[property]
+    gate_wrong: bool,
+    #[property]
+    duck: f32,
+    #[property]
+    no_control: bool,
+    #[property]
+    beat: u32,
+    #[property]
+    beat_refused: u32,
+    #[property]
+    curve: u32,
+    #[property]
+    no_curve: bool,
+    #[property]
+    hum: u32,
+    #[property]
+    click: u32,
+    #[property]
+    shaped: bool,
+    #[property]
+    shape_refused: bool,
+    #[property]
+    binaural: bool,
+    #[property]
+    posted: u32,
+    #[property]
+    global: u32,
+    #[property]
+    no_post: bool,
+}
+
+#[ackee::functions]
+impl MixDesk {
+    #[function]
+    fn mix(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_mix_desk();
+        self.set = ctx.set_control("duck", 0.5);
+        self.set_wrong = ctx.set_control("swell", 0.5);
+        self.gated = ctx.gate_control("swell", true);
+        self.gate_wrong = ctx.gate_control("duck", true);
+        self.duck = ctx.control("duck").unwrap_or(-1.0);
+        self.no_control = ctx.control("nothing").is_none();
+        self.beat = ctx
+            .play_on_beat(Bus::Ambience, "sounds/hit.wav", 0.8, ackee::Quantize::Bar)
+            .0;
+        self.beat_refused = ctx
+            .play_on_beat(Bus::Sfx, "sounds/hit.wav", f32::NAN, ackee::Quantize::Beat)
+            .0;
+        let curve = ctx.find_audio_curve("probe_muffled");
+        self.curve = curve.map_or(0, Rolloff::raw);
+        self.no_curve = ctx.find_audio_curve("no_such_curve").is_none();
+        let hum = ctx.play_sound_at(
+            "sounds/hum.ogg",
+            Vec3::new(0.0, 0.0, -4.0),
+            0.5,
+            Spatial {
+                rolloff: curve.unwrap_or_default(),
+                ..Spatial::default()
+            }
+            .looping(),
+        );
+        self.hum = hum.0;
+        self.click = ctx
+            .play_sound_at(
+                "sounds/click.wav",
+                Vec3::ZERO,
+                1.0,
+                Spatial {
+                    rolloff: Rolloff::Logarithmic,
+                    ..Spatial::range(2.0, 20.0)
+                },
+            )
+            .0;
+        self.shaped = ctx.set_sound_shape(
+            hum,
+            ackee::SoundShape::Box {
+                half_extents: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::IDENTITY,
+            },
+        );
+        self.shape_refused =
+            !ctx.set_sound_shape(Sound(0), ackee::SoundShape::Sphere { radius: 1.0 });
+        ctx.set_headphones(true);
+        self.binaural = ctx.headphones();
+        let me = ctx.entity();
+        self.posted = ctx
+            .post_middleware_event("event:/Hum", Some(me))
+            .unwrap_or(0);
+        self.global = ctx.post_middleware_event("event:/Music", None).unwrap_or(0);
+        self.no_post = ctx.post_middleware_event("", None).is_none();
+        ctx.set_middleware_parameter("Speed", 0.25, Some(me));
+        ctx.stop_middleware_event(self.posted, 0.5);
+    }
+}
+
+impl Behaviour for MixDesk {}
+
+/// Every ABI 1.51 spline call from gameplay code (Phase 78b): a road's length, the frame 5 m
+/// along it and where a distance before its start lands, the distance of a point beside it,
+/// and the same asked of an entity without a spline. `CppRambler` in the C++ probe does exactly
+/// the same.
+#[derive(Component, Debug, Default)]
+pub struct Rambler {
+    #[property]
+    road: Entity,
+    #[property]
+    rock: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    length: f32,
+    #[property]
+    no_length: bool,
+    #[property]
+    at: Vec3,
+    #[property]
+    forward: Vec3,
+    #[property]
+    right: Vec3,
+    #[property]
+    up: Vec3,
+    #[property]
+    start: Vec3,
+    #[property]
+    no_frame: bool,
+    #[property]
+    nan_refused: bool,
+    #[property]
+    nearest: f32,
+    #[property]
+    no_nearest: bool,
+}
+
+#[ackee::functions]
+impl Rambler {
+    #[function]
+    fn ramble(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_splines();
+        self.length = ctx.spline_length(self.road).unwrap_or(-2.0);
+        self.no_length = ctx.spline_length(self.rock).is_none();
+        if let Some(frame) = ctx.spline_at(self.road, 5.0) {
+            self.at = frame.position;
+            self.forward = frame.forward;
+            self.right = frame.right;
+            self.up = frame.up;
+        }
+        self.start = ctx
+            .spline_at(self.road, -3.0)
+            .map_or(Vec3::ZERO, |f| f.position);
+        self.no_frame = ctx.spline_at(self.rock, 1.0).is_none();
+        self.nan_refused = ctx.spline_at(self.road, f32::NAN).is_none();
+        self.nearest = ctx
+            .spline_nearest(self.road, Vec3::new(12.0, 0.0, -5.0))
+            .unwrap_or(-2.0);
+        self.no_nearest = ctx.spline_nearest(self.rock, Vec3::ZERO).is_none();
+    }
+}
+
+impl Behaviour for Rambler {}
+
+/// Every ABI 1.51 animators' call from gameplay code (Phase 80): the swing's curve and open
+/// windows, a layer linked and unlinked, a warp set and cleared, the clips the hero can play,
+/// and the motion-matching choice of another character (asked once to start the record, then
+/// again a tick later). `CppChoreographer` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Choreographer {
+    #[property]
+    hero: Entity,
+    #[property]
+    matcher: Entity,
+    #[property]
+    rock: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    glow: f32,
+    #[property]
+    no_curve: bool,
+    #[property]
+    rock_no_curve: bool,
+    #[property]
+    trail_open: bool,
+    #[property]
+    hit_open: bool,
+    #[property]
+    linked: bool,
+    #[property]
+    link_refused: bool,
+    #[property]
+    unlinked: bool,
+    #[property]
+    unlink_refused: bool,
+    #[property]
+    warped: bool,
+    #[property]
+    warp_refused: bool,
+    #[property]
+    cleared: bool,
+    #[property]
+    clear_refused: bool,
+    #[property]
+    has_swing: bool,
+    #[property]
+    no_fly: bool,
+    #[property]
+    rock_no_clip: bool,
+    #[property]
+    first_match: bool,
+    #[property]
+    matched: bool,
+    #[property]
+    match_clip: AString,
+    #[property]
+    match_time: f32,
+    #[property]
+    match_cost: f32,
+    #[property]
+    match_searched: bool,
+    #[property]
+    match_switched: bool,
+    #[property]
+    hero_no_match: bool,
+}
+
+#[ackee::functions]
+impl Choreographer {
+    #[function]
+    fn observe(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_animators();
+        self.glow = ctx.animation_curve(self.hero, "Glow").unwrap_or(-1.0);
+        self.no_curve = ctx.animation_curve(self.hero, "Nothing").is_none();
+        self.rock_no_curve = ctx.animation_curve(self.rock, "Glow").is_none();
+        self.trail_open = ctx.animation_notify_active(self.hero, "Trail");
+        self.hit_open = ctx.animation_notify_active(self.hero, "Hit");
+        self.linked = ctx.link_animation_layer(self.hero, "Guarded");
+        self.link_refused = !ctx.link_animation_layer(self.hero, "NoSuchLayer");
+        self.unlinked = ctx.unlink_animation_layer(self.hero, "Guarded");
+        self.unlink_refused = !ctx.unlink_animation_layer(self.hero, "Guarded");
+        self.warped = ctx.set_warp_target(self.hero, "Vault", Vec3::new(1.0, 0.0, -3.0), 0.75);
+        self.warp_refused =
+            !ctx.set_warp_target(self.hero, "Vault", Vec3::new(f32::NAN, 0.0, 0.0), 1.0)
+                && !ctx.set_warp_target(self.hero, "Ledge", Vec3::ZERO, 0.0)
+                && !ctx.set_warp_target(self.rock, "Vault", Vec3::ZERO, 1.0);
+        self.cleared = ctx.clear_warp(self.hero, "Vault");
+        self.clear_refused = !ctx.clear_warp(self.hero, "Vault");
+        self.has_swing = ctx.has_clip(self.hero, "Swing");
+        self.no_fly = !ctx.has_clip(self.hero, "Fly");
+        self.rock_no_clip = !ctx.has_clip(self.rock, "Swing");
+        self.first_match = ctx.motion_match_state(self.matcher).is_some();
+    }
+
+    #[function]
+    fn read_match(&mut self, ctx: &mut Context<'_>) {
+        if let Some(choice) = ctx.motion_match_state(self.matcher) {
+            self.matched = true;
+            self.match_clip = AString::from(choice.clip);
+            self.match_time = choice.time;
+            self.match_cost = choice.cost;
+            self.match_searched = choice.searched;
+            self.match_switched = choice.switched;
+        }
+        self.hero_no_match = ctx.motion_match_state(self.hero).is_none();
+    }
+}
+
+impl Behaviour for Choreographer {}
+
+/// Every ABI 1.51 procedural call from gameplay code (Phases 79c, 79d): two cells asked of a
+/// runtime volume, then (after the engine made them) the cells and their hashes, the instances
+/// near a point, the nearest one's key, that instance removed for good, and the volume handed
+/// back to the streaming sources; each asked of an entity that is not a volume too.
+/// `CppGroundskeeper` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Groundskeeper {
+    #[property]
+    meadow: Entity,
+    #[property]
+    walker: Entity,
+    #[property]
+    has: bool,
+    #[property]
+    asked: bool,
+    #[property]
+    ask_refused: bool,
+    #[property]
+    cells: u32,
+    #[property]
+    first_x: i32,
+    #[property]
+    last_x: i32,
+    #[property]
+    first_hash: u64,
+    #[property]
+    last_hash: u64,
+    #[property]
+    no_cells: bool,
+    #[property]
+    near: u32,
+    #[property]
+    nearest: Entity,
+    #[property]
+    farthest: Entity,
+    #[property]
+    key: u64,
+    #[property]
+    no_key: bool,
+    #[property]
+    removed: bool,
+    #[property]
+    remove_refused: bool,
+    #[property]
+    followed: bool,
+    #[property]
+    follow_refused: bool,
+}
+
+#[ackee::functions]
+impl Groundskeeper {
+    #[function]
+    fn ask(&mut self, ctx: &mut Context<'_>) {
+        self.has = ctx.has_procedural();
+        self.asked = ctx.request_procedural_cells(self.meadow, &[(0, 0), (1, 0)]);
+        self.ask_refused = !ctx.request_procedural_cells(self.walker, &[(0, 0)]);
+    }
+
+    #[function]
+    fn look(&mut self, ctx: &mut Context<'_>) {
+        let cells = ctx.procedural_cells(self.meadow);
+        self.cells = cells.len() as u32;
+        if let (Some(first), Some(last)) = (cells.first(), cells.last()) {
+            self.first_x = first.cell.0;
+            self.last_x = last.cell.0;
+            self.first_hash = first.hash;
+            self.last_hash = last.hash;
+        }
+        self.no_cells = ctx.procedural_cells(self.walker).is_empty();
+        let near = ctx.procedural_near(self.meadow, Vec3::new(8.0, 0.0, 8.0), 6.0);
+        self.near = near.len() as u32;
+        self.nearest = near.first().copied().unwrap_or_default();
+        self.farthest = near.last().copied().unwrap_or_default();
+        self.key = ctx.procedural_key(self.nearest).unwrap_or(0);
+        self.no_key = ctx.procedural_key(self.walker).is_none();
+        self.removed = ctx.procedural_remove(self.meadow, self.key);
+        self.remove_refused = !ctx.procedural_remove(self.meadow, 0)
+            && !ctx.procedural_remove(self.walker, self.key)
+            && ctx
+                .procedural_near(self.walker, Vec3::ZERO, 100.0)
+                .is_empty();
+        self.followed = ctx.follow_streaming_sources(self.meadow);
+        self.follow_refused = !ctx.follow_streaming_sources(self.walker);
+    }
+}
+
+impl Behaviour for Groundskeeper {}
+
+/// A spawned prefab's component for `Quartermaster` (ABI 1.51's `prefab_spawn_with`): what it
+/// held when it began to play.
+#[derive(Component, Debug, Default)]
+pub struct Bolt {
+    #[property]
+    dir_x: f32,
+    #[property]
+    owner: AString,
+    #[property]
+    hp: i32,
+    #[property]
+    seen_dir_x: f32,
+    #[property]
+    seen_owner: AString,
+    #[property]
+    seen_hp: i32,
+}
+
+impl Behaviour for Bolt {
+    fn on_begin_play(&mut self, _ctx: &mut Context<'_>) {
+        self.seen_dir_x = self.dir_x;
+        self.seen_owner = self.owner.clone();
+        self.seen_hp = self.hp;
+    }
+}
+
+/// ABI 1.51's `prefab_spawn_with` from gameplay code (Phase 91): a bolt spawned with its
+/// direction, owner and hit points set before it begins to play, and three spawns refused (a
+/// type, a field, a value of the wrong type). `CppQuartermaster` in the C++ probe does exactly the
+/// same, with its own bolt type (`bolt_type`).
+#[derive(Component, Debug, Default)]
+pub struct Quartermaster {
+    #[property]
+    bolt_type: AString,
+    #[property]
+    has: bool,
+    #[property]
+    spawned: Entity,
+    #[property]
+    no_type: bool,
+    #[property]
+    no_field: bool,
+    #[property]
+    wrong_value: bool,
+}
+
+#[ackee::functions]
+impl Quartermaster {
+    #[function]
+    fn spawn(&mut self, ctx: &mut Context<'_>) {
+        let bolt: &str = &self.bolt_type;
+        let at = Transform::from_xyz(3.0, 0.0, 0.0);
+        self.has = ctx.has_spawn_with();
+        self.spawned = ctx.spawn_prefab_with(
+            "prefabs/bolt.ron",
+            &at,
+            &[
+                (bolt, "dir_x", Value::F32(0.5)),
+                (bolt, "owner", Value::String("ranger")),
+                (bolt, "hp", Value::I32(3)),
+            ],
+        );
+        let none = Entity::default();
+        self.no_type = ctx.spawn_prefab_with(
+            "prefabs/bolt.ron",
+            &at,
+            &[("NoSuchType", "hp", Value::I32(1))],
+        ) == none;
+        self.no_field =
+            ctx.spawn_prefab_with("prefabs/bolt.ron", &at, &[(bolt, "speed", Value::F32(1.0))])
+                == none;
+        self.wrong_value =
+            ctx.spawn_prefab_with("prefabs/bolt.ron", &at, &[(bolt, "hp", Value::F32(1.0))])
+                == none;
+    }
+}
+
+impl Behaviour for Quartermaster {}
+
+/// Every ABI 1.51 cinematics call from gameplay code (Phase 81): `begin` plays the probe's
+/// sequence bound to a stand-in and its close shot alone, drives a rig and starts a take; after
+/// six ticks `middle` pauses the sequence and seeks it; after the shot has ended `finish` lets the
+/// sequence go and writes the take. `CppCinematographer` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Cinematographer {
+    #[property]
+    lamp: Entity,
+    #[property]
+    stand_in: Entity,
+    #[property]
+    rig: Entity,
+    #[property]
+    cut: u32,
+    #[property]
+    shot: u32,
+    #[property]
+    has: bool,
+    #[property]
+    no_path: bool,
+    #[property]
+    bound: bool,
+    #[property]
+    no_shot: bool,
+    #[property]
+    fade_before: f32,
+    #[property]
+    rail_set: bool,
+    #[property]
+    arm_set: bool,
+    #[property]
+    rig_refused: bool,
+    #[property]
+    rail: f32,
+    #[property]
+    no_rig: bool,
+    #[property]
+    looked: bool,
+    #[property]
+    focused: bool,
+    #[property]
+    focus_offset: f32,
+    #[property]
+    look_refused: bool,
+    #[property]
+    recording: bool,
+    #[property]
+    record_refused: bool,
+    #[property]
+    bind_late: bool,
+    #[property]
+    time_before: f32,
+    #[property]
+    paused: bool,
+    #[property]
+    sought: bool,
+    #[property]
+    sought_time: f32,
+    #[property]
+    seek_refused: bool,
+    #[property]
+    pause_refused: bool,
+    #[property]
+    shot_time: f32,
+    #[property]
+    fade: f32,
+    #[property]
+    shot_done: bool,
+    #[property]
+    held_time: f32,
+    #[property]
+    resumed: bool,
+    #[property]
+    stop_refused: bool,
+    #[property]
+    stopped: bool,
+    #[property]
+    stop_again: bool,
+    #[property]
+    fade_after: f32,
+}
+
+#[ackee::functions]
+impl Cinematographer {
+    #[function]
+    fn begin(&mut self, ctx: &mut Context<'_>) {
+        const PATH: &str = "cutscenes/probe.sequence.ron";
+        self.has = ctx.has_cinematics();
+        let cut = ctx.play_sequence(PATH);
+        self.cut = cut.map_or(0, |h| h.0);
+        let cut = ackee::SequenceHandle(self.cut);
+        self.no_path = !ctx.bind_sequence(cut, "Nobody", self.stand_in);
+        self.bound = ctx.bind_sequence(cut, "Lamp", self.stand_in);
+        self.shot = ctx.play_shot(PATH, "close").map_or(0, |h| h.0);
+        self.no_shot = ctx.play_shot(PATH, "missing").is_none();
+        self.fade_before = ctx.screen_fade();
+        self.rail_set = ctx.set_cine_camera(self.rig, ackee::CineControl::Rail, 0.25);
+        self.arm_set = ctx.set_cine_camera(self.rig, ackee::CineControl::CraneArm, 3.0);
+        self.rig_refused = !ctx.set_cine_camera(self.lamp, ackee::CineControl::Rail, 0.5)
+            && !ctx.set_cine_camera(self.rig, ackee::CineControl::Rail, f32::NAN);
+        self.rail = ctx
+            .cine_camera(self.rig, ackee::CineControl::Rail)
+            .unwrap_or(-1.0);
+        self.no_rig = ctx
+            .cine_camera(self.lamp, ackee::CineControl::Rail)
+            .is_none();
+        self.looked = ctx.cine_look_at(self.rig, "Stand-in", 0.5);
+        self.focused = ctx.cine_focus_on(self.rig, "Stand-in", 0.25, 0.1);
+        self.focus_offset = ctx
+            .cine_camera(self.rig, ackee::CineControl::FocusOffset)
+            .unwrap_or(-1.0);
+        self.look_refused = !ctx.cine_look_at(self.rig, "Lamp", -1.0)
+            && !ctx.cine_focus_on(self.lamp, "Lamp", 0.0, 0.0);
+        self.recording = ctx.record_take(&["Stand-in"]);
+        self.record_refused = !ctx.record_take(&[]);
+    }
+
+    #[function]
+    fn middle(&mut self, ctx: &mut Context<'_>) {
+        let (cut, shot) = (
+            ackee::SequenceHandle(self.cut),
+            ackee::SequenceHandle(self.shot),
+        );
+        self.bind_late = !ctx.bind_sequence(cut, "Lamp", self.lamp);
+        self.time_before = ctx.sequence_time(cut).unwrap_or(-1.0);
+        self.paused = ctx.pause_sequence(cut, true);
+        self.sought = ctx.seek_sequence(cut, 0.4);
+        self.sought_time = ctx.sequence_time(cut).unwrap_or(-1.0);
+        self.seek_refused =
+            !ctx.seek_sequence(cut, -1.0) && !ctx.seek_sequence(ackee::SequenceHandle(999), 0.5);
+        self.pause_refused = !ctx.pause_sequence(ackee::SequenceHandle(999), true);
+        self.shot_time = ctx.sequence_time(shot).unwrap_or(-1.0);
+        self.fade = ctx.screen_fade();
+    }
+
+    #[function]
+    fn finish(&mut self, ctx: &mut Context<'_>) {
+        let (cut, shot) = (
+            ackee::SequenceHandle(self.cut),
+            ackee::SequenceHandle(self.shot),
+        );
+        self.shot_done = ctx.sequence_time(shot).is_none();
+        self.held_time = ctx.sequence_time(cut).unwrap_or(-1.0);
+        self.resumed = ctx.pause_sequence(cut, false);
+        self.stop_refused =
+            !ctx.stop_take("../escape.sequence.ron") && !ctx.stop_take("takes/probe.ron");
+        self.stopped = ctx.stop_take("takes/probe.sequence.ron");
+        self.stop_again = !ctx.stop_take("takes/probe.sequence.ron");
+        self.fade_after = ctx.screen_fade();
+    }
+}
+
+impl Behaviour for Cinematographer {}
+
+/// Every ABI 1.51 UI designer call from gameplay code (Phase 82): `open` reads `ui/parity.ui.ron`
+/// from the assets, loads it as this SDK's own `Ui` and opens it as the engine's, and gives both
+/// the same values, theme, animation and state; each frame `draw_local` draws the SDK's and
+/// `draw_engine` the engine's, which must make the very same draws; `reload` reloads the SDK's
+/// after the file changed (the engine's reloads itself as it draws); the `screens_*` functions do
+/// the same with a stack of screens. `CppDesigner` in the C++ probe does exactly the same.
+#[derive(Component, Debug, Default)]
+pub struct Designer {
+    #[property]
+    text_length: u32,
+    #[property]
+    missing: bool,
+    #[property]
+    escape: bool,
+    #[property]
+    binary: bool,
+    #[property]
+    generation: u64,
+    #[property]
+    no_generation: bool,
+    #[property]
+    loaded: bool,
+    #[property]
+    no_load: bool,
+    #[property]
+    layout: u32,
+    #[property]
+    no_layout: bool,
+    #[property]
+    set_all: bool,
+    #[property]
+    set_refused: bool,
+    #[property]
+    themed: bool,
+    #[property]
+    played: bool,
+    #[property]
+    no_animation: bool,
+    #[property]
+    went: bool,
+    #[property]
+    no_state: bool,
+    #[property]
+    number: f64,
+    #[property]
+    no_number: bool,
+    #[property]
+    text: AString,
+    #[property]
+    local_back: bool,
+    #[property]
+    local_fired: AString,
+    #[property]
+    local_subtitles: f64,
+    #[property]
+    engine_back: bool,
+    #[property]
+    engine_fired: AString,
+    #[property]
+    engine_subtitles: f64,
+    #[property]
+    reloaded: bool,
+    #[property]
+    generation_after: u64,
+    #[property]
+    reload_again: bool,
+    #[property]
+    menu: u32,
+    #[property]
+    confirm: u32,
+    #[property]
+    pushed: bool,
+    #[property]
+    push_refused: bool,
+    #[property]
+    top: AString,
+    #[property]
+    local_closed: AString,
+    #[property]
+    top_after: AString,
+    #[property]
+    popped: bool,
+    #[property]
+    pop_empty: bool,
+    #[property]
+    top_none: bool,
+    #[property]
+    closed_on_stack: bool,
+    #[property]
+    close_again: bool,
+    ui: Option<ackee::layout::Ui>,
+    screens: ackee::layout::Screens,
+}
+
+/// The layout the designer probes open, and the ids whose firing they report.
+const DESIGNED: &str = "ui/parity.ui.ron";
+const DESIGNED_IDS: [&str; 7] = [
+    "tabs",
+    "play",
+    "subtitles",
+    "volume",
+    "difficulty",
+    "name",
+    "pick",
+];
+const SCREEN_IDS: [&str; 3] = ["play", "options", "quit"];
+
+#[ackee::functions]
+impl Designer {
+    #[function]
+    fn open(&mut self, ctx: &mut Context<'_>) {
+        use ackee::LayoutHandle;
+        use ackee::layout::Ui;
+        self.text_length = ctx.read_asset_text(DESIGNED).map_or(0, |t| t.len() as u32);
+        self.missing = ctx.read_asset_text("ui/missing.ui.ron").is_none();
+        self.escape = ctx.read_asset_text("../escape.ui.ron").is_none();
+        self.binary = ctx.read_asset_text("ui/binary.ui.ron").is_none();
+        self.generation = ctx.asset_generation(DESIGNED).unwrap_or(0);
+        self.no_generation = ctx.asset_generation("ui/missing.ui.ron").is_none();
+        let mut ui = Ui::load(ctx, DESIGNED).ok();
+        self.loaded = ui.is_some();
+        self.no_load = Ui::load(ctx, "ui/missing.ui.ron").is_err()
+            && Ui::load(ctx, "ui/binary.ui.ron").is_err();
+        self.layout = ctx.open_layout(DESIGNED).map_or(0, |h| h.0);
+        self.no_layout = ctx.open_layout("ui/missing.ui.ron").is_none()
+            && ctx.open_layout("ui/binary.ui.ron").is_none();
+        let h = LayoutHandle(self.layout);
+        let gone = LayoutHandle(999);
+        let mut set_all = true;
+        for (name, value) in [
+            ("score", 1234.0),
+            ("hp", 0.456),
+            ("lives", 3.0),
+            ("volume", 0.5),
+            ("difficulty", 1.0),
+            ("scroll", 10.0),
+            ("fade", 0.75),
+        ] {
+            set_all &= ctx.set_layout_number(h, name, value);
+            if let Some(ui) = &mut ui {
+                ui.set(name, value);
+            }
+        }
+        set_all &= ctx.set_layout_text(h, "name", "Ada");
+        for (name, value) in [("subtitles", true), ("alive", true), ("debug", false)] {
+            set_all &= ctx.set_layout_bool(h, name, value);
+            if let Some(ui) = &mut ui {
+                ui.set(name, value);
+            }
+        }
+        self.set_all = set_all;
+        self.set_refused = !ctx.set_layout_number(h, "", 1.0)
+            && !ctx.set_layout_text(gone, "name", "x")
+            && !ctx.set_layout_bool(gone, "alive", true);
+        self.themed =
+            ctx.set_layout_theme(h, "contrast") && !ctx.set_layout_theme(gone, "contrast");
+        self.played = ctx.play_layout_animation(h, "intro");
+        self.no_animation = !ctx.play_layout_animation(h, "nope");
+        self.went = ctx.go_to_layout_state(h, "open");
+        self.no_state = !ctx.go_to_layout_state(h, "nope");
+        if let Some(ui) = &mut ui {
+            ui.set("name", "Ada");
+            ui.theme = "contrast".into();
+            ui.play("intro");
+            ui.go_to("open");
+        }
+        self.number = ctx.layout_number(h, "score").unwrap_or(-1.0);
+        self.no_number = ctx.layout_number(gone, "score").is_none();
+        self.text = AString::from(ctx.layout_text(h, "name").as_str());
+        self.ui = ui;
+    }
+
+    /// The SDK's own layout, moved on by `dt` and drawn.
+    #[function]
+    fn draw_local(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        ui.update(dt);
+        self.local_back = ui.draw(ctx);
+        let fired: Vec<&str> = DESIGNED_IDS.into_iter().filter(|id| ui.fired(id)).collect();
+        self.local_fired = AString::from(fired.join(",").as_str());
+        self.local_subtitles = ui.number("subtitles");
+    }
+
+    /// The engine's, drawn (it moves itself on by the frame's time).
+    #[function]
+    fn draw_engine(&mut self, ctx: &mut Context<'_>) {
+        let h = ackee::LayoutHandle(self.layout);
+        self.engine_back = ctx.draw_layout(h);
+        let fired: Vec<&str> = DESIGNED_IDS
+            .into_iter()
+            .filter(|id| ctx.layout_fired(h, id))
+            .collect();
+        self.engine_fired = AString::from(fired.join(",").as_str());
+        self.engine_subtitles = ctx.layout_number(h, "subtitles").unwrap_or(-1.0);
+    }
+
+    /// The SDK's layout after its file changed.
+    #[function]
+    fn reload(&mut self, ctx: &mut Context<'_>) {
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        self.reloaded = ui.reload_if_changed(ctx);
+        self.generation_after = ctx.asset_generation(DESIGNED).unwrap_or(0);
+        self.reload_again = ui.reload_if_changed(ctx);
+    }
+
+    /// A menu and a modal confirmation on the SDK's stack of screens and on the engine's.
+    #[function]
+    fn screens_open(&mut self, ctx: &mut Context<'_>) {
+        use ackee::LayoutHandle;
+        use ackee::layout::Ui;
+        self.menu = ctx.open_layout("ui/menu.ui.ron").map_or(0, |h| h.0);
+        self.confirm = ctx.open_layout("ui/confirm.ui.ron").map_or(0, |h| h.0);
+        let (menu, confirm) = (LayoutHandle(self.menu), LayoutHandle(self.confirm));
+        let (Ok(menu_ui), Ok(confirm_ui)) = (
+            Ui::load(ctx, "ui/menu.ui.ron"),
+            Ui::load(ctx, "ui/confirm.ui.ron"),
+        ) else {
+            return;
+        };
+        self.screens.push(ctx, "menu", menu_ui);
+        self.pushed = ctx.push_screen(menu, "menu");
+        self.push_refused = !ctx.push_screen(menu, "again")
+            && !ctx.push_screen(confirm, "")
+            && !ctx.push_screen(LayoutHandle(999), "gone");
+        self.screens.push(ctx, "confirm", confirm_ui);
+        self.pushed &= ctx.push_screen(confirm, "confirm");
+        self.top = AString::from(ctx.top_screen().unwrap_or_default().as_str());
+    }
+
+    #[function]
+    fn screens_local(&mut self, ctx: &mut Context<'_>) {
+        let closed = self.screens.draw(ctx);
+        self.local_closed = AString::from(closed.unwrap_or_default().as_str());
+        let fired: Vec<&str> = match self.screens.get_mut("menu") {
+            Some(menu) => SCREEN_IDS
+                .into_iter()
+                .filter(|id| menu.ui.fired(id))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.local_fired = AString::from(fired.join(",").as_str());
+    }
+
+    #[function]
+    fn screens_engine(&mut self, ctx: &mut Context<'_>) {
+        let menu = ackee::LayoutHandle(self.menu);
+        self.engine_back = ctx.draw_screens();
+        self.top_after = AString::from(ctx.top_screen().unwrap_or_default().as_str());
+        let fired: Vec<&str> = SCREEN_IDS
+            .into_iter()
+            .filter(|id| ctx.layout_fired(menu, id))
+            .collect();
+        self.engine_fired = AString::from(fired.join(",").as_str());
+    }
+
+    #[function]
+    fn screens_close(&mut self, ctx: &mut Context<'_>) {
+        use ackee::LayoutHandle;
+        let (menu, confirm) = (LayoutHandle(self.menu), LayoutHandle(self.confirm));
+        self.popped = ctx.pop_screen();
+        self.pop_empty = !ctx.pop_screen();
+        self.top_none = ctx.top_screen().is_none();
+        self.closed_on_stack = ctx.push_screen(confirm, "confirm")
+            && ctx.close_layout(confirm)
+            && ctx.top_screen().is_none();
+        self.close_again = !ctx.close_layout(confirm) && ctx.close_layout(menu);
+    }
+}
+
+impl Behaviour for Designer {}
+
+// ----- end of the ABI 1.51 probes -----
+
 /// Every ABI 1.31 call from gameplay code (Phase 45): blackboard keys of each type, read as
 /// the wrong type and missing; a tree started, its external task finished once; a noise, a
 /// hurt, what is perceived and forgetting it; a query and a missing one. `CppAgent` in the C++
@@ -2502,6 +4560,8 @@ impl Agent {
             Some(ackee::Sense::Hearing) => 1,
             Some(ackee::Sense::Sight) => 2,
             Some(ackee::Sense::Damage) => 3,
+            Some(ackee::Sense::Team) => 4,
+            Some(ackee::Sense::Touch) => 5,
         };
         self.forgot = ctx.forget_perception(me) && ctx.perception_target(me).is_none();
         let items = ctx.env_query(me, "ai/cover.query.ron").unwrap_or_default();

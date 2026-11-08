@@ -264,6 +264,11 @@ impl ApplicationHandler for Runner {
             }
         }
         window.set_ime_allowed(false);
+        // Gameplay's copies and pastes reach the system's clipboard (ABI 1.51); without a
+        // window they stay in the engine's own.
+        self.app
+            .world
+            .insert_resource(ackee_platform::Clipboard::system());
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
         let hdr = self.app.window.hdr;

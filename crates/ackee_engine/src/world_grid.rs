@@ -231,6 +231,16 @@ impl WorldGrid {
         self.cells.get(&key).copied()
     }
 
+    /// The state of the cell of `layer` a point (absolute) falls in: `None` where the
+    /// partition has no such cell, `Some(None)` where the grid has not asked for it.
+    pub fn cell_at(&self, layer: &str, x: f32, z: f32) -> Option<Option<CellState>> {
+        let key = CellKey {
+            layer: layer.to_owned(),
+            cell: self.settings.cell_of(x, z),
+        };
+        self.has(&key).then(|| self.cells.get(&key).copied())
+    }
+
     /// Whether every cell of every layer around a point is in the world: what a spawn there
     /// waits for (gameplay's "is it safe to teleport here").
     pub fn ready_at(&self, x: f32, z: f32) -> bool {

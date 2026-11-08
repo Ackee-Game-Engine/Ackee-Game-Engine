@@ -171,6 +171,8 @@ pub struct EntityParameters {
     pub values: BTreeMap<String, [f32; 4]>,
 }
 
+impl ackee_ecs::Component for EntityParameters {}
+
 impl EntityParameters {
     pub fn set(&mut self, name: &str, value: [f32; 4]) {
         self.values.insert(name.to_owned(), value);

@@ -43,6 +43,8 @@ pub(crate) struct ScriptType {
     /// ABI 1.9 `ACKEE_COMPONENT_PARALLEL`: the type's ticks run in row chunks on the engine's
     /// workers instead of one after another on the calling thread.
     pub(crate) parallel: bool,
+    /// The ABI minor its module was built against (see `ComponentDef::abi_minor`).
+    pub(crate) abi_minor: u32,
 }
 
 /// Stored in the ECS for each script component.

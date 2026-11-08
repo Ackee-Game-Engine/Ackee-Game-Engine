@@ -57,6 +57,8 @@ pub(crate) struct GraphRuntime {
     pub(crate) fields: Vec<FieldDesc>,
     /// Actions with `InputPressed` or `InputReleased` events.
     pub(crate) input_actions: Vec<String>,
+    /// Gameplay console commands with `ConsoleCommand` events (ABI 1.51).
+    pub(crate) console_commands: Vec<String>,
     /// What a function name reaches: a graph function, or a custom event by index.
     pub(crate) callables: HashMap<String, Callable>,
     /// The lifecycle events' indices, found once rather than on every call.
@@ -575,6 +577,16 @@ fn component_def(
         .collect();
     input_actions.sort();
     input_actions.dedup();
+    let mut console_commands: Vec<String> = compiled
+        .events
+        .iter()
+        .filter_map(|e| match &e.op {
+            EventOp::ConsoleCommand(command) => Some(command.clone()),
+            _ => None,
+        })
+        .collect();
+    console_commands.sort();
+    console_commands.dedup();
 
     let name = format!("{module}.{stem}");
     ComponentDef {
@@ -597,12 +609,14 @@ fn component_def(
             program,
             fields,
             input_actions,
+            console_commands,
             callables,
             orphans: std::sync::Mutex::new(Vec::new()),
         })),
         // Graph components stay serial: the VM keeps state the host does not own.
         parallel: false,
         requires: asset.requires.clone(),
+        abi_minor: ackee_script_api::ACKEE_API_VERSION_MINOR,
     }
 }
 
@@ -804,6 +818,30 @@ pub(crate) unsafe fn run_lifecycle(
 ) {
     let mut vm_host = GraphHost::new(host, entity, &graph.name);
     let program = &graph.program;
+    // Lines typed for the graph's console commands, taken before the object runs: each fires
+    // its command's event once, oldest first, on this tick (ABI 1.51). The command is
+    // registered the first time, so the event needs no registering node.
+    let typed: Vec<(usize, String)> = match &call {
+        Lifecycle::Tick(_) if !graph.console_commands.is_empty() => {
+            crate::api::with_host(host, Vec::new(), |_, world| {
+                let mut typed = Vec::new();
+                for command in &graph.console_commands {
+                    crate::api_instruments::ensure_command(world, command);
+                    let Some(event) = program.event(&EventOp::ConsoleCommand(command.clone()))
+                    else {
+                        continue;
+                    };
+                    while let Some((_, Some(args))) =
+                        crate::api_instruments::next_command(world, command, None)
+                    {
+                        typed.push((event, args));
+                    }
+                }
+                typed
+            })
+        }
+        _ => Vec::new(),
+    };
     let fire =
         |state: &mut GraphObject, host: &mut GraphHost, event: Option<usize>, args: &[Value]| {
             if let Some(event) = event
@@ -851,6 +889,14 @@ pub(crate) unsafe fn run_lifecycle(
                             &[],
                         );
                     }
+                }
+                for (event, args) in &typed {
+                    fire(
+                        state,
+                        &mut vm_host,
+                        Some(*event),
+                        &[Value::String(args.as_str().into())],
+                    );
                 }
                 fire(state, &mut vm_host, graph.tick, &[Value::F32(delta)]);
             }

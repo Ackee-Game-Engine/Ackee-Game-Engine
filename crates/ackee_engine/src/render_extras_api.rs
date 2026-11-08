@@ -173,4 +173,44 @@ impl RenderExtrasApi for EngineRenderExtras {
             .get::<ackee_render::ParticleEmitter>(entity)
             .map(crate::game::particle_state)
     }
+
+    fn set_material_parameter(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        name: &str,
+        value: [f32; 4],
+    ) -> bool {
+        crate::entity_materials::set_parameter(world, entity, name, value)
+    }
+
+    fn material_parameter(&self, world: &World, entity: Entity, name: &str) -> Option<[f32; 4]> {
+        crate::entity_materials::parameter(world, entity, name)
+    }
+
+    fn clear_material_parameters(&self, world: &mut World, entity: Entity) -> bool {
+        crate::entity_materials::clear_parameters(world, entity)
+    }
+
+    fn fx_channel_write(
+        &self,
+        world: &mut World,
+        channel: &str,
+        event: ackee_script_host::ChannelEventValues,
+    ) -> bool {
+        crate::effects::write_channel(
+            world,
+            channel,
+            ackee_fx::channels::ChannelEvent {
+                position: event.position,
+                normal: event.normal,
+                strength: event.strength,
+            },
+        )
+    }
+
+    fn fx_channel_stats(&self, world: &World, channel: &str) -> Option<[u64; 5]> {
+        crate::effects::channel_stats(world, channel)
+            .map(|s| [s.written, s.taken, s.culled, s.over_budget, s.particles])
+    }
 }

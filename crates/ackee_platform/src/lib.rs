@@ -6,6 +6,7 @@
 mod actions;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
+pub mod clipboard;
 pub mod contexts;
 pub mod display;
 mod gamepad;
@@ -22,6 +23,7 @@ pub use actions::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
+pub use clipboard::Clipboard;
 pub use contexts::{
     AxisModifier, ContextAction, ContextAxis, ContextDesc, ContextVector, InputOverrides, Trigger,
     first_pressed_binding, override_file_name, override_key,

@@ -140,6 +140,52 @@ pub fn set_active(world: &mut World, name: &str, on: bool) -> bool {
     apply(world, name, on)
 }
 
+/// The switches gameplay asked for this frame (ABI 1.51's `data_layer_set`), applied in order
+/// at the end of it by [`apply_switches`]: a script's callback cannot take entities out of the
+/// world under the scripts running it. A world resource.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DataLayerSwitches(pub Vec<(String, bool)>);
+
+/// Asks for a layer to be switched at the end of the frame. False for a layer the scene does
+/// not declare, and on a networked client, as [`set_active`].
+pub fn request_switch(world: &mut World, name: &str, on: bool) -> bool {
+    if world
+        .resource::<ackee_net::NetRole>()
+        .is_some_and(|r| !r.has_authority())
+        || is_active(world, name).is_none()
+    {
+        return false;
+    }
+    if world.resource::<DataLayerSwitches>().is_none() {
+        world.insert_resource(DataLayerSwitches::default());
+    }
+    if let Some(switches) = world.resource_mut::<DataLayerSwitches>() {
+        switches.0.push((name.to_owned(), on));
+    }
+    true
+}
+
+/// Whether a layer is on once this frame's switches are made: the last one asked for, else
+/// [`is_active`].
+pub fn requested_or_active(world: &World, name: &str) -> Option<bool> {
+    let active = is_active(world, name)?;
+    let asked = world
+        .resource::<DataLayerSwitches>()
+        .and_then(|s| s.0.iter().rev().find(|(n, _)| n == name).map(|(_, on)| *on));
+    Some(asked.unwrap_or(active))
+}
+
+/// Makes the switches gameplay asked for this frame, in order ([`set_active`] each). The
+/// engine runs it with the frame's other requests, after the scripts.
+pub fn apply_switches(world: &mut World) {
+    let Some(switches) = world.remove_resource::<DataLayerSwitches>() else {
+        return;
+    };
+    for (name, on) in switches.0 {
+        set_active(world, &name, on);
+    }
+}
+
 /// Makes the layers that are on exactly `on`, switching each that differs: what a client does
 /// with the server's set.
 pub(crate) fn apply_set(world: &mut World, on: &[String]) {

@@ -259,3 +259,142 @@ fn despawn_tree(world: &mut World, entity: Entity) {
     }
     world.despawn(entity);
 }
+
+// ----- The gameplay API (ABI 1.51) ---------------------------------------------------------
+
+/// The cells a runtime volume holds and their output hashes, in cell order. `None` for an entity
+/// that is not a runtime volume; empty for one that has made none yet.
+pub fn cells(world: &World, volume: Entity) -> Option<Vec<((i32, i32), u64)>> {
+    world.get::<ProceduralVolume>(volume)?;
+    Some(
+        world
+            .get::<ProceduralCells>(volume)
+            .map(|made| made.cells.iter().map(|(cell, c)| (*cell, c.hash)).collect())
+            .unwrap_or_default(),
+    )
+}
+
+/// Gives a runtime volume the cells to hold, in order (`Some`), or hands it back to the
+/// streaming sources (`None`), from the next [`update_procedural`]. False for an entity that is
+/// not a runtime volume.
+pub fn request_cells(world: &mut World, volume: Entity, cells: Option<Vec<(i32, i32)>>) -> bool {
+    if world.get::<ProceduralVolume>(volume).is_none() {
+        return false;
+    }
+    match cells {
+        Some(cells) => {
+            let _ = world.insert(volume, ProceduralCellRequests(cells));
+        }
+        None => {
+            let _ = world.remove::<ProceduralCellRequests>(volume);
+        }
+    }
+    true
+}
+
+/// The instances a runtime volume has spawned within `radius` metres of `center` (both in the
+/// world), nearest first, equal distances by entity. `None` for an entity that is not a runtime
+/// volume.
+pub fn instances_near(
+    world: &World,
+    volume: Entity,
+    center: Vec3,
+    radius: f32,
+) -> Option<Vec<Entity>> {
+    world.get::<ProceduralVolume>(volume)?;
+    let Some(made) = world.get::<ProceduralCells>(volume) else {
+        return Some(Vec::new());
+    };
+    let mut near: Vec<(f32, Entity)> = made
+        .cells
+        .values()
+        .flat_map(|cell| cell.entities.iter().copied())
+        .filter_map(|entity| {
+            let at = world_transform(world, entity)?.translation;
+            let distance = at.distance(center);
+            (distance <= radius).then_some((distance, entity))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.to_bits().cmp(&b.1.to_bits())));
+    Some(near.into_iter().map(|(_, entity)| entity).collect())
+}
+
+/// The key of the point a generated instance stands on: the `#<key>` its name was given
+/// ([`edits::child_name`]). `None` for an entity whose name is not a generated instance's.
+pub fn point_key(world: &World, entity: Entity) -> Option<u64> {
+    edits::key_of_name(&world.get::<ackee_scene::Name>(entity)?.0)
+}
+
+/// Removes the instance `key` from a runtime volume for good: a `Removed` edit (so the cell made
+/// again leaves it out), and the instance taken out of its cell. Answers the instance, for the
+/// caller to despawn, when its cell is held (`Some(None)` when it is not, or the key was removed
+/// already). `None` for an entity that is not a runtime volume.
+pub fn remove(world: &mut World, volume: Entity, key: u64) -> Option<Option<Entity>> {
+    let edits = &mut world.get_mut::<ProceduralVolume>(volume)?.edits;
+    edits.retain(|edit| edit.key() != key);
+    edits.push(ProceduralEdit::Removed(key));
+    let held: Vec<Entity> = world
+        .get::<ProceduralCells>(volume)
+        .map(|made| {
+            made.cells
+                .values()
+                .flat_map(|cell| cell.entities.iter().copied())
+                .collect()
+        })
+        .unwrap_or_default();
+    let instance = held
+        .into_iter()
+        .find(|&entity| point_key(world, entity) == Some(key));
+    if let Some(instance) = instance
+        && let Some(made) = world.get_mut::<ProceduralCells>(volume)
+    {
+        for cell in made.cells.values_mut() {
+            cell.entities.retain(|&e| e != instance);
+        }
+    }
+    Some(instance)
+}
+
+/// The engine's side of [`ackee_script_host::ProceduralApi`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EngineProcedural;
+
+/// Gives `host` the procedural bridge, unless something has already installed one.
+pub fn install(host: &mut ackee_script_host::ScriptHost) {
+    if host.procedural_api().is_none() {
+        host.set_procedural_api(Some(Box::new(EngineProcedural)));
+    }
+}
+
+impl ackee_script_host::ProceduralApi for EngineProcedural {
+    fn cells(&self, world: &World, volume: Entity) -> Option<Vec<((i32, i32), u64)>> {
+        cells(world, volume)
+    }
+
+    fn request_cells(
+        &self,
+        world: &mut World,
+        volume: Entity,
+        cells: Option<Vec<(i32, i32)>>,
+    ) -> bool {
+        request_cells(world, volume, cells)
+    }
+
+    fn instances_near(
+        &self,
+        world: &World,
+        volume: Entity,
+        center: [f32; 3],
+        radius: f32,
+    ) -> Option<Vec<Entity>> {
+        instances_near(world, volume, Vec3::from_array(center), radius)
+    }
+
+    fn point_key(&self, world: &World, entity: Entity) -> Option<u64> {
+        point_key(world, entity)
+    }
+
+    fn remove(&self, world: &mut World, volume: Entity, key: u64) -> Option<Option<Entity>> {
+        remove(world, volume, key)
+    }
+}

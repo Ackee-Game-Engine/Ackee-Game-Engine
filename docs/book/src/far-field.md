@@ -46,8 +46,13 @@ compares every tick). A game that would rather keep moving sets `hold_clock: fal
 late cell's entities arrive when it has loaded. A networked session never holds the clock;
 its clients take the server's cells.
 
-Gameplay that spawns into a cell should check that the cell is in first
-(`WorldGrid::ready_at`; a script call is in the ABI 1.51 list).
+Gameplay that spawns into a cell should check that the cell is in first (ABI 1.51):
+`ctx.world_ready_at(position)` answers whether the cells there are in the world,
+`ctx.grid_cell(layer, position)` gives a cell's state (`GridCell::None`, `Idle`, `Loading`,
+`Loaded` or `InWorld`; `ACKEE_GRID_CELL_*`) and `ctx.world_streaming_held()` whether the grid is
+holding the clock. C++ has the same names; graphs have **World Ready At**, **Grid Cell State**
+and **World Streaming Held** under World|Streaming. Positions are the world's, relative to a
+moved origin, as every other position gameplay gives is.
 
 ## Building the partition
 
@@ -82,8 +87,12 @@ none.
 While a layer is off its entities are not in the world — not hidden, gone — and come back with
 the same ids when it is switched on, wherever they had been moved to. Switch a layer in the
 World panel (whether it starts on) or while playing (`ackee_engine::data_layers::set_active`,
-MCP `world.set_data_layer`). In networked play only the server switches; each client switches
-on the same tick. A save keeps the switches and the held-back entities.
+MCP `world.set_data_layer`, and from gameplay `ctx.set_data_layer("night", true)`, C++
+`set_data_layer`, the graph node **Set Data Layer** under World|Layers; ABI 1.51). In networked
+play only the server switches; each client switches on the same tick. A save keeps the switches
+and the held-back entities. Gameplay's switch is made at the end of the frame, since it spawns
+and despawns entities; `ctx.data_layer(name)` (`Option<bool>`, the node **Data Layer**) answers
+with the switch asked for at once.
 
 ## The World panel
 

@@ -2,7 +2,7 @@
 //! [`Physics2d`], tiles of a [`Tilemap2d`], 2D skeletons and 2D lights.
 
 use crate::api::HostState;
-use ackee_abi_core::OptOut;
+use ackee_abi_core::{OptOut, TextOut};
 use ackee_ecs::World;
 
 use ackee_physics2d::{Character2d, Physics2d};
@@ -258,5 +258,66 @@ pub(crate) fn light2d_set(
     light.color = [c.x, c.y, c.z];
     light.intensity = intensity;
     light.radius = radius;
+    true
+}
+
+// ----- ABI 1.51 (Phases 58d and 58c) ---------------------------------------------------------
+
+/// The events the entity's 2D skeleton's clip passed in its last step: 0 without one.
+pub(crate) fn skeleton2d_event_count(
+    _: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+) -> u32 {
+    world
+        .get::<Skeleton2d>(from_abi_entity(entity))
+        .map_or(0, |skeleton| skeleton.fired.len() as u32)
+}
+
+/// Event `index` of the skeleton's last step: its name and its kind (`ACKEE_SKELETON_EVENT_*`).
+/// The name's whole length, or -1 for an index past the count.
+pub(crate) fn skeleton2d_event(
+    _: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    index: u32,
+    name: TextOut<'_>,
+    kind: OptOut<'_, i32>,
+) -> i32 {
+    let Some(event) = world
+        .get::<Skeleton2d>(from_abi_entity(entity))
+        .and_then(|skeleton| skeleton.fired.get(index as usize))
+    else {
+        return -1;
+    };
+    kind.set(match event.kind {
+        ackee_2d::skeleton::EventKind::Event => ACKEE_SKELETON_EVENT_EVENT,
+        ackee_2d::skeleton::EventKind::Sound => ACKEE_SKELETON_EVENT_SOUND,
+    });
+    i32::try_from(name.put(&event.name)).unwrap_or(i32::MAX)
+}
+
+/// Shapes a 2D light: its height above the plane, its shadows' softness and how far it reaches
+/// into occluders, all world units and none negative.
+pub(crate) fn light2d_set_shape(
+    _: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    height: f32,
+    softness: f32,
+    penetration: f32,
+) -> bool {
+    if ![height, softness, penetration]
+        .iter()
+        .all(|v| v.is_finite() && *v >= 0.0)
+    {
+        return false;
+    }
+    let Some(light) = world.get_mut::<Light2d>(from_abi_entity(entity)) else {
+        return false;
+    };
+    light.height = height;
+    light.softness = softness;
+    light.penetration = penetration;
     true
 }

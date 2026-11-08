@@ -129,4 +129,7 @@ is where it was, bit for bit.
   tracer gathers the scene file, not the world a sequence has moved, so a still at a sequence's
   frame needs the scene gathered from the world first.
 - Scripts and graphs cannot yet pause, seek or bind a sequence, or drive a rig or the recorder;
-  those wait for ABI 1.51 (the needs are listed in the Phase 81 notes).
+  those wait for ABI 1.51 (the needs are listed in the Phase 81 notes). *(2026-11-07: added in
+  ABI 1.51, [ADR 0125](0125-abi-1-51.md): `sequence_pause`, `sequence_seek`, `sequence_bind`,
+  `sequence_play_shot`, `sequence_fade`, `cine_camera_set` and `_get`, `cine_camera_look_at`,
+  `cine_camera_focus_on`, `take_record_start` and `take_record_stop`.)*

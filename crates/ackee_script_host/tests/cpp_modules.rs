@@ -40,17 +40,25 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppActor",
             "probe_cpp20.CppAgent",
             "probe_cpp20.CppAlarmWriter",
+            "probe_cpp20.CppBolt",
+            "probe_cpp20.CppBroadcaster",
+            "probe_cpp20.CppCartographer",
+            "probe_cpp20.CppChoreographer",
+            "probe_cpp20.CppCinematographer",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppCouch",
             "probe_cpp20.CppCrowded",
             "probe_cpp20.CppCrowder",
+            "probe_cpp20.CppDesigner",
             "probe_cpp20.CppDirector",
             "probe_cpp20.CppDiver",
             "probe_cpp20.CppFailsOnFrame",
+            "probe_cpp20.CppFlipbook",
             "probe_cpp20.CppFollowUp",
             "probe_cpp20.CppForager",
             "probe_cpp20.CppForecaster",
             "probe_cpp20.CppGamer",
+            "probe_cpp20.CppGroundskeeper",
             "probe_cpp20.CppHeard",
             "probe_cpp20.CppInventory",
             "probe_cpp20.CppLayouts",
@@ -59,11 +67,14 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppMechanic",
             "probe_cpp20.CppMedic",
             "probe_cpp20.CppMenus",
+            "probe_cpp20.CppMixDesk",
             "probe_cpp20.CppMixer",
             "probe_cpp20.CppNavigator",
             "probe_cpp20.CppNetter",
             "probe_cpp20.CppNotifier",
             "probe_cpp20.CppObserver",
+            "probe_cpp20.CppOperator",
+            "probe_cpp20.CppPainter",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppPassesQuietly",
             "probe_cpp20.CppPatient",
@@ -71,13 +82,19 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppPlateau",
             "probe_cpp20.CppProbe",
             "probe_cpp20.CppPuppet",
+            "probe_cpp20.CppQuartermaster",
+            "probe_cpp20.CppRambler",
+            "probe_cpp20.CppRanker",
             "probe_cpp20.CppReacher",
+            "probe_cpp20.CppReferee",
             "probe_cpp20.CppRig",
             "probe_cpp20.CppRubble",
             "probe_cpp20.CppRuler",
             "probe_cpp20.CppScreener",
+            "probe_cpp20.CppScribe",
             "probe_cpp20.CppShipper",
             "probe_cpp20.CppSkywatcher",
+            "probe_cpp20.CppSparker",
             "probe_cpp20.CppStall",
             "probe_cpp20.CppSteward",
             "probe_cpp20.CppStorefront",
@@ -88,23 +105,32 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppThruster",
             "probe_cpp20.CppTimekeeper",
             "probe_cpp20.CppTypist",
+            "probe_cpp20.CppWader",
             "probe_cpp20.CppWaiter",
             "probe_cpp20.CppWayfarer",
             "probe_cpp20.CppWeather",
             "probe_cpp23.CppActor",
             "probe_cpp23.CppAgent",
             "probe_cpp23.CppAlarmWriter",
+            "probe_cpp23.CppBolt",
+            "probe_cpp23.CppBroadcaster",
+            "probe_cpp23.CppCartographer",
+            "probe_cpp23.CppChoreographer",
+            "probe_cpp23.CppCinematographer",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppCouch",
             "probe_cpp23.CppCrowded",
             "probe_cpp23.CppCrowder",
+            "probe_cpp23.CppDesigner",
             "probe_cpp23.CppDirector",
             "probe_cpp23.CppDiver",
             "probe_cpp23.CppFailsOnFrame",
+            "probe_cpp23.CppFlipbook",
             "probe_cpp23.CppFollowUp",
             "probe_cpp23.CppForager",
             "probe_cpp23.CppForecaster",
             "probe_cpp23.CppGamer",
+            "probe_cpp23.CppGroundskeeper",
             "probe_cpp23.CppHeard",
             "probe_cpp23.CppInventory",
             "probe_cpp23.CppLayouts",
@@ -113,11 +139,14 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppMechanic",
             "probe_cpp23.CppMedic",
             "probe_cpp23.CppMenus",
+            "probe_cpp23.CppMixDesk",
             "probe_cpp23.CppMixer",
             "probe_cpp23.CppNavigator",
             "probe_cpp23.CppNetter",
             "probe_cpp23.CppNotifier",
             "probe_cpp23.CppObserver",
+            "probe_cpp23.CppOperator",
+            "probe_cpp23.CppPainter",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppPassesQuietly",
             "probe_cpp23.CppPatient",
@@ -125,13 +154,19 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppPlateau",
             "probe_cpp23.CppProbe",
             "probe_cpp23.CppPuppet",
+            "probe_cpp23.CppQuartermaster",
+            "probe_cpp23.CppRambler",
+            "probe_cpp23.CppRanker",
             "probe_cpp23.CppReacher",
+            "probe_cpp23.CppReferee",
             "probe_cpp23.CppRig",
             "probe_cpp23.CppRubble",
             "probe_cpp23.CppRuler",
             "probe_cpp23.CppScreener",
+            "probe_cpp23.CppScribe",
             "probe_cpp23.CppShipper",
             "probe_cpp23.CppSkywatcher",
+            "probe_cpp23.CppSparker",
             "probe_cpp23.CppStall",
             "probe_cpp23.CppSteward",
             "probe_cpp23.CppStorefront",
@@ -142,6 +177,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppThruster",
             "probe_cpp23.CppTimekeeper",
             "probe_cpp23.CppTypist",
+            "probe_cpp23.CppWader",
             "probe_cpp23.CppWaiter",
             "probe_cpp23.CppWayfarer",
             "probe_cpp23.CppWeather"
@@ -1136,5 +1172,272 @@ fn cpp_layouts_lay_out_the_same() {
             check(&mut host, &mut world, &type_name);
             host.unload_all(&mut world);
         }
+    }
+}
+
+// ----- ABI 1.51 ------------------------------------------------------------------------------
+
+/// ABI 1.51: 2D extras from C++ gameplay code, through the same check the Rust probe runs
+/// (`two_d_extras_from_gameplay_code`).
+#[test]
+fn cpp_two_d_extras_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_two_d_extras(&mut host, &mut world, &format!("{target}.CppFlipbook"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: weather surfaces from C++ gameplay code, through the same check the Rust probe
+/// runs (`weather_surfaces_from_gameplay_code`).
+#[test]
+fn cpp_weather_surfaces_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_weather_surfaces(&mut host, &mut world, &format!("{target}.CppWader"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the far field from C++ gameplay code, through the same check the Rust probe runs
+/// (`far_field_from_gameplay_code`).
+#[test]
+fn cpp_far_field_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_far_field(&mut host, &mut world, &format!("{target}.CppCartographer"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: material parameters on one entity from C++ gameplay code, through the same check
+/// the Rust probe runs (`entity_materials_from_gameplay_code`).
+#[test]
+fn cpp_entity_materials_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_entity_materials(&mut host, &mut world, &format!("{target}.CppPainter"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: effects' data channels from C++ gameplay code, through the same check the Rust
+/// probe runs (`fx_channels_from_gameplay_code`).
+#[test]
+fn cpp_fx_channels_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_fx_channels(&mut host, &mut world, &format!("{target}.CppSparker"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: text from C++ gameplay code, through the same check the Rust probe runs
+/// (`text_extras_from_gameplay_code`).
+#[test]
+fn cpp_text_extras_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_text_extras(&mut host, &mut world, &format!("{target}.CppScribe"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: leaderboard rows, lobby search and the refusal from C++ gameplay code, through the
+/// same check the Rust probe runs (`online_from_gameplay_code`): Phase 69b's C++ half.
+#[test]
+fn cpp_online_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_online(&mut host, &mut world, &format!("{target}.CppRanker"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: console variables and commands from C++ gameplay code, through the same check the
+/// Rust probe runs (`instruments_from_gameplay_code`).
+#[test]
+fn cpp_instruments_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_instruments(&mut host, &mut world, &format!("{target}.CppOperator"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the server calls and the replication field flags from C++ gameplay code, through
+/// the same check the Rust probe runs (`servers_from_gameplay_code`).
+#[test]
+fn cpp_servers_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let path = module_path(&bin, target);
+        let load = |app: &mut ackee_engine::App| {
+            app.load_module(&path).unwrap();
+        };
+        common::check_servers(
+            target,
+            &load,
+            common::ServersProbe::one(&format!("{target}.CppBroadcaster")),
+        );
+    }
+}
+
+/// ABI 1.51: the game rules from C++ gameplay code, through the same check the Rust probe runs
+/// (`game_rules_from_gameplay_code`).
+#[test]
+fn cpp_game_rules_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_game_rules(&mut host, &mut world, &format!("{target}.CppReferee"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the mix desk from C++ gameplay code, through the same check the Rust probe runs
+/// (`mix_desk_from_gameplay_code`).
+#[test]
+fn cpp_mix_desk_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_mix_desk(&mut host, &mut world, &format!("{target}.CppMixDesk"));
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: splines from C++ gameplay code, through the same check the Rust probe runs
+/// (`splines_from_gameplay_code`).
+#[test]
+fn cpp_splines_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_splines(&mut host, &mut world, &format!("{target}.CppRambler"));
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_animators_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_animators(&mut host, &mut world, &format!("{target}.CppChoreographer"));
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_procedural_volumes_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_procedural(&mut host, &mut world, &format!("{target}.CppGroundskeeper"));
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_prefab_spawned_with_values_has_them_when_it_begins_to_play() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_spawn_with(
+            &mut host,
+            &mut world,
+            &format!("{target}.CppQuartermaster"),
+            &format!("{target}.CppBolt"),
+        );
+        host.unload_all(&mut world);
+    }
+}
+
+#[test]
+fn cpp_cinematics_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_cinematics(
+            &mut host,
+            &mut world,
+            &format!("{target}.CppCinematographer"),
+        );
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the UI designer from C++ gameplay code, C++20 and C++23: a layout read from the
+/// assets and reloaded, and the engine's own layouts and screens drawing what the C++ SDK's
+/// `Ui` and `Screens` draw. The Rust half is `ui_designer_from_gameplay_code`.
+#[test]
+fn cpp_ui_designer_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_ui_designer(
+            &mut host,
+            &mut world,
+            &format!("{target}.CppDesigner"),
+            target,
+        );
+        host.unload_all(&mut world);
     }
 }

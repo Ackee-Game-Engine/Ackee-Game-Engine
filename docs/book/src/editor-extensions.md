@@ -70,6 +70,24 @@ ackee_editor_api::editor_extension! {
 - `property` reads a component property as the scene writes it, such as `2.5`, `true`,
   `"text"` or `[1, 0, 0]`. `set_property` writes one from the same notation as one undo step,
   so an extension's edits undo with the editor's.
+- `run_action` runs one of the pipeline's actions with the MCP tool's JSON arguments and gives
+  its JSON answer: `batch.rename`, `batch.resize` and `batch.reimport` (Phase 84c's batch
+  actions, each with a dry run), `vcs.status` and `vcs.checkout`, and `history.begin_group` and
+  `history.end_group`, which make every edit between them one undo step:
+
+  ```rust
+  use ackee_editor_api::serde_json::json;
+  host.run_action("history.begin_group", &json!({}))?;
+  host.set_property(entity, "tools.Spawner", "count", "10");
+  host.set_property(entity, "tools.Spawner", "radius", "6");
+  host.run_action("history.end_group", &json!({ "label": "Grow spawner" }))?;
+  let plan = host.run_action("batch.rename", &json!({ "folder": "props", "find": "Crate", "replace": "Box", "dry_run": true }))?;
+  ```
+
+  Paths are relative to the asset root. An action the editor does not know, or arguments it
+  refuses, answer `Err` with the reason (`{"error": ...}` on the wire), and so does an editor
+  older than the call: the table grew at its end at the same version, and an extension that uses
+  `run_action` still loads in an older editor.
 
 ## Writing one in C++
 
@@ -93,6 +111,9 @@ static const AckeeEditorPanel panels[] = {
 ACKEE_EDITOR_EXTENSION("level_tools", panels, ackee::editor::none_inspectors,
                        ackee::editor::none_gizmos, ackee::editor::none_menu_items)
 ```
+
+`host.run_action("history.begin_group", "{}")` is the C++ form; it returns the JSON answer as a
+`std::string`.
 
 CMake builds it with the SDK's `ackee_add_editor_extension(name SOURCES ...)`.
 `samples/level_tools_extension_cpp` is the C++ twin of the Rust sample, and the editor's tests

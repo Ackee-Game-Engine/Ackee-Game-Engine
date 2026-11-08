@@ -4,6 +4,10 @@
 //!
 //! Everything is on the fixed step and the same on every machine. On an engine older than 1.36
 //! every call answers `None`, nothing or `false`.
+//!
+//! ABI 1.51 adds deep snow and mud at a point ([`Context::deep_snow_resistance`],
+//! [`Context::deep_snow_at`], [`Context::mud_at`], Phase 53f) and the weather an entity feels
+//! through the volumes its tags match ([`Context::weather_for`], Phase 54a).
 
 use ackee_script_api::*;
 
@@ -60,6 +64,33 @@ pub struct WeatherSample {
     pub lightning_rate: f32,
     /// How far one can see, metres (infinite in clear air).
     pub visibility: f32,
+}
+
+impl WeatherSample {
+    fn from_abi(out: &AckeeWeatherSample) -> Self {
+        Self {
+            cloud_cover: out.cloud_cover,
+            cloud_type: out.cloud_type,
+            precipitation: out.precipitation,
+            kind: PrecipitationKind::from_abi(out.kind),
+            temperature: out.temperature,
+            humidity: out.humidity,
+            wind_direction: out.wind_direction,
+            wind_speed: out.wind_speed,
+            fog_density: out.fog_density,
+            lightning_rate: out.lightning_rate,
+            visibility: out.visibility,
+        }
+    }
+}
+
+/// A point as the ABI carries it.
+fn abi_vec3(v: Vec3) -> AckeeVec3 {
+    AckeeVec3 {
+        x: v.x,
+        y: v.y,
+        z: v.z,
+    }
 }
 
 /// How a storm cell is made: see the book's Weather v2 page.
@@ -155,19 +186,50 @@ impl Context<'_> {
                 &mut out,
             )
         };
-        found.then(|| WeatherSample {
-            cloud_cover: out.cloud_cover,
-            cloud_type: out.cloud_type,
-            precipitation: out.precipitation,
-            kind: PrecipitationKind::from_abi(out.kind),
-            temperature: out.temperature,
-            humidity: out.humidity,
-            wind_direction: out.wind_direction,
-            wind_speed: out.wind_speed,
-            fog_density: out.fog_density,
-            lightning_rate: out.lightning_rate,
-            visibility: out.visibility,
-        })
+        found.then(|| WeatherSample::from_abi(&out))
+    }
+
+    /// Whether the host has the ABI 1.51 surface calls and [`Context::weather_for`].
+    pub fn has_weather_surfaces(&self) -> bool {
+        self.api().abi_minor >= ACKEE_WEATHER_SURFACES_MINOR
+    }
+
+    /// How hard the deep snow at a world point holds back something wading through it, 0 to 1
+    /// (Phase 53f): what a game scales a character's or a vehicle's speed by, since the engine
+    /// slows nothing on its own. 0 without deep snow, and on an older host.
+    pub fn deep_snow_resistance(&self, at: Vec3) -> f32 {
+        if !self.has_weather_surfaces() {
+            return 0.0;
+        }
+        host_call!(self, weather_deep_snow_resistance, abi_vec3(at))
+    }
+
+    /// The deep snow's surface above the ground at a world point, metres: the plain snow cover
+    /// where there is no deep snow. 0 without the surface simulation, and on an older host.
+    pub fn deep_snow_at(&self, at: Vec3) -> f32 {
+        if !self.has_weather_surfaces() {
+            return 0.0;
+        }
+        host_call!(self, weather_deep_snow_depth, abi_vec3(at))
+    }
+
+    /// The mud's rut at a world point, 0 (none) to 1. 0 without mud, and on an older host.
+    pub fn mud_at(&self, at: Vec3) -> f32 {
+        if !self.has_weather_surfaces() {
+            return 0.0;
+        }
+        host_call!(self, weather_mud, abi_vec3(at))
+    }
+
+    /// The weather an entity feels where it stands (Phase 54a): [`Context::weather_at`] its
+    /// place, through the volumes its gameplay tags match. `None` without weather, for an
+    /// entity that is not placed, and on an older host.
+    pub fn weather_for(&self, entity: crate::Entity) -> Option<WeatherSample> {
+        if !self.has_weather_surfaces() {
+            return None;
+        }
+        let mut out = AckeeWeatherSample::default();
+        host_call!(self, weather_for, entity.0, &mut out).then(|| WeatherSample::from_abi(&out))
     }
 
     /// Starts a storm cell centred over `at` (its Y is ignored). Its id; `None` without weather

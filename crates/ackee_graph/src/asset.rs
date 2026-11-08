@@ -334,6 +334,13 @@ pub enum VariableFlag {
     ReadOnly,
     /// Not shown in the inspector.
     Hidden,
+    /// With `replicated`: to every client but the owner, who gets it only when it first learns
+    /// of the entity (ABI 1.51, Phase 88c).
+    SkipOwner,
+    /// With `replicated`: to the owner alone.
+    OwnerOnly,
+    /// With `replicated`: only when a client first learns of the entity.
+    InitialOnly,
 }
 
 impl VariableFlag {
@@ -344,6 +351,9 @@ impl VariableFlag {
             Self::Transient => FieldFlags::TRANSIENT,
             Self::ReadOnly => FieldFlags::EDIT_READ_ONLY,
             Self::Hidden => FieldFlags::HIDDEN,
+            Self::SkipOwner => FieldFlags::REP_SKIP_OWNER,
+            Self::OwnerOnly => FieldFlags::REP_OWNER_ONLY,
+            Self::InitialOnly => FieldFlags::REP_INITIAL_ONLY,
         }
     }
 }

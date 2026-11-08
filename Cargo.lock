@@ -356,6 +356,7 @@ name = "ackee_editor_api"
 version = "0.1.0"
 dependencies = [
  "cbindgen",
+ "serde_json",
 ]
 
 [[package]]
@@ -549,6 +550,7 @@ dependencies = [
 name = "ackee_material"
 version = "0.1.0"
 dependencies = [
+ "ackee_ecs",
  "ackee_graph",
  "ackee_scene",
  "bytemuck",
@@ -659,6 +661,7 @@ version = "0.1.0"
 dependencies = [
  "ackee_core",
  "ackee_vfs",
+ "arboard",
  "gilrs",
  "ron",
  "serde",
@@ -5383,6 +5386,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_49"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_50"
 version = "0.1.0"
 
 [[package]]

@@ -27,7 +27,8 @@ impl Color {
         Self { r, g, b, a }
     }
 
-    pub(crate) fn raw(self) -> AckeeColor {
+    /// The colour as the ABI carries it.
+    pub fn raw(self) -> AckeeColor {
         AckeeColor {
             r: self.r,
             g: self.g,
@@ -56,7 +57,8 @@ impl Rect {
         }
     }
 
-    pub(crate) fn raw(self) -> AckeeRect {
+    /// The rectangle as the ABI carries it.
+    pub fn raw(self) -> AckeeRect {
         AckeeRect {
             x: self.x,
             y: self.y,
@@ -80,6 +82,13 @@ pub enum Align {
     Left,
     Center,
     Right,
+}
+
+impl Align {
+    /// The alignment as the ABI numbers it (`ACKEE_ALIGN_*`).
+    pub fn raw(self) -> u32 {
+        crate::text::align_raw(self)
+    }
 }
 
 /// Width of a line of UI text in UI units (the UI font is monospace).
@@ -278,10 +287,17 @@ impl Context<'_> {
 }
 
 fn mouse_raw(button: MouseButton) -> u32 {
-    match button {
-        MouseButton::Left => ACKEE_MOUSE_LEFT,
-        MouseButton::Right => ACKEE_MOUSE_RIGHT,
-        MouseButton::Middle => ACKEE_MOUSE_MIDDLE,
+    button.raw()
+}
+
+impl MouseButton {
+    /// The button as the ABI numbers it (`ACKEE_MOUSE_*`).
+    pub fn raw(self) -> u32 {
+        match self {
+            MouseButton::Left => ACKEE_MOUSE_LEFT,
+            MouseButton::Right => ACKEE_MOUSE_RIGHT,
+            MouseButton::Middle => ACKEE_MOUSE_MIDDLE,
+        }
     }
 }
 

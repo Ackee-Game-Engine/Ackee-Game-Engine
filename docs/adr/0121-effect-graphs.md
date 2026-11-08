@@ -130,7 +130,8 @@ event bursts from. Each frame, `ackee_engine::effects::drain_channels`:
 3. bursts each event taken along its normal (`ParticleEmitter::emit_from`).
 
 A thousand impacts a second stay inside the budget (tested). Gameplay writes to a channel through
-`ackee_engine::effects::write_channel`. The script call is ABI 1.51's (see the needs file).
+`ackee_engine::effects::write_channel`. The script call is ABI 1.51's (see the needs file):
+`fx_channel_write` and `fx_channel_stats` since 2026-11-07 ([ADR 0125](0125-abi-1-51.md)).
 
 ### Light from effects goes through the clustered lights
 A render-stack `Light` module becomes a `ParticleLights` component. When the renderer extracts a

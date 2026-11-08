@@ -224,6 +224,47 @@ using ackee::Impostor;
 using ackee::InputBinding;
 using ackee::Wheel;
 
+// A 2D skeleton's events, the streaming grid's cells, a data channel's counts, the IME's
+// composition, styled text, leaderboard rows and lobby search, console variables, game rules,
+// a sound's shape, a curve's rolloff and a frame on a spline (ABI 1.51).
+using ackee::AbilityActivation;
+using ackee::AbilityBlocked;
+using ackee::AbilityCue;
+using ackee::CameraBlend;
+using ackee::CameraModifier;
+using ackee::CameraShake;
+using ackee::ChannelStats;
+using ackee::Composition;
+using ackee::CvarDef;
+using ackee::CvarKind;
+using ackee::GridCell;
+using ackee::LeaderboardEntry;
+using ackee::LobbyComparison;
+using ackee::LobbyDistance;
+using ackee::LobbyFilter;
+using ackee::LobbyListing;
+using ackee::LobbyQuery;
+using ackee::MatchPhase;
+using ackee::MatchPlayer;
+using ackee::PersistValue;
+using ackee::Record;
+using ackee::RecordField;
+using ackee::RecordValue;
+using ackee::ReplayState;
+using ackee::rolloff_curve;
+using ackee::ScoreRange;
+using ackee::Skeleton2dEvent;
+using ackee::Skeleton2dEventKind;
+using ackee::SoundShape;
+using ackee::SplineFrame;
+using ackee::TextStyle;
+using ackee::MatchState;
+using ackee::CellXZ;
+using ackee::ProceduralCell;
+using ackee::FieldOverride;
+using ackee::CineControl;
+using ackee::LayoutHandle;
+
 // Reflection v2.
 using ackee::Array;
 using ackee::AssetPath;

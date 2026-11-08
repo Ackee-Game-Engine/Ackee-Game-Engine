@@ -626,3 +626,54 @@ fn an_array_of_strings_decodes_each_alone() {
         assert!(Texts::new(ptr::null(), 2).is_empty());
     }
 }
+
+// ----- The host's own memory (ABI 1.51) -----------------------------------------------------
+
+/// The safe constructors graph nodes use to call an engine function as a module would: the same
+/// writes, the same truncation, the same counts, into the host's own memory.
+#[test]
+fn outs_over_the_hosts_own_memory_write_as_a_modules_do() {
+    let mut value = 0u32;
+    Out::to(&mut value).write(7);
+    assert_eq!(value, 7);
+    assert!(OptOut::to(Some(&mut value)).set(9));
+    assert_eq!(value, 9);
+    assert!(!OptOut::<u32>::to(None).set(1));
+    let inout = InOut::to(&mut value);
+    inout.set(inout.get() + 1);
+    assert_eq!(value, 10);
+
+    let mut buffer = [0u8; 4];
+    assert_eq!(TextOut::to(&mut buffer).put("ackee"), 5, "the whole length");
+    assert_eq!(&buffer, b"acke", "as much as fits");
+    assert_eq!(TextOut::none().put("ackee"), 5);
+    assert!(!TextOut::none().is_some());
+    assert_eq!(TextOut::to(&mut []).capacity(), 0);
+
+    let mut values = [0u32; 2];
+    let out = SliceOut::to(&mut values);
+    assert_eq!(out.fill([1, 2, 3]), 2);
+    assert!(!out.set(2, 4));
+    assert_eq!(values, [1, 2]);
+    assert!(SliceOut::<u32>::none().is_empty());
+}
+
+#[test]
+fn a_sized_out_over_the_hosts_own_struct_writes_all_of_it() {
+    let mut shape = ShapeV2 {
+        struct_size: size_of::<ShapeV2>() as u32,
+        ..ShapeV2::default()
+    };
+    let out = SizedOut::to(&mut shape);
+    assert_eq!(out.caller_size(), size_of::<ShapeV2>());
+    out.write(ShapeV2 {
+        struct_size: 0,
+        radius: 2.0,
+        height: 3.0,
+    });
+    assert_eq!(
+        (shape.struct_size, shape.radius, shape.height),
+        (size_of::<ShapeV2>() as u32, 2.0, 3.0),
+        "everything but the size"
+    );
+}

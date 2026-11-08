@@ -1749,23 +1749,33 @@ impl ackee_script_host::WeatherApi for EngineWeather {
         world: &World,
         at: [f32; 3],
     ) -> Option<ackee_script_host::WeatherSampleValues> {
-        let sample = crate::weather_map::weather_at(world, Vec3::from_array(at))?;
-        let v = sample.values();
-        Some(ackee_script_host::WeatherSampleValues {
-            values: [
-                v[0],
-                v[1],
-                v[2],
-                v[3],
-                v[4],
-                v[5],
-                v[6],
-                v[7],
-                v[8],
-                sample.visibility(),
-            ],
-            kind: u32::from(sample.falling().index()),
-        })
+        crate::weather_map::weather_at(world, Vec3::from_array(at)).map(|s| sample_values(&s))
+    }
+
+    fn deep_snow_resistance(&self, world: &World, at: [f32; 3]) -> f32 {
+        world
+            .resource::<crate::surface::SurfaceGrid>()
+            .map_or(0.0, |grid| grid.deep_snow_resistance_at(at[0], at[2]))
+    }
+
+    fn deep_snow_depth(&self, world: &World, at: [f32; 3]) -> f32 {
+        world
+            .resource::<crate::surface::SurfaceGrid>()
+            .map_or(0.0, |grid| grid.deep_snow_at(at[0], at[2]))
+    }
+
+    fn mud(&self, world: &World, at: [f32; 3]) -> f32 {
+        world
+            .resource::<crate::surface::SurfaceGrid>()
+            .map_or(0.0, |grid| grid.mud_at(at[0], at[2]))
+    }
+
+    fn weather_for(
+        &self,
+        world: &World,
+        entity: ackee_ecs::Entity,
+    ) -> Option<ackee_script_host::WeatherSampleValues> {
+        crate::weather_map::weather_for(world, entity).map(|s| sample_values(&s))
     }
 
     fn storm_spawn(
@@ -1988,6 +1998,28 @@ pub fn insert_weather(world: &mut World, desc: &WeatherDesc, seed: u32, asset_ro
         && let Err(error) = crate::weather_map::start_forecast(world, asset_root, path)
     {
         ackee_core::log::error!(%error, "cannot load the scene's forecast");
+    }
+}
+
+/// A sample of the weather over the world as the ABI's bridge carries it.
+fn sample_values(
+    sample: &crate::weather_map::WeatherSample,
+) -> ackee_script_host::WeatherSampleValues {
+    let v = sample.values();
+    ackee_script_host::WeatherSampleValues {
+        values: [
+            v[0],
+            v[1],
+            v[2],
+            v[3],
+            v[4],
+            v[5],
+            v[6],
+            v[7],
+            v[8],
+            sample.visibility(),
+        ],
+        kind: u32::from(sample.falling().index()),
     }
 }
 

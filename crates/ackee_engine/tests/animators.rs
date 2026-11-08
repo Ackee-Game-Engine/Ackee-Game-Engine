@@ -412,6 +412,73 @@ fn a_linked_layer_swaps_a_clip_and_a_pose_drives_its_corrective_shape() {
     );
 }
 
+#[test]
+fn the_script_bridge_reads_curves_and_open_notify_states_and_links_layers() {
+    use ackee_script_host::CharacterApi;
+    let bridge = ackee_engine::character_api::EngineCharacters;
+    let dir = assets("bridge", HERO, MACHINE);
+    let mut world = world_with(&dir);
+    let hero = support::named(&world, "Hero");
+    let nobody = world.spawn_bundle((Transform::default(),));
+    update_animation_graphs(&mut world);
+    // Ready carries no curve and no window.
+    assert_eq!(bridge.animation_curve(&world, hero, "Glow"), None);
+    assert!(!bridge.animation_notify_active(&world, hero, "Trail"));
+
+    attack(&mut world, hero, true);
+    let mut trail_ticks = Vec::new();
+    let mut hit_ticks = Vec::new();
+    for tick in 1..=60 {
+        update_animation_graphs(&mut world);
+        if bridge.animation_notify_active(&world, hero, "Trail") {
+            trail_ticks.push(tick);
+        }
+        if bridge.animation_notify_active(&world, hero, "Hit") {
+            hit_ticks.push(tick);
+        }
+        // Open exactly while the engine's own events say so.
+        let events = animation_events(&world, hero);
+        let said = events
+            .iter()
+            .any(|e| e.name == "Trail:begin" || e.name == "Trail:tick")
+            && !events.iter().any(|e| e.name == "Trail:end");
+        assert_eq!(
+            bridge.animation_notify_active(&world, hero, "Trail"),
+            said,
+            "tick {tick}"
+        );
+    }
+    // The trail from 0.1 s to 0.9 s, the hit from 0.2 s to 0.45 s of the swing.
+    assert!(
+        trail_ticks.len() > 40 && trail_ticks.len() < 52,
+        "{trail_ticks:?}"
+    );
+    assert!(
+        hit_ticks.len() > 12 && hit_ticks.len() < 18,
+        "{hit_ticks:?}"
+    );
+    assert!(hit_ticks.iter().all(|t| trail_ticks.contains(t)));
+    let glow = bridge
+        .animation_curve(&world, hero, "Glow")
+        .expect("the swing's glow");
+    let graph = world.get::<AnimationGraph>(hero).unwrap();
+    assert_eq!(Some(glow), graph.curve("Glow"));
+    assert_eq!(bridge.animation_curve(&world, hero, "Nothing"), None);
+    assert_eq!(bridge.animation_curve(&world, nobody, "Glow"), None);
+    assert!(!bridge.animation_notify_active(&world, nobody, "Trail"));
+
+    // Layers: linked by name from the file, unlinked once.
+    assert!(bridge.link_animation_layer(&mut world, hero, "Guarded"));
+    assert!(!bridge.link_animation_layer(&mut world, hero, "NoSuchLayer"));
+    assert!(!bridge.link_animation_layer(&mut world, nobody, "Guarded"));
+    assert_eq!(
+        world.get::<AnimationGraph>(hero).unwrap().linked_layers(),
+        ["Guarded"]
+    );
+    assert!(bridge.unlink_animation_layer(&mut world, hero, "Guarded"));
+    assert!(!bridge.unlink_animation_layer(&mut world, hero, "Guarded"));
+}
+
 // ----- Retargeting by chains (80b) ---------------------------------------------------
 
 /// A pelvis, a spine forward, two legs and a tail, named `names`.

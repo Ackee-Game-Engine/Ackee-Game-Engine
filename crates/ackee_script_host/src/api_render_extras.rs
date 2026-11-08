@@ -255,3 +255,94 @@ pub(crate) fn particle_state_hash(
     })
     .map_or(0, |(_, hash)| hash)
 }
+
+// ----- ABI 1.51 (Phase 74c): material parameters on one entity --------------------------------
+
+fn status(ok: bool) -> AckeeStatus {
+    if ok { ACKEE_OK } else { ACKEE_ERROR }
+}
+
+pub(crate) fn material_entity_parameter_set(
+    state: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    name: &str,
+    value: [f32; 4],
+) -> AckeeStatus {
+    let entity = from_abi_entity(entity);
+    status(with_extras(state, world, false, |api, world| {
+        api.set_material_parameter(world, entity, name, value)
+    }))
+}
+
+pub(crate) fn material_entity_parameter_get(
+    state: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+    name: &str,
+    value: ackee_abi_core::Out<'_, [f32; 4]>,
+) -> AckeeStatus {
+    let entity = from_abi_entity(entity);
+    match with_extras(state, world, None, |api, world| {
+        api.material_parameter(world, entity, name)
+    }) {
+        Some(found) => {
+            value.write(found);
+            ACKEE_OK
+        }
+        None => ACKEE_ERROR,
+    }
+}
+
+pub(crate) fn material_entity_parameters_clear(
+    state: &mut HostState,
+    world: &mut World,
+    entity: AckeeEntity,
+) -> AckeeStatus {
+    let entity = from_abi_entity(entity);
+    status(with_extras(state, world, false, |api, world| {
+        api.clear_material_parameters(world, entity)
+    }))
+}
+
+// ----- ABI 1.51 (Phases 76d and 76f): effects' data channels ---------------------------------
+
+pub(crate) fn fx_channel_write(
+    state: &mut HostState,
+    world: &mut World,
+    channel: &str,
+    event: AckeeChannelEvent,
+) -> bool {
+    let (p, n) = (event.position, event.normal);
+    if ![p.x, p.y, p.z, n.x, n.y, n.z, event.strength]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return false;
+    }
+    let event = crate::ChannelEventValues {
+        position: [p.x, p.y, p.z],
+        normal: [n.x, n.y, n.z],
+        strength: event.strength.clamp(0.0, 1.0),
+    };
+    with_extras(state, world, false, |api, world| {
+        api.fx_channel_write(world, channel, event)
+    })
+}
+
+pub(crate) fn fx_channel_stats(
+    state: &mut HostState,
+    world: &mut World,
+    channel: &str,
+    out: OptOut<'_, [u64; 5]>,
+) -> bool {
+    match with_extras(state, world, None, |api, world| {
+        api.fx_channel_stats(world, channel)
+    }) {
+        Some(stats) => {
+            out.set(stats);
+            true
+        }
+        None => false,
+    }
+}

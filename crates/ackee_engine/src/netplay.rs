@@ -110,8 +110,9 @@ pub use security::{NetCredential, NetSecurity, issue_token, server_audience};
 pub use anti_cheat::{NetAntiCheat, anti_cheat, use_anti_cheat_client, use_anti_cheat_server};
 pub use lag::{LagStats, raycast_as_seen_by, view_tick_of};
 pub use replay::{
-    NetReplay, RecordSettings, ReplayState, recording, replay_seek, replay_state, start_recording,
-    start_replay, stop_recording, stop_replay,
+    NetReplay, RecordSettings, ReplayRequest, ReplayState, apply_replay_request, recording,
+    recording_to_save, replay_seek, replay_state, request_replay, request_stop_replay,
+    start_recording, start_replay, stop_recording, stop_replay,
 };
 
 fn drive_remotely(world: &mut World, entity: Entity) {
@@ -396,6 +397,11 @@ impl ServerSession {
         Some((buffer.hits, buffer.misses))
     }
 }
+
+/// Why the server refused this client the last time it tried (Phase 69c): a world resource from
+/// the refusal until the next connection starts, what ABI 1.51's `net_refusal` answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetRefusal(pub String);
 
 /// The client side of networked play: a world resource while connected.
 #[derive(Debug)]
@@ -800,6 +806,8 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
         .resource::<NetCredential>()
         .map(|credential| credential.0.clone())
         .unwrap_or_default();
+    // A new connection forgets why the last one was refused.
+    world.remove_resource::<NetRefusal>();
     // The tick effects predicted here are made at, which `net_input` moves on (Phase 54b).
     world.insert_resource(crate::gameplay::PredictionTick(0));
     world.insert_resource(ClientSession {
@@ -1183,6 +1191,10 @@ fn server_receive(world: &mut World) {
         return;
     };
     let delta = frame_delta(world);
+    // Clients joining this frame are told whether this host allows cheats (ABI 1.51).
+    session
+        .session
+        .set_allow_cheats(ackee_core::cvar::flag("net.allow_cheats"));
     session.session.update(delta);
     for limiter in session.rpc_limiters.values_mut() {
         limiter.advance(delta.as_secs_f32());
@@ -1928,6 +1940,8 @@ fn client_receive(world: &mut World) {
             }
             SessionEvent::Refused { refusal, .. } => {
                 ackee_core::log::warn!(%refusal, "the server refused us");
+                // For gameplay to tell the player why (ABI 1.51's `net_refusal`).
+                world.insert_resource(NetRefusal(refusal.to_string()));
             }
             SessionEvent::Rejoined { old, new } => {
                 ackee_core::log::info!(%old, %new, "back in our seat");

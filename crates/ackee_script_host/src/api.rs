@@ -60,6 +60,10 @@ pub(crate) struct HostState {
     /// Where `ui_*` draws go (ABI 1.40): the calling entity and the world canvas it chose;
     /// the screen for any other caller.
     pub(crate) ui_target: Option<(Entity, Entity)>,
+    /// The ABI minor the running callback's module was built against
+    /// (`AckeeModuleDesc::abi_minor`); the host's own for graphs and the engine's own calls.
+    /// A call whose answers changed keeps the old ones for an older module.
+    pub(crate) caller_minor: u32,
 }
 
 impl HostState {
@@ -78,6 +82,7 @@ impl HostState {
             refused: Vec::new(),
             current_type: None,
             ui_target: None,
+            caller_minor: ACKEE_API_VERSION_MINOR,
         }
     }
 
@@ -103,7 +108,8 @@ impl HostState {
         }
     }
 
-    /// Runs a module callback on `object` with a context for `entity`.
+    /// Runs a module callback on `object` with a context for `entity`, as the host's own (a
+    /// graph's, or an object whose module is not known here).
     pub(crate) fn call_object(
         &mut self,
         world: &mut World,
@@ -111,6 +117,19 @@ impl HostState {
         object: *mut u8,
         callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
     ) -> AckeeStatus {
+        self.call_object_for(world, entity, object, ACKEE_API_VERSION_MINOR, callback)
+    }
+
+    /// [`HostState::call_object`] for an object of a module built against ABI minor `minor`.
+    pub(crate) fn call_object_for(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        object: *mut u8,
+        minor: u32,
+        callback: impl FnOnce(*const AckeeContext) -> AckeeStatus,
+    ) -> AckeeStatus {
+        let outer_minor = std::mem::replace(&mut self.caller_minor, minor);
         let previous = std::mem::replace(&mut self.world, world);
         self.active_objects.push(object);
         self.active_entities.push(entity);
@@ -123,6 +142,7 @@ impl HostState {
         self.active_objects.pop();
         self.active_entities.pop();
         self.world = previous;
+        self.caller_minor = outer_minor;
         status
     }
 
@@ -407,7 +427,7 @@ pub(crate) fn from_abi_transform(t: &AckeeTransform) -> Transform {
 
 /// The ABI's code for a key (ABI 1.49's bindings): `ACKEE_KEY_UNKNOWN` for one it has none for.
 pub(crate) fn abi_key(key: KeyCode) -> u32 {
-    (ACKEE_KEY_A..=ACKEE_KEY_F1)
+    (ACKEE_KEY_A..=ACKEE_KEY_DELETE)
         .find(|&code| key_code(code) == Some(key))
         .unwrap_or(ACKEE_KEY_UNKNOWN)
 }
@@ -444,6 +464,10 @@ pub(crate) fn key_code(key: u32) -> Option<KeyCode> {
         ACKEE_KEY_EQUAL => Equal,
         ACKEE_KEY_PERIOD => Period,
         ACKEE_KEY_F1 => F1,
+        // ABI 1.51.
+        ACKEE_KEY_HOME => Home,
+        ACKEE_KEY_END => End,
+        ACKEE_KEY_DELETE => Delete,
         _ => return None,
     })
 }
@@ -463,7 +487,12 @@ mod tests {
         assert_eq!(key_code(ACKEE_KEY_EQUAL), Some(KeyCode::Equal));
         assert_eq!(key_code(ACKEE_KEY_PERIOD), Some(KeyCode::Period));
         assert_eq!(key_code(ACKEE_KEY_F1), Some(KeyCode::F1));
-        assert_eq!(key_code(ACKEE_KEY_F1 + 1), None);
+        assert_eq!(key_code(ACKEE_KEY_HOME), Some(KeyCode::Home));
+        assert_eq!(key_code(ACKEE_KEY_END), Some(KeyCode::End));
+        assert_eq!(key_code(ACKEE_KEY_DELETE), Some(KeyCode::Delete));
+        assert_eq!(key_code(ACKEE_KEY_DELETE + 1), None);
+        assert_eq!(abi_key(KeyCode::Delete), ACKEE_KEY_DELETE);
+        assert_eq!(abi_key(KeyCode::F2), ACKEE_KEY_UNKNOWN);
         assert_eq!(key_code(ACKEE_KEY_UNKNOWN), None);
         assert_eq!(key_code(999), None);
     }

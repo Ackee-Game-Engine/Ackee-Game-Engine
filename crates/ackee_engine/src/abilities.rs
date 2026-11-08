@@ -18,7 +18,7 @@
 //! Behaviour trees reach abilities without a script call: a tree's `ability("...")` task
 //! activates one and runs until it ends (`ackee_engine::behaviour`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use ackee_ecs::{Entity, World};
 pub use ackee_gameplay::abilities::{
@@ -32,9 +32,15 @@ pub use ackee_scene::gameplay::{
 /// How many cues [`AbilityCues`] keeps.
 pub const KEPT_CUES: usize = 256;
 
-/// The cues played lately, oldest first: which entity, and the cue.
+/// The cues played lately, oldest first: which entity, and the cue; and how many were ever
+/// kept (the newest's number, plus one), which numbers them for gameplay's [`next_cue`].
 #[derive(Debug, Clone, Default)]
-pub struct AbilityCues(pub VecDeque<(Entity, CueEvent)>);
+pub struct AbilityCues(pub VecDeque<(Entity, CueEvent)>, pub u64);
+
+/// Where gameplay has read each entity's cues up to ([`next_cue`]), by the entity's bits: the
+/// number of the next.
+#[derive(Debug, Clone, Default)]
+pub struct CueCursors(pub BTreeMap<u64, u64>);
 
 /// The activations that ended lately, oldest first.
 #[derive(Debug, Clone, Default)]
@@ -85,6 +91,7 @@ pub fn play_cues(world: &mut World) {
                 log.0.pop_front();
             }
             log.0.push_back((entity, cue));
+            log.1 += 1;
         }
         if !ended.is_empty() {
             if world.resource::<EndedAbilities>().is_none() {
@@ -115,6 +122,34 @@ pub fn cues_of(world: &World, entity: Entity) -> Vec<CueEvent> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The oldest cue an entity played that gameplay has not read (ABI 1.51's
+/// `ability_cue_next`), marked read when `take`. Each entity is read from its own place in the
+/// shared log of the last [`KEPT_CUES`]; a cue that left the log unread is not seen.
+pub fn next_cue(world: &mut World, entity: Entity, take: bool) -> Option<CueEvent> {
+    let log = world.resource::<AbilityCues>()?;
+    let from = world
+        .resource::<CueCursors>()
+        .and_then(|c| c.0.get(&entity.to_bits()).copied())
+        .unwrap_or(0);
+    let first = log.1 - log.0.len() as u64;
+    let (number, cue) = log
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, (e, cue))| (first + i as u64, e, cue))
+        .find(|(number, e, _)| *number >= from && **e == entity)
+        .map(|(number, _, cue)| (number, cue.clone()))?;
+    if take {
+        if world.resource::<CueCursors>().is_none() {
+            world.insert_resource(CueCursors::default());
+        }
+        if let Some(cursors) = world.resource_mut::<CueCursors>() {
+            cursors.0.insert(entity.to_bits(), number + 1);
+        }
+    }
+    Some(cue)
 }
 
 /// The activations of an entity that ended lately, oldest first.

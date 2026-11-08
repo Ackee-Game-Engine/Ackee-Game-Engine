@@ -74,6 +74,16 @@ machine, so a server and its clients make the same meadow without sending it. Th
 runtime volume is level, at the volume's height. A system of your own can say which cells a volume
 holds by giving it a `ProceduralCellRequests` component.
 
+Gameplay asks a volume the same (ABI 1.51): `ctx.procedural_cells(volume)` lists the cells it
+holds with each one's hash, `ctx.request_procedural_cells(volume, &[(0, 0), (1, 0)])` makes it
+hold those cells from the next update instead of following the sources, and
+`ctx.follow_streaming_sources(volume)` hands it back to them. `ctx.procedural_near(volume,
+point, radius)` lists the instances near a point, nearest first; `ctx.procedural_key(entity)`
+gives an instance's key, and `ctx.procedural_remove(volume, key)` removes it for good: an edit
+kept on the volume, so the cell made again leaves it out. C++ has the same names
+(`request_procedural_cells` takes `CellXZ`s), graphs the nodes under World|Procedural. A removal
+is not replicated: on a networked game every peer makes the same call.
+
 ## From the command line and MCP
 
 ```text

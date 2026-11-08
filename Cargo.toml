@@ -123,6 +123,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_47",
     "crates/ackee_script_host/test_modules/probe_abi_1_48",
     "crates/ackee_script_host/test_modules/probe_abi_1_49",
+    "crates/ackee_script_host/test_modules/probe_abi_1_50",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -137,6 +138,7 @@ license = "LicenseRef-Ackee-Engine-License-1.0"
 authors = ["Ackee Engine contributors"]
 
 [workspace.dependencies]
+arboard = { version = "3.6.1", default-features = false }
 ackee_core = { path = "crates/ackee_core" }
 ackee_voice = { path = "crates/ackee_voice" }
 ackee_destruction = { path = "crates/ackee_destruction" }

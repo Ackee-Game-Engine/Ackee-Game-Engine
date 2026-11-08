@@ -95,7 +95,7 @@ impl DataChannel {
         }
     }
 
-    /// Writes an event (gameplay's call; ABI 1.51's `fx_channel_write` once it lands).
+    /// Writes an event (gameplay's call, ABI 1.51's `fx_channel_write`).
     pub fn write(&mut self, event: ChannelEvent) {
         self.stats.written += 1;
         self.pending.push(event);

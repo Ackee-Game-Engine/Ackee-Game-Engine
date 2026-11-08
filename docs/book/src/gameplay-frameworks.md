@@ -338,9 +338,27 @@ announcement of the same activation play once.
 
 A behaviour tree runs an ability as a task: `task(ability("abilities/dash.ability.ron"))`.
 
-Until ABI 1.51, abilities are reached from C++, Rust and component graphs through behaviour
-trees and the engine (`ackee_engine::abilities`); the calls are listed in [ADR
-0107](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0107-game-rules.md).
+From gameplay (ABI 1.51, `has_game_rules()`), an ability is named by its file:
+
+```rust
+const DASH: &str = "abilities/dash.ability.ron";
+ctx.grant_ability(me, DASH);
+match ctx.activate_ability(me, DASH, !ctx.net_is_server()) {
+    Ok(_activation) => {}
+    Err(ackee::AbilityBlocked::OnCooldown) => { /* grey the button */ }
+    Err(_) => {}
+}
+while let Some(cue) = ctx.next_ability_cue(me) {
+    // cue.ability, cue.cue ("Cue.Dash.Trail"), cue.predicted
+}
+```
+
+C++ has the same names; `activate_ability` returns an `AbilityActivation` (`id`, `blocked`).
+`cancel_ability`, `ability_active`, `revoke_ability`, `send_ability_event` (for a `WaitEvent`
+task) and `finish_ability_task` (an `External` task, succeeded or not) do the rest. A predicted
+activation (the third argument) is the engine's own prediction, settled as above. Each entity
+reads the cue log from its own place, once, oldest first. Graphs have the same under
+Gameplay|Abilities, **Take Ability Cue** among them.
 
 ## Gameplay cameras
 
@@ -371,6 +389,12 @@ noise, faded out at the end) and **modifiers** (a field-of-view kick and an offs
 and out) laid over it. Nothing reads a clock or a random number, so a replay moves the camera the
 same, bit for bit.
 
+From gameplay (ABI 1.51): `ctx.set_view_target(camera, rig, 0.5, CameraBlend::EaseInOut)`,
+`ctx.shake_camera(&CameraShake { duration: 0.4, ..Default::default() }, 1.0)`, `ctx.add_camera_modifier(&modifier)`
+(its id, for `remove_camera_modifier`) and `ctx.turn_camera_rig(rig, yaw, pitch)`, the same in
+C++ and under Camera in graphs. The first view target starts the director; a shake or modifier
+before it answers false.
+
 ## Game rules and players
 
 A scene's environment names a match (`rules: Some("arena.rules.ron")`, Phase 87d):
@@ -392,6 +416,15 @@ a player possesses when the scene comes in.
 scene's entities and globals, not these, and the new scene's pawn sections give the players their
 pawns again. This is the engine's own state, reached by name; Phase 26's module resources will
 let a game keep typed state of its own.
+
+From gameplay (ABI 1.51): `ctx.join_match(name)` (the player's id), `ctx.match_player(id)` (its
+name, team, score, kills, deaths, whether it is alive and when it respawns), `ctx.add_score(id,
+points)`, `ctx.player_killed(victim, Some(killer))`, `ctx.match_phase()` (`MatchPhase::Waiting`,
+`Warmup`, `Playing`, `Ended`), `ctx.possess(id, pawn)`, `ctx.pawn_of(id)`, and
+`ctx.persist("keys_found", &PersistValue::Int(2))`, `ctx.persisted(name)` and
+`ctx.forget_persisted(name)`. C++ has the same names (`PersistValue` a `std::variant`), graphs
+the nodes under Game|Rules. Starting a match and reading its events and winner are still the
+engine's.
 
 ## Typed saves
 
@@ -420,11 +453,27 @@ migrations from its version up to the code's, one version at a time; one written
 is refused. The record is copied as it is on the calling thread and written on a worker, byte for
 byte what an inline write writes, and once written it goes to the store's cloud storage like a
 scene save, and comes back on a machine that lacks it. A `*.schema.ron` (typed fields, defaults,
-and `Rename`, `Add`, `Remove` and `Scale` migration steps) describes a record as data, for the
-languages that will reach records through ABI 1.51.
+and `Rename`, `Add`, `Remove` and `Scale` migration steps) describes a record as data, which is
+how C++, Rust modules and graphs reach records (ABI 1.51):
+
+```rust
+use ackee::RecordValue;
+ctx.save_record("saves/progress.schema.ron", "slot1", &[
+    ("level", RecordValue::Int(3)),
+    ("name", RecordValue::Text("Ada".into())),
+]);
+if let Some(record) = ctx.load_record("saves/progress.schema.ron", "slot1") {
+    let level = record.get("level");
+}
+```
+
+C++ takes a span or an initializer list of `{name, value}`; graphs have **Save Record** and
+**Load Record** under Game|Saves, each value as text read by its field's type. A load waits for
+a write still on the worker, so it reads what was just saved; the fields come back in the
+schema's order, migrated.
 
 ## Graph nodes
 
 Every call is a graph node: `Gameplay|Tags`, `Gameplay|Attributes`, `Gameplay|Effects`,
-`Gameplay|Tables`, `Gameplay|Smart Objects` and `Input|Contexts`. Phase 87's abilities,
-cameras, rules and records get theirs with ABI 1.51.
+`Gameplay|Tables`, `Gameplay|Smart Objects` and `Input|Contexts`. Phase 87's are
+`Gameplay|Abilities`, `Camera`, `Game|Rules`, `Game|Saves` and `Behaviour|States` (ABI 1.51).

@@ -63,15 +63,17 @@ pub(crate) fn asset_types(function: &str) -> &'static [(&'static str, AssetType)
     use AssetType::*;
     let function = function.split('#').next().unwrap_or(function);
     match function {
-        "play_sound" | "sound_play_at" | "music_play" | "music_stinger" => &[("path", Sound)],
+        "play_sound" | "sound_play_at" | "music_play" | "music_stinger" | "play_on_beat" => {
+            &[("path", Sound)]
+        }
         "sound_play_loop" => &[("sound", Sound)],
         "sound_container_play" | "sound_container_play_at" => &[("path", SoundContainer)],
-        "spawn_prefab" => &[("path", Prefab)],
+        "spawn_prefab" | "spawn_prefab_with" => &[("path", Prefab)],
         "net_spawn" => &[("prefab", Prefab)],
         "load_scene" | "add_scene" | "change_scene" => &[("path", Scene)],
         "ui_image" | "ui_nine_slice" | "ui_quad" => &[("path", Texture)],
         "ui_font" => &[("path", Font)],
-        "play_sequence" | "start_sequence" => &[("path", Sequence)],
+        "play_sequence" | "start_sequence" | "play_shot" | "start_shot" => &[("path", Sequence)],
         "play_property_clip" => &[("path", PropertyClip)],
         "play_animation_graph" => &[("path", AnimationGraph)],
         "play_synth" | "play_synth_at" => &[("path", SynthGraph)],
@@ -352,7 +354,14 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("consent_get", CONSENT),
     ("consent_set", CONSENT),
     ("crash_reports_pending", CONSENT),
+    ("asset_read_text", ASSET_TEXT),
+    ("asset_generation", ASSET_TEXT),
 ];
+
+/// Why the ABI 1.51 text-asset calls have no node.
+const ASSET_TEXT: &str = "a graph reads a layout from the assets with `open_layout`, which also \
+     reloads it when its file changes; a graph has no layout code of its own to give a file's \
+     text or its generation to";
 
 /// The calls of the scripting ABI, in the order of the host's table (its version fields
 /// left out).
@@ -592,6 +601,7 @@ pub(crate) fn natives() -> &'static [Native] {
         ];
         natives.extend(crate::natives_context::natives());
         natives.extend(crate::natives_api::natives());
+        natives.extend(crate::natives_abi151::natives());
         natives
     })
 }

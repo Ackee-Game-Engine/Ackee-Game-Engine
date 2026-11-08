@@ -106,4 +106,7 @@ programs), which is also how a test puts a fake in its place.
   const char* action, const char* args_json, char* out, uint32_t out_len)` appended to
   `AckeeEditorApi` (its `size` grows, the version stays 1), running `batch.rename`,
   `batch.resize`, `batch.reimport`, `vcs.status` and `vcs.checkout` on the editor the
-  extension is loaded in and writing the JSON result.
+  extension is loaded in and writing the JSON result. *(2026-11-07: built as written, with
+  `history.begin_group` and `history.end_group` too, [ADR 0125](0125-abi-1-51.md); a buffer too small returns minus
+  the size needed and a call with a null action writes the last result again, so a retry never
+  runs an action twice. Utility panels through 47e's extensions call the batch actions.)*

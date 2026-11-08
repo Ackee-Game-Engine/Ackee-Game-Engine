@@ -112,8 +112,9 @@ too.
 
 The engine's `strings::set_locale(world, "ja")` switches a running game: the locale's table is
 loaded if it was not, every string from the next lookup on is in it, and the fonts by locale
-follow. A game's options menu calls it through the ABI call planned for the next ABI step
-(`locale_set`); the editor's **Show ▸ Language** does it for the game being played.
+follow. A game's options menu calls `ctx.set_locale("ja")` (C++ `set_locale`, the graph node
+**Set Locale** under Text|Strings; ABI 1.51), which answers false for an empty or unknown locale;
+the editor's **Show ▸ Language** does it for the game being played.
 
 ## The pseudo-locale
 
@@ -215,6 +216,5 @@ the screen or asks the player to hold a button.
 
 - A text field's caret moves by Unicode scalar, not by grapheme cluster, and in logical order:
   in right-to-left text it moves the other way to what the eye expects.
-- Gameplay modules reach styled text, the system clipboard, Home, End and Delete, the IME's
-  composition and its candidate window, and switching language only through calls the next ABI
-  step adds; the engine side of each is built.
+- What a paste reads from the system clipboard is not in an input recording, so a replay of a
+  run that pasted from outside the game pastes what the machine holds then.

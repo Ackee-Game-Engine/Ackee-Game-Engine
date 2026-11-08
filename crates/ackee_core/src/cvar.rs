@@ -449,6 +449,41 @@ pub fn parse_assignment(text: &str) -> Result<(&str, &str), String> {
     }
 }
 
+/// `text`, kept for the rest of the run, once per distinct text: what a gameplay module's
+/// variable is defined with (ABI 1.51), since a [`Def`] holds `'static` text. A module
+/// registering the same definition again (reloaded) reuses what it was kept as.
+pub fn intern(text: &str) -> &'static str {
+    static KEPT: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut kept = KEPT
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = kept.get(text) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    kept.insert(leaked);
+    leaked
+}
+
+/// A list of words kept as [`intern`] keeps text: a module's [`Kind::Choice`].
+pub fn intern_list(items: &[&str]) -> &'static [&'static str] {
+    type Lists = BTreeMap<Vec<String>, &'static [&'static str]>;
+    static KEPT: OnceLock<Mutex<Lists>> = OnceLock::new();
+    let key: Vec<String> = items.iter().map(|item| (*item).to_owned()).collect();
+    let mut kept = KEPT
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = kept.get(&key) {
+        return found;
+    }
+    let list: Vec<&'static str> = items.iter().map(|item| intern(item)).collect();
+    let leaked: &'static [&'static str] = Box::leak(list.into_boxed_slice());
+    kept.insert(key, leaked);
+    leaked
+}
+
 impl Registry {
     /// An empty registry.
     pub fn new() -> Self {

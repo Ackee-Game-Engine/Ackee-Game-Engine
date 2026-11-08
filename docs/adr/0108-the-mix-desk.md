@@ -148,6 +148,15 @@ the engine's side of each (`control_set`, `control_gate`, `play_quantized`, `set
 at once, and ABI 1.51 should give them `AudioRequest`s of their own, applied in order with the
 loops.
 
+*Built (2026-11-07, ABI 1.51, [ADR 0125](0125-abi-1-51.md)).* Gameplay calls `audio_control_set`,
+`audio_control_gate`, `audio_control_get`, `sound_play_quantized`, `sound_shape_set`,
+`audio_curve_find`, `audio_hrtf_set`, `audio_hrtf_get`, `audio_middleware_post`,
+`audio_middleware_stop` and `audio_middleware_parameter`. Each change is an `AudioRequest` of its
+own, applied by `audio::apply_requests` in the frame's order, and `mix_desk`'s functions now post
+the same requests rather than acting at once; `middleware_post` takes an `Option<Entity>`, and
+an entity named in a post or parameter is a middleware object placed every frame. Answers given
+at once come from the record and `MiddlewareIds`, never from the device or the middleware.
+
 ## Consequences
 
 - Every existing report is unchanged: the new lines appear only for a sound, bus or control that

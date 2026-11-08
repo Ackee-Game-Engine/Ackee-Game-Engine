@@ -156,6 +156,16 @@ fn a_udp_host_takes_only_tokens_unless_insecure() {
         },
     );
     assert_eq!(refused(&stranger), Some(Refusal::Unauthenticated));
+    // Gameplay hears why (ABI 1.51's `net_refusal`, through the engine's bridge).
+    {
+        use ackee_script_host::ConnectionApi;
+        let bridge = ackee_engine::connection_api::EngineConnection;
+        assert_eq!(
+            bridge.net_refusal(stranger.world()),
+            Some(Refusal::Unauthenticated.to_string())
+        );
+        assert_eq!(bridge.net_refusal(player.world()), None, "not refused");
+    }
     assert!(joined(&player), "{:?}", state(&player));
     assert_eq!(
         refused(&misdirected),
@@ -188,4 +198,95 @@ fn a_udp_host_takes_only_tokens_unless_insecure() {
     assert!(joined(&anyone), "{:?}", state(&anyone));
     stop(anyone.world_mut());
     stop(lan.world_mut());
+}
+
+/// ABI 1.51: the host's `net.allow_cheats` reaches its clients in the welcome. A client's console
+/// refuses a cheat command (here a gameplay module's) when the host does not allow cheats, and
+/// runs it, queuing its line for gameplay, when the host does; a host that changes its mind
+/// tells clients joining after.
+#[test]
+fn a_client_runs_cheats_only_when_the_host_allows_them() {
+    use ackee_core::console::Session;
+    use ackee_core::cvar::{self, Source};
+    use ackee_engine::dev_console::{self, DevConsole};
+    use ackee_engine::net::LoopbackHub;
+    use ackee_engine::netplay::{start_client, start_server};
+    use ackee_script_host::{ModuleCommand, ModuleConsole};
+
+    let hub = LoopbackHub::with_seed(85);
+    let mut server = game("cheats_server");
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    let mut strict = game("cheats_strict");
+    start_client(strict.world_mut(), hub.client()).unwrap();
+    for _ in 0..30 {
+        server.step().unwrap();
+        strict.step().unwrap();
+    }
+    assert!(joined(&strict));
+    // Whatever another test left, this one starts with cheats off.
+    cvar::reset("net.allow_cheats", Source::Console).unwrap();
+    assert!(!cvar::flag("net.allow_cheats"));
+    assert_eq!(
+        dev_console::session_of(server.world()),
+        Session::Host {
+            allow_cheats: false
+        }
+    );
+
+    cvar::set("net.allow_cheats", "true", Source::Console).unwrap();
+    let mut lenient = game("cheats_lenient");
+    start_client(lenient.world_mut(), hub.client()).unwrap();
+    for _ in 0..30 {
+        server.step().unwrap();
+        strict.step().unwrap();
+        lenient.step().unwrap();
+    }
+    cvar::reset("net.allow_cheats", Source::Console).unwrap();
+    assert!(joined(&lenient));
+    assert_eq!(
+        dev_console::session_of(strict.world()),
+        Session::Client { host_allows: false },
+        "told before the host allowed cheats"
+    );
+    assert_eq!(
+        dev_console::session_of(lenient.world()),
+        Session::Client { host_allows: true }
+    );
+
+    for (client, allowed) in [(&mut strict, false), (&mut lenient, true)] {
+        let world = client.world_mut();
+        let mut module = ModuleConsole::default();
+        assert!(module.register(ModuleCommand {
+            name: "give".into(),
+            usage: "<item>".into(),
+            help: "gives the player something".into(),
+            cheat: true,
+        }));
+        world.insert_resource(module);
+        world.insert_resource(DevConsole::new(None));
+        let out = dev_console::run_line(world, "give sword").unwrap();
+        let queue = world.resource::<ModuleConsole>().unwrap().queue();
+        let waiting = queue
+            .lock()
+            .unwrap()
+            .get("give")
+            .map_or(0, |lines| lines.len());
+        if allowed {
+            assert!(out.is_empty(), "{out:?}");
+            assert_eq!(waiting, 1);
+        } else {
+            assert_eq!(
+                out,
+                [
+                    "error: `give` is a cheat, and this networked session's host does not allow cheats"
+                ]
+            );
+            assert_eq!(waiting, 0);
+        }
+    }
 }

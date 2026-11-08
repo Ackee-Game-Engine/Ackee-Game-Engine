@@ -4963,3 +4963,182 @@ anyway, as the shaders are `include_str!`ed. In a release build the build script
 are not optimised (Cargo's `build-override` default): measured with the WESL crates at
 opt-level 0 in the dev profile, they compile in about 25 s and the script runs in 13.8 s. The
 compiled text adds 2.36 MB to the binary, beside the 1.2 MB of sources it already holds.
+
+## Hot reload, the editor's start and what ships (Phase 68e)
+
+Three things that had never been measured, measured 2026-11-07 on the Ryzen 5 7600 (12 threads,
+31 GB) and RTX 4070, Windows 11, Vulkan (what the engine picks when nothing says otherwise). **A
+quiet machine:** before each series no other build, test or `ackee` process was running (checked
+with `Get-Process`), the CPU sat at 3–8%, and nothing of this measurement's own ran beside it.
+The worktree is on E:, a 7200 rpm hard disk; the target directory is on G:, an NVMe SSD. These are
+one-off costs, not frame times, so they are given in ms and s and no frame rate applies. Every
+budget below is **proposed** here, for the owner to accept.
+
+The Steam Deck item of 68e (the Veilwood under Proton) is **not measured**: it needs the hardware,
+and it stays pointed at Fogbound's Veilwood.
+
+### Hot reload, save to running code
+
+`scripts/measure_hot_reload.py` plays a developer with `ackee run` open: it starts the project in
+the player (dev profile, hot reload on, a 1280×720 window), then for each run changes one line of
+`ScoreManager`'s tick function, saves it, and runs `ackee build` straight away, which is the
+trigger Ackee has (there is no source watcher; the editor's Build button runs the same command).
+The line is one the script adds for the measurement and takes out at the end, a log line printed
+once per loaded copy of the module, and each run changes its number. The times come from the
+source's and the module's modified times and the log's time stamps, all on one clock; the
+player's `hot reloaded gameplay module` line now carries `reload_us`, the reload's own time. The
+modules are `samples/demo_rust` (cargo, the workspace's dev profile with its incremental
+defaults; `CARGO_INCREMENTAL` and `CARGO_BUILD_JOBS` unset) and `samples/demo_cpp` (`ackee
+build`'s CMake default here, the Visual Studio 17 2022 generator, MSVC 19.44, Debug). Six runs
+each, median and worst:
+
+| Step | Rust (`demo_rust`) | C++ (`demo_cpp`) |
+|---|---|---|
+| Save to `ackee build` starting (the developer's trigger; the script's is immediate) | 0 ms | 0 ms |
+| `ackee build`, wall time | 1,219 ms (worst 1,236) | 3,535 ms (worst 3,787) |
+| Save to the new module on disk | 1,036 ms (worst 1,056) | 3,180 ms (worst 3,416) |
+| Module on disk to the reload starting: the player sees the change on its next frame and waits `reload_settle_time` (300 ms) | 393 ms (worst 537) | 308 ms (worst 312) |
+| The reload: load the shadow copy, capture, swap and restore the components' state | 18.3 ms (worst 20.5) | 26.9 ms (worst 55.6) |
+| Reload to the first tick of the new code (the same frame's script update) | 0.11 ms | 0.16 ms |
+| **Save to running code** | **1,456 ms (worst 1,611)** | **3,525 ms (worst 3,746)** |
+
+- **Where the Rust build goes:** `ackee build` first asks `cargo metadata` where the project
+  builds (0.17 s), and a cargo run with nothing to do costs 0.34 s here (the workspace's
+  fingerprints); the rest, about 0.7 s, is rustc's incremental rebuild of the one crate and the
+  link. The reload's 393 ms is the 300 ms settle time and the frames either side of it.
+- **Where the C++ build goes** (MSBuild's performance summary of one such rebuild): compiling the
+  one changed file 2.33 s, the link 0.18 s (incremental), MSBuild's dependency step 0.18 s, and
+  about 0.35 s of MSBuild running with nothing to do. The compile is the cost: every source
+  includes the whole SDK, which is header-only (`<ackee/ackee.hpp>`, built with `/bigobj`). A
+  precompiled header for the SDK in `ackee_add_module`, or the Ninja generator, are the
+  follow-ups worth measuring.
+- The reload itself is under 60 ms in every run, moving 9 component instances and 24 properties
+  each time, so all but about 0.4 s of each figure is the build.
+
+| Budget (proposed) | Measured | |
+|---|---|---|
+| Rust module, save to running code under 2 s | 1.46 s (worst 1.61 s) | met |
+| C++ module, save to running code under 3 s | 3.52 s (worst 3.75 s) | **missed**, by the SDK header's compile |
+
+```bash
+CARGO_TARGET_DIR=<target> python3 scripts/measure_hot_reload.py samples/demo_rust --lang rust \
+    --runs 6 --ackee <target>/debug/ackee.exe --json hot_rust.json
+CARGO_TARGET_DIR=<target> python3 scripts/measure_hot_reload.py samples/demo_cpp --lang cpp \
+    --runs 6 --ackee <target>/debug/ackee.exe --json hot_cpp.json
+```
+
+### The editor's start
+
+The release editor opening `samples/villa_rust` (its release module, the villa's scene: the
+building, the visitor with his hair, the gardens), in its 1600×960 window, to the first frame of
+its UI with the project and scene open. The editor now logs `editor start-up: first frame
+presented` with three times from its start (`renderer_ms`: window, device and renderer;
+`project_ms`: then the project, module and scene; `first_frame_ms`: then the first UI frame), and
+`scripts/measure_editor_start.py` times the process from outside as well (`process_ms`, which
+adds loading the executable). The built-in shaders are compiled into the editor (Phase 92), so no
+WESL runs at start; the engine's pipeline cache (`%LOCALAPPDATA%\ackee\pipelines\editor`) was warm
+unless the row says otherwise. Five runs each:
+
+| | Process to first frame | Renderer | Project and scene | First frame |
+|---|---|---|---|---|
+| **Warm**: launched again straight after a launch | **4,429 ms (worst 4,530)** | 3,523 ms | 4,282 ms | 4,408 ms |
+| **Cold**: files not in the cache (below), pipeline cache warm | **8,834 ms (worst 9,118)** | 3,642 ms | 6,799 ms | 7,251 ms |
+| Cold, and the engine's pipeline cache empty | 8,870 ms (worst 9,700) | 3,978 ms | 7,137 ms | 7,304 ms |
+| Warm with `WGPU_BACKEND=vulkan` | 1,581 ms (worst 1,594) | 720 ms | 1,430 ms | 1,559 ms |
+
+- **How cold was approximated.** Windows' file cache cannot be emptied without administrator
+  rights, so each cold run copies the editor (130 MiB), the module and the project's two
+  directories with `robocopy /J` (unbuffered I/O, which leaves the copies out of the cache) to a
+  new directory on E:, the hard disk, and starts from there. What this does not reach: the
+  system's and the GPU driver's own libraries and the driver's shader cache, which stay cached, so
+  a start after a reboot will be somewhat slower than this row. Cold costs about 1.6 s in loading
+  the executable from the hard disk and 2.5 s more in opening the project (its files read for the
+  first time, one by one, from the hard disk).
+- **An empty pipeline cache** adds about 0.35 s to the renderer.
+- **Most of a warm start is not the editor's.** With nothing in `WGPU_BACKEND`, wgpu's instance
+  enumerates every backend, and enumerating **D3D12's** adapters costs about 2.8 s on this
+  machine: the release player's headless `--frames 1` start of the demo is 3.71 s by default,
+  3.68–3.70 s with `WGPU_BACKEND=vulkan,dx12`, and 0.88 s with `vulkan` or 0.91–0.94 s with
+  `vulkan,gl` (two or three runs each). With the backend named, the editor's warm start is 1.58 s.
+  Why D3D12's enumeration is that slow was not traced (wgpu-hal opens a device on each DXGI
+  adapter to read its features, the software WARP adapter among them, and `equip_d3d12` sets up
+  DXC and the Agility SDK first). Choosing Vulkan without enumerating D3D12, and asking D3D12
+  only when it is wanted or Vulkan has no adapter, would take about 2.8 s off every start of the
+  editor and of every game; it is the follow-up.
+- Measured in passing: D3D12 (`WGPU_BACKEND=dx12`) with no DXC cache took 27.7 s to the
+  renderer, which is the cold DXC compile 28e and 33b describe.
+
+| Budget (proposed) | Measured | |
+|---|---|---|
+| Editor warm start, process to first frame, under 3 s | 4.43 s (worst 4.53 s); 1.58 s with the backend named | **missed**, by D3D12's adapter enumeration |
+| Editor cold start under 10 s | 8.83 s (worst 9.12 s; 9.70 s with an empty pipeline cache) | met |
+
+```bash
+python3 scripts/measure_editor_start.py --editor <target>/release/ackee_editor.exe \
+    --project samples/villa_rust --assets samples/villa_assets \
+    --module <target>/release/villa_rust.dll --mode warm --runs 5 --json warm.json
+# --mode cold [--empty-pipeline-cache] --cold-root <a directory on the disk to measure>
+```
+
+### Binary and install sizes
+
+Release builds (the workspace's default release profile: no LTO, 16 codegen units; on MSVC the
+debug information is in a `.pdb` beside each binary, not in it), and `ackee package` of the demo,
+the smallest scene sample, in Rust and in C++, with the stock player and with `--static`. The
+packages were made with DXC, the Agility SDK and DLSS (Super Resolution, Ray Reconstruction and
+Frame Generation) beside `ackee` (`ACKEE_DXC_DIR`, `ACKEE_AGILITY_DIR`, `ACKEE_DLSS_DIR`), which
+is what a Windows game ships with everything; the rows below say what each part costs.
+
+| Binary | Bytes | MiB | Sections |
+|---|---:|---:|---|
+| `ackee_player.exe` | 77,511,168 | 73.92 | code 52.7 MiB, read-only data 19.0 MiB, unwind tables 1.8 MiB |
+| `ackee_editor.exe` | 135,850,496 | 129.56 | code 97.2 MiB, read-only data 28.8 MiB, unwind tables 3.1 MiB |
+| `ackee.exe` (the CLI) | 113,160,192 | 107.92 | code 80.2 MiB, read-only data 24.7 MiB, unwind tables 2.5 MiB |
+| Their PDBs, not shipped | 23,425,024 / 36,442,112 / 31,944,704 | 22.34 / 34.75 / 30.46 | |
+
+| Package of the demo | Total | Without the optional vendor files |
+|---|---:|---:|
+| Rust, stock player | 222,592,353 B (212.28 MiB), 15 files | 78,352,837 B (74.72 MiB) |
+| C++, stock player | 222,678,876 B (212.36 MiB), 15 files | 78,439,360 B (74.81 MiB) |
+| Rust, `--static` | 222,423,913 B (212.12 MiB), 14 files | 78,184,397 B (74.56 MiB) |
+| C++, `--static` | 222,647,140 B (212.33 MiB), 14 files | 78,407,624 B (74.78 MiB) |
+
+The parts of the Rust stock package, largest first:
+
+| Part | Bytes | MiB |
+|---|---:|---:|
+| `demo_rust.exe`, the player renamed | 77,511,168 | 73.92 |
+| `nvngx_dlss.dll` (DLSS Super Resolution and DLAA) | 58,956,912 | 56.23 |
+| `nvngx_dlssd.dll` (Ray Reconstruction) | 48,343,664 | 46.10 |
+| `dxcompiler.dll` (DXC) | 22,274,872 | 21.24 |
+| `nvngx_dlssg.dll` (Frame Generation) | 7,460,976 | 7.12 |
+| `D3D12/D3D12Core.dll` (the Agility SDK) | 5,035,320 | 4.80 |
+| `dxil.dll` (DXC's signer) | 1,995,584 | 1.90 |
+| `THIRD-PARTY-NOTICES.txt` | 559,276 | 0.53 |
+| `demo_rust.dll`, the module (C++: `demo_cpp.dll`, 265,728 B, 0.25 MiB) | 179,200 | 0.17 |
+| `ackee_ngx.dll` (the DLSS shim) | 114,176 | 0.11 |
+| `demo_rust.ackpak` (20 files cooked) | 102,885 | 0.10 |
+| The DLSS, DXC and Agility licences, `game.toml` | 58,320 | 0.06 |
+
+- **The vendor files are two thirds of the install**: DLSS's three libraries and its shim 109.6
+  MiB, DXC 23.1 MiB, the Agility SDK 4.8 MiB. A game that left out Ray Reconstruction and Frame
+  Generation would be 53 MiB smaller. `DLSS-NOTICES.txt` was not there (it needs
+  `scripts/fetch-dlss.ps1`'s PDF step), so a shipping package is a few kilobytes larger.
+- **Static linking costs nothing in size**: the static Rust player is 10,752 B larger than the
+  stock one and saves the 179,200 B module, the C++ one 233,984 B larger and saves 265,728 B.
+- **The player is mostly code**, 52.7 MiB of it. Nothing here was tried to shrink it; a release
+  profile with LTO and one codegen unit, and leaving out the backends a platform does not use,
+  are the obvious measurements to make next.
+
+| Budget (proposed) | Measured | |
+|---|---|---|
+| Player under 80 MiB | 73.92 MiB | met |
+| Editor under 150 MiB | 129.56 MiB | met |
+| A small game's package, without the optional vendor files, under 100 MiB | 74.56–74.81 MiB | met |
+| The same with DXC, Agility and all of DLSS, under 250 MiB | 212.12–212.36 MiB | met |
+
+```bash
+cargo build --release -p ackee_player -p ackee_editor -p ackee_cli
+ACKEE_DXC_DIR=<dxc> ACKEE_AGILITY_DIR=<dxc> ACKEE_DLSS_DIR=<shim and NVIDIA's dlls> \
+    <target>/release/ackee package samples/demo_rust [--static] --out <dir>
+```

@@ -73,6 +73,8 @@ pub fn install(host: &mut ScriptHost) {
     crate::splines::install(host);
     // And runtime procedural volumes (ABI 1.51).
     crate::procedural::install(host);
+    // And the game's text assets, for layouts (ABI 1.51).
+    crate::ui_assets::install(host);
 }
 
 /// Makes sure `world` has a [`ScriptHost`] and that the host can reach the character systems.

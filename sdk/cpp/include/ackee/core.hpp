@@ -1256,6 +1256,13 @@ enum class CineControl : std::uint32_t {
     Shake = ACKEE_CINE_SHAKE,
 };
 
+/// A layout the engine holds (ABI 1.51, `Component::open_layout`); 0 is none.
+struct LayoutHandle {
+    std::uint32_t handle = 0;
+    explicit operator bool() const { return handle != 0; }
+    bool operator==(const LayoutHandle&) const = default;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -4515,6 +4522,164 @@ protected:
     bool stop_take(std::string_view path) {
         return has_cinematics() && api().take_record_stop(context().host, AckeeStr{path.data(), path.size()});
     }
+
+    // ----- ABI 1.51: ui designer ---------------------------------------------------------------
+    //
+    // Text assets, which `ackee::layout::Ui::load` reads a layout with and `reload_if_changed`
+    // reloads it with, and layouts the engine holds itself, by handle, on a stack of screens of
+    // its own (what graphs draw with), laid out and drawn with the Rust SDK's layout code and
+    // widget kit, so they draw what this SDK's `Ui` draws (Phase 82). False, empty or nothing on
+    // an older host, as the Rust SDK.
+
+    /// Whether the host has the ABI 1.51 UI designer calls.
+    [[nodiscard]] bool has_ui_designer() const { return api().abi_minor >= ACKEE_UI_DESIGNER_MINOR; }
+    /// The UTF-8 text asset at `path` (relative to the asset directory; from a mounted pack or the
+    /// disk). Empty for a file that is not there, a path that is absolute or goes up, and a file
+    /// that is not UTF-8.
+    [[nodiscard]] std::optional<std::string> read_asset_text(std::string_view path) const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        std::string text(4096, '\0');
+        // A file that grows between the asking and the reading is read again, a few times.
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            const std::size_t length =
+                api().asset_read_text(context().host, path.data(), path.size(), text.data(), text.size());
+            if (length == ACKEE_ASSET_MISSING) {
+                return std::nullopt;
+            }
+            if (length <= text.size()) {
+                text.resize(length);
+                return text;
+            }
+            text.resize(length);
+        }
+        return std::nullopt;
+    }
+    /// A number that changes whenever the asset at `path` changes (1 the first time it is asked of,
+    /// one more each time it is found changed): what `Ui::reload_if_changed` watches. Empty for a
+    /// file that is not there.
+    [[nodiscard]] std::optional<std::uint64_t> asset_generation(std::string_view path) const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        const std::uint64_t generation = api().asset_generation(context().host, path.data(), path.size());
+        if (generation == 0) {
+            return std::nullopt;
+        }
+        return generation;
+    }
+    /// Opens the `*.ui.ron` layout at `path` as one the engine holds and draws (reloaded in place
+    /// when its file changes). An empty handle when the file does not read or is not a layout.
+    LayoutHandle open_layout(std::string_view path) {
+        if (!has_ui_designer()) {
+            return LayoutHandle{};
+        }
+        return LayoutHandle{api().ui_layout_open(context().host, path.data(), path.size())};
+    }
+    /// Closes a layout the engine holds, taking it off the stack of screens if it is on it.
+    bool close_layout(LayoutHandle layout) {
+        return has_ui_designer() && api().ui_layout_close(context().host, layout.handle);
+    }
+    /// Sets a value the layout reads to a number. False for a layout not open and an empty name.
+    bool set_layout_number(LayoutHandle layout, std::string_view name, double value) {
+        return has_ui_designer() &&
+               api().ui_layout_set_number(context().host, layout.handle, AckeeStr{name.data(), name.size()}, value);
+    }
+    /// Sets a value the layout reads to text.
+    bool set_layout_text(LayoutHandle layout, std::string_view name, std::string_view value) {
+        return has_ui_designer() && api().ui_layout_set_text(context().host, layout.handle,
+                                                             AckeeStr{name.data(), name.size()},
+                                                             AckeeStr{value.data(), value.size()});
+    }
+    /// Sets a value the layout reads to a bool.
+    bool set_layout_bool(LayoutHandle layout, std::string_view name, bool value) {
+        return has_ui_designer() &&
+               api().ui_layout_set_bool(context().host, layout.handle, AckeeStr{name.data(), name.size()}, value);
+    }
+    /// A value of the layout as a number (a bool is 1 or 0; text and a value not set are 0). Empty
+    /// for a layout not open.
+    [[nodiscard]] std::optional<double> layout_number(LayoutHandle layout, std::string_view name) const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        const double value =
+            api().ui_layout_get_number(context().host, layout.handle, AckeeStr{name.data(), name.size()});
+        if (std::isnan(value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    /// A value of the layout as text (a text field's); empty for one that is not text.
+    [[nodiscard]] std::string layout_text(LayoutHandle layout, std::string_view name) const {
+        if (!has_ui_designer()) {
+            return {};
+        }
+        const AckeeStr key{name.data(), name.size()};
+        std::string text(64, '\0');
+        std::size_t length = api().ui_layout_get_text(context().host, layout.handle, key, text.data(), text.size());
+        if (length > text.size()) {
+            text.resize(length);
+            length = std::min(length,
+                              api().ui_layout_get_text(context().host, layout.handle, key, text.data(), text.size()));
+        }
+        text.resize(length);
+        return text;
+    }
+    /// Draws the layout with its theme `theme` (the base styles for an empty or unknown name).
+    bool set_layout_theme(LayoutHandle layout, std::string_view theme) {
+        return has_ui_designer() &&
+               api().ui_layout_set_theme(context().host, layout.handle, AckeeStr{theme.data(), theme.size()});
+    }
+    /// Starts one of the layout's animations. False for an animation it has not got.
+    bool play_layout_animation(LayoutHandle layout, std::string_view animation) {
+        return has_ui_designer() &&
+               api().ui_layout_play(context().host, layout.handle, AckeeStr{animation.data(), animation.size()});
+    }
+    /// Tweens the layout to one of its states. False for a state it has not got.
+    bool go_to_layout_state(LayoutHandle layout, std::string_view state) {
+        return has_ui_designer() &&
+               api().ui_layout_go_to(context().host, layout.handle, AckeeStr{state.data(), state.size()});
+    }
+    /// Draws the layout this frame as `ackee::layout::Ui::draw` does, with the engine's input,
+    /// after reloading its file if it changed and moving its animations on by the frame's time
+    /// (once a frame). Whether the player asked to go back.
+    bool draw_layout(LayoutHandle layout) {
+        return has_ui_designer() && api().ui_layout_draw(context().host, layout.handle);
+    }
+    /// Whether the node with the id `id` was used in the layout's last draw.
+    [[nodiscard]] bool layout_fired(LayoutHandle layout, std::string_view id) const {
+        return has_ui_designer() &&
+               api().ui_layout_fired(context().host, layout.handle, AckeeStr{id.data(), id.size()});
+    }
+    /// Opens a layout the engine holds as the screen `name` on top of the engine's stack of
+    /// screens. False for a layout not open, one already on the stack and an empty name.
+    bool push_screen(LayoutHandle layout, std::string_view name) {
+        return has_ui_designer() &&
+               api().ui_screen_push(context().host, layout.handle, AckeeStr{name.data(), name.size()});
+    }
+    /// Closes the engine's top screen (its layout stays open). False with no screen.
+    bool pop_screen() { return has_ui_designer() && api().ui_screen_pop(context().host); }
+    /// The name of the engine's top screen; empty with no screen.
+    [[nodiscard]] std::optional<std::string> top_screen() const {
+        if (!has_ui_designer()) {
+            return std::nullopt;
+        }
+        std::string name(64, '\0');
+        std::size_t length = api().ui_screen_top(context().host, name.data(), name.size());
+        if (length > name.size()) {
+            name.resize(length);
+            length = std::min(length, api().ui_screen_top(context().host, name.data(), name.size()));
+        }
+        name.resize(length);
+        if (name.empty()) {
+            return std::nullopt;
+        }
+        return name;
+    }
+    /// Draws the engine's stack of screens as `ackee::layout::Screens::draw` does. Whether back
+    /// closed the top screen.
+    bool draw_screens() { return has_ui_designer() && api().ui_screens_draw(context().host); }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------
     //

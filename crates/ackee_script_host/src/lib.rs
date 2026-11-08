@@ -72,7 +72,9 @@ mod api_text;
 mod api_time;
 mod api_two_d;
 mod api_ui;
+mod api_ui_designer;
 pub use api_ui::CaptionRequests;
+pub use api_ui_designer::UiLayouts;
 mod api_far_field;
 mod api_vehicles;
 mod api_water;
@@ -216,6 +218,7 @@ pub struct ScriptHost {
     game_rules_api: Option<Box<dyn GameRulesApi>>,
     spline_api: Option<Box<dyn SplineApi>>,
     procedural_api: Option<Box<dyn ProceduralApi>>,
+    asset_api: Option<Box<dyn AssetApi>>,
     /// What the engine frees for each entity a script despawns (see
     /// [`ScriptHost::set_despawn_cleanup`]).
     despawn_cleanup: Option<DespawnCleanup>,
@@ -973,6 +976,19 @@ pub struct SplineFrame {
     pub up: [f32; 3],
 }
 
+/// What the engine answers ABI 1.51's asset calls with (Phase 82): the game's files, from its
+/// mounted packs or its asset directory, which only the engine knows where to find. Installed
+/// as [`ActionApi`] is; without one no asset is there. The host has checked each path: not
+/// empty, relative, and going nowhere up (no `..`).
+pub trait AssetApi: Send + Sync + std::fmt::Debug {
+    /// The asset at `path` (relative to the asset directory); `None` when it is not there.
+    fn read(&self, world: &mut World, path: &str) -> Option<Vec<u8>>;
+    /// A number that changes whenever the asset at `path` changes: 1 the first time it is asked
+    /// of, one more each time it is found changed since it was last asked of; 0 when it is not
+    /// there.
+    fn generation(&self, world: &mut World, path: &str) -> u64;
+}
+
 /// What the engine answers ABI 1.51's `locale_set` with (Phase 70f): switching the running
 /// game's language loads its string tables from the game's files, which only the engine knows
 /// where to find. Installed as [`ActionApi`] is; without one the call switches the world's
@@ -1511,6 +1527,7 @@ impl ScriptHost {
             game_rules_api: None,
             spline_api: None,
             procedural_api: None,
+            asset_api: None,
             despawn_cleanup: None,
             graph_libraries: HashMap::new(),
             graph_assets: HashMap::new(),
@@ -1722,6 +1739,16 @@ impl ScriptHost {
 
     pub fn procedural_api(&self) -> Option<&dyn ProceduralApi> {
         self.procedural_api.as_deref()
+    }
+
+    /// Answers the ABI 1.51 asset calls through `api` (see [`AssetApi`]). `None` makes every
+    /// asset answer as one that is not there (and no layout open).
+    pub fn set_asset_api(&mut self, api: Option<Box<dyn AssetApi>>) {
+        self.asset_api = api;
+    }
+
+    pub fn asset_api(&self) -> Option<&dyn AssetApi> {
+        self.asset_api.as_deref()
     }
 
     pub fn text_api(&self) -> Option<&dyn TextApi> {

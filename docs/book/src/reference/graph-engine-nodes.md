@@ -1038,6 +1038,27 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.ui_rich_text` | `position`: vec2, `size`: f32, `color`: color, `align`: u32, `text`: string |  | `ui_rich_text` |
 | `native.ui_rounded_rect` | `rect`: vec4, `radius`: f32, `color`: color |  | `ui_rounded_rect` |
 
+## UI / Layouts
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.close_layout` | `layout`: u32 | `Result`: bool | `ui_layout_close` |
+| `native.draw_layout` | `layout`: u32 | `Result`: bool | `ui_layout_draw` |
+| `native.draw_screens` |  | `Result`: bool | `ui_screens_draw` |
+| `native.go_to_layout_state` | `layout`: u32, `state`: string | `Result`: bool | `ui_layout_go_to` |
+| `native.layout_fired` (pure) | `layout`: u32, `id`: string | `Result`: bool | `ui_layout_fired` |
+| `native.layout_number` (pure) | `layout`: u32, `name`: string | `found`: bool, `value`: f64 | `ui_layout_get_number` |
+| `native.layout_text` (pure) | `layout`: u32, `name`: string | `Result`: string | `ui_layout_get_text` |
+| `native.open_layout` | `path`: string | `Result`: u32 | `ui_layout_open` |
+| `native.play_layout_animation` | `layout`: u32, `animation`: string | `Result`: bool | `ui_layout_play` |
+| `native.pop_screen` |  | `Result`: bool | `ui_screen_pop` |
+| `native.push_screen` | `layout`: u32, `name`: string | `Result`: bool | `ui_screen_push` |
+| `native.set_layout_bool` | `layout`: u32, `name`: string, `value`: bool | `Result`: bool | `ui_layout_set_bool` |
+| `native.set_layout_number` | `layout`: u32, `name`: string, `value`: f64 | `Result`: bool | `ui_layout_set_number` |
+| `native.set_layout_text` | `layout`: u32, `name`: string, `value`: string | `Result`: bool | `ui_layout_set_text` |
+| `native.set_layout_theme` | `layout`: u32, `theme`: string | `Result`: bool | `ui_layout_set_theme` |
+| `native.top_screen` (pure) |  | `Result`: string | `ui_screen_top` |
+
 ## UI / Text
 
 | Node | Inputs | Outputs | ABI calls |
@@ -1181,3 +1202,5 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `test_pass` | tests are components of Rust and C++ modules that `ackee test` runs (Phase 44d); a graph module declares none |
 | `player_events` | a graph sees players join and go by reading `player_count` and `player_info` each frame; a frame's list of events does not fit one node's outputs |
 | `net_connection_events` | a graph sees a connection come back or a host change by reading `net_reconnecting` and the session's state each frame; a frame's list of events does not fit one node's outputs |
+| `asset_read_text` | a graph reads a layout from the assets with `open_layout`, which also reloads it when its file changes; a graph has no layout code of its own to give a file's text or its generation to |
+| `asset_generation` | a graph reads a layout from the assets with `open_layout`, which also reloads it when its file changes; a graph has no layout code of its own to give a file's text or its generation to |

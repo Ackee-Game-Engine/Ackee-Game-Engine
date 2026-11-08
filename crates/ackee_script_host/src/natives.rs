@@ -354,7 +354,14 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("consent_get", CONSENT),
     ("consent_set", CONSENT),
     ("crash_reports_pending", CONSENT),
+    ("asset_read_text", ASSET_TEXT),
+    ("asset_generation", ASSET_TEXT),
 ];
+
+/// Why the ABI 1.51 text-asset calls have no node.
+const ASSET_TEXT: &str = "a graph reads a layout from the assets with `open_layout`, which also \
+     reloads it when its file changes; a graph has no layout code of its own to give a file's \
+     text or its generation to";
 
 /// The calls of the scripting ABI, in the order of the host's table (its version fields
 /// left out).

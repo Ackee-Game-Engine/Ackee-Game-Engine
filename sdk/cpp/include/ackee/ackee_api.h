@@ -588,6 +588,17 @@
 // [`AckeeApi::take_record_stop`]).
 #define ACKEE_CINEMATICS_MINOR 51
 
+// The first minor version with Phase 82's UI designer from gameplay: text assets and how often
+// they changed ([`AckeeApi::asset_read_text`], [`AckeeApi::asset_generation`]), what the SDKs'
+// `Ui::load` and `Ui::reload_if_changed` read layouts with, and layouts the engine holds, lays
+// out and draws for code that cannot hold an SDK object ([`AckeeApi::ui_layout_open`] ..
+// [`AckeeApi::ui_layout_fired`]) on a stack of screens ([`AckeeApi::ui_screen_push`],
+// [`AckeeApi::ui_screen_pop`], [`AckeeApi::ui_screen_top`], [`AckeeApi::ui_screens_draw`]).
+#define ACKEE_UI_DESIGNER_MINOR 51
+
+// [`AckeeApi::asset_read_text`]'s answer for a file that is not there or not UTF-8.
+#define ACKEE_ASSET_MISSING (size_t)-1
+
 // A cinematic rig's keyable numbers ([`AckeeApi::cine_camera_set`], ABI 1.51), the
 // `CineCamera` fields a sequence keys: where along its rail it is, 0 to 1 (`rail_position`).
 #define ACKEE_CINE_RAIL 0
@@ -5123,6 +5134,79 @@ typedef struct {
     // (the CLI's included) and for such a path, which leaves it recording; a file that cannot be
     // written also leaves it recording. Refused in a parallel tick.
     bool (*take_record_stop)(void *host, AckeeStr path);
+    // Reads the UTF-8 text asset at `path` (`length` bytes; relative to the asset directory,
+    // from a mounted pack or the disk) into `out`, up to `capacity` bytes and with no
+    // terminator (null `out` asks only the length). Returns the text's whole length in bytes;
+    // `ACKEE_ASSET_MISSING` (`SIZE_MAX`) for a file that is not there, a path that is absolute
+    // or goes up (`..`), and a file that is not UTF-8. Refused in a parallel tick.
+    size_t (*asset_read_text)(void *host,
+                              const char *path,
+                              size_t length,
+                              char *out,
+                              size_t capacity);
+    // A number that changes whenever the asset at `path` changes (the editor's designer saves
+    // it; it is written again): 1 the first time it is asked of, one more each time it is found
+    // changed since it was last asked of. 0 for a file that is not there and the paths
+    // `asset_read_text` refuses. A packed file does not change. Refused in a parallel tick (0).
+    uint64_t (*asset_generation)(void *host, const char *path, size_t length);
+    // Opens the `*.ui.ron` layout at `path` as the engine's own: read as `asset_read_text`
+    // reads, kept with its values, theme, animations and widget state. Returns its handle (1 and
+    // up), 0 when the file does not read or is not a layout (the reason is logged). The layout
+    // reloads in place when its file changes (`asset_generation`), the next time it is drawn.
+    // Refused in a parallel tick.
+    uint32_t (*ui_layout_open)(void *host, const char *path, size_t length);
+    // Closes the layout `ui`, taking it off the stack of screens if it is on it (its input
+    // context made inactive). False for a handle not open. Refused in a parallel tick.
+    bool (*ui_layout_close)(void *host, uint32_t ui);
+    // Sets the value `name` the layout `ui` reads to a number. False for a handle not open and
+    // an empty name. Refused in a parallel tick.
+    bool (*ui_layout_set_number)(void *host, uint32_t ui, AckeeStr name, double value);
+    // Sets the value `name` the layout `ui` reads to text. As `ui_layout_set_number`.
+    bool (*ui_layout_set_text)(void *host, uint32_t ui, AckeeStr name, AckeeStr value);
+    // Sets the value `name` the layout `ui` reads to a bool. As `ui_layout_set_number`.
+    bool (*ui_layout_set_bool)(void *host, uint32_t ui, AckeeStr name, bool value);
+    // The value `name` of the layout `ui` as a number (what its widgets wrote, or what was
+    // set): a bool is 1 or 0, text and a value not set are 0. NaN for a handle not open.
+    // Refused in a parallel tick (NaN).
+    double (*ui_layout_get_number)(void *host, uint32_t ui, AckeeStr name);
+    // The value `name` of the layout `ui` as text (a text field's), written to `out` up to
+    // `capacity` bytes; returns its whole length. 0 for a value that is not text, a handle not
+    // open and in a parallel tick.
+    size_t (*ui_layout_get_text)(void *host, uint32_t ui, AckeeStr name, char *out, size_t capacity);
+    // Draws the layout `ui` with its theme `theme` from now on (the base styles for an empty
+    // name or one the layout has not got). False for a handle not open. Refused in a parallel
+    // tick.
+    bool (*ui_layout_set_theme)(void *host, uint32_t ui, AckeeStr theme);
+    // Starts the layout `ui`'s animation `animation` (82c). False for a handle not open and an
+    // animation it has not got. Refused in a parallel tick.
+    bool (*ui_layout_play)(void *host, uint32_t ui, AckeeStr animation);
+    // Tweens the layout `ui` to its state `state` by its transition (82c). False for a handle
+    // not open and a state it has not got. Refused in a parallel tick.
+    bool (*ui_layout_go_to)(void *host, uint32_t ui, AckeeStr state);
+    // Draws the layout `ui` this frame as a module's `Ui::draw` does, with the engine's input,
+    // on the caller's canvas: first its file is reloaded if it changed and its animations move
+    // on by the frame's time (once a frame, as a module's `ui.update(dt)`), then it is laid out
+    // on the screen and drawn with the widget kit. Returns whether the player asked to go back
+    // (Escape, the pad's east button). False for a handle not open. Refused in a parallel tick.
+    bool (*ui_layout_draw)(void *host, uint32_t ui);
+    // Whether the node with the id `id` was used in the layout `ui`'s last draw: a button
+    // pressed, a widget changed. False for a handle not open. Refused in a parallel tick.
+    bool (*ui_layout_fired)(void *host, uint32_t ui, AckeeStr id);
+    // Opens the layout `ui` as the screen `name` on top of the engine's stack of screens (82d),
+    // making its layout's input context active. False for a handle not open, one already on the
+    // stack and an empty name. Refused in a parallel tick.
+    bool (*ui_screen_push)(void *host, uint32_t ui, AckeeStr name);
+    // Closes the top screen (its layout stays open), making its input context inactive. False
+    // with no screen. Refused in a parallel tick.
+    bool (*ui_screen_pop)(void *host);
+    // The top screen's name, written to `out` up to `capacity` bytes; returns its whole length,
+    // 0 with no screen and in a parallel tick.
+    size_t (*ui_screen_top)(void *host, char *out, size_t capacity);
+    // Draws every screen of the stack, bottom first, as a module's `Screens::draw` does: only
+    // the top one gets the input, a modal top screen dims those under it, and each is reloaded
+    // and moved on as `ui_layout_draw` does. Back closes the top screen unless its layout says
+    // `back: false`; returns whether it did. False with no screen. Refused in a parallel tick.
+    bool (*ui_screens_draw)(void *host);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

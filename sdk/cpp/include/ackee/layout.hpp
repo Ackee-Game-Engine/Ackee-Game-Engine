@@ -18,8 +18,9 @@
 //     ui.set("score", score);
 //     ui.draw(*this);
 //
-// Until the ABI can read a file from the assets, a module holds its layout's text (CMake's
-// `ackee_embed_text` writes it into a header). `Animator` runs the layout's tweens and state
+// With ABI 1.51 a module reads its layout from the assets (`Ui::load(*this, "ui/hud.ui.ron")`) and
+// reloads it in place when the editor's designer saves it (`Ui::reload_if_changed`); on an older
+// host it holds the layout's text (CMake's `ackee_embed_text` writes it into a header). `Animator` runs the layout's tweens and state
 // transitions (82c) with `ease.hpp`'s curves, and `Screens` is a stack of layouts (82d).
 #pragma once
 
@@ -1730,6 +1731,10 @@ public:
     Widgets widgets;
     /// The safe area's insets in UI units: left, top, right, bottom.
     float safe[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    /// The asset the layout was loaded from (`load`), empty for one parsed from text.
+    std::string path;
+    /// The asset's generation when it was read (ABI 1.51's `asset_generation`), 0 for none.
+    std::uint64_t generation = 0;
 
     explicit Ui(Layout l) : layout(std::move(l)) { widgets.theme = layout.kit_theme(""); }
 
@@ -1740,6 +1745,55 @@ public:
             return std::nullopt;
         }
         return Ui(std::move(*parsed));
+    }
+
+    /// Reads the layout at `path` in the assets (ABI 1.51's `Component::read_asset_text`),
+    /// remembering where it came from for `reload_if_changed`. Empty, with an error at line 0, for
+    /// a file that is not there or not UTF-8, and on an older host.
+    [[nodiscard]] static std::optional<Ui> load(const Component& c, std::string_view path, Error* error = nullptr) {
+        const std::uint64_t generation = c.asset_generation(path).value_or(0);
+        const std::optional<std::string> text = c.read_asset_text(path);
+        if (!text) {
+            if (error != nullptr) {
+                error->line = 0;
+                error->message = "`" + std::string(path) + "` is not in the assets, or is not UTF-8 text";
+            }
+            return std::nullopt;
+        }
+        std::optional<Ui> ui = parse(*text, error);
+        if (ui) {
+            ui->path = std::string(path);
+            ui->generation = generation;
+        }
+        return ui;
+    }
+
+    /// Reads the layout's file again when it has changed since it was read (its asset's
+    /// generation moved: the editor's designer saved it), keeping the values, the theme, the
+    /// animations and the widgets' focus. True when it reloaded; false when nothing changed, for a
+    /// layout not loaded from the assets, and on an older host. A file that no longer reads as a
+    /// layout is not taken (the layout drawn stays) until it changes again.
+    bool reload_if_changed(const Component& c) {
+        if (path.empty()) {
+            return false;
+        }
+        const std::uint64_t now = c.asset_generation(path).value_or(0);
+        if (now == 0 || now == generation) {
+            return false;
+        }
+        generation = now;
+        const std::optional<std::string> text = c.read_asset_text(path);
+        if (!text) {
+            return false;
+        }
+        std::optional<Layout> parsed = Layout::parse(*text);
+        if (!parsed) {
+            return false;
+        }
+        layout = std::move(*parsed);
+        widgets.theme = layout.kit_theme(theme);
+        firsts_.clear();
+        return true;
     }
 
     void set(std::string_view name, double v) { values[std::string(name)] = Value::of(v); }

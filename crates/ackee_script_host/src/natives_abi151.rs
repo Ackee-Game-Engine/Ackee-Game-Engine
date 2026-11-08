@@ -55,7 +55,7 @@ pub(crate) fn own<T: Clone>(
 /// Text an engine function writes through a [`TextOut`](ackee_abi_core::TextOut) answering
 /// its whole length, read as a module's SDK reads it: into a buffer, and again into a bigger
 /// one when it did not fit.
-fn read_text(mut read: impl FnMut(ackee_abi_core::TextOut<'_>) -> usize) -> String {
+pub(crate) fn read_text(mut read: impl FnMut(ackee_abi_core::TextOut<'_>) -> usize) -> String {
     let mut buffer = vec![0u8; 64];
     let length = read(ackee_abi_core::TextOut::to(&mut buffer));
     if length > buffer.len() {
@@ -87,6 +87,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(procedural());
     natives.extend(spawn_with());
     natives.extend(cinematics());
+    natives.extend(ui_designer());
     natives
 }
 
@@ -2847,5 +2848,267 @@ fn cinematics() -> Vec<Native> {
             },
         )
         .at("Sequences|Takes", &["take_record_stop"]),
+    ]
+}
+
+// ----- UI designer (Phase 82) -------------------------------------------------------------------
+
+/// A layout node setting one kind of value (`value` is the pin of that kind).
+fn set_layout_value(name: &'static str, value: TypeDesc, call: &'static [&'static str]) -> Native {
+    let f: crate::natives_context::ContextFn = match value {
+        TypeDesc::F64 => |host, _, args| {
+            let (ui, name, value) = (unsigned(&args[0]), text(&args[1]), number(&args[2]));
+            let done = self::host(host, false, |state, world| {
+                crate::api_ui_designer::ui_layout_set_number(state, world, ui, name, value)
+            });
+            Ok(Some(PropertyValue::Bool(done)))
+        },
+        TypeDesc::String => |host, _, args| {
+            let (ui, name, value) = (unsigned(&args[0]), text(&args[1]), text(&args[2]));
+            let done = self::host(host, false, |state, world| {
+                crate::api_ui_designer::ui_layout_set_text(state, world, ui, name, value)
+            });
+            Ok(Some(PropertyValue::Bool(done)))
+        },
+        _ => |host, _, args| {
+            let (ui, name, value) = (unsigned(&args[0]), text(&args[1]), boolean(&args[2]));
+            let done = self::host(host, false, |state, world| {
+                crate::api_ui_designer::ui_layout_set_bool(state, world, ui, name, value)
+            });
+            Ok(Some(PropertyValue::Bool(done)))
+        },
+    };
+    context(
+        name,
+        IMPURE,
+        &[
+            ("layout", TypeDesc::U32),
+            ("name", TypeDesc::String),
+            ("value", value),
+        ],
+        Some(TypeDesc::Bool),
+        f,
+    )
+    .at("UI|Layouts", call)
+}
+
+/// A node taking a layout and one text (a name, a state, an id) and answering a bool.
+fn layout_text_node(
+    name: &'static str,
+    flags: ackee_reflect::FunctionFlags,
+    pin: &'static str,
+    call: crate::natives_context::ContextFn,
+    covers: &'static [&'static str],
+) -> Native {
+    context(
+        name,
+        flags,
+        &[("layout", TypeDesc::U32), (pin, TypeDesc::String)],
+        Some(TypeDesc::Bool),
+        call,
+    )
+    .at("UI|Layouts", covers)
+}
+
+fn ui_designer() -> Vec<Native> {
+    vec![
+        context(
+            "open_layout",
+            IMPURE,
+            &[("path", TypeDesc::String)],
+            Some(TypeDesc::U32),
+            |host, _, args| {
+                let path = text(&args[0]);
+                let handle = self::host(host, 0, |state, world| {
+                    crate::api_ui_designer::ui_layout_open(state, world, path)
+                });
+                Ok(Some(PropertyValue::U32(handle)))
+            },
+        )
+        .at("UI|Layouts", &["ui_layout_open"]),
+        context(
+            "close_layout",
+            IMPURE,
+            &[("layout", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let ui = unsigned(&args[0]);
+                let done = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_layout_close(state, world, ui)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("UI|Layouts", &["ui_layout_close"]),
+        set_layout_value(
+            "set_layout_number",
+            TypeDesc::F64,
+            &["ui_layout_set_number"],
+        ),
+        set_layout_value("set_layout_text", TypeDesc::String, &["ui_layout_set_text"]),
+        set_layout_value("set_layout_bool", TypeDesc::Bool, &["ui_layout_set_bool"]),
+        context(
+            "layout_number",
+            PURE,
+            &[("layout", TypeDesc::U32), ("name", TypeDesc::String)],
+            Some(crate::natives::outputs_struct(
+                "layout_number",
+                &[("found", TypeDesc::Bool), ("value", TypeDesc::F64)],
+            )),
+            |host, _, args| {
+                let (ui, name) = (unsigned(&args[0]), text(&args[1]));
+                let value = self::host(host, f64::NAN, |state, world| {
+                    crate::api_ui_designer::ui_layout_get_number(state, world, ui, name)
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(!value.is_nan())),
+                    (
+                        "value",
+                        PropertyValue::F64(if value.is_nan() { 0.0 } else { value }),
+                    ),
+                ])))
+            },
+        )
+        .at("UI|Layouts", &["ui_layout_get_number"]),
+        context(
+            "layout_text",
+            PURE,
+            &[("layout", TypeDesc::U32), ("name", TypeDesc::String)],
+            Some(TypeDesc::String),
+            |host, _, args| {
+                let (ui, name) = (unsigned(&args[0]), text(&args[1]));
+                let value = read_text(|out| {
+                    self::host(host, 0, |state, world| {
+                        crate::api_ui_designer::ui_layout_get_text(state, world, ui, name, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(value)))
+            },
+        )
+        .at("UI|Layouts", &["ui_layout_get_text"]),
+        layout_text_node(
+            "set_layout_theme",
+            IMPURE,
+            "theme",
+            |host, _, args| {
+                let (ui, theme) = (unsigned(&args[0]), text(&args[1]));
+                let done = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_layout_set_theme(state, world, ui, theme)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+            &["ui_layout_set_theme"],
+        ),
+        layout_text_node(
+            "play_layout_animation",
+            IMPURE,
+            "animation",
+            |host, _, args| {
+                let (ui, animation) = (unsigned(&args[0]), text(&args[1]));
+                let done = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_layout_play(state, world, ui, animation)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+            &["ui_layout_play"],
+        ),
+        layout_text_node(
+            "go_to_layout_state",
+            IMPURE,
+            "state",
+            |host, _, args| {
+                let (ui, to) = (unsigned(&args[0]), text(&args[1]));
+                let done = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_layout_go_to(state, world, ui, to)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+            &["ui_layout_go_to"],
+        ),
+        // Draws the layout; its result is whether the player asked to go back (a Branch on it
+        // is the needs' exec out "Back": a native node has one exec out).
+        context(
+            "draw_layout",
+            IMPURE,
+            &[("layout", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let ui = unsigned(&args[0]);
+                let back = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_layout_draw(state, world, ui)
+                });
+                Ok(Some(PropertyValue::Bool(back)))
+            },
+        )
+        .at("UI|Layouts", &["ui_layout_draw"]),
+        // What a layout's last draw fired: the graph's "On Layout Event", read straight after
+        // the draw (the ids are the draw's, cleared by the next one).
+        layout_text_node(
+            "layout_fired",
+            PURE,
+            "id",
+            |host, _, args| {
+                let (ui, id) = (unsigned(&args[0]), text(&args[1]));
+                let fired = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_layout_fired(state, world, ui, id)
+                });
+                Ok(Some(PropertyValue::Bool(fired)))
+            },
+            &["ui_layout_fired"],
+        ),
+        layout_text_node(
+            "push_screen",
+            IMPURE,
+            "name",
+            |host, _, args| {
+                let (ui, name) = (unsigned(&args[0]), text(&args[1]));
+                let done = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_screen_push(state, world, ui, name)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+            &["ui_screen_push"],
+        ),
+        context(
+            "pop_screen",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let done = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_screen_pop(state, world)
+                });
+                Ok(Some(PropertyValue::Bool(done)))
+            },
+        )
+        .at("UI|Layouts", &["ui_screen_pop"]),
+        context(
+            "top_screen",
+            PURE,
+            &[],
+            Some(TypeDesc::String),
+            |host, _, _| {
+                let name = read_text(|out| {
+                    self::host(host, 0, |state, world| {
+                        crate::api_ui_designer::ui_screen_top(state, world, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(name)))
+            },
+        )
+        .at("UI|Layouts", &["ui_screen_top"]),
+        context(
+            "draw_screens",
+            IMPURE,
+            &[],
+            Some(TypeDesc::Bool),
+            |host, _, _| {
+                let back = self::host(host, false, |state, world| {
+                    crate::api_ui_designer::ui_screens_draw(state, world)
+                });
+                Ok(Some(PropertyValue::Bool(back)))
+            },
+        )
+        .at("UI|Layouts", &["ui_screens_draw"]),
     ]
 }

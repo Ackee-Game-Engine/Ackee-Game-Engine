@@ -124,6 +124,7 @@ pub mod testing;
 pub mod texture_settings;
 pub mod two_d;
 pub mod typed_saves;
+pub mod ui_assets;
 pub mod voice_chat;
 pub mod water;
 pub mod weather;

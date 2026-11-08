@@ -155,11 +155,16 @@ pub(crate) fn text_get(
         };
         pairs.push((name, value));
     }
-    let answer = match world.resource_mut::<ackee_scene::strings::Strings>() {
-        Some(strings) => strings.get(key, &pairs),
-        None => ackee_scene::strings::fill(key, &pairs),
-    };
-    out.put(&answer)
+    out.put(&text_lookup(world, key, &pairs))
+}
+
+/// The string `key` in the run's locale, `{name}` filled from `pairs`: what `text_get`
+/// answers, for the engine's own callers (the layouts it draws, ABI 1.51).
+pub(crate) fn text_lookup(world: &mut World, key: &str, pairs: &[(&str, &str)]) -> String {
+    match world.resource_mut::<ackee_scene::strings::Strings>() {
+        Some(strings) => strings.get(key, pairs),
+        None => ackee_scene::strings::fill(key, pairs),
+    }
 }
 
 pub(crate) fn locale_get(_: &mut HostState, world: &mut World, out: TextOut<'_>) -> usize {

@@ -3214,6 +3214,119 @@ bool fake_take_record_stop(void*, AckeeStr path) {
     return std::string_view(path.data, path.length).ends_with(".sequence.ron");
 }
 
+// ABI 1.51: the UI designer.
+struct UiDesignerProbe : ackee::Component {
+    using ackee::Component::asset_generation;
+    using ackee::Component::close_layout;
+    using ackee::Component::draw_layout;
+    using ackee::Component::draw_screens;
+    using ackee::Component::go_to_layout_state;
+    using ackee::Component::has_ui_designer;
+    using ackee::Component::layout_fired;
+    using ackee::Component::layout_number;
+    using ackee::Component::layout_text;
+    using ackee::Component::open_layout;
+    using ackee::Component::play_layout_animation;
+    using ackee::Component::pop_screen;
+    using ackee::Component::push_screen;
+    using ackee::Component::read_asset_text;
+    using ackee::Component::set_layout_bool;
+    using ackee::Component::set_layout_number;
+    using ackee::Component::set_layout_text;
+    using ackee::Component::set_layout_theme;
+    using ackee::Component::top_screen;
+};
+
+std::string g_ui_calls;
+// The fake assets: one layout, longer than the SDK's first 4096-byte buffer, and its generation.
+std::string g_layout_text;
+std::uint64_t g_layout_generation = 1;
+const std::string g_long_screen(80, 's');
+
+std::size_t fake_asset_read_text(void*, const char* path, std::size_t length, char* out, std::size_t capacity) {
+    g_ui_calls += std::format("read {} {};", std::string_view(path, length), capacity);
+    if (std::string_view(path, length) != "ui/hud.ui.ron") {
+        return ACKEE_ASSET_MISSING;
+    }
+    if (out != nullptr) {
+        std::memcpy(out, g_layout_text.data(), std::min(capacity, g_layout_text.size()));
+    }
+    return g_layout_text.size();
+}
+std::uint64_t fake_asset_generation(void*, const char* path, std::size_t length) {
+    return std::string_view(path, length) == "ui/hud.ui.ron" ? g_layout_generation : 0;
+}
+std::uint32_t fake_ui_layout_open(void*, const char* path, std::size_t length) {
+    g_ui_calls += std::format("open {};", std::string_view(path, length));
+    return std::string_view(path, length) == "ui/hud.ui.ron" ? 5u : 0u;
+}
+bool fake_ui_layout_close(void*, std::uint32_t ui) {
+    g_ui_calls += std::format("close {};", ui);
+    return ui == 5;
+}
+bool fake_ui_layout_set_number(void*, std::uint32_t ui, AckeeStr name, double value) {
+    g_ui_calls += std::format("number {} {} {};", ui, std::string_view(name.data, name.length), value);
+    return ui == 5 && name.length != 0;
+}
+bool fake_ui_layout_set_text(void*, std::uint32_t ui, AckeeStr name, AckeeStr value) {
+    g_ui_calls += std::format("text {} {} {};", ui, std::string_view(name.data, name.length),
+                              std::string_view(value.data, value.length));
+    return ui == 5;
+}
+bool fake_ui_layout_set_bool(void*, std::uint32_t ui, AckeeStr name, bool value) {
+    g_ui_calls += std::format("bool {} {} {};", ui, std::string_view(name.data, name.length), value);
+    return ui == 5;
+}
+double fake_ui_layout_get_number(void*, std::uint32_t ui, AckeeStr) {
+    return ui == 5 ? 120.0 : std::numeric_limits<double>::quiet_NaN();
+}
+std::size_t fake_ui_layout_get_text(void*, std::uint32_t ui, AckeeStr, char* out, std::size_t capacity) {
+    if (ui != 5) {
+        return 0;
+    }
+    if (out != nullptr) {
+        std::memcpy(out, g_long_screen.data(), std::min(capacity, g_long_screen.size()));
+    }
+    return g_long_screen.size();
+}
+bool fake_ui_layout_set_theme(void*, std::uint32_t ui, AckeeStr theme) {
+    g_ui_calls += std::format("theme {} {};", ui, std::string_view(theme.data, theme.length));
+    return ui == 5;
+}
+bool fake_ui_layout_play(void*, std::uint32_t ui, AckeeStr animation) {
+    g_ui_calls += std::format("play {} {};", ui, std::string_view(animation.data, animation.length));
+    return ui == 5 && std::string_view(animation.data, animation.length) == "in";
+}
+bool fake_ui_layout_go_to(void*, std::uint32_t ui, AckeeStr state) {
+    g_ui_calls += std::format("go {} {};", ui, std::string_view(state.data, state.length));
+    return ui == 5 && std::string_view(state.data, state.length) == "open";
+}
+bool fake_ui_layout_draw(void*, std::uint32_t ui) {
+    g_ui_calls += std::format("draw {};", ui);
+    return ui == 5;
+}
+bool fake_ui_layout_fired(void*, std::uint32_t ui, AckeeStr id) {
+    return ui == 5 && std::string_view(id.data, id.length) == "play";
+}
+bool fake_ui_screen_push(void*, std::uint32_t ui, AckeeStr name) {
+    g_ui_calls += std::format("push {} {};", ui, std::string_view(name.data, name.length));
+    return ui == 5;
+}
+bool fake_ui_screen_pop(void*) {
+    g_ui_calls += "pop;";
+    return true;
+}
+std::size_t fake_ui_screen_top(void*, char* out, std::size_t capacity) {
+    if (out != nullptr) {
+        std::memcpy(out, g_long_screen.data(), std::min(capacity, g_long_screen.size()));
+    }
+    return g_long_screen.size();
+}
+bool fake_ui_screens_draw(void*) {
+    g_ui_calls += "screens;";
+    return true;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -4677,6 +4790,24 @@ const AckeeApi g_api{
     fake_cine_camera_focus_on,
     fake_take_record_start,
     fake_take_record_stop,
+    fake_asset_read_text,
+    fake_asset_generation,
+    fake_ui_layout_open,
+    fake_ui_layout_close,
+    fake_ui_layout_set_number,
+    fake_ui_layout_set_text,
+    fake_ui_layout_set_bool,
+    fake_ui_layout_get_number,
+    fake_ui_layout_get_text,
+    fake_ui_layout_set_theme,
+    fake_ui_layout_play,
+    fake_ui_layout_go_to,
+    fake_ui_layout_draw,
+    fake_ui_layout_fired,
+    fake_ui_screen_push,
+    fake_ui_screen_pop,
+    fake_ui_screen_top,
+    fake_ui_screens_draw,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -6332,6 +6463,92 @@ int main() {
                   !probe.cine_focus_on(rig, "Hero") && !probe.record_take(targets) &&
                   !probe.stop_take("takes/run.sequence.ron"),
               "an older host has no cinematics calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: the UI designer, here and on 1.50.
+    {
+        UiDesignerProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_ui_calls.clear();
+        g_layout_text = "// " + std::string(5000, '-') +
+                        "\n(root: (kind: Overlay, slot: (anchor: (0.0, 0.0, 1.0, 1.0)), children: [(id: \"title\", kind: Text(text: \"HP {hp}\"))]))";
+        g_layout_generation = 1;
+        const std::optional<std::string> text = probe.read_asset_text("ui/hud.ui.ron");
+        check(probe.has_ui_designer() && text == g_layout_text && !probe.read_asset_text("ui/missing.ui.ron") &&
+                  probe.asset_generation("ui/hud.ui.ron") == 1u && !probe.asset_generation("ui/missing.ui.ron"),
+              "a text asset read again with room, and its generation");
+        ackee::layout::Error error;
+        std::optional<ackee::layout::Ui> ui = ackee::layout::Ui::load(probe, "ui/hud.ui.ron", &error);
+        check(ui && ui->path == "ui/hud.ui.ron" && ui->generation == 1u && ui->layout.nodes.size() == 2 &&
+                  !ackee::layout::Ui::load(probe, "ui/missing.ui.ron", &error) && error.line == 0 &&
+                  error.message.find("ui/missing.ui.ron") != std::string::npos,
+              "a layout loaded from the assets");
+        check(!ui->reload_if_changed(probe), "nothing changed, nothing reloaded");
+        g_layout_text += "\n";
+        g_layout_text.insert(g_layout_text.find("[(id") + 1, "(id: \"bar\", kind: Rect), ");
+        g_layout_generation = 2;
+        check(ui->reload_if_changed(probe) && ui->generation == 2u && ui->layout.nodes.size() == 3 &&
+                  !ui->reload_if_changed(probe),
+              "a changed file reloaded once");
+        g_layout_text = "(root: (kind: Nope))";
+        g_layout_generation = 3;
+        check(!ui->reload_if_changed(probe) && ui->generation == 3u && ui->layout.nodes.size() == 3,
+              "a file that no longer reads is not taken");
+        g_ui_calls.clear();
+        const ackee::LayoutHandle hud = probe.open_layout("ui/hud.ui.ron");
+        const ackee::LayoutHandle gone{9};
+        check(hud == ackee::LayoutHandle{5} && !probe.open_layout("ui/missing.ui.ron") &&
+                  probe.set_layout_number(hud, "hp", 120.0) && !probe.set_layout_number(gone, "hp", 1.0) &&
+                  probe.set_layout_text(hud, "name", "Ada") && probe.set_layout_bool(hud, "sound", true) &&
+                  probe.layout_number(hud, "hp") == 120.0 && !probe.layout_number(gone, "hp") &&
+                  probe.layout_text(hud, "name") == g_long_screen && probe.layout_text(gone, "name").empty(),
+              "values set and read");
+        check(probe.set_layout_theme(hud, "contrast") && probe.play_layout_animation(hud, "in") &&
+                  !probe.play_layout_animation(hud, "out") && probe.go_to_layout_state(hud, "open") &&
+                  probe.draw_layout(hud) && !probe.draw_layout(gone) && probe.layout_fired(hud, "play") &&
+                  !probe.layout_fired(hud, "quit"),
+              "a layout drawn");
+        check(probe.push_screen(hud, "menu") && probe.top_screen() == g_long_screen && probe.draw_screens() &&
+                  probe.pop_screen() && probe.close_layout(hud) && !probe.close_layout(gone),
+              "a stack of screens");
+        check(g_ui_calls == "open ui/hud.ui.ron;open ui/missing.ui.ron;number 5 hp 120;number 9 hp 1;text 5 name Ada;"
+                            "bool 5 sound true;theme 5 contrast;play 5 in;play 5 out;go 5 open;draw 5;draw 9;"
+                            "push 5 menu;screens;pop;close 5;close 9;",
+              std::format("the calls: {}", g_ui_calls));
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_UI_DESIGNER_MINOR - 1;
+        old_api.asset_read_text = nullptr;
+        old_api.asset_generation = nullptr;
+        old_api.ui_layout_open = nullptr;
+        old_api.ui_layout_close = nullptr;
+        old_api.ui_layout_set_number = nullptr;
+        old_api.ui_layout_set_text = nullptr;
+        old_api.ui_layout_set_bool = nullptr;
+        old_api.ui_layout_get_number = nullptr;
+        old_api.ui_layout_get_text = nullptr;
+        old_api.ui_layout_set_theme = nullptr;
+        old_api.ui_layout_play = nullptr;
+        old_api.ui_layout_go_to = nullptr;
+        old_api.ui_layout_draw = nullptr;
+        old_api.ui_layout_fired = nullptr;
+        old_api.ui_screen_push = nullptr;
+        old_api.ui_screen_pop = nullptr;
+        old_api.ui_screen_top = nullptr;
+        old_api.ui_screens_draw = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_ui_designer() && !probe.read_asset_text("ui/hud.ui.ron") &&
+                  !probe.asset_generation("ui/hud.ui.ron") && !ackee::layout::Ui::load(probe, "ui/hud.ui.ron") &&
+                  !ui->reload_if_changed(probe) && !probe.open_layout("ui/hud.ui.ron") && !probe.close_layout(hud) &&
+                  !probe.set_layout_number(hud, "hp", 1.0) && !probe.set_layout_text(hud, "name", "Ada") &&
+                  !probe.set_layout_bool(hud, "sound", true) && !probe.layout_number(hud, "hp") &&
+                  probe.layout_text(hud, "name").empty() && !probe.set_layout_theme(hud, "") &&
+                  !probe.play_layout_animation(hud, "in") && !probe.go_to_layout_state(hud, "open") &&
+                  !probe.draw_layout(hud) && !probe.layout_fired(hud, "play") && !probe.push_screen(hud, "menu") &&
+                  !probe.pop_screen() && !probe.top_screen() && !probe.draw_screens(),
+              "an older host has no UI designer calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

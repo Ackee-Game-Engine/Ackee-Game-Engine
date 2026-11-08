@@ -498,6 +498,15 @@ pub const ACKEE_SPAWN_WITH_MINOR: u32 = 51;
 /// [`AckeeApi::cine_camera_focus_on`]) and the take recorder ([`AckeeApi::take_record_start`],
 /// [`AckeeApi::take_record_stop`]).
 pub const ACKEE_CINEMATICS_MINOR: u32 = 51;
+/// The first minor version with Phase 82's UI designer from gameplay: text assets and how often
+/// they changed ([`AckeeApi::asset_read_text`], [`AckeeApi::asset_generation`]), what the SDKs'
+/// `Ui::load` and `Ui::reload_if_changed` read layouts with, and layouts the engine holds, lays
+/// out and draws for code that cannot hold an SDK object ([`AckeeApi::ui_layout_open`] ..
+/// [`AckeeApi::ui_layout_fired`]) on a stack of screens ([`AckeeApi::ui_screen_push`],
+/// [`AckeeApi::ui_screen_pop`], [`AckeeApi::ui_screen_top`], [`AckeeApi::ui_screens_draw`]).
+pub const ACKEE_UI_DESIGNER_MINOR: u32 = 51;
+/// [`AckeeApi::asset_read_text`]'s answer for a file that is not there or not UTF-8.
+pub const ACKEE_ASSET_MISSING: usize = -1isize as usize;
 /// A cinematic rig's keyable numbers ([`AckeeApi::cine_camera_set`], ABI 1.51), the
 /// `CineCamera` fields a sequence keys: where along its rail it is, 0 to 1 (`rail_position`).
 pub const ACKEE_CINE_RAIL: u32 = 0;
@@ -5593,6 +5602,101 @@ pub struct AckeeApi {
     /// (the CLI's included) and for such a path, which leaves it recording; a file that cannot be
     /// written also leaves it recording. Refused in a parallel tick.
     pub take_record_stop: unsafe extern "C" fn(host: *mut c_void, path: AckeeStr) -> bool,
+
+    // UI designer (Phase 82, ADR 0115): text assets, which the SDKs' own layouts load and
+    // reload (`Ui::load`, `Ui::reload_if_changed`), and layouts the engine holds for code that
+    // cannot hold an SDK object (graphs), laid out and drawn with the Rust SDK's own layout code
+    // and widget kit, so they draw exactly what a module's `Ui` draws. `ACKEE_UI_DESIGNER_MINOR`.
+    /// Reads the UTF-8 text asset at `path` (`length` bytes; relative to the asset directory,
+    /// from a mounted pack or the disk) into `out`, up to `capacity` bytes and with no
+    /// terminator (null `out` asks only the length). Returns the text's whole length in bytes;
+    /// `ACKEE_ASSET_MISSING` (`SIZE_MAX`) for a file that is not there, a path that is absolute
+    /// or goes up (`..`), and a file that is not UTF-8. Refused in a parallel tick.
+    pub asset_read_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// A number that changes whenever the asset at `path` changes (the editor's designer saves
+    /// it; it is written again): 1 the first time it is asked of, one more each time it is found
+    /// changed since it was last asked of. 0 for a file that is not there and the paths
+    /// `asset_read_text` refuses. A packed file does not change. Refused in a parallel tick (0).
+    pub asset_generation:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u64,
+    /// Opens the `*.ui.ron` layout at `path` as the engine's own: read as `asset_read_text`
+    /// reads, kept with its values, theme, animations and widget state. Returns its handle (1 and
+    /// up), 0 when the file does not read or is not a layout (the reason is logged). The layout
+    /// reloads in place when its file changes (`asset_generation`), the next time it is drawn.
+    /// Refused in a parallel tick.
+    pub ui_layout_open:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
+    /// Closes the layout `ui`, taking it off the stack of screens if it is on it (its input
+    /// context made inactive). False for a handle not open. Refused in a parallel tick.
+    pub ui_layout_close: unsafe extern "C" fn(host: *mut c_void, ui: u32) -> bool,
+    /// Sets the value `name` the layout `ui` reads to a number. False for a handle not open and
+    /// an empty name. Refused in a parallel tick.
+    pub ui_layout_set_number:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr, value: f64) -> bool,
+    /// Sets the value `name` the layout `ui` reads to text. As `ui_layout_set_number`.
+    pub ui_layout_set_text:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr, value: AckeeStr) -> bool,
+    /// Sets the value `name` the layout `ui` reads to a bool. As `ui_layout_set_number`.
+    pub ui_layout_set_bool:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr, value: bool) -> bool,
+    /// The value `name` of the layout `ui` as a number (what its widgets wrote, or what was
+    /// set): a bool is 1 or 0, text and a value not set are 0. NaN for a handle not open.
+    /// Refused in a parallel tick (NaN).
+    pub ui_layout_get_number:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr) -> f64,
+    /// The value `name` of the layout `ui` as text (a text field's), written to `out` up to
+    /// `capacity` bytes; returns its whole length. 0 for a value that is not text, a handle not
+    /// open and in a parallel tick.
+    pub ui_layout_get_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        ui: u32,
+        name: AckeeStr,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Draws the layout `ui` with its theme `theme` from now on (the base styles for an empty
+    /// name or one the layout has not got). False for a handle not open. Refused in a parallel
+    /// tick.
+    pub ui_layout_set_theme:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, theme: AckeeStr) -> bool,
+    /// Starts the layout `ui`'s animation `animation` (82c). False for a handle not open and an
+    /// animation it has not got. Refused in a parallel tick.
+    pub ui_layout_play:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, animation: AckeeStr) -> bool,
+    /// Tweens the layout `ui` to its state `state` by its transition (82c). False for a handle
+    /// not open and a state it has not got. Refused in a parallel tick.
+    pub ui_layout_go_to: unsafe extern "C" fn(host: *mut c_void, ui: u32, state: AckeeStr) -> bool,
+    /// Draws the layout `ui` this frame as a module's `Ui::draw` does, with the engine's input,
+    /// on the caller's canvas: first its file is reloaded if it changed and its animations move
+    /// on by the frame's time (once a frame, as a module's `ui.update(dt)`), then it is laid out
+    /// on the screen and drawn with the widget kit. Returns whether the player asked to go back
+    /// (Escape, the pad's east button). False for a handle not open. Refused in a parallel tick.
+    pub ui_layout_draw: unsafe extern "C" fn(host: *mut c_void, ui: u32) -> bool,
+    /// Whether the node with the id `id` was used in the layout `ui`'s last draw: a button
+    /// pressed, a widget changed. False for a handle not open. Refused in a parallel tick.
+    pub ui_layout_fired: unsafe extern "C" fn(host: *mut c_void, ui: u32, id: AckeeStr) -> bool,
+    /// Opens the layout `ui` as the screen `name` on top of the engine's stack of screens (82d),
+    /// making its layout's input context active. False for a handle not open, one already on the
+    /// stack and an empty name. Refused in a parallel tick.
+    pub ui_screen_push: unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr) -> bool,
+    /// Closes the top screen (its layout stays open), making its input context inactive. False
+    /// with no screen. Refused in a parallel tick.
+    pub ui_screen_pop: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// The top screen's name, written to `out` up to `capacity` bytes; returns its whole length,
+    /// 0 with no screen and in a parallel tick.
+    pub ui_screen_top:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Draws every screen of the stack, bottom first, as a module's `Screens::draw` does: only
+    /// the top one gets the input, a modal top screen dims those under it, and each is reloaded
+    /// and moved on as `ui_layout_draw` does. Back closes the top screen unless its layout says
+    /// `back: false`; returns whether it did. False with no screen. Refused in a parallel tick.
+    pub ui_screens_draw: unsafe extern "C" fn(host: *mut c_void) -> bool,
 }
 
 /// What a graph's first motion-matching node chose on its last tick
@@ -6599,7 +6703,9 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, prefab_spawn_with) == ACKEE_API_1_50_SIZE + 108 * 8);
     // Cinematics: after spawning with values.
     assert!(std::mem::offset_of!(AckeeApi, sequence_pause) == ACKEE_API_1_50_SIZE + 109 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 120 * 8);
+    // UI designer (Phase 82).
+    assert!(std::mem::offset_of!(AckeeApi, asset_read_text) == ACKEE_API_1_50_SIZE + 120 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 138 * 8);
     assert!(size_of::<AckeeMatchState>() == 16);
     assert!(size_of::<AckeeCellXZ>() == 8);
     assert!(size_of::<AckeeProceduralCell>() == 16);

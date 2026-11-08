@@ -1110,7 +1110,7 @@ fn placement_base(
 
 /// Where the terrain shader puts a node's grid sample on the ground, `x` and `z`, as its
 /// `terrain_point` does in `f32` before morphing: the uniform's corner plus the node's tile
-/// (counted from [`placement_base`]) times the tile size plus the sample times the cell size.
+/// (counted from `placement_base`) times the tile size plus the sample times the cell size.
 /// What the placement tests hold the far terrain's vertices to.
 pub fn shader_sample_xz(
     corner: [f32; 2],

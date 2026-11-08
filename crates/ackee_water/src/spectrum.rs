@@ -15,7 +15,7 @@
 //! What is computed here, on the CPU and the same on every machine, is each tile's starting
 //! spectrum `h0(k)`: a complex Gaussian amplitude per grid wavevector drawn from the seed, scaled
 //! by the directional JONSWAP density. The GPU moves it to the frame's time and transforms it.
-//! [`Spectrum::heights`] is the reference the GPU is held to, and what the statistics tests read.
+//! [`Cascade::heights`] is the reference the GPU is held to, and what the statistics tests read.
 
 use crate::waves::{G, WaveSettings, jonswap, peak_frequency};
 

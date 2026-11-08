@@ -61,7 +61,7 @@ impl Default for ScatterSettings {
 }
 
 impl Editor {
-    /// The group a scatter of `asset` goes into: the scene's top-level "Scatter: <name>"
+    /// The group a scatter of `asset` goes into: the scene's top-level `"Scatter: <name>"`
     /// entity, made (at the origin) when there is none.
     pub fn scatter_group(&mut self, asset: &str) -> Result<Entity, String> {
         let stem = std::path::Path::new(asset)

@@ -638,8 +638,8 @@ impl Drop for EosAntiCheatClient {
 /// A shim table written in Rust that behaves as `ackee_eos` would against EOS, with
 /// everything held in memory: for tests, and for running a game's EOS paths with no SDK. Its
 /// anti-cheat is [`crate::anti_cheat::TestAntiCheat`]'s challenge and answer, with the client
-/// clean unless [`set_client_clean`] says otherwise. One state for the process: tests that
-/// use it take [`lock`] first.
+/// clean unless [`fake::set_client_clean`] says otherwise. One state for the process: tests that
+/// use it take [`fake::lock`] first.
 pub mod fake {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::ffi::{CStr, c_char};

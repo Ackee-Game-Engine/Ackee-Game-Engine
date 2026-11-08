@@ -6,7 +6,7 @@
 //!
 //! 1. reads what the children say about the last generation: a generated child (named
 //!    `<stem>#<key>`) missing is a removal, one whose transform is not what was generated is a
-//!    move ([`ackee_pcg::edits::harvest`]), and puts those edits in the section;
+//!    move (`ackee_pcg::edits::harvest`), and puts those edits in the section;
 //! 2. runs the graph over the cells the box covers, on the ground under it (the scene's terrain
 //!    where there is one, a plane at the entity's height otherwise);
 //! 3. puts the edits over the new output and writes it as the children, after the author's own

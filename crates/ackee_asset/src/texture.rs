@@ -206,7 +206,7 @@ impl ImageData {
 
     /// [`ImageData::mip_chain`] made as `options` say (Phase 75b). Plain options are the
     /// eight-bit integer box or nearest chain, byte for byte; anything else is built in
-    /// floating point from this level ([`crate::mips::chain`]) and each level rounded once.
+    /// floating point from this level (`mips::chain`) and each level rounded once.
     /// The top level is this image either way.
     pub fn mip_chain_options(
         &self,

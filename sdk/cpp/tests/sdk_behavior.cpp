@@ -3327,6 +3327,73 @@ bool fake_ui_screens_draw(void*) {
     return true;
 }
 
+// ABI 1.51: low latency.
+struct LowLatencyProbe : ackee::Component {
+    using ackee::Component::has_low_latency;
+    using ackee::Component::latency_report;
+    using ackee::Component::low_latency;
+    using ackee::Component::low_latency_reason;
+    using ackee::Component::low_latency_technology;
+    using ackee::Component::set_low_latency;
+};
+
+// The fake window: its technology, the mode asked for, the newest frame presented (0 before the
+// first) and how many frames its driver has timed. The reason is longer than the SDK's first
+// 64-byte buffer.
+std::uint32_t g_latency_technology = ACKEE_LATENCY_TECH_NONE;
+std::uint32_t g_latency_mode = ACKEE_LOW_LATENCY_OFF;
+std::uint64_t g_latency_frame = 0;
+std::uint32_t g_latency_driver_frames = 0;
+const std::string g_latency_reason =
+    "the GPU is not an NVIDIA GPU, and its driver has no low latency mode the engine drives";
+
+std::uint32_t fake_low_latency_technology(void*) { return g_latency_technology; }
+std::size_t fake_low_latency_reason(void*, char* out, std::size_t capacity) {
+    if (g_latency_technology != ACKEE_LATENCY_TECH_NONE) {
+        return 0;
+    }
+    if (out != nullptr) {
+        std::memcpy(out, g_latency_reason.data(), std::min(capacity, g_latency_reason.size()));
+    }
+    return g_latency_reason.size();
+}
+bool fake_low_latency_set(void*, std::uint32_t mode) {
+    if (mode > ACKEE_LOW_LATENCY_BOOST) {
+        return false;
+    }
+    g_latency_mode = mode;
+    return true;
+}
+std::uint32_t fake_low_latency_get(void*) { return g_latency_mode; }
+// As the host: a struct smaller than the first version's is refused, and a false answer leaves
+// nothing in it but its size.
+bool fake_latency_report(void*, AckeeLatencyReport* out) {
+    if (out == nullptr || out->struct_size < sizeof(AckeeLatencyReport)) {
+        return false;
+    }
+    const std::uint32_t size = out->struct_size;
+    *out = AckeeLatencyReport{};
+    out->struct_size = size;
+    if (g_latency_frame == 0) {
+        return false;
+    }
+    out->frame = g_latency_frame;
+    out->input_to_present_ms = 21.5f;
+    out->driver_frames = g_latency_driver_frames;
+    if (g_latency_driver_frames != 0) {
+        out->driver_total_ms = 10.0f;
+        out->driver_game_ms = 5.5f;
+        out->driver_render_ms = 7.75f;
+        out->simulation_ms = 2.0f;
+        out->render_submit_ms = 3.0f;
+        out->present_ms = 0.5f;
+        out->driver_ms = 3.5f;
+        out->os_render_queue_ms = 3.75f;
+        out->gpu_render_ms = 7.25f;
+    }
+    return true;
+}
+
 // ABI 1.49: what the phases since 1.44 left for a call.
 struct FollowUpsProbe : ackee::Component {
     using ackee::Component::clear_impostor;
@@ -4808,6 +4875,11 @@ const AckeeApi g_api{
     fake_ui_screen_pop,
     fake_ui_screen_top,
     fake_ui_screens_draw,
+    fake_low_latency_technology,
+    fake_low_latency_reason,
+    fake_low_latency_set,
+    fake_low_latency_get,
+    fake_latency_report,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -6549,6 +6621,56 @@ int main() {
                   !probe.draw_layout(hud) && !probe.layout_fired(hud, "play") && !probe.push_screen(hud, "menu") &&
                   !probe.pop_screen() && !probe.top_screen() && !probe.draw_screens(),
               "an older host has no UI designer calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.51: low latency, here and on 1.50.
+    {
+        LowLatencyProbe probe;
+        ackee::detail::ComponentAccess::set_context(probe, &ctx);
+        g_latency_technology = ACKEE_LATENCY_TECH_NONE;
+        g_latency_mode = ACKEE_LOW_LATENCY_OFF;
+        g_latency_frame = 0;
+        g_latency_driver_frames = 0;
+        check(probe.has_low_latency() && !probe.low_latency_technology() &&
+                  probe.low_latency_reason() == g_latency_reason,
+              "no technology, and the reason read again with room");
+        check(probe.low_latency() == ackee::LowLatencyMode::Off && probe.set_low_latency(ackee::LowLatencyMode::Boost) &&
+                  probe.low_latency() == ackee::LowLatencyMode::Boost && g_latency_mode == ACKEE_LOW_LATENCY_BOOST &&
+                  probe.set_low_latency(ackee::LowLatencyMode::On) && probe.low_latency() == ackee::LowLatencyMode::On &&
+                  !probe.set_low_latency(static_cast<ackee::LowLatencyMode>(7)) &&
+                  probe.low_latency() == ackee::LowLatencyMode::On,
+              "a mode kept, and a value that is not a mode refused");
+        check(!probe.latency_report(), "no report before a frame was presented");
+        g_latency_frame = 42;
+        check(probe.latency_report() == ackee::LatencyReport{42, 21.5f, std::nullopt},
+              "the engine's own measure, with nothing from the driver yet");
+        g_latency_technology = ACKEE_LATENCY_TECH_NVIDIA_REFLEX;
+        g_latency_driver_frames = 2;
+        const std::optional<ackee::LatencyTechnology> technology = probe.low_latency_technology();
+        check(technology == ackee::LatencyTechnology::NvidiaReflex &&
+                  ackee::latency_technology_name(*technology) == "NVIDIA Reflex" && !probe.low_latency_reason(),
+              "a technology with its name, and no reason");
+        const ackee::DriverLatency driver{2, 10.0f, 5.5f, 7.75f, 2.0f, 3.0f, 0.5f, 3.5f, 3.75f, 7.25f};
+        check(probe.latency_report() == ackee::LatencyReport{42, 21.5f, driver}, "the driver's figures");
+        g_latency_technology = 9;
+        g_latency_mode = 9;
+        check(!probe.low_latency_technology() && probe.low_latency() == ackee::LowLatencyMode::Off,
+              "a technology and a mode newer than the SDK read as none and off");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_LOW_LATENCY_MINOR - 1;
+        old_api.low_latency_technology = nullptr;
+        old_api.low_latency_reason = nullptr;
+        old_api.low_latency_set = nullptr;
+        old_api.low_latency_get = nullptr;
+        old_api.latency_report = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_low_latency() && !probe.low_latency_technology() && !probe.low_latency_reason() &&
+                  !probe.set_low_latency(ackee::LowLatencyMode::On) &&
+                  probe.low_latency() == ackee::LowLatencyMode::Off && !probe.latency_report(),
+              "an older host has no low latency calls");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

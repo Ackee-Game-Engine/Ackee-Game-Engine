@@ -265,6 +265,13 @@ using ackee::FieldOverride;
 using ackee::CineControl;
 using ackee::LayoutHandle;
 
+// The window's low latency mode and its latency figures (ABI 1.51, NVIDIA Reflex).
+using ackee::DriverLatency;
+using ackee::latency_technology_name;
+using ackee::LatencyReport;
+using ackee::LatencyTechnology;
+using ackee::LowLatencyMode;
+
 // Reflection v2.
 using ackee::Array;
 using ackee::AssetPath;

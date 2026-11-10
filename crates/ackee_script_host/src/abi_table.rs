@@ -1006,4 +1006,11 @@ ackee_abi_core::abi_table! {
     ui_screen_pop() -> bool = false; host => crate::api_ui_designer::ui_screen_pop;
     ui_screen_top(out: TextOut) -> usize = 0; host => crate::api_ui_designer::ui_screen_top;
     ui_screens_draw() -> bool = false; host => crate::api_ui_designer::ui_screens_draw;
+    low_latency_technology() -> u32 = ACKEE_LATENCY_TECH_NONE;
+        host => crate::api_latency::low_latency_technology;
+    low_latency_reason(out: TextOut) -> usize = 0; host => crate::api_latency::low_latency_reason;
+    low_latency_set(mode: u32) -> bool = false; host => crate::api_latency::low_latency_set;
+    low_latency_get() -> u32 = ACKEE_LOW_LATENCY_OFF; host => crate::api_latency::low_latency_get;
+    latency_report(out: SizedOut<AckeeLatencyReport>) -> bool = false;
+        host => crate::api_latency::latency_report;
 }

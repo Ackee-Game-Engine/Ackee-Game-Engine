@@ -936,6 +936,16 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.graphics_setting` (pure) | `name`: string | `Result`: f32 | `graphics_get` |
 | `native.set_graphics_setting` | `name`: string, `value`: f32 | `Result`: bool | `graphics_set` |
 
+## Settings / Low Latency
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.latency_report` (pure) |  | `found`: bool, `frame`: u64, `driver_frames`: u32, `input_to_present_ms`: f32, `driver_total_ms`: f32, `driver_game_ms`: f32, `driver_render_ms`: f32, `simulation_ms`: f32, `render_submit_ms`: f32, `present_ms`: f32, `driver_ms`: f32, `os_render_queue_ms`: f32, `gpu_render_ms`: f32 | `latency_report` |
+| `native.low_latency` (pure) |  | `Result`: u32 | `low_latency_get` |
+| `native.low_latency_reason` (pure) |  | `Result`: string | `low_latency_reason` |
+| `native.low_latency_technology` (pure) |  | `Result`: u32 | `low_latency_technology` |
+| `native.set_low_latency` | `mode`: u32 | `Result`: bool | `low_latency_set` |
+
 ## Settings / Player
 
 | Node | Inputs | Outputs | ABI calls |

@@ -85,6 +85,7 @@ pub(crate) fn natives() -> Vec<Native> {
     natives.extend(spawn_with());
     natives.extend(cinematics());
     natives.extend(ui_designer());
+    natives.extend(low_latency());
     natives
 }
 
@@ -3107,5 +3108,126 @@ fn ui_designer() -> Vec<Native> {
             },
         )
         .at("UI|Layouts", &["ui_screens_draw"]),
+    ]
+}
+
+// ----- Low latency (ADR 0126) -------------------------------------------------------------------
+
+fn low_latency() -> Vec<Native> {
+    vec![
+        context(
+            "low_latency_technology",
+            PURE,
+            &[],
+            Some(TypeDesc::U32),
+            |host, _, _| {
+                let technology = self::host(
+                    host,
+                    ACKEE_LATENCY_TECH_NONE,
+                    crate::api_latency::low_latency_technology,
+                );
+                Ok(Some(PropertyValue::U32(technology)))
+            },
+        )
+        .at("Settings|Low Latency", &["low_latency_technology"]),
+        context(
+            "low_latency_reason",
+            PURE,
+            &[],
+            Some(TypeDesc::String),
+            |host, _, _| {
+                let reason = read_text(|out| {
+                    self::host(host, 0, |state, world| {
+                        crate::api_latency::low_latency_reason(state, world, out)
+                    })
+                });
+                Ok(Some(PropertyValue::String(reason)))
+            },
+        )
+        .at("Settings|Low Latency", &["low_latency_reason"]),
+        context(
+            "set_low_latency",
+            IMPURE,
+            &[("mode", TypeDesc::U32)],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let mode = unsigned(&args[0]);
+                let set = self::host(host, false, |state, world| {
+                    crate::api_latency::low_latency_set(state, world, mode)
+                });
+                Ok(Some(PropertyValue::Bool(set)))
+            },
+        )
+        .at("Settings|Low Latency", &["low_latency_set"]),
+        context(
+            "low_latency",
+            PURE,
+            &[],
+            Some(TypeDesc::U32),
+            |host, _, _| {
+                let mode = self::host(
+                    host,
+                    ACKEE_LOW_LATENCY_OFF,
+                    crate::api_latency::low_latency_get,
+                );
+                Ok(Some(PropertyValue::U32(mode)))
+            },
+        )
+        .at("Settings|Low Latency", &["low_latency_get"]),
+        context(
+            "latency_report",
+            PURE,
+            &[],
+            Some(crate::natives::outputs_struct(
+                "latency_report",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("frame", TypeDesc::U64),
+                    ("driver_frames", TypeDesc::U32),
+                    ("input_to_present_ms", TypeDesc::F32),
+                    ("driver_total_ms", TypeDesc::F32),
+                    ("driver_game_ms", TypeDesc::F32),
+                    ("driver_render_ms", TypeDesc::F32),
+                    ("simulation_ms", TypeDesc::F32),
+                    ("render_submit_ms", TypeDesc::F32),
+                    ("present_ms", TypeDesc::F32),
+                    ("driver_ms", TypeDesc::F32),
+                    ("os_render_queue_ms", TypeDesc::F32),
+                    ("gpu_render_ms", TypeDesc::F32),
+                ],
+            )),
+            |host, _, _| {
+                let mut out = AckeeLatencyReport::default();
+                let found = self::host(host, false, |state, world| {
+                    crate::api_latency::latency_report(
+                        state,
+                        world,
+                        ackee_abi_core::SizedOut::to(&mut out),
+                    )
+                });
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("frame", PropertyValue::U64(out.frame)),
+                    ("driver_frames", PropertyValue::U32(out.driver_frames)),
+                    (
+                        "input_to_present_ms",
+                        PropertyValue::F32(out.input_to_present_ms),
+                    ),
+                    ("driver_total_ms", PropertyValue::F32(out.driver_total_ms)),
+                    ("driver_game_ms", PropertyValue::F32(out.driver_game_ms)),
+                    ("driver_render_ms", PropertyValue::F32(out.driver_render_ms)),
+                    ("simulation_ms", PropertyValue::F32(out.simulation_ms)),
+                    ("render_submit_ms", PropertyValue::F32(out.render_submit_ms)),
+                    ("present_ms", PropertyValue::F32(out.present_ms)),
+                    ("driver_ms", PropertyValue::F32(out.driver_ms)),
+                    (
+                        "os_render_queue_ms",
+                        PropertyValue::F32(out.os_render_queue_ms),
+                    ),
+                    ("gpu_render_ms", PropertyValue::F32(out.gpu_render_ms)),
+                ])))
+            },
+        )
+        .at("Settings|Low Latency", &["latency_report"]),
     ]
 }

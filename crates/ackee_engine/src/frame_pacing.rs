@@ -379,8 +379,9 @@ mod tests {
             low_latency.set_mode(mode);
             let mut pacer = FramePacer::default();
             pacer.pace(&low_latency, interval);
-            let began = ackee_core::profile::now();
+            let mut last = ackee_core::profile::now();
             let mut waited = Duration::ZERO;
+            let mut gaps = Vec::new();
             for _ in 0..frames {
                 // A millisecond of work, then the wait.
                 let until = ackee_core::profile::now() + ms(1.0);
@@ -389,13 +390,18 @@ mod tests {
                 }
                 pacer.pace(&low_latency, interval);
                 waited += pacer.waited;
+                let now = ackee_core::profile::now();
+                gaps.push((now - last).as_secs_f64() * 1000.0);
+                last = now;
             }
-            let mean =
-                (ackee_core::profile::now() - began).as_secs_f64() * 1000.0 / f64::from(frames);
-            (fake, pacer, mean, waited)
+            // The median frame: the tests beside this one spin too, and a frame the machine
+            // made late is not the limiter's.
+            gaps.sort_by(f64::total_cmp);
+            let median = gaps[gaps.len() / 2];
+            (fake, pacer, median, waited)
         };
 
-        let (fake, pacer, mean, waited) = run(LowLatencyMode::On);
+        let (fake, pacer, median, waited) = run(LowLatencyMode::On);
         assert_eq!(fake.sleeps(), frames as usize + 1);
         let told = fake.modes();
         assert_eq!(told.len(), 1, "{told:?}");
@@ -406,12 +412,12 @@ mod tests {
             "the engine's limiter stood aside"
         );
         assert!(
-            (mean - 8.0).abs() < 1.5,
-            "{mean} ms a frame with the driver pacing"
+            (7.5..10.0).contains(&median),
+            "{median} ms a frame (median) with the driver pacing"
         );
         assert!(waited > ms(100.0), "the wait was the driver's: {waited:?}");
 
-        let (fake, pacer, mean, _) = run(LowLatencyMode::Off);
+        let (fake, pacer, median, _) = run(LowLatencyMode::Off);
         assert_eq!(
             fake.sleeps(),
             frames as usize + 1,
@@ -429,8 +435,8 @@ mod tests {
             "the engine's limiter governs"
         );
         assert!(
-            (mean - 8.0).abs() < 1.5,
-            "{mean} ms a frame with the engine pacing"
+            (7.5..10.0).contains(&median),
+            "{median} ms a frame (median) with the engine pacing"
         );
 
         // No limit: nothing waits in either mode.

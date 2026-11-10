@@ -594,11 +594,13 @@ impl ApplicationHandler for Runner {
         match (&self.window, self.hidden) {
             (Some(window), false) => window.request_redraw(),
             // A window that is not on the screen is sent no redraws, so its frames are run
-            // from here, one a turn of the loop.
-            (Some(_), true) => {
+            // from here, one a turn of the loop, until the loop is told to stop: a loop that
+            // is stopping still takes this turn, and a redraw would not have come in it.
+            (Some(_), true) if !event_loop.exiting() => {
                 event_loop.set_control_flow(ControlFlow::Poll);
                 self.redraw(event_loop);
             }
+            (Some(_), true) => {}
             (None, _) => {}
         }
     }

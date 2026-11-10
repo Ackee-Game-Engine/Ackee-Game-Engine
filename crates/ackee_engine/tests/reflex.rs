@@ -11,8 +11,16 @@
 //! **The window is never shown** (`App::hide_window`): it is made, the renderer and its
 //! swapchain are made on it, and frames are drawn and presented to it, with nobody's desk
 //! disturbed and nothing taking the keyboard. Presents to a window that is not on the screen
-//! reach the driver all the same, on both backends: its sleep paces them and its report times
-//! them. `--visible` puts the window on the screen, for looking at:
+//! reach the driver all the same, on both backends: its report times them, and it reads the
+//! mode back. Their pace is another matter. A desktop busy with something else may hold a
+//! window that is not on the screen to thirty-odd frames a second (it did, on the machine this
+//! was written on, while a video played), so behind a hidden window a limit is held from below
+//! only: the frames come no faster than the limit, which they would by a factor of hundreds if
+//! the driver's sleep did not wait. On Vulkan the sleep is a semaphore of the driver's and
+//! needs no present, so there it is also timed by itself, to a twentieth of the interval.
+//!
+//! **`--visible` puts the window on the screen** and holds the frames to the limit from both
+//! sides, in both modes; it wants a desk nobody is working at, and the window in front:
 //! `cargo test -p ackee_engine --test reflex -- --ignored --visible`.
 //!
 //! A window's event loop wants the main thread, so this is its own program
@@ -22,7 +30,7 @@
 //! `ACKEE_REQUIRE_REFLEX=1` is set, which makes that a failure.
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ackee_engine::App;
 use ackee_engine::platform::WindowConfig;
@@ -175,7 +183,13 @@ struct Shared {
     availability: Option<Result<&'static str, String>>,
     low_latency: Option<Arc<LowLatency>>,
     backend: String,
+    /// The gaps between the driver's sleeps returning, in milliseconds, where it was timed by
+    /// itself (Vulkan).
+    sleeps: Vec<f64>,
 }
+
+/// The least interval the driver's sleep is timed with by itself.
+const SLEEP_INTERVAL: Duration = Duration::from_millis(5);
 
 fn presented(visible: bool) {
     let total: usize = PHASES.iter().map(|phase| phase.frames).sum();
@@ -249,6 +263,23 @@ fn presented(visible: bool) {
                 seen.status = low_latency.driver_status();
                 seen.timings = low_latency.driver_timings();
                 seen.last_frame = low_latency.current_frame();
+            }
+            // In the last frame, on Vulkan: the driver's sleep by itself, with nothing drawn or
+            // presented between one call and the next, so that their spacing is the driver's
+            // pacing and nothing else's. (NVAPI's sleep paces presented frames only.)
+            if frame + 1 == total && shared.backend == "Vulkan" && low_latency.available() {
+                low_latency.set_mode(LowLatencyMode::On);
+                low_latency.set_minimum_interval(Some(SLEEP_INTERVAL));
+                let mut last = None;
+                for _ in 0..60 {
+                    low_latency.sleep();
+                    let now = Instant::now();
+                    if let Some(last) = last.replace(now) {
+                        shared.sleeps.push((now - last).as_secs_f64() * 1000.0);
+                    }
+                }
+                low_latency.set_mode(LowLatencyMode::Off);
+                low_latency.set_minimum_interval(None);
             }
             frame += 1;
         })
@@ -328,9 +359,11 @@ fn presented(visible: bool) {
         // is no shorter (a driver that did not wait would give a fraction of a millisecond);
         // the mean may be longer, since a desktop that hitches for a few frames is not the
         // limiter's doing, and the driver takes a few frames to take up a new interval.
+        // Behind a hidden window the median may be longer too: see the top of this file.
         if phase.limit > 0.0 {
             let want = 1000.0 / f64::from(phase.limit);
-            if (median - want).abs() > want * 0.05 || mean < want * 0.95 {
+            let too_long = visible && median > want * 1.05;
+            if median < want * 0.95 || mean < want * 0.95 || too_long {
                 failures.push(format!(
                     "phase {index}: {} with a limit of {} gave a median frame of {median:.3} ms \
                      and a mean of {mean:.3} ms, not {want:.3}",
@@ -338,6 +371,26 @@ fn presented(visible: bool) {
                     phase.limit
                 ));
             }
+        }
+    }
+
+    // The driver's sleep by itself (Vulkan): its spacing is the interval it was handed.
+    if !shared.sleeps.is_empty() {
+        let mut gaps = shared.sleeps[5..].to_vec();
+        gaps.sort_by(f64::total_cmp);
+        let median = gaps[gaps.len() / 2];
+        let want = SLEEP_INTERVAL.as_secs_f64() * 1000.0;
+        println!(
+            "the driver's sleep by itself, with a least interval of {want:.3} ms: {} sleeps \
+             {median:.3} ms apart (median), {:.3} to {:.3} ms",
+            gaps.len(),
+            gaps[0],
+            gaps[gaps.len() - 1],
+        );
+        if (median - want).abs() > want * 0.05 {
+            failures.push(format!(
+                "the driver's sleep by itself came {median:.3} ms apart, not {want:.3}"
+            ));
         }
     }
 

@@ -396,7 +396,9 @@ ported into Ackee's shaders like the upscaler is.
 **What it does.** The HUD-less frame goes to the generator and the UI is laid over the result
 afterwards, so text is never smeared along the scene's motion. Every rendered frame is shown
 after the generated one before it, which is **one frame of latency** — every interpolating
-generator works that way — and Ackee does not have NVIDIA Reflex to win any of it back.
+generator works that way. [NVIDIA Reflex](low-latency.md), on an NVIDIA GPU, runs with either
+generator but wins none of it back: what it shortens is a queue in front of the GPU, which a
+generating frame does not have.
 
 **What it helps, and what it doesn't.** It helps a frame that is limited by the GPU: the villa
 in a 3840×2160 window with DLAA goes from 65 to 100 frames a second presented, and with DLSS
@@ -514,5 +516,7 @@ in parity because parity never sees a generated frame.
 - [ADR 0048](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0048-frame-generation-and-presentation.md)
   — why frame generation writes a texture rather than replacing the swapchain, and how the
   frames are paced.
+- [ADR 0126](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md)
+  — NVIDIA Reflex through the driver's own interfaces, and how it sits with frame generation.
 - [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
   — what each upscaler costs.

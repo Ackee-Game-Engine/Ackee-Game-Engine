@@ -268,7 +268,10 @@ not.
 
 **A frame of latency, not won back.** Reflex is not integrated, so the latency frame generation
 adds is paid in full. NVIDIA recommends Reflex alongside Frame Generation; it is not required for
-Frame Generation to run, and the engine does not have it.
+Frame Generation to run, and the engine does not have it. *(2026-11-09: it has it now, through
+the driver's own interfaces rather than Streamline; see
+[ADR 0126](0126-nvidia-reflex.md). The frame the generator holds back is still held back: Reflex
+shortens the wait before a frame is drawn.)*
 
 **The generators cost in the renderer what they cost on their own.** The renderer's
 `frame generation` pass -- the generator and the UI layer composited over its output -- costs
@@ -286,7 +289,8 @@ did not happen.
 
 ## Not done
 
-- **Reflex**, and with it any measurement of the latency frame generation adds.
+- **Reflex**, and with it any measurement of the latency frame generation adds. *(Done
+  2026-11-09: [ADR 0126](0126-nvidia-reflex.md), with the measurements in `docs/perf.md`.)*
 - **Multi-frame generation** (RTX 50 series): one generated frame per rendered one.
 - **HDR frame generation beyond HDR10.** NVIDIA supports PQ in `Rgb10a2Unorm`; scRGB and
   scene-linear colour are passed as HDR and may interpolate worse.

@@ -98,3 +98,10 @@ pollster.workspace = true
 [[test]]
 name = "window_pacing"
 harness = false
+
+# NVIDIA Reflex on the real driver, behind a window that is made and never shown (ADR 0126):
+# likewise its own program, run with `-- --ignored` once for each backend
+# (`WGPU_BACKEND=vulkan`, then `dx12`).
+[[test]]
+name = "reflex"
+harness = false

@@ -28,7 +28,9 @@ pub use contexts::{
     AxisModifier, ContextAction, ContextAxis, ContextDesc, ContextVector, InputOverrides, Trigger,
     first_pressed_binding, override_file_name, override_key,
 };
-pub use display::{DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode};
+pub use display::{
+    DisplayInfo, DisplayMode, LowLatency, MonitorInfo, PendingWindowMode, WindowMode,
+};
 pub use gamepad::{
     AxisDirection, HapticPulse, InputDevice, MAX_PADS, PadAxis, PadButton, PadCapabilities,
     PadFamily, PadMotion, PadSettings, PadState, PadStick, PlatformActions, Rumble, TriggerEffect,
@@ -73,6 +75,11 @@ pub struct WindowConfig {
     /// it takes effect in the window alone, and headless runs, captures and the editor draw
     /// on the thread that simulates.
     pub pipelined_rendering: bool,
+    /// The GPU driver's low latency mode (`[window] low_latency`): NVIDIA Reflex where the
+    /// machine has it. Off by default; where the window starts, which a game changes with
+    /// `low_latency` by name. It takes effect in the window alone, and not in a run on a fixed
+    /// time step (a replay).
+    pub low_latency: LowLatency,
     /// How the window covers the screen (`[window] mode`): windowed by default. In the
     /// windowed modes `width` and `height` are its size; borderless fullscreen takes its
     /// monitor's, and exclusive fullscreen starts at the desktop's display mode.
@@ -121,6 +128,7 @@ impl Default for WindowConfig {
             frame_generation: false,
             dynamic_resolution: None,
             pipelined_rendering: true,
+            low_latency: LowLatency::Off,
             mode: WindowMode::Windowed,
             monitor: None,
             render_pipeline: None,

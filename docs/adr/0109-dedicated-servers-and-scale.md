@@ -105,7 +105,11 @@ be (protocol 9; 10 since ABI 1.51, whose welcome also says whether the host allo
   is `lz4_flex` (in the tree for packs); the decompressor is the module's own, in safe Rust,
   checking every length and offset, because its input is the network's. Clients unwrap packed
   messages in their transport (`compress::Unpacking`), so everything above sees what the server
-  built.
+  built. Every connection a client makes is wrapped, in one place (`netplay::client_connection`):
+  the first, and the ones it rejoins its seat or follows a host's successor over. *Fixed
+  2026-11-10:* only the first was. A client that rejoined dropped every packed snapshot unread
+  and acknowledged none, so the server went on sending it whole ones, packed again; it kept the
+  spawns it arrived to and predicted its own character with nothing to correct it.
 - **Adaptive budgets** (`net.adaptive_budget`, off): each connection's budget grows by 128 bytes
   after a snapshot that left entities waiting and shrinks by a quarter when more than six
   snapshots are unacknowledged or the transport measures more than 5% loss, between 300 bytes

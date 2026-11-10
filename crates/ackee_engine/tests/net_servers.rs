@@ -2,9 +2,10 @@
 //! - 88d: a server records its session as a spectator would get it, and a client world plays
 //!   the recording back, holding at every snapshot tick what a live client held, and seeking
 //!   back and forth;
-//! - 88c: packed snapshots change nothing a client holds; groups keep an entity from clients
-//!   outside them; a dormant entity's changes wait for a flush; a soak with 64 thin clients
-//!   (and an ignored measurement at 64 and 128) times the server's tick;
+//! - 88c: packed snapshots change nothing a client holds, and a client that rejoins its seat
+//!   goes on reading them; groups keep an entity from clients outside them; a dormant entity's
+//!   changes wait for a flush; a soak with 64 thin clients (and an ignored measurement at 64
+//!   and 128) times the server's tick;
 //! - 88e: an anti-cheat service's messages travel the session, and the server disconnects the
 //!   client its service says to.
 
@@ -20,10 +21,11 @@ use ackee_engine::net::replay::NetRecording;
 use ackee_engine::net::snapshot::EntityValues;
 use ackee_engine::net::{
     Channel, Dormant, LoopbackHub, NetClient, NetConfig, NetEntityMap, NetGroups, NetId, NetRole,
-    Owner, PeerId, Relevancy, Replicated, wire,
+    NetworkConditions, Owner, PeerId, Relevancy, Replicated, Transport, wire,
 };
 use ackee_engine::netplay::{
-    self, ClientSession, RecordSettings, ServerSession, start_client, start_server,
+    self, ClientSession, RecordSettings, ServerSession, start_client, start_client_rejoining,
+    start_server,
 };
 use ackee_engine::physics::CollisionLayers;
 use ackee_engine::platform_services::anti_cheat::TestAntiCheat;
@@ -421,6 +423,126 @@ fn packed_snapshots_groups_and_dormancy_in_a_session() {
             "a flush sends it"
         );
     }
+}
+
+/// A client that lost its server and took its seat back reads what the server packs, as it
+/// did over its first connection (Phase 88c): its snapshots go on arriving, and it holds what
+/// a client that never left holds. (The connection a client rejoined over once went without
+/// the unpacking its first one had. Every packed snapshot was dropped unread, so none was
+/// acknowledged, so every snapshot after it was a whole one, packed again: the client saw the
+/// spawns it was sent on arriving and nothing after them.)
+#[test]
+fn a_client_that_rejoins_goes_on_reading_packed_snapshots() {
+    let dir = assets("rejoin", 60);
+    let hub = LoopbackHub::with_seed(9);
+    // Quiet links time out, as UDP's do.
+    hub.set_timeout(Some(Duration::from_secs(3)));
+    let mut server = game(&dir, "server", net());
+    // Every prop goes to every client, so a whole snapshot is a large one.
+    for (_, replicated) in server.world_mut().query::<(Entity, &mut Replicated)>() {
+        replicated.relevancy = Relevancy::Always;
+    }
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    // Which the server packs: a connection that unpacks nothing, and so acknowledges nothing,
+    // is sent whole snapshots, packed.
+    let mut probe = ThinClient::new(&server, &hub);
+    let mut packed = 0;
+    for _ in 0..30 {
+        server.step().unwrap();
+        probe.session.update(net().tick_step());
+        while let Some(bytes) = probe
+            .session
+            .transport_mut()
+            .receive(PeerId::SERVER, Channel::UnreliableSequenced)
+        {
+            packed += usize::from(wire::kind(&bytes) == Some(wire::PACKED));
+        }
+        probe.session.flush();
+    }
+    assert!(
+        packed > 20,
+        "whole snapshots of this level go packed: {packed}"
+    );
+    probe.session.disconnect();
+    probe.session.flush();
+    server.step().unwrap();
+    let mut clients = vec![game(&dir, "stays", net()), game(&dir, "rejoins", net())];
+    start_client(clients[0].world_mut(), hub.client()).unwrap();
+    let again = hub.clone();
+    start_client_rejoining(
+        clients[1].world_mut(),
+        hub.client(),
+        Box::new(move || Ok(Box::new(again.client()) as Box<dyn Transport>)),
+    )
+    .unwrap();
+    join_all(&mut server, &mut clients);
+    let step = |server: &mut Simulation, clients: &mut [Simulation], frames: usize| {
+        for _ in 0..frames {
+            server.step().unwrap();
+            for client in clients.iter_mut() {
+                client.step().unwrap();
+            }
+        }
+    };
+    step(&mut server, &mut clients, 60);
+    let client_id = |game: &Simulation| {
+        let session = game.world().resource::<ClientSession>().unwrap();
+        session.session.client_id().expect("joined")
+    };
+    let first = client_id(&clients[1]);
+
+    // The cut: nothing passes either way, new connections included, until the link times out.
+    let cut = NetworkConditions {
+        loss: 1.0,
+        ..NetworkConditions::PERFECT
+    };
+    hub.set_conditions(first, cut);
+    hub.set_default_conditions(cut);
+    step(&mut server, &mut clients, 300);
+    let session = clients[1].world().resource::<ClientSession>().unwrap();
+    assert!(session.reconnect.as_ref().unwrap().trying());
+
+    // The line comes back, and the client with it, under a new id.
+    hub.set_default_conditions(NetworkConditions::PERFECT);
+    step(&mut server, &mut clients, 180);
+    let session = clients[1].world().resource::<ClientSession>().unwrap();
+    assert_eq!(session.reconnect.as_ref().unwrap().rejoins, 1);
+    assert_ne!(client_id(&clients[1]), first);
+
+    // What the server does now reaches it in snapshots: a prop the server moves, moves there
+    // too.
+    {
+        let world = server.world_mut();
+        let prop = find(world, "Prop0");
+        world.get_mut::<Transform>(prop).unwrap().translation.x = 7.5;
+    }
+    step(&mut server, &mut clients, 30);
+    let x_of = |game: &Simulation| {
+        let world = game.world();
+        world
+            .get::<Transform>(find(world, "Prop0"))
+            .unwrap()
+            .translation
+            .x
+    };
+    assert!(
+        (x_of(&clients[0]) - 7.5).abs() < 0.01,
+        "the client that stayed"
+    );
+    assert!(
+        (x_of(&clients[1]) - 7.5).abs() < 0.01,
+        "the client that rejoined follows the server again: {}",
+        x_of(&clients[1])
+    );
+    let stayed = held(&clients[0], &CRATES).expect("snapshots");
+    let rejoined = held(&clients[1], &CRATES).expect("snapshots since it rejoined");
+    assert_eq!(rejoined, stayed, "and holds what the one that stayed holds");
+    assert_eq!(rejoined.1.len(), 3);
 }
 
 /// A client that only joins and acknowledges snapshots: the load a player puts on a server's

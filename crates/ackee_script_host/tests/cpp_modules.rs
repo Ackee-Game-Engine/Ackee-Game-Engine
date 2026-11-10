@@ -74,6 +74,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppNotifier",
             "probe_cpp20.CppObserver",
             "probe_cpp20.CppOperator",
+            "probe_cpp20.CppPacer",
             "probe_cpp20.CppPainter",
             "probe_cpp20.CppParallel",
             "probe_cpp20.CppPassesQuietly",
@@ -146,6 +147,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppNotifier",
             "probe_cpp23.CppObserver",
             "probe_cpp23.CppOperator",
+            "probe_cpp23.CppPacer",
             "probe_cpp23.CppPainter",
             "probe_cpp23.CppParallel",
             "probe_cpp23.CppPassesQuietly",
@@ -1438,6 +1440,21 @@ fn cpp_ui_designer_from_gameplay_code() {
             &format!("{target}.CppDesigner"),
             target,
         );
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.51: the window's low latency mode from C++ gameplay code (ADR 0126), C++20 and C++23,
+/// through the same check the Rust probe runs (`low_latency_from_gameplay_code`).
+#[test]
+fn cpp_low_latency_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        common::check_low_latency(&mut host, &mut world, &format!("{target}.CppPacer"));
         host.unload_all(&mut world);
     }
 }

@@ -1407,6 +1407,7 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             );
             ui.checkbox(&mut window.frame_generation, "");
             ui.end_row();
+            low_latency_row(ui, &mut window.low_latency);
             dynamic_resolution_rows(ui, &mut window.dynamic_resolution);
         });
     if manifest.game.as_ref().is_some_and(|g| g.scene.is_empty()) {
@@ -1421,6 +1422,36 @@ pub fn project_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSt
             Err(error) => state.error(error),
         }
     }
+}
+
+/// The names a low latency setting goes by in the Project Settings grid: NVIDIA's own for the
+/// modes of Reflex, which is what the setting runs.
+fn low_latency_label(setting: ackee_project::LowLatencySetting) -> &'static str {
+    match setting {
+        ackee_project::LowLatencySetting::Off => "Off",
+        ackee_project::LowLatencySetting::On => "On",
+        ackee_project::LowLatencySetting::Boost => "On + Boost",
+    }
+}
+
+/// `[window] low_latency` in the Project Settings grid: where the windowed player starts.
+fn low_latency_row(ui: &mut egui::Ui, setting: &mut ackee_project::LowLatencySetting) {
+    use ackee_project::LowLatencySetting::{Boost, Off, On};
+    ui.label("NVIDIA Reflex Low Latency").on_hover_text(
+        "The GPU driver starts each frame just in time for the GPU, so input waits in no queue: \
+         NVIDIA Reflex, on an NVIDIA GPU with Vulkan or Direct3D 12. On + Boost also keeps the \
+         GPU's clocks up while it waits for the CPU. Only the windowed player has it, outside a \
+         replay; on any other GPU the setting does nothing. A game's own options can change it \
+         while it runs (`low_latency` by name)",
+    );
+    egui::ComboBox::from_id_salt("project low latency")
+        .selected_text(low_latency_label(*setting))
+        .show_ui(ui, |ui| {
+            for choice in [Off, On, Boost] {
+                ui.selectable_value(setting, choice, low_latency_label(choice));
+            }
+        });
+    ui.end_row();
 }
 
 /// `[window] dynamic_resolution` in the Project Settings grid: a checkbox, and the budget and

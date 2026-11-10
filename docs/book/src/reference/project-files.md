@@ -25,6 +25,8 @@ vsync = true
 close_on_escape = true     # false for a game with a pause menu of its own, which then offers quitting
 frame_generation = false   # present a generated frame between every two rendered ones (the
                            # windowed player only); see the upscaling chapter
+low_latency = "off"        # or "on" or "boost": NVIDIA Reflex in the windowed player, where
+                           # the GPU has it; see the NVIDIA Reflex chapter
 dynamic_resolution = false # or true, or { budget_ms = 16.6, min = 0.5, max = 1.0 }: move the
                            # render scale between min and max (0.25 to 2) to hold budget_ms of
                            # GPU time a frame, in the windowed player outside a replay only;
@@ -301,6 +303,7 @@ width = 1280
 height = 720
 vsync = true
 frame_generation = true               # copied from ackee.toml, only while on
+low_latency = "on"                    # copied from ackee.toml, only where it is not off
 backend = "dx12"                      # copied from ackee.toml, only where it is not auto
 mode = "borderless_fullscreen"        # copied from ackee.toml, only where it is not windowed
 monitor = 1                           # copied from ackee.toml, only where it names one

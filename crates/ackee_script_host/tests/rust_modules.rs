@@ -75,6 +75,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Observer",
             "probe_rust.Operator",
             "probe_rust.OwnsTheFakedDlc",
+            "probe_rust.Pacer",
             "probe_rust.Painter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
@@ -1312,6 +1313,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Observer",
             "probe_rust.Operator",
             "probe_rust.OwnsTheFakedDlc",
+            "probe_rust.Pacer",
             "probe_rust.Painter",
             "probe_rust.Parallel",
             "probe_rust.PassesQuietly",
@@ -2431,5 +2433,18 @@ fn ui_designer_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_ui_designer(&mut host, &mut world, "probe_rust.Designer", "rust");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.51: the window's low latency mode from Rust gameplay code (ADR 0126), of a renderer
+/// without a window and of one with a driver's mode. The C++ half is
+/// `cpp_low_latency_from_gameplay_code`; both go through `common::check_low_latency`.
+#[test]
+fn low_latency_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_low_latency(&mut host, &mut world, "probe_rust.Pacer");
     host.unload_all(&mut world);
 }

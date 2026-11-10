@@ -220,6 +220,33 @@ moves to, and drops a change only when a release does the same thing. In either 
 - **Drop when:** a wgpu release lets a GL pipeline use more than 16 texture units across its
   stages.
 
+### 8. Swapchains with VK_NV_low_latency2's latency mode (the engine's own, ADR 0126)
+
+- **Files:** `src/vulkan/swapchain/native.rs` (`NativeSurface::create_swapchain`: where the
+  device was made with `VK_NV_low_latency2`, a `VkSwapchainLatencyCreateInfoNV` with
+  `latencyModeEnable` true is chained into the swapchain's create info).
+- **Reason:** NVIDIA Reflex on Vulkan ([ADR 0126](../docs/adr/0126-nvidia-reflex.md)) is the
+  `VK_NV_low_latency2` extension, and every one of its calls takes a swapchain that was created
+  with the latency mode enabled: without it `vkLatencySleepNV`'s semaphore is never signalled.
+  wgpu creates the swapchain itself, inside `Surface::configure`, and has no way to add to its
+  create info. The engine enables the extension on the device only where a low latency mode was
+  asked for (`ackee_render::allow_low_latency`, the windowed player) and the driver offers it, so
+  every other device's swapchains are created exactly as upstream creates them. The mode itself
+  stays off until the engine sets it (`vkSetLatencySleepModeNV`); the flag alone changes nothing
+  the engine could measure (`docs/perf.md`, *NVIDIA Reflex*).
+- **Test:** `crates/ackee_engine/tests/reflex.rs` with `WGPU_BACKEND=vulkan` and
+  `ACKEE_REQUIRE_REFLEX=1` (`scripts/ci-local.sh reflex`): the driver's sleep holds a window's
+  frames to the least interval it was handed while the engine's own limiter stands aside, which
+  it cannot unless the swapchain has the mode, and the driver's latency report comes back with
+  whole frames.
+- **Rebase notes:** the hook is where `create_swapchain` builds `vk::SwapchainCreateInfoKHR` and
+  pushes its `ImageFormatListCreateInfo`; the device's extension list is
+  `device.shared.enabled_extensions`. The structure must outlive `vkCreateSwapchainKHR`, so it is
+  a local declared before the `push_next`. If wgpu adds a way to chain into the swapchain's
+  create info, or a low latency API of its own, use that and drop this.
+- **Drop when:** a wgpu release creates swapchains with the latency mode where the device has
+  the extension, or lets the caller add to the swapchain's create info.
+
 ## naga 30.0.1
 
 - **Source:** the crates.io package `naga` 30.0.1 (upstream commit

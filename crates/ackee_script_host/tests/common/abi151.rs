@@ -3196,3 +3196,170 @@ fn check_designer_screens(
     );
     draws
 }
+
+// ----- Low latency (ADR 0126) -----------------------------------------------------------------
+
+/// Gives the world a headless renderer, whose low latency mode has no technology because it
+/// draws to no window. False (with a message) where there is no GPU, unless
+/// `ACKEE_REQUIRE_GPU=1`.
+pub fn low_latency_world(world: &mut World) -> bool {
+    use ackee_render::{RenderError, Renderer};
+    let renderer = match pollster::block_on(Renderer::headless(64, 64)) {
+        Ok(renderer) => renderer,
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            return false;
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    };
+    ackee_render::insert_renderer(world, renderer);
+    true
+}
+
+/// Gives the world's renderer a driver's low latency mode (the renderer's fake one, which
+/// answers as NVIDIA Reflex), with one frame presented and the driver's report of two whole
+/// frames read.
+pub fn drive_low_latency(world: &mut World) {
+    use ackee_render::low_latency::fake::FakeLatency;
+    use ackee_render::low_latency::{FrameTimings, LatencyMarker};
+    use std::sync::Arc;
+    let fake = Arc::new(FakeLatency::default());
+    let latency = ackee_render::LowLatency::with_backend(Box::new(Arc::clone(&fake)));
+    let frame = latency.begin_frame();
+    latency.mark(LatencyMarker::InputSample, frame);
+    latency.mark(LatencyMarker::PresentEnd, frame);
+    let timed = |frame: u64, base: u64, gpu: u64| FrameTimings {
+        frame,
+        input_sample: base + 50,
+        simulation_start: base,
+        simulation_end: base + 2_000,
+        render_submit_start: base + 2_000,
+        render_submit_end: base + 5_000,
+        present_start: base + 5_000,
+        present_end: base + 5_500,
+        driver_start: base + 2_100,
+        driver_end: base + 5_600,
+        os_render_queue_start: base + 2_200,
+        os_render_queue_end: base + 6_000,
+        gpu_render_start: base + 2_300,
+        gpu_render_end: base + gpu,
+    };
+    fake.set_timings(vec![
+        timed(7, 1_000_000, 9_000),
+        timed(8, 1_016_000, 11_000),
+    ]);
+    latency.read_driver_report();
+    world
+        .resource_mut::<ackee_render::Renderer>()
+        .unwrap()
+        .set_low_latency(latency);
+}
+
+/// The mode the world's renderer was asked for, as the ABI numbers it.
+pub fn low_latency_mode(world: &World) -> u32 {
+    world
+        .resource::<ackee_render::Renderer>()
+        .unwrap()
+        .low_latency()
+        .mode()
+        .index()
+}
+
+/// What `pace` answers, asked of the engine before the probe runs: the technology's name and
+/// the reason there is none, the mode before the probe sets it to on (1) and to boost (2), and
+/// the report, whose driver figures are zero where the driver has reported nothing.
+pub fn low_latency_answers(world: &World) -> Vec<(&'static str, PropertyValue)> {
+    use PropertyValue::{Bool, F32, String, U32, U64};
+    let latency = world
+        .resource::<ackee_render::Renderer>()
+        .unwrap()
+        .low_latency();
+    let (technology, reason) = match latency.availability() {
+        Ok(technology) => (technology.name().to_owned(), std::string::String::new()),
+        Err(why) => (std::string::String::new(), why.to_string()),
+    };
+    let report = Some(latency.report()).filter(|report| report.frame != 0);
+    let figures = report.unwrap_or_default();
+    let driver = figures.driver.unwrap_or_default();
+    vec![
+        ("has", Bool(true)),
+        ("technology", String(technology)),
+        ("reason", String(reason)),
+        ("mode_before", U32(latency.mode().index())),
+        ("set_on", Bool(true)),
+        ("mode_on", U32(1)),
+        ("set_boost", Bool(true)),
+        ("mode_boost", U32(2)),
+        ("reported", Bool(report.is_some())),
+        ("frame", U64(figures.frame)),
+        ("driver_frames", U32(driver.frames)),
+        ("input_to_present_ms", F32(figures.input_to_present_ms)),
+        ("driver_total_ms", F32(driver.total_ms)),
+        ("driver_game_ms", F32(driver.game_ms)),
+        ("driver_render_ms", F32(driver.render_ms)),
+        ("simulation_ms", F32(driver.simulation_ms)),
+        ("render_submit_ms", F32(driver.render_submit_ms)),
+        ("present_ms", F32(driver.present_ms)),
+        ("driver_ms", F32(driver.driver_ms)),
+        ("os_render_queue_ms", F32(driver.os_render_queue_ms)),
+        ("gpu_render_ms", F32(driver.gpu_render_ms)),
+    ]
+}
+
+/// Holds the engine's own answers to what each world is there to show: a headless renderer has
+/// no technology, a reason and no report; a driven one is NVIDIA Reflex, with no reason and a
+/// report of frame 1 with the driver's two frames (10 ms from the simulation's start to the
+/// GPU's end, on average).
+pub fn check_low_latency_answers(want: &[(&'static str, PropertyValue)], driven: bool) {
+    use PropertyValue::{Bool, F32, String, U32, U64};
+    let answer = |name: &str| {
+        want.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| panic!("no answer named {name}"))
+    };
+    assert_eq!(answer("mode_before"), U32(0), "off until it is asked for");
+    if driven {
+        assert_eq!(answer("technology"), String("NVIDIA Reflex".to_owned()));
+        assert_eq!(answer("reason"), String(std::string::String::new()));
+        assert_eq!(answer("reported"), Bool(true));
+        assert_eq!(answer("frame"), U64(1));
+        assert_eq!(answer("driver_frames"), U32(2));
+        let PropertyValue::F32(total) = answer("driver_total_ms") else {
+            panic!("driver_total_ms is not a float");
+        };
+        assert!((total - 10.0).abs() < 1e-3, "{total}");
+    } else {
+        assert_eq!(answer("technology"), String(std::string::String::new()));
+        assert_eq!(
+            answer("reason"),
+            String("the renderer draws to no window".to_owned())
+        );
+        assert_eq!(answer("reported"), Bool(false));
+        assert_eq!(answer("frame"), U64(0));
+        assert_eq!(answer("driver_frames"), U32(0));
+        assert_eq!(answer("driver_total_ms"), F32(0.0));
+    }
+}
+
+/// `type_name`'s `pace` makes every ABI 1.51 low latency call, once of a renderer without a
+/// window and once of one with a driver's mode; both probes must answer what the engine
+/// answers, and leave the mode asked for at boost.
+pub fn check_low_latency(host: &mut ScriptHost, world: &mut World, type_name: &str) {
+    if !low_latency_world(world) {
+        return;
+    }
+    let me = world.spawn_bundle((Transform::default(),));
+    host.add_script(world, me, type_name).unwrap();
+    for driven in [false, true] {
+        if driven {
+            drive_low_latency(world);
+        }
+        let want = low_latency_answers(world);
+        check_low_latency_answers(&want, driven);
+        let names: Vec<&str> = want.iter().map(|(n, _)| *n).collect();
+        let got = run(host, world, me, type_name, "pace", &names);
+        assert_answers(type_name, &got, &want);
+        assert_eq!(low_latency_mode(world), 2, "{type_name}: left at boost");
+    }
+}

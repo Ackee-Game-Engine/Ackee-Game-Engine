@@ -19,6 +19,7 @@
 //! hdr = "off"       # or "auto", to present to an HDR display
 //! frame_generation = false   # true presents a generated frame between rendered ones
 //! pipelined_rendering = true # draw on a render thread (the windowed player only)
+//! low_latency = "off"  # or "on" or "boost": NVIDIA Reflex where the GPU has it
 //! backend = "auto"  # or "vulkan" or "dx12": the GPU backend the window renders with
 //! mode = "windowed" # or "borderless_window", "borderless_fullscreen" or "fullscreen"
 //! monitor = 1       # the monitor it opens on, from 0; leave it out for the platform's choice
@@ -1312,6 +1313,12 @@ pub struct WindowSection {
     /// waiting for the draw. Only the windowed player does; headless runs, replays' reports,
     /// screenshots, parity and the editor are unchanged by it. On by default.
     pub pipelined_rendering: bool,
+    /// The GPU driver's low latency mode in the windowed player: `off` (the default), `on` or
+    /// `boost`. NVIDIA Reflex where the GPU and its driver have it, on Vulkan and D3D12;
+    /// nothing, and no error, everywhere else. A game's own options change it while it runs
+    /// (`low_latency` by name).
+    #[serde(default)]
+    pub low_latency: LowLatencySetting,
     /// The GPU backend the windowed player renders with (Phase 28c): `auto` (the default: the
     /// backend measured as the better one on Windows, and wgpu's choice elsewhere), `vulkan`
     /// or `dx12` (`d3d12` too). A player's choice in the game's options overrides it from the
@@ -1341,10 +1348,38 @@ impl Default for WindowSection {
             frame_generation: false,
             dynamic_resolution: DynamicResolutionSetting::default(),
             pipelined_rendering: true,
+            low_latency: LowLatencySetting::Off,
             backend: GraphicsBackend::Auto,
             mode: WindowModeSetting::Windowed,
             monitor: None,
         }
+    }
+}
+
+/// `[window] low_latency`: what the windowed player asks of the GPU driver's low latency
+/// mode (NVIDIA Reflex).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LowLatencySetting {
+    #[default]
+    Off,
+    On,
+    /// On, with the GPU's clocks kept up while it waits for the CPU.
+    Boost,
+}
+
+impl LowLatencySetting {
+    /// The name the file and the player's `--low-latency` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Boost => "boost",
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
     }
 }
 
@@ -1759,6 +1794,10 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     if !window.pipelined_rendering || table.contains_key("pipelined_rendering") {
         table["pipelined_rendering"] = value(window.pipelined_rendering);
     }
+    // The low latency mode, where it is not off or was already written.
+    if !window.low_latency.is_off() || table.contains_key("low_latency") {
+        table["low_latency"] = value(window.low_latency.name());
+    }
     // Likewise dynamic resolution, which is also left as written while it says the same.
     let dynamic = window.dynamic_resolution;
     let unchanged = table.contains_key("dynamic_resolution")
@@ -2142,6 +2181,43 @@ compressor = { ratio = 3 }
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("frame_generation = false"), "{saved}");
         assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+    }
+
+    /// `[window] low_latency`: off in files that never mention it, read where it is written,
+    /// and written back only where it is not off or was already there.
+    #[test]
+    fn low_latency_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert_eq!(manifest.window.low_latency, LowLatencySetting::Off);
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(!saved.contains("low_latency"), "{saved}");
+
+        for (text, setting) in [
+            ("off", LowLatencySetting::Off),
+            ("on", LowLatencySetting::On),
+            ("boost", LowLatencySetting::Boost),
+        ] {
+            let source = format!("{base}low_latency = \"{text}\"\n");
+            let read = Manifest::parse(&source).unwrap();
+            assert_eq!(read.window.low_latency, setting);
+            assert_eq!(setting.name(), text);
+            let saved = update_settings(&source, &read).unwrap();
+            assert!(
+                saved.contains(&format!("low_latency = \"{text}\"")),
+                "{saved}"
+            );
+        }
+        assert!(Manifest::parse(&format!("{base}low_latency = \"ultra\"\n")).is_err());
+
+        let mut boost = manifest.clone();
+        boost.window.low_latency = LowLatencySetting::Boost;
+        let saved = update_settings(base, &boost).unwrap();
+        assert!(saved.contains("low_latency = \"boost\""), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), boost);
+        // Turned off again, the line stays and says so.
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("low_latency = \"off\""), "{saved}");
     }
 
     /// `[window] pipelined_rendering` (Phase 23): on in files that never mention it, read where

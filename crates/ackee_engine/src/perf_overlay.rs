@@ -7,6 +7,9 @@
 //! - the CPU scopes that took longest in the last frame, and the GPU passes that took longest
 //!   in the last frame the GPU has reported (a frame or two behind);
 //! - what the renderer drew: its draw counts ([`RenderStats`]);
+//! - latency: the engine's own measure, from a frame's input being read to its present, and
+//!   beside it the GPU driver's report where the window has a low latency mode (NVIDIA
+//!   Reflex, ADR 0126) -- from the simulation's start to the GPU finishing the frame;
 //! - the video memory the renderer's allocator holds.
 //!
 //! Pressed again, it turns to its **audio page** (Phase 83a): the mix as the audio debugger
@@ -128,6 +131,59 @@ pub struct OverlaySample {
     pub gpu: Option<FrameRecord>,
     pub stats: Option<RenderStats>,
     pub memory: Option<VideoMemory>,
+    /// The window's latency figures, once a frame was presented.
+    pub latency: Option<LatencySample>,
+}
+
+/// The latency the overlay shows: the engine's own measure, and the driver's report where the
+/// window has a low latency mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatencySample {
+    pub report: ackee_render::LatencyReport,
+    /// The driver's technology by name, where the window has one ("NVIDIA Reflex").
+    pub technology: Option<&'static str>,
+    /// The mode asked for.
+    pub mode: ackee_render::LowLatencyMode,
+}
+
+impl LatencySample {
+    /// The window's figures now; `None` before its first present.
+    pub fn of(renderer: &Renderer) -> Option<Self> {
+        let low_latency = renderer.low_latency();
+        let report = low_latency.report();
+        (report.frame > 0).then(|| Self {
+            report,
+            technology: low_latency
+                .availability()
+                .ok()
+                .map(|technology| technology.name()),
+            mode: low_latency.mode(),
+        })
+    }
+
+    /// The overlay's line.
+    pub fn line(&self) -> String {
+        let mut line = format!(
+            "Latency {:.2} ms input to present",
+            self.report.input_to_present_ms
+        );
+        if let Some(technology) = self.technology {
+            let mode = match self.mode {
+                ackee_render::LowLatencyMode::Off => "off",
+                ackee_render::LowLatencyMode::On => "on",
+                ackee_render::LowLatencyMode::Boost => "on + boost",
+            };
+            let _ = write!(line, "; {technology} {mode}");
+            if let Some(driver) = self.report.driver {
+                let _ = write!(
+                    line,
+                    ": {:.2} ms simulation to GPU done (game {:.2} ms, render {:.2} ms)",
+                    driver.total_ms, driver.game_ms, driver.render_ms
+                );
+            }
+        }
+        line
+    }
 }
 
 /// Milliseconds with two places.
@@ -204,6 +260,9 @@ pub fn overlay_lines(sample: &OverlaySample) -> Vec<String> {
             gib(memory.allocated),
             gib(memory.reserved)
         ));
+    }
+    if let Some(latency) = &sample.latency {
+        lines.push(latency.line());
     }
     lines
 }
@@ -294,6 +353,7 @@ pub fn perf_overlay_system(world: &mut World) {
                 gpu: last_gpu_frame(),
                 stats: world.resource::<Renderer>().map(Renderer::stats),
                 memory: overlay.memory,
+                latency: world.resource::<Renderer>().and_then(LatencySample::of),
             };
             overlay.lines = overlay_lines(&sample);
         }
@@ -395,6 +455,23 @@ mod tests {
                 allocated: 3 << 29,
                 reserved: 2 << 30,
             }),
+            latency: Some(LatencySample {
+                report: ackee_render::LatencyReport {
+                    frame: 900,
+                    input_to_present_ms: 12.5,
+                    sleep_ms: 3.0,
+                    driver: Some(ackee_render::low_latency::DriverLatency {
+                        frames: 60,
+                        frame: 898,
+                        total_ms: 9.75,
+                        game_ms: 4.0,
+                        render_ms: 6.25,
+                        ..Default::default()
+                    }),
+                },
+                technology: Some("NVIDIA Reflex"),
+                mode: ackee_render::LowLatencyMode::Boost,
+            }),
         });
         assert_eq!(
             lines,
@@ -405,7 +482,36 @@ mod tests {
                 "Draws 120 forward, 40 shadow over 3 cascades, 4 skinned; 150 meshes in view, \
                  900 particles",
                 "Video memory 1.50 GiB allocated (2.00 GiB reserved)",
+                "Latency 12.50 ms input to present; NVIDIA Reflex on + boost: 9.75 ms simulation \
+                 to GPU done (game 4.00 ms, render 6.25 ms)",
             ]
+        );
+    }
+
+    /// Without a driver's mode the line is the engine's own measure alone; with one that has
+    /// reported nothing yet, the mode is named.
+    #[test]
+    fn the_latency_line_says_what_it_has() {
+        let report = ackee_render::LatencyReport {
+            frame: 3,
+            input_to_present_ms: 7.0,
+            ..Default::default()
+        };
+        let mut sample = LatencySample {
+            report,
+            technology: None,
+            mode: ackee_render::LowLatencyMode::On,
+        };
+        assert_eq!(sample.line(), "Latency 7.00 ms input to present");
+        sample.technology = Some("NVIDIA Reflex");
+        assert_eq!(
+            sample.line(),
+            "Latency 7.00 ms input to present; NVIDIA Reflex on"
+        );
+        sample.mode = ackee_render::LowLatencyMode::Off;
+        assert_eq!(
+            sample.line(),
+            "Latency 7.00 ms input to present; NVIDIA Reflex off"
         );
     }
 

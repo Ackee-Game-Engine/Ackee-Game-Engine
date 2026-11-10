@@ -25,6 +25,16 @@
 //! `timeBeginPeriod`; the margin follows how much the sleeps have overslept lately
 //! ([`SleepMargin`]), so the spin is about as short as the timer allows. Without a limit
 //! nothing sleeps or spins.
+//!
+//! **With a low latency mode** ([ADR 0126](../../../docs/adr/0126-nvidia-reflex.md): NVIDIA
+//! Reflex). The GPU's driver has a wait of its own for this same place, which it uses to start
+//! each frame just in time for the GPU. While the mode is on the driver paces the frames: the
+//! limit is handed to it as the least interval between frames, this limiter stands aside, and
+//! the wait is the driver's alone. Two limiters each waiting for their own grid would hold a
+//! frame for whichever was later and beat against each other. While the mode is off this
+//! limiter keeps the limit as before, and the driver's wait is still called after it, as NVIDIA
+//! asks of an application that has the mode: it returns at once unless the player's own
+//! driver settings give it a reason to wait.
 
 use std::time::Duration;
 
@@ -216,6 +226,22 @@ impl FramePacer {
             display_paced,
             if generating { 2 } else { 1 },
         );
+        self.pace(renderer.low_latency(), interval);
+    }
+
+    /// The wait before the next frame, given the interval the limit asks for: the driver's
+    /// where its low latency mode paces frames, and this limiter's (with the driver's wait
+    /// called after it, for nothing) where it does not. See the module's documentation.
+    fn pace(&mut self, low_latency: &ackee_render::LowLatency, interval: Option<Duration>) {
+        if low_latency.paces_frames() {
+            // The limit is the driver's to keep, and the grid starts again from the frame
+            // this limiter next governs.
+            low_latency.set_minimum_interval(interval);
+            self.limiter.reset();
+            self.interval = interval;
+            self.waited = low_latency.sleep();
+            return;
+        }
         if interval != self.interval {
             // A new limit starts its grid from this frame.
             self.limiter.reset();
@@ -229,6 +255,7 @@ impl FramePacer {
             }
             None => Duration::ZERO,
         };
+        self.waited += low_latency.sleep();
     }
 }
 
@@ -333,6 +360,105 @@ mod tests {
         // Work past two thirds: half the work, as without a limit.
         assert!((hold(12.0, Some(16.0)) - 6.0).abs() < 1e-6);
         assert!((hold(20.0, Some(16.0)) - 10.0).abs() < 1e-6);
+    }
+
+    /// The two limiters agree: while the driver's low latency mode paces frames it is handed
+    /// the limit and this limiter does not wait, and while it does not, this limiter waits and
+    /// the driver is handed no limit. Either way the frames come at the limit, not at half of
+    /// it, and the driver's sleep is called once a frame.
+    #[test]
+    fn the_driver_takes_the_limit_while_it_paces() {
+        use ackee_render::low_latency::fake::FakeLatency;
+        use ackee_render::{LowLatency, LowLatencyMode};
+
+        let interval = Some(ms(8.0));
+        let frames = 25u32;
+        let run = |mode: LowLatencyMode| {
+            let fake = std::sync::Arc::new(FakeLatency::default());
+            let low_latency = LowLatency::with_backend(Box::new(std::sync::Arc::clone(&fake)));
+            low_latency.set_mode(mode);
+            let mut pacer = FramePacer::default();
+            pacer.pace(&low_latency, interval);
+            let mut last = ackee_core::profile::now();
+            let mut waited = Duration::ZERO;
+            let mut gaps = Vec::new();
+            for _ in 0..frames {
+                // A millisecond of work, then the wait.
+                let until = ackee_core::profile::now() + ms(1.0);
+                while ackee_core::profile::now() < until {
+                    std::hint::spin_loop();
+                }
+                pacer.pace(&low_latency, interval);
+                waited += pacer.waited;
+                let now = ackee_core::profile::now();
+                gaps.push((now - last).as_secs_f64() * 1000.0);
+                last = now;
+            }
+            // The median frame: the tests beside this one spin too, and a frame the machine
+            // made late is not the limiter's.
+            gaps.sort_by(f64::total_cmp);
+            let median = gaps[gaps.len() / 2];
+            (fake, pacer, median, waited)
+        };
+
+        let (fake, pacer, median, waited) = run(LowLatencyMode::On);
+        assert_eq!(fake.sleeps(), frames as usize + 1);
+        let told = fake.modes();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].mode, LowLatencyMode::On);
+        assert_eq!(told[0].minimum_interval_us, 8_000);
+        assert!(
+            pacer.limiter.started.is_none(),
+            "the engine's limiter stood aside"
+        );
+        assert!(
+            (7.5..10.0).contains(&median),
+            "{median} ms a frame (median) with the driver pacing"
+        );
+        assert!(waited > ms(100.0), "the wait was the driver's: {waited:?}");
+
+        let (fake, pacer, median, _) = run(LowLatencyMode::Off);
+        assert_eq!(
+            fake.sleeps(),
+            frames as usize + 1,
+            "called whatever the mode"
+        );
+        let told = fake.modes();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].mode, LowLatencyMode::Off);
+        assert_eq!(
+            told[0].minimum_interval_us, 0,
+            "the limit is the engine's to keep"
+        );
+        assert!(
+            pacer.limiter.started.is_some(),
+            "the engine's limiter governs"
+        );
+        assert!(
+            (7.5..10.0).contains(&median),
+            "{median} ms a frame (median) with the engine pacing"
+        );
+
+        // No limit: nothing waits in either mode.
+        for mode in [LowLatencyMode::Off, LowLatencyMode::Boost] {
+            let fake = std::sync::Arc::new(FakeLatency::default());
+            let low_latency = LowLatency::with_backend(Box::new(std::sync::Arc::clone(&fake)));
+            low_latency.set_mode(mode);
+            let mut pacer = FramePacer::default();
+            for _ in 0..5 {
+                pacer.pace(&low_latency, None);
+                assert!(pacer.waited < ms(2.0), "{:?}", pacer.waited);
+            }
+            assert_eq!(fake.modes()[0].minimum_interval_us, 0);
+        }
+
+        // And with no mode at all, the limiter is as it always was.
+        let none = LowLatency::unavailable(ackee_render::low_latency::Unavailable::NoWindow);
+        none.set_mode(LowLatencyMode::On);
+        let mut pacer = FramePacer::default();
+        pacer.pace(&none, interval);
+        pacer.pace(&none, interval);
+        assert!(pacer.limiter.started.is_some());
     }
 
     /// The real clock, sleeping and spinning: a 60, 144 and 240 fps limit over a run of frames

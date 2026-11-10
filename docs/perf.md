@@ -1557,8 +1557,10 @@ are timed at every quality mode of both upscalers, with frame generation on and 
 latency with Reflex, recorded in `docs/perf.md`; Quality mode is at least 1.6× faster than native
 TAA at the same output."
 
-Reflex is not integrated ([ADR 0048](adr/0048-frame-generation-and-presentation.md)), so the
-latency below is taken without it.
+Reflex was not integrated when these were taken
+([ADR 0048](adr/0048-frame-generation-and-presentation.md)), so the latency below is without
+it. It is now ([ADR 0126](adr/0126-nvidia-reflex.md)), and *NVIDIA Reflex* at the end of this
+file has the villa's latency with it off, on and on with boost.
 
 ```bash
 cargo build --release -p ackee_cli -p ackee_player -p villa_rust -p seasons_rust
@@ -1904,7 +1906,8 @@ criterion is left open on.
 
 ### What this does not measure
 
-- **Latency with Reflex.** Reflex is not integrated; the latency column is the engine's own.
+- **Latency with Reflex**, in these tables: Reflex was not integrated when they were taken, and
+  the latency column is the engine's own. *NVIDIA Reflex* at the end of this file measures it.
 - **Dynamic resolution, beyond one run.** In a 3840×2160 window, the villa at FSR Native with
   traced reflections costs 18.8 ms of GPU time a frame (52.6 frames a second). With
   `--dynamic-resolution 16.6,0.5,1` the GPU frame falls to 14.8 ms within fifteen frames, a
@@ -5142,3 +5145,147 @@ cargo build --release -p ackee_player -p ackee_editor -p ackee_cli
 ACKEE_DXC_DIR=<dxc> ACKEE_AGILITY_DIR=<dxc> ACKEE_DLSS_DIR=<shim and NVIDIA's dlls> \
     <target>/release/ackee package samples/demo_rust [--static] --out <dir>
 ```
+
+## NVIDIA Reflex (ADR 0126)
+
+What the driver's low latency mode does to the villa's latency on the RTX 4070 (driver 617.14),
+taken 2026-11-09 with the release player. The villa, cooked, in a 3840×2160 window (a
+2560×1440 window on a display at 150 %), no V-Sync (the surface takes Mailbox), the render
+thread on, 900 frames a run, timed after the first 90.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p villa_rust
+target/release/ackee cook samples/villa_rust
+# FSR Quality, Reflex on, no frame generation, no limit; the other rows change the last flags.
+ACKEE_GRAPHICS=anti_aliasing=3,upscaler_quality=1 target/release/ackee_player \
+    --module target/release/villa_rust.dll --pack samples/villa_rust/dist/villa_rust.ackpak \
+    --scene level.ron --input input.ron --mute --no-hot-reload --window-size 2560x1440 \
+    --frames 900 --no-vsync --low-latency on --no-frame-generation
+# --low-latency off|on|boost, --frame-generation, --frame-rate-limit 60; WGPU_BACKEND=dx12
+# for D3D12; ACKEE_DLSS=on with anti_aliasing=4,upscaler_quality=0 for DLAA.
+```
+
+A windowed run prints two latencies when it ends, and the tables keep them apart:
+
+- **Engine** is the engine's own measure: from a frame's input being read on the main thread
+  to the present of its real frame returning, on whichever thread presents, as the mean over
+  the timed frames (and the 99th percentile). The GPU's work after the present returns and the
+  display's scan-out are not in it.
+- **Driver** is NVIDIA Reflex's own report (`vkGetLatencyTimingsNV`, `NvAPI_D3D_GetLatency`),
+  the mean over the last 64 frames the driver timed whole of the time from the simulation's
+  start to the GPU finishing the frame. It is there with the mode off too, because the markers
+  are always sent. The display's scan-out is not in it either.
+
+Neither is the click-to-photon latency a camera or NVIDIA's Reflex Analyzer measures.
+
+### Vulkan, FSR Quality
+
+| Reflex | Frame generation | Limit | Presented | Rendered | Engine: input to present (99th) | Driver: simulation start to GPU end |
+|---|---|---|---|---|---|---|
+| off | off | none | 79.0 fps | 79.0 fps (12.66 ms) | 25.13 ms (27.89 ms) | 46.95 ms |
+| on | off | none | 79.6 fps | 79.6 fps (12.56 ms) | 3.60 ms (5.39 ms) | 16.88 ms |
+| on + boost | off | none | 78.5 fps | 78.5 fps (12.74 ms) | 4.07 ms (7.53 ms) | 17.95 ms |
+| off | off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.59 ms (7.46 ms) | 16.74 ms |
+| on | off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.11 ms (3.79 ms) | 16.46 ms |
+| on + boost | off | 60 | 59.2 fps | 59.2 fps (16.89 ms) | 3.62 ms (6.55 ms) | 17.26 ms |
+| off | FSR 3 | none | 101.1 fps | 50.5 fps (19.80 ms) | 57.98 ms (72.98 ms) | 84.82 ms |
+| on | FSR 3 | none | 105.5 fps | 52.8 fps (18.94 ms) | 55.32 ms (69.15 ms) | 77.68 ms |
+| on + boost | FSR 3 | none | 104.1 fps | 52.0 fps (19.23 ms) | 55.92 ms (72.77 ms) | 80.16 ms |
+| off | FSR 3 | 60 | 105.8 fps | 52.9 fps (18.90 ms) | 55.30 ms (69.99 ms) | 75.63 ms |
+| on | FSR 3 | 60 | 105.5 fps | 52.7 fps (18.98 ms) | 55.47 ms (61.70 ms) | 76.57 ms |
+| on + boost | FSR 3 | 60 | 98.5 fps | 49.2 fps (20.33 ms) | 59.32 ms (85.82 ms) | 79.32 ms |
+
+**Where the GPU sets the pace and no frames are generated, Reflex takes out the queue.** At
+the same frame rate (79.0 against 79.6 frames a second), the driver's own figure falls from
+46.95 ms to 16.88 ms and the engine's from 25.13 ms to 3.60 ms. The driver's report of one
+frame shows where the time was. With the mode off the frame's simulation is done 0.5 ms after
+it starts, its draw does not begin until 12.1 ms (the render thread is still on the frame
+before), the draw takes until 24.6 ms (it waits for the GPU), and the GPU finishes the frame at
+46.3 ms. With the mode on the driver holds the frame's start instead: simulation to 0.45 ms,
+draw from 0.5 ms to 2.7 ms, present at 2.9 ms, the GPU done at 16.0 ms. The input in the frame
+is 30 ms fresher and nothing else changed.
+
+**Boost adds nothing here**: it keeps the GPU's clocks up while the GPU waits for the CPU, and
+in these runs the GPU never waits.
+
+**Under a limit the GPU can hold, there is no queue to take out.** At 60 frames a second the
+villa's frame takes 13.7 ms of a 16.7 ms interval, nothing waits, and the latency is the same
+with the mode off (16.74 ms) and on (16.46 ms). What the rows show is the two limiters
+agreeing: off, the engine's limiter holds 60.0; on, the driver's sleep holds 60.0 with the
+engine's standing aside. On + boost came out at 59.2.
+
+**With frames generated, Reflex changes nothing that can be measured.** The rendered rate is
+about 52 frames a second in every row, and it is the engine's own pacing of the two presents
+that sets it, not a queue in front of the GPU: the GPU's share of a frame is 10 ms of 19. So
+the driver finds nothing to shorten. The latency there is the engine's own doing: a frame's draw starts a frame after its simulation ended (19.8 ms into the
+frame in the driver's report: the render thread is busy with the frame before), takes a frame
+(to 39.2 ms, waiting for the copies of the frame before to go out), and its real present comes
+a frame after that (59.3 ms), behind its generated frame. Three frame intervals, of which
+frame generation by its nature needs the last. Starting the simulation later, as Reflex does
+for a GPU-bound frame, would take out the first; that is the engine's to do, and it is not
+built (the roadmap's Phase 22 note). The spacing of the generated and real frames is untouched
+by the mode: real frames sit at 50.2 % of the generated interval with it off and 50.5 % with it
+on.
+
+### Vulkan, DLAA and DLSS Frame Generation
+
+The same window with DLSS drawing at the output size (`anti_aliasing=4,upscaler_quality=0`,
+`ACKEE_DLSS=on`), which costs the GPU more than FSR Quality; 600 frames a run, timed after the
+first 60, as are the D3D12 runs below.
+
+| Reflex | Frame generation | Presented | Rendered | Engine: input to present (99th) | Driver: simulation start to GPU end |
+|---|---|---|---|---|---|
+| off | off | 48.7 fps | 48.7 fps (20.53 ms) | 40.95 ms (44.64 ms) | 80.67 ms |
+| on | off | 48.6 fps | 48.6 fps (20.58 ms) | 2.91 ms (4.51 ms) | 24.87 ms |
+| off | DLSS | 79.5 fps | 39.8 fps (25.13 ms) | 74.64 ms (87.34 ms) | 100.03 ms |
+| on | DLSS | 79.3 fps | 39.7 fps (25.19 ms) | 74.60 ms (86.69 ms) | 97.27 ms |
+
+The slower the frame, the more the queue held: at 48.7 frames a second Reflex takes the driver's
+figure from 80.67 ms to 24.87 ms, 55.8 ms, at the same frame rate. With DLSS Frame Generation it
+is as with FSR 3's: nothing to speak of.
+
+### D3D12 (NVAPI), FSR Quality and DLAA
+
+`WGPU_BACKEND=dx12`. Here the driver can be asked what it is doing, and every row with the mode
+on has it answer that low latency mode is on, that it sees the application's sleep, and what its
+last sleep interval was (in the last column).
+
+| Reflex | Upscaler, frame generation | Limit | Presented | Rendered | Engine: input to present (99th) | Driver: simulation start to GPU end | The driver's sleep interval |
+|---|---|---|---|---|---|---|---|
+| off | FSR Quality, off | none | 74.6 fps | 74.6 fps (13.40 ms) | 26.70 ms (28.73 ms) | 46.71 ms | 0 (off) |
+| on | FSR Quality, off | none | 74.9 fps | 74.9 fps (13.35 ms) | 3.54 ms (5.37 ms) | 18.70 ms | 13.58 ms |
+| on + boost | FSR Quality, off | none | 73.3 fps | 73.3 fps (13.64 ms) | 3.52 ms (4.82 ms) | 17.01 ms | 13.80 ms |
+| off | FSR Quality, off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.28 ms (4.50 ms) | 16.02 ms | 0 (off) |
+| on | FSR Quality, off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.53 ms (5.42 ms) | 16.46 ms | 16.67 ms |
+| off | FSR Quality, FSR 3 | none | 101.3 fps | 50.7 fps (19.72 ms) | 57.67 ms (61.42 ms) | 45.19 ms | 0 (off) |
+| on | FSR Quality, FSR 3 | none | 100.4 fps | 50.2 fps (19.92 ms) | 58.33 ms (61.43 ms) | 45.66 ms | 14.41 ms |
+| off | DLAA, DLSS | none | 77.3 fps | 38.7 fps (25.84 ms) | 76.30 ms (98.12 ms) | 64.89 ms | 0 (off) |
+| on | DLAA, DLSS | none | 77.7 fps | 38.9 fps (25.71 ms) | 75.97 ms (89.40 ms) | 65.39 ms | 18.70 ms |
+
+D3D12 tells the same story as Vulkan. Without frame generation the queue goes: 46.71 ms to
+18.70 ms by the driver's figure and 26.70 ms to 3.54 ms by the engine's, at 74.6 and 74.9 frames
+a second. Under a limit of 60 both limiters hold 60.0 and there is no queue either way. With
+frames generated the mode is on in the driver and changes nothing. (The driver's own figure is
+lower on D3D12 than on Vulkan with frames generated, 45 ms against 78 ms, with the engine's the
+same on both: the two drivers do not count a generating frame's work from the same point, and
+neither figure moves with the mode.)
+
+Two spot checks of the first table with the build these were taken with: Vulkan, FSR Quality,
+off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms), 3.29 ms and
+16.90 ms.
+
+### What this does not measure
+
+- **The display.** Scan-out and the panel's response come after both figures.
+- **A CPU-bound frame**, where boost is meant to help: the villa's is the GPU's.
+- **Every quality mode of both upscalers on both scenes**, which Phase 22's line asked for:
+  these are FSR Quality and DLAA on the villa.
+- **A window that is not in front.** The desk was in use while these were taken, and a window
+  behind another is held back by the desktop, whatever the game asks: with a hidden window and
+  a video playing in front, each present took 35 ms (28 frames a second). The first eight runs
+  were thrown away for it. Four of them were disturbed: a 60 fps limit gave 38 and 26.5 frames
+  a second with second-long stalls, with the mode off as well as on, and two runs lost the
+  device within seconds. The same four rows then ran clean 17 times, and every figure above is
+  from a run that showed none of it. The lost devices were not reproduced with their
+  cause printed; the likeliest is wgpu-hal's swapchain acquire, which waits one second for an
+  image and takes that wait running out for an unexpected driver error.

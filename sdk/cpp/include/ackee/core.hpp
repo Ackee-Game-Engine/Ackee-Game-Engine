@@ -1263,6 +1263,70 @@ struct LayoutHandle {
     bool operator==(const LayoutHandle&) const = default;
 };
 
+/// The driver technology behind a window's low latency mode (ABI 1.51,
+/// `Component::low_latency_technology`).
+enum class LatencyTechnology : std::uint32_t {
+    /// NVIDIA Reflex.
+    NvidiaReflex = ACKEE_LATENCY_TECH_NVIDIA_REFLEX,
+};
+
+/// A latency technology's name as its owner writes it, for a settings menu's label (ABI 1.51).
+[[nodiscard]] constexpr std::string_view latency_technology_name(LatencyTechnology technology) noexcept {
+    switch (technology) {
+    case LatencyTechnology::NvidiaReflex:
+        return "NVIDIA Reflex";
+    }
+    return {};
+}
+
+/// What a game asks of the low latency mode (ABI 1.51, `Component::set_low_latency`).
+enum class LowLatencyMode : std::uint32_t {
+    /// The driver does not pace frames.
+    Off = ACKEE_LOW_LATENCY_OFF,
+    /// The driver starts each frame just in time for the GPU.
+    On = ACKEE_LOW_LATENCY_ON,
+    /// As `On`, and the GPU keeps its clocks up while it waits for a CPU-bound game, at some cost
+    /// in power.
+    Boost = ACKEE_LOW_LATENCY_BOOST,
+};
+
+/// The GPU driver's own latency figures, each the mean of the frames it timed whole, in
+/// milliseconds (ABI 1.51, `LatencyReport::driver`).
+struct DriverLatency {
+    /// How many frames the figures are the mean of.
+    std::uint32_t frames = 0;
+    /// From the simulation's start to the GPU finishing the frame: the whole of what the game and
+    /// the GPU add to latency.
+    float total_ms = 0.0f;
+    /// From the simulation's start to the driver handing the frame on: the game's share.
+    float game_ms = 0.0f;
+    /// From the frame entering the operating system's render queue to the GPU finishing it: the
+    /// queue's and the GPU's share.
+    float render_ms = 0.0f;
+    float simulation_ms = 0.0f;
+    float render_submit_ms = 0.0f;
+    float present_ms = 0.0f;
+    float driver_ms = 0.0f;
+    float os_render_queue_ms = 0.0f;
+    float gpu_render_ms = 0.0f;
+
+    friend bool operator==(const DriverLatency&, const DriverLatency&) = default;
+};
+
+/// The window's latest latency figures, in milliseconds (ABI 1.51, `Component::latency_report`).
+struct LatencyReport {
+    /// The newest frame whose real present returned, as the engine numbers frames.
+    std::uint64_t frame = 0;
+    /// The engine's own measure: from a frame's input being read to the present of its real frame
+    /// returning, smoothed.
+    float input_to_present_ms = 0.0f;
+    /// The driver's figures, once it has reported any; empty where there is no technology and
+    /// while the mode's report is not filled yet.
+    std::optional<DriverLatency> driver;
+
+    friend bool operator==(const LatencyReport&, const LatencyReport&) = default;
+};
+
 /// What kind of value a data-table cell holds (ABI 1.37).
 enum class CellKind : std::uint32_t {
     Int = ACKEE_CELL_INT,
@@ -4680,6 +4744,91 @@ protected:
     /// Draws the engine's stack of screens as `ackee::layout::Screens::draw` does. Whether back
     /// closed the top screen.
     bool draw_screens() { return has_ui_designer() && api().ui_screens_draw(context().host); }
+
+    // ----- ABI 1.51: low latency --------------------------------------------------------------
+    //
+    // The window's low latency mode (ADR 0126), NVIDIA Reflex where the machine has it: which
+    // technology it would run on and why there is none, the mode asked for (kept on any machine
+    // with a renderer and acted on where a technology is available; the graphics settings call it
+    // `low_latency` by name) and the latency figures. None, false or off on an older host, as the
+    // Rust SDK.
+
+    /// Whether the host has the ABI 1.51 low latency calls.
+    [[nodiscard]] bool has_low_latency() const { return api().abi_minor >= ACKEE_LOW_LATENCY_MINOR; }
+    /// The technology the window's low latency mode would run on; empty where it has none (a GPU
+    /// or a driver without one, a game without a window: `low_latency_reason` says which) and for
+    /// a technology newer than this SDK.
+    [[nodiscard]] std::optional<LatencyTechnology> low_latency_technology() const {
+        if (!has_low_latency()) {
+            return std::nullopt;
+        }
+        switch (api().low_latency_technology(context().host)) {
+        case ACKEE_LATENCY_TECH_NVIDIA_REFLEX:
+            return LatencyTechnology::NvidiaReflex;
+        default:
+            return std::nullopt;
+        }
+    }
+    /// Why the window has no low latency mode, for a menu to show beside the greyed setting; empty
+    /// where a technology is available.
+    [[nodiscard]] std::optional<std::string> low_latency_reason() const {
+        if (!has_low_latency()) {
+            return std::nullopt;
+        }
+        std::string out(64, '\0');
+        std::size_t length = api().low_latency_reason(context().host, out.data(), out.size());
+        if (length > out.size()) {
+            out.resize(length);
+            length = std::min(length, api().low_latency_reason(context().host, out.data(), out.size()));
+        }
+        out.resize(length);
+        if (out.empty()) {
+            return std::nullopt;
+        }
+        return out;
+    }
+    /// Asks for a low latency mode. It is kept on any machine with a renderer and acted on where a
+    /// technology is available, from the next frame. False without a renderer and for a value that
+    /// is not a mode.
+    bool set_low_latency(LowLatencyMode mode) {
+        return has_low_latency() && api().low_latency_set(context().host, static_cast<std::uint32_t>(mode));
+    }
+    /// The low latency mode asked for; off without a renderer.
+    [[nodiscard]] LowLatencyMode low_latency() const {
+        if (!has_low_latency()) {
+            return LowLatencyMode::Off;
+        }
+        switch (api().low_latency_get(context().host)) {
+        case ACKEE_LOW_LATENCY_ON:
+            return LowLatencyMode::On;
+        case ACKEE_LOW_LATENCY_BOOST:
+            return LowLatencyMode::Boost;
+        default:
+            return LowLatencyMode::Off;
+        }
+    }
+    /// The latest latency figures; empty before the first frame was presented and without a
+    /// renderer.
+    [[nodiscard]] std::optional<LatencyReport> latency_report() const {
+        if (!has_low_latency()) {
+            return std::nullopt;
+        }
+        AckeeLatencyReport raw{};
+        raw.struct_size = sizeof(AckeeLatencyReport);
+        if (!api().latency_report(context().host, &raw)) {
+            return std::nullopt;
+        }
+        LatencyReport report;
+        report.frame = raw.frame;
+        report.input_to_present_ms = raw.input_to_present_ms;
+        if (raw.driver_frames != 0) {
+            report.driver = DriverLatency{raw.driver_frames,    raw.driver_total_ms, raw.driver_game_ms,
+                                          raw.driver_render_ms, raw.simulation_ms,   raw.render_submit_ms,
+                                          raw.present_ms,       raw.driver_ms,       raw.os_render_queue_ms,
+                                          raw.gpu_render_ms};
+        }
+        return report;
+    }
 
     // ----- ABI 1.49: what the phases since 1.44 left for a call -------------------------------
     //

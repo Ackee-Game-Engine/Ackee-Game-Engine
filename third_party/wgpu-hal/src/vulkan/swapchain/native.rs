@@ -233,6 +233,19 @@ impl Surface for NativeSurface {
             info = info.push_next(&mut format_list_info);
         }
 
+        // Ackee: a device made with VK_NV_low_latency2 makes its swapchains with the low latency
+        // mode enabled, which the extension's calls on a swapchain need (NVIDIA Reflex). See
+        // third_party/PATCHES.md.
+        let mut latency_info =
+            vk::SwapchainLatencyCreateInfoNV::default().latency_mode_enable(true);
+        if device
+            .shared
+            .enabled_extensions
+            .contains(&ash::nv::low_latency2::NAME)
+        {
+            info = info.push_next(&mut latency_info);
+        }
+
         let result = {
             profiling::scope!("vkCreateSwapchainKHR");
             unsafe { functor.create_swapchain(&info, None) }

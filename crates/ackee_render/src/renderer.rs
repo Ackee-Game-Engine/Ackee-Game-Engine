@@ -1894,6 +1894,9 @@ pub(crate) struct FrameSettings {
     /// The profiler's frame when the world was read, which is the frame the GPU's timings
     /// are filed under.
     profiler_frame: Option<u64>,
+    /// The frame's number for the low latency mode's markers
+    /// ([`crate::low_latency::LowLatency::begin_frame`]); 0 where no frame was begun.
+    latency_frame: u64,
     /// The render scales asked for ([`Renderer::set_render_scale`], and the quality mode's).
     render_scale: RenderScale,
     /// DLSS switched on over the device's capability, and the model it runs.
@@ -3354,6 +3357,9 @@ struct HeldFrame {
     generated: Option<wgpu::BindGroup>,
     real: wgpu::BindGroup,
     profiler_frame: Option<u64>,
+    /// The window's low latency mode and the frame's number, for the presents' markers.
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
+    latency_frame: u64,
     /// Where the GPU keeps time ([`crate::present_timing`]).
     clock: Option<std::sync::Arc<crate::present_timing::ReadyClock>>,
     pacing: HeldPacing,
@@ -3781,7 +3787,17 @@ fn present_held_image(
     };
     {
         ackee_core::profile_scope!("present");
+        use crate::low_latency::LatencyMarker;
+        let (start, end) = match generated {
+            false => (LatencyMarker::PresentStart, LatencyMarker::PresentEnd),
+            true => (
+                LatencyMarker::GeneratedPresentStart,
+                LatencyMarker::GeneratedPresentEnd,
+            ),
+        };
+        held.low_latency.mark(start, held.latency_frame);
         held.queue.present(texture);
+        held.low_latency.mark(end, held.latency_frame);
     }
     let at = ackee_core::profile::now();
     shown.presents.push((at, generated, key));
@@ -3871,7 +3887,8 @@ impl RenderFrame {
                 }
             }
             if reconfigure && let Target::Surface { surface, config } = &self.target {
-                surface.configure(&self.device, config);
+                self.low_latency
+                    .reconfigure(|| surface.configure(&self.device, config));
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -3983,6 +4000,8 @@ impl RenderFrame {
                 generated: present_generated.then_some(generated),
                 real,
                 profiler_frame: self.profiler_frame,
+                low_latency: std::sync::Arc::clone(&self.low_latency),
+                latency_frame: self.latency_frame,
                 clock,
                 pacing,
             };
@@ -4075,6 +4094,9 @@ pub(crate) struct RenderAssets {
     /// reads ([`Renderer::set_frame_rate_limit`], [`Renderer::set_display_refresh_rate`]).
     frame_rate_limit: f32,
     display_refresh_rate: f32,
+    /// The window's low latency mode, shared with the frame half
+    /// ([`Renderer::low_latency`]).
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
     /// Whether an environment was set, and whether a probe volume was, as the assets half
     /// knows at once; the frame's own state follows by message.
     environment_present: bool,
@@ -4251,6 +4273,10 @@ pub(crate) struct RenderFrame {
     frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
     /// The profiler's frame the frame being drawn was read in (see [`FrameSettings`]).
     profiler_frame: Option<u64>,
+    /// The window's low latency mode, and the number of the frame being drawn for its
+    /// markers (see [`FrameSettings`]).
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
+    latency_frame: u64,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -4750,6 +4776,10 @@ impl Renderer {
         // must not wait for the first present to reach the display.
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
+        let surface = std::sync::Arc::new(surface);
+        // The driver's low latency mode, where it was asked for and the window has one
+        // (NVIDIA Reflex, ADR 0126); it takes the swapchain just configured.
+        let low_latency = crate::low_latency::LowLatency::for_window(&adapter, &device, &surface);
 
         let color_format = config.format;
         let health = crate::device_health::DeviceHealth::watch(&device);
@@ -4758,16 +4788,15 @@ impl Renderer {
             device,
             queue,
             health,
-            Target::Surface {
-                surface: std::sync::Arc::new(surface),
-                config,
-            },
+            Target::Surface { surface, config },
             color_format,
             width.max(1),
             height.max(1),
         );
         renderer.frame.sync_mut().vsync_mode = vsync_mode;
         renderer.assets.settings.vsync = vsync_mode;
+        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
+        renderer.assets.low_latency = low_latency;
         renderer.frame.sync_mut().present_modes = caps.present_modes;
         renderer.assets.backend_outcome = backend_outcome;
         Ok(renderer)
@@ -5760,6 +5789,7 @@ impl Renderer {
             frame_real_delta: 1.0 / 60.0,
             physical_camera: None,
             profiler_frame: None,
+            latency_frame: 0,
             post_effects: Default::default(),
             render_scale: RenderScale {
                 scale: 1.0,
@@ -5808,10 +5838,15 @@ impl Renderer {
         };
         let photometric_view = photometric_profiles.view.clone();
         let post_effects_gpu = crate::post_effects::PostEffectsGpu::new(&device, &queue);
+        // No window, no low latency mode: a window's renderer is given its own
+        // (`with_surface_hdr`).
+        let low_latency =
+            crate::low_latency::LowLatency::unavailable(crate::low_latency::Unavailable::NoWindow);
         let mut renderer = Self {
             assets: RenderAssets {
                 frame_rate_limit: 0.0,
                 display_refresh_rate: 0.0,
+                low_latency: std::sync::Arc::clone(&low_latency),
                 caps,
                 detected_caps: caps,
                 backend_outcome: crate::backend::BackendOutcome::told(adapter_backend),
@@ -5920,6 +5955,8 @@ impl Renderer {
                 character_uniforms: CharacterUniforms::default(),
                 frame_camera_physical: None,
                 profiler_frame: None,
+                low_latency,
+                latency_frame: 0,
                 frame_layout_full,
                 frame_layout_downlevel,
                 shadow_sampler,
@@ -9534,7 +9571,8 @@ impl RenderFrame {
             Target::Surface { surface, config } => {
                 config.width = width;
                 config.height = height;
-                surface.configure(&self.device, config);
+                self.low_latency
+                    .reconfigure(|| surface.configure(&self.device, config));
             }
             Target::Offscreen { texture, view } => {
                 (*texture, *view) = create_offscreen_target(&self.device, width, height);
@@ -9759,7 +9797,8 @@ impl RenderFrame {
         {
             tracing::info!(?mode, from = ?config.present_mode, to = ?present_mode, "V-Sync");
             config.present_mode = present_mode;
-            surface.configure(&self.device, config);
+            self.low_latency
+                .reconfigure(|| surface.configure(&self.device, config));
         }
     }
 }
@@ -9769,6 +9808,20 @@ impl Renderer {
     /// by default.
     pub fn vsync_mode(&self) -> crate::VsyncMode {
         self.assets.settings.vsync
+    }
+
+    /// The window's low latency mode ([`crate::low_latency`]): the GPU driver's, where the
+    /// window has one (NVIDIA Reflex), and the engine's own measure of latency either way. A
+    /// renderer without a window has one that is unavailable and measures nothing.
+    pub fn low_latency(&self) -> &std::sync::Arc<crate::low_latency::LowLatency> {
+        &self.assets.low_latency
+    }
+
+    /// Gives the renderer a low latency mode of the caller's making: a test's fake driver.
+    #[doc(hidden)]
+    pub fn set_low_latency(&mut self, low_latency: std::sync::Arc<crate::low_latency::LowLatency>) {
+        self.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
+        self.assets.low_latency = low_latency;
     }
 
     /// The present mode the window's surface uses, or `None` for a renderer without one
@@ -10053,14 +10106,16 @@ impl RenderFrame {
                     Ok(Some(Acquired::Surface(texture)))
                 }
                 wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                    surface.configure(&self.device, config);
+                    self.low_latency
+                        .reconfigure(|| surface.configure(&self.device, config));
                     Ok(Some(Acquired::Surface(texture)))
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                     Ok(None)
                 }
                 wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    surface.configure(&self.device, config);
+                    self.low_latency
+                        .reconfigure(|| surface.configure(&self.device, config));
                     Ok(None)
                 }
                 wgpu::CurrentSurfaceTexture::Validation => Err(RenderError::SurfaceValidation),
@@ -10076,6 +10131,17 @@ impl RenderFrame {
     /// Presents an acquired texture whose commands are submitted, and notes it.
     fn present(&mut self, acquired: Acquired, generated: bool) -> Result<(), RenderError> {
         ackee_core::profile_scope!("present");
+        // A real frame's present is the frame's; a generated frame's is marked as one that
+        // belongs to no simulation of its own.
+        use crate::low_latency::LatencyMarker;
+        let (start, end) = match generated {
+            false => (LatencyMarker::PresentStart, LatencyMarker::PresentEnd),
+            true => (
+                LatencyMarker::GeneratedPresentStart,
+                LatencyMarker::GeneratedPresentEnd,
+            ),
+        };
+        self.low_latency.mark(start, self.latency_frame);
         match acquired {
             Acquired::Surface(texture) => self.queue.present(texture),
             Acquired::Recording(texture) => {
@@ -10085,6 +10151,7 @@ impl RenderFrame {
                 }
             }
         }
+        self.low_latency.mark(end, self.latency_frame);
         self.frame_generation.log_mut().record(generated);
         Ok(())
     }
@@ -13499,6 +13566,9 @@ impl Renderer {
         let render_size = self.render_size();
         let packet = self.extract(world, camera, settings, changes, render_size);
         drop(extract_scope);
+        // The frame is read and ready to draw: its simulation ends here, whichever thread
+        // draws it.
+        self.assets.low_latency.end_simulation();
         let drawn = self.frame.draw(packet);
         // A device lost while the frame was drawn is why the draw failed, if it did.
         self.assets.health.check()?;
@@ -13524,6 +13594,7 @@ impl Renderer {
             frame_real_delta,
             physical_camera,
             profiler_frame: ackee_core::profile::current_frame(),
+            latency_frame: self.assets.low_latency.current_frame(),
             ..self.assets.settings.clone()
         }
     }
@@ -13568,6 +13639,7 @@ impl RenderFrame {
             frame_real_delta,
             physical_camera,
             profiler_frame,
+            latency_frame,
             render_scale,
             dlss,
             dlss_model,
@@ -13660,6 +13732,7 @@ impl RenderFrame {
         self.frame_real_delta = frame_real_delta;
         self.frame_camera_physical = physical_camera;
         self.profiler_frame = profiler_frame;
+        self.latency_frame = latency_frame;
         self.frame_generation.set_enabled(frame_generation);
         if vsync != self.vsync_mode {
             self.apply_vsync_mode(vsync);
@@ -15396,6 +15469,10 @@ impl RenderFrame {
         } = packet;
         let (camera, light_transform, light) = (&camera, &light_transform, &light);
         self.apply_frame_settings(settings);
+        self.low_latency.mark(
+            crate::low_latency::LatencyMarker::RenderSubmitStart,
+            self.latency_frame,
+        );
         self.begin_renderdoc_capture();
         // How long this frame half waited for the frame since it drew the last one: where it
         // waits, the CPU hands the frames over at its own pace (a frame rate limit).
@@ -21662,6 +21739,12 @@ impl RenderFrame {
             timer.submitted(timestamps, self.profiler_frame);
         }
         drop(surface_view);
+        // The frame's own commands are all with the GPU: what follows presents it (and, where
+        // frames are generated, makes the generated one).
+        self.low_latency.mark(
+            crate::low_latency::LatencyMarker::RenderSubmitEnd,
+            self.latency_frame,
+        );
         let presented = match surface_texture {
             Some(texture) => {
                 let presented = self.present(texture, generated);
@@ -22532,6 +22615,10 @@ async fn request_device(
                     tracing::info!(%reason, "opacity micromaps were asked for; the device is made without them");
                 })
                 .is_ok();
+        // NVIDIA Reflex's extension, where a low latency mode was asked for (a window's
+        // renderer under the player) and the driver offers it.
+        wanted.low_latency =
+            crate::low_latency::asked_for() && crate::low_latency::vulkan::offered(adapter);
         if let Some(device) = crate::vulkan_device::request_device(adapter, &raised, wanted) {
             return Ok(device);
         }

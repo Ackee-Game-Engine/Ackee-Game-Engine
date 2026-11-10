@@ -4405,3 +4405,122 @@ fn ui_designer_nodes_draw_what_the_sdks_draw() {
     assert!(layouts.screens().is_empty());
     assert_eq!(layouts.handles(), [1]);
 }
+
+// ----- ABI 1.51: low latency (ADR 0126) ---------------------------------------------------------
+
+/// The ABI 1.51 low latency nodes against the worlds `common::check_low_latency` gives the
+/// probes (a renderer without a window, then one with a driver's mode): the same questions, the
+/// same answers, and a mode that is not one refused, which the SDKs' enums cannot ask for.
+#[test]
+fn low_latency_nodes_do_what_the_sdks_calls_do() {
+    const REPORT: [(&str, &str); 13] = [
+        ("found", "reported"),
+        ("frame", "frame"),
+        ("driver_frames", "driver_frames"),
+        ("input_to_present_ms", "input_to_present_ms"),
+        ("driver_total_ms", "driver_total_ms"),
+        ("driver_game_ms", "driver_game_ms"),
+        ("driver_render_ms", "driver_render_ms"),
+        ("simulation_ms", "simulation_ms"),
+        ("render_submit_ms", "render_submit_ms"),
+        ("present_ms", "present_ms"),
+        ("driver_ms", "driver_ms"),
+        ("os_render_queue_ms", "os_render_queue_ms"),
+        ("gpu_render_ms", "gpu_render_ms"),
+    ];
+    let steps = [
+        Step::Read("native.low_latency_technology", "", "Result", "technology"),
+        Step::Read("native.low_latency_reason", "", "Result", "reason"),
+        Step::Read("native.low_latency", "", "Result", "mode_before"),
+        Step::CallKeep("native.set_low_latency", r#""mode": 1"#, "Result", "set_on"),
+        Step::Read("native.low_latency", "", "Result", "mode_on"),
+        Step::CallKeep(
+            "native.set_low_latency",
+            r#""mode": 7"#,
+            "Result",
+            "set_wrong",
+        ),
+        Step::Read("native.low_latency", "", "Result", "mode_kept"),
+        Step::CallKeep(
+            "native.set_low_latency",
+            r#""mode": 2"#,
+            "Result",
+            "set_boost",
+        ),
+        Step::Read("native.low_latency", "", "Result", "mode_boost"),
+        Step::Node {
+            key: "native.latency_report",
+            pins: "",
+            with: &[],
+            keep: &REPORT,
+            exec: false,
+        },
+    ];
+    let variables = [
+        ("technology", "u32"),
+        ("reason", "string"),
+        ("mode_before", "u32"),
+        ("set_on", "bool"),
+        ("mode_on", "u32"),
+        ("set_wrong", "bool"),
+        ("mode_kept", "u32"),
+        ("set_boost", "bool"),
+        ("mode_boost", "u32"),
+        ("reported", "bool"),
+        ("frame", "u64"),
+        ("driver_frames", "u32"),
+        ("input_to_present_ms", "f32"),
+        ("driver_total_ms", "f32"),
+        ("driver_game_ms", "f32"),
+        ("driver_render_ms", "f32"),
+        ("simulation_ms", "f32"),
+        ("render_submit_ms", "f32"),
+        ("present_ms", "f32"),
+        ("driver_ms", "f32"),
+        ("os_render_queue_ms", "f32"),
+        ("gpu_render_ms", "f32"),
+    ];
+    let graph = probe_graph(&variables, &steps);
+    let (mut world, mut host) = setup("low_latency", &[("Pacer", graph)]);
+    if !common::low_latency_world(&mut world) {
+        return;
+    }
+    let me = world.spawn_bundle((ackee_scene::Transform::default(),));
+    let ty = "probes.Pacer";
+    host.add_script(&mut world, me, ty).unwrap();
+    for driven in [false, true] {
+        if driven {
+            common::drive_low_latency(&mut world);
+        }
+        let want = common::low_latency_answers(&world);
+        common::check_low_latency_answers(&want, driven);
+        probe(&mut host, &mut world, me, ty);
+        for (name, want) in want {
+            let got = match name {
+                "has" => continue,
+                // The node answers the technology's number, which the SDKs turn into a name.
+                "technology" => PropertyValue::String(
+                    match var(&host, &world, me, ty, "technology") {
+                        PropertyValue::U32(0) => "",
+                        PropertyValue::U32(1) => "NVIDIA Reflex",
+                        other => panic!("technology: {other:?}"),
+                    }
+                    .to_owned(),
+                ),
+                _ => var(&host, &world, me, ty, name),
+            };
+            assert_eq!(got, want, "{name} (driven: {driven})");
+        }
+        assert_eq!(
+            var(&host, &world, me, ty, "set_wrong"),
+            PropertyValue::Bool(false),
+            "7 is not a mode"
+        );
+        assert_eq!(
+            var(&host, &world, me, ty, "mode_kept"),
+            PropertyValue::U32(1),
+            "a refused mode changes nothing"
+        );
+        assert_eq!(common::low_latency_mode(&world), 2, "left at boost");
+    }
+}

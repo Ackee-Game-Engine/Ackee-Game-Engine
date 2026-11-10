@@ -1126,6 +1126,7 @@ ackee::module!(
         Bolt,
         Cinematographer,
         Designer,
+        Pacer,
         Broadcaster,
         Operator,
         Ranker,
@@ -1211,6 +1212,7 @@ ackee::module!(
         Bolt,
         Cinematographer,
         Designer,
+        Pacer,
         Broadcaster,
         Operator,
         Ranker,
@@ -4452,6 +4454,101 @@ impl Designer {
 }
 
 impl Behaviour for Designer {}
+
+/// Every ABI 1.51 low latency call from gameplay code (ADR 0126): the window's technology by
+/// its name and the reason it has none, the mode read, asked to be on and then on with boost
+/// and read back each time, and the latency report. `CppPacer` in the C++ probe does exactly
+/// the same.
+#[derive(Component, Debug, Default)]
+pub struct Pacer {
+    #[property]
+    has: bool,
+    /// The technology's name; empty with none.
+    #[property]
+    technology: AString,
+    /// Why there is none; empty where there is one.
+    #[property]
+    reason: AString,
+    /// The modes as the engine numbers them: 0 off, 1 on, 2 boost.
+    #[property]
+    mode_before: u32,
+    #[property]
+    set_on: bool,
+    #[property]
+    mode_on: u32,
+    #[property]
+    set_boost: bool,
+    #[property]
+    mode_boost: u32,
+    #[property]
+    reported: bool,
+    #[property]
+    frame: u64,
+    #[property]
+    driver_frames: u32,
+    #[property]
+    input_to_present_ms: f32,
+    #[property]
+    driver_total_ms: f32,
+    #[property]
+    driver_game_ms: f32,
+    #[property]
+    driver_render_ms: f32,
+    #[property]
+    simulation_ms: f32,
+    #[property]
+    render_submit_ms: f32,
+    #[property]
+    present_ms: f32,
+    #[property]
+    driver_ms: f32,
+    #[property]
+    os_render_queue_ms: f32,
+    #[property]
+    gpu_render_ms: f32,
+}
+
+#[ackee::functions]
+impl Pacer {
+    #[function]
+    fn pace(&mut self, ctx: &mut Context<'_>) {
+        use ackee::LowLatencyMode;
+        let number = |mode: LowLatencyMode| match mode {
+            LowLatencyMode::Off => 0,
+            LowLatencyMode::On => 1,
+            LowLatencyMode::Boost => 2,
+        };
+        self.has = ctx.has_low_latency();
+        self.technology = AString::from(
+            ctx.low_latency_technology()
+                .map_or("", |found| found.name()),
+        );
+        self.reason = AString::from(ctx.low_latency_reason().unwrap_or_default());
+        self.mode_before = number(ctx.low_latency());
+        self.set_on = ctx.set_low_latency(LowLatencyMode::On);
+        self.mode_on = number(ctx.low_latency());
+        self.set_boost = ctx.set_low_latency(LowLatencyMode::Boost);
+        self.mode_boost = number(ctx.low_latency());
+        let report = ctx.latency_report();
+        self.reported = report.is_some();
+        let report = report.unwrap_or_default();
+        let driver = report.driver.unwrap_or_default();
+        self.frame = report.frame;
+        self.driver_frames = driver.frames;
+        self.input_to_present_ms = report.input_to_present_ms;
+        self.driver_total_ms = driver.total_ms;
+        self.driver_game_ms = driver.game_ms;
+        self.driver_render_ms = driver.render_ms;
+        self.simulation_ms = driver.simulation_ms;
+        self.render_submit_ms = driver.render_submit_ms;
+        self.present_ms = driver.present_ms;
+        self.driver_ms = driver.driver_ms;
+        self.os_render_queue_ms = driver.os_render_queue_ms;
+        self.gpu_render_ms = driver.gpu_render_ms;
+    }
+}
+
+impl Behaviour for Pacer {}
 
 // ----- end of the ABI 1.51 probes -----
 

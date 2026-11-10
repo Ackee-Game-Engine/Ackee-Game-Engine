@@ -443,6 +443,15 @@ impl<'a> Context<'a> {
     /// `present_mode_available_fifo`, `_fifo_relaxed`, `_mailbox` and `_immediate`, and
     /// `display_refresh_rate` (hertz, 0 where not known) are read-only.
     ///
+    /// `low_latency` is the GPU driver's low latency mode, NVIDIA Reflex where the window has
+    /// it: 0 off (the default), 1 on, 2 on with boost. It is stored everywhere and acted on by a
+    /// window whose driver has the mode; while it is on the driver paces the frames and keeps
+    /// `frame_rate_limit` itself. `low_latency_available` (1 NVIDIA Reflex, 0 none),
+    /// `latency_ms` (the engine's own measure, from a frame's input being read to its present)
+    /// and `latency_driver_ms` (the driver's, from the simulation's start to the GPU finishing
+    /// the frame; 0 until it reports) are read-only. [`Context::low_latency_reason`] and
+    /// [`Context::latency_report`] say more.
+    ///
     /// `dlss_model` chooses the network DLSS Super Resolution runs: 0 Auto (NVIDIA's default for
     /// each quality mode, the default), 1 Transformer, 2 CNN; it takes effect from the next frame
     /// while DLSS draws. `dlss_model_active` (read-only) is what runs: 1 Transformer, 2 CNN, 0

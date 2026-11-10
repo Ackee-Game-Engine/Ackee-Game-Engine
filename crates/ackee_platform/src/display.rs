@@ -27,6 +27,47 @@ pub enum WindowMode {
     ExclusiveFullscreen,
 }
 
+/// What a window asks of the GPU driver's low latency mode (`[window] low_latency`,
+/// `--low-latency`): NVIDIA Reflex where the machine has it, and nothing where it has not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LowLatency {
+    /// The driver does not pace frames.
+    #[default]
+    Off,
+    /// The driver starts each frame just in time for the GPU.
+    On,
+    /// As `On`, with the GPU's clocks kept up while it waits for the CPU.
+    Boost,
+}
+
+impl LowLatency {
+    /// Every setting, in the order the ABI numbers them (`ACKEE_LOW_LATENCY_*`).
+    pub const ALL: [Self; 3] = [Self::Off, Self::On, Self::Boost];
+
+    /// The setting's number: 0 off, 1 on, 2 on with boost.
+    pub fn index(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::On => 1,
+            Self::Boost => 2,
+        }
+    }
+
+    /// The name `[window] low_latency` and `--low-latency` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Boost => "boost",
+        }
+    }
+
+    /// The setting [`LowLatency::name`] calls `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|setting| setting.name() == name)
+    }
+}
+
 impl WindowMode {
     /// Every mode, in the order the ABI numbers them (`ACKEE_WINDOW_*`).
     pub const ALL: [Self; 4] = [

@@ -18,6 +18,7 @@
 //! hdr = "off"
 //! frame_generation = true   # only while on
 //! pipelined_rendering = false   # only while off
+//! low_latency = "on"        # only where not "off"
 //! backend = "dx12"          # only where not "auto"
 //! mode = "borderless_fullscreen"   # only where not "windowed"
 //! monitor = 1               # only where the project names one
@@ -201,6 +202,10 @@ pub struct LauncherWindow {
         skip_serializing_if = "crate::launcher::is_on"
     )]
     pub pipelined_rendering: bool,
+    /// The GPU driver's low latency mode (`[window] low_latency`: NVIDIA Reflex); left out of
+    /// the file while `off`.
+    #[serde(default, skip_serializing_if = "crate::LowLatencySetting::is_off")]
+    pub low_latency: crate::LowLatencySetting,
     /// The GPU backend the window renders with (`[window] backend`, Phase 28c); left out of the
     /// file while `auto`.
     #[serde(default, skip_serializing_if = "crate::GraphicsBackend::is_auto")]
@@ -227,6 +232,7 @@ impl Default for LauncherWindow {
             frame_generation: false,
             dynamic_resolution: crate::DynamicResolutionSetting::default(),
             pipelined_rendering: true,
+            low_latency: crate::LowLatencySetting::Off,
             backend: crate::GraphicsBackend::Auto,
             mode: crate::WindowModeSetting::Windowed,
             monitor: None,

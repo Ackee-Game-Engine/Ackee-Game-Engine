@@ -2122,6 +2122,65 @@ private:
 };
 ACKEE_REGISTER(CppDesigner);
 
+// Every ABI 1.51 low latency call, like `Pacer` in the Rust probe.
+class CppPacer : public ackee::Component {
+    ACKEE_COMPONENT(CppPacer)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(ackee::String, technology);
+    ACKEE_PROPERTY(ackee::String, reason);
+    ACKEE_PROPERTY(std::uint32_t, mode_before) = 0;
+    ACKEE_PROPERTY(bool, set_on) = false;
+    ACKEE_PROPERTY(std::uint32_t, mode_on) = 0;
+    ACKEE_PROPERTY(bool, set_boost) = false;
+    ACKEE_PROPERTY(std::uint32_t, mode_boost) = 0;
+    ACKEE_PROPERTY(bool, reported) = false;
+    ACKEE_PROPERTY(std::uint64_t, frame) = 0;
+    ACKEE_PROPERTY(std::uint32_t, driver_frames) = 0;
+    ACKEE_PROPERTY(float, input_to_present_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_total_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_game_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_render_ms) = 0.0f;
+    ACKEE_PROPERTY(float, simulation_ms) = 0.0f;
+    ACKEE_PROPERTY(float, render_submit_ms) = 0.0f;
+    ACKEE_PROPERTY(float, present_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_ms) = 0.0f;
+    ACKEE_PROPERTY(float, os_render_queue_ms) = 0.0f;
+    ACKEE_PROPERTY(float, gpu_render_ms) = 0.0f;
+
+    void pace() {
+        const auto number = [](ackee::LowLatencyMode mode) { return static_cast<std::uint32_t>(mode); };
+        has = has_low_latency();
+        const std::optional<ackee::LatencyTechnology> found = low_latency_technology();
+        technology = found ? ackee::latency_technology_name(*found) : std::string_view{};
+        reason = low_latency_reason().value_or(std::string{});
+        mode_before = number(low_latency());
+        set_on = set_low_latency(ackee::LowLatencyMode::On);
+        mode_on = number(low_latency());
+        set_boost = set_low_latency(ackee::LowLatencyMode::Boost);
+        mode_boost = number(low_latency());
+        const std::optional<ackee::LatencyReport> read = latency_report();
+        reported = read.has_value();
+        const ackee::LatencyReport report = read.value_or(ackee::LatencyReport{});
+        const ackee::DriverLatency driver = report.driver.value_or(ackee::DriverLatency{});
+        frame = report.frame;
+        driver_frames = driver.frames;
+        input_to_present_ms = report.input_to_present_ms;
+        driver_total_ms = driver.total_ms;
+        driver_game_ms = driver.game_ms;
+        driver_render_ms = driver.render_ms;
+        simulation_ms = driver.simulation_ms;
+        render_submit_ms = driver.render_submit_ms;
+        present_ms = driver.present_ms;
+        driver_ms = driver.driver_ms;
+        os_render_queue_ms = driver.os_render_queue_ms;
+        gpu_render_ms = driver.gpu_render_ms;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(pace))
+};
+ACKEE_REGISTER(CppPacer);
+
 // ----- end of the ABI 1.51 probes -----
 
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.

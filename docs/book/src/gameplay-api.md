@@ -266,6 +266,9 @@ computes: a replay steps its fixed delta whatever the display does.
 | `present_mode` | Read-only: the present mode in use, 1 FIFO, 2 FIFO relaxed, 3 Mailbox, 4 Immediate; 0 without a window |
 | `present_mode_available_fifo`, `_fifo_relaxed`, `_mailbox`, `_immediate` | Read-only: 1 where the window's surface offers that present mode |
 | `display_refresh_rate` | Read-only: the refresh rate of the display the window is on, in hertz; 0 where it is not known (headless, or a platform that does not say) |
+| `low_latency` | The GPU driver's low latency mode ([NVIDIA Reflex](low-latency.md)): 0 off (the default), 1 on, 2 on with boost. Kept on any machine and acted on by a window whose driver has the mode; while it is on the driver paces the frames and keeps `frame_rate_limit` itself. Starts as `[window] low_latency` or `--low-latency` |
+| `low_latency_available` | Read-only: 1 where the window has NVIDIA Reflex, 0 where it has no low latency mode (`low_latency_reason()` says why) |
+| `latency_ms`, `latency_driver_ms` | Read-only, in milliseconds: the engine's own measure of latency, from a frame's input being read to its present returning; and the driver's, from the simulation's start to the GPU finishing the frame, 0 until the driver has reported |
 
 The limiter waits after a frame is presented and before the next one reads its input, so it
 adds no latency beyond the frame's own work, and it holds its rate to within a few hundredths of

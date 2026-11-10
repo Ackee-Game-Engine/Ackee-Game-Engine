@@ -47,6 +47,15 @@
 #   dlss          Windows with an NVIDIA RTX GPU and DLSS_SDK set: the NGX shim and NVIDIA's
 #                 libraries beside the tests, and the DLSS, Ray Reconstruction and Frame
 #                 Generation suites on Vulkan and D3D12 with DLSS required (ACKEE_REQUIRE_DLSS)
+#   reflex        Windows with an NVIDIA GPU (ADR 0126), with Reflex required
+#                 (ACKEE_REQUIRE_REFLEX) and no window shown: the low latency layer's tests
+#                 against the fake driver (pacing, markers, frame generation, 2D); NVAPI on a
+#                 D3D12 device with no window at all (each mode set, the sleep, the markers);
+#                 then NVIDIA Reflex behind a window that is made, presented to and never
+#                 shown, once on Vulkan (VK_NV_low_latency2) and once on D3D12 (NVAPI): the
+#                 mode read back, the driver's sleep pacing the frames, and a latency report
+#                 with whole, ordered frames. It needs no SDK: the driver's own nvapi64.dll
+#                 and Vulkan extension
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -69,7 +78,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss)
+all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss reflex)
 steps=()
 for arg in "$@"; do
     case $arg in
@@ -492,6 +501,35 @@ step_dlss() {
     ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_upscale --no-fail-fast || status=1
     ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_render --no-fail-fast         --test upscaling --test ray_reconstruction --test frame_generation || status=1
     ACKEE_TEST_OUTPUT="$out" cargo nextest run -p ackee_editor --test screenshot --no-fail-fast         -E 'test(upscaling)' || status=1
+    return $status
+}
+
+# NVIDIA Reflex (ADR 0126). Nothing here puts a window on the screen: NVAPI's test takes a
+# D3D12 device alone, and the test that needs a swapchain makes its window and never shows it.
+# That one is its own program (a window's event loop wants the main thread), so it runs under
+# `cargo test` with `--ignored`, one backend at a time; everything else is under nextest.
+step_reflex() {
+    if ! is_windows; then
+        echo "NVIDIA Reflex is driven on Windows (Vulkan and D3D12) here; nothing to do"
+        return 0
+    fi
+    need_nextest || return 1
+    use_dxc || return 1
+    local status=0
+    export ACKEE_REQUIRE_REFLEX=1
+    cargo nextest run -p ackee_render --no-fail-fast --lib -E 'test(low_latency)' || status=1
+    cargo nextest run -p ackee_render --no-fail-fast --test low_latency || status=1
+    WGPU_BACKEND=dx12 cargo nextest run -p ackee_render --no-fail-fast --test low_latency \
+        -E 'test(nvidia_reflex)' || status=1
+    cargo nextest run -p ackee_render --no-fail-fast --test frame_generation \
+        -E 'test(low_latency)' || status=1
+    cargo nextest run -p ackee_engine --no-fail-fast --lib \
+        -E 'test(frame_pacing) | test(perf_overlay)' || status=1
+    local backend
+    for backend in vulkan dx12; do
+        echo "--- NVIDIA Reflex behind a hidden window on $backend"
+        WGPU_BACKEND=$backend cargo test -p ackee_engine --test reflex -- --ignored || status=1
+    done
     return $status
 }
 

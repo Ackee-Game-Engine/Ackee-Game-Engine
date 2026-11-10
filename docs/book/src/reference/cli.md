@@ -442,6 +442,12 @@ run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps 
 never generates one ([Frame generation](../upscaling.md#frame-generation)). With `--frames N` a
 windowed run prints how many images it presented, how many were generated and at what rates.
 
+`--low-latency off|on|boost` overrides `[window] low_latency` for one run: the GPU driver's low
+latency mode, which is NVIDIA Reflex on an NVIDIA GPU with Vulkan or Direct3D 12 and nothing
+anywhere else ([NVIDIA Reflex](../low-latency.md)). Only a window has it, and a run on a fixed
+time step (a replay) holds it off. With `--frames N` a windowed run prints its latency when it
+ends: the engine's own measure, and the driver's report where there is one.
+
 `--capture dir` writes every frame as a PNG while the game runs, accumulating `--capture-samples` sub-frames into each one; it is `ackee render`'s loop in the player, for capturing a replay at the window's own size.
 
 ## `ackee mcp`

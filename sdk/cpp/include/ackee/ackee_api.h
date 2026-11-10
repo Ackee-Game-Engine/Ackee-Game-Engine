@@ -596,8 +596,33 @@
 // [`AckeeApi::ui_screen_pop`], [`AckeeApi::ui_screen_top`], [`AckeeApi::ui_screens_draw`]).
 #define ACKEE_UI_DESIGNER_MINOR 51
 
+// The first minor version with the window's low latency mode from gameplay (NVIDIA Reflex,
+// ADR 0126): the technology it would run on and why there is none
+// ([`AckeeApi::low_latency_technology`], [`AckeeApi::low_latency_reason`]), the mode asked for
+// ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`]) and the latency figures
+// ([`AckeeApi::latency_report`]). Added on 2026-11-09, before 1.51 shipped.
+#define ACKEE_LOW_LATENCY_MINOR 51
+
 // [`AckeeApi::asset_read_text`]'s answer for a file that is not there or not UTF-8.
 #define ACKEE_ASSET_MISSING (size_t)-1
+
+// A low latency mode ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`],
+// ABI 1.51): off, the GPU's driver does not pace frames.
+#define ACKEE_LOW_LATENCY_OFF 0
+
+// The driver starts each frame just in time for the GPU.
+#define ACKEE_LOW_LATENCY_ON 1
+
+// As [`ACKEE_LOW_LATENCY_ON`], and the GPU keeps its clocks up while it waits for a CPU-bound
+// game, at some cost in power.
+#define ACKEE_LOW_LATENCY_BOOST 2
+
+// [`AckeeApi::low_latency_technology`]'s answer (ABI 1.51) where the window has no low latency
+// mode.
+#define ACKEE_LATENCY_TECH_NONE 0
+
+// NVIDIA Reflex.
+#define ACKEE_LATENCY_TECH_NVIDIA_REFLEX 1
 
 // A cinematic rig's keyable numbers ([`AckeeApi::cine_camera_set`], ABI 1.51), the
 // `CineCamera` fields a sequence keys: where along its rail it is, 0 to 1 (`rail_position`).
@@ -2326,6 +2351,33 @@ typedef struct {
     AckeeCellXZ cell;
     uint64_t hash;
 } AckeeProceduralCell;
+
+// The window's latest latency figures ([`AckeeApi::latency_report`], ABI 1.51), every time in
+// milliseconds. A versioned struct, so set `struct_size` to `sizeof(AckeeLatencyReport)`.
+typedef struct {
+    uint32_t struct_size;
+    // How many frames the driver's figures are the mean of; 0 where the driver has reported
+    // nothing (no technology, the mode's report not filled yet), and every figure after
+    // `input_to_present_ms` is then 0.
+    uint32_t driver_frames;
+    // The newest frame whose real present returned, as the engine numbers frames.
+    uint64_t frame;
+    // The engine's own measure: from a frame's input being read to the present of its real
+    // frame returning, smoothed.
+    float input_to_present_ms;
+    // The driver's: from the simulation's start to the GPU finishing the frame.
+    float driver_total_ms;
+    // From the simulation's start to the driver handing the frame on.
+    float driver_game_ms;
+    // From the frame entering the OS render queue to the GPU finishing it.
+    float driver_render_ms;
+    float simulation_ms;
+    float render_submit_ms;
+    float present_ms;
+    float driver_ms;
+    float os_render_queue_ms;
+    float gpu_render_ms;
+} AckeeLatencyReport;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5207,6 +5259,26 @@ typedef struct {
     // and moved on as `ui_layout_draw` does. Back closes the top screen unless its layout says
     // `back: false`; returns whether it did. False with no screen. Refused in a parallel tick.
     bool (*ui_screens_draw)(void *host);
+    // The technology the window's low latency mode would run on: [`ACKEE_LATENCY_TECH_NONE`]
+    // (0) where it has none, [`ACKEE_LATENCY_TECH_NVIDIA_REFLEX`] (1). 0 without a renderer.
+    // Refused in a parallel tick.
+    uint32_t (*low_latency_technology)(void *host);
+    // Why there is none, written to `out` up to `capacity` bytes with no terminator (null `out`
+    // asks only the length); returns its whole length, 0 where a technology is available.
+    // Refused in a parallel tick.
+    size_t (*low_latency_reason)(void *host, char *out, size_t capacity);
+    // Asks for a mode: [`ACKEE_LOW_LATENCY_OFF`] (0), [`ACKEE_LOW_LATENCY_ON`] (1),
+    // [`ACKEE_LOW_LATENCY_BOOST`] (2). Kept on any machine with a renderer and acted on where a
+    // technology is available. False for a mode that is not one, and without a renderer.
+    // Refused in a parallel tick.
+    bool (*low_latency_set)(void *host, uint32_t mode);
+    // The mode asked for (`ACKEE_LOW_LATENCY_*`); 0 without a renderer. Refused in a parallel
+    // tick.
+    uint32_t (*low_latency_get)(void *host);
+    // The latest latency figures into `out` (a versioned struct: set `struct_size`). False,
+    // with `out` zeroed but for its size, before the first frame was presented and without a
+    // renderer. Refused in a parallel tick, which leaves `out` as it was.
+    bool (*latency_report)(void *host, AckeeLatencyReport *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

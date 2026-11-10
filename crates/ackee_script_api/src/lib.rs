@@ -505,8 +505,27 @@ pub const ACKEE_CINEMATICS_MINOR: u32 = 51;
 /// [`AckeeApi::ui_layout_fired`]) on a stack of screens ([`AckeeApi::ui_screen_push`],
 /// [`AckeeApi::ui_screen_pop`], [`AckeeApi::ui_screen_top`], [`AckeeApi::ui_screens_draw`]).
 pub const ACKEE_UI_DESIGNER_MINOR: u32 = 51;
+/// The first minor version with the window's low latency mode from gameplay (NVIDIA Reflex,
+/// ADR 0126): the technology it would run on and why there is none
+/// ([`AckeeApi::low_latency_technology`], [`AckeeApi::low_latency_reason`]), the mode asked for
+/// ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`]) and the latency figures
+/// ([`AckeeApi::latency_report`]). Added on 2026-11-09, before 1.51 shipped.
+pub const ACKEE_LOW_LATENCY_MINOR: u32 = 51;
 /// [`AckeeApi::asset_read_text`]'s answer for a file that is not there or not UTF-8.
 pub const ACKEE_ASSET_MISSING: usize = -1isize as usize;
+/// A low latency mode ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`],
+/// ABI 1.51): off, the GPU's driver does not pace frames.
+pub const ACKEE_LOW_LATENCY_OFF: u32 = 0;
+/// The driver starts each frame just in time for the GPU.
+pub const ACKEE_LOW_LATENCY_ON: u32 = 1;
+/// As [`ACKEE_LOW_LATENCY_ON`], and the GPU keeps its clocks up while it waits for a CPU-bound
+/// game, at some cost in power.
+pub const ACKEE_LOW_LATENCY_BOOST: u32 = 2;
+/// [`AckeeApi::low_latency_technology`]'s answer (ABI 1.51) where the window has no low latency
+/// mode.
+pub const ACKEE_LATENCY_TECH_NONE: u32 = 0;
+/// NVIDIA Reflex.
+pub const ACKEE_LATENCY_TECH_NVIDIA_REFLEX: u32 = 1;
 /// A cinematic rig's keyable numbers ([`AckeeApi::cine_camera_set`], ABI 1.51), the
 /// `CineCamera` fields a sequence keys: where along its rail it is, 0 to 1 (`rail_position`).
 pub const ACKEE_CINE_RAIL: u32 = 0;
@@ -5697,6 +5716,62 @@ pub struct AckeeApi {
     /// and moved on as `ui_layout_draw` does. Back closes the top screen unless its layout says
     /// `back: false`; returns whether it did. False with no screen. Refused in a parallel tick.
     pub ui_screens_draw: unsafe extern "C" fn(host: *mut c_void) -> bool,
+
+    // Low latency (ADR 0126): the GPU driver's low latency mode for the window (NVIDIA Reflex),
+    // which `graphics_get` and `graphics_set` also reach by name (`low_latency`), with what a
+    // name cannot carry: the technology, the reason there is none, and the whole latency
+    // report. Added on 2026-11-09, before 1.51 shipped. `ACKEE_LOW_LATENCY_MINOR`.
+    /// The technology the window's low latency mode would run on: [`ACKEE_LATENCY_TECH_NONE`]
+    /// (0) where it has none, [`ACKEE_LATENCY_TECH_NVIDIA_REFLEX`] (1). 0 without a renderer.
+    /// Refused in a parallel tick.
+    pub low_latency_technology: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Why there is none, written to `out` up to `capacity` bytes with no terminator (null `out`
+    /// asks only the length); returns its whole length, 0 where a technology is available.
+    /// Refused in a parallel tick.
+    pub low_latency_reason:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Asks for a mode: [`ACKEE_LOW_LATENCY_OFF`] (0), [`ACKEE_LOW_LATENCY_ON`] (1),
+    /// [`ACKEE_LOW_LATENCY_BOOST`] (2). Kept on any machine with a renderer and acted on where a
+    /// technology is available. False for a mode that is not one, and without a renderer.
+    /// Refused in a parallel tick.
+    pub low_latency_set: unsafe extern "C" fn(host: *mut c_void, mode: u32) -> bool,
+    /// The mode asked for (`ACKEE_LOW_LATENCY_*`); 0 without a renderer. Refused in a parallel
+    /// tick.
+    pub low_latency_get: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The latest latency figures into `out` (a versioned struct: set `struct_size`). False,
+    /// with `out` zeroed but for its size, before the first frame was presented and without a
+    /// renderer. Refused in a parallel tick, which leaves `out` as it was.
+    pub latency_report:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeLatencyReport) -> bool,
+}
+
+/// The window's latest latency figures ([`AckeeApi::latency_report`], ABI 1.51), every time in
+/// milliseconds. A versioned struct, so set `struct_size` to `sizeof(AckeeLatencyReport)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLatencyReport {
+    pub struct_size: u32,
+    /// How many frames the driver's figures are the mean of; 0 where the driver has reported
+    /// nothing (no technology, the mode's report not filled yet), and every figure after
+    /// `input_to_present_ms` is then 0.
+    pub driver_frames: u32,
+    /// The newest frame whose real present returned, as the engine numbers frames.
+    pub frame: u64,
+    /// The engine's own measure: from a frame's input being read to the present of its real
+    /// frame returning, smoothed.
+    pub input_to_present_ms: f32,
+    /// The driver's: from the simulation's start to the GPU finishing the frame.
+    pub driver_total_ms: f32,
+    /// From the simulation's start to the driver handing the frame on.
+    pub driver_game_ms: f32,
+    /// From the frame entering the OS render queue to the GPU finishing it.
+    pub driver_render_ms: f32,
+    pub simulation_ms: f32,
+    pub render_submit_ms: f32,
+    pub present_ms: f32,
+    pub driver_ms: f32,
+    pub os_render_queue_ms: f32,
+    pub gpu_render_ms: f32,
 }
 
 /// What a graph's first motion-matching node chose on its last tick
@@ -6705,7 +6780,16 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, sequence_pause) == ACKEE_API_1_50_SIZE + 109 * 8);
     // UI designer (Phase 82).
     assert!(std::mem::offset_of!(AckeeApi, asset_read_text) == ACKEE_API_1_50_SIZE + 120 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 138 * 8);
+    // Low latency (ADR 0126): after the UI designer's eighteen.
+    assert!(
+        std::mem::offset_of!(AckeeApi, low_latency_technology) == ACKEE_API_1_50_SIZE + 138 * 8
+    );
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 143 * 8);
+    assert!(size_of::<AckeeLatencyReport>() == 56);
+    assert!(align_of::<AckeeLatencyReport>() == 8);
+    assert!(std::mem::offset_of!(AckeeLatencyReport, frame) == 8);
+    assert!(std::mem::offset_of!(AckeeLatencyReport, input_to_present_ms) == 16);
+    assert!(std::mem::offset_of!(AckeeLatencyReport, gpu_render_ms) == 52);
     assert!(size_of::<AckeeMatchState>() == 16);
     assert!(size_of::<AckeeCellXZ>() == 8);
     assert!(size_of::<AckeeProceduralCell>() == 16);

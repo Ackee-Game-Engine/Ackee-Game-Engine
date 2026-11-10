@@ -849,3 +849,91 @@ fn dlss_frame_generation_through_the_renderer_on_vulkan() {
 fn dlss_frame_generation_through_the_renderer_on_d3d12() {
     dlss_generates(ackee_render::wgpu::Backends::DX12);
 }
+
+/// The low latency mode's markers around generating frames
+/// ([ADR 0126](../../../docs/adr/0126-nvidia-reflex.md)), against a driver that writes down
+/// what it is told: each rendered frame sends its simulation and draw markers once, a
+/// generated frame's present is marked as one that belongs to no simulation of its own, under
+/// the number of the frame it was made with and before that frame's own present, and the
+/// engine's own measure runs to the real frame's present.
+fn low_latency_markers_follow_generated_frames(pipelined: bool) {
+    use ackee_render::LatencyMarker::{
+        GeneratedPresentEnd, GeneratedPresentStart, InputSample, PresentEnd, PresentStart,
+        RenderSubmitEnd, RenderSubmitStart, SimulationEnd, SimulationStart,
+    };
+    use ackee_render::low_latency::fake::FakeLatency;
+    use std::sync::Arc;
+
+    let _gpu = one_at_a_time();
+    let Some(mut renderer) = recording() else {
+        return;
+    };
+    let fake = Arc::new(FakeLatency::default());
+    let low_latency = ackee_render::LowLatency::with_backend(Box::new(Arc::clone(&fake)));
+    renderer.set_low_latency(Arc::clone(&low_latency));
+    renderer.set_frame_generation(true);
+    set(&mut renderer, AntiAliasing::Taa);
+    let mut scene = Scene::new(&mut renderer, true);
+    renderer.set_pipelined(pipelined).unwrap();
+    for frame in 0..FRAMES {
+        // What the windowed runner does around a frame.
+        low_latency.sleep();
+        let number = low_latency.begin_frame();
+        low_latency.mark(InputSample, number);
+        scene.place(frame as f32);
+        renderer.render_world(&scene.world).unwrap();
+        // A render thread presents the waiting real frame itself.
+        if !pipelined {
+            renderer.present_pending().unwrap();
+        }
+    }
+    renderer.set_pipelined(false).unwrap();
+    let images = renderer.take_presented_images();
+    assert_eq!(images.len(), 2 * FRAMES - 1);
+
+    let markers = fake.markers();
+    for frame in 1..=FRAMES as u64 {
+        let sent: Vec<_> = markers
+            .iter()
+            .filter(|(_, at)| *at == frame)
+            .map(|(marker, _)| *marker)
+            .collect();
+        let mut expected = vec![
+            SimulationStart,
+            InputSample,
+            SimulationEnd,
+            RenderSubmitStart,
+            RenderSubmitEnd,
+        ];
+        // The first frame starts the generator over and is shown alone.
+        if frame > 1 {
+            expected.extend([GeneratedPresentStart, GeneratedPresentEnd]);
+        }
+        expected.extend([PresentStart, PresentEnd]);
+        assert_eq!(
+            sent, expected,
+            "frame {frame}, on a render thread: {pipelined}"
+        );
+    }
+    let count = |wanted| {
+        markers
+            .iter()
+            .filter(|(marker, _)| *marker == wanted)
+            .count()
+    };
+    assert_eq!(count(PresentEnd), FRAMES);
+    assert_eq!(count(GeneratedPresentEnd), FRAMES - 1);
+    assert_eq!(fake.sleeps(), FRAMES, "one sleep a rendered frame");
+    assert_eq!(low_latency.report().frame, FRAMES as u64);
+    assert_eq!(low_latency.input_to_present_history().len(), FRAMES);
+}
+
+#[test]
+fn low_latency_markers_follow_generated_frames_on_the_calling_thread() {
+    low_latency_markers_follow_generated_frames(false);
+}
+
+#[test]
+fn low_latency_markers_follow_generated_frames_on_a_render_thread() {
+    low_latency_markers_follow_generated_frames(true);
+}

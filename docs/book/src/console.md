@@ -59,6 +59,7 @@ scripts and CI are unchanged: `ACKEE_MESH_SHADERS=off` is `r.mesh_shaders=off`. 
 | `r.ray_tracing`, `r.mesh_shaders`, `r.gpu_driven` | `ACKEE_RAY_TRACING`, `ACKEE_MESH_SHADERS`, `ACKEE_GPU_DRIVEN` | shipping |
 | `r.dlss`, `r.ray_reconstruction`, `r.render_tier` | `ACKEE_DLSS`, `ACKEE_RAY_RECONSTRUCTION`, `ACKEE_RENDER_TIER` | shipping |
 | `r.mega_geometry`, `r.opacity_micromaps` | `ACKEE_MEGA_GEOMETRY`, `ACKEE_OPACITY_MICROMAPS` | shipping |
+| `r.low_latency` | `ACKEE_LOW_LATENCY` | shipping |
 | `r.dxc`, `r.dxc_cache`, `r.dxc_cache_dir` | `ACKEE_DXC`, `ACKEE_DXC_CACHE`, `ACKEE_DXC_CACHE_DIR` | shipping |
 | `r.ray_opaque_geometry`, `r.gpu_skinning`, `r.parallel_pipelines` | `ACKEE_RAY_OPAQUE_GEOMETRY`, `ACKEE_GPU_SKINNING`, `ACKEE_PARALLEL_PIPELINES` | development |
 | `r.voxel_rows`, `r.voxel_settle` | `ACKEE_VOXEL_ROWS`, `ACKEE_VOXEL_SETTLE` | development |
@@ -70,7 +71,8 @@ scripts and CI are unchanged: `ACKEE_MESH_SHADERS=off` is `r.mesh_shaders=off`. 
 | `tools.gpu_software` | `ACKEE_GPU_SOFTWARE`, `ACKEE_BAKE_SOFTWARE` | development |
 
 The variables of the test harness (`ACKEE_REQUIRE_GPU`, `ACKEE_TEST_OUTPUT`, `ACKEE_BLESS`,
-`ACKEE_PARITY_ONLY`), of build scripts (`ACKEE_BUILD_COMMIT`) and of the `ackee` tool's paths
+`ACKEE_PARITY_ONLY`, and `ACKEE_WINDOW`, which keeps a windowed run's window `hidden` or shows
+it in the `background` without taking the keyboard), of build scripts (`ACKEE_BUILD_COMMIT`) and of the `ackee` tool's paths
 (`ACKEE_PLAYER`, `ACKEE_ENGINE_ROOT`, `ACKEE_DXC_DIR`, `ACKEE_AGILITY_DIR`, `ACKEE_STEAM_DIR`)
 stay environment variables: they belong to a run of a tool, not to a running engine.
 

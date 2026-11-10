@@ -32,6 +32,8 @@ pub struct App {
     pub(crate) window: WindowConfig,
     pub(crate) frame_limit: Option<u64>,
     pub(crate) fixed_delta: Option<Duration>,
+    /// Whether a windowed run keeps its window off the screen ([`App::hide_window`]).
+    pub(crate) hidden_window: bool,
     /// The windowed runner's pacing: the frame rate limit, and frame generation's real frames.
     /// `None` everywhere else, where nothing is limited or left waiting to be presented.
     pub(crate) pacer: Option<crate::frame_pacing::FramePacer>,
@@ -76,6 +78,7 @@ impl App {
             window: WindowConfig::default(),
             frame_limit: None,
             fixed_delta: None,
+            hidden_window: false,
             pacer: None,
         }
     }
@@ -135,6 +138,15 @@ impl App {
     /// Exits after this many frames (useful for smoke tests).
     pub fn set_frame_limit(&mut self, frames: Option<u64>) -> &mut Self {
         self.frame_limit = frames;
+        self
+    }
+
+    /// Keeps a windowed run's window off the screen: made, drawn to and presented to, and
+    /// never shown or given the keyboard. For tests that need a window's swapchain on a desk
+    /// someone is working at; `ACKEE_WINDOW=hidden` does the same for any windowed run.
+    #[doc(hidden)]
+    pub fn hide_window(&mut self) -> &mut Self {
+        self.hidden_window = true;
         self
     }
 

@@ -2,7 +2,7 @@
 //!
 //! [`QuantizedSound`] wraps one of kira's sounds and holds it silent until the music's next
 //! beat or bar line, then lets it play from that sample on. It reads where the music is from
-//! the [`MusicClock`](crate::music::MusicClock) the music's own sound writes once a buffer,
+//! the [`MusicClock`] the music's own sound writes once a buffer,
 //! works out how many samples remain to the boundary at its first buffer and counts them down,
 //! so it starts inside a buffer, to the sample, rather than on a buffer's edge as kira's clock
 //! timing would. With no music playing it starts at once.

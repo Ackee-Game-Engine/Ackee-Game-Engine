@@ -170,9 +170,9 @@ impl Default for CookOptions {
 }
 
 /// Bumped whenever what the cook writes for the same inputs changes in a way the build's own
-/// identity would not show -- which, since [`tool_version`] hashes the running executable, is
+/// identity would not show -- which, since `tool_version` hashes the running executable, is
 /// only a change of the cache's own entry format. Anything a cook step reads must be a
-/// dependency the registry finds (a quoted path, a side-car) or go into [`CookContext::key`].
+/// dependency the registry finds (a quoted path, a side-car) or go into `CookContext::key`.
 pub const COOK_CACHE_VERSION: u32 = 1;
 
 /// The cook's identity for the cache: SHA-256 of the running executable, so any rebuild of the

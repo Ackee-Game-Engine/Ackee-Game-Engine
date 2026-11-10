@@ -2,7 +2,7 @@
 //! paint, built from the sections `ackee_scene::level_design` describes.
 //!
 //! **The section is the source; the editor writes what it builds.** Every edit that reaches
-//! the history passes through [`Editor::derive_level_design`] first, which builds the meshes
+//! the history passes through `Editor::derive_level_design` first, which builds the meshes
 //! the entity's `blockout`, `spline` and `vertex_paint` sections describe and writes them into
 //! its ordinary sections in the same edit: a `mesh` naming a generated `.glb`, a `TriMesh`
 //! collider of the same file, a spline's instances as children. So the inspector, the MCP

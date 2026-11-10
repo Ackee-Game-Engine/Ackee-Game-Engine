@@ -12582,7 +12582,7 @@ impl Renderer {
     /// [`Self::upload_texture_data`] for a material texture in a texture group (Phase 75c):
     /// the group's size for the current preset in place of `texture_quality`'s, its
     /// `lod_bias` more top levels left out, and its priority with the texture streamer.
-    /// [`TextureGroupLimits::default`] is exactly [`Self::upload_texture_data`].
+    /// [`crate::scalability::TextureGroupLimits::default`] is exactly [`Self::upload_texture_data`].
     pub fn upload_texture_data_in_group(
         &mut self,
         texture: &TextureData,

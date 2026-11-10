@@ -352,7 +352,7 @@ pub(crate) fn console_command_next(
 
 impl ModuleConsole {
     /// Prints `line` in the console (the next time it looks) and the log; the oldest of more
-    /// than [`PRINTED_KEPT`] lines not yet shown are dropped.
+    /// than `PRINTED_KEPT` lines not yet shown are dropped.
     pub fn print(&mut self, line: &str) {
         ackee_core::log::info!(target: "console", "{line}");
         if self.printed.len() >= PRINTED_KEPT {

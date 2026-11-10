@@ -191,8 +191,30 @@ const SKIPPED_DIRS: &[&str] = &[
 const WRITTEN_FILES: &[&str] = &["ackee.toml", "Cargo.toml", "CMakeLists.txt", ".gitignore"];
 
 /// Lines of a sample's `ackee.toml` that start with this are notes about the sample in the
-/// engine's tree, and are left out of a new project.
+/// engine's tree, and are left out of a new project. So is a table or a setting with such a
+/// note after it, which is the sample's own: its `[cook]` keeps textures uncompressed so that
+/// its packaged frame is its loose one (`ackee parity`), and a new project cooks with the
+/// defaults.
 const SAMPLE_NOTE: &str = "#:";
+
+/// Whether a line of a sample's `ackee.toml` stays with the sample: its comment, if it has
+/// one, is a [`SAMPLE_NOTE`]. A `#` inside a quoted value starts no comment.
+fn is_the_samples(line: &str) -> bool {
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, character) in line.char_indices() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if character == '\\' => escaped = true,
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if character == '"' || character == '\'' => quote = Some(character),
+            None if character == '#' => return line[at..].starts_with(SAMPLE_NOTE),
+            None => {}
+        }
+    }
+    false
+}
 
 /// Files whose text has the sample's name replaced; the rest are copied byte for byte.
 fn is_text(path: &Path) -> bool {
@@ -310,8 +332,8 @@ pub fn create(
 }
 
 /// A sample's `ackee.toml` as a new project's: the name, the assets where the project keeps
-/// them, the window titled after the project, a DLSS project id of its own, and no notes about
-/// the sample.
+/// them, the window titled after the project, a DLSS project id of its own, and neither the
+/// notes about the sample nor the settings that are the sample's own.
 fn manifest_for(manifest: &str, sample: &str, name: &str, template: Template) -> String {
     let mut out = format!(
         "# Made by `ackee new --template {}`: {}.\n# The book's \"Your first game\" chapter \
@@ -321,7 +343,7 @@ fn manifest_for(manifest: &str, sample: &str, name: &str, template: Template) ->
         template.book_page()
     );
     for line in manifest.lines() {
-        if line.trim_start().starts_with(SAMPLE_NOTE) {
+        if is_the_samples(line) {
             continue;
         }
         if line.starts_with("title = ") {
@@ -345,6 +367,9 @@ fn manifest_for(manifest: &str, sample: &str, name: &str, template: Template) ->
             ));
         }
     }
+    // The sample's own lines are its last, and leave no blank ones behind them.
+    out.truncate(out.trim_end().len());
+    out.push('\n');
     out
 }
 
@@ -446,19 +471,77 @@ mod tests {
     }
 
     #[test]
+    fn a_samples_own_settings_stay_with_the_sample() {
+        let sample = "[project]\nname = \"starter_fps_rust\"\nlanguage = \"rust\"\n\n[game]\n\
+                      scene = \"../starter_assets/fps.level.ron\"\n\n[window]\n\
+                      title = \"Starter Shooter (Rust)\"\n\n\
+                      #: Uncompressed, for the parity table.\n\
+                      [cook]                    #: the sample's\n\
+                      compress_textures = false #: the sample's\n";
+        assert!(
+            !crate::Manifest::parse(sample)
+                .unwrap()
+                .cook
+                .compress_textures
+        );
+        let made = manifest_for(sample, "starter_fps_rust", "my_game", Template::Fps);
+        let manifest = crate::Manifest::parse(&made).unwrap();
+        assert_eq!(manifest.cook, crate::CookSection::default(), "{made}");
+        assert!(
+            !made.contains("[cook]") && !made.contains(SAMPLE_NOTE),
+            "{made}"
+        );
+        assert!(made.ends_with("title = \"my_game\"\n"), "{made:?}");
+
+        // Only a comment is a note: a value may hold the two characters, and a setting with an
+        // ordinary comment is the project's too.
+        for kept in [
+            "icon = \"art/#:1.png\"",
+            "icon = 'art/#:1.png'",
+            "icon = \"a \\\" #: b\"",
+            "vsync = true # not #: a note",
+            "[cook]",
+        ] {
+            assert!(!is_the_samples(kept), "{kept}");
+        }
+        for left in [
+            "#: a note",
+            "  #: an indented note",
+            "[cook] #: the sample's",
+            "icon = \"art/#1.png\" #: the sample's",
+        ] {
+            assert!(is_the_samples(left), "{left}");
+        }
+    }
+
+    #[test]
     fn every_template_is_in_the_engines_samples_in_every_language() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for template in Template::ALL {
             for language in [Language::Rust, Language::Cpp, Language::Graph] {
                 let dir = template.sample_dir(&root, language);
-                let manifest = crate::Manifest::parse(
-                    &std::fs::read_to_string(dir.join("ackee.toml")).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(manifest.project.name, template.sample(language));
+                let text = std::fs::read_to_string(dir.join("ackee.toml")).unwrap();
+                let manifest = crate::Manifest::parse(&text).unwrap();
+                let sample = template.sample(language);
+                assert_eq!(manifest.project.name, sample);
                 assert_eq!(manifest.project.language, language);
                 let game = manifest.game.expect("a template opens a level");
                 assert_eq!(game.scene, format!("../{ASSETS}/{}", template.scene()));
+                // The starter pack's materials are textured and block compression is lossy, so
+                // the sample, whose packaged frame `ackee parity` holds to its loose one byte
+                // for byte, keeps them uncompressed; the project made from it cooks as every
+                // new project does.
+                assert!(
+                    !manifest.cook.compress_textures,
+                    "{sample}: a packaged template draws its loose frame only with `[cook] \
+                     compress_textures = false`"
+                );
+                let made = manifest_for(&text, &sample, "my_game", template);
+                assert_eq!(
+                    crate::Manifest::parse(&made).unwrap().cook,
+                    crate::CookSection::default(),
+                    "{sample}: {made}"
+                );
             }
             let assets = root.join("samples").join(ASSETS);
             assert!(assets.join(template.scene()).is_file());

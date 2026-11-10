@@ -448,6 +448,7 @@ pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherCo
             frame_generation: window.frame_generation,
             dynamic_resolution: window.dynamic_resolution,
             pipelined_rendering: window.pipelined_rendering,
+            low_latency: window.low_latency,
             backend: window.backend,
             mode: window.mode,
             monitor: window.monitor,

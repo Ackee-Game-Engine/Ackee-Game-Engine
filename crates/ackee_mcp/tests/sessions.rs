@@ -81,6 +81,37 @@ fn settings_are_written_back_with_the_files_comments_kept() {
     let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
     assert!(project.manifest.window.frame_generation);
 
+    // The low latency mode (NVIDIA Reflex) likewise: off and absent from the file until asked
+    // for, one of three names, and anything else refused with the file left as it was.
+    assert_eq!(info["window"]["lowLatency"], "off");
+    let manifest = std::fs::read_to_string(dir.join("ackee.toml")).unwrap();
+    assert!(!manifest.contains("low_latency"), "{manifest}");
+    let result = harness.call(
+        "project.set_settings",
+        json!({ "window": { "low_latency": "boost" } }),
+    );
+    let info = ok(&result);
+    assert_eq!(info["window"]["lowLatency"], "boost");
+    assert_eq!(info["window"]["frameGeneration"], true, "the rest is kept");
+    let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert_eq!(
+        project.manifest.window.low_latency,
+        ackee_project::LowLatencySetting::Boost
+    );
+    let result = harness.call(
+        "project.set_settings",
+        json!({ "window": { "low_latency": "ultra" } }),
+    );
+    assert!(
+        result.to_string().contains("not `ultra`"),
+        "a mode that is not one is refused by name: {result}"
+    );
+    let project = ackee_project::Project::load(&dir).expect("the manifest still parses");
+    assert_eq!(
+        project.manifest.window.low_latency,
+        ackee_project::LowLatencySetting::Boost
+    );
+
     // Dynamic resolution likewise: off and absent from the file until asked for, then an
     // object of the fields to change, with bad numbers refused.
     assert_eq!(info["window"]["dynamicResolution"]["enabled"], false);

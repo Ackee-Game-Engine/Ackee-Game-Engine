@@ -606,6 +606,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.pipelined_rendering {
         command.arg("--no-pipelined-rendering");
     }
+    if !window.low_latency.is_off() {
+        command.args(["--low-latency", window.low_latency.name()]);
+    }
     // `[render] pipeline` (ADR 0069), where the project asks for deferred.
     if !project.manifest.render.pipeline.is_forward() {
         command.args(["--render-pipeline", project.manifest.render.pipeline.name()]);

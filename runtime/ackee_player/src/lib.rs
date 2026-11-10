@@ -16,6 +16,8 @@
 //!                                      (the window only, and not while replaying)
 //!              [--pipelined-rendering | --no-pipelined-rendering]
 //!                                      (the window only: draw on a render thread; on by default)
+//!              [--low-latency off|on|boost]
+//!                                      (the window only: NVIDIA Reflex where the GPU has it)
 //!              [--render-pipeline forward|deferred]   (`[render] pipeline`, ADR 0069)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
@@ -71,7 +73,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
                      [--capture dir [--capture-samples N] [--capture-exr half|float] [--capture-passes depth,normals,motion,id]
                       [--capture-burn-in TITLE] [--capture-fps FPS] [--capture-from FRAME]]   (ackee render)
@@ -164,6 +166,9 @@ struct Args {
     /// `--pipelined-rendering` or `--no-pipelined-rendering`; otherwise `game.toml`'s `[window]
     /// pipelined_rendering`, and on without one (Phase 23).
     pipelined_rendering: Option<bool>,
+    /// `--low-latency`; otherwise `game.toml`'s `[window] low_latency`, and off without one.
+    /// The game can change it with `low_latency` by name.
+    low_latency: Option<ackee_engine::platform::LowLatency>,
     /// `--render-pipeline`; otherwise `game.toml`'s `[render] pipeline`, and forward without
     /// one (ADR 0069).
     render_pipeline: Option<String>,
@@ -381,6 +386,14 @@ fn parse_args() -> Result<Args, String> {
             "--no-dynamic-resolution" => args.dynamic_resolution = Some(None),
             "--pipelined-rendering" => args.pipelined_rendering = Some(true),
             "--no-pipelined-rendering" => args.pipelined_rendering = Some(false),
+            "--low-latency" => {
+                let text = value("--low-latency")?;
+                args.low_latency = Some(
+                    ackee_engine::platform::LowLatency::parse(&text).ok_or_else(|| {
+                        format!("--low-latency expects off, on or boost, got `{text}`")
+                    })?,
+                );
+            }
             "--render-pipeline" => {
                 let name = value("--render-pipeline")?;
                 if ackee_engine::render::RenderPipeline::named(&name).is_none() {
@@ -626,6 +639,10 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         .get_or_insert(config.window.frame_generation);
     args.pipelined_rendering
         .get_or_insert(config.window.pipelined_rendering);
+    if args.low_latency.is_none() {
+        args.low_latency =
+            ackee_engine::platform::LowLatency::parse(config.window.low_latency.name());
+    }
     if args.render_pipeline.is_none() && !config.render.pipeline.is_forward() {
         args.render_pipeline = Some(config.render.pipeline.name().to_owned());
     }
@@ -958,6 +975,7 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         pipelined_rendering: args
             .pipelined_rendering
             .unwrap_or(defaults.pipelined_rendering),
+        low_latency: args.low_latency.unwrap_or(defaults.low_latency),
         mode: args.window_mode.unwrap_or(defaults.mode),
         monitor: args.monitor,
         render_pipeline: args.render_pipeline.clone(),
@@ -1016,6 +1034,107 @@ fn parse_dynamic_resolution(text: &str) -> Result<DynamicResolutionConfig, Strin
     })
 }
 
+/// Says what a windowed run's latency was (ADR 0126): the engine's own measure, from a frame's
+/// input being read to the present of its real frame returning, over the frames after the
+/// first tenth; and, where the window has a low latency mode (NVIDIA Reflex), what the driver
+/// was told, what it says of itself where it can be asked, and its own report of the last
+/// frames -- which is a different measure, from the simulation's start to the GPU finishing
+/// the frame.
+fn report_latency(renderer: &Renderer) {
+    let low_latency = renderer.low_latency();
+    let history = low_latency.input_to_present_history();
+    let timed = &history[(history.len() / 10).min(120)..];
+    if !timed.is_empty() {
+        let mut sorted = timed.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let mean = timed.iter().map(|ms| f64::from(*ms)).sum::<f64>() / timed.len() as f64;
+        println!(
+            "latency, input to present (the engine's measure): mean {mean:.2} ms, median {:.2} ms, \
+             99th percentile {:.2} ms over {} frames",
+            sorted[sorted.len() / 2],
+            sorted[(sorted.len() - 1) * 99 / 100],
+            timed.len(),
+        );
+    }
+    let technology = match low_latency.availability() {
+        Ok(technology) => technology.name(),
+        Err(why) => {
+            println!("low latency mode: none ({why})");
+            return;
+        }
+    };
+    println!(
+        "low latency mode: {technology}, {} asked for; the driver was told {}",
+        low_latency.mode().name(),
+        match low_latency.applied() {
+            Some(applied) => format!(
+                "{} with a least frame interval of {} us",
+                applied.mode.name(),
+                applied.minimum_interval_us
+            ),
+            None => "nothing".to_owned(),
+        },
+    );
+    if let Some(status) = low_latency.driver_status() {
+        println!(
+            "the driver says: low latency mode {}, the application's sleep {}, its last sleep \
+             interval {} us",
+            if status.low_latency { "on" } else { "off" },
+            if status.application_sleeps {
+                "seen"
+            } else {
+                "not seen"
+            },
+            status.sleep_interval_us,
+        );
+    }
+    low_latency.read_driver_report();
+    match low_latency.report().driver {
+        Some(driver) => println!(
+            "{technology}'s latency report over its last {} whole frames: simulation start to GPU \
+             render end {:.2} ms (to the driver's end {:.2} ms; OS render queue start to GPU \
+             render end {:.2} ms); simulation {:.2} ms, render submit {:.2} ms, present {:.2} ms, \
+             driver {:.2} ms, OS render queue {:.2} ms, GPU render {:.2} ms",
+            driver.frames,
+            driver.total_ms,
+            driver.game_ms,
+            driver.render_ms,
+            driver.simulation_ms,
+            driver.render_submit_ms,
+            driver.present_ms,
+            driver.driver_ms,
+            driver.os_render_queue_ms,
+            driver.gpu_render_ms,
+        ),
+        None => println!("{technology}'s latency report holds no whole frame"),
+    }
+    // The newest frame the driver timed whole, stage by stage: when each began and ended, in
+    // milliseconds after the simulation's start. A stage that begins before the simulation
+    // does is work the driver counted with this frame that was queued before it.
+    let timings = low_latency.driver_timings();
+    if let Some(frame) = timings.iter().rev().find(|frame| frame.complete()) {
+        let after = |at: u64| (at as f64 - frame.simulation_start as f64) / 1000.0;
+        println!(
+            "its newest whole frame, {}, in ms after the simulation's start: input {:.2}, \
+             simulation end {:.2}, render submit {:.2} to {:.2}, present {:.2} to {:.2}, \
+             driver {:.2} to {:.2}, OS render queue {:.2} to {:.2}, GPU render {:.2} to {:.2}",
+            frame.frame,
+            after(frame.input_sample),
+            after(frame.simulation_end),
+            after(frame.render_submit_start),
+            after(frame.render_submit_end),
+            after(frame.present_start),
+            after(frame.present_end),
+            after(frame.driver_start),
+            after(frame.driver_end),
+            after(frame.os_render_queue_start),
+            after(frame.os_render_queue_end),
+            after(frame.gpu_render_start),
+            after(frame.gpu_render_end),
+        );
+    }
+}
+
 /// Says how many images a windowed run presented and how fast, at the end of a run with a
 /// frame limit: the numbers frame generation is measured by. Frames before `warmup` presents
 /// (the first second's loading and pipeline building) are left out of the rates.
@@ -1053,6 +1172,7 @@ fn report_presents(world: &mut World) {
     if let Some(pacing) = frame_generation_pacing(timed, |present| present.ready) {
         println!("frame generation pacing on the GPU: {pacing}");
     }
+    report_latency(renderer);
     // What the last frame drew, and the GPU memory the renderer's allocations hold (the
     // engine's own count; the driver's adds its own and the swapchain).
     let stats = renderer.stats();
@@ -1804,6 +1924,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // is made for it. Screenshots and captures above are made as every headless
             // renderer is, the same with or without the DLSS libraries beside the player.
             ackee_engine::render::allow_dlss(true);
+            // Likewise the GPU driver's low latency mode (NVIDIA Reflex, ADR 0126): the
+            // window's device and swapchain are made for it where the driver has it, so the
+            // game's options can switch it on while it runs. `r.low_latency off` refuses.
+            ackee_engine::render::allow_low_latency(true);
             // Likewise RTX Mega Geometry: where the driver has the cluster extensions, virtual
             // models trace their full-detail clusters rather than their proxies (the graphics
             // setting `mega_geometry` turns it off). A headless run never asks, so screenshots

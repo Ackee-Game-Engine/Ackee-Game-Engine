@@ -185,6 +185,22 @@ fn get(world: &World, name: &str) -> f32 {
             .present_mode()
             .map_or(0.0, |mode| present_mode_index(mode) as f32),
         "display_refresh_rate" => renderer.display_refresh_rate(),
+        // The GPU driver's low latency mode (ADR 0126: NVIDIA Reflex): the mode asked for, 0
+        // off, 1 on and 2 on with boost; and, read-only, the technology the window has for
+        // it, 1 NVIDIA Reflex and 0 none, and the latency figures in milliseconds: the
+        // engine's own measure, from a frame's input to its present, and the driver's, from
+        // the simulation's start to the GPU finishing the frame (0 until it has reported).
+        "low_latency" => renderer.low_latency().mode().index() as f32,
+        "low_latency_available" => renderer
+            .low_latency()
+            .availability()
+            .map_or(0.0, |technology| technology.index() as f32),
+        "latency_ms" => renderer.low_latency().report().input_to_present_ms,
+        "latency_driver_ms" => renderer
+            .low_latency()
+            .report()
+            .driver
+            .map_or(0.0, |driver| driver.total_ms),
         // The scalability settings (ADR 0071): what a graphics preset turns down. Each reads
         // what was set; `light_budget` reads what the tier allows of it, and the shadow
         // overrides read 0 where the scene's own settings stand.
@@ -350,6 +366,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "dynamic_resolution_scale"
         | "present_mode"
         | "display_refresh_rate"
+        | "low_latency_available"
+        | "latency_ms"
+        | "latency_driver_ms"
         | "tier"
         | "rooms_reached"
         | "mega_geometry_available"
@@ -378,6 +397,15 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
                 return false;
             };
             renderer.set_vsync_mode(mode);
+            return true;
+        }
+        // The low latency mode: stored on any machine, and acted on by a window whose driver
+        // has one, from the next frame.
+        "low_latency" => {
+            let Some(mode) = ackee_render::LowLatencyMode::from_index(value) else {
+                return false;
+            };
+            renderer.low_latency().set_mode(mode);
             return true;
         }
         // Rendered frames a second, 0 for none; only a window acts on it.
@@ -1404,6 +1432,28 @@ mod tests {
         assert_eq!(get(&world, "frame_rate_limit"), 59.94);
         assert!(set(&mut world, "frame_rate_limit", 0.0));
         assert_eq!(get(&world, "frame_rate_limit"), 0.0);
+
+        // The low latency mode: off by default, kept as set, and a renderer without a window
+        // has no technology for it and no figures.
+        assert_eq!(get(&world, "low_latency"), 0.0, "off by default");
+        assert_eq!(get(&world, "low_latency_available"), 0.0, "no window");
+        assert_eq!(get(&world, "latency_ms"), 0.0);
+        assert_eq!(get(&world, "latency_driver_ms"), 0.0);
+        assert!(set(&mut world, "low_latency", 2.0));
+        assert_eq!(get(&world, "low_latency"), 2.0);
+        assert!(set(&mut world, "low_latency", 1.0));
+        for refused in [3.0, -1.0, 0.5, f32::NAN] {
+            assert!(!set(&mut world, "low_latency", refused), "{refused}");
+        }
+        assert_eq!(
+            get(&world, "low_latency"),
+            1.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "low_latency", 0.0));
+        for name in ["low_latency_available", "latency_ms", "latency_driver_ms"] {
+            assert!(!set(&mut world, name, 1.0), "{name} is read-only");
+        }
 
         // The blend leaves them alone, and a frame drawn with them changes nothing.
         apply(&mut world);

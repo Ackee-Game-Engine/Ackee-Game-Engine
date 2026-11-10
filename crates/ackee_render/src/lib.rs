@@ -51,6 +51,7 @@ pub mod graph;
 pub mod hair;
 mod hair_pass;
 pub mod impostor;
+pub mod low_latency;
 pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
@@ -160,6 +161,9 @@ pub use hair::{
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
 pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor, view_axes};
+pub use low_latency::{
+    LatencyMarker, LatencyReport, LatencyTechnology, LowLatency, LowLatencyMode, allow_low_latency,
+};
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};

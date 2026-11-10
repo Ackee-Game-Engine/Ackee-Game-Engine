@@ -87,6 +87,17 @@ COMPONENTS = [
         "text": "licenses/components/Minimal-AgX.txt",
     },
     {
+        "name": "NVAPI's declarations for NVIDIA Reflex, by NVIDIA Corporation",
+        "where": "crates/ackee_render (low_latency/nvapi.rs): the function ids, parameter "
+        "structures and marker numbers of NVAPI's low latency calls, transcribed from "
+        "nvapi.h, nvapi_lite_common.h and nvapi_interface.h (github.com/NVIDIA/nvapi). No "
+        "NVIDIA library is linked or shipped: the calls go to the nvapi64.dll the display "
+        "driver installs",
+        "in": {"game", "engine"},
+        "licence": "MIT",
+        "text": "licenses/components/NVAPI.txt",
+    },
+    {
         "name": "libvorbis 1.3.7's encoder, by the Xiph.Org Foundation",
         "where": "crates/ackee_audio (encode.rs): sounds encoded to Ogg Vorbis at cook, through "
         "zvidlib-vorbis-encoder, a Rust port of it",

@@ -57,6 +57,13 @@ pub const RENDERING: &[Def] = &[
     )
     .with_env(&[EnvAlias::value("ACKEE_RENDER_TIER")]),
     Def::switch(
+        "r.low_latency",
+        "The GPU driver's low latency mode (NVIDIA Reflex) for a window: auto asks for it where \
+         the game allows, off makes the device and swapchain as a machine without it would",
+        SHIP,
+    )
+    .with_env(&[EnvAlias::value("ACKEE_LOW_LATENCY")]),
+    Def::switch(
         "r.mega_geometry",
         "RTX Mega Geometry's cluster extensions: auto asks for them where the game allows, on \
          also in a headless run",
@@ -391,11 +398,20 @@ pub const NOT_CVARS: &[(&str, &str)] = &[
         "ACKEE_REQUIRE_DLSS",
         "the test harness: fail rather than skip without DLSS",
     ),
+    (
+        "ACKEE_REQUIRE_REFLEX",
+        "the test harness: fail rather than skip without NVIDIA Reflex",
+    ),
     ("ACKEE_REQUIRE_MICROMAPS", "the test harness"),
     ("ACKEE_REQUIRE_MEGA_GEOMETRY", "the test harness"),
     (
         "ACKEE_TEST_OUTPUT",
         "the test harness: where tests write what they render",
+    ),
+    (
+        "ACKEE_WINDOW",
+        "the test harness: `hidden` keeps a windowed run's window off the screen, `background` \
+         shows it without taking the keyboard",
     ),
     ("ACKEE_BLESS", "the test harness: write new expected files"),
     ("ACKEE_PARITY_ONLY", "the test harness: run one parity row"),

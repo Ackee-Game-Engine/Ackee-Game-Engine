@@ -20,3 +20,8 @@
 crate = "crates/ackee_script_host/test_modules/probe_abi_1_50"
 extra = 2
 reason = "the frozen ABI 1.50 probe (ADR 0125): a module written by hand against the raw table, as every frozen probe is, to prove a 1.50 module still loads"
+
+[[allow]]
+crate = "crates/ackee_render"
+extra = 23
+reason = "NVIDIA Reflex's driver calls (ADR 0126): VK_NV_low_latency2 through ash (12) and NVAPI's entry points looked up in the driver's nvapi64.dll (11), each a foreign call with its safety comment, in src/low_latency/vulkan.rs and src/low_latency/nvapi.rs"

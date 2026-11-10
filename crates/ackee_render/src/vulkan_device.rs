@@ -44,11 +44,14 @@ pub(crate) struct Wanted {
     pub clusters: bool,
     pub partitioned: bool,
     pub micromaps: bool,
+    /// `VK_NV_low_latency2`, for NVIDIA Reflex ([`crate::low_latency`]). It has no feature
+    /// structure: the extension's name is all the device needs.
+    pub low_latency: bool,
 }
 
 impl Wanted {
     fn any(self) -> bool {
-        self.clusters || self.micromaps
+        self.clusters || self.micromaps || self.low_latency
     }
 }
 
@@ -172,6 +175,9 @@ pub(crate) fn request_device(
             }
             if wanted.micromaps {
                 names.push(MICROMAP_EXTENSION);
+            }
+            if wanted.low_latency {
+                names.push(crate::low_latency::vulkan::EXTENSION);
             }
             let ngx_added = !ngx.is_empty();
             names.extend(ngx);

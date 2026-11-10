@@ -247,6 +247,36 @@ moves to, and drops a change only when a release does the same thing. In either 
 - **Drop when:** a wgpu release creates swapchains with the latency mode where the device has
   the extension, or lets the caller add to the swapchain's create info.
 
+### 9. D3D12 opens without a debug layer that does not match the runtime (the engine's own, 2026-11-10)
+
+- **Files:** `src/dx12/device_creation.rs` (`DeviceFactory::enable_debug_layer`: after
+  `EnableDebugLayer`, a check that the default adapter still opens a device, and where it does
+  not but does with the layer disabled again through `ID3D12Debug4::DisableDebugLayer`, a warning
+  and no debug layer; `DeviceFactory::opens_a_device`), `src/dx12/mod.rs`
+  (`D3D12Lib::would_create_device`: `D3D12CreateDevice` with a null `ppDevice`, which Microsoft
+  documents as the check that creates nothing).
+- **Reason:** the debug layer (`d3d12SDKLayers.dll`, Windows' optional feature "Graphics Tools")
+  has to match the D3D12 runtime. A Windows update can move the runtime and leave the layer
+  (found 2026-11-10: `D3D12Core.dll` 10.0.26100.9818 beside `d3d12SDKLayers.dll` 10.0.26100.1),
+  and then `D3D12CreateDevice` fails with `E_INVALIDARG` for every adapter while the layer is on.
+  Upstream skips each adapter that fails, so a debug build, which asks for validation, reports
+  "dx12 found no adapters": the editor and games fall to another backend or fail to start, and
+  every D3D12 test skips without a word. With this change such a machine runs D3D12 without
+  validation and the log says so and names what to update. A machine whose layer matches takes
+  one extra device check an instance and is otherwise as upstream; nothing changes where
+  validation is not asked for (release builds).
+- **Test:** `crates/ackee_render/tests/d3d12_debug_layer.rs`: an instance that asks for
+  validation finds the D3D12 adapter an instance that does not ask finds, twice in one process.
+  On a machine with a matching layer that holds that the check takes nothing away; on one
+  without, it is the fallback itself.
+- **Rebase notes:** the hook is straight after `debug_controller.EnableDebugLayer()` in
+  `enable_debug_layer`, before GPU-based validation is set (which is skipped with the layer).
+  Both factory kinds are covered: `Legacy` asks `D3D12CreateDevice`, `Independent` (the Agility
+  SDK) asks its `ID3D12DeviceFactory`. If upstream reports a device-creation failure under the
+  debug layer in a way the engine can act on, or retries without it, use that and drop this.
+- **Drop when:** a wgpu release opens D3D12 without the debug layer where the layer stops every
+  device from opening.
+
 ## naga 30.0.1
 
 - **Source:** the crates.io package `naga` 30.0.1 (upstream commit

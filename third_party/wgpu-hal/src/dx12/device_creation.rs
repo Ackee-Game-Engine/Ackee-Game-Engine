@@ -126,6 +126,29 @@ impl DeviceFactory {
 
         if flags.intersects(wgt::InstanceFlags::VALIDATION) {
             unsafe { debug_controller.EnableDebugLayer() }
+            // Ackee: a debug layer that does not match the D3D12 runtime (a Windows update that
+            // moved one and not the other) lets no device open, which would read as a machine
+            // with no D3D12 adapter. Where that is so, carry on without it and say why. See
+            // third_party/PATCHES.md.
+            if !self.opens_a_device(lib) {
+                let without = debug_controller
+                    .cast::<Direct3D12::ID3D12Debug4>()
+                    .is_ok_and(|debug4| {
+                        unsafe { debug4.DisableDebugLayer() };
+                        self.opens_a_device(lib)
+                    });
+                if without {
+                    log::warn!(
+                        "The D3D12 debug layer on this machine does not work with its D3D12 \
+                         runtime: no device opens with it on, and one does without it. \
+                         d3d12SDKLayers.dll (Windows' optional feature \"Graphics Tools\") \
+                         usually needs updating to match. Carrying on without D3D12 validation."
+                    );
+                    return;
+                }
+                // No device opens either way: leave things as upstream would have them.
+                unsafe { debug_controller.EnableDebugLayer() }
+            }
         }
         if flags.intersects(wgt::InstanceFlags::GPU_BASED_VALIDATION) {
             if let Ok(debug1) = debug_controller.cast::<Direct3D12::ID3D12Debug1>() {
@@ -133,6 +156,25 @@ impl DeviceFactory {
             } else {
                 log::warn!("Failed to enable GPU-based validation");
             }
+        }
+    }
+
+    /// Ackee: whether the system's default adapter opens a device as things stand (with or
+    /// without the debug layer, as it was last set). See third_party/PATCHES.md.
+    fn opens_a_device(&self, lib: &D3D12Lib) -> bool {
+        match self {
+            Self::Independent(factory) => {
+                let mut device: Option<Direct3D12::ID3D12Device> = None;
+                unsafe {
+                    factory.CreateDevice(
+                        None::<&windows::core::IUnknown>,
+                        Direct3D::D3D_FEATURE_LEVEL_11_0,
+                        &mut device,
+                    )
+                }
+                .is_ok()
+            }
+            Self::Legacy => lib.would_create_device(Direct3D::D3D_FEATURE_LEVEL_11_0),
         }
     }
 

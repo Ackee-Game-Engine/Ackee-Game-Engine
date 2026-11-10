@@ -145,3 +145,138 @@ fn parity_graphics_reach_the_engine_as_written() {
     let text = ackee_project::parity::graphics_env_value(&awkward);
     assert_eq!(parse_graphics_settings(&text).unwrap()[0].1, 0.1_f32 + 0.2);
 }
+
+/// Whether anything under an asset directory is an image or a model: all a cook could
+/// block-compress.
+fn has_images_or_models(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return has_images_or_models(&path);
+        }
+        let extension = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        ackee_engine::asset::is_texture_file(&path) || matches!(extension.as_str(), "gltf" | "glb")
+    })
+}
+
+/// `ackee parity` holds a packaged row's frame to its loose one byte for byte, and block
+/// compression is lossy: the starter shooter's BC7 and BC5 maps moved a fifth of its pixels,
+/// by up to eight levels. So a packaged row's pack holds no block-compressed texture, on its
+/// own or in a model.
+///
+/// A project that says `[cook] compress_textures = false` stores RGBA8 and half floats, which
+/// `tests/package.rs` holds to the loose frame, so its row is counted and not cooked; nor is a
+/// row with no image and no model among its assets. Every other packaged row is cooked here
+/// as `ackee package` cooks it and its pack read back: a row that gains a material texture
+/// without the setting fails here in seconds, with the texture's name, rather than at the end
+/// of a parity run with two screenshots that differ. `ACKEE_PARITY_ONLY=name` checks one row.
+#[test]
+fn packaged_rows_cook_no_block_compressed_textures() {
+    use ackee_engine::asset::{TextureData, cooked};
+    use ackee_engine::cook::{CookOptions, cook_to_file};
+
+    let encoding = |texture: &TextureData| match texture {
+        TextureData::Cooked(texture) => Some(texture.encoding),
+        TextureData::Streamed(texture) => Some(texture.encoding),
+        TextureData::Image(_) => None,
+    };
+    let samples = support::root().join("samples");
+    let table = ParityTable::load(&samples.join("parity.toml")).unwrap();
+    let only = std::env::var("ACKEE_PARITY_ONLY").ok();
+    // Built virtual geometry and baked navigation, kept between runs as `ackee package` keeps
+    // them under the project.
+    let cache = support::root().join("target/ackee-test-scratch/parity_cook_cache");
+    // The languages of a row cook the same assets, mostly with the same settings.
+    let mut cooked_already = std::collections::HashSet::new();
+    let (mut uncompressed, mut cooked_rows) = (0, 0);
+    for sample in table
+        .samples
+        .iter()
+        .filter(|sample| sample.package || sample.static_link)
+        .filter(|sample| only.as_deref().is_none_or(|only| only == sample.name))
+    {
+        for language in sample.languages() {
+            let project = Project::load(&sample.project_dir(&samples, language)).unwrap();
+            let name = &project.manifest.project.name;
+            let cook = &project.manifest.cook;
+            if !cook.compress_textures {
+                uncompressed += 1;
+                continue;
+            }
+            // Without a scene there is nothing to cook.
+            let Some(game) = project.manifest.game.as_ref() else {
+                continue;
+            };
+            let scene = ackee_project::normalize(&project.dir.join(&game.scene)).unwrap();
+            let input = game
+                .input
+                .as_ref()
+                .map(|input| ackee_project::normalize(&project.dir.join(input)).unwrap());
+            if !cooked_already.insert((scene.clone(), input.clone(), format!("{cook:?}"))) {
+                continue;
+            }
+            if !has_images_or_models(scene.parent().unwrap()) {
+                continue;
+            }
+            let scratch = support::scratch("parity_cook", &format!("{}_{language}", sample.name));
+            let pack_path = scratch.join("game.ackpak");
+            cook_to_file(
+                &CookOptions {
+                    root: scene.parent().unwrap().to_owned(),
+                    scene: Some(scene),
+                    input,
+                    compress_textures: cook.compress_textures,
+                    small_textures: cook.small_textures,
+                    quantize_meshes: cook.quantize_meshes,
+                    compress_animations: cook.compress_animations,
+                    stream_textures: cook.stream_textures,
+                    stream_min_size: cook.stream_min_size,
+                    cache: Some(cache.clone()),
+                    ..Default::default()
+                },
+                &pack_path,
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            cooked_rows += 1;
+
+            let pack = ackee_engine::vfs::Pack::open(&pack_path).unwrap();
+            let mut lossy = Vec::new();
+            for entry in pack.entries() {
+                let bytes = pack.read(&entry.name).unwrap().unwrap();
+                let mut check = |what: String, texture: &TextureData| {
+                    if let Some(encoding) = encoding(texture).filter(|e| e.is_block_compressed()) {
+                        lossy.push(format!("{what} ({})", encoding.label()));
+                    }
+                };
+                if cooked::is_cooked_texture(&bytes) {
+                    let texture = cooked::decode_texture_data(&bytes, &entry.name).unwrap();
+                    check(entry.name.clone(), &texture);
+                } else if cooked::is_cooked_model(&bytes) {
+                    let model = cooked::decode_model_at(&bytes, &entry.name).unwrap();
+                    for (index, image) in model.images.iter().enumerate() {
+                        check(format!("{} image {index}", entry.name), image);
+                    }
+                }
+            }
+            assert!(
+                lossy.is_empty(),
+                "{name} (row `{}`) is packaged with block-compressed textures, so its packaged \
+                 frame cannot be its loose one: {}. Block compression is lossy; a textured \
+                 sample with a packaged row says `[cook] compress_textures = false` in its \
+                 ackee.toml, in every language.",
+                sample.name,
+                lossy.join(", ")
+            );
+        }
+    }
+    if only.is_none() {
+        // The textured rows and the untextured ones: both arms above are taken.
+        assert!(
+            uncompressed >= 12 && cooked_rows >= 2,
+            "{uncompressed} projects keep their textures uncompressed, {cooked_rows} were cooked"
+        );
+    }
+}

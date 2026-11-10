@@ -1398,7 +1398,7 @@ fn package_assembles_a_runnable_game() {
         .unwrap();
     assert!(run.status.success(), "{}", text(&run));
     assert!(
-        text(&run).contains("blaster_rust.ackpak (17 files)"),
+        text(&run).contains("blaster_rust.ackpak (23 files)"),
         "{}",
         text(&run)
     );

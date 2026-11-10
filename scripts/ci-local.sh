@@ -197,7 +197,7 @@ step_test_msrv() {
 step_parity() {
     set -e
     local ackee
-    ackee=target/debug/$(exe ackee)
+    ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
     cargo run -p ackee_player --example spinning_cube -- --frames 30 --screenshot "$out/spinning_cube.png"
     cargo build -p ackee_cli -p ackee_player -p ackee_editor
 

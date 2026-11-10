@@ -167,7 +167,10 @@ pub const RENDERING: &[Def] = &[
         "",
         "Graphics settings by name for the run, as a parity row's `graphics` gives them \
          (`anti_aliasing=3,upscaler_quality=1`)",
-        DEV,
+        // Shipping: these are the settings an options menu sets, and `ackee parity` hands a
+        // row's `graphics` to the packaged run as well as the loose one. A packaged game that
+        // refused them would draw the scene's own settings and be compared as if it had not.
+        SHIP,
     )
     .with_env(&[EnvAlias::value("ACKEE_GRAPHICS")]),
     Def::new(
@@ -471,5 +474,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `ackee parity` gives a row's `graphics` to its packaged runs through `ACKEE_GRAPHICS`,
+    /// and a packaged game is a shipping build: as a development variable it was refused
+    /// there, and the packaged `villa_fsr` drew the plain villa.
+    #[test]
+    fn a_shipping_build_takes_the_runs_graphics_settings() {
+        let graphics = all().find(|def| def.name == "r.graphics").unwrap();
+        assert_eq!(graphics.scope, Scope::Shipping);
+        assert!(graphics.env.iter().any(|a| a.name == "ACKEE_GRAPHICS"));
     }
 }

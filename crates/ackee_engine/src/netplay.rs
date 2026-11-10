@@ -811,9 +811,12 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     // The tick effects predicted here are made at, which `net_input` moves on (Phase 54b).
     world.insert_resource(crate::gameplay::PredictionTick(0));
     world.insert_resource(ClientSession {
-        session: NetClient::new(ackee_net::compress::Unpacking::new(transport), hello_hash)
-            .with_terrain_hash(terrain_hash)
-            .with_credential(credential.clone()),
+        session: client_connection(
+            Box::new(transport),
+            hello_hash,
+            terrain_hash,
+            credential.clone(),
+        ),
         snapshots: SnapshotClient::new(),
         server_tick: None,
         dynamic: HashSet::new(),
@@ -851,6 +854,24 @@ pub fn start_client(world: &mut World, transport: impl Transport + 'static) -> R
     // simulation between messages, but it stops drawing bolts of its own.
     set_weather_authority(world, false);
     Ok(())
+}
+
+/// A client's side of one connection to a server: the first it makes ([`start_client`]) and
+/// every one after it, to rejoin its seat or to follow a host's successor (`try_reconnect`).
+/// Each reads through [`Unpacking`](ackee_net::compress::Unpacking), because any server may
+/// pack its spawns and snapshots (Phase 88c). A connection without it drops every packed
+/// snapshot unread and acknowledges none, so the server goes on sending whole ones, packed
+/// again, and the client never hears of the world after the spawns it arrived to.
+fn client_connection(
+    transport: Box<dyn Transport>,
+    hello_hash: u64,
+    terrain_hash: u64,
+    credential: Credential,
+) -> NetClient {
+    let transport = Box::new(ackee_net::compress::Unpacking::new(transport));
+    NetClient::new_boxed(transport, hello_hash)
+        .with_terrain_hash(terrain_hash)
+        .with_credential(credential)
 }
 
 /// Connects as [`start_client`] does, and when the server is lost, connects again with
@@ -1815,9 +1836,12 @@ fn try_reconnect(session: &mut ClientSession, delta: Duration) {
     let reconnect = session.reconnect.as_mut().expect("checked above");
     match attempt {
         Ok(transport) => {
-            let mut client = NetClient::new_boxed(transport, session.schema_hash)
-                .with_terrain_hash(session.terrain_hash)
-                .with_credential(session.credential.clone());
+            let mut client = client_connection(
+                transport,
+                session.schema_hash,
+                session.terrain_hash,
+                session.credential.clone(),
+            );
             if let Some(ticket) = reconnect.ticket {
                 client = client.with_rejoin(ticket);
             }

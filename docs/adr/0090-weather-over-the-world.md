@@ -137,3 +137,11 @@ it as an `Rgba16Float` 3D texture. Grass and trees, GPU particles, precipitation
 hair read it with `textureLoad` and a blend by hand (no sampler), each through its own bind
 group, at a window that is zero where there is no volume -- which is every Downlevel frame.
 Nothing the simulation hashes reads it: the CPU's users still sample the field.
+
+A world where nothing has set a wind (no `Wind` resource: no weather, no script, nothing in the
+scene's environment) and that has no zones or motors is given no volume either
+(`WindVolume::wanted`). The renderer draws such a world in `WindFrame::default`, the wind every
+scene swayed in before there was weather, and the field does not know that wind: its lattice
+would be still air, which foliage reads as a share of nothing. As first built the lattice was
+fed all the same, and the grass and trees of every scene that never mentions the weather stood
+still on the Full tier; the `highlands` sample's regress frame is what showed it.

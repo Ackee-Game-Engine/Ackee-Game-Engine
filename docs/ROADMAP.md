@@ -182,6 +182,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.50 | 44f (done) | DLC: owned, the store's page for one, and one installed while the game runs (for Antwork's store, [ADR 0103](adr/0103-dlc.md)) |
 | 1.51 | 68g–91 (done) | Every call Phases 53f to 91 recorded in `plans/abi-1.51-needs.md`, 138 entries in seventeen areas with a constant each ([ADR 0125](adr/0125-abi-1-51.md)), and an eighteenth, five calls for the low latency mode, added on 2026-11-09 before 1.51 shipped ([ADR 0126](adr/0126-nvidia-reflex.md)): 2D skeleton events and light shapes (58c, 58d); deep snow, mud and the weather an entity feels (53f, 54a); data layers and the streaming grid (77); one entity's material parameters (74c); effect channels (76d, 76f); the IME, the clipboard, styled text and the language (70c, 70d, 70f); leaderboard rows, lobby search and a server's refusal (69b, 69c); modules' console variables and commands (85b, 85c); net groups, dormancy, spectators, replays and anti-cheat (88c–88e); state graphs, abilities, cameras, the match and records (87); control buses, sounds on the beat, shapes, curves, HRTF and middleware (83c–83e); splines (78b); animators' curves, notifies, layers, warps and motion-matching choice (80); procedural volumes (79c, 79d); spawning with values (91); cinematics (81); text assets and UI layouts for graphs (82a, 82c, 82d); and `run_action` in the editor-extension table (84c) |
 | next free | 26 | ECS scripting: data component and system extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout |
+| later | 93–116 | One step per track (shared, 2D, mobile, motion) and one for the additions that need calls; the calls are listed under *ABI for Phases 93–116* |
 | later | 11 (deferred) | Platform queries, save-store access |
 
 ### Dependencies
@@ -2327,7 +2328,7 @@ Unreal (Landscape edit layers, spline brushes, Landmass, the PCG framework), Uni
 **Done when:** each item's tests pass; the highlands sample is in `samples/parity.toml` and identical in C++ and Rust, packaged and dynamic; regenerating its terrain from the committed graph gives the same tiles on Windows and Linux.
   *Met on Windows (2026-10-10).* The highlands row is identical in C++ and Rust, packaged and dynamic (51j). The Linux half waits for a Linux run of the pinned-hash test above.
 
-**Not in this phase:** caves and overhangs (heightfields cannot hold them, and a voxel or mesh terrain is its own decision; planned on 2026-11-11 as Phase 113, volumes beside the heightfield); virtual texturing of the splat layers; terrain larger than 64 × 64 tiles (Phase 55).
+**Not in this phase:** caves and overhangs (heightfields cannot hold them, and a voxel or mesh terrain is its own decision, taken in Phase 113: volumes beside the heightfield); virtual texturing of the splat layers; terrain larger than 64 × 64 tiles (Phase 55).
 
 ## Phase 52: Water. Milestone: "High Water" ← *every milestone built* (2026-10-09; 52b's FFT cascades and painted flow and 52h's viewport handles finished in 68g, 2026-10-26; the harbour measured in budget 2026-10-11; the *Done when* waits on blessing the regression baseline)
 The engine has puddles and wet surfaces (ADR 0046), and nothing else. The island and seasons samples fake their sea with a plane and a transparent material. There are:
@@ -3872,6 +3873,8 @@ Windows is the only verified platform. Linux builds and renders on a software re
 - [ ] **90a — Linux on a GPU.** The full test suite and parity on a Linux runner with a GPU, and `ackee package --target linux`. Phase 0's "verified on Linux" boxes are ticked.
 - [ ] **90b — The Deck.** A native Linux build and Proton both tested on a Steam Deck against Valve's Deck Verified checklist: controls and glyphs, the on-screen keyboard, 1280×800, legible text. A Deck preset with ms and fps from the device.
 
+*Hardware (2026-11-11).* The owner's Lenovo Legion Go on SteamOS is the Linux and SteamOS test device (see *Test hardware* under Phases 93–116), so 90a and the Proton and native runs of 90b no longer wait for a machine. It is not a Steam Deck: the Deck Verified checklist and the Deck preset's figures still need a Deck. Phase 108 extends this phase to the Steam Machine.
+
 **Then:** Phase 11 (macOS and Web) as planned. Consoles need the platform holders' agreements and a renderer backend wgpu does not have, so they wait for a partner or revenue to pay for them.
 
 ## Phase 91: Starter games and learning. Milestone: "Starter Games" *(content)*
@@ -3970,12 +3973,1403 @@ This phase reopens one item of *Reviewed against Bevy and not planned* in the fo
 
 **Not in this phase:** a node-based material editor or shader graph (Phase 74); per-material pipelines on the forward paths; WESL generics, `@const` evaluation and shader packages from crates.io (the `generics`, `eval` and `package` features, experimental when this was planned) until the specification settles them; and new ABI calls, since effects and surface functions are assets and their parameters go through 63d's calls.
 
-## Phase 113: Caves and overhangs. Milestone: "Underground" *(planned 2026-11-11 at the owner's request; Phases 93–112 are drafted and not in this roadmap yet, and this phase keeps the draft's number so that notes and records naming it stay right)*
+## Phases 93–116, planned 2026-11-11
+*Not yet started.* Drafted from 2026-11-07 and approved by the owner on 2026-11-11. Phases 93–105 come from five requests from the owner, planned together because they touch each other. Phases 106–116 are eleven more that the owner chose the same day from a review of what other engines shipped in 2026; each extends something Ackee already has.
+
+Each phase keeps the rules for Phase 6 onward, and the rules below are added to them.
+
+The five requests:
+
+1. **2D becomes a first-class feature.** Phase 58 "Flatland" built a strong 2D runtime: tilemaps with autotiling, rapier2d, per-pixel 2D lights, cooked atlases and DragonBones skeletons. Authoring is where Ackee falls behind Unity 6 and Godot 4:
+   - there is no 2D viewport mode;
+   - the inspector has no sections for most 2D components (tilemaps, 2D bodies, 2D lights and skeletons are edited as raw scene sections);
+   - there is no sprite editor, no animation timeline and no 2D skinning editor;
+   - there is no sorting model, no pixel-perfect camera and no parallax;
+   - `Camera2dDesc` has only `height` and `clear_color`;
+   - sprites always sample Linear.
+2. **A mobile pipeline for Android and iOS.** Today `ackee package` builds for the host OS only. The engine has no touch input, no ASTC or ETC2 in the cook, and until these phases mobile appeared only in "Future and stretch".
+3. **The engine records its own audio.** Nothing records the mix today. `ackee render` and the player's `--capture` write frames without sound, and takes record transforms but no audio.
+4. **An Ackee asset file type,** the counterpart of Unreal's `.uasset`/`.umap` and Unity's `.asset`. Ackee-authored assets are spread over about 60 `*.<kind>.ron` suffixes, each with its own loader. Scenes carry no format version, and identity lives in a `//@` comment header or a `.meta.ron` side-car (ADR 0105).
+5. **Characters that move the way the player steers them.** The owner asked for a system that predicts which animation is needed from the direction the player is steering, advanced underneath and not hard to use. This is motion matching, and Ackee already has its core:
+   - Phase 35 built the search, foot locking, stride warping and inertialized transitions;
+   - Phase 80 built database and chooser files, an editor view, distance matching, orientation and slope warping, and an animation debugger.
+
+   What it does not have is everything that makes it usable:
+   - **no real motion set:** the tests use synthetic clips, and no sample character moves by motion matching;
+   - **a thin idea of intent:** the node takes a velocity and a facing, with no model of the stick, the camera, walls, slopes or an AI's path;
+   - **setup by hand:** a database file, a chooser file, a graph and channel weights, with nothing to say what a clip set lacks;
+   - **a fixed set of matched features;**
+   - **locomotion only,** measured on one small database.
+
+**Inspiration, by engine:**
+
+| Area | What Ackee takes, and from where |
+|---|---|
+| 2D | Unity 6's Sprite Editor, 2D Animation, Tilemap Extras, Pixel Perfect Camera and 2D Profiler; Godot 4's TileSet data layers, AnimationPlayer, Camera2D and Parallax2D; GameMaker's Sequences and filter layers; LDtk's IntGrid auto-layers |
+| Mobile | Unreal's Turnkey and Remote Mac builds; Godot's one-click deploy; Unity's Xcode export and Adaptive Performance; Defold's cloud build; Bevy's cargo-ndk and GameActivity path |
+| Recording | Unreal's Start/Finish Recording Output; Godot's AudioEffectRecord and Movie Maker mode; Unity's AudioRenderer |
+| Asset files | Unreal's package summary, custom versions and One File Per Actor; Unity's GUID plus local id references; Godot's UIDs; Bevy's `.meta` files |
+| Motion | Unreal's Pose Search, Choosers, trajectory component and Game Animation Sample (over 500 clips, and paired-character interactions since 5.8); Ubisoft's motion matching (*For Honor*) and learned motion matching; Gears of War's inertialization. Unity 6 and Godot 4 have no built-in motion matching, only community plugins |
+
+### Order and dependencies
+These are three tracks after a shared start: the 2D track (95–98), the mobile track (99–104) and the motion track (105). They are built in parallel, as Phases 68–92 were (decided 2026-11-11). Phases 106–116 are separate additions, each a small track of its own, built in whatever order their dependencies allow.
+
+**What the hardware does to the mobile track's order.** The Apple devices are here and the Android phone is not (see "Test hardware"). So Android is still built first, on the emulator, because it needs nothing but Windows. The first measurements on real hardware are then taken on the iPhone and the iPad, which means 103a–103c start as soon as 99–101 give them something to build. The Android device figures are filled in when the phone arrives.
+
+| Phase | Milestone | Track | Depends on |
+|---|---|---|---|
+| 93 | One Format: Ackee asset files | shared | — |
+| 94 | On Tape: the engine records its sound | shared | — |
+| 95 | Drawing Board: the 2D editor | 2D | 93 (new 2D assets are born in the new format) |
+| 96 | Flipbook: sprites and 2D animation | 2D | 95 |
+| 97 | Tile and Scroll: 2D worlds and cameras | 2D | 95 |
+| 98 | Lanterns: 2D rendering, effects and GI | 2D | 95 |
+| 99 | Pocket: Android builds | mobile | — (93 is nice to have) |
+| 100 | Small Screens: mobile rendering and cook | mobile | 99 |
+| 101 | Fingertips: touch and the phone as a platform | mobile | 99 |
+| 102 | On Device: the dev loop and profiling on phones | mobile | 99–101 |
+| 103 | Orchard: iOS and iPadOS through a Mac | mobile | 99–101; the owner's MacBook Pro, iPhone and iPad |
+| 104 | Both Stores: store readiness and mobile samples | mobile | 100–103 |
+| 105 | Second Nature: motion from intent | motion | — (builds on 35 and 80, which are done; 93 is nice to have) |
+| 106 | Picture House: video playback | additions | 94 (shares its formats) |
+| 107 | Show and Tell: photo mode and a benchmark | additions | — |
+| 108 | Living Room: Steam Machine Verified | additions | 90 and 107; tested on the Legion Go (SteamOS); a Deck or Steam Machine for their own figures |
+| 109 | Captured: gaussian splats | additions | — |
+| 110 | Open House: mods | additions | — (93 is nice to have; the licence in 89 for the mod kit) |
+| 111 | Afterglow: a lighter global illumination | additions | — (measured first) |
+| 112 | Presence: virtual reality through OpenXR | additions | — (the Quest 3 is in hand; 99 for running on the headset itself) |
+| 113 | Underground: caves and overhangs | additions | — |
+| 114 | Same Room: editing a level together | additions | 93 (stable ids for every object) |
+| 115 | Common Surface: MaterialX and OpenPBR | additions | — |
+| 116 | Upscaled Again: DLSS 4.5 | additions | — (multi-frame modes are built now and tested when an RTX 50 card is available) |
+
+### Rules for Phases 93–116
+In addition to every rule already in force:
+- **2D is first-class.** From Phase 93 on, every phase states its 2D behaviour, the same way every feature states its Full and Downlevel behaviour. A 2D feature gets:
+  - editor UI, an inspector section and MCP tools;
+  - graph nodes and both SDKs;
+  - a book page;
+  - a sample in `samples/parity.toml`.
+- **Mobile is two tiers of what exists, not a third renderer.** A Vulkan phone runs the Full tier under mobile presets. A GLES 3.x phone runs Downlevel. Every feature states its mobile preset.
+- **Performance figures in ms and fps.** Desktop numbers come from the RTX 4070 on a quiet machine. Phone numbers come from named reference devices: the iPhone 14 and the iPad Pro (M2), and an Android phone once there is one (see "Test hardware"). A figure always names its device.
+- **Free tools and permissive licences only.**
+  - Every new crate download is approved when its phase starts.
+  - Android Studio and the SDK, NDK and JDK are installed by the developer, who also accepts Google's licence; the engine checks for them and never installs anything silently.
+  - The owner has an Apple Developer Program membership (2026-11-11), so signing, TestFlight and App Store Connect are not waiting on an account. A Mac and an iPhone are still needed.
+- **Recordings use free and open-source technology only** (the owner, 2026-11-11).
+  - What the engine writes itself is royalty-free and open: PNG, WAV, FLAC, Opus, Vorbis, and WebM with AV1 and Opus.
+  - Every encoder the engine links is open source under a permissive licence, and is listed in the notices.
+  - The engine ships no patent-licensed codec and no preset that names one: no H.264, HEVC or AAC.
+  - A developer may point the engine at their own ffmpeg (94c). It is never bundled or downloaded, and the presets the engine offers for it are free formats too.
+- **ABI.** Each phase lists the calls it needs. They are built as one ABI step per track, as ABI 1.51 was, unless a phase needs its calls sooner.
+- **ADRs** are planned as 0127 to 0149 in phase order, as *Planned design records* lists them. A record written out of turn takes the next free number and the table is corrected. The unused gaps 0057, 0067, 0110 and 0120 stay unused.
+
+### Decisions (the owner, 2026-11-11)
+The plan was drafted with seven open questions. All seven are answered, and the answers are written into the phases below. One purchase is still to come: the Android phone.
+
+| # | Question | Decision | Where |
+|---|---|---|---|
+| 1 | Extensions | `.ackasset` and `.acklevel`, matching `.ackpak`, `.ackgeo` and the `ACK…` magics already in use | 93a |
+| 2 | Text or binary source | Text (RON) for every authored file, so it diffs and merges in git. Binary only in `.ackbulk` side-cars and in the cook | 93a, 93d |
+| 3 | The old `*.<kind>.ron` files | Convert every sample, and keep reading the old suffixes for one release | 93e |
+| 4 | Test hardware and the Apple account | An M1 MacBook Pro (8 GB), an iPad Pro (M2) and an iPhone 14; the owner has an Apple Developer Program account. An Android phone comes later (below) | 99–104 |
+| 5 | Minimum OS | Android 10 (API 29) as the minimum, targeting API 36 (Google Play's rule since 31 Aug 2026); iOS 16 | 99a, 99c, 103a |
+| 6 | Video in recordings | Yes. WebM (AV1 + Opus) is built in and is the default. A developer can choose their own ffmpeg instead; the default stays WebM. Free and open-source technology only | 94c |
+| 7 | Order | The 2D track and the mobile track run in parallel | Order |
+
+### Test hardware (the owner, 2026-11-11)
+| Device | What it is | What it is for |
+|---|---|---|
+| MacBook Pro, M1, 8 GB | Apple silicon Mac | The build machine for 103b: Xcode compiles and signs on it, reached from Windows over SSH. Also runs the iOS simulator |
+| iPhone 14 | A15 Bionic, 6 GB, 60 Hz | The reference phone: every iOS frame time, memory and heat figure, and the TestFlight install |
+| iPad Pro, M2 | M2, 120 Hz ProMotion | The reference tablet: large and resizable screens, 120 Hz pacing, pointer and keyboard |
+| Android phone | not bought yet | The reference Android phone, later |
+| Meta Quest 3 | A standalone Android headset (Snapdragon XR2 Gen 2, about 2064 × 2208 an eye, 72 to 120 Hz, hand tracking, colour passthrough, no eye tracking); also a PC headset through a link to the RTX 4070 machine | The VR headset for Phase 112, both ways: PC VR first, then running on the headset itself |
+| Lenovo Legion Go on SteamOS | A handheld PC with an AMD GPU, running Valve's SteamOS | The SteamOS and Linux test device for Phases 90 and 108, the handheld that Phase 111's lighter lighting is measured on, and the first AMD GPU in hand |
+
+What follows from it:
+- **Phase 103 is no longer hardware-blocked.** The Mac, both devices and the account are in hand.
+- **iPadOS is part of Phase 103,** since there is an iPad to test on: one app for iPhone and iPad.
+- **8 GB is little for building a Rust engine.** 103b limits parallel compile jobs on the Mac, measures the build time and memory, and keeps the cloud macOS runner as the fallback.
+- **Phase 112 (VR) is no longer hardware-blocked.** The Quest 3 covers PC VR and a standalone headset. It has no eye tracking, so foveation that follows the eye stays untested.
+- **Linux on a real GPU is in hand.** The Legion Go on SteamOS can run the native Linux build and Proton, which unblocks most of Phase 90 and all of Phase 108 except the Steam Deck's and Steam Machine's own figures. It is not a Steam Deck: its screen and chip differ, so Deck Verified numbers still need a Deck or Valve's review.
+- **The Quest 3 is also an Android device,** so it can exercise Phase 99's Android build before a phone is bought. It does not stand in for a phone's screen, touch or heat.
+- **Android waits for a phone only where a phone is needed.** Building, lifecycle, parity and the dev loop are tested on the emulator. Whatever needs real hardware (heat, pacing, GPU drivers, the budgets in 104d) stays unticked on the Android side until there is one.
+
+### Still open
+**The Android phone.** When it is bought, the choice matters: the engine learns most from a low-end GLES or Mali device, because a recent Vulkan flagship hides the problems cheaper phones have. Ideally there would be one of each. Until then no Android figure is published.
+
+### ABI for Phases 93–116 (built per track, numbered when built)
+| Track | Calls |
+|---|---|
+| Shared (93–94) | `audio_record_start`, `audio_record_stop`, `audio_record_state` (93 needs none: scripts keep loading by path) |
+| 2D (95–98) | `sprite_set_sort`; pixels-per-unit queries; `clip2d_play`, `clip2d_state`, `clip2d_set_speed`, `skin2d_set`, `sprite_swap`, `ik2d_set_target`, `tile_data`, `camera2d_follow`, `camera2d_set_bounds`, `camera2d_shake`, `parallax_set`, `path_follow`, `sprite_set_material_param`, `particles2d_burst`, `gi2d_set`, `mask2d_set` |
+| Mobile (99–104) | `touch_count`, `touch`, `gesture_next`, `safe_area`, `orientation`, `set_orientation`, `sensor_read`, `haptic_play`, `permission_request`, `permission_state`, `app_lifecycle_state`, and the store shim's calls |
+| Motion (105) | `locomotion_set_intent`, `locomotion_set_path`, `locomotion_set_stance`, `locomotion_set_preset`, `locomotion_set_dial`, `locomotion_state`, `locomotion_predicted_path`, `motion_set_swap`, `animation_match_start` |
+| Additions (106–116) | Video: `video_play`, `video_pause`, `video_seek`, `video_state`, `video_set_loop`. Photo and benchmark: `photo_mode_set`, `photo_mode_state`, `benchmark_run`, `benchmark_result`. Mods: `mods_list`, `mod_enable`, `mods_apply`, `mod_state`. VR: `xr_state`, `xr_pose`, `xr_recenter`, `xr_haptic`, `xr_set_comfort`. Terrain: `terrain_dig`, `terrain_fill`, `terrain_volume_sample`. Splats, lighting, MaterialX and DLSS 4.5 use settings and assets and need no calls; editing together is an editor feature |
+
+### Risks
+- **Google Play's yearly target-API rise.** The 16 KB page rule blocks non-compliant updates from 1 Feb 2027; 99a and 99b check it.
+- **wgpu on phones.** GLES drivers on low-end Mali and Adreno phones are uneven, and the Metal backend is unverified for Ackee's passes. Fixes go into the vendored patches.
+- **A pure-Rust ASTC encoder may not exist at the quality needed.** The fallback is encoding at import time.
+- **iOS depends on a Mac.** Remote builds break when Xcode updates. The Mac, the devices and the Apple account are in hand.
+- **The Mac has 8 GB.** Compiling the engine there may be slow or run out of memory. 103b limits the jobs and measures it; if it is not workable, a cloud macOS runner does the builds and the MacBook stays for the simulator and for installing on devices.
+- **Phone tests need real hardware.** Emulators cover lifecycle and parity but not heat, pacing or GPU drivers. There is no Android phone yet, so the Android side of 100, 102 and 104 cannot be closed until there is one, and every phone figure before then is an Apple one.
+- **One iPhone and one iPad are both fast devices.** Neither stands in for a low-end phone; that is the Android phone's job when it is chosen.
+- **Recording video adds a large encoder dependency** (`rav1e`, 94c). It is approved when the phase starts, its build time and size are measured, and it stays a feature of the tools that a packaged game carries only by asking.
+- **`rav1e` is slow next to hardware encoders.** That is why video comes from offline renders. Its speed is measured and published, and a developer who wants another encoder has the ffmpeg route.
+- **A developer's ffmpeg is theirs.** Builds differ in which encoders they have, so a preset can fail on one machine and work on another; the engine reports ffmpeg's own error, and the built-in WebM always works.
+- **Converting every sample to the new file type (93e) touches every project.** It is done in one commit, with parity reports and frames as the check.
+- **Motion matching is only as good as its clips** (105). A thin set gives poor motion however good the search is. The answers are the starter set, the coverage map that names what is missing, and the adaptation in 105c; its limits are tested on a 20-clip set so the small case is the one that is proven.
+- **Free animation data is scarce.** Most motion-capture data sets forbid commercial use or changes, so they cannot ship. The starter set is CC0 or animated for the engine, and its licence is read before anything is downloaded.
+- **"Easy" is hard to test.** 105's ease of use is held by a scripted setup with no hand edits and by a ten-minute tutorial, not by opinion.
+- **Hardware for the additions, as of 2026-11-11.** VR (112) has the Quest 3. SteamOS (108) has the Legion Go, though not a Steam Deck or Steam Machine for their own figures. Multi-frame generation (116b) has no RTX 50 card, and by the owner's decision is built now and tested later, so it ships marked as unverified on hardware.
+- **Editing together (114) is the largest of the additions** and rests on Phase 93. Getting two editors to agree after every possible order of edits is the hard part, which is why its test is a fuzzer.
+- **Volume terrain (113) touches physics, navigation, foliage, water and long views.** Keeping the heightfield for open ground limits the damage: a world with no volumes must stay byte-identical.
+- **Gaussian splats (109) do not behave like the rest of the scene** (no dynamic light, no collision). The limits are stated up front so nobody expects a scanned room to be an ordinary level.
+- **A mod is somebody else's content in a player's game** (110). Data-only by default, an interpreter with no file or network access, and a handshake check keep that safe.
+- **The ratified form of the splat extension, mod.io's terms, Valve's Verified checklists and the DLSS 4.5 SDK's requirements** were read from news and summaries on 2026-11-11, not from the primary documents. Each is read in full when its phase starts.
+
+## Phase 93: Ackee asset files. Milestone: "One Format"
+Ackee-authored assets get one file type with one header, one loader, one migration system and one registry. Imported files keep their own formats (glTF, PNG, WAV, EXR and the rest), so they can still go back to Blender or Krita, as ADR 0049 decided.
+
+**What it replaces:**
+- the ~60 `*.<kind>.ron` suffixes;
+- the `//@` comment header and the RON half of `.meta.ron` (ADR 0105);
+- scenes without versions.
+
+**What it keeps:**
+- `AssetId` (128-bit), redirects and the derived-data cache;
+- loading by path at run time.
+
+The design takes:
+- Unreal's per-subsystem custom versions, its bulk-data split and One File Per Actor;
+- Unity's `{guid, local id}` references;
+- Godot's rule that ids live inside the file so moves survive outside the editor.
+
+- [ ] **93a — The format.**
+  - **File types:**
+    - `.ackasset` is one typed asset: a material, material graph, graph, animation graph, tile set, atlas, synth, effect, sequence, UI layout, rules, data table and the rest.
+    - `.acklevel` is a level, the counterpart of `.umap`.
+  - **Text form:** RON with a fixed header, then a body.
+  - **Header fields:**
+    - `ackee_asset` format version;
+    - `type` (a registered asset type name);
+    - `id` (the existing `AssetId`);
+    - `versions`: one integer per subsystem that wrote the body, such as `render: 3, physics2d: 1`;
+    - `refs`: the ids this asset uses, each with a path hint;
+    - optional `editor` data that the cook strips, such as notes, folder colour, the last camera, bookmarks.
+  - **Objects inside one file** (a level's entities, a graph's nodes) carry stable local ids, so a reference is `{id, local}`.
+  - **The writer is deterministic:**
+    - sorted keys;
+    - one value per line;
+    - LF line endings;
+    - shortest round-trip floats;
+    - nothing written that equals its default.
+    So saving an unchanged asset changes no bytes, and a one-field edit is a one-line diff.
+  - New crate `ackee_assetfile`, used by the editor, the CLI, the cook and MCP.
+  - **Tests:**
+    - every asset type round-trips byte for byte;
+    - a re-save without changes is byte-identical;
+    - a one-field edit is a one-line diff;
+    - unknown fields from a newer engine are kept, not dropped;
+    - fuzzing the reader never panics.
+
+- [ ] **93b — Versions and upgrades.**
+  - Each subsystem registers upgrade steps from version *n* to *n + 1* for its part of the body.
+  - Loading an older file upgrades it in memory. The file is rewritten only on an explicit save, or by `ackee assets upgrade [--check]`, so opening a project never churns the files.
+  - A file from a newer engine opens read-only with a warning.
+  - Scenes get versions for the first time.
+  - Typed save records keep their own migrations (`save_records.rs`), and the format reuses the same step model.
+  - **Tests:**
+    - a file from every recorded version upgrades to the same body as a freshly written one;
+    - opening and closing changes nothing on disk;
+    - `--check` fails on an old file in CI.
+
+- [ ] **93c — Levels.**
+  - An `.acklevel` holds world settings, layers and entities.
+  - A level can be stored in two ways:
+    - **whole:** one file, for small levels;
+    - **split:** `<level>.acklevel.d/` with one `.ackasset` per entity, named by its local id. This is the counterpart of Unreal's One File Per Actor, for large worlds and teams, and it matches Phase 76's streaming cells and data layers.
+  - The editor switches a level between the two forms losslessly.
+  - A git merge driver, `ackee merge`, merges levels and assets by object id, not by line. Two people moving different entities never conflict, and a real conflict names the entity and field.
+  - `ackee init` writes `.gitattributes`: the merge driver for `.ackasset`/`.acklevel`, and LFS plus `lockable` for `.ackbulk`.
+  - **Tests:**
+    - whole and split forms load to the same world;
+    - a scripted three-way merge of entity edits on both sides merges cleanly;
+    - conflicting edits of one field report that field.
+
+- [ ] **93d — Bulk data.**
+  - Large binary payloads go into content-addressed `.ackbulk` side-cars named by their hash: painted weights, baked probes, navigation data, recorded audio, terrain deltas.
+  - The text file refers to them, keeping text files small and mergeable.
+  - The existing `ACK…` binary formats (ACKNAV, ACKPROBE, ACKTDLTA and the rest) become bulk payloads of their asset types, with their own versions kept.
+  - Unreferenced bulk files are reported by `ackee assets check` and removed by `--fix`.
+  - **Tests:**
+    - identical payloads share one file;
+    - a payload edit writes a new file and leaves the old one for git;
+    - `check` finds orphans.
+
+- [ ] **93e — Conversion and the registry.**
+  - Every `*.<kind>.ron` kind is registered as an asset type.
+  - `ackee assets convert` converts a project in one commit:
+    - ids are kept;
+    - references are rewritten;
+    - a redirect is left per old path, so scripts that load `foo.material.ron` still work.
+  - The loader reads both forms for one release.
+  - Every sample, starter template and `ackee new` template is converted.
+  - The asset database indexes headers without loading bodies: type, id, refs, tags, versions. That indexing makes the content browser, Find Unused, the reference viewer and MCP's asset tools fast.
+  - **Tests:**
+    - converting every sample changes no parity report and no frame;
+    - each redirect resolves;
+    - the index matches a full load.
+
+- [ ] **93f — The cooked form.**
+  - The cook writes an asset's binary form into the `.ackpak`:
+    - an `ACKASSET` magic;
+    - a name table;
+    - typed bodies, without editor data;
+    - aligned bulk payloads.
+  - The runtime loads it without parsing text and still looks assets up by path.
+  - Measure load time on the villa and the platformer, before and after, in ms.
+  - **Tests:**
+    - the cooked and text forms load to identical worlds (every parity row unchanged);
+    - the packed villa loads faster than the loose one.
+
+- [ ] **93g — Tools.**
+  - **Editor:**
+    - "Save As" and the content browser create `.ackasset`/`.acklevel`;
+    - the inspector's header shows the type, id, versions and references;
+    - "Upgrade all" runs from the Problems panel.
+  - **MCP:** `asset.create`, `asset.upgrade`, `asset.convert` and `level.split`.
+  - **Book:** a page on the file type and on working with git and LFS.
+  - **ADR 0127.**
+  - **Tests:** MCP behaviour tests for each tool, and the editor-core tests for creating and saving.
+
+**Done when:**
+- every sample is converted with identical reports and frames;
+- `ackee assets upgrade --check` and `assets check` are green in CI;
+- a three-way merge of a level edited on two branches succeeds without conflict.
+
+## Phase 94: The engine records its own sound. Milestone: "On Tape"
+The engine records the mix it plays, any bus within it, or the microphone, in real time while playing and offline at a fixed rate while rendering. It writes WAV and FLAC, with Opus and Vorbis for small files, and an offline render can go straight to a WebM video with its sound. Everything it writes is a free, open format (see the rules above).
+
+The model:
+- Unreal's Start/Finish Recording Output on a submix;
+- Godot's record effect on a bus, and its Movie Maker mode, which renders frames and sound at a fixed rate;
+- Unity's AudioRenderer.
+
+Determinism is the Ackee part: the same replay records the same bytes in C++ and Rust.
+
+- [ ] **94a — Recording taps.**
+  - A tap can sit on the master or any bus (project buses included), on the Phase 83 mix desk.
+  - It copies samples into a lock-free ring.
+  - A writer thread encodes them:
+    - **WAV:** extending the existing `ackee_audio::write_wav` and `channels::write_wav`, so likely no new crate;
+    - **FLAC:** `flacenc`, Apache-2.0;
+    - **Opus:** the encoder `ackee_voice` already uses;
+    - **Ogg Vorbis:** the cook's existing Vorbis encoder.
+  - Formats can be mono, stereo, 5.1 and 7.1, at 16 or 24 bits or float.
+  - Pause and resume, and a length limit.
+  - Recordings go to the save directory (`recordings/`) in a game, or into the project in the editor.
+  - **Tests:**
+    - the audio thread allocates nothing while recording;
+    - a tone recorded from a bus equals the bus's own render;
+    - dropping frames under load is reported, never silent;
+    - every format decodes back within its tolerance.
+
+- [ ] **94b — Offline, fixed-rate rendering.**
+  - `ackee render --replay|--sequence` and the player's `--capture` gain `--audio`: the mixer is driven by the frame loop, rendering exactly `mix_rate / fps` frames a tick (refused if that is not a whole number, as Godot does).
+  - Each render writes a `.wav` (or `.flac`) beside the PNG frames, so frames and sound line up exactly.
+  - It runs faster or slower than real time without changing a sample. Spatial sounds, HRTF and reverb are included, which is the gap Unreal's Movie Render Queue is known for.
+  - **Tests:**
+    - the same replay renders byte-identical audio twice, in Rust and in C++ (a new hash in parity reports);
+    - offline audio equals a real-time recording of the same replay within the device's resampling tolerance;
+    - a render at 30 and at 60 fps gives the same audio.
+
+- [ ] **94c — Video files.** *(Decided 2026-11-11: WebM is built in and is the default; a developer may choose their own ffmpeg; free and open-source technology only.)*
+  - **The default, built in: WebM.**
+    - `ackee render --video out.webm` and the player's `--capture --video` write the frames and the offline audio (94b) as one WebM file.
+    - Video is AV1, encoded by `rav1e` (BSD-2-Clause, pure Rust). Audio is Opus, from the encoder `ackee_voice` already uses (BSD-3-Clause).
+    - The WebM (Matroska) writer is the engine's own, or a permissively licensed crate approved when the phase starts.
+    - Settings: quality or bitrate, speed preset, frame rate, size, and 4:2:0 or 4:4:4 colour.
+    - With no `--video`, a render writes PNG and WAV as today.
+  - **The developer's own ffmpeg, by choice.**
+    - Where to find it: `[recording] ffmpeg = "<path>"` in `ackee.toml`, the editor's preferences, or `ACKEE_FFMPEG`. The engine does not search `PATH` for one unless asked.
+    - It is used only when a render asks for it (`--video-encoder ffmpeg`, or the encoder choice in the editor). **WebM from the built-in encoder stays the default even when an ffmpeg is configured.**
+    - The engine pipes raw frames and audio to the ffmpeg process and reports its exit code and log.
+    - The engine never bundles, downloads or updates ffmpeg, so ffmpeg's own licence (LGPL or GPL, by build) puts nothing on the engine or on a game.
+    - **Presets the engine offers for it are free formats only:** WebM with VP9 and Opus, AV1 through the encoder that ffmpeg build has (SVT-AV1 or libaom), and lossless FFV1 with FLAC in Matroska.
+    - `--ffmpeg-args "<arguments>"` hands over the developer's own arguments. Any other codec is then their choice, with their build and their licences. The book says so, and names why the engine offers no H.264, HEVC or AAC preset: those have patent pools and licence terms.
+  - **Where it runs.**
+    - Video comes from offline renders, where a slow encoder costs time and never a frame.
+    - The encoder is a `video` feature of the tools (`ackee render`, the editor). A packaged game carries it only if the project asks (`[recording] video = true`), so games that never record pay nothing in size.
+    - Encoding speed is measured on the RTX 4070 machine and written into `docs/perf.md` as ms per frame and fps, at 1080p and 4K.
+  - **2D.** Recording is the same for 2D games. A pixel-art game can ask for 4:4:4 colour and whole-number scaling, so one-pixel colour edges survive the encode.
+  - **Editor:** the render dialog and the Recorder have a Video choice (WebM by default; "ffmpeg" appears when one is configured, with its presets).
+  - **Licences:** `rav1e`, the Opus encoder and the WebM writer go into the notices. AV1 and Opus are royalty-free under their patent grants (the Alliance for Open Media's and Opus's). None of this is legal advice.
+  - **Tests:**
+    - a short render's WebM has the right frame count, frame rate and length, and its Opus track decodes to the 94b audio within the codec's tolerance;
+    - the same replay writes a byte-identical WebM twice on one machine;
+    - the ffmpeg presets' command lines match a recorded set, and no preset names a patent-licensed codec;
+    - a missing or failing ffmpeg reports why and leaves the PNG frames and WAV in place;
+    - the ffmpeg test skips where there is none, and fails instead under `ACKEE_REQUIRE_FFMPEG`;
+    - a player built without the `video` feature refuses `--video` with a clear reason.
+
+- [ ] **94d — Microphone and line-in.**
+  - An editor **Window ▸ Recorder** that records the chosen input device into the project as a WAV with an `.ackasset` (93), keeping its takes: name, trim, normalise to the project's loudness target (Phase 83 LUFS) and pick a take.
+  - It is for scratch dialogue, foley and voice lines.
+  - In a game, recording the microphone goes through the same taps, with the permission prompts that 101 and 103 add on phones.
+  - **Tests:**
+    - a recorded take is trimmed and normalised as asked;
+    - recording with no input device reports why.
+
+- [ ] **94e — Takes, sequences and tools.**
+  - Phase 81's take recorder records audio beside transforms. A sequence plays a recorded take's audio on its track, in sync.
+  - The editor's toolbar gets a record button: the game's mix while playing in the editor.
+  - MCP: `audio.record_start`, `audio.record_stop` and `audio.recordings`.
+  - FMOD and Wwise record through the shim when the backend can capture; otherwise the book says so.
+  - **ABI** (both SDKs, graph nodes under Audio|Recording):
+    - `audio_record_start(bus, format)`;
+    - `audio_record_stop` (returns the file);
+    - `audio_record_state`.
+  - **ADR 0128.**
+  - **Tests:**
+    - a take's audio plays back in sync with its transforms within one audio block;
+    - the ABI calls in a parity row, with both languages reporting the same recording hash.
+
+**Done when:**
+- a sequence renders offline to frames plus byte-stable audio in both languages;
+- the same sequence renders to a WebM that plays in a browser with its sound in sync;
+- a real-time recording of a play session has no dropouts on the RTX 4070 machine;
+- the Recorder window records, trims and saves a take.
+
+## Phase 95: The 2D editor. Milestone: "Drawing Board"
+2D gets its own mode in the editor, as in Godot and Unity. Every 2D component is edited through the inspector and gizmos, not as raw scene sections. This phase is the base the other 2D phases build on.
+
+- [ ] **95a — A 2D viewport.**
+  - A 2D mode in the viewport (toolbar toggle and a per-level default):
+    - an orthographic camera in pixels or world units, panning and zooming to the cursor;
+    - a grid with sub-steps;
+    - pixel and grid snapping, and smart snapping to edges, centres and other sprites;
+    - rulers and draggable guides;
+    - pivot and anchor handles;
+    - rotate and scale handles that respect pixel snapping.
+  - Gizmos for:
+    - colliders, with point editing for polygons and chains;
+    - occluders;
+    - 2D lights' radius, height and softness;
+    - joints;
+    - camera bounds;
+    - navigation grids;
+    - paths.
+  - Select through sorting order with Alt-click, as Godot does.
+  - **Tests:**
+    - editor-core tests: snapping moves to the expected pixel, a polygon point edit is one undo step, the gizmo hit test follows the 2D camera;
+    - the screenshot test of the 2D mode on both tiers.
+
+- [ ] **95b — Inspector and placement for every 2D component.**
+  - **Inspector sections:** `Sprite`, `SpriteSheet`, `Tilemap2d`, `RigidBody2d`, `Collider2d`, `Joint2d`, `Character2d`, `Light2d`, `Occluder2d`, `Skeleton2d`, `Camera2d`, nine-slice and the 2D environment (`ambient_2d`, `physics_2d`).
+  - **Placement presets** in the 2D category for each of them, plus "Tilemap from tile set" and "Sprite from image".
+  - **Drag and drop:** an image onto the viewport makes a sprite, and a tile set makes a tilemap.
+  - This closes 58a's and ADR 0093's open "inspector sections" item.
+  - **Tests:**
+    - each section edits its field with undo;
+    - each preset spawns what its scene section would;
+    - MCP's `entity.inspect` lists the same fields.
+
+- [ ] **95c — A sorting model.**
+  - **Sorting layers** are named, ordered and set in `ackee.toml`. Each layer has an order-in-layer.
+  - **Sorting groups** sort a whole hierarchy as one, like a character made of parts.
+  - **Y-sort** and a custom sort axis for top-down and isometric games.
+  - **3D meshes sorted as 2D,** as in Unity 6.3, for 2.5D games.
+  - Sorting is stable and deterministic, and the same on both tiers.
+  - **Tests:**
+    - a reference image of overlapping sprites in layers, groups and Y-sort on both tiers;
+    - sorting ties resolve the same in every run;
+    - a scene without the new fields draws as before.
+
+- [ ] **95d — Pixel art basics.**
+  - **Sampling per texture:** Nearest or Linear, set by an import preset ("Pixel art": Nearest, no mips, no compression or lossless, pixels-per-unit).
+  - **Sprite side-cars:** sprite and UI images honour texture side-cars and get mips, closing the gap noted in the rendering chapter.
+  - **Pixels-per-unit** per sprite and per project.
+  - **Tests:**
+    - a Nearest sprite at integer zoom matches its source pixels exactly;
+    - Linear sprites draw as before.
+
+- [ ] **95e — Compound 2D bodies and the Blaster findings.**
+  - Several colliders under one `RigidBody2d`, closing 58b's deviation.
+  - "Hide when done" for non-looping sprite animations.
+  - A per-instance sheet variant on prefabs.
+  - Blaster moves from 3D rapier on a plane to `physics_2d`, and its levels are edited in the 2D mode, so the 2D tools are used on a real game.
+  - **Tests:**
+    - a compound body's mass and inertia equal the sum of its parts;
+    - the 2D determinism hash matches in C++ and Rust;
+    - Blaster's parity row is re-blessed once and is identical in both languages.
+
+- [ ] **95f — A 2D starter template and the book.**
+  - `ackee new --template platformer-2d` and `topdown-2d`, in Rust and C++, alongside Phase 91's four 3D templates.
+  - A book section "2D games" with its own path through the docs.
+  - MCP tools for the 2D mode: `view.set_2d`, `snap.set` and `sorting.layers`.
+  - **ABI:** sorting layer and order (`sprite_set_sort`) and pixels-per-unit queries.
+  - **ADR 0129.**
+  - **Tests:** both templates build, run and pass their parity rows in both languages.
+
+**Done when:**
+- a 2D level can be built in the editor without editing scene text;
+- Blaster uses 2D physics;
+- both 2D templates are in `samples/parity.toml`.
+
+## Phase 96: Sprites and 2D animation. Milestone: "Flipbook"
+Authoring sprites and animating them, inside the engine. The models are Unity's Sprite Editor and 2D Animation, Godot's AnimationPlayer and GameMaker's Sequences. Ackee uses free formats: Aseprite's published spec, OpenRaster, PSD.
+
+- [ ] **96a — The sprite editor.** A window over any image:
+  - **Slicing:** by grid, by cell count, or automatically by alpha islands.
+  - **Per sprite:** pivots and names.
+  - **Custom outlines** that build tight meshes, cutting overdraw. A vertex budget per sprite keeps sparse sprites from turning into thousands of vertices.
+  - **Physics and occluder shapes,** generated from alpha and editable, used by `Collider2d` and `Occluder2d` when asked.
+  - **Secondary textures** (normal, mask, emission) bound per sprite.
+  - Slices are stored in the image's `.ackasset`.
+  - **Tests:**
+    - grid and automatic slicing find the expected rectangles;
+    - a tight mesh covers every opaque pixel and no more than its budget;
+    - a generated collider has no gaps;
+    - a sliced sheet draws identically to the old `sheet` description.
+
+- [ ] **96b — Importers.**
+  - **Aseprite** `.ase`/`.aseprite`, read from the published spec, in pure Rust:
+    - tags become clips with direction and loop;
+    - frame durations are kept;
+    - slices become nine-slice borders and pivots;
+    - layers are merged or split into separate sprites;
+    - user data becomes events.
+    Aseprite is paid, but LibreSprite (free) writes the same format.
+  - **OpenRaster** (`.ora`, written by Krita and others) and **PSD/PSB** layers, for layered character art going into 96d.
+  - Re-import keeps names, pivots and edits.
+  - **Tests:**
+    - a test file per feature imports to the expected clips, slices and layers;
+    - re-import after an art change keeps hand-set pivots.
+
+- [ ] **96c — A timeline for any property.**
+  - A 2D animation clip (`.ackasset` type `clip2d`) with tracks for:
+    - sprite frames;
+    - any reflected property (position, colour, a light's radius, a collider's offset);
+    - events;
+    - audio.
+  - Curves use Phase 81's curve editor.
+  - The clip editor is a timeline in the 2D mode, with onion skinning.
+  - Clips play through the existing animation graph (`.animgraph`: states, transitions, blend by parameter), so a 2D character uses the same state machine as a 3D one.
+  - **Tests:**
+    - a clip samples the same values at every frame in C++ and Rust;
+    - events fire once a pass and every loop;
+    - an animation graph switches 2D clips on a parameter;
+    - onion skin and timeline in the editor-core tests.
+
+- [ ] **96d — A 2D skinning editor.**
+  - Ackee's own skinning editor, because DragonBones' editor is no longer maintained:
+    - bones;
+    - automatic meshes from alpha;
+    - weight painting;
+    - IK (two bones, CCD and FABRIK chains);
+    - sprite swap and skin libraries (outfit and expression changes).
+  - The rig is an `.ackasset` that the 96c timeline animates.
+  - Layered art from 96b becomes a rigged character in one step.
+  - DragonBones JSON stays as an import: the colour and slot timelines left open in 58d are read, and sound events are played.
+  - Spine is not supported. Its runtime licence requires every user of the product to hold a Spine licence, which conflicts with the free-tools rule.
+  - **Tests:**
+    - automatic weights sum to one;
+    - an IK chain reaches its target or lies straight toward it;
+    - a sprite swap changes only its slot;
+    - a DragonBones file imports to the same poses as the 58d reader, plus colour.
+
+- [ ] **96e — ABI, graphs and a sample.**
+  - **ABI:**
+    - `clip2d_play`, `clip2d_state` and `clip2d_set_speed`;
+    - `skin2d_set` and `sprite_swap`;
+    - `ik2d_set_target`.
+  - Graph nodes under 2D|Animation.
+  - The platformer's hero moves to the 96d rig and the 96c timeline. A new character sample from Aseprite art, made with free tools: LibreSprite or generated pixel art.
+  - **ADR 0130.**
+  - **Tests:** the platformer's parity row is identical in both languages after the move.
+
+**Done when:**
+- a character goes from an Aseprite or layered file to a rigged, animated character with a state machine, without leaving the editor;
+- the platformer uses it in both languages.
+
+## Phase 97: 2D worlds and cameras. Milestone: "Tile and Scroll"
+World building for 2D. The models are Godot's TileSet data layers, Unity's Rule Tiles and Sprite Shape, LDtk's IntGrid rules, and the camera features every 2D engine has.
+
+- [ ] **97a — Rule tiles and auto-layers.**
+  - **Pattern rules** beyond blob-47 and Wang-16: neighbours as must-be, must-not-be or any, with probability, random variants, flips, rotations and offsets.
+  - **Animated and random tiles.**
+  - **Stamps and patterns:** copy a region and paint it.
+  - **Scene tiles:** a prefab placed per cell, which can be rotated.
+  - **IntGrid auto-layers** in the LDtk manner: one logic layer of integers drives several visual layers through rules, so a designer paints "wall" once.
+  - **Isometric and hexagonal tilemaps.**
+  - **Tests:**
+    - rules pick the same tiles as a reference, in every run;
+    - an auto-layer redraws only the chunks its logic changed;
+    - isometric and hex picking, painting and collision.
+
+- [ ] **97b — Tile data layers.**
+  - Per-tile physics (with one-way platforms), navigation, occlusion and custom data (any typed field a game reads through the ABI), as in Godot.
+  - Chunk-merged colliders for physics layers.
+  - **Tests:**
+    - a one-way platform lets a body up through it and stops it coming down;
+    - custom data reads back per cell in both SDKs;
+    - merged colliders have no gaps.
+
+- [ ] **97c — LDtk and Tiled import.**
+  - LDtk JSON (MIT editor, documented schema): levels, layers, IntGrid, auto-layers, entities with typed fields and references, and worlds.
+  - Tiled TMX and TMJ, read from the format spec with no GPL code: tile layers, object layers, Wang sets, templates and infinite maps.
+  - Re-import keeps engine-side edits on entities.
+  - **Tests:**
+    - each format's test project imports to the expected tiles and entities;
+    - re-import after a change in the external tool updates only what changed.
+
+- [ ] **97d — Spline shapes and paths.**
+  - Sprite Shape-style spline terrain: edge sprites chosen by angle range, corners, a tiled fill and a generated collider, edited with the 2D mode's spline gizmo.
+  - Paths and path-following movers on the runtime spline component from ABI 1.51.
+  - **Tests:**
+    - a closed shape's collider matches its outline;
+    - corners pick by angle;
+    - a mover's position along a path is the same in both languages.
+
+- [ ] **97e — The 2D camera.**
+  - `Camera2d` gains:
+    - zoom;
+    - follow targets with dead zones, drag margins and smoothing;
+    - look-ahead;
+    - bounds and a confiner shape;
+    - shake (Phase 81's camera shakes);
+    - several targets framed together.
+  - **Parallax layers** with factors, repeat and auto-scroll.
+  - **A pixel-perfect mode:**
+    - a reference resolution and pixels-per-unit;
+    - integer scaling;
+    - a low-resolution target scaled up with letterboxing or crop;
+    - smooth sub-pixel scrolling (an integer camera position, with the fraction passed to the upscale).
+    - Parallax layers may move at sub-pixel positions while the foreground stays snapped.
+  - **Tests:**
+    - in pixel-perfect mode every sprite pixel lands on a whole number of screen pixels at every integer scale;
+    - camera paths are identical in both languages;
+    - parallax repeat has no seam;
+    - reference images on both tiers.
+
+- [ ] **97f — Large maps on the GPU.**
+  - An instanced chunk pipeline for tilemaps, the plan 58a deviated from. The CPU expansion zoomed out costs 9.28 ms (108 fps) on the desktop and would not fit a phone.
+  - Both tiers. The CPU path stays as the reference.
+  - **Tests:**
+    - the instanced path draws byte for byte what the CPU path draws;
+    - the 1,000 × 1,000 map zoomed out to 4 px a tile is under 2 ms (500 fps) on the RTX 4070.
+
+- [ ] **97g — ABI, graphs and a sample.**
+  - **ABI:**
+    - `tile_data` (custom data);
+    - `camera2d_follow`, `camera2d_set_bounds` and `camera2d_shake`;
+    - `parallax_set`;
+    - `path_follow`.
+  - Graph nodes.
+  - A top-down sample with rule tiles, LDtk-authored levels, Y-sort and a pixel-perfect camera, in Rust and C++.
+  - **ADR 0131.**
+
+**Done when:**
+- an LDtk-authored, pixel-perfect top-down game runs from the editor in both languages with identical reports;
+- the large map fits its budget on the GPU path.
+
+## Phase 98: 2D rendering, effects and light. Milestone: "Lanterns"
+How 2D games look, plus one feature neither Unity nor Godot has: 2D global illumination. It ends with profiling tools, which mobile 2D games need most.
+
+- [ ] **98a — Sprite materials.**
+  - Material graphs (ADR 0117) gain Sprite Lit and Sprite Unlit targets: dissolve, outline, flash, palette swap and distortion, without shader code.
+  - Shared by sprites, tiles, skeleton meshes and 2D particles.
+  - **Tests:**
+    - each node's output against a reference image on both tiers;
+    - an unchanged sprite draws as before.
+
+- [ ] **98b — Masks, groups and effect layers.**
+  - **Sprite masks** for reveals, portals and UI in the world.
+  - **Group rendering** (Godot's CanvasGroup): a group drawn offscreen for group alpha, outlines and tinting.
+  - **Filter and effect layers** (GameMaker): a post effect applied to one sorting layer or to everything below it, such as blur, colour grade or water ripple.
+  - **Tests:** reference images on both tiers; a group's alpha fades it as one image, not part by part.
+
+- [ ] **98c — A 2D distance field.**
+  - A signed distance field built from occluders each frame (Godot's 2D SDF).
+  - It is used by shaders, 2D particle collision, soft shadows and 98e.
+  - Full tier on compute; Downlevel at reduced resolution through the render path.
+  - **Tests:** distances match a CPU reference within half a texel.
+
+- [ ] **98d — 2D particles.**
+  - A 2D particle system:
+    - sheet-animated, lit, sorted and in layers;
+    - emitting from shapes, sprites' alpha or textures;
+    - colliding with the distance field;
+    - with trails.
+  - Edited in the Phase 76 effects editor's 2D view. Deterministic for parity.
+  - **Tests:**
+    - particle positions are identical in both languages;
+    - collision keeps particles out of walls;
+    - a reference image of each emitter.
+
+- [ ] **98e — 2D global illumination.**
+  - Radiance cascades over the 2D scene: emissive sprites and lights bounce off walls and colour the room, with soft shadows from the distance field, in real time.
+  - Full tier; Downlevel keeps 58c's lights.
+  - **Tests:**
+    - the result against a CPU path-traced 2D reference within tolerance;
+    - a scene without GI is unchanged;
+    - the cost in ms and fps at 1080p and 4K on the RTX 4070, with a mobile preset.
+
+- [ ] **98f — 2D profiling.**
+  - An overlay and an editor panel showing:
+    - batches and draw calls, with the reason each batch broke (texture, material, sorting, blend);
+    - an overdraw heat map;
+    - atlas pages used per frame;
+    - light-mask and GI costs;
+    - 2D physics bodies and contacts.
+  - It is the counterpart of Unity 6.5's 2D Profiler and Light Batching Debugger.
+  - MCP: `profile.two_d`.
+  - **Tests:** a test scene reports the expected batch breaks and overdraw.
+
+- [ ] **98g — ABI, graphs and a showcase sample.**
+  - **ABI:**
+    - `sprite_set_material_param`;
+    - `particles2d_burst`;
+    - `gi2d_set`;
+    - `mask2d_set`.
+  - A 2D showcase sample in both languages: lit by GI, with particles, masks and effect layers, art made with free tools.
+  - **ADR 0132.**
+
+**Done when:**
+- the showcase runs at 1080p within 4 ms (250 fps) on the RTX 4070 with GI on;
+- its frames match on both tiers where the tier supports the feature;
+- its parity row is identical in both languages.
+
+## Phase 99: Android builds. Milestone: "Pocket"
+Ackee builds, signs, installs and runs a game on an Android phone, entirely from Windows.
+
+The model:
+- Bevy's current path (cargo-ndk and GameActivity);
+- Unreal's Turnkey, which checks the SDK and NDK;
+- Godot's one-click deploy.
+
+The game ships as one native library: the player plus statically linked modules (ADR 0016), as the web plan already requires.
+
+- [ ] **99a — The toolchain check.**
+  - `ackee doctor android` finds the Android SDK, the NDK (r28 or newer, which aligns to 16 KB by default), JDK 17 and the build tools.
+  - It reports versions and prints what is missing, with links.
+  - The API levels are decided (2026-11-11): Android 10 (API 29) is the minimum, and builds target API 36, Google Play's rule since 31 Aug 2026.
+  - It never downloads or installs, and never accepts Google's licence for the developer.
+  - The required versions live in one table, so next year's target-API rise is a one-line change.
+  - **Tests:** a fake SDK tree with each piece missing reports each one.
+
+- [ ] **99b — Cross-compiling.**
+  - **Rust:** the player and gameplay crates for `aarch64-linux-android` (and `x86_64-linux-android` for the emulator).
+  - **C++:** modules through the NDK's clang with a CMake toolchain file (C++20 and C++23), linked whole-archive as on desktop.
+  - **Graph modules** run unchanged, since the VM is interpreted.
+  - **Dependencies:** every native dependency the player links is checked for 16 KB alignment (`llvm-readelf`); a check failing at build time names the library.
+  - **Tests:**
+    - spinner, demo and the platformer build for Android in both languages;
+    - the alignment check passes and catches a deliberately 4 KB-aligned library.
+
+- [ ] **99c — The app.**
+  - **Generated project:** a Gradle project (GameActivity through `android-activity`, which winit 0.30 uses) under `<project>/build-android/`.
+  - **Formats:**
+    - an APK for development;
+    - an AAB for Google Play, with the pack inside or as Play Asset Delivery packs (100e).
+  - **Signing:**
+    - a debug keystore made automatically;
+    - a release keystore the developer creates, its passwords read from the environment, never stored in the project.
+  - **Settings from `ackee.toml`'s `[android]`:** application id, version code and name, minimum and target API (29 and 36 by default; a minimum below 29 is refused), orientation and icon.
+  - **Packaging:** `ackee package --target android [--aab]`.
+  - **Tests:**
+    - the APK installs and starts on the emulator in CI;
+    - the AAB passes `bundletool validate`;
+    - the version code rises on each release build when asked.
+
+- [ ] **99d — Life on a phone.**
+  - The surface is created on resume and dropped on suspend, as wgpu and Android require.
+  - The game pauses, audio stops and the game saves when sent to the background, and everything comes back on return.
+  - Saves and caches live in the app's internal storage (`SaveStore`, from the Phase 11 plan).
+  - The VFS reads the pack from the APK's assets.
+  - Logs go to logcat. Crash reports use the existing Sentry-protocol path.
+  - **Tests:**
+    - a scripted pause/resume cycle on the emulator keeps the world state and does not leak the surface;
+    - a save made before a kill loads after restart.
+
+- [ ] **99e — Run on the device.**
+  - `ackee run --device [serial]` and the editor's **Play on Device**: build, `adb install`, launch, and stream logcat into the editor's console, filtered to the game.
+  - A device picker lists connected phones and emulators.
+  - **Tests:** `run --device` on the emulator reaches the game's first frame and returns its log.
+
+- [ ] **99f — Parity on ARM.**
+  - Simulated runs of the parity rows on an Android device or emulator in deterministic mode.
+  - The physics hash and reports must equal the desktop ones, which proves the engine is deterministic across x86-64 and arm64.
+  - **ADR 0133.**
+  - **Tests:** demo, platformer and net_arena reports on arm64 equal the Windows reports byte for byte.
+
+**Done when:**
+- a developer with the Android SDK installed runs a sample on a phone from the editor in one click;
+- an AAB of it passes validation;
+- the parity reports on arm64 match the desktop.
+
+## Phase 100: Mobile rendering and the cook. Milestone: "Small Screens"
+Making the two existing tiers fit phones. A phone's GPU is tile-based with little bandwidth, its heat limits its speed, and the store wants ASTC or ETC2 textures. This follows the practice of Unreal's mobile renderer, Unity's Adaptive Performance and Android's game kit.
+
+- [ ] **100a — Mobile presets.**
+  - **Device tiers:**
+    - GLES 3.x phones run Downlevel;
+    - Vulkan phones run Full.
+  - **Presets:** each runs under Mobile Low, Mid or High scalability presets (ADR 0071).
+  - **Every feature states its mobile behaviour**, for example:
+    - forward lighting only;
+    - DDGI and voxel GI off, baked GI instead;
+    - virtual geometry off below High;
+    - ray tracing off;
+    - smaller shadow maps and fewer cascades;
+    - fewer 2D lights.
+  - **Device profiles:** a data table (`devices.ackasset`) maps GPU families and memory to a preset, as Unreal's DeviceProfiles do. Overridable per game.
+  - **Tests:**
+    - each preset's settings against a recorded table;
+    - a frame from each preset on Full and Downlevel on the desktop as references;
+    - the device table picks the expected preset for listed GPUs.
+
+- [ ] **100b — Tile-friendly passes.**
+  - An audit of every pass's load and store operations:
+    - clear or don't-care on load;
+    - depth and transient attachments not stored;
+    - MSAA resolved inside the pass.
+  - The render graph checks them and warns on a pass that loads what it never reads.
+  - **Tests:**
+    - the render graph test fails on a pass that stores an unread attachment;
+    - frames are unchanged on the desktop.
+
+- [ ] **100c — ASTC and ETC2 in the cook.**
+  - The cook encodes per target:
+    - BC as today on desktop;
+    - ASTC (4×4 to 8×8 by texture kind) and ETC2 on Android;
+    - ASTC on iOS.
+  - The cook stays pure Rust, which means a pure-Rust encoder: written for Ackee or adopted after licence review. The alternative is encoding at import time (where C/C++ is allowed) and caching the result. This is a decision for the phase's ADR.
+  - **Tests:**
+    - each format decodes back within its error budget (PSNR per texture kind);
+    - the cook's output is byte-identical in every run;
+    - a desktop cook is unchanged.
+
+- [ ] **100d — Heat, pacing and resolution.**
+  - **Frame pacing** to the display through Android's Choreographer (Swappy or Ackee's own), and to CADisplayLink on iOS.
+  - **Thermal headroom** comes from Android's performance hint and thermal APIs (ADPF) and from iOS thermal state. It drives Phase 22's dynamic resolution and then the preset.
+  - **Battery:** a 30 fps mode and a "battery saver" preset.
+  - **Tests:**
+    - simulated thermal events step resolution and preset down and back with hysteresis;
+    - pacing holds 16.67 ms (60 fps) or 33.3 ms (30 fps) frames without bunching on a reference device.
+
+- [ ] **100e — Packs on the store.**
+  - `ackee package --chunk` maps to Play Asset Delivery packs: install-time, fast-follow and on-demand.
+  - Texture-format targeting in the AAB.
+  - On iOS, on-demand resources.
+  - A size report against the store limits.
+  - **Tests:**
+    - an AAB with three pack kinds validates;
+    - a game loads an on-demand pack after download in the emulator;
+    - the size report matches `bundletool`'s.
+
+- [ ] **100f — Pipelines warmed before play.**
+  - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.
+  - Phase 92's precompiled shaders cover the text side.
+  - **ADR 0134.**
+  - **Tests:** a recorded level's first frames create no pipelines after load.
+
+**Done when:**
+- the villa (Full, Mobile High) and the platformer (Downlevel, Mobile Low) run on the reference phones at 33.3 ms (30 fps) and 16.67 ms (60 fps) respectively for ten minutes without thermal collapse;
+- their packs are ASTC or ETC2.
+
+## Phase 101: Touch and the phone as a platform. Milestone: "Fingertips"
+Input and services a phone game needs. Inspired by Godot's and Unity's touch input, Unreal's virtual joysticks and Apple's safe areas.
+
+- [ ] **101a — Touch.**
+  - Multi-touch events through `ackee_platform` (winit's touch events), with pressure where the device reports it.
+  - Gestures: tap, double tap, long press, swipe, pinch and rotate.
+  - Touch maps into the existing input actions, so a game written for gamepads gets touch through its action map.
+  - Recorded in input replays.
+  - **Tests:**
+    - scripted touch sequences produce the expected gestures and actions;
+    - a touch replay plays back identically in both languages.
+
+- [ ] **101b — On-screen controls.**
+  - Virtual sticks (fixed and floating), buttons and swipe areas as widgets in UI layouts (ABI 1.51's layouts).
+  - Bound to input actions, with opacity, size and placement the player can change.
+  - **Tests:**
+    - a virtual stick drives an action's axis exactly as a gamepad stick would;
+    - layout positions respect safe areas.
+
+- [ ] **101c — Screens.**
+  - Safe areas and notches as UI anchors.
+  - Orientation (locked or free), with resize handled.
+  - Display cut-outs, the device's pixel density and its refresh rate.
+  - **Tests:** UI anchored to the safe area stays inside it at every orientation in the editor's device preview.
+
+- [ ] **101d — Sensors, haptics and text.**
+  - Gyroscope, accelerometer and orientation sensors.
+  - Haptics: vibration patterns on Android, Core Haptics on iOS.
+  - The on-screen keyboard with IME for text fields.
+  - Android's back button as an action.
+  - Gamepads through Android's input devices and Apple's GameController framework, since gilrs covers neither.
+  - **Tests:** sensor and haptic calls against a mock platform; the keyboard opens and closes with a focused field.
+
+- [ ] **101e — Permissions.**
+  - The microphone (voice chat, 94's recording), notifications and other runtime permissions.
+  - Requested through one API, with the reason text from `ackee.toml`.
+  - **Tests:** a refused permission is reported to the game and never retried in a loop.
+
+- [ ] **101f — The editor's device preview.**
+  - Play in the editor inside a phone frame: resolution and density presets, the notch and safe area drawn, touch simulated with the mouse (two-finger gestures with a modifier), and orientation flips.
+  - **Tests:** editor-core tests of simulated gestures and of the preview's safe area.
+
+- [ ] **101g — ABI and graphs.**
+  - **ABI:**
+    - `touch_count` and `touch`;
+    - `gesture_next`;
+    - `safe_area`;
+    - `orientation` and `set_orientation`;
+    - `sensor_read`;
+    - `haptic_play`;
+    - `permission_request` and `permission_state`;
+    - `app_lifecycle_state`.
+  - Graph nodes under Input|Touch and Platform|Mobile.
+  - **ADR 0135.**
+
+**Done when:**
+- the platformer and a 3D starter template play on a phone with on-screen controls built from their existing action maps, in both languages.
+
+## Phase 102: The dev loop on a phone. Milestone: "On Device"
+Fast iteration on a real phone, like Godot's one-click deploy and remote debugging, and Unreal's on-device profiling.
+
+- [ ] **102a — Live link.**
+  - The editor connects to a development build on a phone over USB (`adb reverse`) or Wi-Fi.
+  - Asset changes, graph edits and tuning values stream to the phone and hot-reload there.
+  - The MCP live tools work against the phone.
+  - **Tests:**
+    - an edited material and an edited graph take effect on the emulator without a reinstall;
+    - the link drops and reconnects cleanly.
+
+- [ ] **102b — Native hot reload on Android.**
+  - Development builds load gameplay modules as separate `.so` files, which the editor pushes and the player reloads.
+  - Release builds stay static.
+  - iOS does not allow this (see 103).
+  - **Tests:** a changed C++ module and a changed Rust module reload on the emulator and keep their state as on the desktop.
+
+- [ ] **102c — Profiling on the phone.**
+  - Phase 85's traces (`.ackt`) captured on the phone and opened in the editor.
+  - GPU debug markers that Android GPU Inspector, Snapdragon Profiler, Arm Performance Studio and Xcode's Metal tools show.
+  - Memory reports against the phone's budget.
+  - Thermal and battery traces beside frame times.
+  - **Tests:** a trace from the emulator opens with frame, CPU and memory tracks; markers appear in a GPU capture.
+
+- [ ] **102d — Measurements.**
+  - Rows in `docs/perf.md` for every reference phone: load time, frame times in ms and fps per preset, memory, APK/AAB size, the time from save to change on the phone.
+  - **ADR 0136.**
+
+**Done when:**
+- an edit in the editor shows up on a phone within 2 s for assets and graphs, and within the desktop's hot-reload time plus the transfer for native modules on Android.
+
+## Phase 103: iOS and iPadOS. Milestone: "Orchard"
+iOS and iPadOS builds from Windows through a Mac. Apple requires macOS and Xcode to compile and sign, and since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26 SDK. Ackee follows Unreal and Unity: everything up to the Xcode project is made on Windows, and compiling and signing run on a Mac reached over SSH or on a cloud macOS runner.
+
+This phase brings forward the Metal half of the deferred Phase 11; the rest of Phase 11 stays deferred. The minimum is iOS 16 and iPadOS 16 (decided 2026-11-11).
+
+**The hardware is in hand (2026-11-11),** so this phase is not blocked as Phase 90 is: the owner's M1 MacBook Pro (8 GB) builds and signs, the iPhone 14 and the iPad Pro (M2) are the test devices, and the owner has an Apple Developer Program account. The Mac only builds; desktop macOS as a target stays with the deferred Phase 11.
+
+- [ ] **103a — The Xcode project.**
+  - `ackee package --target ios` generates an Xcode project around a static library: the player and statically linked modules for `aarch64-apple-ios` (and the simulator).
+  - One app for iPhone and iPad (a universal target), with both device families' icons and launch screens.
+  - C++ modules are compiled with Apple clang (C++20 and C++23).
+  - Info.plist, icons, the launch screen, orientation, permission strings and the deployment target (iOS 16 by default, and the lowest accepted) come from `ackee.toml`'s `[ios]`.
+  - **Tests:** the project's files against a recorded set; it builds for the simulator on a macOS runner.
+
+- [ ] **103b — Remote builds.**
+  - `ackee package --target ios --remote <mac>` copies the project to a Mac over SSH, runs `xcodebuild` and brings back the `.ipa` and the log.
+  - The same command runs on a cloud macOS runner.
+  - The Mac must have Xcode installed. Certificates and provisioning profiles from the developer's Apple account stay on the Mac and are never read by Ackee; Ackee never signs in to an Apple account.
+  - `ackee doctor ios --remote <mac>` reports what the Mac has before a build is tried: the macOS and Xcode versions (Xcode 26 or newer for uploads), the iOS SDK, the Rust targets, free disk space and memory. It installs nothing.
+  - **A small Mac is the reference build machine** (the owner's has 8 GB):
+    - parallel compile jobs on the Mac are limited by its memory (`[ios] remote_jobs`, chosen from the Mac's memory when unset);
+    - debug information is line tables only, as in the engine's CI;
+    - build products stay on the Mac between builds, so a second build compiles only what changed;
+    - the build's time and peak memory go into `docs/perf.md`, for a first build and for a one-file change.
+  - **Tests:**
+    - a remote build of the spinner from Windows produces an `.ipa`;
+    - the villa builds on the 8 GB Mac without running out of memory;
+    - `doctor` on a fake Mac missing each piece reports each one.
+
+- [ ] **103c — Metal.**
+  - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:
+    - every Full pass that iOS supports;
+    - Downlevel everywhere.
+  - Fixes go into the vendored wgpu patches (never upstream).
+  - Verified on both GPUs in hand: the iPhone 14's A15 and the iPad Pro's M2. What each supports of the Full tier is recorded, pass by pass.
+  - **Tests:** reference frames on the iPhone 14, the iPad Pro and the simulator within the tiers' tolerances.
+
+- [ ] **103d — iOS as a platform.**
+  - Lifecycle, the audio session (categories, interruptions, the microphone permission), safe areas, haptics and GameController.
+  - Saves in the app container.
+  - **App Store rule 2.5.2:**
+    - code and graphs ship inside the app;
+    - no downloaded modules or graphs;
+    - mods and DLC on iOS are data only.
+  - The graph VM is an interpreter, so the no-JIT rule is already met.
+  - **iPad:**
+    - the window can be resized and shared with another app, so the game follows a size change as a desktop window does (101's safe areas and UI scaling included);
+    - 120 Hz ProMotion: pacing holds 8.33 ms (120 fps) where the game asks for it, and 16.67 ms (60 fps) or 33.3 ms (30 fps) otherwise;
+    - a pointer, a keyboard and a trackpad arrive as the desktop's mouse and keyboard input do.
+  - **2D.** The platformer is the first sample on both devices; its pixel-perfect camera (97) keeps whole-number scaling on the iPhone's and the iPad's screen sizes.
+  - **Tests:**
+    - resizing the iPad window keeps the world state and redraws at the new size;
+    - a 120 Hz run on the iPad Pro holds its frame time for ten minutes, in ms and fps;
+    - an interruption (a call) pauses and resumes audio;
+    - a pack with a graph mod is refused on iOS with a clear reason.
+
+- [ ] **103e — TestFlight.**
+  - Upload to App Store Connect from the Mac with the App Store Connect API, using the developer's key on the Mac.
+  - Live link (102a) and traces (102c) also work on iOS. Native hot reload does not.
+  - **ADR 0137.**
+  - **Tests:** a TestFlight build of the platformer installs on the iPhone 14 and the iPad Pro (manual, recorded in the phase notes).
+
+**Done when:**
+- the platformer and a 3D starter template, in Rust and C++, run on the iPhone 14 and the iPad Pro from a build started on Windows and compiled on the 8 GB MacBook Pro;
+- their parity reports match the desktop.
+
+## Phase 104: Store readiness and mobile samples. Milestone: "Both Stores"
+What a released phone game needs beyond running.
+
+- [ ] **104a — Store plugins, not core.**
+  - In-app purchases (Google Play Billing, StoreKit 2), ads and push notifications go through an extension shim, like the audio middleware shim, so no store SDK is in the engine's core.
+  - A null backend for desktop and tests.
+  - **Tests:** the null backend's purchase and restore flows in both SDKs.
+
+- [ ] **104b — App assets.**
+  - Icons in every size (adaptive icons on Android) from one source image.
+  - Splash and launch screens.
+  - Store screenshots from the editor's device preview.
+  - **Tests:** the generated icon set has every required size.
+
+- [ ] **104c — Mobile samples.**
+  - The platformer, the 2D showcase (98g) and the top-down starter on Android and iOS, in Rust and C++.
+  - A phone parity job that runs their reports on a device or emulator.
+  - **Tests:** reports identical to the desktop in deterministic mode.
+
+- [ ] **104d — Budgets and the book.**
+  - Frame-time, memory and size budgets per reference phone, as rows in `docs/perf.md` in ms and fps.
+  - A book part, "Mobile games": setup, devices, presets, touch, live link, stores.
+  - The roadmap's Platform line moves mobile from "stretch" to supported.
+  - **ADR 0138.**
+
+**Done when:**
+- three samples ship as store-valid AAB and IPA builds;
+- their budgets are met on the reference phones;
+- the mobile book part is complete.
+
+## Phase 105: Motion from intent. Milestone: "Second Nature"
+A character moves the way the player steers it. The engine predicts where the character is about to go from the stick, the camera and the world, and picks the animation that best continues the current pose along that path. This is motion matching, made into something a developer can switch on.
+
+**What exists** (and is not rebuilt):
+- the search, the pose database and the `Motion Match` node (35d);
+- foot locking, toe roll and stride warping (35a), inertialized transitions (35b), sync markers (35c);
+- database and chooser files with an editor view, mirrored clips and a candidate overlay (80c);
+- the animation debugger (80e);
+- distance matching, orientation and slope warping, warping to targets (80f);
+- retargeting between any two skeletons (80b).
+
+**What this phase adds:** the prediction of intent, a motion set that prepares itself, good results from few clips, one node and one wizard to set it all up, a motion set in the box, more than walking, and scale.
+
+**The reference** is Unreal's Game Animation Sample: what it does with over 500 clips and hand-built Blueprints, an Ackee developer should get by picking a motion set.
+
+**Ease of use is the test of this phase.** Three levels, each complete on its own:
+1. **Pick.** Choose a character and a motion set. It moves. No files, weights or graphs are edited.
+2. **Tune.** One dial from *responsive* to *smooth*, a preset, and tags to switch stances.
+3. **Open up.** The full schema, weights, choosers and the debugger, for teams with animators.
+
+- [ ] **105a — Intent: predicting the path.**
+  - A `MotionIntent` on a character turns what is steering it into a predicted path: where it will be, and which way it will face, over the next second.
+  - **Sources of intent:**
+    - a player: the move stick or keys in the camera's space, and a facing mode (face the way you move, face the camera for strafing, or face a locked target);
+    - an AI: the corners of its navigation path and its steering;
+    - a remote player in a network game: the replicated input and velocity;
+    - gameplay: a path handed over directly.
+  - **The prediction runs the character controller's own movement model** (its speeds, acceleration, turn rate and friction), so what is predicted is what the controller will do.
+  - **The world shapes it:** the path is swept against collision, so it bends along a wall, follows a slope and stops at a ledge the controller would stop at.
+  - **Gaits:** the stick's size and the game's states pick walk, jog, run or sprint, with a margin so they do not flicker.
+  - **History:** the path the character has just travelled is kept too, which is what tells a start from a stop.
+  - **Deterministic:** no `exp` or trigonometry, as 35d's model has none, so every machine predicts the same path.
+  - **Editor:** the predicted path, the path the chosen clip would take and the travelled path are drawn in the viewport.
+  - **Tests:**
+    - on a recorded input, the predicted position 0.6 s ahead is within 10 cm of where the controller then goes;
+    - a path into a wall bends along it; a path over a ledge stops;
+    - an AI's predicted path follows its navigation corners;
+    - Rust and C++ predict the same paths to the bit.
+
+- [ ] **105b — Motion sets that prepare themselves.**
+  - A **motion set** is a new asset: a folder of clips and what the engine has worked out about them. It replaces writing a database file by hand (the old files are still read).
+  - **Adding clips analyses them:**
+    - each clip is classified: idle, loop, start, stop, pivot, turn in place, jump, fall, land;
+    - loops are found and trimmed to a clean cycle;
+    - foot contacts are found (35c), and a clip animated on the spot gets its travel from its feet;
+    - speed, turn rate and facing are measured on every frame;
+    - mirrored copies are made where the set has only one side (80c).
+  - Every result is a tag the developer can see and change.
+  - **A coverage map** shows what the set can do: speed against turn rate, per gait and stance. Holes are named in plain words ("no stop from a run", "left pivots come from mirroring", "nothing faster than 4 m/s") in the map and in the Problems panel.
+  - The built database is kept in the derived-data cache (73) and rebuilt only for clips that changed.
+  - **Tests:**
+    - a set of labelled clips is classified as labelled;
+    - a clip animated on the spot gets travel that keeps its planted feet within 1 cm;
+    - a set with its stops removed reports that hole and no other;
+    - changing one clip rebuilds one clip.
+
+- [ ] **105c — Good motion from few clips.**
+  - Motion matching is usually only as good as its clip count. Most developers will have twenty clips, not five hundred, so after the match the pose is adapted to the path:
+    - **steering:** the clip's travel is turned toward the predicted path, within a limit;
+    - **orientation warping** (80f) for moving one way while facing another;
+    - **stride warping** (35a) and playback rate, within limits, to reach the speed asked for;
+    - **foot locking** (35a) so the corrections never slide a planted foot.
+  - The limits come from the coverage map: a set with many clips is adapted little, a small set more.
+  - **Quality is measured, not judged:** foot slide (cm for each planted step) and path error (cm from the predicted path) over a fixed obstacle course, recorded for a 20-clip set and for the full starter set.
+  - **Tests:**
+    - on the course, a 20-clip set keeps foot slide under 2 cm a step and path error under 15 cm;
+    - adapting changes nothing where the clip already fits;
+    - the same course twice gives the same poses.
+
+- [ ] **105d — One node, one wizard.**
+  - **A `Locomotion` pose node** holds the whole chain: intent, chooser, match, adapt, feet. Its pins are the few a game needs: the motion set, the preset, the dial, the stance.
+  - **Character ▸ Add Locomotion** in the editor:
+    1. pick a motion set (the starter set or your own);
+    2. it is retargeted to the character's skeleton through 80b's chain maps, proposed automatically and baked at cook;
+    3. the animation graph and the link to the character controller are written;
+    4. press Play.
+  - **Presets:** third-person adventure, strafing shooter, top-down, heavy character, quadruped.
+  - **The dial:** one value from *responsive* to *smooth* sets the search interval, the bias toward carrying on, the blend time and the weight of the path against the pose. The values behind it stay visible and editable.
+  - It works the same from visual scripting graphs, Rust and C++.
+  - **MCP:** `animation.locomotion_setup`, `animation.motion_set` and `animation.coverage`.
+  - **Tests:**
+    - the wizard's steps, driven through MCP on an imported humanoid, give a character that starts, walks, turns and stops with no file edited by hand;
+    - each preset on the course meets 105c's limits;
+    - the node's poses are identical in Rust, C++ and graphs.
+
+- [ ] **105e — The schema, opened.**
+  - What is matched becomes data: which joints, how far ahead and behind the path is sampled, and extra channels (a weapon hand, the look direction, a phase).
+  - Schema presets for a biped, a quadruped and a 2D character.
+  - **Weights without guesswork:** channels are normalized as today, and an animator can mark a bad pick in the debugger, after which the tool proposes the weight change that would have avoided it.
+  - **"Why this frame":** the debugger (80e) says in a sentence why a clip was chosen and what the runner-up lost on.
+  - The default schema stays 35d's, bit for bit, so no existing database or test changes.
+  - **Tests:**
+    - a schema with a weapon-hand channel prefers the clip whose hand matches;
+    - marking a bad pick proposes weights under which it is no longer picked;
+    - every existing motion-matching test passes unchanged.
+
+- [ ] **105f — More than walking.**
+  - **Stances and states by tag:** crouch, aim, carry, injured. A chooser (80c) picks by tag, and a missing stance falls back to the base set.
+  - **Air:** jumps, falls and landings are matched on vertical speed and the predicted time to the ground.
+  - **Traversal:** vaults, mantles and climbs are chosen by measuring the obstacle (height, depth, what is beyond it) and warped to it (80f).
+  - **Matched starts for actions:** a montage or an ability (87) can ask for the frame of its clip that best continues the current pose, so an attack starts from where the body is.
+  - **Turn in place,** and idles that break up with small movements.
+  - **Tests:**
+    - a jump from a run picks a running jump, and its landing matches the fall speed;
+    - a vault over walls of three heights lands hands and feet within 3 cm of the obstacle;
+    - a matched action start has a smaller pose jump than a start from frame zero.
+
+- [ ] **105g — Scale and budgets.**
+  - **Large sets:** a 500-clip set is about 100,000 frames, against the 6,000 that 35d measured.
+    - the search structure is measured against alternatives (a k-d tree over reduced features) and the fastest exact one is kept;
+    - features are stored in 16 bits;
+    - target: a search of 100,000 frames in 0.2 ms or less.
+  - **Many characters:**
+    - one database is shared by every character that uses the set;
+    - searches are spread over ticks within a budget, and distant characters search less often;
+    - beyond a set distance a character falls back to a blend space;
+    - target: 200 characters in the night market within 1 ms a frame in total at 60 fps (16.67 ms).
+  - **Memory** is measured per set, and pose data streams with the level.
+  - **Tiers and presets:** this is CPU work, so Full and Downlevel behave the same. The mobile presets lower the search rate and use the 16-bit features; their figures are taken on the reference devices.
+  - Every figure goes into `docs/perf.md` in ms and fps.
+  - **Tests:**
+    - the search equals brute force on random queries, as 35d's does;
+    - a spread search makes the same picks as an unspread one given the same tick order;
+    - the budgets above, as stated-budget tests.
+
+- [ ] **105h — A motion set in the box, a sample and the book.**
+  - **The starter set:** a CC0 locomotion set shipped with the engine and retargeted to Ackee's reference character.
+    - The candidate is Quaternius's Universal Animation Library (CC0: locomotion in eight directions, jog, sprint, crouch and more). Its licence is read in full and the download approved when the phase starts.
+    - Whatever the coverage map shows missing is animated in Blender (`tools/blender_art`).
+    - No motion-capture set with a non-commercial or no-derivatives licence is used, which rules out most research data sets.
+  - **The third-person starter template** (91) moves by the Locomotion node. Its old state machine stays as a lesson in the difference.
+  - **A parity sample, `stride`,** in Rust, C++ and graphs: the obstacle course from 105c, with its report holding the picks.
+  - **Book:** "Characters that move": the first walk in five steps, tuning with the dial, adding your own clips, reading the coverage map, stances and traversal.
+  - **ADR 0139.**
+  - **Tests:** `stride` reports are identical in all three languages, loose and packaged.
+
+- [ ] **105i — Stretch: learned compression.**
+  - A large set's pose data is the memory cost. Learned motion matching (Ubisoft, 2020) replaces most of it with small networks, at about a tenth of the memory.
+  - Built only if 105g's memory figures call for it. Training would run offline in the tools with an open-source Rust library, approved when it is needed. Inference would be plain Rust in a fixed order, so picks stay deterministic.
+  - The exact database stays the reference, and the learned one is tested against it.
+
+**2D.** A 2D character with a skeleton (58's DragonBones skeletons, 96's rigs) uses the same node with the 2D schema: the path lies in the plane, for side-on and top-down games. A character made of sprite flipbooks has no pose to match, so it uses 96's clips with 105a's intent: the predicted direction and gait choose the flipbook.
+
+**Mobile.** The mobile presets lower the search rate and the database precision (105g). Nothing is switched off.
+
+**ABI** (both SDKs; graph nodes under Animation|Locomotion):
+- `locomotion_set_intent(entity, move, facing_mode)` and `locomotion_set_path(entity, points)`;
+- `locomotion_set_stance(entity, tag)` and `locomotion_set_preset(entity, preset)`;
+- `locomotion_set_dial(entity, value)`;
+- `locomotion_state(entity)`: gait, stance, clip, cost, and whether the set covers what is asked;
+- `locomotion_predicted_path(entity, out)`;
+- `motion_set_swap(entity, set)`;
+- `animation_match_start(entity, clip)` for 105f's matched action starts.
+
+**Done when:**
+- a developer goes from an imported humanoid to a character that starts, walks, runs, turns and stops by motion matching in under ten minutes, without editing a file, a weight or a graph;
+- the starter set and a 20-clip set both meet 105c's limits on the course;
+- the third-person template and `stride` run it in Rust, C++ and graphs with identical reports;
+- 105g's budgets are met on the RTX 4070 machine.
+
+**Not in this phase:** paired animations between two characters (Unreal 5.8's interaction assets), which follow once single characters are solid; capturing motion from video or a phone; and facial animation, which Phase 20 owns.
+
+## Phase 106: Video playback. Milestone: "Picture House"
+The engine plays a video file: as a cutscene, on a screen in the world, or in the UI. Phase 94 writes WebM; this phase reads it. Every other major engine has a media player and Ackee has none.
+
+- [ ] **106a — Decoding.**
+  - **Formats:** WebM holding AV1 video with Opus or Vorbis sound. The same free formats 94 writes, under the same rule: no H.264, HEVC or AAC decoder is in the engine.
+  - **Decoders:** an open-source AV1 decoder under a permissive licence (`rav1d` or `dav1d`, both BSD-2-Clause; chosen and approved when the phase starts), and the Opus and Vorbis decoders the engine already has.
+  - Decoding runs on worker threads, a few frames ahead. Hardware decoding is not in this phase.
+  - A developer with a video in another format converts it once, with their own ffmpeg (94c): `ackee import` offers the command and never bundles ffmpeg.
+  - **Tests:**
+    - a file written by 94c decodes to its frames within the codec's tolerance, and its sound to the 94b audio;
+    - a damaged file is refused with the reason and never panics (fuzzed).
+
+- [ ] **106b — A video is a texture.**
+  - A `VideoPlayer` on an entity or in a UI layout decodes into a texture that anything can show:
+    - a UI image (82), full screen or in a panel;
+    - a material graph's **Video** node (74), so a screen in the world plays it and lights the room through its emissive;
+    - a sequence's video track (81) for cutscenes.
+  - Colour conversion happens in a shader. Sound goes to a bus on the mix desk (83), placed in the world when the screen is.
+  - Play, pause, seek, loop, speed, and "hold the last frame".
+  - **Tests:**
+    - the frame shown at a given time is the file's frame for that time;
+    - a world screen's sound comes from the screen's position.
+
+- [ ] **106c — In step, and deterministic.**
+  - In a game, the picture follows the sound's clock, so they never drift.
+  - In a fixed-rate render (94b), the frame loop drives both, so a cutscene with a video renders the same bytes twice.
+  - A video's position is game state: it is saved, replayed and replicated like a sequence's. Its pixels are not, and are held to a tolerance.
+  - Videos stream from the pack without being unpacked, within a memory budget.
+  - **Tests:**
+    - picture and sound stay within one frame of each other over ten minutes;
+    - a replay with a video reports the same positions in Rust and C++.
+
+- [ ] **106d — Tools.**
+  - The content browser shows a thumbnail and a preview with a scrub bar. MCP: `video.info` and `video.preview`.
+  - **ABI:** `video_play`, `video_pause`, `video_seek`, `video_state`, `video_set_loop`, in both SDKs and as graph nodes.
+  - A book page, and **ADR 0140**.
+
+**2D.** A video plays in 2D UI and on a sprite exactly as in 3D.
+
+**Mobile.** AV1 is decoded in software, which is heavy on a phone: the mobile presets cap video at 720p, and the cost is measured on the iPhone 14 in ms per frame.
+
+**Done when:**
+- a sequence written to WebM by Phase 94 plays back in a game as a cutscene, with sound in step;
+- a screen in the villa plays a video and lights the wall beside it;
+- 1080p at 60 fps decodes within 4 ms a frame on the RTX 4070 machine's CPU.
+
+## Phase 107: Photo mode and a benchmark. Milestone: "Show and Tell"
+Two things players expect from a finished game and every developer otherwise writes again: a photo mode, and a benchmark that says how the game runs on this machine.
+
+- [ ] **107a — Photo mode.**
+  - A game switches it on with one setting, and says what it allows.
+  - **The camera:** free or orbiting, kept within a set distance of the player and out of walls; field of view and roll.
+  - **The picture:** exposure, focus distance and aperture on Phase 19's physical camera, a grade (LUT), a vignette and grain.
+  - **The world:** paused (Phase 32), with the HUD hidden. A game may also allow the time of day and the weather to be changed, and characters to be hidden.
+  - **The shot:** saved as PNG at the screen's size or supersampled up to 8K by drawing tiles, with EXR for HDR.
+  - In a network game the world does not pause; the camera is local.
+  - **Tests:**
+    - the camera cannot leave its range or pass through a wall;
+    - an 8K tiled shot equals a single 8K render within a tolerance, with no seams;
+    - entering and leaving photo mode changes no game state (the parity report is identical).
+
+- [ ] **107b — A benchmark every game can ship.**
+  - A game names a replay or a sequence as its benchmark. The engine runs it with fixed seeds, so every run simulates the same thing.
+  - **What it reports,** always in ms and fps: the average, the 1% and 0.1% lows, a frame-time graph, the CPU and GPU share, video memory, and the settings and hardware it ran on.
+  - A results screen in the game, a JSON file, and `--benchmark` on the command line for unattended runs. It builds on `ackee perf` (85d).
+  - **First-run settings:** a ten-second test at first start picks the scalability preset that holds the game's target frame time on this machine. The player can always change it.
+  - **Tests:**
+    - two runs on one machine simulate identical worlds and report averages within 2%;
+    - first-run settings pick a lower preset on a throttled GPU.
+
+- [ ] **107c — Tools.** The editor's play toolbar gets a photo-mode button and a "run benchmark" entry. **ABI:** `photo_mode_set`, `photo_mode_state`, `benchmark_run`, `benchmark_result`. A book page, and **ADR 0141**.
+
+**2D.** Photo mode in a 2D game pans and zooms within the room's bounds, at whole-number zoom for pixel art. The benchmark is the same.
+
+**Mobile.** The benchmark runs on a phone and adds battery temperature and throttling to its report (100). Photo shots are capped at the device's texture limit.
+
+**Done when:** the villa has a photo mode and a benchmark with no code of its own beyond the settings, in Rust and in C++.
+
+## Phase 108: Steam Machine Verified. Milestone: "Living Room"
+An extension of Phase 90 (Linux and the Steam Deck). Valve set out its Verified programmes for the Steam Machine and the Steam Frame at GDC 2026: the Steam Machine's target is 1080p at 30 fps, and a game that is Deck Verified qualifies automatically. The exact checklist is read from Valve's partner documentation when the phase starts.
+
+- [ ] **108a — A checklist that runs itself.**
+  - `ackee doctor verified [deck|machine]` checks everything a program can check:
+    - the game runs from start to quit on a controller alone, with no mouse or keyboard prompt (UI focus navigation, Phases 59 and 82);
+    - every prompt has a glyph for the controller in use (Phase 60's Steam Input);
+    - text is no smaller than the programme's minimum at the device's resolution;
+    - the default settings need no launcher and no first-run choice;
+    - the resolutions the device uses are supported.
+  - What it cannot check is listed for a person to tick.
+  - **Tests:** a sample with a mouse-only menu, a missing glyph and small text fails on each, by name.
+
+- [ ] **108b — The living-room preset.** A scalability preset that holds 33.3 ms (30 fps) at 1080p, and one for 16.67 ms (60 fps), proven by 107b's benchmark. HDR and variable refresh on a television, and suspend and resume.
+
+- [ ] **108c — On the device.**
+  - **The Legion Go on SteamOS** is the test device: the native Linux build and Proton, controller-only play, glyphs, the on-screen keyboard, suspend and resume, and the handheld preset's frame times in ms and fps, named as this device's.
+  - Valve's label for SteamOS devices that are not the Deck is read from its documentation when the phase starts, and the game is checked against it.
+  - **Still needing their own hardware:** the Steam Deck's and the Steam Machine's figures. The Legion Go has a different screen and chip, so its numbers are not theirs.
+
+**2D.** The same checklist; 2D games meet the frame-time targets easily, so the work is controls, glyphs and text size.
+
+**Done when:** a starter template passes `ackee doctor verified` for both devices and holds its frame time on the Legion Go under SteamOS, native and through Proton. The Deck's and the Steam Machine's own figures are added when those devices are available.
+
+## Phase 109: Gaussian splats. Milestone: "Captured"
+A scanned place or object, captured as a cloud of soft coloured blobs, drawn in a game. The glTF extension for it reached release candidate in February 2026, and it is already drawn by Cesium for Unreal, PlayCanvas, Babylon.js and Wicked Engine.
+
+- [ ] **109a — Import.**
+  - Formats: glTF with `KHR_gaussian_splatting` (the ratified form, whatever it is when the phase starts), the original `.ply` layout, and `.spz` (MIT).
+  - The cook writes a compact binary: quantized positions, scales and colours, with levels of detail.
+  - Making the capture is not the engine's job. The developer uses their own tool.
+  - **Tests:** each format imports to the same splats within quantization; a cooked file round-trips.
+
+- [ ] **109b — Drawing.**
+  - **Full:** splats are sorted on the GPU each frame and drawn after the opaque scene, tested against its depth, so a character can stand in a scanned room.
+  - **Downlevel:** no compute shaders, so fewer splats, sorted on the CPU every few frames.
+  - Colour that changes with the view angle is kept on Full and dropped by the lower presets.
+  - Fog, exposure, tonemapping and the upscaler apply as to anything else.
+  - **Stated limits of the first version:** a splat is a capture of light as it was. It does not take the scene's lights or shadows, it casts a shadow only through a stand-in mesh, and it has no collision of its own.
+  - **Tests:**
+    - a splat scene matches a reference image within a tolerance on Full and on Downlevel;
+    - a mesh in front of and behind splats is hidden and shown correctly;
+    - a scene with no splats renders byte-identically to today.
+
+- [ ] **109c — Living with them.**
+  - Editor tools: crop to a box, delete stray blobs, set the detail budget.
+  - An imported stand-in mesh gives collision, shadow and navigation.
+  - Streaming with the level's cells (77), within a memory budget.
+  - MCP: `splat.info` and `splat.crop`. A book page, and **ADR 0142**.
+
+**2D.** Splats are 3D only.
+
+**Mobile.** The mobile presets cap the count and use the Downlevel path on GLES phones. Figures from the iPhone 14 and the iPad Pro.
+
+**Done when:** a scanned room of two million splats draws within 4 ms a frame on the RTX 4070 at 1080p (250 fps on its own), with a character walking through it.
+
+## Phase 110: Mods. Milestone: "Open House"
+Phase 44 made a mod a pack in a load order, and 69e planned Steam Workshop without building it. What is missing is everything around the pack: rules, a kit for modders, and a place in the game to find and manage mods.
+
+- [ ] **110a — What a mod is.**
+  - A `mod.toml`: id, version, the game versions it works with, what it depends on, and what it overrides.
+  - The game checks mods at start and reports conflicts by file and by mod.
+  - A save records the mods it was made with, and says what is missing when they are not there.
+  - A safe start with no mods is always available.
+  - **Network games:** the host's set of gameplay mods is part of the handshake. A client without them is told which, and cosmetic mods can be marked as needing no match.
+  - **Tests:** a missing dependency, a version mismatch and a conflict are each reported by name; a client with a different gameplay mod is refused with the list.
+
+- [ ] **110b — What a mod may do.**
+  - Data by default: assets, levels, and graphs, which run in the interpreter with no access to files or the network.
+  - Native code only where the game allows it, with a warning to the player.
+  - On iOS, data only, as the App Store requires (103d).
+  - **Tests:** a graph mod that asks for a refused capability is stopped with the reason.
+
+- [ ] **110c — A mod kit.**
+  - `ackee package --modkit` makes a download for modders: the editor in a mod mode, the game's schemas, and the assets the developer chose to share.
+  - The editor's mod mode creates and packs only what the game allows.
+  - Whether the editor may be passed on to modders this way is a term the Ackee Engine License must state (Phase 89).
+
+- [ ] **110d — Mods in the game.**
+  - A ready-made screen (a 82 layout a game can restyle): browse, subscribe, enable, order, and see conflicts.
+  - **Sources,** through the platform-services shim, never the core:
+    - a local folder, always;
+    - Steam Workshop, which builds 69e;
+    - mod.io, as an extension, after its SDK's terms are read.
+  - **ABI:** `mods_list`, `mod_enable`, `mods_apply`, `mod_state`. A book part, "Making your game moddable", and **ADR 0143**.
+
+**2D and mobile.** The same for 2D. On phones mods are data only, and on iOS they come only from sources Apple's rules allow.
+
+**Done when:** a mod made with the kit, changing a level and a weapon of a starter game, is installed from the in-game screen, survives a save and load, and is refused cleanly by a server that does not have it.
+
+## Phase 111: A lighter global illumination. Milestone: "Afterglow" *(measured first)*
+Phase 13's dynamic global illumination is a Full-tier feature sized for a desktop GPU. Handhelds and phones that run the Full tier need a cheaper setting, as Unreal 5.8's "Lumen Lite" gives the Switch 2. Downlevel has baked lighting only.
+
+- [ ] **111a — Measure.** The cost of today's lighting, pass by pass, on the RTX 4070 at handheld resolutions, on the Legion Go under SteamOS (a real handheld with an AMD GPU), and on the iPad Pro once it runs (103), in ms and fps. The phase's targets are set from these numbers.
+
+- [ ] **111b — A `lite` setting on Full.**
+  - `gi_quality = off | lite | full`, with `lite` chosen by the handheld and mobile presets.
+  - Where it saves: one probe cascade, fewer rays and fewer probes updated a frame, a coarser voxel clipmap, and the probes' light reused for reflections on rough surfaces and for fog.
+  - **Tests:**
+    - `lite` stays within a stated error of `full` on the gallery and the villa (energy and an SSIM floor);
+    - no light leaks through a closed door in the test room;
+    - `full` renders byte-identically to today.
+
+- [ ] **111c — Downlevel that follows the clock.** Baked probes for several times of day, blended as the sun moves, so a Downlevel game's indirect light changes through the day without tracing anything.
+  - **Tests:** at each baked time the blend equals that bake; between them it changes smoothly.
+
+- [ ] **111d — Tools.** The scalability presets and the editor's view modes gain the setting. `docs/perf.md` rows, a book page, and **ADR 0144**.
+
+**2D.** Phase 98's 2D light has its own cheaper preset; this phase's setting chooses it too.
+
+**Done when:** the villa with `lite` lighting holds 33.3 ms (30 fps) at 1280×800 within the budget 111a sets, and looks right beside `full` in the comparison images.
+
+## Phase 112: Virtual reality through OpenXR. Milestone: "Presence"
+The roadmap has no VR at all. OpenXR is the open standard every current headset speaks, and Valve's Steam Frame takes custom engines through it.
+
+- [ ] **112a — A session.**
+  - The OpenXR loader is found at run time and never required: a game without a headset starts as it always did.
+  - Vulkan first, since it is the default backend, then Direct3D 12. The device is created the way OpenXR asks, through the engine's own wgpu-hal changes (never upstream).
+  - **A fake runtime for tests,** as Reflex has: scripted head and hand poses and a recorded swapchain, so CI needs no headset.
+  - **Tests:** a session starts, runs and ends on the fake runtime; with no runtime installed the game starts flat and says why.
+
+- [ ] **112b — Two eyes.**
+  - Both eyes are drawn into the runtime's own images, with one culling pass for the pair.
+  - The headset sets the pace: the frame loop waits where the runtime says, in place of the engine's own pacing.
+  - Depth is handed to the runtime so it can correct for late head movement.
+  - **Foveation:** fixed where the GPU has variable-rate shading, and following the eye where the headset tracks it.
+  - **Every feature states its VR behaviour.** Frame generation and motion blur are off. Upscaling runs per eye. Screen-space effects must agree between the eyes.
+  - **Budgets:** both eyes within 11.1 ms (90 fps), 13.9 ms (72 fps) or 8.33 ms (120 fps), by the headset.
+  - **Tests:** the two eyes' images of a fixed scene match references; a frame over budget is reported, not hidden.
+
+- [ ] **112c — Hands.**
+  - OpenXR's actions map onto Phase 60's actions and bindings, so a game's input code does not fork.
+  - Controller poses, hand tracking where the headset has it, and haptics.
+  - Profiles for the common controllers, the Steam Frame's among them.
+  - **Tests:** scripted poses and button presses reach gameplay as the same actions in Rust and C++.
+
+- [ ] **112d — Being there.**
+  - An XR rig: standing or seated, height, and recentring.
+  - Moving: teleport and smooth movement, snap turning, and a comfort vignette, as settings a game exposes.
+  - Grabbing and pointing helpers, and UI on a panel in the world with a pointer (82's world canvas).
+  - Head-related audio (HRTF) is on by default in a headset.
+  - Head and hand poses are input, so they are recorded in replays.
+  - **Tests:** a replay of a VR session reproduces the same world in both languages.
+
+- [ ] **112e — Tools.** **Play in VR** from the editor, with a mirror window. A `starter_vr` template in Rust, C++ and graphs. **ABI:** `xr_state`, `xr_pose`, `xr_recenter`, `xr_haptic`, `xr_set_comfort`. A book part, and **ADR 0145**.
+
+- [ ] **112f — Running on the headset itself.**
+  - **The Quest 3** as a standalone device: an Android build (Phase 99) with the OpenXR loader for Android, the mobile presets, and the Downlevel or Full tier as its GPU allows.
+  - Its budget is harder than a PC's: both eyes at about 2064 × 2208 each within 13.9 ms (72 fps) or 11.1 ms (90 fps) on a phone-class chip. Fixed foveation and a lower render scale are how it is met, and the figures are published in ms and fps.
+  - **Passthrough** (the Quest 3's colour cameras, for mixed reality) as a stretch item: the game draws over the room instead of over a sky.
+  - The Steam Frame (an ARM device running SteamOS) later, when there is one.
+
+**2D.** A 2D game in a headset is a screen in front of the player. That mode comes free with the session.
+
+**Hardware.** The owner's Quest 3 is the headset (2026-11-11). PC VR runs through a link from the RTX 4070 machine, on the headset's own PC runtime or SteamVR, and is what 112a to 112e are verified on. The fake runtime stays for CI. The Quest 3 has no eye tracking, so foveation that follows the eye is built to the standard and left untested.
+
+**Done when:** the VR starter template runs on the Quest 3 as a PC headset within its frame budget, its replay is identical in Rust and C++, and (112f) the same template runs on the Quest 3 by itself within the standalone budget.
+
+## Phase 113: Caves and overhangs. Milestone: "Underground"
 Ackee's terrain is a heightfield: one height for each point on the map. It cannot hold a cave, an arch or an overhang, and Phase 51 left that as "its own decision". Unreal 5.8's headline experimental feature is a mesh terrain for exactly this.
 
 **The decision** (the phase's design record settles the details): keep the heightfield for open ground, where it is fast and every existing tool works, and add **volumes** where the ground is a true 3D shape.
 
-**Where it sits.** It needs Phase 12's terrain and Phase 51's layers and graphs, both done, and none of the drafted Phases 93–112. 113c's items lean on phases that are built: navigation (27), water (52), long views (77) and splines (78b).
+**Where it sits.** It needs Phase 12's terrain and Phase 51's layers and graphs, both done, and none of Phases 93–112. 113c's items lean on phases that are built: navigation (27), water (52), long views (77) and splines (78b).
 
 **How it works, step by step:**
 1. **A volume is a box placed on the terrain.** The level designer drags one out where a cave, an arch or a cliff with an overhang should be. Outside every box the terrain is exactly what it is today.
@@ -4026,15 +5420,141 @@ Ackee's terrain is a heightfield: one height for each point on the map. It canno
     - a body resting on ground that is dug away falls on the same tick in Rust and C++;
     - a thousand digs in a row stay within the tick's budget.
 
-- [ ] **113e — Tools.** MCP `terrain.volume` tools, a cave sample in the terrain assets with a parity row, a book page, and the design record (an ADR, numbered when written).
+- [ ] **113e — Tools.** MCP `terrain.volume` tools, a cave sample in the terrain assets with a parity row, a book page, and **ADR 0146**.
 
 **2D.** Not applicable: 2D worlds are tilemaps (Phase 58), which already hold caves.
 
-**Downlevel.** The same meshes at coarser detail, within a chunk budget. Mobile targets take the same path once they are planned.
+**Mobile and Downlevel.** The same meshes at coarser detail, within a chunk budget.
 
 **Done when:** the island sample has a sea cave a character can walk into, light fades inside it, an agent paths through it, and the sample's frame time on the RTX 4070 rises by no more than 0.5 ms (so a 60 fps frame of 16.7 ms stays above 58 fps).
 
 **Not in this phase:** a world made entirely of diggable voxels (a game could cover its whole map in volumes, but the engine is tuned for the common case, a heightfield with caves in it); replacing the heightfield with a mesh terrain; and fluid that flows through dug tunnels (52's water bodies are placed, not simulated).
+
+## Phase 114: Editing a level together. Milestone: "Same Room"
+Several people in one level at once, each seeing the others' changes as they happen. Unreal has it built in, and three community plugins brought it to Godot in 2026. Ackee has file locks (84) and a planned merge tool (93c), which keep people from colliding but do not let them work side by side.
+
+**It depends on Phase 93,** whose stable ids for every object in a file are what let an edit be sent as "this field of this object" rather than as a file.
+
+- [ ] **114a — A session.**
+  - One editor hosts, or a headless `ackee edit --serve` does. Others join by address or by an invitation code, over the local network or through Phase 44's relay.
+  - The connection is encrypted and needs the session's key.
+  - A late joiner receives the level as it stands and then the changes after it.
+  - **Tests:** a joiner's level equals the host's, to the byte when saved.
+
+- [ ] **114b — Edits, not files.**
+  - Every edit is already an undo step in the editor's history. A step is what is sent.
+  - **When two people touch the same thing:** an object being dragged or typed into is held by that person and shown as held; otherwise the later change to a field wins, the same way for everyone.
+  - Undo is each person's own, and never undoes someone else's work.
+  - **Covered in the first version:** entities, components, transforms, terrain and foliage strokes, tilemap painting. Other assets (materials, graphs) are opened by one person at a time, and the others see who has them.
+  - **Tests:**
+    - two editors given the same edits in different orders end with identical levels (fuzzed);
+    - conflicting edits to one field resolve the same way on every machine;
+    - one person's undo leaves the other's edits in place.
+
+- [ ] **114c — Seeing each other.** Each person's camera, selection and name, in their colour, in the viewport and the outliner. A ping ("look here") and short notes pinned in the level.
+
+- [ ] **114d — Saving and source control.**
+  - The session's host saves; everyone else's files follow, so a session never produces two versions of a level.
+  - Check-in goes through the Source Control tab (84), with every participant credited in the message.
+  - Away from a session, the merge tool (93c) remains the way to combine work.
+
+- [ ] **114e — Playing together, and the assistant.**
+  - **Play in editor** for everyone in the session at once, as a network game (Phase 9).
+  - An assistant connected through MCP is a participant like any other: its edits arrive as steps, under its own name, and can be undone.
+  - A book page, and **ADR 0147**. No ABI: this is an editor feature.
+
+**2D.** Tilemap, sprite and 2D level edits are synchronised like any other.
+
+**Done when:** three editors on three machines build one level for an hour, the saved level is identical on all three, and nobody's undo touched another's work.
+
+## Phase 115: MaterialX and OpenPBR. Milestone: "Common Surface"
+MaterialX is the open format for describing a material, and OpenPBR is the open definition of what a physically based surface is. Both are Academy Software Foundation projects, and tools are converging on them. With them a material made in Blender or elsewhere arrives in Ackee looking the same, and goes back out.
+
+- [ ] **115a — OpenPBR as a surface.**
+  - Phase 74's surface interface gains whatever OpenPBR's layers need that it lacks: fuzz, thin film, and the way a coat darkens what is under it.
+  - An **OpenPBR** template in the material graph editor, with the standard's own parameter names.
+  - **Tests:**
+    - the standard's reference materials match its reference images within a tolerance, with every approximation written down;
+    - every existing material renders byte-identically.
+
+- [ ] **115b — Importing MaterialX.**
+  - `.mtlx` files, alone or referenced from another file, become material graphs (74).
+  - Shading models read: OpenPBR Surface, Standard Surface and glTF PBR.
+  - Pattern nodes with an Ackee equivalent are translated. The rest are baked to textures at import, and the import report says which.
+  - The MaterialX library (Apache-2.0, C++) is used by the import tool only, as Phase 24 allows; the cook and the runtime stay as they are.
+  - **Tests:** the MaterialX test suite's materials import, and each either matches its reference or is listed with the reason.
+
+- [ ] **115c — Exporting.** A material graph is written out as `.mtlx` for the part of it MaterialX can express, so it can go back to Blender. **Tests:** export then import gives the same material.
+
+- [ ] **115d — Tiers, and what comes next.**
+  - Downlevel and the mobile presets drop layers in a stated order, in a table in the book.
+  - USD import stays on the stretch list, and is designed so that it can reuse this phase's material import.
+  - A book page, and **ADR 0148**.
+
+**2D.** Not applicable: sprite materials are Phase 98's.
+
+**Done when:** a set of OpenPBR materials authored in Blender imports with no hand edits, and the gallery sample shows them beside their references.
+
+## Phase 116: DLSS 4.5. Milestone: "Upscaled Again"
+An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruction and Frame Generation through its own shim on NVIDIA's NGX. DLSS 4.5 (2026) adds a second-generation transformer model for Super Resolution, an updated Ray Reconstruction, Multi Frame Generation up to 6×, and Dynamic Multi Frame Generation, which changes how many frames it generates to hold a target rate.
+
+**The rules stay Phase 22's.** NVIDIA's libraries are optional, loaded at run time and never required; FSR is what every GPU gets; nothing of NVIDIA's enters the repository. Phase 49 (DLSS carried by every game) is still blocked on licensing, and this phase does not change that. The newer SDK is downloaded only with the owner's approval.
+
+- [ ] **116a — The new models.**
+  - The shim is built against the DLSS 4.5 SDK.
+  - A `dlss_model` setting (`auto` and the named models). `auto` follows NVIDIA's guidance by GPU generation and quality mode, because the newer model costs more on older cards and the engine supports RTX 2000 to 5000.
+  - Ray Reconstruction 4.5, on every RTX card.
+  - **Tests:**
+    - each model is asked for and reported back by name;
+    - the tolerance tests DLSS already has pass on each;
+    - a driver without the new model falls back to the older one and says so.
+  - **Figures:** each model's cost on the RTX 4070 at 1440p and 4K, in ms and fps.
+
+- [ ] **116b — Multi Frame Generation.**
+  - `frame_generation = off | 2x | 3x | 4x | 5x | 6x | dynamic`, with a read-only `frame_generation_max` saying what this machine can do.
+  - **Fixed modes, 2× to 6×, need no Streamline.** NGX takes the number of frames to generate and reports the most the card can do (`DLSSG.MultiFrameCount` and `DLSSG.MultiFrameCountMax`, in the SDK headers already on the build machine). The shim passes them through, and the engine presents each generated frame as it presents one today.
+  - **A cap that follows the display.** NVIDIA's guide warns that high multipliers with VSync on a slow display queue frames up and add latency (on a 60 Hz display, anything above 4×). The engine lowers the multiplier to the guide's limit for the display and says so.
+  - **Dynamic mode, built by the engine.** Ackee already decides when each generated frame is shown, so it can also decide how many to ask for: a controller picks the multiplier each frame to hold a target rate, by default the display's. This works on Vulkan and on Direct3D 12. It is the engine's own controller on NVIDIA's frame generation, and the options screen does not call it by NVIDIA's name for theirs.
+  - The UI is already a separate layer over each generated frame.
+  - The performance overlay shows rendered and displayed frame times separately, each in ms and fps.
+  - **Built without a card to test on** (the owner, 2026-11-11: add it now, test later). Multi-frame modes need an RTX 50 card and the RTX 4070 here does 2× only. So 3× to 6× and the controller are built against the SDK, their tests skip where the card cannot run them, and the book says they are unverified on hardware until someone has run them. This does not hold the phase open.
+  - **Tests:**
+    - a mode the machine cannot do reports the highest it can;
+    - the controller, fed scripted frame times, picks the multipliers a reference picks;
+    - the cap for each display rate matches the guide's table;
+    - generated frames never carry stale UI.
+
+- **What Streamline would change, and when to take it** (a note, not a milestone).
+  Streamline is NVIDIA's own way of integrating these features, and its Dynamic Multi Frame Generation exists only there. Read from the Streamline 2.14 guide on the build machine, adopting it would change the engine in these places:
+  - **Start-up.** `sl.interposer.dll` is loaded and its signature checked before any graphics device exists, and the features wanted are named then. It cannot be added to a running game, so switching it on or off is a restart.
+  - **Device and swapchain creation.** Streamline sits between the engine and the graphics API. On Direct3D 12 the device and swapchain are created through it; on Vulkan the instance and device are created with what it asks for, and acquiring and presenting images go through its hooks with a semaphore handshake it defines. All of that is in wgpu-hal, so it means more of the engine's own changes to the vendored copy.
+  - **Presenting and pacing.** Streamline owns a proxy swapchain, presents the generated frames itself and paces them. The engine's own presenter for generated frames and its frame pacer step aside in that mode, so there would be two ways of presenting to keep working. The swapchain is recreated whenever frame generation is switched.
+  - **Reflex.** Streamline expects Reflex through its own plugin and markers. The direct path of ADR 0126 could not run beside it, so `low_latency` would gain a third backend and choose one.
+  - **Every frame.** Camera matrices, jitter and a frame token are handed over, and the depth, motion-vector, HUD-less colour and UI buffers are tagged with their states, which wgpu-hal would have to expose.
+  - **UI.** Streamline composites the UI onto generated frames itself, from a separate UI buffer. Today the engine does that.
+  - **Rules it sets for a game.** Frame generation off in menus, while paused and while loading; motion blur halved while it is on. The engine would enforce these.
+  - **Files.** Five or so more NVIDIA-signed libraries carried by `ackee package`, production builds only, with their notices.
+  - **The backend.** Its dynamic mode is Direct3D 12 only (and needs driver 595.41 or newer). Ackee's default Windows backend is Vulkan, so a player would have to be on Direct3D 12 to get it.
+  - **Tools.** An interposer in the process touches captures, overlays, the Direct3D 12 debug layer and the crash breadcrumbs. It would be loaded only when a game asks for it, never in tests or headless runs, so parity is unaffected.
+
+  **What it would give:** NVIDIA's own pacing and VSync handling for generated frames, their dynamic mode, new features as plugins the day they ship, and the integration NVIDIA's own review expects.
+
+  **The decision recorded here:** this phase does not adopt Streamline. Fixed multi-frame generation and the engine's own dynamic controller cover the request on both backends without it. Streamline is taken up only if one of three things happens: NVIDIA makes it a condition of using its marks (Phase 49), a feature a game needs exists nowhere else, or measurements on an RTX 50 card show its pacing is clearly better than the engine's. ADR 0149 records this and the list above.
+
+- [ ] **116c — A frame start that suits frame generation.**
+  - Found on 2026-11-10: Reflex gives no measurable latency gain with frame generation, because the engine does not delay the start of a frame until the last useful moment.
+  - This milestone builds that just-in-time frame start.
+  - **Tests:** with 2× frame generation on the villa, measured latency with Reflex on is lower than with it off, in ms.
+
+- [ ] **116d — Names and notes.** The options screen's labels follow NVIDIA's naming rules, whose marks need NVIDIA's approval before a game ships them. The book's upscaling chapter and `docs/perf.md` are updated, and **ADR 0149** records the model choice and the Streamline decision.
+
+**Not in this phase:** DLSS 5, shown to developers at SIGGRAPH 2026 with no SDK in hand; and FSR 4, which still waits for an AMD card to verify it on.
+
+**2D.** Temporal upscaling and frame generation stay off by default in 2D games, where they smear pixel art.
+
+**Mobile.** Not applicable.
+
+**Done when:** the villa runs each new model with its cost recorded, 2× frame generation shows a latency gain with Reflex, and the multi-frame modes and the controller are built with their tests passing or skipping as the card allows.
 
 ## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
@@ -4193,7 +5713,29 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 83 | The Mix Desk ([ADR 0108](adr/0108-the-mix-desk.md)) | The audio debugger made from the record; Vorbis encoded at cook in pure Rust with EBU R128 loudness; a generated spherical-head HRTF and FFT rooms, deterministic in any buffer size; middleware through a run-time shim, outside the report; control buses as functions of the tick. |
 | 89 | The Ackee Engine License | Free below US$1,000,000 lifetime gross revenue from Ackee products, 0.5% above it; flow-down terms for redistributed third-party code. |
 | 92 | WESL shaders ([ADR 0124](adr/0124-wesl-shader-modules.md)) | WESL as the shader language through the `wesl` crate, compiled to WGSL at run time with the renderer's defines as features, so nothing after the compiler changes; the engine's shaders moved with byte-identical frames; stable, versioned `ackee::post` and `ackee::surface` packages for game post effects and hand-written surface functions; naga_oil and Slang rejected. |
-| 113 | Volume terrain | The heightfield kept for open ground, with boxes of signed-distance chunks where the ground is a true 3D shape; the volume's footprint is a hole in the tile and its mesh is pinned to the heightfield's vertices at every level of detail; meshing is deterministic; a run-time dig is a saved and replicated operation, not a mesh; replacing the heightfield with a mesh terrain rejected. |
+| 93 | Ackee asset files (ADR 0127, planned) | `.ackasset`/`.acklevel`: header, ids, per-subsystem versions, deterministic text, split levels, bulk side-cars, cooked `ACKASSET`. |
+| 94 | Recording (ADR 0128, planned) | Recording taps, fixed-rate offline audio, formats, the microphone recorder; WebM (AV1 + Opus) as the built-in video, the developer's own ffmpeg by choice, free formats only. |
+| 95 | The 2D editor (ADR 0129, planned) | The 2D mode, sorting model, pixel art sampling, compound 2D bodies. |
+| 96 | Sprites and 2D animation (ADR 0130, planned) | Sprite editor, importers, 2D clips on the animation graph, the skinning editor; Spine excluded. |
+| 97 | 2D worlds and cameras (ADR 0131, planned) | Rule tiles, data layers, LDtk/Tiled import, the 2D camera and pixel-perfect mode. |
+| 98 | 2D rendering, effects and light (ADR 0132, planned) | Sprite materials, effect layers, the 2D distance field, 2D particles, radiance-cascade GI. |
+| 99 | Android builds (ADR 0133, planned) | Android: one static library, GameActivity, Gradle, signing, lifecycle. |
+| 100 | Mobile rendering and the cook (ADR 0134, planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
+| 101 | Touch and the phone as a platform (ADR 0135, planned) | Touch, on-screen controls, safe areas, sensors, permissions. |
+| 102 | The dev loop on a phone (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
+| 103 | iOS and iPadOS (ADR 0137, planned) | iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
+| 104 | Store readiness (ADR 0138, planned) | Store shims, app assets, mobile parity and budgets. |
+| 105 | Motion from intent (ADR 0139, planned) | Intent prediction on the controller's model, self-preparing motion sets and coverage, adaptation for small sets, the Locomotion node, the open schema. |
+| 106 | Video playback (ADR 0140, planned) | Video: free formats only, a video as a texture, the sound clock, position as game state. |
+| 107 | Photo mode and a benchmark (ADR 0141, planned) | Photo mode's rules, the benchmark's report, first-run settings. |
+| 109 | Gaussian splats (ADR 0142, planned) | Gaussian splats: formats, the cooked form, sorting, the stated limits. |
+| 110 | Mods (ADR 0143, planned) | Mods: the manifest, what a mod may do, the mod kit, sources through the shim. |
+| 111 | A lighter global illumination (ADR 0144, planned) | The lite lighting setting and time-of-day baked probes on Downlevel. |
+| 112 | Virtual reality through OpenXR (ADR 0145, planned) | OpenXR: the session, stereo, pacing by the runtime, input mapping, the fake runtime. |
+| 113 | Volume terrain (ADR 0146, planned) | The heightfield kept for open ground, with boxes of signed-distance chunks where the ground is a true 3D shape; the volume's footprint is a hole in the tile and its mesh is pinned to the heightfield's vertices at every level of detail; meshing is deterministic; a run-time dig is a saved and replicated operation, not a mesh; replacing the heightfield with a mesh terrain rejected. |
+| 114 | Editing a level together (ADR 0147, planned) | Editing together: sessions, edits as steps, conflict rules, saving. |
+| 115 | MaterialX and OpenPBR (ADR 0148, planned) | OpenPBR as a surface, MaterialX import and export, what is baked. |
+| 116 | DLSS 4.5 (ADR 0149, planned) | DLSS 4.5: the model choice, multi-frame generation, the Streamline decision, the frame start. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
 ## Before a public release: what the engine redistributes
@@ -4337,4 +5879,4 @@ A lawyer should read this section before the first public release. None of it is
 it is a list of clauses that were read in the licence files and the obligations they create.
 
 ## Future and stretch
-Mobile targets, exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, full-body motion capture, USD and USDZ import, and signing in to marketplaces (Sketchfab, Fab) to import what a developer has bought there. Water surfaces and crowd simulation, once listed here, became Phases 52 and 67.
+Exporting graphs to native code, a restricted C++→Rust conversion tool for porting math and utility code, an MCP transport over streamable HTTP for assistants on other machines, full-body motion capture, USD and USDZ import, and signing in to marketplaces (Sketchfab, Fab) to import what a developer has bought there. Water surfaces and crowd simulation, once listed here, became Phases 52 and 67, and mobile targets became Phases 99–104.

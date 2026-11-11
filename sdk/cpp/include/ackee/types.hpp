@@ -48,6 +48,8 @@ enum class Key : std::uint32_t {
     AltLeft = ACKEE_KEY_ALT_LEFT, AltRight = ACKEE_KEY_ALT_RIGHT,
     Backquote = ACKEE_KEY_BACKQUOTE, Minus = ACKEE_KEY_MINUS, Equal = ACKEE_KEY_EQUAL,
     Period = ACKEE_KEY_PERIOD, F1 = ACKEE_KEY_F1,
+    // ABI 1.51: never down on an older host.
+    Home = ACKEE_KEY_HOME, End = ACKEE_KEY_END, Delete = ACKEE_KEY_DELETE,
 };
 
 enum class MouseButton : std::uint32_t {

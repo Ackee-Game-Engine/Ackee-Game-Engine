@@ -1,0 +1,5 @@
+// What a dodge costs: 30 stamina at once.
+(
+    duration: Instant,
+    modifiers: [(attribute: "stamina", value: -30.0)],
+)

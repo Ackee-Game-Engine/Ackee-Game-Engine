@@ -16,6 +16,9 @@
 //!                                      (the window only, and not while replaying)
 //!              [--pipelined-rendering | --no-pipelined-rendering]
 //!                                      (the window only: draw on a render thread; on by default)
+//!              [--low-latency off|on|boost]
+//!                                      (the window only: NVIDIA Reflex where the GPU has it)
+//!              [--render-pipeline forward|deferred]   (`[render] pipeline`, ADR 0069)
 //!              [--threads N]           (engine worker threads; 1 runs single-threaded)
 //!              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
 //!              [--pack game.ackpak]    (scene and input are names inside the pack)
@@ -24,6 +27,11 @@
 //!              [--physics-debug]       (draw collider shapes and joints; F3 toggles)
 //!              [--connect host:port]   (join a server started with ackee_server or --listen)
 //!              [--listen addr:port]    (host the game: a listen server with a local player)
+//!              [--token TOKEN]         (with --connect: the connect token a backend or the
+//!                                       host gave; otherwise Steam's auth ticket, if any)
+//!              [--token-key FILE]...   (with --listen: also take tokens signed with this key)
+//!              [--audience N]          (with --listen: the server's name in tokens, in hex)
+//!              [--insecure]            (with --listen: let anyone join, for a LAN; logged)
 //!              [--locale TAG | -language STEAM_NAME]   (the string tables' locale; Steam
 //!                                       passes `-language <name>` when the player chose one)
 //!
@@ -65,9 +73,12 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
-                     [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
-                     [--connect host:port | --listen addr:port]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
+                     [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
+                     [--capture dir [--capture-samples N] [--capture-exr half|float] [--capture-passes depth,normals,motion,id]
+                      [--capture-burn-in TITLE] [--capture-fps FPS] [--capture-from FRAME]]   (ackee render)
+                     [--record-take take.sequence.ron [--take-targets A,B/C]]   (the take recorder)
+                     [--connect host:port [--token TOKEN] | --listen addr:port [--token-key FILE]... [--audience HEX] [--insecure]]
        ackee_player [--game game.toml] [options]   (packaged game; default: game.toml next to the player)";
 
 #[derive(Debug, Default)]
@@ -78,6 +89,8 @@ struct Args {
     packaged: bool,
     /// `--crash-dsn`: where crash reports are sent, with the player's consent (Phase 29c).
     crash_dsn: Option<String>,
+    /// `--build-id`, or `game.toml`'s `build_id`: stamped into crash reports (Phase 69d).
+    build_id: Option<String>,
     /// `--telemetry-endpoint`: where opt-in telemetry is sent (Phase 29d).
     telemetry_endpoint: Option<String>,
     /// `--game-asks-consent`: the game asks for consent in its own screens, so the engine's
@@ -89,6 +102,8 @@ struct Args {
     stream_over_kb: Option<u32>,
     /// `[audio]`'s buses, ducking, snapshots and master dynamics (Phase 40a).
     audio_mix: ackee_project::AudioSection,
+    /// `[texture_groups]`: material textures' sizes and priorities per preset (Phase 75c).
+    texture_groups: ackee_project::texture_groups::TextureGroupsSection,
     /// `--crash-test panic|native|stack-overflow`: crash on purpose once the crash reporter is
     /// set up, to check that a game's reports arrive.
     crash_test: Option<String>,
@@ -102,6 +117,20 @@ struct Args {
     capture: Option<PathBuf>,
     /// Sub-frames accumulated into each captured frame.
     capture_samples: Option<u32>,
+    /// The movie render (Phase 81c): EXR frames beside the PNGs, at this precision.
+    capture_exr: Option<ackee_engine::movie::ExrPrecision>,
+    /// The passes read beside each captured frame.
+    capture_passes: ackee_engine::render::CapturePassSet,
+    /// Burn-ins on the captured PNGs, under this title.
+    capture_burn_in: Option<String>,
+    /// Frames a second a capture steps by (default 60).
+    capture_fps: Option<f32>,
+    /// The first captured frame written (a shot's start); earlier ones are drawn, not kept.
+    capture_from: u64,
+    /// The take recorder (Phase 81d): the sequence file the run is recorded into.
+    record_take: Option<PathBuf>,
+    /// The entities it records, by path; every named top-level entity without it.
+    take_targets: Option<Vec<String>>,
     hot_reload: bool,
     scene: Option<PathBuf>,
     input: Option<PathBuf>,
@@ -137,6 +166,12 @@ struct Args {
     /// `--pipelined-rendering` or `--no-pipelined-rendering`; otherwise `game.toml`'s `[window]
     /// pipelined_rendering`, and on without one (Phase 23).
     pipelined_rendering: Option<bool>,
+    /// `--low-latency`; otherwise `game.toml`'s `[window] low_latency`, and off without one.
+    /// The game can change it with `low_latency` by name.
+    low_latency: Option<ackee_engine::platform::LowLatency>,
+    /// `--render-pipeline`; otherwise `game.toml`'s `[render] pipeline`, and forward without
+    /// one (ADR 0069).
+    render_pipeline: Option<String>,
     /// `--backend`; otherwise `game.toml`'s `[window] backend`, and `auto` without one. A
     /// player's choice saved from the game's options overrides either (Phase 28c).
     backend: Option<ackee_engine::render::backend::BackendChoice>,
@@ -177,6 +212,14 @@ struct Args {
     connect: Option<String>,
     /// Host a listen server here.
     listen: Option<std::net::SocketAddr>,
+    /// `--token`: the connect token to join with (Phase 69c).
+    token: Option<String>,
+    /// `--token-key`: backends' keys whose tokens a listen server takes.
+    token_keys: Vec<PathBuf>,
+    /// `--audience`: what a listen server is called in tokens.
+    audience: Option<u64>,
+    /// `--insecure`: a listen server that lets anyone in.
+    insecure: bool,
     /// The project's `[ui]` (from `--project`, or `game.toml`'s): its fallback fonts.
     ui: Option<ackee_project::UiSection>,
     /// The project's `[debug]` (from `--project`, or `game.toml`'s): gameplay's debug lines and
@@ -186,6 +229,23 @@ struct Args {
     /// the player. `--project` can't change it, so its `profile_stream` switch is the only one
     /// a shipped build obeys (Phase 47d).
     shipped_debug: Option<ackee_project::DebugSection>,
+    /// `--cvar name=value`, in order (Phase 85b).
+    cvars: Vec<String>,
+    /// `--cvar-profile`: the `[cvars]` profile to apply.
+    cvar_profile: Option<String>,
+    /// The project's `[cvars]` (from `--project`, or `game.toml`'s).
+    cvars_section: Option<ackee_project::CvarsSection>,
+    /// `--trace`: record a trace for the whole run and save it here (Phase 85a).
+    trace: Option<PathBuf>,
+    /// `--perf-report`: a performance run's report (Phase 85d), with `--screenshot`.
+    perf_report: Option<PathBuf>,
+    /// `--console-replay`: console lines to run on their frames (Phase 85c).
+    console_replay: Option<PathBuf>,
+    /// `--console-record`: where the console's lines are written at the end.
+    console_record: Option<PathBuf>,
+    /// `--anim-trace`: the animation debugger's record of the run, written at the end (Phase
+    /// 80e), for the editor's Animation panel to scrub.
+    anim_trace: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -224,6 +284,45 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| format!("--capture-samples wants a number, not `{value}`"))?,
                 );
             }
+            "--capture-exr" => {
+                let value = value("--capture-exr")?;
+                args.capture_exr = Some(
+                    ackee_engine::movie::ExrPrecision::named(&value)
+                        .ok_or_else(|| format!("--capture-exr is half or float, not `{value}`"))?,
+                );
+            }
+            "--capture-passes" => {
+                args.capture_passes =
+                    ackee_engine::movie::parse_passes(&value("--capture-passes")?)?;
+            }
+            "--capture-burn-in" => args.capture_burn_in = Some(value("--capture-burn-in")?),
+            "--capture-fps" => {
+                let value = value("--capture-fps")?;
+                args.capture_fps = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|fps: &f32| fps.is_finite() && *fps > 0.0)
+                        .ok_or_else(|| format!("--capture-fps wants a rate, not `{value}`"))?,
+                );
+            }
+            "--capture-from" => {
+                let value = value("--capture-from")?;
+                args.capture_from = value
+                    .parse()
+                    .map_err(|_| format!("--capture-from wants a frame, not `{value}`"))?;
+            }
+            "--record-take" => args.record_take = Some(value("--record-take")?.into()),
+            "--take-targets" => {
+                args.take_targets = Some(
+                    value("--take-targets")?
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                );
+            }
             "--no-hot-reload" => args.hot_reload = false,
             "--scene" => args.scene = Some(value("--scene")?.into()),
             "--input" => args.input = Some(value("--input")?.into()),
@@ -235,6 +334,7 @@ fn parse_args() -> Result<Args, String> {
             "--simulate" => args.simulate = true,
             "--crash-test" => args.crash_test = Some(value("--crash-test")?),
             "--crash-dsn" => args.crash_dsn = Some(value("--crash-dsn")?),
+            "--build-id" => args.build_id = Some(value("--build-id")?),
             "--game-asks-consent" => args.game_asks_consent = true,
             "--telemetry-endpoint" => {
                 args.telemetry_endpoint = Some(value("--telemetry-endpoint")?);
@@ -286,6 +386,23 @@ fn parse_args() -> Result<Args, String> {
             "--no-dynamic-resolution" => args.dynamic_resolution = Some(None),
             "--pipelined-rendering" => args.pipelined_rendering = Some(true),
             "--no-pipelined-rendering" => args.pipelined_rendering = Some(false),
+            "--low-latency" => {
+                let text = value("--low-latency")?;
+                args.low_latency = Some(
+                    ackee_engine::platform::LowLatency::parse(&text).ok_or_else(|| {
+                        format!("--low-latency expects off, on or boost, got `{text}`")
+                    })?,
+                );
+            }
+            "--render-pipeline" => {
+                let name = value("--render-pipeline")?;
+                if ackee_engine::render::RenderPipeline::named(&name).is_none() {
+                    return Err(format!(
+                        "--render-pipeline is `forward` or `deferred`, not `{name}`"
+                    ));
+                }
+                args.render_pipeline = Some(name);
+            }
             "--backend" => {
                 let text = value("--backend")?;
                 args.backend = Some(
@@ -315,6 +432,13 @@ fn parse_args() -> Result<Args, String> {
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
             "--profile" => args.profile = Some(value("--profile")?.into()),
+            "--cvar" => args.cvars.push(value("--cvar")?),
+            "--cvar-profile" => args.cvar_profile = Some(value("--cvar-profile")?),
+            "--trace" => args.trace = Some(value("--trace")?.into()),
+            "--anim-trace" => args.anim_trace = Some(value("--anim-trace")?.into()),
+            "--perf-report" => args.perf_report = Some(value("--perf-report")?.into()),
+            "--console-replay" => args.console_replay = Some(value("--console-replay")?.into()),
+            "--console-record" => args.console_record = Some(value("--console-record")?.into()),
             "--profile-wait" => args.profile_wait = true,
             "--profile-port" => {
                 let port = value("--profile-port")?;
@@ -343,6 +467,8 @@ fn parse_args() -> Result<Args, String> {
                 args.save_version = manifest.game.as_ref().map_or(0, |g| g.save_version);
                 args.stream_over_kb = manifest.audio.stream_over_kb;
                 args.audio_mix = manifest.audio.clone();
+                args.texture_groups = manifest.texture_groups.clone();
+                args.cvars_section = Some(manifest.cvars);
             }
             "--connect" => args.connect = Some(value("--connect")?),
             "--listen" => {
@@ -351,6 +477,22 @@ fn parse_args() -> Result<Args, String> {
                     format!("--listen expects an address like 0.0.0.0:7777, got `{text}`")
                 })?);
             }
+            "--token" => args.token = Some(value("--token")?),
+            "--token-key" => args.token_keys.push(PathBuf::from(value("--token-key")?)),
+            "--audience" => {
+                let text = value("--audience")?;
+                args.audience = Some(
+                    u64::from_str_radix(text.trim_start_matches("0x"), 16)
+                        .ok()
+                        .filter(|&n| n != 0)
+                        .ok_or_else(|| {
+                            format!(
+                                "--audience expects a non-zero hexadecimal number, got `{text}`"
+                            )
+                        })?,
+                );
+            }
+            "--insecure" => args.insecure = true,
             "--require-deterministic" => args.require_deterministic = true,
             "--build-features" => args.build_features = true,
             // The locale the string tables use: a tag, or the language name Steam passes
@@ -429,6 +571,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     if args.crash_dsn.is_none() {
         args.crash_dsn.clone_from(&config.game.crash_dsn);
     }
+    if args.build_id.is_none() {
+        args.build_id.clone_from(&config.game.build_id);
+    }
     if args.telemetry_endpoint.is_none() {
         args.telemetry_endpoint
             .clone_from(&config.game.telemetry_endpoint);
@@ -437,6 +582,7 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     args.save_version = config.game.save_version;
     args.stream_over_kb = config.game.stream_over_kb;
     args.audio_mix = config.game.audio.clone();
+    args.texture_groups = config.texture_groups.clone();
     if args.ui.is_none() {
         args.ui = Some(config.ui.clone());
     }
@@ -444,6 +590,9 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         args.debug = Some(config.debug.clone());
     }
     args.shipped_debug = Some(config.debug.clone());
+    if args.cvars_section.is_none() {
+        args.cvars_section = Some(config.cvars.clone());
+    }
     args.linked.clone_from(&config.game.linked);
     if args.physics_layers.is_empty() {
         args.physics_layers = config.physics.layers.clone();
@@ -490,6 +639,13 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
         .get_or_insert(config.window.frame_generation);
     args.pipelined_rendering
         .get_or_insert(config.window.pipelined_rendering);
+    if args.low_latency.is_none() {
+        args.low_latency =
+            ackee_engine::platform::LowLatency::parse(config.window.low_latency.name());
+    }
+    if args.render_pipeline.is_none() && !config.render.pipeline.is_forward() {
+        args.render_pipeline = Some(config.render.pipeline.name().to_owned());
+    }
     if args.backend.is_none() {
         args.backend =
             ackee_engine::render::backend::BackendChoice::parse(config.window.backend.name());
@@ -553,7 +709,7 @@ fn mount_pack(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn assets_dir() -> PathBuf {
-    std::env::var_os("ACKEE_ASSETS")
+    ackee_engine::core::cvar::text_given("core.assets")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/assets"))
 }
@@ -639,6 +795,138 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
         .filter(|&(w, h): &(u32, u32)| w > 0 && h > 0)
 }
 
+/// Warm-up frames a `--perf-report` run leaves out unless `--frame-times` says otherwise.
+const DEFAULT_PERF_WARMUP: u64 = 60;
+
+/// Applies the console variables (Phase 85b): whether this is a shipping build, the project's
+/// `[cvars]` and profile, `--cvar`, and the `trace.*` variables. A shipping build refuses
+/// development variables; each one refused is a warning, not a failure.
+fn apply_cvars(args: &Args) -> Result<(), String> {
+    use ackee_engine::core::cvar;
+    let shipping = args
+        .shipped_debug
+        .as_ref()
+        .is_some_and(|debug| !debug.development);
+    cvar::set_shipping(shipping);
+    match &args.cvars_section {
+        Some(section) => {
+            let pairs = section.assignments(args.cvar_profile.as_deref())?;
+            let refused = cvar::global_mut()
+                .apply_profile(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+            for error in refused {
+                eprintln!("warning: [cvars]: {error}");
+            }
+        }
+        None if args.cvar_profile.is_some() => {
+            return Err(
+                "--cvar-profile needs a project with [cvars] (--project or game.toml)".into(),
+            );
+        }
+        None => {}
+    }
+    for assignment in &args.cvars {
+        if let Err(error) = cvar::apply_command_line([assignment.as_str()]) {
+            match cvar::parse_assignment(assignment).map(|(name, _)| cvar::global().def(name)) {
+                Ok(Some(def)) if shipping && def.scope == cvar::Scope::Development => {
+                    eprintln!("warning: {error}");
+                }
+                _ => return Err(error),
+            }
+        }
+    }
+    let unregistered = cvar::global().unregistered();
+    if !unregistered.is_empty() {
+        eprintln!(
+            "warning: no console variable is named {} (yet: a module may register it)",
+            unregistered.join(", ")
+        );
+    }
+    ackee_engine::dev_console::apply_trace_cvars();
+    Ok(())
+}
+
+/// Inserts the drop-down console where it belongs: a development build's window (its key from
+/// `console.key`, else `[debug] console_key`), or any run given `--console-replay` or
+/// `--console-record`.
+fn install_console(
+    app: &mut ackee_engine::App,
+    args: &Args,
+    debug: &ackee_project::DebugSection,
+    headless: bool,
+) -> Result<(), String> {
+    use ackee_engine::dev_console::DevConsole;
+    let scripted = args.console_replay.is_some() || args.console_record.is_some();
+    let shipping = ackee_engine::core::cvar::is_shipping();
+    if shipping || (headless && !scripted) {
+        if shipping && scripted {
+            eprintln!("warning: a shipping build has no console; --console-* ignored");
+        }
+        return Ok(());
+    }
+    let name = match ackee_engine::core::cvar::get("console.key") {
+        Some((value, source)) if source != ackee_engine::core::cvar::Source::Default => {
+            value.to_string()
+        }
+        _ => debug.console_key.clone(),
+    };
+    let key = match headless {
+        true => None,
+        false => ackee_engine::perf_overlay::parse_key(&name)
+            .map_err(|e| format!("the console's key: {e}"))?,
+    };
+    let mut console = DevConsole::new(key);
+    if let Some(path) = &args.console_replay {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        console.replay(ackee_engine::core::console::Recording::parse(&text)?);
+    }
+    console.record_to.clone_from(&args.console_record);
+    app.world_mut().insert_resource(console);
+    app.add_shutdown_system(ackee_engine::dev_console::save_recording);
+    Ok(())
+}
+
+/// What a performance run played: the scene, and the replay or sequence.
+fn perf_name(args: &Args) -> String {
+    let stem = |p: &Option<PathBuf>| {
+        p.as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+    };
+    [stem(&args.scene), stem(&args.replay), args.sequence.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Writes a `--perf-report` from the run's frame times and the profiler's frames (Phase 85d).
+fn write_perf_report(
+    (path, name): &(PathBuf, String),
+    adapter: Option<String>,
+    size: (u32, u32),
+    times: &[std::time::Duration],
+    warmup: u64,
+) -> Result<(), String> {
+    let frames = ackee_engine::core::profile::frames();
+    let mut report = ackee_engine::perf_run::PerfReport::new(
+        if name.is_empty() { "demo" } else { name },
+        size,
+        times,
+        warmup,
+        &frames,
+    )
+    .ok_or("--perf-report: every frame was a warm-up frame; raise --frames")?;
+    report.adapter = adapter;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, report.to_json())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("wrote performance report {}", path.display());
+    Ok(())
+}
+
 /// Prints what `--frame-times` measured: how long each headless frame took with the GPU
 /// waited for, past the warm-up frames.
 fn report_frame_times(times: &[std::time::Duration], warmup: u64, width: u32, height: u32) {
@@ -687,8 +975,10 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         pipelined_rendering: args
             .pipelined_rendering
             .unwrap_or(defaults.pipelined_rendering),
+        low_latency: args.low_latency.unwrap_or(defaults.low_latency),
         mode: args.window_mode.unwrap_or(defaults.mode),
         monitor: args.monitor,
+        render_pipeline: args.render_pipeline.clone(),
         ..defaults
     }
 }
@@ -744,6 +1034,107 @@ fn parse_dynamic_resolution(text: &str) -> Result<DynamicResolutionConfig, Strin
     })
 }
 
+/// Says what a windowed run's latency was (ADR 0126): the engine's own measure, from a frame's
+/// input being read to the present of its real frame returning, over the frames after the
+/// first tenth; and, where the window has a low latency mode (NVIDIA Reflex), what the driver
+/// was told, what it says of itself where it can be asked, and its own report of the last
+/// frames -- which is a different measure, from the simulation's start to the GPU finishing
+/// the frame.
+fn report_latency(renderer: &Renderer) {
+    let low_latency = renderer.low_latency();
+    let history = low_latency.input_to_present_history();
+    let timed = &history[(history.len() / 10).min(120)..];
+    if !timed.is_empty() {
+        let mut sorted = timed.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let mean = timed.iter().map(|ms| f64::from(*ms)).sum::<f64>() / timed.len() as f64;
+        println!(
+            "latency, input to present (the engine's measure): mean {mean:.2} ms, median {:.2} ms, \
+             99th percentile {:.2} ms over {} frames",
+            sorted[sorted.len() / 2],
+            sorted[(sorted.len() - 1) * 99 / 100],
+            timed.len(),
+        );
+    }
+    let technology = match low_latency.availability() {
+        Ok(technology) => technology.name(),
+        Err(why) => {
+            println!("low latency mode: none ({why})");
+            return;
+        }
+    };
+    println!(
+        "low latency mode: {technology}, {} asked for; the driver was told {}",
+        low_latency.mode().name(),
+        match low_latency.applied() {
+            Some(applied) => format!(
+                "{} with a least frame interval of {} us",
+                applied.mode.name(),
+                applied.minimum_interval_us
+            ),
+            None => "nothing".to_owned(),
+        },
+    );
+    if let Some(status) = low_latency.driver_status() {
+        println!(
+            "the driver says: low latency mode {}, the application's sleep {}, its last sleep \
+             interval {} us",
+            if status.low_latency { "on" } else { "off" },
+            if status.application_sleeps {
+                "seen"
+            } else {
+                "not seen"
+            },
+            status.sleep_interval_us,
+        );
+    }
+    low_latency.read_driver_report();
+    match low_latency.report().driver {
+        Some(driver) => println!(
+            "{technology}'s latency report over its last {} whole frames: simulation start to GPU \
+             render end {:.2} ms (to the driver's end {:.2} ms; OS render queue start to GPU \
+             render end {:.2} ms); simulation {:.2} ms, render submit {:.2} ms, present {:.2} ms, \
+             driver {:.2} ms, OS render queue {:.2} ms, GPU render {:.2} ms",
+            driver.frames,
+            driver.total_ms,
+            driver.game_ms,
+            driver.render_ms,
+            driver.simulation_ms,
+            driver.render_submit_ms,
+            driver.present_ms,
+            driver.driver_ms,
+            driver.os_render_queue_ms,
+            driver.gpu_render_ms,
+        ),
+        None => println!("{technology}'s latency report holds no whole frame"),
+    }
+    // The newest frame the driver timed whole, stage by stage: when each began and ended, in
+    // milliseconds after the simulation's start. A stage that begins before the simulation
+    // does is work the driver counted with this frame that was queued before it.
+    let timings = low_latency.driver_timings();
+    if let Some(frame) = timings.iter().rev().find(|frame| frame.complete()) {
+        let after = |at: u64| (at as f64 - frame.simulation_start as f64) / 1000.0;
+        println!(
+            "its newest whole frame, {}, in ms after the simulation's start: input {:.2}, \
+             simulation end {:.2}, render submit {:.2} to {:.2}, present {:.2} to {:.2}, \
+             driver {:.2} to {:.2}, OS render queue {:.2} to {:.2}, GPU render {:.2} to {:.2}",
+            frame.frame,
+            after(frame.input_sample),
+            after(frame.simulation_end),
+            after(frame.render_submit_start),
+            after(frame.render_submit_end),
+            after(frame.present_start),
+            after(frame.present_end),
+            after(frame.driver_start),
+            after(frame.driver_end),
+            after(frame.os_render_queue_start),
+            after(frame.os_render_queue_end),
+            after(frame.gpu_render_start),
+            after(frame.gpu_render_end),
+        );
+    }
+}
+
 /// Says how many images a windowed run presented and how fast, at the end of a run with a
 /// frame limit: the numbers frame generation is measured by. Frames before `warmup` presents
 /// (the first second's loading and pipeline building) are left out of the rates.
@@ -781,6 +1172,7 @@ fn report_presents(world: &mut World) {
     if let Some(pacing) = frame_generation_pacing(timed, |present| present.ready) {
         println!("frame generation pacing on the GPU: {pacing}");
     }
+    report_latency(renderer);
     // What the last frame drew, and the GPU memory the renderer's allocations hold (the
     // engine's own count; the driver's adds its own and the swapchain).
     let stats = renderer.stats();
@@ -935,6 +1327,55 @@ fn close_on_escape(world: &mut World) {
     }
 }
 
+/// What `--token`, `--token-key`, `--audience` and `--insecure` make (Phase 69c): the
+/// credential a client joins with and whom a listen server lets in.
+fn net_security(
+    args: &Args,
+) -> Result<
+    (
+        Option<ackee_engine::netplay::NetCredential>,
+        Option<ackee_engine::netplay::NetSecurity>,
+    ),
+    String,
+> {
+    use ackee_engine::net::{Credential, JoinToken, TokenKey};
+    use ackee_engine::netplay::{NetCredential, NetSecurity};
+    let listening = args.listen.is_some();
+    if !listening && (args.insecure || !args.token_keys.is_empty() || args.audience.is_some()) {
+        return Err("--insecure, --token-key and --audience are for --listen".into());
+    }
+    if args.token.is_some() && args.connect.is_none() {
+        return Err("--token is for --connect".into());
+    }
+    if args.insecure && (!args.token_keys.is_empty() || args.audience.is_some()) {
+        return Err(
+            "an --insecure server takes no tokens: leave out --token-key and --audience".into(),
+        );
+    }
+    let credential = args
+        .token
+        .as_deref()
+        .map(|text| {
+            JoinToken::from_text(text)
+                .map(|token| NetCredential(Credential::Token(token)))
+                .map_err(|e| format!("--token: {e}"))
+        })
+        .transpose()?;
+    let security = match (listening, args.insecure) {
+        (false, _) => None,
+        (true, true) => Some(NetSecurity::Insecure),
+        (true, false) => Some(NetSecurity::Tokens {
+            keys: args
+                .token_keys
+                .iter()
+                .map(|path| TokenKey::read_file(path))
+                .collect::<Result<_, _>>()?,
+            audience: args.audience,
+        }),
+    };
+    Ok((credential, security))
+}
+
 fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     let mut args = parse_args()?;
     ackee_engine::core::profile::name_thread("main");
@@ -955,6 +1396,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if args.shipped_debug.is_none() {
         args.shipped_debug = shipped_beside()?;
     }
+    apply_cvars(&args)?;
     start_reporting(&args);
     if let Some(kind) = args.crash_test.as_deref() {
         ackee_engine::report::crash_for_test(kind)?;
@@ -965,6 +1407,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     if args.connect.is_some() && args.listen.is_some() {
         return Err("--connect and --listen can't be used together".into());
     }
+    let (credential, security) = net_security(&args)?;
     // Both only mean anything for an offscreen render. A screenshot is one; so is a capture,
     // which is the same loop keeping every frame -- and `ackee render` passes `--headless-size`
     // with `--capture` and nothing else, so leaving a capture out here made that command
@@ -975,6 +1418,9 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
     // Frame times are the screenshot run's alone: a capture is not timing anything.
     if args.screenshot.is_none() && args.frame_times.is_some() {
         return Err("--frame-times needs --screenshot".into());
+    }
+    if args.screenshot.is_none() && args.perf_report.is_some() {
+        return Err("--perf-report needs --screenshot".into());
     }
     // Resolve the server's address now, so a bad name fails before a window opens.
     let connect = args
@@ -1093,6 +1539,32 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // The store's services (Phase 44b): Steam for a game with an app id, where the shim
             // and Steam are there, and never in a headless run, whose report must not depend on
             // whose machine it ran on.
+            // A release build started outside Steam asks Steam to start it (Phase 69b).
+            let shim_dir = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf));
+            if let Some(app_id) = args.steam_app_id.filter(|_| {
+                ackee_engine::platform_services::steam_should_check_restart(
+                    !cfg!(debug_assertions),
+                    headless,
+                    args.steam_app_id,
+                )
+            }) {
+                match ackee_engine::platform_services::steam_restart_if_necessary(
+                    app_id,
+                    shim_dir.as_deref(),
+                ) {
+                    Ok(true) => {
+                        ackee_engine::core::log::info!(
+                            app_id,
+                            "started outside Steam; Steam is starting the game again"
+                        );
+                        return Ok(());
+                    }
+                    Ok(false) => {}
+                    Err(reason) => ackee_engine::core::log::debug!(%reason, "no restart check"),
+                }
+            }
             let services = match (headless, args.steam_app_id) {
                 (false, Some(app_id)) => ackee_engine::platform_services::load_backend(
                     &ackee_engine::platform_services::ServicesConfig {
@@ -1115,6 +1587,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 Some(&services_save_dir),
             );
             ackee_engine::audio::set_stream_over_kb(app.world_mut(), args.stream_over_kb);
+            ackee_engine::game::configure_texture_groups(app.world_mut(), &args.texture_groups);
             if let Err(error) = ackee_engine::audio::configure_mix(app.world_mut(), &args.audio_mix)
             {
                 ackee_engine::core::log::error!(%error, "the project's [audio] mix is not used");
@@ -1122,12 +1595,14 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // The project's fallback fonts, relative to the asset directory (or names in the
             // pack), and whether gameplay's debug lines are drawn (Phase 31).
             let ui = args.ui.clone().unwrap_or_default();
-            if !ui.fonts.is_empty()
+            if !ui.is_empty()
                 && let Some(fonts) = app
                     .world_mut()
                     .resource_mut::<ackee_engine::render::text::UiFonts>()
             {
                 fonts.set_fallbacks(&ui.fonts);
+                // Fonts by locale (Phase 70b); the strings set the locale when they load.
+                fonts.set_locale_fonts(&ui.locale_fonts);
             }
             let debug = args.debug.clone().unwrap_or_default();
             app.world_mut()
@@ -1141,6 +1616,27 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                     .map_err(|e| format!("[debug] overlay_key: {e}"))?;
                 app.world_mut()
                     .insert_resource(ackee_engine::perf_overlay::PerfOverlay::new(key));
+            }
+            // The drop-down console (Phase 85c): a development build's window, or any run
+            // replaying or recording console lines. Never in a shipping build.
+            install_console(&mut app, &args, &debug, headless)?;
+            if let Some(path) = args.anim_trace.clone() {
+                ackee_engine::animators::set_recording(app.world_mut(), true);
+                app.add_shutdown_system(move |world| {
+                    match ackee_engine::animators::write_trace(world, &path) {
+                        Ok(ticks) => {
+                            println!("wrote {ticks} ticks of animation to {}", path.display())
+                        }
+                        Err(e) => eprintln!("error: {e}"),
+                    }
+                });
+            }
+            if let Some(path) = args.trace.clone() {
+                ackee_engine::core::trace::set_recording(true);
+                app.add_shutdown_system(move |_| match ackee_engine::core::trace::save(&path) {
+                    Ok(()) => println!("wrote trace {}", path.display()),
+                    Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+                });
             }
             // The engine asks for consent on first launch, in a player's window, unless the game
             // asks itself (Phase 29e).
@@ -1203,6 +1699,13 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                         .into(),
                 );
             }
+            // Who a listen server lets in and what a client brings (Phase 69c).
+            if let Some(security) = security {
+                app.world_mut().insert_resource(security);
+            }
+            if let Some(credential) = credential {
+                app.world_mut().insert_resource(credential);
+            }
             // Networked play starts once the level has loaded (both sides need its ids).
             if let Some(server) = connect {
                 app.add_startup_system(move |world| {
@@ -1219,7 +1722,12 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                         listen,
                         ackee_engine::net::NetRole::ListenServer,
                     ) {
-                        Ok(address) => println!("hosting on {address}"),
+                        Ok(address) => match ackee_engine::netplay::server_audience(world) {
+                            Some(audience) => println!(
+                                "hosting on {address} (connect tokens only; audience {audience:016x})"
+                            ),
+                            None => println!("hosting on {address} (insecure: anyone may join)"),
+                        },
                         Err(error) => eprintln!("error: {error}"),
                     }
                 });
@@ -1240,6 +1748,24 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                 })
                 .add_startup_system(move |world| spawn_demo_scene(world, &components));
         }
+    }
+    // The take recorder (Phase 81d): from once the scene is in, written when the run ends.
+    if let Some(path) = args.record_take.clone() {
+        let targets = args.take_targets.clone();
+        app.add_startup_system(move |world| ackee_engine::take_recorder::start(world, targets));
+        app.add_shutdown_system(move |world| {
+            let Some(take) = ackee_engine::take_recorder::stop(world) else {
+                return;
+            };
+            match std::fs::write(&path, take.to_ron()) {
+                Ok(()) => println!(
+                    "recorded a take of {} ticks into {}",
+                    take.ticks,
+                    path.display()
+                ),
+                Err(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+            }
+        });
     }
     if args.close_on_escape {
         app.add_system(close_on_escape);
@@ -1311,7 +1837,7 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         println!("simulated {frames} frames");
         return Ok(());
     }
-    if let Some(directory) = args.capture {
+    if let Some(directory) = args.capture.clone() {
         // A capture is a screenshot run that keeps every frame, at whatever resolution and
         // however many samples someone is willing to wait for.
         let (width, height) = args.headless_size.unwrap_or((1920, 1080));
@@ -1319,6 +1845,14 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         let samples = args.capture_samples.unwrap_or(1).max(1);
         std::fs::create_dir_all(&directory)
             .map_err(|e| format!("cannot make {}: {e}", directory.display()))?;
+        let movie = args.capture_exr.is_some()
+            || args.capture_passes.any()
+            || args.capture_burn_in.is_some()
+            || args.capture_fps.is_some()
+            || args.capture_from > 0;
+        if movie {
+            return capture_movie(app, &args, &directory, (width, height), frames, samples);
+        }
         let mut written = 0u64;
         app.run_capture(width, height, frames, samples, |frame, image| {
             let path = directory.join(format!("frame_{frame:05}.png"));
@@ -1335,17 +1869,44 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         );
         return Ok(());
     }
+    let perf_report = args
+        .perf_report
+        .clone()
+        .map(|path| (path, perf_name(&args)));
     match args.screenshot {
         Some(path) => {
             let (width, height) = args.headless_size.unwrap_or((1280, 720));
             let frames = args.frames.unwrap_or(60);
-            let image = match args.frame_times {
+            let timed = args
+                .frame_times
+                .or(args.perf_report.is_some().then_some(DEFAULT_PERF_WARMUP));
+            let image = match timed {
                 Some(warmup) => {
                     let mut times = Vec::with_capacity(frames as usize);
+                    // A performance run times every scope and pass as well (Phase 85d), and asks
+                    // the renderer which GPU it ran on as the run ends.
+                    let adapter = std::sync::Arc::new(std::sync::Mutex::new(None));
+                    if args.perf_report.is_some() {
+                        ackee_engine::core::profile::set_capacity(frames as usize + 16);
+                        ackee_engine::core::profile::set_enabled(true);
+                        ackee_engine::core::profile::clear();
+                        let adapter = adapter.clone();
+                        app.add_shutdown_system(move |world| {
+                            *adapter.lock().unwrap_or_else(|e| e.into_inner()) =
+                                world.resource::<Renderer>().map(|renderer| {
+                                    let info = renderer.adapter().get_info();
+                                    format!("{} ({:?})", info.name, info.backend)
+                                });
+                        });
+                    }
                     let image = app
                         .run_headless_timed(width, height, frames, &mut times)
                         .map_err(|e| e.to_string())?;
                     report_frame_times(&times, warmup, width, height);
+                    if let Some(report) = &perf_report {
+                        let adapter = adapter.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        write_perf_report(report, adapter, (width, height), &times, warmup)?;
+                    }
                     image
                 }
                 None => app
@@ -1363,6 +1924,10 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             // is made for it. Screenshots and captures above are made as every headless
             // renderer is, the same with or without the DLSS libraries beside the player.
             ackee_engine::render::allow_dlss(true);
+            // Likewise the GPU driver's low latency mode (NVIDIA Reflex, ADR 0126): the
+            // window's device and swapchain are made for it where the driver has it, so the
+            // game's options can switch it on while it runs. `r.low_latency off` refuses.
+            ackee_engine::render::allow_low_latency(true);
             // Likewise RTX Mega Geometry: where the driver has the cluster extensions, virtual
             // models trace their full-detail clusters rather than their proxies (the graphics
             // setting `mega_geometry` turns it off). A headless run never asks, so screenshots
@@ -1405,6 +1970,67 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             app.run().map_err(|e| e.to_string())
         }
     }
+}
+
+/// The movie render (Phase 81c): PNGs with any burn-ins, and EXRs with the passes asked for,
+/// from `--capture-from` on; and the object ids' names beside them.
+fn capture_movie(
+    app: ackee_engine::App,
+    args: &Args,
+    directory: &std::path::Path,
+    (width, height): (u32, u32),
+    frames: u64,
+    samples: u32,
+) -> Result<(), String> {
+    use ackee_engine::movie;
+    let options = movie::MovieOptions {
+        samples,
+        fps: args.capture_fps.unwrap_or(60.0),
+        exr: args.capture_exr,
+        passes: args.capture_passes,
+        burn_in: args.capture_burn_in.clone(),
+    };
+    let mut ids = movie::ObjectIds::default();
+    let mut written = 0u64;
+    let started = std::time::Instant::now();
+    app.run_movie(width, height, frames, &options, &mut ids, |frame| {
+        if frame.info.index < args.capture_from {
+            return Ok(());
+        }
+        let fail = |e: String| ackee_engine::EngineError::Message(e);
+        let index = frame.info.index;
+        let png = directory.join(format!("frame_{index:05}.png"));
+        match &options.burn_in {
+            Some(title) => {
+                let mut image = frame.display.clone();
+                movie::burn_in(&mut image, title, &frame.info);
+                image.save_png(&png)
+            }
+            None => frame.display.save_png(&png),
+        }
+        .map_err(|e| fail(format!("cannot write {}: {e}", png.display())))?;
+        if let Some(precision) = options.exr {
+            let exr = directory.join(format!("frame_{index:05}.exr"));
+            movie::write_exr(&exr, &frame, precision).map_err(fail)?;
+        }
+        written += 1;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    if options.passes.object_ids {
+        let names = directory.join("object_ids.json");
+        std::fs::write(&names, ids.to_json())
+            .map_err(|e| format!("cannot write {}: {e}", names.display()))?;
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    println!(
+        "rendered {written} frames at {width}x{height}, {samples} samples each, into {} \
+         ({:.1} ms, {:.2} fps a frame)",
+        directory.display(),
+        seconds * 1000.0 / written.max(1) as f64,
+        written.max(1) as f64 / seconds.max(1e-9),
+    );
+    Ok(())
 }
 
 fn normalize(path: &std::path::Path) -> Result<PathBuf, String> {
@@ -1520,6 +2146,7 @@ fn start_reporting(args: &Args) {
         })
         .unwrap_or_else(|| "ackee game".to_owned());
     ackee_engine::report::set_game(&name, None);
+    ackee_engine::report::set_build(args.build_id.as_deref());
     if let Some(dsn) = &args.crash_dsn
         && let Err(error) = ackee_engine::report::configure_sending(dsn)
     {

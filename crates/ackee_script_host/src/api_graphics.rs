@@ -6,7 +6,8 @@
 //! renderer keeps gaining them and a name costs no ABI; an unknown name reads 0 and writes
 //! false, so gameplay built against a later engine degrades instead of breaking.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_abi_core::OptOut;
 
 use ackee_ecs::World;
 use ackee_platform::Input;
@@ -18,9 +19,6 @@ use ackee_scene::{
     QuitRequested, SavePeek,
 };
 use ackee_script_api::*;
-
-use crate::api::with_host;
-use crate::api_gameplay::text;
 
 /// The settings that are laid over the render-volume blend rather than written to the renderer
 /// (see [`GraphicsOverrides`]).
@@ -152,6 +150,16 @@ fn get(world: &World, name: &str) -> f32 {
         // Whether the forward pass tests against the pre-pass's depth instead of drawing its
         // own, as set (off by default).
         "depth_reuse" => f32::from(renderer.depth_reuse()),
+        // The pipeline that draws the opaque scene (ADR 0069): the setting as set, 0 forward
+        // and 1 deferred, or the project's where none is; and, read only, what the last frame
+        // drew with and whether this machine can draw deferred at all (the Full tier).
+        "render_pipeline" => renderer
+            .render_pipeline_setting()
+            .or(renderer.project_pipeline())
+            .unwrap_or_default()
+            .index() as f32,
+        "render_pipeline_active" => renderer.render_pipeline_active().index() as f32,
+        "render_pipeline_available_deferred" => f32::from(renderer.deferred_available()),
         // Whether a generated frame is presented between every two rendered ones, as set;
         // only a window acts on it. And whether this renderer can: a window, on the Full tier.
         "frame_generation" => f32::from(renderer.frame_generation()),
@@ -177,6 +185,22 @@ fn get(world: &World, name: &str) -> f32 {
             .present_mode()
             .map_or(0.0, |mode| present_mode_index(mode) as f32),
         "display_refresh_rate" => renderer.display_refresh_rate(),
+        // The GPU driver's low latency mode (ADR 0126: NVIDIA Reflex): the mode asked for, 0
+        // off, 1 on and 2 on with boost; and, read-only, the technology the window has for
+        // it, 1 NVIDIA Reflex and 0 none, and the latency figures in milliseconds: the
+        // engine's own measure, from a frame's input to its present, and the driver's, from
+        // the simulation's start to the GPU finishing the frame (0 until it has reported).
+        "low_latency" => renderer.low_latency().mode().index() as f32,
+        "low_latency_available" => renderer
+            .low_latency()
+            .availability()
+            .map_or(0.0, |technology| technology.index() as f32),
+        "latency_ms" => renderer.low_latency().report().input_to_present_ms,
+        "latency_driver_ms" => renderer
+            .low_latency()
+            .report()
+            .driver
+            .map_or(0.0, |driver| driver.total_ms),
         // The scalability settings (ADR 0071): what a graphics preset turns down. Each reads
         // what was set; `light_budget` reads what the tier allows of it, and the shadow
         // overrides read 0 where the scene's own settings stand.
@@ -275,6 +299,22 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         settings.dirty |= changed;
         return true;
     }
+    // The pipeline (ADR 0069) is not blended -- two pipelines do not mix -- and is written
+    // straight to the renderer, where NaN hands the choice back to the camera and the project.
+    if name == ackee_render::deferred::PIPELINE_SETTING {
+        let Some(renderer) = world.resource_mut::<Renderer>() else {
+            return false;
+        };
+        let pipeline = match value.is_nan() {
+            true => None,
+            false => match ackee_render::RenderPipeline::from_index(value) {
+                Some(pipeline) => Some(pipeline),
+                None => return false,
+            },
+        };
+        renderer.set_render_pipeline(pipeline);
+        return true;
+    }
     if value.is_nan() {
         if !BLENDED.contains(&name) {
             return false;
@@ -326,6 +366,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "dynamic_resolution_scale"
         | "present_mode"
         | "display_refresh_rate"
+        | "low_latency_available"
+        | "latency_ms"
+        | "latency_driver_ms"
         | "tier"
         | "rooms_reached"
         | "mega_geometry_available"
@@ -336,7 +379,9 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         | "backend_available_dx12"
         | "vram_gb"
         | "texture_resident_mb"
-        | "texture_streaming_active" => return false,
+        | "texture_streaming_active"
+        | "render_pipeline_active"
+        | "render_pipeline_available_deferred" => return false,
         _ if name.starts_with("present_mode_available_") => return false,
         // Written straight to the renderer, like frame generation: a window's surface takes
         // the present mode at once (ADR 0058), and any other renderer stores it.
@@ -352,6 +397,15 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
                 return false;
             };
             renderer.set_vsync_mode(mode);
+            return true;
+        }
+        // The low latency mode: stored on any machine, and acted on by a window whose driver
+        // has one, from the next frame.
+        "low_latency" => {
+            let Some(mode) = ackee_render::LowLatencyMode::from_index(value) else {
+                return false;
+            };
+            renderer.low_latency().set_mode(mode);
             return true;
         }
         // Rendered frames a second, 0 for none; only a window acts on it.
@@ -532,212 +586,136 @@ fn scalability_with(
     Some(out)
 }
 
-pub(crate) unsafe extern "C" fn graphics_get(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-) -> f32 {
-    // SAFETY: the module passes a readable name of `length` bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return 0.0;
-    };
-    with_host(host, 0.0, |_, world| get(world, name))
+pub(crate) fn graphics_get(_: &mut HostState, world: &mut World, name: &str) -> f32 {
+    get(world, name)
 }
 
-pub(crate) unsafe extern "C" fn graphics_set(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-    value: f32,
-) -> bool {
-    // SAFETY: as above.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return false;
-    };
-    with_host(host, false, |_, world| set(world, name, value))
+pub(crate) fn graphics_set(_: &mut HostState, world: &mut World, name: &str, value: f32) -> bool {
+    set(world, name, value)
 }
 
-pub(crate) unsafe extern "C" fn resolution_get(host: *mut c_void, out: *mut AckeeVec2) {
-    let size = with_host(host, [0.0, 0.0], |_, world| {
-        world.resource::<Renderer>().map_or([0.0, 0.0], |r| {
-            let (width, height) = r.size();
-            [width as f32, height as f32]
-        })
+pub(crate) fn resolution_get(_: &mut HostState, world: &mut World, out: OptOut<'_, AckeeVec2>) {
+    let size = world.resource::<Renderer>().map_or([0.0, 0.0], |r| {
+        let (width, height) = r.size();
+        [width as f32, height as f32]
     });
-    if !out.is_null() {
-        // SAFETY: the module passes a writable `AckeeVec2`.
-        unsafe {
-            *out = AckeeVec2 {
-                x: size[0],
-                y: size[1],
-            }
-        };
-    }
+    out.set(AckeeVec2 {
+        x: size[0],
+        y: size[1],
+    });
 }
 
-pub(crate) unsafe extern "C" fn resolution_set(host: *mut c_void, width: u32, height: u32) -> bool {
+pub(crate) fn resolution_set(
+    _: &mut HostState,
+    world: &mut World,
+    width: u32,
+    height: u32,
+) -> bool {
     if width == 0 || height == 0 {
         return false;
     }
-    with_host(host, false, |_, world| {
-        // The runner owns the window; it picks the request up at the end of the frame. Without
-        // a renderer there is no window to ask, so the request would go nowhere.
-        if ackee_render::is_headless(world) {
-            return false;
-        }
-        world.insert_resource(PendingResolution(Some((width, height))));
-        true
-    })
-}
-
-pub(crate) unsafe extern "C" fn mouse_delta(host: *mut c_void, out: *mut AckeeVec2) {
-    let delta = with_host(host, [0.0, 0.0], |_, world| {
-        world.resource::<Input>().map_or([0.0, 0.0], |input| {
-            let motion = input.mouse_motion();
-            [motion.x, motion.y]
-        })
-    });
-    if !out.is_null() {
-        // SAFETY: the module passes a writable `AckeeVec2`.
-        unsafe {
-            *out = AckeeVec2 {
-                x: delta[0],
-                y: delta[1],
-            }
-        };
-    }
-}
-
-pub(crate) unsafe extern "C" fn mouse_capture(host: *mut c_void, captured: bool) {
-    with_host(host, (), |_, world| {
-        world.insert_resource(PendingMouseCapture(Some(captured)));
-    });
-}
-
-pub(crate) unsafe extern "C" fn save_peek(
-    host: *mut c_void,
-    slot: *const c_char,
-    slot_length: usize,
-    name: *const c_char,
-    name_length: usize,
-    out: *mut f64,
-) -> bool {
-    // SAFETY: the module passes readable strings of the given lengths.
-    let Some(slot) = (unsafe { text(slot, slot_length) }) else {
+    // The runner owns the window; it picks the request up at the end of the frame. Without a
+    // renderer there is no window to ask, so the request would go nowhere.
+    if ackee_render::is_headless(world) {
         return false;
-    };
-    // SAFETY: as above; an empty or missing name only asks whether the slot exists.
-    let name = unsafe { text(name, name_length) }.unwrap_or_default();
-    let found = with_host(host, None, |_, world| {
-        world
-            .resource::<SavePeek>()
-            .and_then(|peek| (peek.0)(slot, name))
+    }
+    world.insert_resource(PendingResolution(Some((width, height))));
+    true
+}
+
+pub(crate) fn mouse_delta(_: &mut HostState, world: &mut World, out: OptOut<'_, AckeeVec2>) {
+    let delta = world.resource::<Input>().map_or([0.0, 0.0], |input| {
+        let motion = input.mouse_motion();
+        [motion.x, motion.y]
     });
+    out.set(AckeeVec2 {
+        x: delta[0],
+        y: delta[1],
+    });
+}
+
+pub(crate) fn mouse_capture(_: &mut HostState, world: &mut World, captured: bool) {
+    world.insert_resource(PendingMouseCapture(Some(captured)));
+}
+
+pub(crate) fn save_peek(
+    _: &mut HostState,
+    world: &mut World,
+    slot: &str,
+    name: Option<&str>,
+    out: OptOut<'_, f64>,
+) -> bool {
+    let name = name.unwrap_or_default();
+    let found = world
+        .resource::<SavePeek>()
+        .and_then(|peek| (peek.0)(slot, name));
     match found {
         Some(value) => {
-            if !out.is_null() {
-                // SAFETY: the module passes null or a writable f64.
-                unsafe { *out = value };
-            }
+            out.set(value);
             true
         }
         None => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn quit(host: *mut c_void) {
-    with_host(host, (), |_, world| {
-        world.insert_resource(QuitRequested);
-    });
+pub(crate) fn quit(_: &mut HostState, world: &mut World) {
+    world.insert_resource(QuitRequested);
 }
 
 // ----- ABI 1.13: settings that outlive saves, and putting the scene back ---------------------
 
-pub(crate) unsafe extern "C" fn setting_get(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-    out: *mut f64,
+pub(crate) fn setting_get(
+    _: &mut HostState,
+    world: &mut World,
+    name: &str,
+    out: OptOut<'_, f64>,
 ) -> bool {
-    // SAFETY: the module passes a readable name of `length` bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return false;
-    };
-    let found = with_host(host, None, |_, world| {
-        world
-            .resource::<PlayerSettings>()
-            .and_then(|settings| settings.values.get(name).copied())
-    });
+    let found = world
+        .resource::<PlayerSettings>()
+        .and_then(|settings| settings.values.get(name).copied());
     match found {
         Some(value) => {
-            if !out.is_null() {
-                // SAFETY: the module passes null or a writable f64.
-                unsafe { *out = value };
-            }
+            out.set(value);
             true
         }
         None => false,
     }
 }
 
-pub(crate) unsafe extern "C" fn setting_set(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-    value: f64,
-) {
-    // SAFETY: the module passes a readable name of `length` bytes.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return;
+pub(crate) fn setting_set(_: &mut HostState, world: &mut World, name: &str, value: f64) {
+    if world.resource::<PlayerSettings>().is_none() {
+        world.insert_resource(PlayerSettings::default());
+    }
+    let settings = world
+        .resource_mut::<PlayerSettings>()
+        .expect("inserted above");
+    // Only a change is worth a write to disk: a game may well store all it has each time
+    // an options screen is left.
+    let changed = if value.is_nan() {
+        settings.values.remove(name).is_some()
+    } else {
+        settings.values.insert(name.to_owned(), value) != Some(value)
     };
-    with_host(host, (), |_, world| {
-        if world.resource::<PlayerSettings>().is_none() {
-            world.insert_resource(PlayerSettings::default());
-        }
-        let settings = world
-            .resource_mut::<PlayerSettings>()
-            .expect("inserted above");
-        // Only a change is worth a write to disk: a game may well store all it has each time
-        // an options screen is left.
-        let changed = if value.is_nan() {
-            settings.values.remove(name).is_some()
-        } else {
-            settings.values.insert(name.to_owned(), value) != Some(value)
-        };
-        settings.dirty |= changed;
-    });
+    settings.dirty |= changed;
 }
 
-pub(crate) unsafe extern "C" fn scene_reload(host: *mut c_void) {
-    with_host(host, (), |_, world| {
-        if let Some(requests) = world.resource_mut::<EngineRequests>() {
-            requests.reload = true;
-        }
-    });
+pub(crate) fn scene_reload(_: &mut HostState, world: &mut World) {
+    if let Some(requests) = world.resource_mut::<EngineRequests>() {
+        requests.reload = true;
+    }
 }
 
-pub(crate) unsafe extern "C" fn scene_load(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
-) -> AckeeStatus {
-    if path.is_null() || length == 0 {
+pub(crate) fn scene_load(_: &mut HostState, world: &mut World, path: &str) -> AckeeStatus {
+    if path.is_empty() {
         return ACKEE_ERROR;
     }
-    // SAFETY: the module passes a pointer valid for `length` bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(path.cast::<u8>(), length) };
-    let Ok(path) = std::str::from_utf8(bytes) else {
-        return ACKEE_ERROR;
-    };
-    with_host(host, ACKEE_ERROR, |_, world| {
-        match world.resource_mut::<EngineRequests>() {
-            Some(requests) => {
-                requests.load_scene = Some(path.to_owned());
-                ACKEE_OK
-            }
-            None => ACKEE_ERROR,
+    match world.resource_mut::<EngineRequests>() {
+        Some(requests) => {
+            requests.load_scene = Some(path.to_owned());
+            ACKEE_OK
         }
-    })
+        None => ACKEE_ERROR,
+    }
 }
 
 #[cfg(test)]
@@ -1052,6 +1030,56 @@ mod tests {
         assert!(world.resource::<Renderer>().unwrap().depth_reuse());
         assert!(set(&mut world, "depth_reuse", 0.0));
         assert!(!world.resource::<Renderer>().unwrap().depth_reuse());
+    }
+
+    /// The pipeline is a setting by name (ADR 0069): 0 forward, 1 deferred, NaN hands it back,
+    /// anything else refused; what drew and whether deferred can are read-only.
+    #[test]
+    fn render_pipeline_is_a_setting_by_name() {
+        let Some(mut world) = world_with_renderer() else {
+            return;
+        };
+        let project = world.resource::<Renderer>().unwrap().project_pipeline();
+        let expected = project.unwrap_or_default().index() as f32;
+        assert_eq!(
+            get(&world, "render_pipeline"),
+            expected,
+            "the project's by default"
+        );
+        assert!(set(&mut world, "render_pipeline", 1.0));
+        assert_eq!(get(&world, "render_pipeline"), 1.0);
+        assert_eq!(
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .render_pipeline_setting(),
+            Some(ackee_render::RenderPipeline::Deferred)
+        );
+        assert!(set(&mut world, "render_pipeline", 0.0));
+        assert_eq!(get(&world, "render_pipeline"), 0.0);
+        assert!(set(&mut world, "render_pipeline", f32::NAN));
+        assert_eq!(
+            world
+                .resource::<Renderer>()
+                .unwrap()
+                .render_pipeline_setting(),
+            None,
+            "NaN hands it back"
+        );
+        assert!(!set(&mut world, "render_pipeline", 2.0));
+        assert!(!set(&mut world, "render_pipeline", 0.5));
+        assert_eq!(
+            get(&world, "render_pipeline_active"),
+            0.0,
+            "no frame drawn yet"
+        );
+        assert!(!set(&mut world, "render_pipeline_active", 1.0));
+        let full = world.resource::<Renderer>().unwrap().caps().tier == ackee_render::Tier::Full;
+        assert_eq!(
+            get(&world, "render_pipeline_available_deferred"),
+            f32::from(full)
+        );
+        assert!(!set(&mut world, "render_pipeline_available_deferred", 1.0));
     }
 
     /// RTX Mega Geometry (ADR 0063) is a switch by name, on by default; whether the machine can
@@ -1404,6 +1432,28 @@ mod tests {
         assert_eq!(get(&world, "frame_rate_limit"), 59.94);
         assert!(set(&mut world, "frame_rate_limit", 0.0));
         assert_eq!(get(&world, "frame_rate_limit"), 0.0);
+
+        // The low latency mode: off by default, kept as set, and a renderer without a window
+        // has no technology for it and no figures.
+        assert_eq!(get(&world, "low_latency"), 0.0, "off by default");
+        assert_eq!(get(&world, "low_latency_available"), 0.0, "no window");
+        assert_eq!(get(&world, "latency_ms"), 0.0);
+        assert_eq!(get(&world, "latency_driver_ms"), 0.0);
+        assert!(set(&mut world, "low_latency", 2.0));
+        assert_eq!(get(&world, "low_latency"), 2.0);
+        assert!(set(&mut world, "low_latency", 1.0));
+        for refused in [3.0, -1.0, 0.5, f32::NAN] {
+            assert!(!set(&mut world, "low_latency", refused), "{refused}");
+        }
+        assert_eq!(
+            get(&world, "low_latency"),
+            1.0,
+            "a refused value changes nothing"
+        );
+        assert!(set(&mut world, "low_latency", 0.0));
+        for name in ["low_latency_available", "latency_ms", "latency_driver_ms"] {
+            assert!(!set(&mut world, name, 1.0), "{name} is read-only");
+        }
 
         // The blend leaves them alone, and a frame drawn with them changes nothing.
         apply(&mut world);

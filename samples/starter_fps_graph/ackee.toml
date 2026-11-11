@@ -1,0 +1,25 @@
+[project]
+name = "starter_fps_graph"
+language = "graph"
+
+#: The first-person shooter template (Phase 91a) as graphs: `ackee new <name> --template fps
+#: --lang graph` makes a project from this one, with ../starter_assets copied into its assets/.
+#: The graphs behave exactly like samples/starter_fps_rust and _cpp; they are written by
+#: tools/starter/generate_graphs.py.
+[game]
+scene = "../starter_assets/fps.level.ron"
+input = "../starter_assets/fps.input.ron"
+
+[window]
+title = "Starter Shooter (Graph)"
+
+[[graphs]]
+name = "starter_fps_graph"
+dir = "graphs"
+
+#: Packaged, the sample has to draw the frame it draws from loose files, byte for byte (`ackee
+#: parity`), and block compression is lossy, so it keeps its textures uncompressed. Lines that
+#: end in a `#:` note are the sample's own: a project made from the template leaves them behind
+#: and compresses its textures, as every new project does.
+[cook]                    #: the sample's
+compress_textures = false #: the sample's

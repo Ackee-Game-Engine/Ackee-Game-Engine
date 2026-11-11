@@ -165,14 +165,26 @@ pub mod labels {
     /// Fixed update, after the property clips and before gameplay: sequences' moments and
     /// tracks (Phase 42b).
     pub const SEQUENCES: &str = "sequences";
+    /// Update, after gameplay and before the captions: the fade a sequence left drawn over the
+    /// frame (Phase 81a).
+    pub const SEQUENCE_FADE: &str = "sequence fade";
     /// Fixed update, before the animation: advances the weather and the time of day, and
     /// writes the wind every soft body reads.
     pub const WEATHER: &str = "weather";
     /// Fixed update, straight after [`WEATHER`]: the weather map's volumes, storms, forecast
     /// and climate, and the weather at the camera (Phase 53).
     pub const WEATHER_MAP: &str = "weather_map";
-    /// Effects running down and smart objects freeing the slots of users that have gone.
+    /// Effects running down and smart objects freeing the slots of users that have gone;
+    /// abilities moving on and the match stepping (Phase 87).
     pub const GAMEPLAY_FRAMEWORKS: &str = "gameplay_frameworks";
+    /// Fixed update, after the physics: gameplay camera rigs and the director (Phase 87c).
+    pub const GAMEPLAY_CAMERAS: &str = "gameplay cameras";
+    /// Fixed update, after the gameplay cameras: cinematic rigs on rails and cranes, aimed
+    /// and focused at their targets (Phase 81b).
+    pub const CINE_CAMERAS: &str = "cine cameras";
+    /// Fixed update, after the cinematic cameras: the take recorder keeps where its targets
+    /// ended the tick (Phase 81d).
+    pub const TAKE_RECORDER: &str = "take recorder";
     /// 2D physics' fixed step (Phase 58b).
     pub const PHYSICS_2D: &str = "physics_2d";
     /// Fixed update, straight after [`WEATHER`]: raises this tick's weather events, for native
@@ -217,6 +229,10 @@ pub mod labels {
     pub const VAT_CROWDS: &str = "vat crowds";
     /// Update, after the particles: particles hit the physics scene (Phase 41c).
     pub const PARTICLE_COLLISION: &str = "particle_collision";
+    /// Update, after the particles: effects' CPU modules run on the fixed step (Phase 76b).
+    pub const EFFECT_MODULES: &str = "effect modules";
+    /// Update, after the CPU modules: data channels burst their events (Phase 76d).
+    pub const EFFECT_CHANNELS: &str = "effect channels";
     /// Update, after the sockets: entity trails follow where their entities now are (Phase
     /// 41e).
     pub const TRAILS: &str = "trails";
@@ -253,11 +269,13 @@ pub mod labels {
     /// Update: starts the preloads gameplay asked for and moves the running ones along.
     pub const PRELOADS: &str = "preloads";
     pub const LEVEL_STREAMING: &str = "level streaming";
+    pub const WORLD_GRID: &str = "world grid";
     pub const SCENE_CHANGE: &str = "scene change";
     /// Update: sounds, prefab spawns, particle bursts, status text, save and load.
     pub const ENGINE_REQUESTS: &str = "engine requests";
     /// Update: gives new scene entities their network ids.
     pub const NET_IDS: &str = "net ids";
+    pub const PROCEDURAL: &str = "procedural";
     /// Update: skeletal animation, sprite animation and particles.
     pub const ANIMATION: &str = "animation and particles";
     /// Update, after the animation: puts socketed children on their parents' joints.
@@ -288,6 +306,8 @@ pub mod labels {
     pub const SPATIAL_AUDIO: &str = "spatial audio";
     /// The performance overlay (Phase 31e), after everything gameplay drew.
     pub const PERF_OVERLAY: &str = "performance overlay";
+    /// Pre-update, first: the drop-down console takes what is typed (Phase 85c).
+    pub const DEV_CONSOLE: &str = "dev console";
     /// Post-update: attaches their opacity micromaps to the masked meshes loaded so far, where
     /// the renderer traces with them (Phase 28h).
     pub const OPACITY_MICROMAPS: &str = "opacity micromaps";
@@ -355,6 +375,21 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
     );
     schedule.add_system(
         Stage::PostUpdate,
+        // Splines' world curves follow their entities (Phase 78b).
+        system(crate::splines::update_spline_paths).after(TRANSFORMS),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        // Middleware (Phase 83d) hears from where the listener now is; the debugger's picture
+        // (83a) is of the frame's mix, every sound placed.
+        system(|world: &mut World| {
+            crate::mix_desk::update_middleware(world);
+            crate::mix_desk::record_audio_timeline(world);
+        })
+        .after(SPATIAL_AUDIO),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
         system(|world: &mut World| {
             attach_opacity_micromaps(world);
         })
@@ -372,13 +407,39 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             .after(PRIVACY_PROMPT)
             .resource_mut::<Renderer>(),
     );
+    // The drop-down console and its stats (Phase 85c): typed into before anything reads or
+    // records input, drawn over the overlay. Neither does anything without a `DevConsole`,
+    // which only a development build's window has.
+    schedule.add_system(
+        Stage::PreUpdate,
+        system(crate::dev_console::dev_console_input_system)
+            .label(DEV_CONSOLE)
+            .before(PLATFORM_SERVICES)
+            .before(NET_RECEIVE)
+            .before(INPUT_REPLAY),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        system(crate::dev_console::dev_console_draw_system)
+            .after(PERF_OVERLAY)
+            .resource_mut::<Renderer>(),
+    );
+    schedule.add_system(
+        Stage::PostUpdate,
+        // The audio console variables, when one changes (Phase 85b).
+        system(crate::dev_console::apply_cvar_effects).before(SPATIAL_AUDIO),
+    );
     schedule
         .add_system(
             Stage::PreUpdate,
             // The store's callbacks, and last frame's achievements and stats sent (Phase 44b).
-            system(crate::platform_services::update_platform_services)
-                .label(PLATFORM_SERVICES)
-                .before(NET_RECEIVE),
+            // Typed saves (Phase 87e) the worker finished go to the cloud with them.
+            system(|world: &mut World| {
+                crate::platform_services::update_platform_services(world);
+                crate::typed_saves::update_typed_saves(world);
+            })
+            .label(PLATFORM_SERVICES)
+            .before(NET_RECEIVE),
         )
         .add_system(
             Stage::PreUpdate,
@@ -461,6 +522,14 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .resource_mut::<Renderer>(),
         )
         .add_system(
+            Stage::PreUpdate,
+            // Painted foliage (Phase 77f): made and put up again where its file or the world's
+            // origin changed.
+            system(crate::painted_foliage::update_painted_foliage)
+                .after(TERRAIN_FOLIAGE)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
             Stage::FixedUpdate,
             parallel_system(
                 SystemAccess::new()
@@ -537,11 +606,15 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             // Exclusive: a tree's tasks are gameplay and engine functions that may touch
             // anything. Before the animation, so a montage a task starts plays this step.
-            system(crate::behaviour::update_behaviours)
-                .label(BEHAVIOURS)
-                .after(PERCEPTION)
-                .before(ANIMATION_FIXED)
-                .resource_mut::<Renderer>(),
+            // State graphs (Phase 87a) step straight after the trees, in entity order.
+            system(|world: &mut World| {
+                crate::behaviour::update_behaviours(world);
+                crate::state_machines::update_state_machines(world);
+            })
+            .label(BEHAVIOURS)
+            .after(PERCEPTION)
+            .before(ANIMATION_FIXED)
+            .resource_mut::<Renderer>(),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -699,9 +772,13 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             Stage::FixedUpdate,
             // Exclusive: effects change attributes on any entity, and smart objects ask whether
             // their users are still alive. Before gameplay's own fixed update reads them.
+            // Abilities (Phase 87b) move on before the effects they applied run down; the
+            // match (87d) after them.
             system(|world: &mut World| {
+                crate::abilities::update(world);
                 crate::gameplay::update_effects(world);
                 crate::gameplay::update_smart_objects(world);
+                crate::game_rules::update_rules(world);
             })
             .label(GAMEPLAY_FRAMEWORKS),
         )
@@ -749,6 +826,30 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .label(DESTRUCTION)
                 .after(PHYSICS)
                 .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Gameplay cameras (Phase 87c): rigs follow where their targets ended up this
+            // step. Exclusive: a spring arm asks the physics, and a rig moves a camera.
+            system(crate::gameplay_cameras::update_cameras)
+                .label(GAMEPLAY_CAMERAS)
+                .after(DESTRUCTION),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // Cinematic cameras (Phase 81b): after the gameplay rigs, so a cinematic camera
+            // aims at where its target ended up this step. Exclusive: it moves a camera and
+            // reads any entity by path.
+            system(crate::cine_cameras::update_cine_cameras)
+                .label(CINE_CAMERAS)
+                .after(GAMEPLAY_CAMERAS),
+        )
+        .add_system(
+            Stage::FixedUpdate,
+            // The take recorder (Phase 81d): where its targets and the camera ended the tick.
+            system(crate::take_recorder::record_take)
+                .label(TAKE_RECORDER)
+                .after(CINE_CAMERAS),
         )
         .add_system(
             Stage::FixedUpdate,
@@ -837,6 +938,11 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .after(AMBIENCE),
         )
         .add_system(
+            Stage::FixedUpdate,
+            // Control buses (Phase 83e) move on the fixed tick.
+            system(crate::mix_desk::tick_modulation).after(REVERB_ZONES),
+        )
+        .add_system(
             Stage::Update,
             system(move |world: &mut World| {
                 if world.resource::<ScriptHost>().is_some() {
@@ -856,10 +962,18 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // A sequence's fade over the frame (Phase 81a), under the captions.
+            system(crate::sequences::draw_fade)
+                .label(SEQUENCE_FADE)
+                .after(SCRIPTS),
+        )
+        .add_system(
+            Stage::Update,
             // Accessibility (Phase 59e): the player's filter and UI scale, and captions drawn
             // after gameplay's own UI.
             system(crate::accessibility::update_accessibility)
                 .after(SCRIPTS)
+                .after(SEQUENCE_FADE)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -885,6 +999,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // The streaming grid loads, adds and removes its cells and draws the far ones' HLOD
+            // (Phase 77): after the volumes, before the preloads it asks for move along.
+            system(crate::world_grid::update_world_grid)
+                .label(WORLD_GRID)
+                .after(SCRIPTS)
+                .after(LEVEL_STREAMING)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
             // A scene change preloads its scene and becomes a load once that is done (Phase
             // 43d): after the scripts that ask for it and draw its loading screen.
             system(crate::scene_change::update_scene_change)
@@ -899,6 +1023,7 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
                 .label(PRELOADS)
                 .after(SCRIPTS)
                 .after(LEVEL_STREAMING)
+                .after(WORLD_GRID)
                 .after(SCENE_CHANGE)
                 .resource_mut::<Renderer>(),
         )
@@ -908,6 +1033,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(process_requests)
                 .label(ENGINE_REQUESTS)
                 .after(PRELOADS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
+            // Runtime procedural volumes make and drop their cells around the streaming sources
+            // (Phase 79d), within each one's budget: after the requests that spawn, so the
+            // sources stand where this frame put them.
+            system(crate::procedural::update_procedural)
+                .label(PROCEDURAL)
+                .after(ENGINE_REQUESTS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -952,12 +1087,41 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
         )
         .add_system(
             Stage::Update,
+            // Effects' CPU modules (Phase 76b), after the update that aged and emitted the
+            // particles and before anything collides them: each emitter's modules see only that
+            // emitter, so the walk splits over threads.
+            parallel_system(
+                SystemAccess::new()
+                    .writes::<ParticleEmitter>()
+                    .writes::<crate::effects::CpuModules>()
+                    .resource::<Time>(),
+                |view: &mut ackee_ecs::SystemWorld<'_>| {
+                    let seconds = view.resource::<Time>().map_or(0.0, Time::delta_secs);
+                    crate::effects::update_cpu_modules(view, seconds);
+                },
+            )
+            .label(EFFECT_MODULES)
+            .after(ANIMATION),
+        )
+        .add_system(
+            Stage::Update,
+            // Data channels (Phase 76d): this frame's events burst from their pools.
+            system(|world: &mut World| {
+                let seconds = world.resource::<Time>().map_or(0.0, Time::delta_secs);
+                crate::effects::drain_channels(world, seconds);
+            })
+            .label(EFFECT_CHANNELS)
+            .after(EFFECT_MODULES),
+        )
+        .add_system(
+            Stage::Update,
             // Exclusive: the physics is a resource the parallel particle walk cannot hold
             // (Phase 41c). After the update that moved the particles.
             // The renderer too: the depth hits it read back are applied first (Phase 41c).
             system(collide_particles)
                 .label(PARTICLE_COLLISION)
                 .after(ANIMATION)
+                .after(EFFECT_CHANNELS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -1396,7 +1560,7 @@ const SUB_EMITTER_DEPTH: u32 = 3;
 /// An emitter for `desc`, its texture loaded and its sub-emitters read from their
 /// `*.particles.ron` files (Phase 41c). A sub-emitter file that does not load is logged and
 /// left out.
-fn build_emitter(
+pub(crate) fn build_emitter(
     world: &mut World,
     asset_root: &Path,
     desc: ackee_scene::format::ParticlesDesc,
@@ -1864,6 +2028,11 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
 
 /// Applies [`EngineRequests`] made by gameplay code this frame.
 pub fn process_requests(world: &mut World) {
+    // The data layers gameplay switched this frame (ABI 1.51), first: what comes back joins
+    // the world before the frame's prefabs and loads.
+    crate::data_layers::apply_switches(world);
+    // A network replay gameplay started or stopped (ABI 1.51).
+    crate::netplay::apply_replay_request(world);
     let Some(requests) = world.resource_mut::<EngineRequests>().map(std::mem::take) else {
         return;
     };
@@ -1919,6 +2088,9 @@ pub fn process_requests(world: &mut World) {
         crate::world_origin::rebase_to(world, target);
     }
     for prefab in requests.prefabs {
+        // The fields gameplay asked to set as the prefab's components are added (ABI 1.51's
+        // `prefab_spawn_with`), taken whether or not the prefab spawns.
+        let overrides = ackee_script_host::PrefabOverrides::take(world, prefab.entity);
         // A prefab still preloading is waited for rather than decoded a second time, so what
         // this frame spawns never depends on how fast the disk was (Phase 32b).
         crate::preload::wait_for(world, &prefab.path);
@@ -1935,6 +2107,7 @@ pub fn process_requests(world: &mut World) {
             Ok(resolved) => {
                 if world.is_alive(prefab.entity) {
                     attach_entity_tree(world, prefab.entity, &resolved.entities[0], &assets.root);
+                    set_spawned_fields(world, prefab.entity, &prefab.path, overrides);
                     let _ = world.insert(prefab.entity, PrefabSource(prefab.path.clone()));
                     // A networked spawn's owner, now that the prefab's `Replicated` exists.
                     if let Some(ackee_net::SpawnOwner(owner)) =
@@ -2107,6 +2280,11 @@ pub fn spawn_scene(
     let scene = scene
         .resolve_prefabs(asset_root)
         .map_err(|e| e.to_string())?;
+    // Long views (Phase 77): the streaming grid holds its cells' entities back, and the data
+    // layers that are off theirs.
+    crate::data_layers::install(world, ackee_scene::far_field::partition_settings(&scene));
+    let mut scene = crate::world_grid::install(world, scene, asset_root);
+    crate::data_layers::withhold(world, &mut scene, 0);
     restore_scalability(world);
     refit_render_cache(world);
     if world.resource::<Globals>().is_none() {
@@ -2118,6 +2296,7 @@ pub fn spawn_scene(
         .0
         .extend(scene.globals.clone());
     let navigation = scene.environment.navigation.clone();
+    let rules = scene.environment.rules.clone();
     // The game's strings (Phase 59d), the first time a scene spawns.
     crate::strings::install(world, asset_root);
     // And its captions and the player's accessibility settings (Phase 59e).
@@ -2166,6 +2345,12 @@ pub fn spawn_scene(
         }
         crate::added_scenes::apply(world, asset_root);
     }
+    // The match (Phase 87d): the scene's rules, unless one goes on from the scene before, and
+    // the players its pawns name.
+    if let Some(rules) = &rules {
+        crate::game_rules::start_scene_rules(world, rules, asset_root);
+    }
+    crate::game_rules::join_pawn_players(world);
     // Navigation last: it is collected from the colliders the entities just brought. The
     // cooked file is the loaded scene's, when there is a loaded scene to name it.
     let nav_file = world
@@ -2983,6 +3168,24 @@ pub const SCALABILITY_PREFIX: &str = "scalability.";
 ///
 /// Textures and meshes nothing uses any more are freed. Called as a scene starts loading,
 /// which is when a game's graphics preset is promised to take hold.
+/// Gives material textures the project's `[texture_groups]` (Phase 75c): each one loaded
+/// after this takes its group's size, level bias and streaming priority for the preset in
+/// force (the four `texture_quality` levels, `ultra` to `low`). A texture in no group loads
+/// exactly as it did before groups. Textures already loaded keep what they were loaded with
+/// until the next scene load under another preset reloads them.
+pub fn configure_texture_groups(
+    world: &mut World,
+    groups: &ackee_project::texture_groups::TextureGroupsSection,
+) {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let cache = world
+        .resource_mut::<RenderAssetCache>()
+        .expect("inserted above");
+    cache.texture_groups = std::sync::Arc::new(groups.clone());
+}
+
 fn refit_render_cache(world: &mut World) {
     let Some(quality) = world.resource::<Renderer>().map(|renderer| {
         let scalability = renderer.scalability();
@@ -3190,6 +3393,9 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 pub fn release_entity(world: &mut World, member: Entity) {
     // Remove observers first (Phase 66b), while everything the entity holds is still there.
     world.notify_despawn(member);
+    // An entity with material parameters of its own (Phase 74c) wears its shared materials
+    // again, so they are given back below, and its copies are freed.
+    crate::entity_materials::release(world, member);
     {
         if world.get::<LightProbes>(member).is_some() {
             world.remove_resource::<LoadedLightProbes>();
@@ -3339,6 +3545,33 @@ fn release_shared_material(
     }
 }
 
+/// Sets the fields gameplay gave a spawned prefab (ABI 1.51's `prefab_spawn_with`) on the
+/// components [`attach_entity_tree`] has just added, before any of them begins to play. A
+/// component the prefab has not got is skipped, and logged.
+fn set_spawned_fields(
+    world: &mut World,
+    entity: Entity,
+    path: &str,
+    overrides: Vec<ackee_script_host::FieldOverride>,
+) {
+    if overrides.is_empty() || world.resource::<ScriptHost>().is_none() {
+        return;
+    }
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        for o in overrides {
+            if let Err(error) = host.set_property(world, entity, &o.component, &o.field, o.value) {
+                ackee_core::log::warn!(
+                    prefab = %path,
+                    component = %o.component,
+                    field = %o.field,
+                    %error,
+                    "prefab_spawn_with: the field was not set"
+                );
+            }
+        }
+    });
+}
+
 /// Adds the components described by a (prefab-resolved) entity description. Children in
 /// the description are not spawned; see [`attach_entity_tree`].
 pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset_root: &Path) {
@@ -3371,6 +3604,14 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                     sensor_height: p.sensor_height,
                     focus_distance: p.focus_distance,
                     exposure_compensation: p.exposure_compensation,
+                }),
+                pipeline: camera.pipeline.map(|pipeline| match pipeline {
+                    ackee_scene::format::CameraPipeline::Forward => {
+                        ackee_render::RenderPipeline::Forward
+                    }
+                    ackee_scene::format::CameraPipeline::Deferred => {
+                        ackee_render::RenderPipeline::Deferred
+                    }
                 }),
             },
         );
@@ -3545,6 +3786,20 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
             crate::behaviour::Behaviour::new(behaviour.tree.clone(), behaviour.running),
         );
     }
+    // A state graph (Phase 87a) and a camera rig (87c).
+    if let Some(machine) = &desc.state_machine {
+        let _ = world.insert(
+            entity,
+            crate::state_machines::StateMachine::new(machine.machine.clone(), machine.running),
+        );
+    }
+    if let Some(rig) = &desc.camera_rig {
+        let _ = world.insert(entity, crate::gameplay_cameras::CameraRig::new(rig.clone()));
+    }
+    // A cinematic camera rig (Phase 81b).
+    if let Some(rig) = &desc.cine_camera {
+        let _ = world.insert(entity, crate::cine_cameras::CineCamera::new(rig.clone()));
+    }
     if let Some(perception) = &desc.perception {
         let _ = world.insert(
             entity,
@@ -3561,11 +3816,45 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(vehicle) = &desc.vehicle {
         let _ = world.insert(entity, ackee_physics::Vehicle::new(vehicle.clone()));
     }
+    // Painted foliage (Phase 77f), drawn once there is a renderer.
+    if let Some(painted) = &desc.painted_foliage {
+        let _ = world.insert(
+            entity,
+            crate::painted_foliage::PendingPaintedFoliage(painted.file.clone()),
+        );
+    }
+    // The data layer it belongs to (Phase 77d).
+    if let Some(layer) = &desc.data_layer {
+        let _ = world.insert(entity, crate::data_layers::DataLayerMember(layer.clone()));
+    }
     if let Some(volume) = &desc.streaming_volume {
         let _ = world.insert(
             entity,
             crate::level_streaming::StreamingVolume::from_desc(volume),
         );
+    }
+    // A spline's curve, for gameplay that follows it (Phase 78b, ABI 1.51); the bent mesh and
+    // the instances the editor baked from it are the entity's mesh and children as before.
+    if let Some(spline) = &desc.spline {
+        match crate::splines::spline_curve(spline) {
+            Ok(curve) => {
+                let _ = world.insert(entity, crate::splines::SplinePath::new(curve));
+            }
+            Err(error) => {
+                ackee_core::log::warn!(%error, "a spline section's curve is not kept");
+            }
+        }
+    }
+    // A runtime point-graph volume (Phase 79d); a stored one's output is its children.
+    if let Some(procedural) = desc.procedural.as_ref().filter(|p| p.runtime) {
+        match crate::procedural::ProceduralVolume::load(procedural, asset_root) {
+            Ok(volume) => {
+                let _ = world.insert(entity, volume);
+            }
+            Err(error) => {
+                ackee_core::log::error!(%error, graph = %procedural.graph, "cannot read a procedural volume's graph");
+            }
+        }
     }
     // Rooms and portals, which the renderer culls with (ADR 0064).
     if let Some(room) = &desc.room {
@@ -3636,6 +3925,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                     world,
                     entity,
                     &mut foliage,
+                    asset_root,
                     |world, mesh| foliage_lod(world, asset_root, mesh),
                 );
                 let _ = world.insert(entity, foliage);
@@ -3690,6 +3980,13 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     // Its model as an impostor in the distance (Phase 51g), baked once the mesh is here.
     if let Some(impostor) = desc.impostor {
         let _ = world.insert(entity, crate::impostors::PendingImpostor(impostor));
+        // The model it is of, which a bake through the tool jobs reads (Phase 57f).
+        if let Some(model) = desc.mesh.as_ref().and_then(mesh_desc_path) {
+            let _ = world.insert(
+                entity,
+                crate::impostors::ImpostorModel(asset_root.join(model)),
+            );
+        }
     }
     if let Some(body) = desc.rigid_body.filter(|_| desc.soft_body.is_none()) {
         let _ = world.insert(entity, RigidBody(body));
@@ -3747,7 +4044,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let _ = world.insert(entity, crate::water::swimmer(swimmer));
     }
     if let Some(volume) = &desc.weather_volume {
-        let _ = world.insert(entity, crate::weather_map::WeatherVolume(*volume));
+        let _ = world.insert(entity, crate::weather_map::WeatherVolume(volume.clone()));
     }
     if let Some(motor) = &desc.wind_motor {
         let _ = world.insert(entity, crate::wind::WindMotor(*motor));
@@ -3819,17 +4116,27 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         );
     }
     if let Some(sprite) = &desc.sprite {
-        let texture = sprite
+        // An image the cook packed into an atlas is drawn as its region of the page (58d).
+        let source = sprite
             .texture
             .as_ref()
-            .and_then(|file| load_texture(world, &asset_root.join(file)));
+            .map(|file| crate::atlases::sprite_source(world, asset_root, file));
+        let texture = source
+            .as_ref()
+            .and_then(|source| load_texture(world, &source.path));
         let mut animator =
-            SpriteAnimator::new(sprite.sheet, sprite.frame, sprite.animations.clone());
+            SpriteAnimator::new(sprite.sheet, sprite.frame, sprite.animations.clone())
+                .with_region(source.map_or(crate::atlases::WHOLE, |s| s.region));
         if let Some(name) = &sprite.play
             && !animator.play(name)
         {
             ackee_core::log::warn!(animation = %name, entity = ?desc.name, "unknown sprite animation");
         }
+        // A normal map lights the sprite per pixel under 2D lights (58c).
+        let normal_map = sprite
+            .normal_map
+            .as_ref()
+            .and_then(|file| load_normal_map(world, &asset_root.join(file)));
         let _ = world.insert(
             entity,
             Sprite {
@@ -3841,6 +4148,7 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
                 flip_x: sprite.flip_x,
                 flip_y: sprite.flip_y,
                 uv_rect: animator.uv_rect(),
+                normal_map,
             },
         );
         let _ = world.insert(entity, animator);
@@ -3850,6 +4158,13 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
         let seed = (u64::from(seed) << 32) | u64::from(entity.index());
         let emitter = build_emitter(world, asset_root, particles.clone(), seed, 0);
         let _ = world.insert(entity, emitter);
+    }
+    // An effect (Phase 76): seeded as `particles` above would be, so a converted emitter runs
+    // bit for bit as it did.
+    if let Some(effect) = &desc.effect {
+        let seed = world.resource::<SceneEnvironment>().map_or(1, |e| e.0.seed);
+        let seed = (u64::from(seed) << 32) | u64::from(entity.index());
+        crate::effects::attach_effect(world, entity, asset_root, effect, seed);
     }
     if let Some(animation) = &desc.property_animation {
         let path = asset_root.join(&animation.clip);
@@ -4235,6 +4550,8 @@ struct RenderAssetCache {
     meshes: HashMap<String, Handle<GpuMesh>>,
     /// Image files used by sprites and the UI (one level).
     textures: HashMap<PathBuf, Handle<GpuTexture>>,
+    /// Normal maps of sprites and tile sets (Phase 58c): linear, one level.
+    normal_maps: HashMap<PathBuf, Handle<GpuTexture>>,
     /// Image files used by materials (mipmapped), by color space.
     material_textures: HashMap<(PathBuf, ColorSpace), Handle<GpuTexture>>,
     /// Images embedded in glTF files that materials use: file, image index, color space.
@@ -4244,6 +4561,12 @@ struct RenderAssetCache {
     /// Two models carrying the same picture -- a kit's shared atlas exported into every piece,
     /// a level of detail beside its model -- share one GPU texture rather than one each.
     content_textures: ContentTextures,
+    /// The layouts of the UDIM sets loaded as material textures (Phase 75d), by pattern path:
+    /// what a material that uses one takes its texture transform from.
+    udim_layouts: HashMap<PathBuf, ackee_asset::udim::UdimLayout>,
+    /// The project's `[texture_groups]` (Phase 75c): what each group's material textures are
+    /// loaded under in each preset ([`configure_texture_groups`]).
+    texture_groups: std::sync::Arc<ackee_project::texture_groups::TextureGroupsSection>,
     /// The renderer's `texture_quality` and `mesh_quality` when what is cached here was
     /// loaded ([`ackee_render::Scalability`], ADR 0071). A scene loaded under others has what
     /// they decide evicted first ([`refit_render_cache`]).
@@ -4290,6 +4613,21 @@ struct RenderAssetCache {
     face_performances: HashMap<PathBuf, std::sync::Arc<ackee_anim::face::FacePerformance>>,
     /// Modification times of loaded files, for hot reload.
     watched: HashMap<PathBuf, Option<SystemTime>>,
+    /// Compiled material graphs and the ones registered with the renderer (Phase 74).
+    material_graphs: crate::material_graphs::GraphCache,
+}
+
+/// A registered material graph's parameters, in block order (Phase 74c): what names the
+/// blocks of the materials drawn with it. `None` before the graph is registered.
+pub(crate) fn graph_layout(
+    world: &World,
+    id: ackee_render::GraphId,
+) -> Option<Vec<ackee_material::program::Parameter>> {
+    world
+        .resource::<RenderAssetCache>()?
+        .material_graphs
+        .layout(id)
+        .map(<[_]>::to_vec)
 }
 
 /// Textures and meshes by the file each was read from.
@@ -4944,12 +5282,15 @@ fn model_micromaps(
 /// geometry, or where the file will not decode — all of which are "draw it the ordinary way"
 /// rather than errors, so a scene is never blank because of them.
 ///
-/// The materials handed over are empty: a cluster's material index then falls back to the one
-/// its entity names, which is the only material a single-material model has. Per-material
-/// virtual models wait for the pass that bins a frame by material.
+/// A model of one material hands over none: every cluster then draws with the material its
+/// entity names, which is the only material such a model has. A model of several hands over
+/// its materials by the index its clusters carry (Phase 86a), and its entity's own material
+/// stands for its first primitive's, as the vertex path draws the first primitive with the
+/// entity's material and the others with the model's.
 fn virtual_mesh(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
+    asset_root: &Path,
     model: &Path,
 ) -> Option<Handle<ackee_render::VirtualMesh>> {
     if let Some(handle) = cache.virtual_meshes.get(model) {
@@ -4978,9 +5319,56 @@ fn virtual_mesh(
     let proxy = load_model(cache, model)
         .map(|model| model.primitives[0].mesh.clone())
         .map(|mesh| renderer.upload_mesh(&mesh));
-    let handle = renderer.upload_virtual_mesh(&name, &header, Vec::new(), proxy)?;
+    let slots = load_model(cache, model)
+        .filter(|data| data.materials.len() > 1)
+        .map(|data| {
+            let first = data.primitives.first().and_then(|p| p.material);
+            let count = data
+                .materials
+                .len()
+                .min(ackee_render::MAX_VIRTUAL_MATERIALS);
+            (first, count)
+        });
+    let (materials, entity_slot) = match slots {
+        Some((first, count)) => {
+            let materials = (0..count)
+                .map(|slot| {
+                    shared_material(
+                        cache,
+                        renderer,
+                        asset_root,
+                        None,
+                        Some(model),
+                        ModelMaterial::of_slot(first, Some(slot)),
+                    )
+                })
+                .collect();
+            (materials, Some(first.unwrap_or(0) as u32))
+        }
+        None => (Vec::new(), None),
+    };
+    let handle = renderer.upload_virtual_model(&name, &header, materials, entity_slot, proxy)?;
     cache.virtual_meshes.insert(model.to_owned(), handle);
     Some(handle)
+}
+
+/// A model's cluster DAG, by its path under the game's assets, for a foliage layer drawn as
+/// virtual geometry (Phase 86d): what a `Virtual` mesh loads, through the same cache. `None`
+/// where the device cannot draw one or the model has no static triangles.
+pub(crate) fn virtual_model(
+    world: &mut World,
+    root: &Path,
+    path: &str,
+) -> Option<Handle<ackee_render::VirtualMesh>> {
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    let mut cache = world.remove_resource::<RenderAssetCache>()?;
+    let handle = world
+        .resource_mut::<Renderer>()
+        .and_then(|renderer| virtual_mesh(&mut cache, renderer, root, &root.join(path)));
+    world.insert_resource(cache);
+    handle
 }
 
 /// Builds a model's cluster DAG here and mounts it as a content pack of its own, for a model
@@ -5069,6 +5457,37 @@ fn load_texture(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
         }
         Err(error) => {
             ackee_core::log::error!(%error, "cannot load texture");
+            None
+        }
+    }
+}
+
+/// A sprite's or a tile set's normal map (Phase 58c): linear data, one level, uploaded once a
+/// file. Headless worlds have none.
+pub(crate) fn load_normal_map(world: &mut World, path: &Path) -> Option<Handle<GpuTexture>> {
+    world.resource::<Renderer>()?;
+    if world.resource::<RenderAssetCache>().is_none() {
+        world.insert_resource(RenderAssetCache::default());
+    }
+    if let Some(handle) = world
+        .resource::<RenderAssetCache>()
+        .and_then(|cache| cache.normal_maps.get(path))
+    {
+        return Some(*handle);
+    }
+    match ackee_asset::load_image(path) {
+        Ok(image) => {
+            let handle = world
+                .resource_mut::<Renderer>()
+                .expect("checked above")
+                .upload_texture_with(&image, ackee_render::TextureOptions::TABLE);
+            if let Some(cache) = world.resource_mut::<RenderAssetCache>() {
+                cache.normal_maps.insert(path.to_owned(), handle);
+            }
+            Some(handle)
+        }
+        Err(error) => {
+            ackee_core::log::error!(%error, "cannot load normal map");
             None
         }
     }
@@ -5230,7 +5649,7 @@ fn particle_mesh(
 
 /// A foliage level's mesh and material: a glTF file's first primitive and its material,
 /// shared with other users of the file.
-fn foliage_lod(
+pub(crate) fn foliage_lod(
     world: &mut World,
     asset_root: &Path,
     mesh: &str,
@@ -5310,7 +5729,7 @@ fn attach_mesh(
     // it falls through to the vertex path below and draws its source mesh, which is the same
     // picture at a cost the phase exists to avoid.
     if let MeshDesc::Virtual(path) = mesh
-        && let Some(asset) = virtual_mesh(&mut cache, renderer, &asset_root.join(path))
+        && let Some(asset) = virtual_mesh(&mut cache, renderer, asset_root, &asset_root.join(path))
     {
         let model_path = asset_root.join(path);
         let material = shared_material(
@@ -5821,13 +6240,17 @@ fn attach_character_runtime(
     if let Some(file) = graph_file {
         let morph_names = model_morph_names(world, entity, character);
         let libraries = clip_libraries(world, asset, asset_root);
-        let set = std::sync::Arc::new(crate::animation_graph::build_clip_set(
+        // Phase 80: the chain map, the motion-matching databases, correctives and layers.
+        let animator =
+            std::sync::Arc::new(crate::animators::load_animator_assets(asset, asset_root));
+        let set = std::sync::Arc::new(crate::animation_graph::build_clip_set_with(
             skeleton.clone(),
             clips,
             morph_names.len(),
             asset,
             &libraries,
             profile.as_ref(),
+            &animator,
         ));
         match crate::animation_graph::cached_program(world, &asset_root.join(&file)) {
             Ok(program) => {
@@ -5838,6 +6261,7 @@ fn attach_character_runtime(
                     set,
                 );
                 graph.root_motion = asset.root_motion;
+                graph.set_animator_assets(animator, morph_names);
                 let _ = world.insert(entity, graph);
             }
             Err(error) => ackee_core::log::error!(%error, "cannot load an animation graph"),
@@ -6234,10 +6658,57 @@ fn shared_material(
     handle
 }
 
+/// Renderer parameters for a material: a graph material's where the scene material is an
+/// instance of a material graph (Phase 74), else the template's ([`build_template_desc`]),
+/// drawn through its graph where `ACKEE_MATERIALS_AS_GRAPHS=1` asks.
+fn build_material_desc(
+    cache: &mut RenderAssetCache,
+    renderer: &mut Renderer,
+    asset_root: &Path,
+    scene: Option<&SceneMaterial>,
+    model: Option<&Path>,
+    slot: ModelMaterial,
+) -> MaterialDesc {
+    if let Some(material) = scene.filter(|m| m.parent.is_some())
+        && let Some(mut plan) = crate::material_graphs::graph_material(
+            &mut cache.material_graphs,
+            renderer,
+            asset_root,
+            material,
+        )
+    {
+        cache.watch(&asset_root.join(&plan.graph));
+        for (slot, file, srgb) in plan.textures.clone() {
+            let space = if srgb {
+                ColorSpace::Srgb
+            } else {
+                ColorSpace::Linear
+            };
+            let texture = material_file_texture(
+                cache,
+                renderer,
+                &asset_root.join(&file),
+                Path::new(&file),
+                space,
+            );
+            plan.set_texture(slot, texture);
+        }
+        return plan.desc;
+    }
+    let desc = build_template_desc(cache, renderer, asset_root, scene, model, slot);
+    if crate::material_graphs::templates_as_graphs()
+        && let Some(graph) =
+            crate::material_graphs::template_as_graph(&mut cache.material_graphs, renderer, &desc)
+    {
+        return graph;
+    }
+    desc
+}
+
 /// Renderer parameters from scene material parameters (texture files relative to
 /// `asset_root`) or, without them, the glTF material of `model`. Maps the scene doesn't name
 /// come from the glTF material.
-fn build_material_desc(
+fn build_template_desc(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     asset_root: &Path,
@@ -6258,6 +6729,7 @@ fn build_material_desc(
             cache,
             renderer,
             &asset_root.join(file),
+            Path::new(file),
             map.color_space(authored),
         ),
         None => {
@@ -6278,6 +6750,17 @@ fn build_material_desc(
         micro_texture,
         wrinkle_texture,
     ] = maps;
+    // A material whose maps are UDIM sets (Phase 75d) reads them through their atlases, which
+    // its texture transform takes the mesh's tile coordinates to. The first set decides; a
+    // material's sets are painted on one layout.
+    let udim = scene.and_then(|m| {
+        MaterialMap::ALL
+            .iter()
+            .filter_map(|map| map.scene_file(m))
+            .filter(|file| ackee_asset::udim::is_udim(file))
+            .find_map(|file| cache.udim_layouts.get(&asset_root.join(file)))
+            .map(|layout| layout.transform())
+    });
     let with_maps = MaterialDesc {
         base_color_texture,
         normal_texture,
@@ -6289,6 +6772,7 @@ fn build_material_desc(
         region_texture,
         micro_texture,
         wrinkle_texture,
+        texture_transform: udim.unwrap_or_default(),
         ..Default::default()
     };
     match (scene, &model_material) {
@@ -6636,11 +7120,14 @@ impl MaterialMap {
 }
 
 /// Loads (once per color space) and uploads a mipmapped material texture from an image file,
-/// with its settings file applied (see [`crate::texture_settings::load_material_texture`]).
+/// with its settings file applied (see [`crate::texture_settings::load_material_texture`]),
+/// under its texture group's limits for the current preset (Phase 75c). `relative` is the
+/// file as the scene names it, relative to the asset root, which is what groups' folders are.
 fn material_file_texture(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     path: &Path,
+    relative: &Path,
     color_space: ColorSpace,
 ) -> Option<MaterialTexture> {
     let key = (path.to_owned(), color_space);
@@ -6651,9 +7138,18 @@ fn material_file_texture(
     let preloaded = cache
         .preloaded_textures
         .remove(&(path.to_owned(), color_space, downlevel));
+    let udim = ackee_asset::udim::is_udim(&relative.to_string_lossy());
     let loaded = match preloaded {
-        Some(texture) => Ok(texture),
-        None => crate::texture_settings::load_material_texture(path, color_space, downlevel),
+        Some(texture) if !udim => Ok(texture),
+        // A UDIM set is its tiles packed into one atlas (Phase 75d), and its layout is what
+        // the material's texture transform is made from.
+        _ if udim => crate::texture_settings::load_udim_texture(path, color_space, downlevel).map(
+            |(texture, layout)| {
+                cache.udim_layouts.insert(path.to_owned(), layout);
+                texture
+            },
+        ),
+        _ => crate::texture_settings::load_material_texture(path, color_space, downlevel),
     };
     match loaded {
         Ok(texture) => {
@@ -6661,7 +7157,18 @@ fn material_file_texture(
                 color_space: texture.color_space,
                 mipmaps: true,
             };
-            let handle = renderer.upload_texture_data(&texture.data, options);
+            let group = crate::texture_settings::group_limits(
+                &cache.texture_groups,
+                relative,
+                texture.group.as_deref(),
+                renderer.scalability().texture_quality,
+            );
+            let handle = match group {
+                Some(limits) => {
+                    renderer.upload_texture_data_in_group(&texture.data, options, limits)
+                }
+                None => renderer.upload_texture_data(&texture.data, options),
+            };
             cache.watch(path);
             // A settings file written or changed later reloads the texture too.
             cache.watch(&TextureSettings::path_for(path));
@@ -7090,10 +7597,12 @@ pub fn capture_scene(world: &World) -> SceneFile {
                 .is_none_or(|parent| world.get::<SceneEntity>(parent).is_none())
         })
         .collect();
-    let entities: Vec<EntityDesc> = roots
+    let mut entities: Vec<EntityDesc> = roots
         .into_iter()
         .filter_map(|root| nest(world, root, &mut by_entity))
         .collect();
+    // Entities a data layer that is off holds back (Phase 77d) are the scene's all the same.
+    entities.extend(crate::data_layers::withheld_descs(world));
 
     SceneFile {
         environment: {
@@ -7105,7 +7614,14 @@ pub fn capture_scene(world: &World) -> SceneFile {
             // rather than the one the scene loaded with, or saving in a storm and loading
             // back would put the player out in the sunshine.
             if let Some(weather) = world.resource::<crate::weather::Weather>() {
-                environment.weather = Some(weather.to_desc());
+                let mut desc = weather.to_desc();
+                // And the trenches ploughed through deep snow (Phase 53f), which live in the
+                // surface grid rather than the weather.
+                desc.deep_snow_save = world
+                    .resource::<crate::surface::SurfaceGrid>()
+                    .and_then(crate::surface::SurfaceGrid::deep_snow_save)
+                    .filter(|save| !save.runs.is_empty());
+                environment.weather = Some(desc);
             }
             environment
         },

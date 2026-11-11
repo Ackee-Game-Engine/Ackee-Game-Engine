@@ -1,0 +1,9 @@
+// An instance of an instance: the ember's glow and colour, finer noise, and the checker switched
+// off when the material is cooked -- a second program from the same graph.
+(
+    parent: Some("materials/ember.material.ron"),
+    parameters: {
+        "NoiseScale": Scalar(6.0),
+        "Checker": Switch(false),
+    },
+)

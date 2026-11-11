@@ -9,7 +9,12 @@
 //! - `environment.physics_2d` gives the scene a [`Physics2d`], stepped on the fixed tick
 //!   after gameplay's frameworks, the same way 3D physics is.
 //! - `environment.ambient_2d` lights sprites with [`Light2d`]s.
-//! - A 2D skeleton spawns a sprite per slot as children and poses them every frame.
+//! - A 2D skeleton spawns a sprite per slot as children (a [`SpriteMesh`] for a mesh
+//!   slot) and poses them every frame, its IK applied and its meshes bent; the events its
+//!   clip passed are on its [`Skeleton2d`] for the frame.
+//! - An image the cook packed into an atlas is drawn as its region of the page
+//!   ([`crate::atlases`]), for a tilemap's sheet, a nine-slice and a skeleton's slots as for
+//!   a sprite.
 
 use std::path::Path;
 
@@ -22,21 +27,39 @@ pub use ackee_physics2d::{Character2d, Collider2d, Joint2d, Layers2d, Physics2d,
 use ackee_render::GpuTexture;
 use ackee_render::Sprite;
 pub use ackee_render::two_d::{
-    Ambient2d, Light2d, NineSliceSprite, Occluder2d, Redraw, Skeleton2d, TileChunkRender,
-    TileLayerRender, TileQuad, Tilemap2d, TilemapDrawCache, TilemapRender, affine_transform,
-    pose_skeleton,
+    Ambient2d, Light2d, NineSliceSprite, Occluder2d, Redraw, Skeleton2d, SpriteMesh,
+    TileChunkRender, TileLayerRender, TileQuad, Tilemap2d, TilemapDrawCache, TilemapRender,
+    affine_transform, pose_skeleton,
 };
 use ackee_scene::Transform;
 use ackee_scene::format::{EntityDesc, EnvironmentDesc};
 use ackee_scene::hierarchy::world_transform;
 
-/// Reads a tile set and its sheet's size, beside an asset root.
-fn load_tileset(asset_root: &Path, file: &str) -> Result<(TileSet, std::path::PathBuf), String> {
+/// Reads a tile set, and its sheet's name relative to the asset root.
+fn load_tileset(asset_root: &Path, file: &str) -> Result<(TileSet, String), String> {
     let path = asset_root.join(file);
     let text = ackee_vfs::read_to_string(&path).map_err(|e| format!("`{file}`: {e}"))?;
     let set = TileSet::parse(&text).map_err(|e| format!("`{file}`: {e}"))?;
-    let sheet = path.parent().unwrap_or(asset_root).join(&set.sheet);
+    let sheet = beside(file, &set.sheet);
     Ok((set, sheet))
+}
+
+/// A file named relative to another's folder, as a name relative to the asset root.
+fn beside(file: &str, name: &str) -> String {
+    let dir = Path::new(file)
+        .parent()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    under(&dir, name)
+}
+
+/// A file in a folder, as a name relative to the asset root with forward slashes.
+fn under(dir: &str, name: &str) -> String {
+    let dir = dir.replace('\\', "/");
+    match dir.trim_end_matches('/') {
+        "" => name.to_owned(),
+        dir => format!("{dir}/{name}"),
+    }
 }
 
 /// Applies the scene-wide 2D settings: a [`Physics2d`] for a scene that asks for one (with
@@ -78,15 +101,23 @@ pub fn spawn_sections(
 ) {
     if let Some(map) = &desc.tilemap {
         match load_tileset(asset_root, &map.tileset) {
-            Ok((set, sheet_path)) => {
+            Ok((set, sheet_name)) => {
                 if let Err(error) = map.validate(&set) {
                     ackee_core::log::error!(%error, entity = ?desc.name, "tilemap does not match its tile set");
                 }
-                let sheet = ackee_asset::load_image(&sheet_path)
-                    .map(|image| [image.width, image.height])
-                    .unwrap_or([1, 1]);
-                let texture = load_texture(world, &sheet_path);
-                let state = Tilemap2d::new(map.clone(), set, sheet, texture);
+                let source = crate::atlases::sprite_source(world, asset_root, &sheet_name);
+                let sheet = source.texels().unwrap_or([1, 1]);
+                let texture = load_texture(world, &source.path);
+                // A normal sheet in the sheet's layout lights the tiles per pixel (58c).
+                let normal_map = set.normal_sheet.as_ref().and_then(|normal| {
+                    crate::game::load_normal_map(
+                        world,
+                        &asset_root.join(beside(&map.tileset, normal)),
+                    )
+                });
+                let mut state = Tilemap2d::new(map.clone(), set, sheet, texture);
+                state.region = source.region;
+                state.normal_map = normal_map;
                 let _ = world.insert(entity, state.render(0.0));
                 let _ = world.insert(entity, state);
             }
@@ -140,6 +171,9 @@ pub fn spawn_sections(
                 intensity: light.intensity,
                 radius: light.radius,
                 shadows: light.shadows,
+                height: light.height,
+                softness: light.softness,
+                penetration: light.penetration,
             },
         );
     }
@@ -150,11 +184,11 @@ pub fn spawn_sections(
         let texels = sprite
             .texture
             .as_ref()
-            .and_then(|file| ackee_asset::load_image(asset_root.join(file)).ok())
-            .map_or([1.0, 1.0], |image| {
+            .and_then(|file| crate::atlases::sprite_source(world, asset_root, file).texels())
+            .map_or([1.0, 1.0], |[width, height]| {
                 [
-                    image.width as f32 / sprite.sheet[0].max(1) as f32,
-                    image.height as f32 / sprite.sheet[1].max(1) as f32,
+                    width as f32 / sprite.sheet[0].max(1) as f32,
+                    height as f32 / sprite.sheet[1].max(1) as f32,
                 ]
             });
         let _ = world.insert(
@@ -176,33 +210,53 @@ pub fn spawn_sections(
                 let scale = 1.0 / desc2d.pixels_per_unit.max(1e-3);
                 let mut slots = Vec::new();
                 for (i, slot) in skeleton.slots.iter().enumerate() {
-                    let texture = slot.image.as_ref().and_then(|image| {
-                        load_texture(
-                            world,
-                            &asset_root.join(&desc2d.images).join(format!("{image}.png")),
-                        )
+                    let source = slot.image.as_ref().map(|image| {
+                        let file = under(&desc2d.images, &format!("{image}.png"));
+                        crate::atlases::sprite_source(world, asset_root, &file)
                     });
-                    let size = slot
-                        .image
+                    let texture = source
                         .as_ref()
-                        .and_then(|image| {
-                            ackee_asset::load_image(
-                                asset_root.join(&desc2d.images).join(format!("{image}.png")),
-                            )
-                            .ok()
-                        })
-                        .map_or([1.0, 1.0], |image| {
-                            [image.width as f32 * scale, image.height as f32 * scale]
-                        });
-                    let child = world.spawn_bundle((
-                        Transform::default(),
-                        Sprite {
-                            texture,
-                            size,
-                            layer: desc2d.layer + i as i32,
-                            ..Default::default()
-                        },
-                    ));
+                        .and_then(|source| load_texture(world, &source.path));
+                    let region = source.as_ref().map_or(crate::atlases::WHOLE, |s| s.region);
+                    let layer = desc2d.layer + i as i32;
+                    // A mesh slot draws its triangles, placed in the skeleton's space each
+                    // frame; an image slot a sprite its bone moves.
+                    let child = match &slot.mesh {
+                        Some(mesh) => world.spawn_bundle((
+                            Transform::default(),
+                            SpriteMesh {
+                                texture,
+                                normal_map: None,
+                                color: [1.0; 4],
+                                layer,
+                                positions: vec![[0.0; 2]; mesh.vertices.len()],
+                                uvs: mesh
+                                    .uvs
+                                    .iter()
+                                    .map(|&uv| ackee_2d::atlas::map_point(region, uv))
+                                    .collect(),
+                                indices: mesh.triangles.clone(),
+                            },
+                        )),
+                        None => {
+                            let size = source
+                                .as_ref()
+                                .and_then(crate::atlases::SpriteSource::texels)
+                                .map_or([1.0, 1.0], |[width, height]| {
+                                    [width as f32 * scale, height as f32 * scale]
+                                });
+                            world.spawn_bundle((
+                                Transform::default(),
+                                Sprite {
+                                    texture,
+                                    size,
+                                    layer,
+                                    uv_rect: ackee_2d::atlas::map_uv(region, crate::atlases::WHOLE),
+                                    ..Default::default()
+                                },
+                            ))
+                        }
+                    };
                     let _ = ackee_scene::hierarchy::set_parent(world, child, Some(entity), false);
                     slots.push(child);
                 }
@@ -213,6 +267,7 @@ pub fn spawn_sections(
                     speed: 1.0,
                     slots,
                     scale,
+                    fired: Vec::new(),
                 };
                 if let Some(clip) = &desc2d.clip
                     && !state.play(clip)
@@ -244,38 +299,7 @@ pub fn update_2d(world: &mut World) {
         .map(|(e, _)| e)
         .collect();
     for entity in maps {
-        let Some(state) = world.get::<Tilemap2d>(entity) else {
-            continue;
-        };
-        let drawn = world.get::<TilemapRender>(entity).is_some();
-        if drawn && !state.changed() && state.frames_at(seconds) == state.shown {
-            continue;
-        }
-        // The drawing and its cache come out of the entity while the map brings them up to
-        // date; a map without a drawing starts from nothing.
-        let mut render = world
-            .get_mut::<TilemapRender>(entity)
-            .map(std::mem::take)
-            .unwrap_or_default();
-        let mut cache = match drawn {
-            true => world
-                .get_mut::<TilemapDrawCache>(entity)
-                .map(std::mem::take)
-                .unwrap_or_default(),
-            false => TilemapDrawCache::default(),
-        };
-        let Some(state) = world.get_mut::<Tilemap2d>(entity) else {
-            continue;
-        };
-        let done = state.redraw(&mut render, &mut cache, seconds);
-        let outlines = done.tiles_changed.then(|| state.outlines());
-        let _ = world.insert(entity, render);
-        let _ = world.insert(entity, cache);
-        if let Some(outlines) = outlines {
-            let segments = ackee_2d::light::segments_of(&outlines);
-            let _ = world.insert(entity, Occluder2d { segments });
-            let _ = world.insert(entity, TilemapChains(outlines));
-        }
+        redraw_tilemap(world, entity, seconds);
     }
     let skeletons: Vec<Entity> = world
         .query_ref::<(Entity, &Skeleton2d)>()
@@ -285,10 +309,59 @@ pub fn update_2d(world: &mut World) {
         let Some(state) = world.get_mut::<Skeleton2d>(entity) else {
             continue;
         };
+        let before = state.seconds;
         state.seconds += dt * state.speed;
+        // The events the clip passed this frame (58d), for gameplay to read.
+        state.fired = state
+            .clip
+            .as_deref()
+            .and_then(|clip| state.skeleton.clip(clip))
+            .map(|clip| {
+                clip.events_between(before, state.seconds)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         let state = state.clone();
         pose_skeleton(world, &state);
     }
+}
+
+/// Brings one tilemap's drawing up to date at `seconds` through its chunk cache
+/// ([`Tilemap2d::redraw`]), and when its tiles changed, its occluders and its chains for 2D
+/// physics. `None` when the entity has no map, or nothing changed and nothing turned. The
+/// game runs it on every map each frame; the editor after a paint.
+pub fn redraw_tilemap(world: &mut World, entity: Entity, seconds: f64) -> Option<Redraw> {
+    let state = world.get::<Tilemap2d>(entity)?;
+    let drawn = world.get::<TilemapRender>(entity).is_some();
+    if drawn && !state.changed() && state.frames_at(seconds) == state.shown {
+        return None;
+    }
+    // The drawing and its cache come out of the entity while the map brings them up to date;
+    // a map without a drawing starts from nothing.
+    let mut render = world
+        .get_mut::<TilemapRender>(entity)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let mut cache = match drawn {
+        true => world
+            .get_mut::<TilemapDrawCache>(entity)
+            .map(std::mem::take)
+            .unwrap_or_default(),
+        false => TilemapDrawCache::default(),
+    };
+    let state = world.get_mut::<Tilemap2d>(entity)?;
+    let done = state.redraw(&mut render, &mut cache, seconds);
+    let outlines = done.tiles_changed.then(|| state.outlines());
+    let _ = world.insert(entity, render);
+    let _ = world.insert(entity, cache);
+    if let Some(outlines) = outlines {
+        let segments = ackee_2d::light::segments_of(&outlines);
+        let _ = world.insert(entity, Occluder2d { segments });
+        let _ = world.insert(entity, TilemapChains(outlines));
+    }
+    Some(done)
 }
 
 /// A tilemap's collision outline in its own space, waiting for 2D physics to take it.

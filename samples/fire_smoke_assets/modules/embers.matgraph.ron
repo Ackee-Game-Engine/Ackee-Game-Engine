@@ -1,0 +1,46 @@
+// The embers' glow (Phase 76b): a GPU module, a material function graph compiled by the material
+// compiler into a per-particle kernel and validated by naga. Visual only: it changes how an
+// ember is drawn -- pulled towards a deep orange by noise over where it is, shrinking with its
+// life and its own random number, swaying with the time -- never where it is.
+(
+    version: 1,
+    kind: Material,
+    event_graphs: [
+        (
+            name: "Material",
+            nodes: [
+                (id: 1, key: "material.FunctionInput", settings: {"name": "Position"}),
+                (id: 2, key: "material.FunctionInput", settings: {"name": "Life"}),
+                (id: 3, key: "material.FunctionInput", settings: {"name": "Random"}),
+                (id: 4, key: "material.FunctionInput", settings: {"name": "Color"}),
+                (id: 5, key: "material.FunctionInput", settings: {"name": "Time"}),
+                (id: 6, key: "material.Noise", pins: {"Scale": 2.0}, settings: {"octaves": 2.0}),
+                (id: 7, key: "material.Vector", settings: {"value": [3.0, 0.9, 0.15, 1.0]}),
+                (id: 8, key: "material.Lerp"),
+                (id: 9, key: "material.Multiply"),
+                (id: 10, key: "material.Sin"),
+                (id: 11, key: "material.Multiply", pins: {"B": 0.05}),
+                (id: 12, key: "material.OneMinus"),
+                (id: 13, key: "material.Multiply", pins: {"B": 0.06}),
+                (id: 20, key: "material.FunctionOutput", settings: {"name": "Color"}),
+                (id: 21, key: "material.FunctionOutput", settings: {"name": "Size"}),
+                (id: 22, key: "material.FunctionOutput", settings: {"name": "Offset"}),
+            ],
+            links: [
+                (from: (1, "Out"), to: (6, "Position")),
+                (from: (4, "Out"), to: (8, "A")),
+                (from: (7, "RGBA"), to: (8, "B")),
+                (from: (6, "Out"), to: (8, "Alpha")),
+                (from: (2, "Out"), to: (12, "X")),
+                (from: (12, "Out"), to: (9, "A")),
+                (from: (3, "Out"), to: (9, "B")),
+                (from: (9, "Out"), to: (13, "A")),
+                (from: (5, "Out"), to: (10, "X")),
+                (from: (10, "Out"), to: (11, "A")),
+                (from: (8, "Out"), to: (20, "In")),
+                (from: (13, "Out"), to: (21, "In")),
+                (from: (11, "Out"), to: (22, "In")),
+            ],
+        ),
+    ],
+)

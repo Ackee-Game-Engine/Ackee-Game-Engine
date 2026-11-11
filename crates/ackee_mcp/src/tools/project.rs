@@ -27,6 +27,12 @@ const WINDOW: &[Param] = &[
         "Present a generated frame between every two rendered ones, in the windowed player only",
     ),
     Param::optional(
+        "low_latency",
+        ParamType::Text,
+        "The GPU driver's low latency mode in the windowed player (NVIDIA Reflex where the GPU has \
+         it): `off`, `on` or `boost`",
+    ),
+    Param::optional(
         "dynamic_resolution",
         ParamType::Any,
         "Move the render scale to hold a GPU frame budget, in the windowed player outside a \
@@ -199,6 +205,7 @@ fn info(session: &Shared) -> Result<Value, ToolError> {
             "height": manifest.window.height,
             "vsync": manifest.window.vsync,
             "frameGeneration": manifest.window.frame_generation,
+            "lowLatency": manifest.window.low_latency.name(),
             "dynamicResolution": json!({
                 "enabled": manifest.window.dynamic_resolution.enabled,
                 "budgetMs": manifest.window.dynamic_resolution.budget_ms,
@@ -282,6 +289,17 @@ fn set_settings(shared: &Shared, args: &Args) -> Result<ToolOutput, ToolError> {
             }
             if let Some(on) = window.get("frame_generation").and_then(Value::as_bool) {
                 settings.frame_generation = on;
+            }
+            if let Some(mode) = window.get("low_latency").and_then(Value::as_str) {
+                use ackee_project::LowLatencySetting::{Boost, Off, On};
+                settings.low_latency = [Off, On, Boost]
+                    .into_iter()
+                    .find(|setting| setting.name() == mode)
+                    .ok_or_else(|| {
+                        ToolError::new(format!(
+                            "window.low_latency is `off`, `on` or `boost`, not `{mode}`"
+                        ))
+                    })?;
             }
             if let Some(dynamic) = window.get("dynamic_resolution") {
                 settings.dynamic_resolution =

@@ -7,7 +7,17 @@
 //! - the CPU scopes that took longest in the last frame, and the GPU passes that took longest
 //!   in the last frame the GPU has reported (a frame or two behind);
 //! - what the renderer drew: its draw counts ([`RenderStats`]);
+//! - latency: the engine's own measure, from a frame's input being read to its present, and
+//!   beside it the GPU driver's report where the window has a low latency mode (NVIDIA
+//!   Reflex, ADR 0126) -- from the simulation's start to the GPU finishing the frame;
 //! - the video memory the renderer's allocator holds.
+//!
+//! Pressed again, it turns to its **audio page** (Phase 83a): the mix as the audio debugger
+//! sees it ([`ackee_audio::AudioDebugView::overlay_lines`]): real and virtual voices and what
+//! they cost the audio thread, every bus with its volume, ducking and meter, the snapshots
+//! playing, and the loudest voices. A third press closes it. While the audio page is open the
+//! debugger records its timeline ([`crate::mix_desk::AudioDebugger`]), so the editor's Audio
+//! panel or `audio.why_silent` can look back over what was heard.
 //!
 //! Every number comes from the profiler ([`ackee_core::profile`]) and the renderer's stats, so
 //! the overlay shows what a trace would. The profiler is switched on while the overlay is open
@@ -23,6 +33,19 @@ use ackee_ecs::World;
 use ackee_platform::{Input, KeyCode};
 use ackee_render::{RenderStats, Renderer};
 use ackee_scene::ui::{TextAlign, UiCanvas};
+
+/// What the overlay shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverlayPage {
+    /// Frame times, scopes, draws and video memory.
+    #[default]
+    Performance,
+    /// The mix (Phase 83a).
+    Audio,
+}
+
+/// Voices the audio page lists, loudest first.
+const AUDIO_VOICES: usize = 12;
 
 /// The key that opens the overlay unless the project names another.
 pub const DEFAULT_KEY: KeyCode = KeyCode::F10;
@@ -40,6 +63,8 @@ pub struct PerfOverlay {
     /// The key that opens and closes it; `None` for none.
     pub key: Option<KeyCode>,
     pub open: bool,
+    /// Which page it shows while open (Phase 83a).
+    pub page: OverlayPage,
     /// Whether the profiler was on before the overlay switched it on.
     profiler_was_on: bool,
     /// The frame time, smoothed, in milliseconds.
@@ -55,6 +80,7 @@ impl PerfOverlay {
         Self {
             key,
             open: false,
+            page: OverlayPage::Performance,
             profiler_was_on: false,
             smoothed_ms: None,
             frames: 0,
@@ -105,6 +131,59 @@ pub struct OverlaySample {
     pub gpu: Option<FrameRecord>,
     pub stats: Option<RenderStats>,
     pub memory: Option<VideoMemory>,
+    /// The window's latency figures, once a frame was presented.
+    pub latency: Option<LatencySample>,
+}
+
+/// The latency the overlay shows: the engine's own measure, and the driver's report where the
+/// window has a low latency mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatencySample {
+    pub report: ackee_render::LatencyReport,
+    /// The driver's technology by name, where the window has one ("NVIDIA Reflex").
+    pub technology: Option<&'static str>,
+    /// The mode asked for.
+    pub mode: ackee_render::LowLatencyMode,
+}
+
+impl LatencySample {
+    /// The window's figures now; `None` before its first present.
+    pub fn of(renderer: &Renderer) -> Option<Self> {
+        let low_latency = renderer.low_latency();
+        let report = low_latency.report();
+        (report.frame > 0).then(|| Self {
+            report,
+            technology: low_latency
+                .availability()
+                .ok()
+                .map(|technology| technology.name()),
+            mode: low_latency.mode(),
+        })
+    }
+
+    /// The overlay's line.
+    pub fn line(&self) -> String {
+        let mut line = format!(
+            "Latency {:.2} ms input to present",
+            self.report.input_to_present_ms
+        );
+        if let Some(technology) = self.technology {
+            let mode = match self.mode {
+                ackee_render::LowLatencyMode::Off => "off",
+                ackee_render::LowLatencyMode::On => "on",
+                ackee_render::LowLatencyMode::Boost => "on + boost",
+            };
+            let _ = write!(line, "; {technology} {mode}");
+            if let Some(driver) = self.report.driver {
+                let _ = write!(
+                    line,
+                    ": {:.2} ms simulation to GPU done (game {:.2} ms, render {:.2} ms)",
+                    driver.total_ms, driver.game_ms, driver.render_ms
+                );
+            }
+        }
+        line
+    }
 }
 
 /// Milliseconds with two places.
@@ -182,6 +261,9 @@ pub fn overlay_lines(sample: &OverlaySample) -> Vec<String> {
             gib(memory.reserved)
         ));
     }
+    if let Some(latency) = &sample.latency {
+        lines.push(latency.line());
+    }
     lines
 }
 
@@ -192,6 +274,16 @@ fn last_gpu_frame() -> Option<FrameRecord> {
         .rev()
         .take(8)
         .find(|frame| frame.scopes.iter().any(|scope| scope.thread == GPU_THREAD))
+}
+
+/// Where a press of the key takes the overlay: closed, the performance page, the audio page,
+/// closed again.
+pub fn next_page(open: bool, page: OverlayPage) -> (bool, OverlayPage) {
+    match (open, page) {
+        (false, _) => (true, OverlayPage::Performance),
+        (true, OverlayPage::Performance) => (true, OverlayPage::Audio),
+        (true, OverlayPage::Audio) => (false, OverlayPage::Performance),
+    }
 }
 
 /// Opens and closes the overlay on its key and draws it. Runs every frame after gameplay's UI;
@@ -209,8 +301,15 @@ pub fn perf_overlay_system(world: &mut World) {
             .is_some_and(|input| input.key_pressed(key))
     });
     if pressed {
-        overlay.open = !overlay.open;
-        if overlay.open {
+        // Closed, then performance, then audio, then closed again.
+        let was_audio = overlay.open && overlay.page == OverlayPage::Audio;
+        (overlay.open, overlay.page) = next_page(overlay.open, overlay.page);
+        overlay.frames = 0;
+        let audio_page = overlay.open && overlay.page == OverlayPage::Audio;
+        if audio_page != was_audio {
+            crate::mix_desk::set_recording(world, audio_page);
+        }
+        if overlay.open && overlay.page == OverlayPage::Performance {
             // The GPU's timestamps run only while the profiler records.
             overlay.profiler_was_on = profile::is_enabled();
             profile::set_enabled(true);
@@ -241,13 +340,20 @@ pub fn perf_overlay_system(world: &mut World) {
                     })
             });
         }
-        if overlay.frames % REFRESH_FRAMES == 0 {
+        if overlay.page == OverlayPage::Audio {
+            if overlay.frames % REFRESH_FRAMES == 0 {
+                overlay.lines = crate::mix_desk::debug_view(world, None)
+                    .map(|view| view.overlay_lines(AUDIO_VOICES))
+                    .unwrap_or_else(|| vec!["Audio -".to_owned()]);
+            }
+        } else if overlay.frames % REFRESH_FRAMES == 0 {
             let sample = OverlaySample {
                 frame_ms: overlay.smoothed_ms,
                 cpu,
                 gpu: last_gpu_frame(),
                 stats: world.resource::<Renderer>().map(Renderer::stats),
                 memory: overlay.memory,
+                latency: world.resource::<Renderer>().and_then(LatencySample::of),
             };
             overlay.lines = overlay_lines(&sample);
         }
@@ -349,6 +455,23 @@ mod tests {
                 allocated: 3 << 29,
                 reserved: 2 << 30,
             }),
+            latency: Some(LatencySample {
+                report: ackee_render::LatencyReport {
+                    frame: 900,
+                    input_to_present_ms: 12.5,
+                    sleep_ms: 3.0,
+                    driver: Some(ackee_render::low_latency::DriverLatency {
+                        frames: 60,
+                        frame: 898,
+                        total_ms: 9.75,
+                        game_ms: 4.0,
+                        render_ms: 6.25,
+                        ..Default::default()
+                    }),
+                },
+                technology: Some("NVIDIA Reflex"),
+                mode: ackee_render::LowLatencyMode::Boost,
+            }),
         });
         assert_eq!(
             lines,
@@ -359,7 +482,36 @@ mod tests {
                 "Draws 120 forward, 40 shadow over 3 cascades, 4 skinned; 150 meshes in view, \
                  900 particles",
                 "Video memory 1.50 GiB allocated (2.00 GiB reserved)",
+                "Latency 12.50 ms input to present; NVIDIA Reflex on + boost: 9.75 ms simulation \
+                 to GPU done (game 4.00 ms, render 6.25 ms)",
             ]
+        );
+    }
+
+    /// Without a driver's mode the line is the engine's own measure alone; with one that has
+    /// reported nothing yet, the mode is named.
+    #[test]
+    fn the_latency_line_says_what_it_has() {
+        let report = ackee_render::LatencyReport {
+            frame: 3,
+            input_to_present_ms: 7.0,
+            ..Default::default()
+        };
+        let mut sample = LatencySample {
+            report,
+            technology: None,
+            mode: ackee_render::LowLatencyMode::On,
+        };
+        assert_eq!(sample.line(), "Latency 7.00 ms input to present");
+        sample.technology = Some("NVIDIA Reflex");
+        assert_eq!(
+            sample.line(),
+            "Latency 7.00 ms input to present; NVIDIA Reflex on"
+        );
+        sample.mode = ackee_render::LowLatencyMode::Off;
+        assert_eq!(
+            sample.line(),
+            "Latency 7.00 ms input to present; NVIDIA Reflex off"
         );
     }
 
@@ -368,6 +520,25 @@ mod tests {
         assert_eq!(
             overlay_lines(&OverlaySample::default()),
             ["Frame -", "CPU -", "GPU -"]
+        );
+    }
+
+    #[test]
+    fn the_key_turns_to_the_audio_page_then_closes() {
+        let mut state = (false, OverlayPage::Performance);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            state = next_page(state.0, state.1);
+            seen.push(state);
+        }
+        assert_eq!(
+            seen,
+            [
+                (true, OverlayPage::Performance),
+                (true, OverlayPage::Audio),
+                (false, OverlayPage::Performance),
+                (true, OverlayPage::Performance),
+            ]
         );
     }
 

@@ -184,10 +184,10 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
     );
     assert!(!renderer.poll_shader_changes(), "nothing changed yet");
 
-    // Make every lit surface pure green (in the shading `forward.wgsl` includes); the next poll
-    // picks it up.
-    let forward = dir.join("forward.wgsl");
-    let shading = dir.join("common/forward_shading.wgsl");
+    // Make every lit surface pure green (in the shading module `forward.wesl` imports); the
+    // next poll picks it up.
+    let forward = dir.join("forward.wesl");
+    let shading = dir.join("common/forward_shading.wesl");
     edit(
         &shading,
         "var color = direct * PI + ambient + material_emissive_factor() * emissive_map;",
@@ -213,26 +213,23 @@ fn shaders_reload_from_disk_and_bad_edits_keep_the_old_shaders() {
     assert!(renderer.reload_shaders().is_err());
     assert_eq!(render(&mut renderer, &world).rgba8, green.rgba8);
 
-    // So does a preprocessor error, with its file and line.
+    // So does a module that is not there, at the line of the `import` that names it.
+    let import = "import package::common::object::{";
     edit(
         &forward,
-        "#include \"common/object.wgsl\"",
-        "#include \"common/missing.wgsl\"",
+        import,
+        "import package::common::missing::{",
         Duration::from_secs(6),
     );
     let error = renderer.reload_shaders().unwrap_err();
     let (_, builtin_forward) = BUILTIN_SHADERS
         .iter()
-        .find(|(file, _)| *file == "forward.wgsl")
+        .find(|(file, _)| *file == "forward.wesl")
         .unwrap();
-    let line = builtin_forward
-        .lines()
-        .position(|l| l == "#include \"common/object.wgsl\"")
-        .unwrap()
-        + 1;
+    let line = builtin_forward.lines().position(|l| l == import).unwrap() + 1;
     assert!(
         error.starts_with(&format!(
-            "forward.wgsl:{line}: no shader named `common/missing.wgsl`"
+            "forward.wesl:{line}: no module `common/missing.wesl`"
         )),
         "{error}"
     );

@@ -170,6 +170,7 @@ fn tileset() -> TileSet {
         count: COUNT,
         spacing: 0,
         margin: 0,
+        normal_sheet: None,
         tiles,
         terrains: vec![Terrain {
             name: "ground".into(),

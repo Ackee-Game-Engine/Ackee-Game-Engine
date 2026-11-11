@@ -147,6 +147,15 @@ impl<T> Pool<T> {
         self.len == 0
     }
 
+    /// The slot index the next [`Pool::insert`] will hand out, for a value that has to know
+    /// its own slot before it is stored (the renderer's material table, ADR 0069).
+    pub fn next_index(&self) -> u32 {
+        match self.free.last() {
+            Some(&index) => index,
+            None => u32::try_from(self.slots.len()).expect("Pool exceeded u32::MAX slots"),
+        }
+    }
+
     /// Stores `value` and returns a handle to it.
     pub fn insert(&mut self, value: T) -> Handle<T> {
         self.len += 1;
@@ -214,6 +223,19 @@ impl<T> Pool<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_index_is_the_slot_insert_hands_out() {
+        let mut pool = Pool::new();
+        assert_eq!(pool.next_index(), 0);
+        let a = pool.insert(1);
+        assert_eq!(pool.next_index(), 1);
+        let b = pool.insert(2);
+        pool.remove(a);
+        assert_eq!(pool.next_index(), a.index());
+        assert_eq!(pool.insert(3).index(), a.index());
+        assert_eq!(pool.next_index(), b.index() + 1);
+    }
 
     #[test]
     fn insert_get_remove() {

@@ -25,9 +25,13 @@
 //!   limit a server holds clients to.
 //! - [`fuzzing`]: every decoder a peer's bytes reach, as fuzz targets with valid seeds and a
 //!   mutation engine.
+//! - [`auth`]: connect tokens, which a server reachable from a network asks for before it
+//!   admits a client (Phase 69c).
 //! - [`interpolation`]: per-entity pose buffers and the remote clock a client shows other
 //!   entities from, a little in the past, smoothly; [`Teleported`] marks a snap.
 
+pub mod auth;
+pub mod compress;
 pub mod config;
 pub mod fuzzing;
 pub mod ids;
@@ -36,6 +40,7 @@ pub mod interpolation;
 pub mod lag;
 pub mod prediction;
 pub mod registry;
+pub mod replay;
 pub mod replicated;
 pub mod role;
 pub mod rpc;
@@ -44,6 +49,7 @@ pub mod snapshot;
 pub mod transport;
 pub mod wire;
 
+pub use auth::{Credential, JoinToken, TicketCheck, TicketState, TokenError, TokenGate, TokenKey};
 pub use config::NetConfig;
 pub use ids::{
     ALLOCATED_IDS_START, LOCAL_IDS_START, NetEntityMap, NetId, assign_net_id, assign_net_ids,
@@ -56,17 +62,19 @@ pub use lag::PoseHistory;
 pub use prediction::{
     MAX_RESIMULATE_TICKS, Ownership, PredictionHistory, PredictionStats, Smoothing, values_match,
 };
-pub use registry::{ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities};
-pub use replicated::{Owner, Predict, Relevancy, Replicated, SpawnOwner};
+pub use registry::{
+    FieldCondition, ReplicatedComponent, ReplicationRegistry, ReplicationSource, map_entities,
+};
+pub use replicated::{Dormant, NetGroups, Owner, Predict, Relevancy, Replicated, SpawnOwner};
 pub use role::{LocalClient, NetRole};
 pub use rpc::{RateLimiter, RpcCall, RpcDesc, RpcError, RpcKind, RpcSchema, RpcStats};
 pub use session::{
-    ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION, Refusal,
-    Rejoin, SessionEvent, token_hash,
+    Admission, ClientState, HANDSHAKE_TIMEOUT, LeaveReason, NetClient, NetServer, PROTOCOL_VERSION,
+    Refusal, Rejoin, SessionEvent, TICKET_TIMEOUT, token_hash,
 };
 pub use snapshot::{
-    Despawn, FieldChange, ReplicatedEntity, SnapshotClient, SnapshotError, SnapshotUpdate,
-    Snapshotter, Spawn,
+    ConnectionFilter, Despawn, FieldChange, OriginStamp, ReplicatedEntity, ScaleSettings,
+    SnapshotClient, SnapshotError, SnapshotUpdate, Snapshotter, Spawn,
 };
 pub use transport::conditioned::{Conditioner, NetworkConditions, REORDER_DELAY};
 pub use transport::loopback::{LoopbackClient, LoopbackHub, LoopbackServer};

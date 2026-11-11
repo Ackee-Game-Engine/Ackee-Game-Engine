@@ -1,0 +1,11 @@
+// The lighthouse tower: lime wash over rendered stone, flaking.
+// Written by hand for the island (Phase 71); the maps are made by tools/blender_art/island/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/whitewash_albedo.png"),
+    metallic: 0.0,
+    roughness: 1.0,
+    normal_map: Some("textures/whitewash_normal.png"),
+    metallic_roughness_map: Some("textures/whitewash_orm.png"),
+    occlusion_map: Some("textures/whitewash_orm.png"),
+)

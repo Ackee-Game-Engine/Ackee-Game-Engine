@@ -31,6 +31,7 @@ pub fn check_two_d(host: &mut ScriptHost, world: &mut World, type_name: &str) {
         count: 32,
         spacing: 0,
         margin: 0,
+        normal_sheet: None,
         tiles: Default::default(),
         terrains: vec![Terrain {
             name: "water".into(),
@@ -48,6 +49,7 @@ pub fn check_two_d(host: &mut ScriptHost, world: &mut World, type_name: &str) {
             name: "root".into(),
             parent: None,
             setup: Local::default(),
+            length: 0.0,
         }],
         slots: Vec::new(),
         clips: vec![Clip {
@@ -55,7 +57,10 @@ pub fn check_two_d(host: &mut ScriptHost, world: &mut World, type_name: &str) {
             duration: 1.0,
             looping: true,
             tracks: Vec::new(),
+            deforms: Vec::new(),
+            events: Vec::new(),
         }],
+        ik: Vec::new(),
     };
     let entity = world.spawn_bundle((
         Transform::from_xyz(5.0, 2.0, 0.0),
@@ -74,6 +79,7 @@ pub fn check_two_d(host: &mut ScriptHost, world: &mut World, type_name: &str) {
             speed: 1.0,
             slots: Vec::new(),
             scale: 0.01,
+            fired: Vec::new(),
         },
         Light2d::default(),
     ));

@@ -42,10 +42,12 @@ pub enum Target {
     Despawn,
     Ownership,
     Rpc,
+    /// A connect token, decoded and checked against a server's gate (Phase 69c).
+    Token,
 }
 
 impl Target {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Handshake,
         Self::Snapshot,
         Self::Ack,
@@ -55,6 +57,7 @@ impl Target {
         Self::Despawn,
         Self::Ownership,
         Self::Rpc,
+        Self::Token,
     ];
 
     /// The target's name: its libFuzzer binary in `crates/ackee_net/fuzz` and its corpus
@@ -70,6 +73,7 @@ impl Target {
             Self::Despawn => "despawn",
             Self::Ownership => "ownership",
             Self::Rpc => "rpc",
+            Self::Token => "token",
         }
     }
 }
@@ -238,12 +242,12 @@ impl Fixture {
         let mut snapshots = Snapshotter::new();
         snapshots.add_client(peer);
         let entities = |a: i32, text: &str| {
-            vec![ReplicatedEntity {
-                id: NetId(1),
-                position: Vec3::ZERO,
-                replicated: Replicated::default(),
-                values: vec![(0, values(a, text, other))],
-            }]
+            vec![ReplicatedEntity::new(
+                NetId(1),
+                Vec3::ZERO,
+                Replicated::default(),
+                vec![(0, values(a, text, other))],
+            )]
         };
         let first = entities(7, "first");
         snapshots.begin(&first);
@@ -274,6 +278,7 @@ pub fn seeds(fixture: &Fixture, target: Target) -> Vec<Vec<u8>> {
         .expect("the fixture's second entity");
     match target {
         Target::Handshake => crate::session::handshake_seeds(),
+        Target::Token => crate::auth::token_seeds(),
         Target::Snapshot => vec![fixture.delta.clone(), fixture.full.clone()],
         Target::Ack => vec![encode_ack(12345)],
         Target::Input => {
@@ -360,9 +365,15 @@ pub fn run(target: Target, fixture: &Fixture, bytes: &[u8]) -> Outcome {
         Target::Handshake => {
             let of_kind = kind(crate::wire::HELLO)
                 || kind(crate::wire::WELCOME)
-                || kind(crate::wire::REFUSED);
+                || kind(crate::wire::REFUSED)
+                || kind(crate::wire::ISSUED);
             outcome(crate::session::fuzz_handshake(bytes), of_kind)
         }
+        // A token's first byte is its format version.
+        Target::Token => outcome(
+            crate::auth::fuzz_token(bytes),
+            kind(crate::auth::TOKEN_VERSION),
+        ),
         Target::Snapshot => {
             let mut client = SnapshotClient::new();
             client

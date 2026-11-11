@@ -1,6 +1,6 @@
 [package]
 name = "ackee_geometry"
-description = "Virtual geometry: a quadric simplifier, the cluster DAG it builds, and the `*.ackgeo` files that hold one."
+description = "Virtual geometry (a quadric simplifier, the cluster DAG it builds, and the `*.ackgeo` files that hold one), and the level-design meshes: blockout shapes with boolean subtraction, and splines."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

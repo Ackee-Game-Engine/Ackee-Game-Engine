@@ -1,6 +1,6 @@
 [package]
 name = "ackee_gameplay"
-description = "Gameplay frameworks (Phase 54): gameplay tags, attributes and effects, data tables and smart objects, as data and rules the engine and both SDKs share."
+description = "Gameplay frameworks (Phases 54 and 87): gameplay tags, attributes and effects, data tables, smart objects, abilities, camera rigs and match rules, as data and rules the engine and both SDKs share."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+glam.workspace = true
 ron.workspace = true
 serde.workspace = true
 

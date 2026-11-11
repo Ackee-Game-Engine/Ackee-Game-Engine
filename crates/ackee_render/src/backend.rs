@@ -43,6 +43,14 @@
 //! than the system's fall back to the system runtime, which is what runs without one.
 //! `WGPU_DX12_AGILITY_SDK_PATH` and `_VERSION` still override it.
 //!
+//! **Validation needs the debug layer of the runtime in use.** A debug build asks D3D12 to
+//! validate, which is the debug layer's work, and the layer must match the runtime: Windows'
+//! optional feature "Graphics Tools" for the system's, the SDK's own `d3d12SDKLayers.dll`
+//! beside `D3D12Core.dll` for the Agility SDK's (`scripts/fetch-agility.ps1 -DebugLayer`, on a
+//! developer's machine only; `ackee package` never carries it). Where they do not match the
+//! engine's wgpu-hal runs D3D12 without validation rather than without a device, and
+//! [`d3d12_validation`] and the log say which it was.
+//!
 //! **DXC's output kept across runs (28e).** wgpu compiles every pipeline's HLSL with DXC at
 //! every start, which was most of D3D12's 30–45 s cold start. The engine's patched wgpu-hal
 //! keeps what DXC produced on disk, keyed by the HLSL, every compile argument and DXC's own
@@ -66,6 +74,9 @@ pub const DXC_FILES: [&str; 2] = ["dxcompiler.dll", "dxil.dll"];
 pub const AGILITY_DIR: &str = "D3D12";
 /// The Agility SDK runtime's file name.
 pub const AGILITY_RUNTIME: &str = "D3D12Core.dll";
+/// The Agility SDK's debug layer, which sits beside its runtime on a developer's machine
+/// (`scripts/fetch-agility.ps1 -DebugLayer`) and is never packaged with a game.
+pub const AGILITY_DEBUG_LAYER: &str = "d3d12SDKLayers.dll";
 
 /// Where the DXC in use was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +113,10 @@ pub struct AgilityFound {
     pub dir: PathBuf,
     /// The SDK version it was built as (`D3D12SDKVersion`, 619 for 1.619.x).
     pub version: u32,
+    /// Whether the SDK's debug layer, [`AGILITY_DEBUG_LAYER`], is beside the runtime. This
+    /// runtime validates with that file and no other, so without it a debug build runs
+    /// D3D12 unvalidated ([`d3d12_validation`]).
+    pub debug_layer: bool,
 }
 
 /// What the D3D12 instance is given, worked out once a process.
@@ -158,8 +173,7 @@ fn find_equipment() -> D3d12Equipment {
     let compiler_from_environment = std::env::var_os("WGPU_DX12_COMPILER").is_some();
     let agility_from_environment = std::env::var_os("WGPU_DX12_AGILITY_SDK_PATH").is_some();
     let exe = exe_dir();
-    let dxc_forced_off = std::env::var("ACKEE_DXC")
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"));
+    let dxc_forced_off = ackee_core::cvar::forced_off("r.dxc");
     let dxc = if cfg!(windows) && !dxc_forced_off {
         let program_files = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
         dxc_candidates(
@@ -256,7 +270,12 @@ fn find_agility(exe_dir: &Path) -> Result<Option<AgilityFound>, String> {
             runtime.display()
         )
     })?;
-    Ok(Some(AgilityFound { dir, version }))
+    let debug_layer = dir.join(AGILITY_DEBUG_LAYER).is_file();
+    Ok(Some(AgilityFound {
+        dir,
+        version,
+        debug_layer,
+    }))
 }
 
 /// The `u32` a PE image exports as data under `name`, read from the file's bytes without
@@ -361,8 +380,7 @@ pub fn reset_dxc_cache_directory() {
 
 /// Whether `ACKEE_DXC_CACHE=off` (or `0`, `false`) turns the DXC cache off.
 pub fn dxc_cache_forced_off() -> bool {
-    std::env::var("ACKEE_DXC_CACHE")
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+    ackee_core::cvar::forced_off("r.dxc_cache")
 }
 
 /// The directory D3D12 instances created now keep DXC's output in (see the module
@@ -379,7 +397,7 @@ pub fn dxc_cache_directory() -> Option<PathBuf> {
     {
         return choice;
     }
-    if let Some(dir) = std::env::var_os("ACKEE_DXC_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+    if let Some(dir) = ackee_core::cvar::text_given("r.dxc_cache_dir") {
         return Some(PathBuf::from(dir));
     }
     crate::pipeline_cache::directory().map(|dir| dir.join("dxc"))
@@ -430,6 +448,63 @@ pub fn dxc_cache_stats(device: &wgpu::Device) -> Option<DxcCacheStats> {
     }
 }
 
+/// What came of D3D12's own validation, the debug layer, in this process.
+///
+/// A debug build asks for it. The layer has to match the D3D12 runtime in use: the system's
+/// runtime takes Windows' optional feature "Graphics Tools", and the Agility SDK's runtime
+/// takes the `d3d12SDKLayers.dll` of the same SDK, beside its `D3D12Core.dll`. Where they do
+/// not match no device opens with the layer on, so the engine's wgpu-hal leaves it off and
+/// D3D12 runs unvalidated (`third_party/PATCHES.md`, change 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum D3d12Validation {
+    /// No D3D12 instance has asked for validation (a release build, or no D3D12 yet).
+    NotAsked,
+    /// The debug layer is on.
+    On,
+    /// There is no debug layer on this machine.
+    Missing,
+    /// The debug layer does not match the runtime in use and was left off.
+    Mismatched,
+}
+
+impl D3d12Validation {
+    /// What to do about validation that was asked for and is off, or `None` where there is
+    /// nothing to do.
+    pub fn remedy(self, equipment: &D3d12Equipment) -> Option<&'static str> {
+        if matches!(self, Self::NotAsked | Self::On) {
+            return None;
+        }
+        let agility = equipment.agility.is_some() || equipment.agility_from_environment;
+        Some(if agility {
+            "the Agility SDK's runtime validates only with its own debug layer: \
+             `scripts/fetch-agility.ps1 -DebugLayer` puts d3d12SDKLayers.dll beside \
+             D3D12Core.dll"
+        } else {
+            "install or update Windows' optional feature \"Graphics Tools\", or run on the \
+             Agility SDK with its debug layer (`scripts/fetch-agility.ps1 -DebugLayer`)"
+        })
+    }
+}
+
+/// What came of D3D12's debug layer the last time an instance of this process asked for
+/// validation.
+pub fn d3d12_validation() -> D3d12Validation {
+    #[cfg(windows)]
+    {
+        use wgpu::hal::dx12::DebugLayerState;
+        match wgpu::hal::dx12::debug_layer_state() {
+            DebugLayerState::NotAsked => D3d12Validation::NotAsked,
+            DebugLayerState::On => D3d12Validation::On,
+            DebugLayerState::Missing => D3d12Validation::Missing,
+            DebugLayerState::Mismatched => D3d12Validation::Mismatched,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        D3d12Validation::NotAsked
+    }
+}
+
 /// Gives the D3D12 options of `descriptor` the compiler and runtime this process has (see the
 /// module documentation), leaving whatever the environment already chose, and tells the
 /// patched wgpu-hal where to keep DXC's output ([`dxc_cache_directory`]).
@@ -437,6 +512,8 @@ pub fn equip_d3d12(descriptor: &mut wgpu::InstanceDescriptor) {
     if !cfg!(windows) || !descriptor.backends.contains(wgpu::Backends::DX12) {
         return;
     }
+    // DRED's breadcrumbs, before any device is made, where `r.gpu_breadcrumbs` asks (85e).
+    crate::gpu_breadcrumbs::enable_if_asked();
     #[cfg(windows)]
     wgpu::hal::dx12::set_dxc_cache_directory(dxc_cache_directory());
     let equipment = d3d12_equipment();
@@ -532,6 +609,19 @@ pub(crate) fn report(backend: wgpu::Backend) {
         }
         if let Some(problem) = &equipment.agility_problem {
             tracing::warn!(problem, "the Agility SDK beside the executable is not used");
+        }
+        let validation = d3d12_validation();
+        match validation.remedy(equipment) {
+            Some(remedy) => tracing::warn!(
+                state = ?validation,
+                remedy,
+                "D3D12 runs without its debug layer, so nothing checks how the engine uses \
+                 D3D12"
+            ),
+            None if validation == D3d12Validation::On => {
+                tracing::info!("D3D12 validates with its debug layer");
+            }
+            None => {}
         }
     });
 }
@@ -697,7 +787,7 @@ pub fn window_attempts(choice: BackendChoice) -> Vec<wgpu::Backends> {
 /// A backend `ACKEE_BACKEND_FAIL` (a comma-separated list: `vulkan`, `dx12`, `gl`) says to treat
 /// as if its device would not come up, for testing the fallback; `None` for the others.
 pub fn forced_failure(backends: wgpu::Backends) -> Option<String> {
-    let list = std::env::var("ACKEE_BACKEND_FAIL").ok()?;
+    let list = ackee_core::cvar::text_given("r.backend_fail")?;
     let failed = list.split(',').any(|name| {
         let named = match name.trim().to_ascii_lowercase().as_str() {
             "vulkan" => wgpu::Backends::VULKAN,

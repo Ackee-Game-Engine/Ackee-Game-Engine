@@ -5,6 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+use ackee_core::trace::Direction;
 use renet2::{ChannelConfig, ConnectionConfig, RenetClient, RenetServer, SendType, ServerEvent};
 
 use super::{
@@ -18,6 +19,11 @@ const RESEND: Duration = Duration::from_millis(300);
 const UNRELIABLE_MEMORY: usize = 256 * 1024;
 /// Unacknowledged bytes a reliable channel holds before the connection is dropped.
 const RELIABLE_MEMORY: usize = 4 * 1024 * 1024;
+
+/// Files a message in the trace while one records (Phase 85a); an atomic load otherwise.
+fn trace_message(direction: Direction, peer: u64, channel: Channel, bytes: usize) {
+    ackee_core::trace::net_message(direction, peer, channel.id(), bytes);
+}
 
 fn channel_config(channel: Channel) -> ChannelConfig {
     let (max_memory_usage_bytes, send_type) = match channel {
@@ -169,6 +175,7 @@ impl ServerCore {
         {
             return Err(SendError::ChannelFull(channel));
         }
+        trace_message(Direction::Sent, peer.0, channel, bytes.len());
         self.server.send_message(peer.0, channel.id(), bytes);
         Ok(())
     }
@@ -177,9 +184,11 @@ impl ServerCore {
         loop {
             let bytes = self.server.receive_message(peer.0, channel.id())?;
             if channel != Channel::UnreliableSequenced {
+                trace_message(Direction::Received, peer.0, channel, bytes.len());
                 return Some(bytes.to_vec());
             }
             if let Some(message) = self.sequences.entry(peer.0).or_default().accept(&bytes) {
+                trace_message(Direction::Received, peer.0, channel, message.len());
                 return Some(message);
             }
         }
@@ -328,6 +337,7 @@ impl ClientCore {
         if !self.client.can_send_message(channel.id(), bytes.len()) {
             return Err(SendError::ChannelFull(channel));
         }
+        trace_message(Direction::Sent, peer.0, channel, bytes.len());
         self.client.send_message(channel.id(), bytes);
         Ok(())
     }
@@ -339,9 +349,11 @@ impl ClientCore {
         loop {
             let bytes = self.client.receive_message(channel.id())?;
             if channel != Channel::UnreliableSequenced {
+                trace_message(Direction::Received, peer.0, channel, bytes.len());
                 return Some(bytes.to_vec());
             }
             if let Some(message) = self.sequence.accept(&bytes) {
+                trace_message(Direction::Received, peer.0, channel, message.len());
                 return Some(message);
             }
         }

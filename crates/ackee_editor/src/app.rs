@@ -28,10 +28,16 @@ pub enum Tab {
     Profiler,
     /// The last frame's passes, and their textures as each pass left them (Phase 47c).
     FrameDebugger,
+    /// A trace's frames on a timeline, searched and compared (Phase 85a).
+    Timeline,
     /// Networked play settings and stats.
     Network,
+    /// The audio debugger: voices, buses, meters and why a sound is silent (Phase 83a).
+    Audio,
     /// Terrain creation, brushes and heightmaps.
     Terrain,
+    /// A tilemap's palette and tile tools, painted with in the viewport (Phase 58a).
+    Tiles,
     /// Presets by category, to click or drag into the scene.
     Place,
     /// A material file with a preview.
@@ -53,6 +59,14 @@ pub enum Tab {
     Problems,
     /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
     Library,
+    /// Batch actions, scripts and a source control summary (Phase 84).
+    Pipeline,
+    /// Every file Git or Perforce names under the asset folder, a page at a time, with locks,
+    /// check-outs and the team's locks (Phase 84b).
+    SourceControl,
+    /// The Animator's Desk (Phase 80): clips, retargeting, motion matching, keying and the
+    /// animation debugger.
+    Animation,
     /// A client world's view in networked play (opened by Play, closed by Stop).
     Client(u8),
     /// A graph open in the graph editor, by its id in `UiState::graphs`.
@@ -61,11 +75,26 @@ pub enum Tab {
     FindInGraphs,
     /// An editor extension's panel, by its place in `Editor::extension_panels` (Phase 47e).
     Extension(u32),
+    /// Blockouts, splines, vertex paint, the scatter brush, pivots and prefabs from the
+    /// level (Phase 78).
+    LevelDesign,
+    /// UI layouts (`*.ui.ron`) laid out as the game draws them, at resolutions and UI scales,
+    /// in the pseudo-locale and with gamepad navigation (Phase 82b).
+    UiDesigner,
+    /// Point-graph volumes: their graphs on a canvas, live regeneration, hand edits (Phase 79c).
+    Procedural,
+    /// The world by its streaming cells, bookmarks, data layers and the foliage brush
+    /// (Phase 77).
+    World,
+    /// Making, changing and packaging a first game, step by step with the book (Phase 91c).
+    GettingStarted,
+    /// The starter templates to make a game from, and the engine's samples (Phase 91c).
+    Samples,
 }
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 33] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -80,13 +109,25 @@ impl Tab {
         Self::Scene,
         Self::Profiler,
         Self::FrameDebugger,
+        Self::Timeline,
         Self::Network,
+        Self::Audio,
         Self::Terrain,
+        Self::Tiles,
         Self::Character,
         Self::History,
         Self::Debugger,
         Self::Problems,
         Self::FindInGraphs,
+        Self::LevelDesign,
+        Self::Pipeline,
+        Self::SourceControl,
+        Self::Animation,
+        Self::UiDesigner,
+        Self::Procedural,
+        Self::World,
+        Self::GettingStarted,
+        Self::Samples,
     ];
 
     pub fn title(self) -> &'static str {
@@ -99,8 +140,11 @@ impl Tab {
             Self::Scene => "Scene Settings",
             Self::Profiler => "Profiler",
             Self::FrameDebugger => "Frame Debugger",
+            Self::Timeline => "Timeline",
             Self::Network => "Network",
+            Self::Audio => "Audio",
             Self::Terrain => "Terrain",
+            Self::Tiles => "Tiles",
             Self::Place => "Place Actors",
             Self::Material => "Material",
             Self::Particles => "Particles",
@@ -111,10 +155,19 @@ impl Tab {
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
             Self::Library => "Library",
+            Self::Pipeline => "Pipeline",
+            Self::SourceControl => "Source Control",
+            Self::Animation => "Animation",
             Self::Client(_) => "Client",
             Self::Graph(_) => "Graph",
             Self::FindInGraphs => "Find in Graphs",
             Self::Extension(_) => "Extension",
+            Self::LevelDesign => "Level Design",
+            Self::UiDesigner => "UI Designer",
+            Self::Procedural => "Procedural",
+            Self::World => "World",
+            Self::GettingStarted => "Getting Started",
+            Self::Samples => "Templates & Samples",
         }
     }
 }
@@ -274,6 +327,26 @@ pub enum Dialog {
         files: Vec<PathBuf>,
         in_scene: usize,
     },
+    /// The reference viewer (Phase 73c): an asset, and how many steps to follow each way.
+    ReferenceViewer {
+        path: PathBuf,
+        depth: usize,
+    },
+    /// The size map under an asset or a level (Phase 73c).
+    SizeMap {
+        path: PathBuf,
+    },
+    /// One property set on the selected assets (Phase 73c).
+    BulkEdit(crate::asset_db::BulkEditState),
+    /// What "Find Unused" found.
+    UnusedAssets {
+        paths: Vec<String>,
+    },
+    /// Adding the selection to a collection, and the collection's name being typed.
+    AddToCollection {
+        paths: Vec<PathBuf>,
+        name: String,
+    },
 }
 
 /// Where a client world's view is drawn, measured while drawing the UI, and its texture.
@@ -321,11 +394,21 @@ pub struct UiState {
     pub particles: crate::particles::ParticlePanel,
     /// The Sequencer tab's sequence, its playhead and its scrub.
     pub sequencer: crate::sequencer::SequencePanel,
+    /// The Audio panel's scrubber and question (Phase 83a).
+    pub audio: crate::audio::AudioPanel,
+    /// The Animation panel's views (Phase 80).
+    pub animation: crate::animation::AnimationPanel,
     /// The Place Actors panel's search, and the presets placed lately.
     pub place_search: String,
     pub recent_presets: Vec<ackee_editor_core::Preset>,
     /// What the scene view draws over the scene.
     pub show: crate::viewport::ShowFlags,
+    /// The language the game plays in from the Show menu (Phase 70f): a locale of the
+    /// project's, or the pseudo-locale to find text that is cut short; `None` plays in the
+    /// game's own.
+    pub language_preview: Option<String>,
+    /// The locale the played game chose, put back when the preview is turned off.
+    pub language_before: Option<String>,
     /// The project's editor preferences (`.ackee/editor.ron`), and whether their window
     /// shows the keyboard page.
     pub prefs: crate::prefs::Preferences,
@@ -349,6 +432,8 @@ pub struct UiState {
     pub view: ViewCamera,
     /// What the view shows: the lit scene or a renderer debug view.
     pub debug_view: ackee_engine::render::DebugView,
+    /// A G-buffer channel in place of the lit scene, in a view drawn deferred (ADR 0069).
+    pub gbuffer_view: ackee_engine::render::GBufferView,
     /// The scene view draws the scene's edges instead of rendering it.
     pub wireframe: bool,
     /// How the scene view is split, and its extra views.
@@ -362,6 +447,12 @@ pub struct UiState {
     pub nav_agent: usize,
     /// Draw the rooms and portals, and which rooms the last frame reached (Show > Rooms).
     pub rooms_overlay: bool,
+    /// Draw the weather map over the ground: what falls where, the volumes, the storm cells and
+    /// their tracks (Show > Weather Map, Phase 53h).
+    pub weather_overlay: bool,
+    /// How many hours ahead the forecast timeline lays out, and where its scrubber is.
+    pub forecast_span: f64,
+    pub forecast_hours: f64,
     /// Whether the scene view culls by rooms and portals, as the game does (Show > Room
     /// Culling). On by default, so what the view draws is what the game draws.
     pub room_culling: bool,
@@ -374,6 +465,18 @@ pub struct UiState {
     pub ragdoll_panel: Option<(Entity, PathBuf, ackee_engine::ragdoll::RagdollAsset)>,
     /// The terrain panel's brush and forms; brushes paint in the viewport while it's on.
     pub terrain: crate::terrain::TerrainPanel,
+    /// The Procedural panel's open graph and selection (Phase 79c).
+    pub procedural: crate::procedural::ProceduralPanel,
+    /// The Tiles panel's tool and palette; its tools paint in the viewport while it's on.
+    pub tiles: crate::tiles::TilesPanel,
+    /// The Level Design panel's tools (Phase 78); they paint and scatter in the viewport.
+    pub level_design: crate::level_design::LevelDesignPanel,
+    /// The UI Designer's open layout and preview (Phase 82b).
+    pub ui_designer: crate::ui_designer::UiDesignerPanel,
+    /// The World panel's minimap, bookmarks and foliage brush (Phase 77).
+    pub world: crate::world_panel::WorldPanel,
+    /// The water tools in the viewport: dragging an outline's handles, painting flow.
+    pub water: crate::water::WaterTool,
     /// The Character tab's creator session and its fields.
     pub character: crate::character::CharacterPanel,
     /// The inspector's Model section: the inspection it is showing and the preview's forms.
@@ -424,6 +527,8 @@ pub struct UiState {
     pub asset: crate::asset::AssetPanel,
     /// The Library tab's searches, results and downloads.
     pub library: crate::library::LibraryPanel,
+    /// The Templates & Samples panel (Phase 91c).
+    pub help: crate::help::HelpPanel,
     /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
     pub sky: crate::sky::SkyPanel,
     pub hierarchy_filter: String,
@@ -451,6 +556,13 @@ pub struct UiState {
     /// and the folder they were found in, and when).
     pub content_search: String,
     pub content_results: Option<(String, PathBuf, Instant, Vec<AssetEntry>)>,
+    /// The assets ctrl-clicked in the content browser, for editing many at once (Phase 73c).
+    pub content_selected: std::collections::BTreeSet<PathBuf>,
+    /// The content browser lists only assets with this tag, or this licence (Phase 73c).
+    pub content_tag: Option<String>,
+    pub content_licence: Option<String>,
+    /// The collection the content browser shows instead of a folder (Phase 73c).
+    pub content_collection: Option<String>,
     /// The command palette, while it is open.
     pub palette: Option<crate::palette::Palette>,
     /// A graph was stopped at a breakpoint last frame (so the debugger comes forward once).
@@ -624,9 +736,13 @@ impl EditorApp {
                 material: Default::default(),
                 particles: Default::default(),
                 sequencer: Default::default(),
+                audio: Default::default(),
+                animation: Default::default(),
                 place_search: String::new(),
                 recent_presets: Vec::new(),
                 show: Default::default(),
+                language_preview: None,
+                language_before: None,
                 prefs: Default::default(),
                 prefs_keyboard: false,
                 last_autosave: Instant::now(),
@@ -638,6 +754,7 @@ impl EditorApp {
                 to_system_clipboard: None,
                 view: ViewCamera::Scene,
                 debug_view: ackee_engine::render::DebugView::None,
+                gbuffer_view: ackee_engine::render::GBufferView::None,
                 wireframe: false,
                 layout: Default::default(),
                 panes: Default::default(),
@@ -645,12 +762,21 @@ impl EditorApp {
                 nav_overlay: false,
                 nav_agent: 0,
                 rooms_overlay: false,
+                weather_overlay: false,
+                forecast_span: 48.0,
+                forecast_hours: 0.0,
                 room_culling: true,
                 nav_bake: None,
                 collider_handles: false,
                 ragdoll_preview: None,
                 ragdoll_panel: None,
                 terrain: Default::default(),
+                procedural: Default::default(),
+                tiles: Default::default(),
+                level_design: Default::default(),
+                ui_designer: Default::default(),
+                world: Default::default(),
+                water: Default::default(),
                 character: Default::default(),
                 model: Default::default(),
                 weather_transition: crate::settings::DEFAULT_TRANSITION,
@@ -673,6 +799,7 @@ impl EditorApp {
                 asset_selection: None,
                 asset: Default::default(),
                 library: Default::default(),
+                help: Default::default(),
                 sky: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
@@ -687,6 +814,10 @@ impl EditorApp {
                 content_kind: None,
                 content_search: String::new(),
                 content_results: None,
+                content_selected: Default::default(),
+                content_tag: None,
+                content_licence: None,
+                content_collection: None,
                 palette: None,
                 graph_was_paused: false,
                 assistant_edits: Vec::new(),
@@ -1156,13 +1287,21 @@ impl EditorApp {
             ackee_engine::core::log::info!("{line}");
         }
         crate::library::finish_download(&mut self.editor, &mut self.ui);
+        crate::source_control::finish_task(&mut self.editor, &mut self.ui);
         self.autosave();
         self.ui.frame_time = delta;
         self.editor.update(delta.min(Duration::from_millis(100)));
         // The sources imported models came from, a couple of times a second at most.
         let changes = self.editor.poll_source_changes();
         crate::asset::sources_changed(&mut self.editor, &mut self.ui, changes);
+        // The asset database's file watcher (Phase 73b): the registry and the rules over what
+        // changed on disk, every couple of seconds.
+        if self.editor.poll_asset_db().is_some() {
+            self.ui.content_listing = None;
+        }
         self.poll_bake();
+        // Live point-graph volumes regenerate when their graph or box changes (Phase 79c).
+        crate::procedural::tick(&mut self.editor, &mut self.ui);
         if let Some(job) = &mut self.ui.build {
             for event in job.poll() {
                 match event {
@@ -1421,6 +1560,8 @@ impl EditorApp {
                 world,
                 &[scene_camera.0.translation],
             );
+            // And painted foliage, put up again as the brush changes its file (Phase 77f).
+            ackee_engine::painted_foliage::update_painted_foliage(world);
         }
         world.insert_resource(ackee_engine::game::PhysicsDebugDraw {
             enabled: physics_debug,
@@ -1450,6 +1591,12 @@ impl EditorApp {
         }
         let pixels = self.ui.viewport_pixels;
         let debug_view = self.ui.debug_view;
+        let gbuffer_view = self.ui.gbuffer_view;
+        // The project's `[render] pipeline` (ADR 0069), which the scene view's toggle and a game
+        // camera go over.
+        let project_pipeline = self.editor.project().and_then(|project| {
+            ackee_engine::render::RenderPipeline::named(project.manifest.render.pipeline.name())
+        });
         // A wireframe scene view is drawn by the editor, not rendered.
         if self.ui.wireframe && !game_view && self.editor.play_clients() == 0 {
             return;
@@ -1470,6 +1617,31 @@ impl EditorApp {
                 ackee_engine::render::color_vision::ColorVision::from_setting(f64::from(value)),
             ),
         };
+        // The Show menu's language (Phase 70f): the played game switches to it, and back to
+        // its own when it is turned off.
+        if !editing {
+            let preview = self.ui.language_preview.clone();
+            let world = self.editor.world_mut();
+            let current = world
+                .resource::<ackee_engine::strings::Strings>()
+                .map(|s| s.locale.clone());
+            match (preview, current) {
+                (Some(wanted), Some(current)) if wanted != current => {
+                    self.ui.language_before.get_or_insert(current);
+                    ackee_engine::strings::set_locale(world, &wanted);
+                }
+                (None, Some(current)) => {
+                    if let Some(before) = self.ui.language_before.take()
+                        && before != current
+                    {
+                        ackee_engine::strings::set_locale(world, &before);
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            self.ui.language_before = None;
+        }
         let world = self.editor.world_mut();
         let result = world.resource_scope::<Renderer, _>(|world, renderer| {
             if let Some([width, height]) = pixels {
@@ -1490,6 +1662,8 @@ impl EditorApp {
             }
             renderer.set_orthographic(if game_view { None } else { orthographic });
             renderer.set_debug_view(debug_view);
+            renderer.set_gbuffer_view(gbuffer_view);
+            renderer.set_project_pipeline(project_pipeline);
             if game_view {
                 renderer.render_world(world)
             } else {
@@ -2346,6 +2520,23 @@ impl EditorApp {
         });
         crate::extension_ui::tools_menu(ui, &mut self.editor);
         ui.menu_button("Help", |ui| {
+            // Phase 91c: the first steps, the templates and the book.
+            if ui.button("Getting Started").clicked() {
+                self.show_tab(Tab::GettingStarted);
+            }
+            if ui.button("Templates & Samples").clicked() {
+                self.show_tab(Tab::Samples);
+            }
+            if ui.button("The Ackee Book").clicked() {
+                crate::help::open(
+                    ui.ctx(),
+                    crate::help::BookLink {
+                        page: "introduction.md",
+                        anchor: "",
+                    },
+                );
+            }
+            ui.separator();
             if ui.button("About Ackee Editor").clicked() {
                 self.ui.dialog = Some(Dialog::About);
             }
@@ -2893,6 +3084,7 @@ impl EditorApp {
                     self.ui.snapping = !snapping;
                 }
                 crate::level::snap_sizes(ui, &mut self.ui.snap);
+                crate::level::snap_presets(ui, &mut self.ui);
                 // The rest are icons: the toolbar has to leave the middle to Play.
                 if widgets::tool_button(
                     ui,
@@ -3250,6 +3442,13 @@ impl EditorApp {
             | Dialog::AssetReferences { .. }) => {
                 close = crate::content::dialog(ctx, &mut self.editor, &mut self.ui, dialog);
             }
+            dialog @ (Dialog::ReferenceViewer { .. }
+            | Dialog::SizeMap { .. }
+            | Dialog::BulkEdit(_)
+            | Dialog::UnusedAssets { .. }
+            | Dialog::AddToCollection { .. }) => {
+                close = crate::asset_db::dialog(ctx, &mut self.editor, &mut self.ui, dialog);
+            }
             Dialog::About => {
                 egui::Modal::new(egui::Id::new("ackee_about")).show(ctx, |ui| {
                     ui.heading("Ackee Editor");
@@ -3343,19 +3542,50 @@ impl TabViewer for Panels<'_> {
             Tab::Scene => crate::settings::scene_settings(ui, self.editor, self.ui),
             Tab::Profiler => crate::profiler::show(ui, self.editor, self.ui),
             Tab::FrameDebugger => crate::frame_debugger::show(ui, self.editor, self.ui),
+            Tab::Timeline => crate::timeline::show(ui, self.ui),
             Tab::Network => crate::network::panel(ui, self.editor, self.ui),
+            Tab::Audio => crate::audio::show(ui, self.editor, self.ui),
+            Tab::Animation => crate::animation::show(ui, self.editor, self.ui),
             Tab::Terrain => crate::terrain::panel(ui, self.editor, self.ui),
+            Tab::Tiles => crate::tiles::panel(ui, self.editor, self.ui),
+            Tab::LevelDesign => crate::level_design::panel(ui, self.editor, self.ui),
+            Tab::UiDesigner => crate::ui_designer::panel(ui, self.editor, self.ui),
             Tab::Character => crate::character::panel(ui, self.editor, self.ui),
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
             Tab::Library => crate::library::show(ui, self.editor, self.ui),
+            Tab::Pipeline => crate::pipeline::show(ui, self.editor, self.ui),
+            Tab::SourceControl => crate::source_control::show(ui, self.editor, self.ui),
+            Tab::World => crate::world_panel::show(ui, self.editor, self.ui),
             Tab::Client(index) => {
                 crate::network::client_view(ui, self.editor, self.ui, usize::from(*index))
             }
             Tab::Graph(id) => crate::graph::show(ui, self.editor, self.ui, *id),
             Tab::FindInGraphs => crate::graph_find::show(ui, self.editor, self.ui),
             Tab::Extension(index) => crate::extension_ui::panel(ui, self.editor, *index),
+            Tab::Procedural => crate::procedural::panel(ui, self.editor, self.ui),
+            Tab::GettingStarted => crate::help::getting_started(ui, self.editor, self.ui),
+            Tab::Samples => crate::help::templates_and_samples(ui, self.editor, self.ui),
+        }
+    }
+
+    /// Every panel's tab says what it is for and opens its page in the book (Phase 91c).
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        if let Some(hover) = crate::help::tab_hover(*tab) {
+            response.clone().on_hover_text(hover);
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
+        if let Some(topic) = crate::help::tab_topic(*tab)
+            && ui
+                .button(format!("{} in the Book", tab.title()))
+                .on_hover_text(topic.summary)
+                .clicked()
+        {
+            crate::help::open(ui.ctx(), topic.link);
+            ui.close();
         }
     }
 
@@ -3407,6 +3637,7 @@ impl TabViewer for Panels<'_> {
             | Tab::Preview
             | Tab::Library
             | Tab::FindInGraphs
+            | Tab::SourceControl
             | Tab::Problems => [false, false],
             _ => [true, true],
         }

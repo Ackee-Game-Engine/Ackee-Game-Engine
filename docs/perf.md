@@ -262,6 +262,42 @@ streaming in — it is just as long once the walker has stopped and no tiles are
 not been tracked down; the Downlevel tier's reference backend is Vulkan, and GL is its fallback
 for machines without one.
 
+### Again, with Blender art (Phase 71d)
+
+Phase 71 dressed the island (`tools/blender_art/island`): the four splat layers wear 512-texel
+procedural albedo, normal and ORM maps where they had 128-texel colour noise; the palms are
+Blender palms with two coarser levels and an octahedral impostor past 160 m; a sea-grape bush
+layer is scattered from the grass's density map; and 88 rocks, nine cliffs, six pieces of
+driftwood, a jetty, a lighthouse and a ruin stand on the ground, the rocks and cliffs with two
+generated levels each. The commands are the ones above, through the release player and the
+sample's release module:
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p terrain_rust
+target/release/ackee_player --module target/release/terrain_rust.dll \
+    --scene samples/terrain_assets/level.ron --input samples/terrain_assets/input.ron \
+    --replay samples/terrain_assets/replays/walk.ron --mute --no-hot-reload \
+    --headless-size 1920x1080 --frames 720 --frame-times 120 --screenshot beach.png
+# The meadows: replays/inland.ron, --frames 4000 --frame-times 3600.
+```
+
+Measured 2026-10-26 on Windows 11 with the NVIDIA GeForce RTX 4070, Vulkan, the Full tier and a
+release build, one run each, **on a loaded machine**: four other agents were building the engine,
+and Windows reported the processor 58–79 % busy around the runs.
+
+| View | Mean | Median | 99th percentile | Worst |
+|---|---|---|---|---|
+| Beach (600 frames after 120) | 3.93 ms (255 fps) | 3.71 ms | 5.26 ms (190 fps) | 126.17 ms |
+| Meadows (400 frames after 3600) | 4.75 ms (211 fps) | 4.69 ms | 5.79 ms (173 fps) | 6.57 ms |
+
+**Still well inside the 16.6 ms (60 fps) target**, at about a third of it on the 99th percentile.
+It is three times the undressed island's 1.22 and 1.71 ms of 2026-09-16, which is not a fair
+comparison twice over: those were taken on a quiet machine forty phases ago, and the frame here
+pays for the bigger textures, the bushes, the denser palms' geometry and the hundred-odd dressing
+entities the main thread extracts each frame. The beach's one 126 ms frame is a single hitch,
+the worst of 600 and well clear of the 99th percentile; it was not tracked down (a shared CPU
+while the walk streams tiles and their foliage patches in is the likely cause). A quiet-machine run is what would split the CPU's share from the GPU's.
+
 ## Dynamic global illumination at 1080p (Phase 13)
 
 Target: dynamic GI costs at most 3 ms a frame at 1920×1080 on the reference RTX 4070.
@@ -458,6 +494,41 @@ Still inside the budget. The trace costs three times what it does in the showroo
 costs half: a ray in the market meets lit, textured geometry and runs the whole clustered light
 loop at the hit, where the showroom's rays mostly meet a mirror or a wall — the shading at a hit
 is what this pass spends its time on, not the traversal.
+
+### The night market with Blender art, reflections on (Phase 71e)
+
+Phase 71 rebuilt the market's stalls, lanterns, lamps, signs, cables and street in Blender
+(`tools/blender_art/market`), with the same 500 lights, the crowd of 5,000 and the probe volume
+baked again. The measurement above was taken again the same way, on a copy of the scene with
+`reflections: (mode: Auto, resolution: Half, distance: 60.0)` added to its environment, through
+the release player with `--frames 900 --frame-times 600` (and `--profile` for the passes, averaged
+over the frames after 540), on 2026-10-26 with the processor 67–74 % busy with four other builds.
+The scene now has the crowd of 5,000 in it, which the first measurement's did not.
+
+| Scene | Mean | Median | 99th percentile |
+|---|---|---|---|
+| Ray traced | 41.08 ms (24 fps) | 39.15 ms | 73.86 ms (14 fps) |
+| As the sample ships (no reflections) | 36.83 ms (27 fps) | 36.27 ms | 62.80 ms (16 fps) |
+
+| Pass | Reflections on | As it ships |
+|---|---|---|
+| ray-traced reflections | 1.157 ms | |
+| build acceleration structures | 0.101 ms | |
+| **the traced path** | **1.26 ms** | |
+| reflections (screen space, still run for the rays it skips) | 0.210 ms | |
+| forward pass | 10.92 ms | 10.84 ms |
+| depth and motion | 0.69 ms | 0.69 ms |
+| **GPU total** | **14.43 ms (69 fps)** | **12.78 ms (78 fps)** |
+
+**The traced path is 1.26 ms, still inside its 2.5 ms budget, and nearly twice the 0.67 ms of
+the primitives' market.** The build is as cheap as it was (0.10 ms: the lanterns and stall parts
+are instances of a few meshes); the trace costs twice as much because its rays now meet textured
+canvas, paper, timber and setts and run the clustered light loop through 500 lights at each hit,
+and because the half-resolution buffer is fuller: the awnings and the lanterns' paper fill the top
+of the frame where the old scene had sky. The frame is the crowd's, as Phase 67's section below
+says: the GPU's 12.8–14.4 ms is a third of a frame whose CPU side is the 5,000 agents' step, and
+with four builds sharing the processor the means sit 7 ms above that section's quiet-machine
+29.97 ms.
 
 ### What the probes saved
 
@@ -821,6 +892,98 @@ Decals and mesh LODs, neither of which the villa uses; the auto-exposure meter, 
 camera is physical; and a scene with enough area lights for the linearly-transformed-cosine
 path to be the cost rather than a rounding error. The renderer's own tests cover each of those
 directly.
+
+### Again, with Blender art (Phase 71)
+
+Phase 71 rebuilt the scene as Palladio's La Rotonda (`samples/villa_assets/reference/README.md`):
+twelve architectural models, thirty-two Ionic columns, twenty statues, nine props and seventy-two
+cypresses, each of the columns, statues and props with two generated levels of detail, and a
+visitor from the character creator in place of the robot. `ackee cook` reports 54 models, 36
+textures and one character: 4,923 meshlets and 261 k triangles. The villa's `[cook]` now ships
+its textures uncompressed and its character unquantized, as the portrait does, because parity
+compares a packaged run with the loose files byte for byte; the pack is 64.4 MB. The commands are
+the ones above; the frame timed is the camera at the foot of the south steps, before its move
+starts, with the portico, the steps, the table of props, a statue and the visitor in view.
+
+Measured 2026-10-26 on Windows 11 with the NVIDIA GeForce RTX 4070, Vulkan and a release build,
+timing 200 frames after 200 of warm-up, **on a loaded machine**: four other agents were building
+the engine at the same time, and Windows reported the processor 56–80 % busy across the runs
+(the GPU was idle before each).
+
+| Tier | Frame (mean) | Median | 99th percentile | GPU total |
+|---|---|---|---|---|
+| Full, three runs | 9.69–10.08 ms (99–103 fps) | 9.53–9.74 ms | 12.84–16.59 ms (60–78 fps) | 5.97–6.00 ms (167 fps) |
+| Downlevel (`ACKEE_RENDER_TIER=downlevel`) | 7.70 ms (130 fps) | 7.69 ms | 8.40 ms (119 fps) | 3.07 ms (326 fps) |
+
+**The 6 ms budget is met by the GPU, with nothing to spare, and missed by the frame.** The GPU's
+work is 5.97–6.00 ms against 3.36 ms for the primitives it replaced. The frame is not: `--frame-times` waits for the GPU after every headless frame, so its mean is the
+main thread's 3.0 ms (2.4 ms of it rendering: extracting and recording about 150 entities) plus
+the GPU's, end to end, and both halves were taken with the CPU shared with four builds -- which is
+what the 99th percentile shows most. A windowed run, where the CPU records the next frame while
+the GPU draws this one, on a quiet machine, is what would say whether the frame fits; it was not
+taken here, the 68d lab cards were not available, and the miss is recorded as it was measured.
+
+The GPU passes, per frame, against the primitives' villa:
+
+| Pass | Phase 71 | Phase 19 |
+|---|---|---|
+| forward pass | 3.155 ms | 1.444 ms |
+| depth and motion | 0.435 ms | 0.089 ms |
+| camera effects (depth of field, motion blur) | 0.390 ms | 0.410 ms |
+| volumetric fog | 0.340 ms | 0.347 ms |
+| atmosphere | 0.279 ms | 0.277 ms |
+| shadow cascades | 0.274 ms | 0.041 ms |
+| ambient occlusion | 0.244 ms | 0.285 ms |
+| meshlet cull | 0.223 ms | 0.043 ms |
+| contact shadows | 0.211 ms | 0.133 ms |
+| post-processing | 0.118 ms | 0.127 ms |
+| fog beams | 0.083 ms | — |
+| subsurface scattering | 0.059 ms | 0.065 ms |
+| everything else (pyramid, skinning, hair, lights, culls) | 0.186 ms | 0.099 ms |
+| **GPU total** | **5.997 ms** | **3.360 ms** |
+
+The growth is geometry and texture, as it should be: the pre-pass, the meshlet cull and the
+cascades pay for a hundred times the triangles, and the forward pass for a real house's overdraw
+with every surface sampling three maps. The columns and statues were first built as virtual
+geometry (the statues at 60 k triangles each), and on that path the forward pass was 2.06 ms with
+a 0.65 ms resolve beside it and the whole GPU frame 5.48 ms. They are drawn on the meshlet path
+with levels of detail because virtual geometry broke parity (below), the statues cut to 20 k to
+keep the folder inside its size budget; putting them back on the cluster path is the first thing
+to try for headroom once that is fixed.
+
+**Downlevel stays within SSIM 0.9 of Full: 0.9161** at the parity frame at 1920×1080 and 0.9044 at
+the parity run's own 1280×720, over 8×8 luminance windows. It took a thinner fog to get there: at
+the density first chosen (0.06) the Full tier's sun-side haze, which the Downlevel tier's analytic
+fog does not have, put the two at 0.893. The scene ships at 0.035.
+
+**Texture memory.** The house's 36 maps come to 83.0 MiB as loose RGBA8 with mips, inside the
+96 MiB the phase set for them (20.8 MiB if cooked to BC7 and BC5, which the villa does not do, for
+parity); the visitor's own maps are 24.3 MiB loose beside them.
+
+**`ackee render` reproduces the player's screenshot byte for byte.** `ackee render
+samples/villa_rust --replay samples/villa_assets/replays/tour.ron --frames 420 --size 960x540
+--samples 1` writes frames 120 and 420 identical to the player's `--screenshot` of the same
+replay. With the statues and columns on the virtual-geometry path it did not: 2–6 pixels a frame
+were one level off, at a statue on the frame's edge.
+
+What taking these numbers found:
+
+- **Virtual geometry could not hold parity, three ways.** A virtual column crossing the top of the
+  frame drew its clusters differently from run to run (eleven pixels at the top of the frame, up
+  to 141 levels apart, between two runs of one replay); on the Downlevel tier a loose run draws a
+  virtual model's source mesh while a packaged run draws the proxy the cook made, so the statues
+  differed packaged against loose; and the traversal culled models at the frame's edges -- its
+  frustum test compares unnormalized planes with a bare radius, and its occlusion test maps a
+  rectangle onto a pyramid level as the screen's size over a power of two, so at the right or
+  bottom edge it reads no texels and counts the rectangle hidden. A fix for the last two, with a
+  test, is on the local branch `p71-vg-cull-fix`; it is not merged here, at the owner's request to
+  keep renderer changes out of this phase. All three are Phase 86's.
+- **A model's settings file does not make it virtual at run time.** `virtual: true` in a
+  `*.model.ron` makes `ackee cook` build the cluster hierarchy, but a scene that names the model
+  as `Gltf(...)` still draws the source mesh, loose or packaged; only `Virtual(...)` puts it on the
+  cluster path.
+- **A textured scene needs `compress_textures = false` for packaged parity**, which the old,
+  untextured villa never did: block compression moved every textured pixel by up to 26 levels.
 
 ## The portrait at 1080p (Phase 20)
 
@@ -1394,8 +1557,10 @@ are timed at every quality mode of both upscalers, with frame generation on and 
 latency with Reflex, recorded in `docs/perf.md`; Quality mode is at least 1.6× faster than native
 TAA at the same output."
 
-Reflex is not integrated ([ADR 0048](adr/0048-frame-generation-and-presentation.md)), so the
-latency below is taken without it.
+Reflex was not integrated when these were taken
+([ADR 0048](adr/0048-frame-generation-and-presentation.md)), so the latency below is without
+it. It is now ([ADR 0126](adr/0126-nvidia-reflex.md)), and *NVIDIA Reflex* at the end of this
+file has the villa's latency with it off, on and on with boost.
 
 ```bash
 cargo build --release -p ackee_cli -p ackee_player -p villa_rust -p seasons_rust
@@ -1741,7 +1906,8 @@ criterion is left open on.
 
 ### What this does not measure
 
-- **Latency with Reflex.** Reflex is not integrated; the latency column is the engine's own.
+- **Latency with Reflex**, in these tables: Reflex was not integrated when they were taken, and
+  the latency column is the engine's own. *NVIDIA Reflex* at the end of this file measures it.
 - **Dynamic resolution, beyond one run.** In a 3840×2160 window, the villa at FSR Native with
   traced reflections costs 18.8 ms of GPU time a frame (52.6 frames a second). With
   `--dynamic-resolution 16.6,0.5,1` the GPU frame falls to 14.8 ms within fifteen frames, a
@@ -3963,6 +4129,35 @@ that a render is the same bytes on every platform costs about 4%. The test holds
 to 10 ms a second and the test profile to 50 ms; the 20 ms the book used to give, and the "under
 a millisecond" of the test's old comment (a simpler five-node graph), are replaced by these.
 
+
+## The Mix Desk's audio-thread work (Phase 83)
+
+What the HRTF's convolution and the convolution reverb cost the audio thread, and the numbers the
+audio debugger's cost model uses for a voice (ADR 0108). A second of 48 kHz audio in 512-frame
+blocks, the best of five, in a release build:
+
+```bash
+cargo test -p ackee_audio --release --test mixdesk_costs -- --ignored --nocapture
+```
+
+Measured 2026-10-26 on Windows 11 with an AMD Ryzen 5 7600, Rust 1.98.1, **with four other
+agents' builds running**, so the range of three runs is given; on a quiet machine expect the
+lower end or below.
+
+| Work | A second of audio | A 60 fps frame's worth | Share of one core |
+|---|---|---|---|
+| One binaural (HRTF) voice: 128 taps an ear, turning every block | 5.5–6.8 ms | 0.09–0.11 ms | 0.55–0.68% |
+| Convolution reverb, a 0.5 s room, one bus | 5.9–8.7 ms | 0.10–0.15 ms | 0.59–0.87% |
+| Convolution reverb, a 2 s room, one bus | 17.3–25.8 ms | 0.29–0.43 ms | 1.7–2.6% |
+| Convolution reverb, a 4 s room, one bus | 34.2–47.4 ms | 0.57–0.79 ms | 3.4–4.7% |
+| kira playing a decoded file, a voice | 0.44–0.60 ms | 0.007–0.010 ms | under 0.1% |
+| Decoding cooked Vorbis (`-q 5` stereo), what a stream adds | 2.2 ms | 0.036 ms | 0.22% |
+| A voice's own filters (Phase 40's biquads) | 0.28–0.52 ms | 0.005–0.009 ms | under 0.1% |
+
+The audio thread is not the game's: at 60 fps (16.7 ms a frame) these run beside the frame, not
+in it. Thirty binaural voices and a two-second room on two buses come to about 0.25 of one core
+at the upper end. The HRTF is a direct convolution (deterministic, the same bytes in any buffer
+size); a partitioned FFT would take it to about a fifth, at the cost of a block of latency.
 ## The GPU toolbelt (Phase 57i)
 
 Each Phase 57 task's time on the CPU and on the GPU, measured again 2026-10-11 on Windows 11 with a
@@ -4019,6 +4214,52 @@ cargo test --release -p ackee_nav --test gpu -- --include-ignored --nocapture --
 - **Not measured:** an AMD and an Intel GPU (this machine has neither), and Downlevel-only
   machines, where every task is the CPU's by construction (no device of the Full tier).
 
+### Added 2026-10-26 (Phase 68g: 57b, 57e, 57f and 57h finished)
+
+The paths built to finish 57b, 57e, 57f and 57h, measured on the same machine (Ryzen 5 7600,
+RTX 4070, Vulkan and Direct3D 12 with DXC 1.9) **while four other build agents shared it**, so
+the CPU columns are the range over the runs made and are wider than the quiet table above. One
+run each on Vulkan and D3D12; GPU times include uploads and read-backs and exclude building a
+kernel the first time in a process.
+
+```bash
+cargo test --release -p ackee_import --test channel_pack_gpu -- --nocapture --test-threads=1
+cargo test --release -p ackee_asset --test gpu_tools -- --include-ignored --nocapture --test-threads=1
+cargo test --release -p ackee_nav --test gpu -- --include-ignored --nocapture --test-threads=1
+cargo test --release -p ackee_bake --test impostor -- --nocapture --test-threads=1
+cargo test --release -p ackee_engine --test skies -- prefilters_on_the_gpu --nocapture
+ackee nav bake samples/hound_rust --cpu    # and --gpu, --gpu --verify; likewise nav_tower
+```
+
+| Task (test) | Input | CPU | GPU, Vulkan | GPU, D3D12 (DXC) | Promise |
+|---|---|---:|---:|---:|---|
+| Channel packing (`channel_pack_gpu`) | a 4096² ORM from three 4096² maps | 413–450 ms | 134 ms | 226 ms | same bytes |
+| Writing that ORM's PNG (CPU either way) | 64 MB of texels | 199–207 ms | — | — | — |
+| Texture preview to 256 texels (`gpu_tools`) | 8192² | 1,181–1,209 ms | 104 ms | 95 ms | same bytes |
+| The same (ignored test) | 16384² | 5,069–5,963 ms | 329 ms | 464 ms | same bytes |
+| Navmesh filters (`ackee_nav` `gpu`) | 384 m terrain, 729 tiles | 9.4–60 ms | 34 ms | 73 ms | same bytes |
+| Navmesh rasterization, again | 384 m terrain, 729 tiles | 97–187 ms | 521 ms | 447 ms | same bytes |
+| Navmesh bake, rasterizing and filtering on the GPU | 4 × 4 km, 4,096 tiles | 9,043 ms | 10,487 ms | — | same bytes |
+| The samples' navmeshes (`ackee nav bake`) | hound; nav tower | 3.2 ms; 4.4 ms | 2.3–2.6 s in a fresh process | same | same bytes |
+| Impostor bake (`impostor`) | a textured sphere, 8 × 8 frames of 128 (a 1024² atlas) | 42–45 ms | 10 ms | 10 ms | 3/3/1 steps, 0.5% |
+| The same | a 67,000-triangle tree, a 2048² atlas | 204–212 ms | 176 ms | 366 ms | 3/3/1 steps, 0.5% |
+| A captured probe's prefilter (`skies`) | 128 a face, 5 mips | 217–235 ms | 12 ms | 18 ms | 1e-4; seams 2% on 3% of a mip |
+
+- **A 4 × 4 km navmesh bake, stage by stage** (`a_4km_terrain_bake_by_stage`): listing 41 ms,
+  rasterizing 577 ms, filters 126 ms, and the compact heightfield, regions, contours, polygons
+  and detail 8,502 ms, 9,247 ms in all; on the GPU, rasterizing 1,174 ms and filters 412 ms. The
+  two stages the GPU takes are 7.6% of the CPU's bake (10.7% on a busier run), so the bake
+  cannot be more than 1.08× (1.12×) faster with them free: Phase 57e's 5× needs regions,
+  contours and polygons off the CPU, which the milestone keeps there.
+- **The samples' navmeshes** are milliseconds on the CPU; a GPU bake in a fresh process is the
+  device and the exact-arithmetic kernel (24.9 s the first time the driver ever built it, 2.3 s
+  with its cache warm). `auto` keeps the CPU.
+- **Where the new paths win:** previews (12–15×), probe prefilters (12–20×), packing (2–3×) and
+  impostors at the sizes a game uses (4×; a 2048² atlas only 1.2× on Vulkan, as the BVH is built
+  on the CPU and 32 MB come back). **Where they do not:** the navmesh's filters, a few list walks
+  a column that the pool finishes before their spans reach the GPU.
+- **Not measured:** an AMD and an Intel GPU, and Downlevel-only machines, as above.
+
 ## The harbour at 1080p and 4K (Phase 52)
 
 Target, as the roadmap writes it: "the harbour renders in budget at 1080p on the reference GPU",
@@ -4048,6 +4289,44 @@ frame is 2.1 ms at 1080p, and the mean sits a millisecond above the median becau
 frames are slower on the CPU (the 99th percentile; not profiled further here). The water
 pass (the ocean's displacement and shading, the river and the wake) is 0.37 ms at 1080p and
 1.30 ms at 4K.
+
+## The FFT ocean (Phase 52b)
+
+What the FFT ocean costs on the GPU (68g, [ADR 0089](adr/0089-water.md)): the `water spectrum`
+pass (three 128² cascades evolved, transformed and packed) and what sampling its tiles adds to
+the `water` pass, on the harbour, whose sea is an ocean that follows the storm.
+
+Measured 2026-10-26 on the reference machine: Windows 11, Ryzen 5 7600, RTX 4070 with driver
+617.14, Vulkan, release build. **It was not a quiet machine**: other build agents were compiling
+on the CPU throughout, though the GPU was idle (`nvidia-smi`) before each run.
+
+- The run is the harbour's, as above: the swim replay, 720 frames with the first 360 left out.
+- It is an A/B. A player built from the commit before 52b's renderer (`13a86f3b`) and one built
+  with it ran in turn, three runs each at each resolution, the same module and assets.
+- Each figure is the median of the three runs', with their range. The pass times are the median
+  over the timed frames of the profiler's GPU scopes (`--profile`).
+
+| | 1920×1080 before | 1920×1080 with the FFT ocean | 3840×2160 before | 3840×2160 with the FFT ocean |
+|---|---:|---:|---:|---:|
+| `water spectrum` | — | **0.029 ms** (0.029–0.030) | — | **0.030 ms** (0.030–0.031) |
+| `water` | 0.349 ms (0.349–0.366) | 0.454 ms (0.441–0.455) | 1.240 ms (1.239–1.247) | 1.497 ms (1.494–1.502) |
+| the ocean's GPU cost, both passes | 0.349 ms | **0.483 ms** | 1.240 ms | **1.527 ms** |
+| GPU total (sum of pass medians) | 2.118 ms (472 fps) | 2.247 ms (445 fps) | 5.928 ms (169 fps) | 6.178 ms (162 fps) |
+| frame, median | 4.47 ms (224 fps; 4.00–5.08) | 4.87 ms (205 fps; 4.11–5.02) | 8.85 ms (113 fps; 8.56–9.20) | 9.19 ms (109 fps; 9.10–10.21) |
+
+**The FFT ocean adds 0.13 ms at 1080p and 0.29 ms at 4K to the GPU's frame.**
+
+- The transform is the smaller part, 0.03 ms at either resolution, since its work does not
+  depend on the screen.
+- The rest is the surface sampling six more texels a pixel (and two a vertex near the camera),
+  so it grows with the pixels: +0.105 ms at 1080p, +0.257 ms at 4K.
+- At 1080p the GPU's whole frame goes from 2.12 ms (472 fps) to 2.25 ms (445 fps); at 4K from
+  5.93 ms (169 fps) to 6.18 ms (162 fps).
+
+The harbour stays far inside its 16.67 ms (60 fps) budget at both resolutions. Its frame is the
+CPU's, as above, and the CPU frame times here are the busy machine's: they moved by more between
+runs of the same build than between the builds. The before column's GPU figures match the quiet
+measurement above (water 0.37 ms and 1.30 ms then).
 
 ## The storm after sky events (Phase 53)
 
@@ -4158,6 +4437,49 @@ in seven runs; it is most likely the same frame with a slower pack (one pack in 
 at 6.9-7.7 ms, and the worst frame end to end is 11.2-12.1 ms; and what is left of it is the bolt's upload: uploading the
 pool's meshes when the weather is inserted, rather than on the first strike, would take that
 off the frame too.
+
+### The storm with Phase 53 finished (68g, 2026-10-26)
+
+The same run as above (the settled storm, frame 660, timed over frames 511-660, release build,
+Vulkan, RTX 4070 with driver 617.14), after 53b, 53c, 53d, 53f and 53h (`p68-weather`), against
+the branch it started from (`13a86f3b`) built into the same target. **Not a quiet machine**:
+four other build agents were compiling throughout (CPU load 38-99 % and six to ten compilers
+running at the start of each run; the GPU idle), so the two builds were run alternately, five
+pairs, and each figure is the median of the five runs' with their range. Two further pairs ran
+at 85-99 % load and are left out; both builds' 99th percentiles went to 16-84 ms in them, the
+base's worse than the branch's, which is the load and not the weather.
+
+| | Before (13a86f3b) | After | Budget |
+|---|---:|---:|---:|
+| frame, mean | 11.76 ms (85 fps; 10.91-11.89) | 12.26 ms (82 fps; 11.96-12.62) | 16.6 ms |
+| frame, median | 11.69 ms (86 fps; 10.84-11.86) | 12.11 ms (83 fps; 11.87-12.37) | |
+| frame, 99th percentile | 13.76 ms (73 fps; 12.91-14.04) | 15.15 ms (66 fps; 13.87-22.92) | 16.6 ms |
+| `surface state` (no `surfaces` section) | 0.795 ms | 0.874 ms | 0.75 ms (see below) |
+| `wind volume` (new, inside `terrain foliage`) | -- | 0.162 ms | 0.25 ms |
+| GPU forward pass | 1.206 ms | 1.224 ms | |
+
+The 99th percentile's spread after is two runs whose worst frames are `hair` (the CPU groom,
+2 to 7.6 ms on a contended worker pool) and the render thread's encoder, the same frames the two
+left-out pairs show in the base build; the five runs' median is inside the budget.
+
+**What it costs and why.**
+
+- **The wind volume, 0.16 ms (6,250 fps of budget).** The seasons scene's weather varies (a
+  climate, a volume, storm cells, a wind zone), so its lattice is sampled every tick. Sampling the
+  field at all 8,192 points cost 2-7 ms on this machine; the map's part is now sampled on a coarse
+  grid of columns 32 m apart at the lattice's bottom and top (fifty samples) and blended, and the
+  wind zone only at points inside its reach. What is left is the blend over the lattice and the
+  half-float copy the renderer uploads.
+- **The surface state, +0.07 ms, which is over the 0.64 ms of 2026-10-12 for the load and not
+  for this work:** the base build measured 0.795 ms in the same session. Without a `surfaces`
+  section the grid's loop is the one it was (the details' pass is out of line and never called),
+  and the hash and the state are bit for bit the same (`a_grid_without_surfaces_hashes_as_it_always_did`,
+  the seasons parity report identical in C++ and Rust). The 0.07 ms is the system's own
+  difference between the two builds under load; it was not found in a profile of the loop, and
+  the budget this section sets is 0.75 ms on a quiet machine, to be checked on one.
+- **The GPU**, within noise: the foliage reads eight texels of the wind volume a vertex on Full,
+  the terrain reads layers 2 and 3 of the surface image (zero in this scene), the precipitation
+  field's drops read the volume (0.020 ms against 0.018 ms).
 
 ## A 1,000 × 1,000 tilemap (Phase 58a)
 
@@ -4271,3 +4593,699 @@ sixteen the platformer's coin (about 62,500 animated tiles, 8 frames a second on
   between days on this view is about a millisecond.
 - **The ordinary view gained too**: 1.53 ms (654 fps) at 1080p and 3.89 ms (257 fps) at 4K,
   against 1.81 ms and 5.31 ms.
+
+### After Phase 58c and 58d's draw-path changes (2026-10-26)
+
+68g changed the sprite path the tiles draw through: `build_sprites` became generic over the
+plain and the lit vertex, merges 2D skeletons' meshes in by layer and depth, and a scene with 2D
+lights draws with a lit pipeline (the bench's has none, so it takes the plain one, as a scene
+without lights does). Measured again, one run each, release, Vulkan, Full tier, 600 frames —
+**not on a quiet machine**: four other agents were compiling (eight `cargo`/`rustc` processes),
+though the GPU was idle (`nvidia-smi` 0 %) when each run started:
+
+| View | Mode | Median | 99th percentile |
+|---|---|---|---|
+| 1080p, 16 px a tile | still | 1.35 ms (743 fps) | 1.71 ms (583 fps) |
+| 1080p, 4 px a tile (130,000 tiles) | still | 9.28 ms (108 fps) | 11.26 ms (89 fps) |
+| 1080p, 16 px a tile | paint, `dirty` | 1.87 ms (535 fps) | 2.62 ms (382 fps) |
+
+No slower than the 2026-10-12 figures above (1.53 ms, 10.34 ms and 1.62 ms medians), within
+the day-to-day spread this bench has shown; the zoomed-out view stays in budget at the tail.
+Building the whole drawing took 11–15 ms, comparing a dirty map 0.07–0.09 ms and one touched
+tile 0.005–0.008 ms, as before.
+
+## Text layout (Phase 70)
+
+What laying out text costs on the CPU after Phase 70's line breaking, styles and distance fields
+(`cargo run -p ackee_render --example text_layout_bench`), each the mean of 50 to 2,000 runs on
+the Ryzen 5 7600, in the dev profile (the engine's crates at opt-level 1, their dependencies
+optimized), **not on a quiet machine** (four other agents were compiling). A frame's text is
+laid out once per draw; nothing here touches the GPU.
+
+| What | Time |
+|---|---|
+| A Latin paragraph, 196 characters, wrapped at 400 units (UAX #14 and the greedy fit) | 0.046 ms |
+| The same paragraph unwrapped (no line breaking, as a label is) | 0.010 ms |
+| A Japanese paragraph, 104 characters, wrapped between its characters | 0.045 ms |
+| A Thai paragraph, 120 characters, wrapped between dictionary words | 0.098 ms |
+| The Latin paragraph styled: two lines, letter spacing and an ellipsis | 0.045 ms |
+| A menu frame's vertices in Japanese (six text draws, built as the renderer builds them) | 0.032 ms |
+| The same in Arabic (shaped and reordered) | 0.19 ms |
+| The same in Hindi (shaped) | 0.46 ms |
+| One glyph's multi-channel distance field (Hack `g`, 48 texels to the em), made once | 1.38 ms |
+
+A wrapped Latin paragraph costs about 0.05 ms, so a menu's worth of wrapped text is well under
+a tenth of a millisecond of a 16.7 ms (60 fps) frame; text without a width skips line breaking
+altogether and costs what it did. Thai's dictionary doubles a paragraph's cost and is still
+under 0.1 ms. Shaped lines cost most, and most of that is 59d's: the shaper parses its font's
+tables again for each run of each line, every frame (a cache of parsed faces is the obvious
+follow-up). A distance field is made the first time its glyph is drawn and kept: a screen of
+sixty new glyphs at once costs about 83 ms that frame (12 fps for one frame) at this
+optimization level, which is why the fields are a style and not the default; making them at
+cook time is what would remove it.
+
+## Traces at 1080p (Phase 85a)
+
+What recording a trace costs, measured 2026-10-26 on the reference machine (Ryzen 5 7600, RTX
+4070, driver 617.14), release build, Vulkan, Full tier — **not on a quiet machine**: four other
+build agents were compiling (fourteen `cargo`/`rustc` processes) while it ran, though the GPU
+was idle when it started.
+
+**In the frame, measured directly.** The profiler's scope costs about 85 ns (a frame of 500
+scopes: 0.0015 ms with the profiler off, 0.043 ms on, 0.050 ms with the trace recording as well;
+`ackee_core/tests/trace_recorder.rs`, which bounds what recording adds at 0.5 ms for that frame).
+On the demo's real frames (132 scopes a frame, on 12 threads), what the recorder does with each
+finished frame, a copy, takes 8.2 µs: **0.008 ms a frame, 0.05% of a 16.67 ms (60 fps) frame**.
+Writing a hitch's window encodes 900 frames in 6.95 ms on the writer's own thread, at 1,228 bytes
+a frame (1.1 MB for the 900); reading it back takes 15 ms.
+
+**Whole frames at 1080p.** The demo and the reach sample, as graphs, headless at 1920×1080, 900
+frames after 120 warm-up, three rounds alternating off, `--profile` (the profiler alone) and
+`--trace` (the profiler and the trace):
+
+| Sample | Off (mean, three rounds) | Profiler | Profiler and trace |
+|---|---|---|---|
+| demo | 17.62, 13.57, 15.65 ms (57, 74, 64 fps) | 11.91, 15.83, 9.98 ms (84, 63, 100 fps) | 24.01, 20.34, 3.51 ms (42, 49, 285 fps) |
+| reach | 13.19, 5.50, 15.80 ms (76, 182, 63 fps) | 19.35, 10.44, 6.06 ms (52, 96, 165 fps) | 23.63, 4.17, 2.26 ms (42, 240, 442 fps) |
+
+These say nothing about tracing: one configuration's runs span 2.3 to 24 ms, against a cost
+measured above at 0.008 ms. The machine was compiling; the earlier quiet figure for the demo at
+1080p is 2.35 ms median (426 fps) from 85d's test run. The whole-frame comparison waits for a
+quiet machine; the direct measurement is what the decision rests on, and it is far below the
+run-to-run spread. Recording stays off by default all the same (`trace.record`), because it
+turns on the profiler, and with it the GPU's timestamp queries, whose cost belongs to the
+profiler (Phase 47) and is not measured here.
+
+**D3D12 breadcrumbs** (`r.gpu_breadcrumbs`, 85e) are off by default; their cost (DRED's
+per-command-list bookkeeping) is not measured yet.
+
+## A performance run (Phase 85d)
+
+`ackee_player/tests/instruments.rs`'s run of the demo at 1920×1080, 150 frames after 30 warm-up,
+the test build (optimised, with debug information), on the RTX 4070 under Vulkan, on the same
+busy machine: mean 2.48 ms (403.6 fps), median 2.35 ms (426.0 fps), 99th percentile 3.96 ms
+(252.8 fps), worst 4.55 ms (219.9 fps). The longest CPU scopes a frame: `frame` 1.60 ms, `render`
+0.88 ms, `finish encoder` 0.75 ms, `scripts` 0.25 ms; GPU passes: forward 0.34 ms, meshlet cull
+0.12 ms, post-processing 0.11 ms, shadow cascades 0.05 ms.
+
+## Ackee Blaster with Blender sprites (Phase 71f)
+
+Blaster's sprites are rendered in Blender now (`tools/blender_art/blaster`): a 1280 × 720 nebula,
+eight-frame sheets of 128-texel frames for the asteroids and the pickup, the ship's four frames,
+a ten-frame fireball behind each explosion and a new smoke flipbook. The recorded session through
+the release player:
+
+```bash
+target/release/ackee_player --module target/release/blaster_rust.dll \
+    --scene samples/blaster_assets/level.ron --input samples/blaster_assets/input.ron \
+    --replay samples/blaster_assets/replays/play.ron --mute --no-hot-reload \
+    --headless-size 1920x1080 --frames 900 --frame-times 300 --screenshot blaster.png
+```
+
+Measured 2026-10-26, Vulkan, Full tier, one run, with the processor 68–74 % busy with four other
+builds: **1.33 ms (754 fps) at the mean**, 1.20 ms at the median, **3.14 ms (318 fps) at the 99th
+percentile**, 6.50 ms at the worst, over the 600 frames after 300. A 2D game of a few dozen
+sprites and particle emitters is nowhere near any budget; its sheets are 12.1 MiB of texture
+memory loose.
+
+## Servers at scale (Phase 88c)
+
+Measured 2026-10-26 on the Ryzen 5 7600 while four other builds shared it, so these are high;
+the quiet-machine run is open. Reproduce with `cargo nextest run -p ackee_net --release --test
+scale --run-ignored only --no-capture` (the pass alone) and `cargo nextest run -p ackee_engine
+--test net_servers --run-ignored only --no-capture` (the whole tick).
+
+The snapshot pass alone (release, CPU at 100%), 2,000 entities:
+
+| Scene | Clients | Serial | On the worker pool |
+|---|---|---|---|
+| Arena: players move, 1 prop in 20 changes a tick | 64 | 8.58 ms (117 fps) | 3.66 ms (273 fps) |
+| Arena | 128 | 18.89 ms (53 fps) | 6.79 ms (147 fps) |
+| Everything changes every tick | 64 | 37.65 ms (27 fps) | 8.44 ms (119 fps) |
+| Everything changes every tick | 128 | 62.85 ms (16 fps) | 9.90 ms (101 fps) |
+
+The server's whole tick (dev profile, CPU at about 40%), thin clients over the loopback that
+acknowledge every snapshot, 1,000 props, 30 snapshots a second, 1,200 ticks:
+
+| Clients | Median | 99th percentile |
+|---|---|---|
+| 64 | 2.08 ms (481 fps) | 3.53 ms (283 fps) |
+| 128 | 3.35 ms (298 fps) | 31.8 ms (31 fps) |
+
+The roadmap asks for under 4 ms of the 16.7 ms tick: the medians are, the 128-client 99th
+percentile is not, and a release build on a quiet machine has not been measured.
+
+## The deferred pipeline (Phase 72)
+
+The deferred opaque path beside clustered forward ([ADR 0069](adr/0069-a-deferred-pipeline-beside-the-forward-one.md)),
+measured 2026-10-26 on the RTX 4070 and the Ryzen 5 7600 under Vulkan, with four other build
+agents compiling on the same machine: the GPU pass times (from timestamps, means over the timed
+frames) are the numbers to read, and the frame times beside them carry the CPU's noise. Debug
+profile, which is optimized (`opt-level` 3 with debug info).
+
+### The night-city stand-in
+
+`cargo run -p ackee_render --example night_city -- --lights N [--width W --height H]`: eight by
+eight blocks of four buildings each, 9 to 48 m tall, with lit windows (an emissive map), 256
+grime decals on the streets, a dim sun and N seeded point and spot lights (a quarter spots)
+along the streets, shadows, ambient occlusion and TAA. Deferred's G-buffer, surface (decals and
+weather) and lighting passes against forward's forward pass, which draws its own depth:
+
+| Size | Lights (shading the frame) | Forward pass | G-buffer + surface + lighting | Ratio | Forward inside deferred | Frame, forward | Frame, deferred |
+|---|---|---|---|---|---|---|---|
+| 1080p | 1,000 (831) | 2.331 ms | 0.106 + 0.057 + 0.324 = 0.487 ms | 0.21× | 0.109 ms | 6.71 ms (149 fps) | 4.16 ms (240 fps) |
+| 1080p | 2,000 (1,669) | 3.936 ms | 0.109 + 0.063 + 0.715 = 0.887 ms | 0.23× | 0.175 ms | 14.55 ms (69 fps) | 14.60 ms (68 fps) |
+| 1080p | 4,000 (3,334) | 5.380 ms | 0.107 + 0.058 + 0.582 = 0.747 ms | 0.14× | 0.245 ms | 14.81 ms (68 fps) | 7.51 ms (133 fps) |
+| 1440p | 2,000 (1,669) | 6.191 ms | 0.266 + 0.291 + 1.095 = 1.652 ms | 0.27× | 0.351 ms | 19.88 ms (50 fps) | 12.78 ms (78 fps) |
+| 4K | 2,000 (1,669) | 12.341 ms | 0.377 + 0.246 + 1.393 = 2.016 ms | 0.16× | 0.829 ms | 26.23 ms (38 fps) | 16.94 ms (59 fps) |
+| 4K | 4,000 (3,334) | 17.874 ms | 0.389 + 0.253 + 1.706 = 2.348 ms | 0.13× | 1.186 ms | 30.77 ms (33 fps) | 24.00 ms (42 fps) |
+
+D8's bar (0.85× or less at 2,000 and 4,000 lights, within ±10% at 1,000) is met by a wide margin
+against forward as it ships, and the margin is overdraw: the city's buildings are drawn in no
+particular order, and forward runs the lighting loop for every fragment its own depth test lets
+through. Against forward drawn over the pre-pass's depth (`depth_reuse`, `--depth-reuse`), which
+shades each pixel once as deferred does, the two are level at 1080p and 2,000 lights: forward's
+pass 0.543 ms, deferred's three 0.552 ms (1.02×). So the case for deferred over a forward that
+reuses its depth is not here yet: the lights the clusters hand both are the same, and the
+G-buffer's write and read cost what the shorter material shader saves. The frame at 1080p and
+2,000 lights: SSIM 0.9986 and a mean error of 0.663 levels between the two.
+
+`many_lights` (1,000 lights at 1080p, a simple scene): forward pass 2.096 ms against 0.083 +
+0.038 + 1.503 = 1.624 ms (0.77×); frames 4.15 ms (241 fps) and 3.61 ms (277 fps).
+
+### The villa
+
+The parity replay (`tour.ron`), 420 frames with the last 300 timed, through the player:
+
+| Size | Forward | Deferred |
+|---|---|---|
+| 1080p | 7.23 ms (138 fps) | 6.16 ms (162 fps) |
+| native 4K | 16.87 ms (59 fps) | 14.63 ms (68 fps) |
+
+Deferred is 13% faster at 4K, inside D8's +15%.
+
+### Bandwidth
+
+The G-buffer is 24 bytes a pixel (five `R32Uint` targets and an `Rg11b10Ufloat` one, which the
+RTX 4070 renders to): 49.8 MB at 1080p, 88.5 MB at 1440p, 199 MB at native 4K, transient and
+pooled, so a forward frame allocates none. With the pre-pass's depth read twice and the HDR
+target written, about 70 bytes a pixel move: 145 MB a frame at 1080p, 258 MB at 1440p and 580 MB
+at 4K, which at 60 fps at 4K is 34.8 GB/s, 6.9% of the RTX 4070's 504 GB/s. The measured
+G-buffer, surface and lighting passes at 4K come to 2.0-2.3 ms on the city.
+
+### Deferred against forward on the parity samples
+
+`ackee parity --pipeline deferred`: every row below byte-identical C++ against Rust and dynamic
+against packaged. Against the forward frames, `examples/compare_frames.rs`, with the reflections
+reading the G-buffer (D5; the villa and the showroom trace screen-space reflections, which now
+see the G-buffer's normals):
+
+| Row | SSIM | Mean error (levels) | |
+|---|---|---|---|
+| lights | 0.9997 | 0.094 | |
+| gi | 0.9994 | 0.114 | |
+| villa | 0.9987 | 0.303 | |
+| character | 0.9996 | 0.161 | |
+| showroom | 0.9982 | 0.475 | |
+| terrain | 0.9998 | 0.002 | the terrain is drawn forward inside deferred |
+| portrait | 1.0000 | 0 | hair: the frame falls back to forward |
+| warehouse | 0.9083 | 2.54 | fails: single-sided pipes seen from behind |
+
+The warehouse's open pipe ends are single-sided, and the pre-pass draws both faces, so over its
+depth a pipe seen from behind is drawn rather than seen through: what `depth_reuse` does to a
+forward frame (forward with depth reuse is 2.2 levels from forward on the same frame). A
+deferred-only pre-pass that culls single-sided back faces would fix it; it is left open.
+
+
+## UI layouts (Phase 82)
+
+What laying a layout out costs on the CPU (`ackee_scene`'s ignored test `what_laying_out_costs`,
+`cargo test -p ackee_scene --release --lib what_laying_out_costs -- --ignored --nocapture`): the
+mean of 20,000 runs of the engine's copy on the Ryzen 5 7600, in release, at 1920×1080 with the
+layout's preview values and its animations 0.2 s in, **not on a quiet machine** (other agents
+were compiling). The SDKs lay out with the same operations, so they cost about the same; the
+widget kit's draws after it are what they were.
+
+| Layout | Nodes placed | Time |
+|---|---|---|
+| `parity.ui.ron` (every kind, stacks, a grid, a scroll area, a size box, two animations) | 29 | 0.0020 ms |
+| Ackee Blaster's HUD (`hud.ui.ron`) | 9 | 0.0005 ms |
+
+A screen of layouts is a few microseconds of a 16.7 ms (60 fps) frame: the parity layout could be
+laid out about 8,500 times a frame, Blaster's HUD about 31,000 times. Laying out again every
+frame, rather than keeping a retained tree, costs nothing worth saving.
+
+## The far field: 4 × 4 km streamed with HLOD (Phase 77)
+
+Measured 2026-10-27 on the Ryzen 5 7600 and RTX 4070 (Vulkan, Full tier, 1920 × 1080, the
+temporal filter) **while four other agents' builds held the CPU at 93–100%**, so the means and
+tails are the machine's as much as the engine's; the quiet-machine run and the lab's 6 GB card
+are open. Reproduce with `cargo run --release -p ackee_engine --example far_field_bench --
+[--whole | --no-hlod]`: it writes the partition beside `samples/terrain_assets/far_field.ron`
+(512 cells; 256 HLOD proxies of 6,000 triangles, 1.54 million in all, and 2,048 impostor
+instances; 187 s to build in release), waits for what is round the start, then flies the camera
+40 m up across the world at 60 m/s of the wall clock for 3.4 km, waiting for the GPU every frame.
+The grid's clock is let run (the camera flies by the wall clock, not the game's).
+
+| Run | Frames | Mean | Median | 95th | 99th | Worst | In the world at the end |
+|---|---|---|---|---|---|---|---|
+| Streamed with HLOD (two runs) | 3,367 / 6,424 | 16.83 / 8.82 ms (59 / 113 fps) | 7.01 / 5.86 ms (143 / 171 fps) | 67.6 / 24.7 ms (15 / 41 fps) | 140.6 / 55.6 ms (7 / 18 fps) | 360 / 170 ms | 2,593 entities, 318 impostors |
+| Streamed, no HLOD (nothing past the ranges) | 3,500 | 16.21 ms (62 fps) | 3.20 ms (313 fps) | 78.7 ms (13 fps) | 154.0 ms (6 fps) | 268 ms | 559 entities |
+| The whole world at once, no grid (two runs) | 1,533 / 4,286 | 37.01 / 13.22 ms (27 / 76 fps) | 13.48 / 8.55 ms (74 / 117 fps) | 136.9 / 40.0 ms (7 / 25 fps) | 214.1 / 74.5 ms (5 / 13 fps) | 350 / 362 ms | 6,304 entities |
+
+Read the medians: streaming with HLOD draws the whole 4 km view for 5.9–7.0 ms (143–171 fps)
+against 8.6–13.5 ms (74–117 fps) for the world held whole, and HLOD itself costs about 2.7–3.8 ms
+over streaming with nothing drawn past the ranges. The tails are frames in which cells join the
+world (their meshes uploaded on the main thread) on a CPU with no core to spare; a first,
+frame-stepped flight (2 m a frame for 1,600 frames, the grid holding its clock while cells loaded)
+put the HLOD run at 6.44 ms mean (155 fps), 5.55 ms median (180 fps) and 12.96 ms (77 fps) at
+the 99th percentile with the CPU at 73–77%. Not measured here: the Veilwood with HLOD (Fogbound's scene),
+and the 6 GB card that decides Phase 77's done-when.
+
+## Virtual geometry everywhere (Phase 86)
+
+Measured 2026-10-27 on the Ryzen 5 7600 and RTX 4070, 1920 × 1080, GPU time per frame from the
+profiler's timestamps (the medians of 240–300 frames after a warm-up), dev profile, **while other
+agents' builds held the CPU**, so the CPU frame times are the machine's as much as the engine's.
+ADR 0122 has the reasoning.
+
+**Canopies** (`cargo run -p ackee_render --example canopy_bench`): the island's palm, 20,000
+over 900 m², the camera two metres up at a corner, four cascades.
+
+| | Vulkan | D3D12 |
+|---|---|---|
+| Foliage: three levels, 77a's impostor from 160 m | 1.684–1.775 ms (563–594 fps) | 1.914–1.930 ms (518–522 fps) |
+| Clusters to 450 m, material bin by vertex shader | 1.854 ms (539 fps) | 2.026 ms (494 fps) |
+| Clusters to 450 m, material bin by mesh shader | 1.540–1.562 ms (640–649 fps) | 1.609 ms (622 fps) |
+| Clusters to 190 m, impostors past | 1.961–2.082 ms (480–510 fps) | 2.189–2.362 ms (423–457 fps) |
+| The foliage layer as virtual geometry | 1.539 ms (650 fps) | 1.609 ms (622 fps) |
+
+3,963 palms in reach drew 55,086 clusters. The CPU's median frame was 1.0–1.5 ms longer with
+clusters than with the foliage layer.
+
+**The compute rasterizer** (`virtual_raster_bench --software`, ADR 0036's stress scene,
+52,159 clusters): the camera's raster, its small bin drawn three ways.
+
+| Raster, small bin | Vulkan | D3D12 |
+|---|---|---|
+| Vertex, by the hardware | 0.861 ms (1,162 fps) | 0.793 ms (1,261 fps) |
+| Vertex, two 32-bit compute passes | 1.085 ms (922 fps) | 1.199 ms (834 fps) |
+| Vertex, one 64-bit compute pass | 0.571 ms (1,753 fps) | 0.603 ms (1,658 fps) |
+| Mesh, by the hardware (the default) | 0.379 ms (2,639 fps) | 0.378 ms (2,644 fps) |
+| Mesh, two 32-bit compute passes | 1.087 ms (920 fps) | 1.184 ms (844 fps) |
+| Mesh, one 64-bit compute pass | 0.563 ms (1,776 fps) | 0.629 ms (1,589 fps) |
+
+**Displacement** (`cargo run -p ackee_render --example displacement_bench`): four subdivision
+levels and 6 cm of relief from the albedo's luminance.
+
+| | Rock, Vulkan | Rock, D3D12 | Ground, Vulkan | Ground, D3D12 |
+|---|---|---|---|---|
+| Normal map | 0.649 ms (1,540 fps) | 0.810 ms (1,235 fps) | 0.570 ms (1,753 fps) | 0.710 ms (1,408 fps) |
+| Parallax occlusion | 0.721 ms (1,388 fps) | 0.884 ms (1,131 fps) | 0.664 ms (1,505 fps) | 0.791 ms (1,264 fps) |
+| Displaced mesh | 2.145 ms (466 fps) | 2.404 ms (416 fps) | 3.693 ms (271 fps) | 4.208 ms (238 fps) |
+| Displaced clusters | 0.746 ms (1,341 fps) | 0.924 ms (1,082 fps) | 0.605 ms (1,653 fps) | 0.711 ms (1,406 fps) |
+
+The rock's displaced DAG is 1.31 million triangles, 42,093 clusters and 917 pages (119 MB),
+cooked in 43 s; the ground's 2.10 million, 66,988 clusters and 1,442 pages (187 MB), in 82 s.
+Not measured: the Veilwood (Fogbound's) and the 4–8 GB lab cards.
+
+## Shader modules (Phase 92)
+
+What building every shader's text costs, before and after the move to WESL
+(`cargo test -p ackee_render --test wesl shader_build_times -- --ignored --exact --nocapture`
+with `ACKEE_WESL_REFERENCE` set to a copy of the shaders from before; the dev profile, in which
+`wesl` and the other dependencies are optimised and the engine's crates are at opt-level 1;
+Ryzen 5 7600, on a machine shared with other builds; the better of two runs). 86 builds: every
+shader the renderer has, each at its first Full-tier feature set. The text only: naga, wgpu and
+the driver's compile of the same WGSL follow either way and are unchanged.
+
+| | Before (preprocessor) | After (WESL) |
+|---|---|---|
+| Every shader at start-up | 53 ms | 640 ms cold |
+| Again, from the cache | — | 76 ms from a shader directory (each module read again and compared); nothing for the built-in sources |
+| Hot reload after editing `common/depth.wesl` | 53 ms (every shader) | 195 ms (the 19 shaders that import it compile again; the rest come from the cache) |
+
+The cold compile is about 7 ms a shader against 0.6 ms: `wesl` parses every module a shader
+imports again for each shader (the lighting's 1,300 lines once for every shader that lights), and its
+syntax trees share their names, so a parsed module cannot be kept and reused safely. Start-up is
+the cost that matters, and the fix is not to compile there at all: the built-in shaders are
+fixed text, so their WGSL for each feature set the renderer can ask for could be compiled when
+the engine is built (or cooked, as 92e plans for games' effects) and only a shader directory's
+compiled at run time.
+
+**Compiled when the engine is built (2026-11-07).** `ackee_render`'s `build.rs` now runs the
+run-time compiler over the built-in WESL shaders for every feature set the renderer can ask for
+(ADR 0124), and the renderer reads the result. The same test, which now times the built-in
+sources too, the best of three runs, on the same machine and profile (again shared with other
+builds); the directory and preprocessor columns are the same code as before, measured again:
+
+| | Preprocessor | WESL from a shader directory | Built-in sources |
+|---|---|---|---|
+| Every shader at start-up | 39.4 ms | 477 ms cold | **11.6 ms** (was the directory's cold compile: every shader through `wesl`) |
+| Again, from the cache | — | 72.5 ms | 9.2 ms |
+| Hot reload after editing `common/depth.wesl` | — | 160 ms (19 shaders compiled again) | — (built-in text does not change) |
+
+Start-up's text falls from 477 ms to 11.6 ms (640 ms when first measured); none of the 86
+builds runs `wesl`. What is left is the eight shaders still on the preprocessor and copying
+each shader's text out of the cache, as the second row shows. These are one-off costs at
+start-up, not per frame, so there is no frame rate to give. A shader directory
+(`ACKEE_SHADER_DIR`, and a debug build in a checkout once it starts watching
+`src/shaders`) still compiles at run time, as hot reload needs.
+
+What the build pays, from `cargo build -p ackee_render --lib --timings`, dev profile, two jobs:
+
+| | Time |
+|---|---|
+| `wesl`, `wgsl-parse`, `wgsl-types` and eight small crates built again for the build script (cargo does not share them with the renderer's: their features differ on the host) | 105 s of compile, about 65 s of wall time at two jobs |
+| Compiling `build.rs` | 1.2 s |
+| Running it: 248 compiles of 79 shaders, written as 159 module texts | 3.5 s |
+| `ackee_render` itself | unchanged within the noise of a shared machine (97.5 s after, 164.9 s before in a busier run) |
+
+A shader edit reruns only the script (3.5 s) before the crate compiles again, which it did
+anyway, as the shaders are `include_str!`ed. In a release build the build script's dependencies
+are not optimised (Cargo's `build-override` default): measured with the WESL crates at
+opt-level 0 in the dev profile, they compile in about 25 s and the script runs in 13.8 s. The
+compiled text adds 2.36 MB to the binary, beside the 1.2 MB of sources it already holds.
+
+## Hot reload, the editor's start and what ships (Phase 68e)
+
+Three things that had never been measured, measured 2026-11-07 on the Ryzen 5 7600 (12 threads,
+31 GB) and RTX 4070, Windows 11, Vulkan (what the engine picks when nothing says otherwise). **A
+quiet machine:** before each series no other build, test or `ackee` process was running (checked
+with `Get-Process`), the CPU sat at 3–8%, and nothing of this measurement's own ran beside it.
+The worktree is on E:, a 7200 rpm hard disk; the target directory is on G:, an NVMe SSD. These are
+one-off costs, not frame times, so they are given in ms and s and no frame rate applies. Every
+budget below is **proposed** here, for the owner to accept.
+
+The Steam Deck item of 68e (the Veilwood under Proton) is **not measured**: it needs the hardware,
+and it stays pointed at Fogbound's Veilwood.
+
+### Hot reload, save to running code
+
+`scripts/measure_hot_reload.py` plays a developer with `ackee run` open: it starts the project in
+the player (dev profile, hot reload on, a 1280×720 window), then for each run changes one line of
+`ScoreManager`'s tick function, saves it, and runs `ackee build` straight away, which is the
+trigger Ackee has (there is no source watcher; the editor's Build button runs the same command).
+The line is one the script adds for the measurement and takes out at the end, a log line printed
+once per loaded copy of the module, and each run changes its number. The times come from the
+source's and the module's modified times and the log's time stamps, all on one clock; the
+player's `hot reloaded gameplay module` line now carries `reload_us`, the reload's own time. The
+modules are `samples/demo_rust` (cargo, the workspace's dev profile with its incremental
+defaults; `CARGO_INCREMENTAL` and `CARGO_BUILD_JOBS` unset) and `samples/demo_cpp` (`ackee
+build`'s CMake default here, the Visual Studio 17 2022 generator, MSVC 19.44, Debug). Six runs
+each, median and worst:
+
+| Step | Rust (`demo_rust`) | C++ (`demo_cpp`) |
+|---|---|---|
+| Save to `ackee build` starting (the developer's trigger; the script's is immediate) | 0 ms | 0 ms |
+| `ackee build`, wall time | 1,219 ms (worst 1,236) | 3,535 ms (worst 3,787) |
+| Save to the new module on disk | 1,036 ms (worst 1,056) | 3,180 ms (worst 3,416) |
+| Module on disk to the reload starting: the player sees the change on its next frame and waits `reload_settle_time` (300 ms) | 393 ms (worst 537) | 308 ms (worst 312) |
+| The reload: load the shadow copy, capture, swap and restore the components' state | 18.3 ms (worst 20.5) | 26.9 ms (worst 55.6) |
+| Reload to the first tick of the new code (the same frame's script update) | 0.11 ms | 0.16 ms |
+| **Save to running code** | **1,456 ms (worst 1,611)** | **3,525 ms (worst 3,746)** |
+
+- **Where the Rust build goes:** `ackee build` first asks `cargo metadata` where the project
+  builds (0.17 s), and a cargo run with nothing to do costs 0.34 s here (the workspace's
+  fingerprints); the rest, about 0.7 s, is rustc's incremental rebuild of the one crate and the
+  link. The reload's 393 ms is the 300 ms settle time and the frames either side of it.
+- **Where the C++ build goes** (MSBuild's performance summary of one such rebuild): compiling the
+  one changed file 2.33 s, the link 0.18 s (incremental), MSBuild's dependency step 0.18 s, and
+  about 0.35 s of MSBuild running with nothing to do. The compile is the cost: every source
+  includes the whole SDK, which is header-only (`<ackee/ackee.hpp>`, built with `/bigobj`). A
+  precompiled header for the SDK in `ackee_add_module`, or the Ninja generator, are the
+  follow-ups worth measuring.
+- The reload itself is under 60 ms in every run, moving 9 component instances and 24 properties
+  each time, so all but about 0.4 s of each figure is the build.
+
+| Budget (proposed) | Measured | |
+|---|---|---|
+| Rust module, save to running code under 2 s | 1.46 s (worst 1.61 s) | met |
+| C++ module, save to running code under 3 s | 3.52 s (worst 3.75 s) | **missed**, by the SDK header's compile |
+
+```bash
+CARGO_TARGET_DIR=<target> python3 scripts/measure_hot_reload.py samples/demo_rust --lang rust \
+    --runs 6 --ackee <target>/debug/ackee.exe --json hot_rust.json
+CARGO_TARGET_DIR=<target> python3 scripts/measure_hot_reload.py samples/demo_cpp --lang cpp \
+    --runs 6 --ackee <target>/debug/ackee.exe --json hot_cpp.json
+```
+
+### The editor's start
+
+The release editor opening `samples/villa_rust` (its release module, the villa's scene: the
+building, the visitor with his hair, the gardens), in its 1600×960 window, to the first frame of
+its UI with the project and scene open. The editor now logs `editor start-up: first frame
+presented` with three times from its start (`renderer_ms`: window, device and renderer;
+`project_ms`: then the project, module and scene; `first_frame_ms`: then the first UI frame), and
+`scripts/measure_editor_start.py` times the process from outside as well (`process_ms`, which
+adds loading the executable). The built-in shaders are compiled into the editor (Phase 92), so no
+WESL runs at start; the engine's pipeline cache (`%LOCALAPPDATA%\ackee\pipelines\editor`) was warm
+unless the row says otherwise. Five runs each:
+
+| | Process to first frame | Renderer | Project and scene | First frame |
+|---|---|---|---|---|
+| **Warm**: launched again straight after a launch | **4,429 ms (worst 4,530)** | 3,523 ms | 4,282 ms | 4,408 ms |
+| **Cold**: files not in the cache (below), pipeline cache warm | **8,834 ms (worst 9,118)** | 3,642 ms | 6,799 ms | 7,251 ms |
+| Cold, and the engine's pipeline cache empty | 8,870 ms (worst 9,700) | 3,978 ms | 7,137 ms | 7,304 ms |
+| Warm with `WGPU_BACKEND=vulkan` | 1,581 ms (worst 1,594) | 720 ms | 1,430 ms | 1,559 ms |
+
+- **How cold was approximated.** Windows' file cache cannot be emptied without administrator
+  rights, so each cold run copies the editor (130 MiB), the module and the project's two
+  directories with `robocopy /J` (unbuffered I/O, which leaves the copies out of the cache) to a
+  new directory on E:, the hard disk, and starts from there. What this does not reach: the
+  system's and the GPU driver's own libraries and the driver's shader cache, which stay cached, so
+  a start after a reboot will be somewhat slower than this row. Cold costs about 1.6 s in loading
+  the executable from the hard disk and 2.5 s more in opening the project (its files read for the
+  first time, one by one, from the hard disk).
+- **An empty pipeline cache** adds about 0.35 s to the renderer.
+- **Most of a warm start is not the editor's.** With nothing in `WGPU_BACKEND`, wgpu's instance
+  enumerates every backend, and enumerating **D3D12's** adapters costs about 2.8 s on this
+  machine: the release player's headless `--frames 1` start of the demo is 3.71 s by default,
+  3.68–3.70 s with `WGPU_BACKEND=vulkan,dx12`, and 0.88 s with `vulkan` or 0.91–0.94 s with
+  `vulkan,gl` (two or three runs each). With the backend named, the editor's warm start is 1.58 s.
+  Why D3D12's enumeration is that slow was not traced (wgpu-hal opens a device on each DXGI
+  adapter to read its features, the software WARP adapter among them, and `equip_d3d12` sets up
+  DXC and the Agility SDK first). Choosing Vulkan without enumerating D3D12, and asking D3D12
+  only when it is wanted or Vulkan has no adapter, would take about 2.8 s off every start of the
+  editor and of every game; it is the follow-up.
+- Measured in passing: D3D12 (`WGPU_BACKEND=dx12`) with no DXC cache took 27.7 s to the
+  renderer, which is the cold DXC compile 28e and 33b describe.
+
+| Budget (proposed) | Measured | |
+|---|---|---|
+| Editor warm start, process to first frame, under 3 s | 4.43 s (worst 4.53 s); 1.58 s with the backend named | **missed**, by D3D12's adapter enumeration |
+| Editor cold start under 10 s | 8.83 s (worst 9.12 s; 9.70 s with an empty pipeline cache) | met |
+
+```bash
+python3 scripts/measure_editor_start.py --editor <target>/release/ackee_editor.exe \
+    --project samples/villa_rust --assets samples/villa_assets \
+    --module <target>/release/villa_rust.dll --mode warm --runs 5 --json warm.json
+# --mode cold [--empty-pipeline-cache] --cold-root <a directory on the disk to measure>
+```
+
+### Binary and install sizes
+
+Release builds (the workspace's default release profile: no LTO, 16 codegen units; on MSVC the
+debug information is in a `.pdb` beside each binary, not in it), and `ackee package` of the demo,
+the smallest scene sample, in Rust and in C++, with the stock player and with `--static`. The
+packages were made with DXC, the Agility SDK and DLSS (Super Resolution, Ray Reconstruction and
+Frame Generation) beside `ackee` (`ACKEE_DXC_DIR`, `ACKEE_AGILITY_DIR`, `ACKEE_DLSS_DIR`), which
+is what a Windows game ships with everything; the rows below say what each part costs.
+
+| Binary | Bytes | MiB | Sections |
+|---|---:|---:|---|
+| `ackee_player.exe` | 77,511,168 | 73.92 | code 52.7 MiB, read-only data 19.0 MiB, unwind tables 1.8 MiB |
+| `ackee_editor.exe` | 135,850,496 | 129.56 | code 97.2 MiB, read-only data 28.8 MiB, unwind tables 3.1 MiB |
+| `ackee.exe` (the CLI) | 113,160,192 | 107.92 | code 80.2 MiB, read-only data 24.7 MiB, unwind tables 2.5 MiB |
+| Their PDBs, not shipped | 23,425,024 / 36,442,112 / 31,944,704 | 22.34 / 34.75 / 30.46 | |
+
+| Package of the demo | Total | Without the optional vendor files |
+|---|---:|---:|
+| Rust, stock player | 222,592,353 B (212.28 MiB), 15 files | 78,352,837 B (74.72 MiB) |
+| C++, stock player | 222,678,876 B (212.36 MiB), 15 files | 78,439,360 B (74.81 MiB) |
+| Rust, `--static` | 222,423,913 B (212.12 MiB), 14 files | 78,184,397 B (74.56 MiB) |
+| C++, `--static` | 222,647,140 B (212.33 MiB), 14 files | 78,407,624 B (74.78 MiB) |
+
+The parts of the Rust stock package, largest first:
+
+| Part | Bytes | MiB |
+|---|---:|---:|
+| `demo_rust.exe`, the player renamed | 77,511,168 | 73.92 |
+| `nvngx_dlss.dll` (DLSS Super Resolution and DLAA) | 58,956,912 | 56.23 |
+| `nvngx_dlssd.dll` (Ray Reconstruction) | 48,343,664 | 46.10 |
+| `dxcompiler.dll` (DXC) | 22,274,872 | 21.24 |
+| `nvngx_dlssg.dll` (Frame Generation) | 7,460,976 | 7.12 |
+| `D3D12/D3D12Core.dll` (the Agility SDK) | 5,035,320 | 4.80 |
+| `dxil.dll` (DXC's signer) | 1,995,584 | 1.90 |
+| `THIRD-PARTY-NOTICES.txt` | 559,276 | 0.53 |
+| `demo_rust.dll`, the module (C++: `demo_cpp.dll`, 265,728 B, 0.25 MiB) | 179,200 | 0.17 |
+| `ackee_ngx.dll` (the DLSS shim) | 114,176 | 0.11 |
+| `demo_rust.ackpak` (20 files cooked) | 102,885 | 0.10 |
+| The DLSS, DXC and Agility licences, `game.toml` | 58,320 | 0.06 |
+
+- **The vendor files are two thirds of the install**: DLSS's three libraries and its shim 109.6
+  MiB, DXC 23.1 MiB, the Agility SDK 4.8 MiB. A game that left out Ray Reconstruction and Frame
+  Generation would be 53 MiB smaller. `DLSS-NOTICES.txt` was not there (it needs
+  `scripts/fetch-dlss.ps1`'s PDF step), so a shipping package is a few kilobytes larger.
+- **Static linking costs nothing in size**: the static Rust player is 10,752 B larger than the
+  stock one and saves the 179,200 B module, the C++ one 233,984 B larger and saves 265,728 B.
+- **The player is mostly code**, 52.7 MiB of it. Nothing here was tried to shrink it; a release
+  profile with LTO and one codegen unit, and leaving out the backends a platform does not use,
+  are the obvious measurements to make next.
+
+| Budget (proposed) | Measured | |
+|---|---|---|
+| Player under 80 MiB | 73.92 MiB | met |
+| Editor under 150 MiB | 129.56 MiB | met |
+| A small game's package, without the optional vendor files, under 100 MiB | 74.56–74.81 MiB | met |
+| The same with DXC, Agility and all of DLSS, under 250 MiB | 212.12–212.36 MiB | met |
+
+```bash
+cargo build --release -p ackee_player -p ackee_editor -p ackee_cli
+ACKEE_DXC_DIR=<dxc> ACKEE_AGILITY_DIR=<dxc> ACKEE_DLSS_DIR=<shim and NVIDIA's dlls> \
+    <target>/release/ackee package samples/demo_rust [--static] --out <dir>
+```
+
+## NVIDIA Reflex (ADR 0126)
+
+What the driver's low latency mode does to the villa's latency on the RTX 4070 (driver 617.14),
+taken 2026-11-09 with the release player. The villa, cooked, in a 3840×2160 window (a
+2560×1440 window on a display at 150 %), no V-Sync (the surface takes Mailbox), the render
+thread on, 900 frames a run, timed after the first 90.
+
+```bash
+cargo build --release -p ackee_cli -p ackee_player -p villa_rust
+target/release/ackee cook samples/villa_rust
+# FSR Quality, Reflex on, no frame generation, no limit; the other rows change the last flags.
+ACKEE_GRAPHICS=anti_aliasing=3,upscaler_quality=1 target/release/ackee_player \
+    --module target/release/villa_rust.dll --pack samples/villa_rust/dist/villa_rust.ackpak \
+    --scene level.ron --input input.ron --mute --no-hot-reload --window-size 2560x1440 \
+    --frames 900 --no-vsync --low-latency on --no-frame-generation
+# --low-latency off|on|boost, --frame-generation, --frame-rate-limit 60; WGPU_BACKEND=dx12
+# for D3D12; ACKEE_DLSS=on with anti_aliasing=4,upscaler_quality=0 for DLAA.
+```
+
+A windowed run prints two latencies when it ends, and the tables keep them apart:
+
+- **Engine** is the engine's own measure: from a frame's input being read on the main thread
+  to the present of its real frame returning, on whichever thread presents, as the mean over
+  the timed frames (and the 99th percentile). The GPU's work after the present returns and the
+  display's scan-out are not in it.
+- **Driver** is NVIDIA Reflex's own report (`vkGetLatencyTimingsNV`, `NvAPI_D3D_GetLatency`),
+  the mean over the last 64 frames the driver timed whole of the time from the simulation's
+  start to the GPU finishing the frame. It is there with the mode off too, because the markers
+  are always sent. The display's scan-out is not in it either.
+
+Neither is the click-to-photon latency a camera or NVIDIA's Reflex Analyzer measures.
+
+### Vulkan, FSR Quality
+
+| Reflex | Frame generation | Limit | Presented | Rendered | Engine: input to present (99th) | Driver: simulation start to GPU end |
+|---|---|---|---|---|---|---|
+| off | off | none | 79.0 fps | 79.0 fps (12.66 ms) | 25.13 ms (27.89 ms) | 46.95 ms |
+| on | off | none | 79.6 fps | 79.6 fps (12.56 ms) | 3.60 ms (5.39 ms) | 16.88 ms |
+| on + boost | off | none | 78.5 fps | 78.5 fps (12.74 ms) | 4.07 ms (7.53 ms) | 17.95 ms |
+| off | off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.59 ms (7.46 ms) | 16.74 ms |
+| on | off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.11 ms (3.79 ms) | 16.46 ms |
+| on + boost | off | 60 | 59.2 fps | 59.2 fps (16.89 ms) | 3.62 ms (6.55 ms) | 17.26 ms |
+| off | FSR 3 | none | 101.1 fps | 50.5 fps (19.80 ms) | 57.98 ms (72.98 ms) | 84.82 ms |
+| on | FSR 3 | none | 105.5 fps | 52.8 fps (18.94 ms) | 55.32 ms (69.15 ms) | 77.68 ms |
+| on + boost | FSR 3 | none | 104.1 fps | 52.0 fps (19.23 ms) | 55.92 ms (72.77 ms) | 80.16 ms |
+| off | FSR 3 | 60 | 105.8 fps | 52.9 fps (18.90 ms) | 55.30 ms (69.99 ms) | 75.63 ms |
+| on | FSR 3 | 60 | 105.5 fps | 52.7 fps (18.98 ms) | 55.47 ms (61.70 ms) | 76.57 ms |
+| on + boost | FSR 3 | 60 | 98.5 fps | 49.2 fps (20.33 ms) | 59.32 ms (85.82 ms) | 79.32 ms |
+
+**Where the GPU sets the pace and no frames are generated, Reflex takes out the queue.** At
+the same frame rate (79.0 against 79.6 frames a second), the driver's own figure falls from
+46.95 ms to 16.88 ms and the engine's from 25.13 ms to 3.60 ms. The driver's report of one
+frame shows where the time was. With the mode off the frame's simulation is done 0.5 ms after
+it starts, its draw does not begin until 12.1 ms (the render thread is still on the frame
+before), the draw takes until 24.6 ms (it waits for the GPU), and the GPU finishes the frame at
+46.3 ms. With the mode on the driver holds the frame's start instead: simulation to 0.45 ms,
+draw from 0.5 ms to 2.7 ms, present at 2.9 ms, the GPU done at 16.0 ms. The input in the frame
+is 30 ms fresher and nothing else changed.
+
+**Boost adds nothing here**: it keeps the GPU's clocks up while the GPU waits for the CPU, and
+in these runs the GPU never waits.
+
+**Under a limit the GPU can hold, there is no queue to take out.** At 60 frames a second the
+villa's frame takes 13.7 ms of a 16.7 ms interval, nothing waits, and the latency is the same
+with the mode off (16.74 ms) and on (16.46 ms). What the rows show is the two limiters
+agreeing: off, the engine's limiter holds 60.0; on, the driver's sleep holds 60.0 with the
+engine's standing aside. On + boost came out at 59.2.
+
+**With frames generated, Reflex changes nothing that can be measured.** The rendered rate is
+about 52 frames a second in every row, and it is the engine's own pacing of the two presents
+that sets it, not a queue in front of the GPU: the GPU's share of a frame is 10 ms of 19. So
+the driver finds nothing to shorten. The latency there is the engine's own doing: a frame's draw starts a frame after its simulation ended (19.8 ms into the
+frame in the driver's report: the render thread is busy with the frame before), takes a frame
+(to 39.2 ms, waiting for the copies of the frame before to go out), and its real present comes
+a frame after that (59.3 ms), behind its generated frame. Three frame intervals, of which
+frame generation by its nature needs the last. Starting the simulation later, as Reflex does
+for a GPU-bound frame, would take out the first; that is the engine's to do, and it is not
+built (the roadmap's Phase 22 note). The spacing of the generated and real frames is untouched
+by the mode: real frames sit at 50.2 % of the generated interval with it off and 50.5 % with it
+on.
+
+### Vulkan, DLAA and DLSS Frame Generation
+
+The same window with DLSS drawing at the output size (`anti_aliasing=4,upscaler_quality=0`,
+`ACKEE_DLSS=on`), which costs the GPU more than FSR Quality; 600 frames a run, timed after the
+first 60, as are the D3D12 runs below.
+
+| Reflex | Frame generation | Presented | Rendered | Engine: input to present (99th) | Driver: simulation start to GPU end |
+|---|---|---|---|---|---|
+| off | off | 48.7 fps | 48.7 fps (20.53 ms) | 40.95 ms (44.64 ms) | 80.67 ms |
+| on | off | 48.6 fps | 48.6 fps (20.58 ms) | 2.91 ms (4.51 ms) | 24.87 ms |
+| off | DLSS | 79.5 fps | 39.8 fps (25.13 ms) | 74.64 ms (87.34 ms) | 100.03 ms |
+| on | DLSS | 79.3 fps | 39.7 fps (25.19 ms) | 74.60 ms (86.69 ms) | 97.27 ms |
+
+The slower the frame, the more the queue held: at 48.7 frames a second Reflex takes the driver's
+figure from 80.67 ms to 24.87 ms, 55.8 ms, at the same frame rate. With DLSS Frame Generation it
+is as with FSR 3's: nothing to speak of.
+
+### D3D12 (NVAPI), FSR Quality and DLAA
+
+`WGPU_BACKEND=dx12`. Here the driver can be asked what it is doing, and every row with the mode
+on has it answer that low latency mode is on, that it sees the application's sleep, and what its
+last sleep interval was (in the last column).
+
+| Reflex | Upscaler, frame generation | Limit | Presented | Rendered | Engine: input to present (99th) | Driver: simulation start to GPU end | The driver's sleep interval |
+|---|---|---|---|---|---|---|---|
+| off | FSR Quality, off | none | 74.6 fps | 74.6 fps (13.40 ms) | 26.70 ms (28.73 ms) | 46.71 ms | 0 (off) |
+| on | FSR Quality, off | none | 74.9 fps | 74.9 fps (13.35 ms) | 3.54 ms (5.37 ms) | 18.70 ms | 13.58 ms |
+| on + boost | FSR Quality, off | none | 73.3 fps | 73.3 fps (13.64 ms) | 3.52 ms (4.82 ms) | 17.01 ms | 13.80 ms |
+| off | FSR Quality, off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.28 ms (4.50 ms) | 16.02 ms | 0 (off) |
+| on | FSR Quality, off | 60 | 60.0 fps | 60.0 fps (16.67 ms) | 3.53 ms (5.42 ms) | 16.46 ms | 16.67 ms |
+| off | FSR Quality, FSR 3 | none | 101.3 fps | 50.7 fps (19.72 ms) | 57.67 ms (61.42 ms) | 45.19 ms | 0 (off) |
+| on | FSR Quality, FSR 3 | none | 100.4 fps | 50.2 fps (19.92 ms) | 58.33 ms (61.43 ms) | 45.66 ms | 14.41 ms |
+| off | DLAA, DLSS | none | 77.3 fps | 38.7 fps (25.84 ms) | 76.30 ms (98.12 ms) | 64.89 ms | 0 (off) |
+| on | DLAA, DLSS | none | 77.7 fps | 38.9 fps (25.71 ms) | 75.97 ms (89.40 ms) | 65.39 ms | 18.70 ms |
+
+D3D12 tells the same story as Vulkan. Without frame generation the queue goes: 46.71 ms to
+18.70 ms by the driver's figure and 26.70 ms to 3.54 ms by the engine's, at 74.6 and 74.9 frames
+a second. Under a limit of 60 both limiters hold 60.0 and there is no queue either way. With
+frames generated the mode is on in the driver and changes nothing. (The driver's own figure is
+lower on D3D12 than on Vulkan with frames generated, 45 ms against 78 ms, with the engine's the
+same on both: the two drivers do not count a generating frame's work from the same point, and
+neither figure moves with the mode.)
+
+Two spot checks of the first table with the build these were taken with: Vulkan, FSR Quality,
+off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms), 3.29 ms and
+16.90 ms.
+
+### What this does not measure
+
+- **The display.** Scan-out and the panel's response come after both figures.
+- **A CPU-bound frame**, where boost is meant to help: the villa's is the GPU's.
+- **Every quality mode of both upscalers on both scenes**, which Phase 22's line asked for:
+  these are FSR Quality and DLAA on the villa.
+- **A window that is not in front.** The desk was in use while these were taken, and a window
+  behind another is held back by the desktop, whatever the game asks: with a hidden window and
+  a video playing in front, each present took 35 ms (28 frames a second). The first eight runs
+  were thrown away for it. Four of them were disturbed: a 60 fps limit gave 38 and 26.5 frames
+  a second with second-long stalls, with the mode off as well as on, and two runs lost the
+  device within seconds. The same four rows then ran clean 17 times, and every figure above is
+  from a run that showed none of it. The lost devices were not reproduced with their
+  cause printed; the likeliest is wgpu-hal's swapchain acquire, which waits one second for an
+  image and takes that wait running out for an unexpected driver error.

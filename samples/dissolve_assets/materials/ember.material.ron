@@ -1,0 +1,8 @@
+// An instance of the dissolve graph: hotter glow, a rust-red body.
+(
+    parent: Some("materials/dissolve.matgraph.ron"),
+    parameters: {
+        "Glow": Vector((9.0, 2.6, 0.45, 1.0)),
+        "Color": Vector((0.62, 0.22, 0.12, 1.0)),
+    },
+)

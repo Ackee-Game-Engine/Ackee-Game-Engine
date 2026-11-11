@@ -578,6 +578,7 @@ impl Editor {
             },
             overwrite: reimported,
             asset_root: self.asset_root().to_path_buf(),
+            tool_device: self.tool_device,
         }];
         let model_name = Path::new(&model_file.0)
             .file_name()

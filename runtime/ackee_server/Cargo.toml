@@ -9,8 +9,21 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-ackee_engine.workspace = true
+# Without the audio devices (Phase 88a): a server opens no speaker or microphone, and so links
+# no audio library. A path rather than the workspace's entry, which keeps the engine's
+# defaults for everything else. Built on its own (`cargo build -p ackee_server`, what
+# `ackee package` ships) it has none; built with the whole workspace, Cargo unifies features
+# and it has them, harmlessly.
+ackee_engine = { path = "../../crates/ackee_engine", default-features = false }
 ackee_project.workspace = true
+
+# Stopping cleanly on SIGTERM and SIGINT (Phase 88b).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Stopping cleanly on Ctrl+C, closing the console and shutdown (Phase 88b).
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_System_Console"] }
 
 [features]
 # Cross-platform deterministic physics; needed by projects with `[physics] deterministic = true`.

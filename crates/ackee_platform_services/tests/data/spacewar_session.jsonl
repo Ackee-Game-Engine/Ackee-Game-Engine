@@ -1,0 +1,343 @@
+{"call":"backend","answer":"steam"}
+{"call":"update"}
+{"call":"user_name","answer":"player 1"}
+{"call":"achievement","args":["ACH_WIN_ONE_GAME"],"answer":false}
+{"call":"achievement","args":["ACKEE_NO_SUCH_ACHIEVEMENT"]}
+{"call":"stat","args":["NumGames"],"answer":0.0}
+{"call":"set_stat","args":["NumGames",0.0],"answer":true}
+{"call":"store_stats","answer":true}
+{"call":"cloud_write","args":["saves/ackee_capture_check.txt","61636b6565203639612063617074757265"],"answer":true}
+{"call":"cloud_files","answer":["saves/ackee_capture_check.txt"]}
+{"call":"cloud_read","args":["saves/ackee_capture_check.txt"],"answer":"61636b6565203639612063617074757265"}
+{"call":"cloud_delete","args":["saves/ackee_capture_check.txt"],"answer":true}
+{"call":"request_scores","args":["Feet Traveled",["top",1,5]],"answer":true}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"],"answer":[{"rank":1,"score":2147483647,"user":"player 5"},{"rank":2,"score":2147483647,"user":"player 4"},{"rank":3,"score":2147483647,"user":"player 3"},{"rank":4,"score":2147483647,"user":"player 2"},{"rank":5,"score":2147483647,"user":"player 6"}]}
+{"call":"request_scores","args":["Feet Traveled",["around",2,2]],"answer":true}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"],"answer":[]}
+{"call":"request_scores","args":["Feet Traveled",["friends"]],"answer":true}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"]}
+{"call":"update"}
+{"call":"scores","args":["Feet Traveled"],"answer":[]}
+{"call":"create_lobby","args":[4,true],"answer":109775242408570002}
+{"call":"set_lobby_data","args":["ackee_check","69a"],"answer":true}
+{"call":"search_lobbies","args":["LobbyQuery { filters: [LobbyFilter { key: \"ackee_check\", comparison: Equal, value: Text(\"69a\") }], open_slots: None, distance: Some(Worldwide), max_results: Some(20) }"],"answer":[]}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"search_lobbies","args":["LobbyQuery { filters: [LobbyFilter { key: \"ackee_check\", comparison: Equal, value: Text(\"69a\") }], open_slots: None, distance: Some(Worldwide), max_results: Some(20) }"],"answer":[{"data":{"ackee_check":"69a"},"id":109775242408570002,"max_members":4,"members":1}]}
+{"call":"search_lobbies","args":["LobbyQuery { filters: [LobbyFilter { key: \"ackee_check\", comparison: Greater, value: Number(1000) }], open_slots: None, distance: None, max_results: None }"],"answer":[]}
+{"call":"leave_lobby"}
+{"call":"auth_ticket","answer":[76561197960265729,"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"]}
+{"call":"ticket_checker","answer":true}
+{"call":"tickets.begin","args":[76561197960265729,"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"],"answer":true}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"pending"}
+{"call":"update"}
+{"call":"tickets.poll","args":[76561197960265729],"answer":"valid"}
+{"call":"tickets.end","args":[76561197960265729]}
+{"call":"open_overlay","args":["Achievements"],"answer":false}
+{"call":"overlay_active","answer":false}
+{"call":"dlc_owned","args":[1],"answer":false}
+{"call":"relay","answer":true}
+{"call":"relay.self_id","answer":76561197960265729}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}
+{"call":"update"}

@@ -25,8 +25,29 @@
 //! the backend, and [`Services::open_store`] answer that the store opened without reaching one,
 //! so a game's tests and screenshots can show what a player who bought the DLC sees. Every DLC
 //! asked about and every store page opened is in the run's record either way.
+//!
+//! # What every Steam game needs (Phase 69b)
+//!
+//! Leaderboard rows are downloaded by range ([`PlatformServices::request_scores`]: the top,
+//! around the player, their friends) and read once they arrive ([`PlatformServices::scores`]);
+//! lobbies are found by search with filters ([`PlatformServices::search_lobbies`]); and a
+//! player proves who they are to a host with the store's auth ticket
+//! ([`PlatformServices::auth_ticket`]), which the host has the store check
+//! ([`PlatformServices::ticket_checker`]) before it signs them a connect token (`ackee_net`'s
+//! `auth`). A release build started outside Steam restarts through it
+//! ([`steam::restart_if_necessary`]).
+//!
+//! # Capturing a session (Phase 69a)
+//!
+//! [`capture::CapturingServices`] wraps a backend -- Steam, on a developer's machine -- and
+//! writes every call and the store's answer into a [`capture::Transcript`];
+//! [`capture::ReplayServices`] answers the same calls from it, with no store, and says where a
+//! run asked something else. A session captured against Steam replays in CI byte for byte.
 
+pub mod anti_cheat;
+pub mod capture;
 pub mod controllers;
+pub mod eos;
 pub mod steam;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +63,159 @@ pub struct LeaderboardEntry {
     pub rank: u32,
     pub user: String,
     pub score: i64,
+}
+
+/// Which rows of a leaderboard to download (Phase 69b), as Steam's
+/// `DownloadLeaderboardEntries` names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreRange {
+    /// Ranks `first` to `last`, from 1 (the best).
+    Top { first: u32, last: u32 },
+    /// The player's own row, with `before` rows above it and `after` below.
+    AroundPlayer { before: u32, after: u32 },
+    /// The player and their friends.
+    Friends,
+}
+
+/// How a lobby search compares a lobby's data with a filter's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LobbyComparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+impl LobbyComparison {
+    /// The number the shim takes for it: Steam's `ELobbyComparison`.
+    pub fn steam_code(self) -> i32 {
+        match self {
+            Self::LessOrEqual => -2,
+            Self::Less => -1,
+            Self::Equal => 0,
+            Self::Greater => 1,
+            Self::GreaterOrEqual => 2,
+            Self::NotEqual => 3,
+        }
+    }
+
+    fn holds<T: Ord>(self, data: &T, value: &T) -> bool {
+        match self {
+            Self::Equal => data == value,
+            Self::NotEqual => data != value,
+            Self::Less => data < value,
+            Self::LessOrEqual => data <= value,
+            Self::Greater => data > value,
+            Self::GreaterOrEqual => data >= value,
+        }
+    }
+}
+
+/// A filter's value: text is compared as text, a number as a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LobbyValue {
+    Text(String),
+    Number(i64),
+}
+
+/// One condition on a lobby's data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LobbyFilter {
+    pub key: String,
+    pub comparison: LobbyComparison,
+    pub value: LobbyValue,
+}
+
+/// How far afield a lobby search looks (Steam's `ELobbyDistanceFilter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LobbyDistance {
+    Close,
+    Default,
+    Far,
+    Worldwide,
+}
+
+/// A lobby search (Phase 69b).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LobbyQuery {
+    /// Every one must hold.
+    pub filters: Vec<LobbyFilter>,
+    /// Lobbies with at least this many places free.
+    pub open_slots: Option<u32>,
+    pub distance: Option<LobbyDistance>,
+    /// At most this many lobbies.
+    pub max_results: Option<u32>,
+}
+
+impl LobbyQuery {
+    /// Adds a filter on text.
+    #[must_use]
+    pub fn text(mut self, key: &str, comparison: LobbyComparison, value: &str) -> Self {
+        self.filters.push(LobbyFilter {
+            key: key.to_owned(),
+            comparison,
+            value: LobbyValue::Text(value.to_owned()),
+        });
+        self
+    }
+
+    /// Adds a filter on a number.
+    #[must_use]
+    pub fn number(mut self, key: &str, comparison: LobbyComparison, value: i64) -> Self {
+        self.filters.push(LobbyFilter {
+            key: key.to_owned(),
+            comparison,
+            value: LobbyValue::Number(value),
+        });
+        self
+    }
+
+    /// Whether `lobby` passes the filters and has the places asked for.
+    pub fn matches(&self, lobby: &LobbyListing) -> bool {
+        let slots = lobby.max_members.saturating_sub(lobby.members);
+        self.open_slots.is_none_or(|wanted| slots >= wanted)
+            && self.filters.iter().all(|filter| {
+                let data = lobby.data.get(&filter.key);
+                match &filter.value {
+                    LobbyValue::Text(value) => {
+                        let data = data.map_or("", String::as_str);
+                        filter.comparison.holds(&data, &value.as_str())
+                    }
+                    LobbyValue::Number(value) => data
+                        .and_then(|data| data.trim().parse::<i64>().ok())
+                        .is_some_and(|data| filter.comparison.holds(&data, value)),
+                }
+            })
+    }
+}
+
+/// A lobby a search found: enough to choose one to join.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LobbyListing {
+    pub id: u64,
+    pub members: u32,
+    pub max_members: u32,
+    pub data: BTreeMap<String, String>,
+}
+
+/// Where a store's check of a player's auth ticket stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthState {
+    Pending,
+    Valid,
+    Invalid(String),
+}
+
+/// A store's check of other players' auth tickets (Steam's `BeginAuthSession`), for a host:
+/// kept here so this crate need not know the network layer, as [`DatagramRelay`] is.
+pub trait AuthTickets: Send + Sync + Debug {
+    /// Starts checking `ticket`, which says it is `user`'s.
+    fn begin(&mut self, user: u64, ticket: &[u8]) -> Result<(), String>;
+    fn poll(&mut self, user: u64) -> AuthState;
+    /// The player has gone: the store may end their session.
+    fn end(&mut self, user: u64);
 }
 
 /// A page of the store's overlay.
@@ -113,6 +287,11 @@ pub trait PlatformServices: Send + Sync + Debug {
     /// The leaderboard as last downloaded, best first; `None` before it has been.
     fn scores(&self, _board: &str) -> Option<Vec<LeaderboardEntry>> {
         None
+    }
+    /// Asks the store for a range of a leaderboard's rows (Phase 69b); [`scores`](Self::scores)
+    /// has them once they arrive. Whether the store took the request.
+    fn request_scores(&mut self, _board: &str, _range: ScoreRange) -> bool {
+        false
     }
 
     // ----- Rich presence --------------------------------------------------------------------
@@ -199,6 +378,22 @@ pub trait PlatformServices: Send + Sync + Debug {
     }
     /// The relay id of the lobby's owner, who hosts: what a client connects to.
     fn lobby_host_relay_id(&self) -> Option<u64> {
+        None
+    }
+    /// Finds lobbies that match `query` (Phase 69b), waiting for the store's answer as
+    /// creating and joining do; `None` without lobbies or when the store did not answer.
+    fn search_lobbies(&mut self, _query: &LobbyQuery) -> Option<Vec<LobbyListing>> {
+        None
+    }
+
+    // ----- Who the player is (Phase 69b and 69c) --------------------------------------------
+    /// The store's id for this player and an auth ticket proving it, for a host to check;
+    /// `None` without one.
+    fn auth_ticket(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+    /// The store's check of other players' tickets, for a host; `None` without one.
+    fn ticket_checker(&self) -> Option<Box<dyn AuthTickets>> {
         None
     }
 
@@ -298,6 +493,54 @@ pub struct RecordingServices {
     pub user: String,
     /// A controller layer, when a test gives it one (Phase 60b).
     pub controllers: Option<RecordingControllers>,
+    /// The player's friends, by name: who a [`ScoreRange::Friends`] download shows besides the
+    /// player (Phase 69b).
+    pub friends: BTreeSet<String>,
+    /// Each board's rows as last downloaded with [`PlatformServices::request_scores`].
+    pub downloads: BTreeMap<String, Vec<LeaderboardEntry>>,
+    /// Whether this stand-in store gives and checks auth tickets (off by default, so a session
+    /// over it asks for none). Its ticket for player `id` is `recording ticket <id>`.
+    pub tickets: bool,
+    /// The store's id for the player; 0 takes one from the name.
+    pub user_id: u64,
+}
+
+/// The stand-in store's ticket for player `user`.
+pub fn recording_ticket(user: u64) -> Vec<u8> {
+    format!("recording ticket {user}").into_bytes()
+}
+
+/// The stand-in store's ticket check: a ticket is the player's when it is
+/// [`recording_ticket`] of the id it claims; it answers on the first poll.
+#[derive(Debug, Default)]
+pub struct RecordingTickets {
+    checks: BTreeMap<u64, AuthState>,
+    /// Players whose sessions ended, in order.
+    pub ended: Vec<u64>,
+}
+
+impl AuthTickets for RecordingTickets {
+    fn begin(&mut self, user: u64, ticket: &[u8]) -> Result<(), String> {
+        if ticket.is_empty() {
+            return Err("an empty ticket".into());
+        }
+        let state = match ticket == recording_ticket(user).as_slice() {
+            true => AuthState::Valid,
+            false => AuthState::Invalid("the ticket is not this player's".into()),
+        };
+        self.checks.insert(user, state);
+        Ok(())
+    }
+    fn poll(&mut self, user: u64) -> AuthState {
+        self.checks
+            .get(&user)
+            .cloned()
+            .unwrap_or_else(|| AuthState::Invalid("no check was begun".into()))
+    }
+    fn end(&mut self, user: u64) {
+        self.checks.remove(&user);
+        self.ended.push(user);
+    }
 }
 
 impl RecordingServices {
@@ -314,6 +557,37 @@ impl RecordingServices {
         self.known_achievements
             .as_ref()
             .is_none_or(|known| known.contains(id))
+    }
+
+    /// The store's id for the player: [`user_id`](Self::user_id), or one made from the name.
+    pub fn player_id(&self) -> u64 {
+        if self.user_id != 0 {
+            return self.user_id;
+        }
+        // FNV-1a: stable across runs and machines, unlike the standard library's hasher.
+        self.user
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+            .max(1)
+    }
+
+    /// A board's rows, best first, ranked from 1.
+    fn ranked(&self, board: &str) -> Option<Vec<LeaderboardEntry>> {
+        let board = self.boards.get(board)?;
+        let mut rows: Vec<(&String, &i64)> = board.iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        Some(
+            rows.into_iter()
+                .enumerate()
+                .map(|(i, (user, score))| LeaderboardEntry {
+                    rank: i as u32 + 1,
+                    user: user.clone(),
+                    score: *score,
+                })
+                .collect(),
+        )
     }
 }
 
@@ -374,20 +648,43 @@ impl PlatformServices for RecordingServices {
         *best = (*best).max(score);
         true
     }
+    /// The rows last downloaded; before any download, the whole board.
     fn scores(&self, board: &str) -> Option<Vec<LeaderboardEntry>> {
-        let board = self.boards.get(board)?;
-        let mut rows: Vec<(&String, &i64)> = board.iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-        Some(
-            rows.into_iter()
-                .enumerate()
-                .map(|(i, (user, score))| LeaderboardEntry {
-                    rank: i as u32 + 1,
-                    user: user.clone(),
-                    score: *score,
-                })
+        match self.downloads.get(board) {
+            Some(rows) => Some(rows.clone()),
+            None => self.ranked(board),
+        }
+    }
+    fn request_scores(&mut self, board: &str, range: ScoreRange) -> bool {
+        self.calls.push(format!("scores {board} {range:?}"));
+        let Some(rows) = self.ranked(board) else {
+            // Steam downloads an empty board as no rows.
+            self.downloads.insert(board.to_owned(), Vec::new());
+            return true;
+        };
+        let rows = match range {
+            ScoreRange::Top { first, last } => rows
+                .into_iter()
+                .filter(|row| row.rank >= first.max(1) && row.rank <= last)
                 .collect(),
-        )
+            ScoreRange::AroundPlayer { before, after } => {
+                match rows.iter().position(|row| row.user == self.user) {
+                    Some(at) => {
+                        let from = at.saturating_sub(before as usize);
+                        let to = (at + after as usize + 1).min(rows.len());
+                        rows[from..to].to_vec()
+                    }
+                    // Steam answers with nothing for a player not on the board.
+                    None => Vec::new(),
+                }
+            }
+            ScoreRange::Friends => rows
+                .into_iter()
+                .filter(|row| row.user == self.user || self.friends.contains(&row.user))
+                .collect(),
+        };
+        self.downloads.insert(board.to_owned(), rows);
+        true
     }
     fn set_presence(&mut self, key: &str, value: &str) -> bool {
         self.calls.push(format!("presence {key} {value}"));
@@ -483,6 +780,37 @@ impl PlatformServices for RecordingServices {
     fn take_invite(&mut self) -> Option<u64> {
         (!self.invites.is_empty()).then(|| self.invites.remove(0))
     }
+    fn search_lobbies(&mut self, query: &LobbyQuery) -> Option<Vec<LobbyListing>> {
+        self.calls.push(format!("lobby search {query:?}"));
+        let mut found: Vec<LobbyListing> = self
+            .lobbies
+            .values()
+            .map(|lobby| LobbyListing {
+                id: lobby.id,
+                members: lobby.members.len() as u32,
+                max_members: lobby.max_members,
+                data: lobby.data.clone(),
+            })
+            .filter(|listing| query.matches(listing))
+            .collect();
+        if let Some(max) = query.max_results {
+            found.truncate(max as usize);
+        }
+        Some(found)
+    }
+    fn auth_ticket(&mut self) -> Option<(u64, Vec<u8>)> {
+        // A store without tickets is asked nothing, so a session over it records what it did.
+        if !self.tickets {
+            return None;
+        }
+        let id = self.player_id();
+        self.calls.push(format!("auth ticket {id}"));
+        Some((id, recording_ticket(id)))
+    }
+    fn ticket_checker(&self) -> Option<Box<dyn AuthTickets>> {
+        self.tickets
+            .then(|| Box::new(RecordingTickets::default()) as Box<dyn AuthTickets>)
+    }
     fn dlc_owned(&self, app_id: u32) -> bool {
         self.dlc.contains(&app_id)
     }
@@ -549,9 +877,10 @@ pub fn parse_fake_dlc(text: &str) -> (BTreeSet<u32>, Vec<String>) {
     (ids, bad)
 }
 
-/// The DLC `ACKEE_FAKE_DLC` names in this process's environment; `None` when it is unset.
+/// The DLC `platform.fake_dlc` names (its old name `ACKEE_FAKE_DLC` in the environment, Phase
+/// 85b); `None` when it is not given, and always in a shipping build, which refuses it.
 pub fn fake_dlc_from_env() -> Option<BTreeSet<u32>> {
-    let text = std::env::var(FAKE_DLC_VAR).ok()?;
+    let text = ackee_core::cvar::text_given("platform.fake_dlc")?;
     Some(parse_fake_dlc(&text).0)
 }
 
@@ -841,6 +1170,113 @@ mod tests {
         guest.invites.push(id);
         assert_eq!(guest.take_invite(), Some(id));
         assert_eq!(guest.take_invite(), None);
+    }
+
+    #[test]
+    fn leaderboards_download_the_top_the_rows_around_the_player_and_friends() {
+        let mut rec = RecordingServices::new(&[]);
+        rec.friends.insert("fern".into());
+        let mut board = BTreeMap::new();
+        for (i, name) in ["ada", "bo", "cy", "dee", "fern", "gus", "player"]
+            .into_iter()
+            .enumerate()
+        {
+            board.insert(name.to_owned(), 100 - i as i64 * 10);
+        }
+        rec.boards.insert("time".into(), board);
+        let names = |rec: &RecordingServices| -> Vec<(u32, String)> {
+            rec.scores("time")
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.rank, row.user))
+                .collect()
+        };
+        assert!(rec.request_scores("time", ScoreRange::Top { first: 2, last: 3 }));
+        assert_eq!(names(&rec), [(2, "bo".into()), (3, "cy".into())]);
+        assert!(rec.request_scores(
+            "time",
+            ScoreRange::AroundPlayer {
+                before: 2,
+                after: 5
+            }
+        ));
+        assert_eq!(
+            names(&rec),
+            [(5, "fern".into()), (6, "gus".into()), (7, "player".into())],
+            "the player is last: nothing below"
+        );
+        assert!(rec.request_scores("time", ScoreRange::Friends));
+        assert_eq!(names(&rec), [(5, "fern".into()), (7, "player".into())]);
+        assert!(rec.request_scores("empty", ScoreRange::Friends));
+        assert_eq!(rec.scores("empty"), Some(Vec::new()));
+        assert!(!NullServices::default().request_scores("time", ScoreRange::Friends));
+    }
+
+    #[test]
+    fn lobby_searches_filter_on_text_numbers_and_free_places() {
+        let mut rec = RecordingServices::new(&[]);
+        for (mode, level, max) in [("coop", 3, 4), ("coop", 9, 2), ("versus", 3, 4)] {
+            rec.create_lobby(max, true);
+            rec.set_lobby_data("mode", mode);
+            rec.set_lobby_data("level", &level.to_string());
+        }
+        let ids = |found: Option<Vec<LobbyListing>>| -> Vec<u64> {
+            found.unwrap().into_iter().map(|l| l.id).collect()
+        };
+        let coop = LobbyQuery::default().text("mode", LobbyComparison::Equal, "coop");
+        assert_eq!(ids(rec.search_lobbies(&coop)), [1, 2]);
+        let low = coop
+            .clone()
+            .number("level", LobbyComparison::LessOrEqual, 5);
+        assert_eq!(ids(rec.search_lobbies(&low)), [1]);
+        let not_coop = LobbyQuery::default().text("mode", LobbyComparison::NotEqual, "coop");
+        assert_eq!(ids(rec.search_lobbies(&not_coop)), [3]);
+        // Every lobby has its creator in it: two free places in the 4s, one in the 2.
+        let roomy = LobbyQuery {
+            open_slots: Some(2),
+            ..LobbyQuery::default()
+        };
+        assert_eq!(ids(rec.search_lobbies(&roomy)), [1, 3]);
+        let one = LobbyQuery {
+            max_results: Some(1),
+            ..LobbyQuery::default()
+        };
+        assert_eq!(ids(rec.search_lobbies(&one)), [1]);
+        // A number filter never matches text that is not a number.
+        let silly = LobbyQuery::default().number("mode", LobbyComparison::Greater, 0);
+        assert!(rec.search_lobbies(&silly).unwrap().is_empty());
+        assert_eq!(LobbyComparison::LessOrEqual.steam_code(), -2);
+        assert_eq!(LobbyComparison::NotEqual.steam_code(), 3);
+        assert!(NullServices::default().search_lobbies(&coop).is_none());
+    }
+
+    #[test]
+    fn the_stand_in_store_gives_and_checks_tickets_only_when_asked() {
+        let mut quiet = RecordingServices::new(&[]);
+        assert!(quiet.auth_ticket().is_none() && quiet.ticket_checker().is_none());
+        assert!(
+            quiet.calls.is_empty(),
+            "a store without tickets is asked nothing"
+        );
+        let mut rec = RecordingServices {
+            tickets: true,
+            ..RecordingServices::new(&[])
+        };
+        let (id, ticket) = rec.auth_ticket().unwrap();
+        assert_eq!(id, rec.player_id());
+        assert_eq!(
+            RecordingServices::new(&[]).player_id(),
+            id,
+            "the same name, the same id"
+        );
+        let mut check = rec.ticket_checker().unwrap();
+        assert_eq!(check.begin(id, &ticket), Ok(()));
+        assert_eq!(check.poll(id), AuthState::Valid);
+        assert_eq!(check.begin(id + 1, &ticket), Ok(()));
+        assert!(matches!(check.poll(id + 1), AuthState::Invalid(_)));
+        assert!(check.begin(id, &[]).is_err());
+        check.end(id);
+        assert!(matches!(check.poll(id), AuthState::Invalid(_)));
     }
 
     #[test]

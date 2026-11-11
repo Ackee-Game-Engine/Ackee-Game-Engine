@@ -1,178 +1,41 @@
-//! Generates the binary assets of `samples/terrain_assets`: the island terrain (8 × 8 tiles
-//! with its splat layers, grass density and painted palms), the four ground textures, the
-//! grass and palm meshes, their foliage layers and the footstep sounds.
+//! Generates the island's terrain and sounds in `samples/terrain_assets`: the island itself
+//! (8 × 8 tiles with its splat layers, grass density and painted palms), the foliage layers that
+//! name its plants, and the footstep sounds.
 //!
 //! cargo run --release -p ackee_engine --example make_terrain_assets
 //!
 //! The output is deterministic: running it again writes the same bytes, so the terrain keeps
 //! its content hash (which the network handshake compares) and the parity run keeps its
 //! screenshots.
+//!
+//! Since Phase 71 the island's art is not made here: the ground layers' textures, the plants
+//! the foliage layers draw and the rocks, jetty, lighthouse and driftwood that dress the scene
+//! come from the Blender and Python scripts in `tools/blender_art/island` (its README says how
+//! to make them again), and the layers below only name them.
 
 mod island;
-mod mesh;
 
 use std::path::{Path, PathBuf};
 
-use mesh::Mesh;
-
 const RATE: u32 = 44_100;
-
-/// Palette columns shared by the foliage meshes.
-const TRUNK: usize = 0;
-const FROND: usize = 1;
-const BLADE: usize = 2;
-const DRY: usize = 3;
-const PALETTE: [[u8; 3]; 4] = [
-    [122, 92, 62],  // palm trunk
-    [64, 128, 58],  // palm fronds
-    [104, 156, 72], // grass blade
-    [146, 158, 84], // dry grass blade
-];
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/terrain_assets");
-    textures(&root);
-    meshes(&root);
     foliage(&root);
     sounds(&root);
     terrain(&root);
 }
 
-/// The four ground textures. Each is a patch of its own colour noise; the alpha channel is
-/// the height layers blend by, so gravel and rock poke through grass rather than fading into
-/// it in a straight line.
-fn textures(root: &Path) {
-    const SIZE: u32 = 128;
-    let grounds: [(&str, [u8; 3], [u8; 3], f32); 4] = [
-        ("sand", [214, 198, 160], [186, 168, 132], 0.35),
-        ("grass", [96, 132, 66], [70, 104, 48], 0.5),
-        ("dirt", [134, 110, 82], [104, 84, 62], 0.6),
-        ("rock", [136, 134, 130], [92, 92, 94], 0.8),
-    ];
-    for (name, light, dark, contrast) in grounds {
-        let image = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
-            // Two octaves of hashed noise, tiling so repeats don't show a seam.
-            let coarse = tiling_noise(x, y, SIZE, 8);
-            let fine = tiling_noise(x, y, SIZE, 32);
-            let t = (0.5 + contrast * (0.65 * coarse + 0.35 * fine - 0.5)).clamp(0.0, 1.0);
-            let channel = |i: usize| {
-                (f32::from(dark[i]) + (f32::from(light[i]) - f32::from(dark[i])) * t) as u8
-            };
-            // Blend height: the brighter, coarser bumps sit on top.
-            let height = (60.0 + 195.0 * coarse) as u8;
-            image::Rgba([channel(0), channel(1), channel(2), height])
-        });
-        let path = root.join(format!("textures/{name}.png"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        image.save(&path).unwrap();
-        wrote(&path);
-    }
-}
-
-/// Noise that repeats every `SIZE` texels, so a tiled ground texture has no seams.
-fn tiling_noise(x: u32, y: u32, size: u32, cells: u32) -> f32 {
-    let scale = cells as f32 / size as f32;
-    let (fx, fy) = (x as f32 * scale, y as f32 * scale);
-    let (x0, y0) = (fx.floor(), fy.floor());
-    let (tx, ty) = (fx - x0, fy - y0);
-    let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
-    let corner = |dx: u32, dy: u32| {
-        let (cx, cy) = ((x0 as u32 + dx) % cells, (y0 as u32 + dy) % cells);
-        let key = u64::from(cx) << 32 | u64::from(cy) << 8 | u64::from(cells);
-        let mut value = key.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((value ^ (value >> 31)) >> 40) as f32 / 16_777_216.0
-    };
-    let top = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * sx;
-    let bottom = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * sx;
-    top + (bottom - top) * sy
-}
-
-/// The foliage meshes: a grass tuft and a palm, each with a cheaper version for the distance.
-fn meshes(root: &Path) {
-    let mut tuft = Mesh::new(&PALETTE);
-    for (i, (angle, height)) in [(0.0, 0.42), (2.1, 0.34), (4.3, 0.38), (5.6, 0.28)]
-        .into_iter()
-        .enumerate()
-    {
-        let direction = [f32::cos(angle), f32::sin(angle)];
-        let color = if i % 3 == 2 { DRY } else { BLADE };
-        tuft.blade(direction, 0.055, height, 0.12, color);
-    }
-    let mut tuft_far = Mesh::new(&PALETTE);
-    tuft_far.blade([1.0, 0.0], 0.075, 0.36, 0.1, BLADE);
-    tuft_far.blade([0.0, 1.0], 0.075, 0.3, 0.1, DRY);
-
-    // A palm: a slightly tapered trunk with fronds hanging from the top.
-    let mut palm = Mesh::new(&PALETTE);
-    palm.taper(0.0, 5.4, 0.22, 0.14, 6, TRUNK);
-    for i in 0..7 {
-        let angle = std::f32::consts::TAU * i as f32 / 7.0;
-        let direction = [angle.cos(), angle.sin()];
-        frond(&mut palm, direction, 5.4, 2.6, 0.55);
-    }
-    let mut palm_far = Mesh::new(&PALETTE);
-    palm_far.taper(0.0, 5.4, 0.2, 0.14, 4, TRUNK);
-    for i in 0..3 {
-        let angle = std::f32::consts::TAU * i as f32 / 3.0;
-        frond(&mut palm_far, [angle.cos(), angle.sin()], 5.4, 2.6, 0.75);
-    }
-
-    for (name, mesh) in [
-        ("grass_tuft", &tuft),
-        ("grass_tuft_far", &tuft_far),
-        ("palm", &palm),
-        ("palm_far", &palm_far),
-    ] {
-        let path = root.join(format!("models/{name}.gltf"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, mesh.gltf(name, true)).unwrap();
-        wrote(&path);
-    }
-}
-
-/// One frond: a quad from the trunk's top out and down, tapering to a point.
-fn frond(mesh: &mut Mesh, direction: [f32; 2], top: f32, length: f32, width: f32) {
-    let across = [-direction[1] * width * 0.5, direction[0] * width * 0.5];
-    let base = [0.0, top, 0.0];
-    let tip = [
-        direction[0] * length,
-        top - length * 0.45,
-        direction[1] * length,
-    ];
-    let middle = [
-        direction[0] * length * 0.5,
-        top + 0.25,
-        direction[1] * length * 0.5,
-    ];
-    mesh.quad(
-        [
-            [base[0] - across[0], base[1], base[2] - across[1]],
-            [base[0] + across[0], base[1], base[2] + across[1]],
-            [middle[0] + across[0], middle[1], middle[2] + across[1]],
-            [middle[0] - across[0], middle[1], middle[2] - across[1]],
-        ],
-        FROND,
-    );
-    mesh.triangle(
-        [
-            [middle[0] - across[0], middle[1], middle[2] - across[1]],
-            [middle[0] + across[0], middle[1], middle[2] + across[1]],
-            tip,
-        ],
-        FROND,
-    );
-}
-
-/// The foliage layers: grass follows the density map, palms are painted in the tiles.
+/// The foliage layers: grass and bushes follow the density map, palms are painted in the
+/// tiles.
 fn foliage(root: &Path) {
-    let grass = r#"// Grass on the island's meadows: scattered from the density map, never stored.
+    let grass = r#"// Grass on the island's meadows: scattered from the density map, never stored. The tufts
+// are made in Blender (tools/blender_art/island/plants.py).
 (
     version: 1,
     lods: [
-        (mesh: "models/grass_tuft.gltf", distance: 30.0),
-        (mesh: "models/grass_tuft_far.gltf", distance: 60.0),
+        (mesh: "models/grass_tuft.glb", distance: 30.0),
+        (mesh: "models/grass_tuft_far.glb", distance: 60.0),
     ],
     density: 3.0,
     scale: (0.7, 1.35),
@@ -185,12 +48,36 @@ fn foliage(root: &Path) {
     wind: (strength: 0.18, frequency: 0.9),
 )
 "#;
-    let palm = r#"// Palms painted on the island's tiles, each with a capsule collider to walk into.
+    let bush = r#"// Sea-grape bushes among the grass: scattered from the same density map, far more thinly, and
+// drawn further out. Made in Blender (tools/blender_art/island/plants.py) with a coarser level of
+// its own.
 (
     version: 1,
     lods: [
-        (mesh: "models/palm.gltf", distance: 90.0),
-        (mesh: "models/palm_far.gltf", distance: 240.0),
+        (mesh: "models/bush.glb", distance: 35.0),
+        (mesh: "models/bush_far.glb", distance: 90.0),
+    ],
+    density: 0.035,
+    scale: (0.7, 1.4),
+    random_yaw: true,
+    max_tilt: 6.0,
+    align_to_ground: 0.4,
+    slope: (0.0, 30.0),
+    height: Some((14.0, 80.0)),
+    cull_distance: 140.0,
+    wind: (strength: 0.05, frequency: 0.7),
+    shadows: true,
+)
+"#;
+    let palm = r#"// Palms painted on the island's tiles, each with a capsule collider to walk into. Made in
+// Blender (tools/blender_art/island/plants.py) with two coarser levels of its own; past the last
+// the layer is drawn as an octahedral impostor baked from it (Phase 51g).
+(
+    version: 1,
+    lods: [
+        (mesh: "models/palm.glb", distance: 40.0),
+        (mesh: "models/palm_mid.glb", distance: 110.0),
+        (mesh: "models/palm_far.glb", distance: 200.0),
     ],
     scale: (0.9, 1.25),
     random_yaw: true,
@@ -201,9 +88,10 @@ fn foliage(root: &Path) {
     wind: (strength: 0.06, frequency: 0.5),
     shadows: true,
     collider: Some((radius: 0.35, height: 5.4)),
+    impostor: Some((distance: 160.0, fade: 30.0)),
 )
 "#;
-    for (name, text) in [("grass", grass), ("palm", palm)] {
+    for (name, text) in [("grass", grass), ("bush", bush), ("palm", palm)] {
         let path = root.join(format!("foliage/{name}.foliage.ron"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();

@@ -165,8 +165,7 @@ impl Context<'_> {
     /// False without platform services (`ackee run`, tests), unless `ACKEE_FAKE_DLC` names it.
     /// The question and its answer go into the game report.
     pub fn dlc_owned(&self, app_id: u32) -> bool {
-        // SAFETY: a plain call.
-        self.has_dlc() && unsafe { (self.api().dlc_owned)(self.raw.host, app_id) }
+        self.has_dlc() && host_call!(self, dlc_owned, app_id)
     }
 
     /// Opens the Steam overlay on DLC `app_id`'s store page (SteamFriends::
@@ -174,8 +173,7 @@ impl Context<'_> {
     /// `add_to_cart`). False when it could not (no Steam, overlay disabled), so the game can say
     /// "open the Steam store" instead. Under `ACKEE_FAKE_DLC` it opens nothing and says it did.
     pub fn open_store(&mut self, app_id: u32, add_to_cart: bool) -> bool {
-        // SAFETY: a plain call.
-        self.has_dlc() && unsafe { (self.api().store_open)(self.raw.host, app_id, add_to_cart) }
+        self.has_dlc() && host_call!(self, store_open, app_id, add_to_cart)
     }
 
     /// A DLC that finished installing since the last call (the DlcInstalled_t callback), so the
@@ -184,8 +182,7 @@ impl Context<'_> {
         if !self.has_dlc() {
             return None;
         }
-        // SAFETY: a plain call.
-        let app_id = unsafe { (self.api().dlc_take_installed)(self.raw.host) };
+        let app_id = host_call!(self, dlc_take_installed);
         (app_id != 0).then_some(app_id)
     }
 

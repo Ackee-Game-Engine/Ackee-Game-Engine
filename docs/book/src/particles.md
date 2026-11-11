@@ -258,3 +258,116 @@ same in every replay.
 `particle_count(entity)` and `particle_state_hash(entity)` (ABI 1.49) read an emitter's live
 particles, its sub-emitters' with them, and their hash, as the game report counts and hashes a
 named emitter: for a test comparing two runs of an effect.
+
+## Effects: module stacks (Phase 76)
+
+An effect (`*.fx.ron`) is one or more emitters, each a **spawn**, an **update** and a **render**
+stack of modules. An entity names one with `effect`:
+
+```ron
+(
+    name: Some("Fire"),
+    effect: Some("effects/fire.fx.ron"),
+)
+```
+
+Its first emitter is the entity's own; the others are children named `<entity>/<emitter>`
+(`Fire/smoke`), which gameplay finds by name and the game report hashes like any named emitter.
+
+```ron
+(
+    emitters: [
+        (
+            name: "flames",
+            spawn: [Rate(60.0), Capacity(160), Lifetime((0.5, 0.9)), Speed((0.6, 1.2)),
+                    Cone(direction: (0.0, 1.0, 0.0), spread: 12.0)],
+            update: [Gravity((0.0, 1.2, 0.0)), Drag(0.6)],
+            render: [Size((0.35, 0.05)),
+                     SizeOverLife(Smooth([(time: 0.0, value: 0.2), (time: 1.0, value: 0.05)])),
+                     Additive(true),
+                     Light((color: (1.0, 0.55, 0.2), intensity: 60.0, range: 3.0,
+                            max_lights: 6, fade_with_alpha: true))],
+        ),
+    ],
+    budget: (particles: Some(400), lights: Some(8), cpu_ms: Some(1.0)),
+)
+```
+
+Every field this chapter describes is one **built-in module**:
+
+- spawn: `Rate`, `Burst`, `Capacity`, `Lifetime`, `Speed`, `Cone`, `Flat`, `Area`, `Rotation`,
+  `InheritWind`, `Duration`, `StartStopped` and `DespawnWhenDone`;
+- update: `Gravity`, `Drag`, `SpeedOverLife`, `DragOverLife`, `Collision` and `SubEmitter`;
+- render: `Size`, `SizeOverLife`, `Color`, `ColorOverLife`, `AlphaOverLife`,
+  `RotationOverLife`, `Texture`, `Additive`, `Lit`, `Flipbook`, `Soft`, `Mesh`, `Stretch` and
+  `Trail`.
+
+A curve module takes `Linear` keys or a `Smooth` curve with tangents (the sequencer's curve
+type). An emitter's stacks **lower** to the particle settings above, so an effect runs on the same
+simulation. A later module of a kind replaces an earlier one, and the editor marks the earlier
+one.
+
+**Converting.** A `*.particles.ron` converts to an effect that lowers back to exactly the same
+settings, so it simulates and renders byte for byte as it did. Every emitter in the samples is
+tested this way. Anything that names an effect may name a `*.particles.ron` directly; the
+Particles tab and `effects.convert` write the `*.fx.ron`.
+
+**CPU modules.** A CPU module is a function of a graph function library, run for each particle on
+the fixed step through the graph VM, in the spawn or the update stack:
+`Cpu((graph: "modules/drift.graph.ron", function: "Update"))`. Its inputs and outputs are matched
+by name:
+
+- in: `position`, `velocity`, `age`, `lifetime`, `life`, `delta`, `time`, `id` and `random`;
+- out: `velocity`, `position`, `lifetime` and `kill`.
+
+It gives the same particles at any thread count and in either language, so it may affect
+gameplay.
+
+**GPU modules.** A GPU module is a material function graph. Its Function Inputs are `Position`,
+`Velocity`, `Color`, `Age`, `Life`, `Size`, `Random` and `Time`, and its outputs are `Color`,
+`Size` and `Offset`. The material compiler turns it into a compute kernel that naga validates, held
+to the material CPU evaluator under the tools' `--verify`. It is visual only, and may not sample
+textures or read the frame. An effect compiles its GPU modules when it loads, and the debugger
+shows their size; drawing them in the renderer's particle pass is still to come.
+
+**Grids.** A `Grid` module simulates smoke or a simple fluid on a 2D or 3D grid on the Full tier:
+advection, buoyancy and a pressure projection, with neighbour queries for particle fluids. The
+Downlevel tier keeps CPU particles at `downlevel_fraction` of the count instead.
+
+**Light.** A `Light` module makes up to `max_lights` of the emitter's particles point lights
+through the clustered lights, each in its particle's colour. At most 64 particle lights a frame
+are kept, the nearest to the camera. `Lit` particles take the cluster's lights and the light
+probes, forward, on both pipelines.
+
+**Data channels.** An effect with a `channel` makes the entity naming it a pool. Gameplay writes
+small events (an impact, a footstep) to the channel by name. Each frame the nearest are taken
+within the channel's `events_per_second` and `max_particles`, the ones past `cull_distance` from
+the camera are dropped, and each taken event bursts `particles_per_event` from the pool's emitter.
+
+```ron
+channel: Some((name: "impacts", particles_per_event: 6, events_per_second: 120.0,
+               max_particles: 1024, cull_distance: 60.0)),
+```
+
+Gameplay writes with `ctx.write_channel("impacts", position, normal, strength)` (strength 0 to
+1 scales the burst; C++ `write_channel(name, position, normal, strength = 1.0f)`) and reads what
+the channel did with `ctx.channel_stats("impacts")`: how many events were written, taken,
+culled and over budget, and the particles alive (ABI 1.51). Graphs have **Write To Channel** and
+the pure **Channel Stats** under Effects. A write is refused in a parallel tick and answers false
+when no loaded effect declares the channel. Rust engine code calls
+`ackee_engine::effects::write_channel(world, "impacts", event)`.
+
+**The debugger.** Opening a `*.fx.ron` in the Particles tab shows:
+
+- its stacks, edited a module at a time;
+- a preview with an exact timeline scrubber (scrubbing re-simulates in the fixed steps playing
+  takes);
+- a table of each emitter's live particles, capacity, CPU cost (ms and fps), GPU module size and
+  lights;
+- warnings for an emitter at its capacity and for an effect past its `budget`.
+
+The `effects.*` MCP tools do the same for an assistant.
+
+The [fire-and-smoke sample](samples.md) (`samples/fire_smoke_*`) has all of it: flames that light
+the stones, smoke a CPU module swirls, and embers with a GPU module. See
+[ADR 0121](../../adr/0121-effect-graphs.md).

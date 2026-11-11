@@ -5,6 +5,9 @@
 //! - The spawner's **inspector** says how many it spawns, with a button for one more.
 //! - Its **gizmo** draws the spawn radius around it.
 //! - **Tools ▸ Level ▸ Reset spawner** puts the selected spawner's count back to one.
+//! - **Tools ▸ Level ▸ Grow spawner** sets its count to ten and its radius to six as one undo
+//!   step, through the editor's actions (`Host::run_action`, Phase 84c), and logs what the
+//!   editor answered, an action it has not got included.
 //!
 //! `ACKEE_EXTENSION_VARIANT` at build time changes the panel's heading, which is how the
 //! editor's tests see a hot reload take.
@@ -76,10 +79,32 @@ fn reset_spawner(host: &mut Host) {
     }
 }
 
+fn grow_spawner(host: &mut Host) {
+    use ackee_editor_api::serde_json::{Value, json};
+    let Some(entity) = host.selected() else {
+        return;
+    };
+    let answer = |result: Result<Value, String>| match result {
+        Ok(value) => value.to_string(),
+        Err(why) => json!({ "error": why }).to_string(),
+    };
+    let begun = answer(host.run_action("history.begin_group", &json!({})));
+    host.log(&begun);
+    host.set_property(entity, SPAWNER, "count", "10");
+    host.set_property(entity, SPAWNER, "radius", "6");
+    let ended = answer(host.run_action("history.end_group", &json!({ "label": "Grow spawner" })));
+    host.log(&ended);
+    let unknown = answer(host.run_action("batch.shuffle", &Value::Null));
+    host.log(&unknown);
+}
+
 ackee_editor_api::editor_extension! {
     name: "level_tools",
     panels: ["Level Tools" => level_tools],
     inspectors: ["tools.Spawner" => spawner_inspector],
     gizmos: ["tools.Spawner" => spawner_gizmo],
-    menu_items: ["Level/Reset spawner" => reset_spawner],
+    menu_items: [
+        "Level/Reset spawner" => reset_spawner,
+        "Level/Grow spawner" => grow_spawner,
+    ],
 }

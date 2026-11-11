@@ -29,10 +29,12 @@ pub struct GpuInfo {
 pub(crate) struct Context {
     pub game: String,
     pub game_version: Option<String>,
+    pub build: Option<String>,
     pub abi_minor: Option<u32>,
     pub scene: Option<String>,
     pub modules: Vec<String>,
     pub gpu: Option<GpuInfo>,
+    pub gpu_breadcrumbs: Option<crate::report::GpuBreadcrumbs>,
 }
 
 /// Everything a report says about the run, at one moment: what the panic hook reads in the
@@ -41,6 +43,9 @@ pub(crate) struct Context {
 pub(crate) struct Snapshot {
     pub game: String,
     pub game_version: Option<String>,
+    /// The build id `ackee package` stamped into the game (Phase 69d).
+    #[serde(default)]
+    pub build: Option<String>,
     pub abi_minor: Option<u32>,
     pub scene: Option<String>,
     pub modules: Vec<String>,
@@ -51,15 +56,20 @@ pub(crate) struct Snapshot {
     pub recent_panics: Vec<String>,
     /// This run's log file, which the monitor reads the log's last lines from.
     pub log_file: Option<PathBuf>,
+    /// What the GPU was doing when the device was lost (Phase 85e).
+    #[serde(default)]
+    pub gpu_breadcrumbs: Option<crate::report::GpuBreadcrumbs>,
 }
 
 static CONTEXT: Mutex<Context> = Mutex::new(Context {
     game: String::new(),
     game_version: None,
+    build: None,
     abi_minor: None,
     scene: None,
     modules: Vec::new(),
     gpu: None,
+    gpu_breadcrumbs: None,
 });
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static STARTED: OnceLock<Instant> = OnceLock::new();
@@ -90,6 +100,7 @@ pub(crate) fn snapshot() -> Snapshot {
     Snapshot {
         game: context.game.clone(),
         game_version: context.game_version.clone(),
+        build: context.build.clone(),
         abi_minor: context.abi_minor,
         scene: context.scene.clone(),
         modules: context.modules.clone(),
@@ -99,6 +110,7 @@ pub(crate) fn snapshot() -> Snapshot {
         caught_panics,
         recent_panics,
         log_file: crate::hook::log_file(),
+        gpu_breadcrumbs: context.gpu_breadcrumbs.clone(),
     }
 }
 
@@ -115,6 +127,12 @@ pub fn set_game(name: &str, version: Option<&str>) {
         context.game = name.to_owned();
         context.game_version = version.map(str::to_owned);
     });
+}
+
+/// The build id `ackee package` stamped into the game (`game.toml`'s `build_id`, Phase 69d):
+/// which upload to a store and which uploaded symbols a crash came from.
+pub fn set_build(build: Option<&str>) {
+    change(|context| context.build = build.map(str::to_owned));
 }
 
 /// The scripting ABI's minor version this build of the engine speaks.
@@ -135,6 +153,12 @@ pub fn set_modules(modules: Vec<String>) {
 /// The GPU the renderer came up on.
 pub fn set_gpu(gpu: GpuInfo) {
     change(|context| context.gpu = Some(gpu));
+}
+
+/// What the GPU was doing when the device was lost: the renderer sets it just before it
+/// writes the report (Phase 85e).
+pub fn set_gpu_breadcrumbs(breadcrumbs: Option<crate::report::GpuBreadcrumbs>) {
+    change(|context| context.gpu_breadcrumbs = breadcrumbs);
 }
 
 /// The frame the game is on. The native monitor hears it once a second or so.

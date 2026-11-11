@@ -29,13 +29,22 @@
 //! Everything here is deterministic — no hashing of addresses, no threads, no accumulation
 //! whose order could change — so a mesh cooked twice gives the same bytes, on any thread count.
 //! That is what `ackee parity` rests on.
+//!
+//! Beside it are the level designer's meshes (Phase 78, ADR 0111), held to the same rule:
+//! [`blockout`] builds parametric shapes and subtracts cuts from them, [`spline`] bends meshes
+//! along curves and places instances on them, and [`exact`] holds the arithmetic that keeps
+//! both the same on every machine.
 
 #![forbid(unsafe_code)]
 
+pub mod blockout;
 pub mod dag;
+pub mod displace;
+pub mod exact;
 pub mod format;
 pub mod micromap;
 pub mod simplify;
+pub mod spline;
 
 pub use dag::{Cluster, ClusterGroup, Page, Part, VirtualGeometry, build};
 pub use format::{

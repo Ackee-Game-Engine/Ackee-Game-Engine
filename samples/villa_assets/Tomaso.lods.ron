@@ -1,0 +1,7 @@
+(
+    levels: [
+        (level: 0, meshes: ["Body", "Brows", "Eyes", "Head", "Lashes", "Teeth", "Tongue", "casual"], screen_height: 1.0),
+        (level: 1, meshes: ["Body_LOD1", "Brows_LOD1", "Eyes_LOD1", "Head_LOD1", "Lashes_LOD1", "Teeth_LOD1", "Tongue_LOD1", "casual_LOD1"], screen_height: 0.4),
+        (level: 2, meshes: ["Body_LOD2", "Brows_LOD2", "Eyes_LOD2", "Head_LOD2", "Lashes_LOD2", "Teeth_LOD2", "Tongue_LOD2", "casual_LOD2"], screen_height: 0.15),
+    ],
+)

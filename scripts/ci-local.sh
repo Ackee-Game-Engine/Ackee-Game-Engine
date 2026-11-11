@@ -7,12 +7,14 @@
 # baseline. Steps:
 #   editions      Rust edition guard (and that it rejects an edition 2021 crate)
 #   notices       licenses/*-notices.txt match Cargo.lock (scripts/third_party_notices.py)
+#   unsafe        Phase 68f: no crate's count of `unsafe` blocks above its baseline without an
+#                 allow-list entry naming why (scripts/count_unsafe.py, scripts/unsafe-allow.toml)
 #   fmt           cargo fmt --check
 #   clippy        clippy on stable, the whole workspace
-#   clippy-msrv   clippy on Rust 1.96 (the engine's minimum), the whole workspace
+#   clippy-msrv   clippy on Rust 1.97.1 (the engine's minimum), the whole workspace
 #   test          tests on stable under cargo-nextest (.config/nextest.toml), plus the doc
 #                 tests, with GPU and C++ tests required
-#   test-msrv     the same on Rust 1.96
+#   test-msrv     the same on Rust 1.97.1
 #   parity        the spinning cube, `ackee parity` (every sample in samples/parity.toml
 #                 in C++ and Rust, dynamic and packaged), and editor screenshots
 #   regress       Phase 33c: every parity screenshot and report against a local baseline from
@@ -23,8 +25,9 @@
 #                 or with --bless replaces it
 #   determinism  physics snapshot/restore and the deterministic world hash (debug and
 #                 release), and the player built with deterministic physics
-#   miri          Miri (strict provenance) on ackee_core, ackee_ecs and ackee_reflect, then
-#                 Tree Borrows on ackee_core
+#   miri          Miri (strict provenance) on ackee_core, ackee_ecs, ackee_reflect and
+#                 ackee_abi_core (the scripting ABI's shim core, Phase 68f), then Tree Borrows
+#                 on ackee_core and ackee_abi_core
 #   book          mdBook build
 #   doc           rustdoc for the workspace with warnings as errors (broken intra-doc links)
 #   cpp-sdk       the C++ SDK in C++20 and C++23 with modules (MSVC on Windows; the
@@ -44,11 +47,20 @@
 #   dlss          Windows with an NVIDIA RTX GPU and DLSS_SDK set: the NGX shim and NVIDIA's
 #                 libraries beside the tests, and the DLSS, Ray Reconstruction and Frame
 #                 Generation suites on Vulkan and D3D12 with DLSS required (ACKEE_REQUIRE_DLSS)
+#   reflex        Windows with an NVIDIA GPU (ADR 0126), with Reflex required
+#                 (ACKEE_REQUIRE_REFLEX) and no window shown: the low latency layer's tests
+#                 against the fake driver (pacing, markers, frame generation, 2D); NVAPI on a
+#                 D3D12 device with no window at all (each mode set, the sleep, the markers);
+#                 then NVIDIA Reflex behind a window that is made, presented to and never
+#                 shown, once on Vulkan (VK_NV_low_latency2) and once on D3D12 (NVAPI): the
+#                 mode read back, the driver's sleep pacing the frames, and a latency report
+#                 with whole, ordered frames. It needs no SDK: the driver's own nvapi64.dll
+#                 and Vulkan extension
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
 #
-# Needs: rustup with the stable, 1.96 and nightly (miri) toolchains and the
+# Needs: rustup with the stable, 1.97.1 and nightly (miri) toolchains and the
 # cargo-nextest binary (`cargo install cargo-nextest --locked`) and the
 # wasm32-unknown-unknown target; CMake and Ninja; mdbook; jq; Python 3; on Windows, Visual
 # Studio or its Build Tools, and WSL with g++-13, g++-14, clang-18, clang-tools-18, cmake and
@@ -66,7 +78,7 @@ export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
 
-all_steps=(editions notices fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss)
+all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss reflex)
 steps=()
 for arg in "$@"; do
     case $arg in
@@ -111,6 +123,14 @@ step_notices() {
     "$python" scripts/third_party_notices.py --check
 }
 
+# Phase 68f (ADR 0123): the scripting ABI's shims are generated, so a new call adds no `unsafe`
+# block; a crate whose count rises needs an entry in scripts/unsafe-allow.toml saying why.
+step_unsafe() {
+    local python=python3
+    command -v python3 > /dev/null && python3 -c '' 2> /dev/null || python=python
+    "$python" scripts/count_unsafe.py
+}
+
 step_fmt() {
     local output status=0 package
     output=$(cargo fmt --all --check 2>&1) && return 0
@@ -135,7 +155,7 @@ step_clippy() {
 }
 
 step_clippy_msrv() {
-    RUSTUP_TOOLCHAIN=1.96 cargo clippy --workspace --all-targets -- -D warnings
+    RUSTUP_TOOLCHAIN=1.97.1 cargo clippy --workspace --all-targets -- -D warnings
 }
 
 # The CLI's package test runs `ackee_player` from the target directory when it exists, so
@@ -167,17 +187,17 @@ step_test() {
 
 step_test_msrv() {
     need_nextest || return 1
-    RUSTUP_TOOLCHAIN=1.96 cargo build -p ackee_player -p ackee_cli || return 1
+    RUSTUP_TOOLCHAIN=1.97.1 cargo build -p ackee_player -p ackee_cli || return 1
     local status=0
-    RUSTUP_TOOLCHAIN=1.96 cargo nextest run --workspace --no-fail-fast || status=1
-    RUSTUP_TOOLCHAIN=1.96 cargo test --workspace --doc --no-fail-fast || status=1
+    RUSTUP_TOOLCHAIN=1.97.1 cargo nextest run --workspace --no-fail-fast || status=1
+    RUSTUP_TOOLCHAIN=1.97.1 cargo test --workspace --doc --no-fail-fast || status=1
     return $status
 }
 
 step_parity() {
     set -e
     local ackee
-    ackee=target/debug/$(exe ackee)
+    ackee=${CARGO_TARGET_DIR:-target}/debug/$(exe ackee)
     cargo run -p ackee_player --example spinning_cube -- --frames 30 --screenshot "$out/spinning_cube.png"
     cargo build -p ackee_cli -p ackee_player -p ackee_editor
 
@@ -405,6 +425,17 @@ use_dxc() {
     fi
     echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'; DXC cache in" \
         "'$ACKEE_DXC_CACHE_DIR'"
+    # The Agility SDK's runtime validates with its own debug layer, beside it, and no other:
+    # without the file these debug builds run D3D12 with nothing checking how it is used
+    # (`ackee_render/tests/d3d12_validation.rs` holds that it comes on where the file is).
+    if [[ -n "${ACKEE_AGILITY_DIR:-}" ]]; then
+        if [[ -f "$(cygpath -u "$ACKEE_AGILITY_DIR")/D3D12/d3d12SDKLayers.dll" ]]; then
+            echo "D3D12 validation: the Agility SDK's debug layer is beside its runtime"
+        else
+            echo "D3D12 validation: OFF, the Agility SDK has no debug layer beside its runtime" \
+                "(scripts/fetch-agility.ps1 -DebugLayer)"
+        fi
+    fi
 }
 
 # Phase 28a: Direct3D 12 tested like Vulkan. The renderer names DXC itself (beside the binary,
@@ -484,13 +515,42 @@ step_dlss() {
     return $status
 }
 
+# NVIDIA Reflex (ADR 0126). Nothing here puts a window on the screen: NVAPI's test takes a
+# D3D12 device alone, and the test that needs a swapchain makes its window and never shows it.
+# That one is its own program (a window's event loop wants the main thread), so it runs under
+# `cargo test` with `--ignored`, one backend at a time; everything else is under nextest.
+step_reflex() {
+    if ! is_windows; then
+        echo "NVIDIA Reflex is driven on Windows (Vulkan and D3D12) here; nothing to do"
+        return 0
+    fi
+    need_nextest || return 1
+    use_dxc || return 1
+    local status=0
+    export ACKEE_REQUIRE_REFLEX=1
+    cargo nextest run -p ackee_render --no-fail-fast --lib -E 'test(low_latency)' || status=1
+    cargo nextest run -p ackee_render --no-fail-fast --test low_latency || status=1
+    WGPU_BACKEND=dx12 cargo nextest run -p ackee_render --no-fail-fast --test low_latency \
+        -E 'test(nvidia_reflex)' || status=1
+    cargo nextest run -p ackee_render --no-fail-fast --test frame_generation \
+        -E 'test(low_latency)' || status=1
+    cargo nextest run -p ackee_engine --no-fail-fast --lib \
+        -E 'test(frame_pacing) | test(perf_overlay)' || status=1
+    local backend
+    for backend in vulkan dx12; do
+        echo "--- NVIDIA Reflex behind a hidden window on $backend"
+        WGPU_BACKEND=$backend cargo test -p ackee_engine --test reflex -- --ignored || status=1
+    done
+    return $status
+}
+
 step_miri() {
     RUSTUP_TOOLCHAIN=nightly MIRIFLAGS=-Zmiri-strict-provenance \
-        cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect
+        cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_abi_core
     # The tracking allocator (Phase 47b, ADR 0085's amendment) under Miri's other model too:
     # each model refused a different part of the header it used to keep.
     RUSTUP_TOOLCHAIN=nightly MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows" \
-        cargo miri test -p ackee_core
+        cargo miri test -p ackee_core -p ackee_abi_core
 }
 
 step_book() {

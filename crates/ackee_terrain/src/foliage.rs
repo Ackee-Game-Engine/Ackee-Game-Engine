@@ -88,6 +88,12 @@ pub struct FoliageLayer {
     /// of detail when the layer loads, cross-faded with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impostor: Option<FoliageImpostor>,
+    /// Drawn as virtual geometry where the device can (Phase 86d): the first level's model as a
+    /// cluster DAG, every instance out to `cull_distance`, in place of the levels and the
+    /// impostor, which a device without virtual geometry still draws. Measured faster than
+    /// the levels and an impostor for a wood of palms (`docs/perf.md`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub virtual_geometry: bool,
 }
 
 /// A foliage layer's impostor: from `distance` out to the cull distance the layer is drawn as
@@ -202,6 +208,7 @@ impl FoliageLayer {
             collider: None,
             tint_parameter: None,
             impostor: None,
+            virtual_geometry: false,
         }
     }
 

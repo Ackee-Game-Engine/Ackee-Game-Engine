@@ -192,25 +192,40 @@ fn hand_written_levels_are_kept() {
     assert!(into.join("boulder_LOD1.glb").exists());
 }
 
+/// Phase 75f: a skinned model's levels keep its skeleton, and every vertex of a level is bound
+/// as the source vertex at its place (or the nearest one) is.
 #[test]
-fn skinned_models_get_no_generated_levels() {
+fn skinned_models_get_levels_that_keep_their_skins() {
     let dir = scratch("skinned");
     let mut model = ModelData::default();
     let mut mesh = boulder();
-    mesh.joints = vec![[0, 0, 0, 0]; mesh.positions.len()];
-    mesh.weights = vec![[1.0, 0.0, 0.0, 0.0]; mesh.positions.len()];
+    // The upper half follows joint 1, the lower joint 0, blended across the middle.
+    let bind = |p: &[f32; 3]| {
+        let t = (p[1] * 2.0 + 0.5).clamp(0.0, 1.0);
+        ([0u16, 1, 0, 0], [1.0 - t, t, 0.0, 0.0])
+    };
+    mesh.joints = mesh.positions.iter().map(|p| bind(p).0).collect();
+    mesh.weights = mesh.positions.iter().map(|p| bind(p).1).collect();
+    let source_mesh = mesh.clone();
     model.primitives.push(Primitive::new(
         mesh,
         None,
         Mat4::IDENTITY.to_cols_array_2d(),
     ));
     model.skeleton = Some(Skeleton {
-        joints: vec![Joint {
-            name: "Root".into(),
-            parent: None,
-            rest: JointPose::default(),
-        }],
-        inverse_bind: vec![Mat4::IDENTITY],
+        joints: vec![
+            Joint {
+                name: "Root".into(),
+                parent: None,
+                rest: JointPose::default(),
+            },
+            Joint {
+                name: "Head".into(),
+                parent: Some(0),
+                rest: JointPose::default(),
+            },
+        ],
+        inverse_bind: vec![Mat4::IDENTITY, Mat4::IDENTITY],
         root: Mat4::IDENTITY,
     });
     let source = dir.join("golem.glb");
@@ -218,13 +233,56 @@ fn skinned_models_get_no_generated_levels() {
     let mut request = ImportRequest::new(&source, dir.join("assets"));
     request.settings.lods = Some(AutoLods::default());
     let imported = ackee_import::import(&request).unwrap();
+    // The levels are written beside it for the character's levels file, not listed in the
+    // model's settings (which only static models draw from).
+    assert!(settings_of(&imported.model_path).lods.is_empty());
     assert!(
-        imported.warnings.iter().any(|w| w.contains("skinned")),
+        imported
+            .warnings
+            .iter()
+            .any(|w| w.contains("character's levels file")),
         "{:?}",
         imported.warnings
     );
-    assert!(settings_of(&imported.model_path).lods.is_empty());
-    assert_eq!(imported.written.len(), 2);
+    let levels: Vec<_> = (1..=AutoLods::default().count)
+        .map(|n| dir.join(format!("assets/golem_LOD{n}.glb")))
+        .collect();
+    let source_triangles = source_mesh.indices.len() / 3;
+    let mut previous = source_triangles;
+    for path in &levels {
+        assert!(imported.written.contains(path), "{}", path.display());
+        let level = ackee_asset::load_gltf(path).unwrap();
+        assert_eq!(level.skeleton.as_ref().map(|s| s.joints.len()), Some(2));
+        let mesh = &level.primitives[0].mesh;
+        assert!(mesh.is_skinned());
+        assert_eq!(mesh.joints.len(), mesh.positions.len());
+        assert_eq!(mesh.weights.len(), mesh.positions.len());
+        let triangles = mesh.indices.len() / 3;
+        assert!(triangles < previous, "{triangles} of {previous}");
+        previous = triangles;
+        // Each vertex bound as the source is where it stands, give or take the blend's slope
+        // across the distance to the nearest source vertex.
+        for (p, w) in mesh.positions.iter().zip(&mesh.weights) {
+            let expected = bind(p).1;
+            assert!((w[0] + w[1] - 1.0).abs() < 1e-3, "{w:?}");
+            assert!(
+                (w[1] - expected[1]).abs() < 0.3,
+                "{p:?}: {w:?} against {expected:?}"
+            );
+        }
+    }
+    // The same source makes the same levels.
+    let mut again = ImportRequest::new(&source, dir.join("again"));
+    again.settings.lods = Some(AutoLods::default());
+    ackee_import::import(&again).unwrap();
+    for n in 1..=AutoLods::default().count {
+        let name = format!("golem_LOD{n}.glb");
+        assert_eq!(
+            std::fs::read(dir.join("assets").join(&name)).unwrap(),
+            std::fs::read(dir.join("again").join(&name)).unwrap(),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -295,6 +353,34 @@ fn collider_modes() {
             mesh: "pair_collision.glb".into()
         }
     );
+
+    // Phase 75f: convex pieces, each a hull file of its own. The pair is a ball and a cube
+    // above it, apart: at least two pieces, every one a hull file written beside the model.
+    let (imported, settings) = import(&pair, ColliderImport::Decompose, "decompose");
+    assert!(settings.colliders.len() >= 2, "{:?}", settings.colliders);
+    for (index, collider) in settings.colliders.iter().enumerate() {
+        let name = format!("pair_UCX{index}.glb");
+        assert_eq!(collider.shape, ShapeDesc::ConvexHull { mesh: name.clone() });
+        let file = dir.join("decompose").join(&name);
+        assert!(imported.written.contains(&file), "{}", file.display());
+        let hull = ackee_asset::load_gltf(&file).unwrap();
+        let (hmin, hmax) = bounds(&hull);
+        let (min, max) = bounds(&imported.model);
+        let slack = Vec3::splat(0.1);
+        assert!(hmin.cmpge(min - slack).all() && hmax.cmple(max + slack).all());
+    }
+    let (_, again) = import(&pair, ColliderImport::Decompose, "decompose-again");
+    assert_eq!(
+        again.colliders, settings.colliders,
+        "the same pieces every time"
+    );
+    for index in 0..settings.colliders.len() {
+        let name = format!("pair_UCX{index}.glb");
+        assert_eq!(
+            std::fs::read(dir.join("decompose").join(&name)).unwrap(),
+            std::fs::read(dir.join("decompose-again").join(&name)).unwrap()
+        );
+    }
 }
 
 #[test]

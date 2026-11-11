@@ -188,6 +188,9 @@ pub struct ParticleEmitter {
     /// The entity and the index among its emitters a frame's copy was made from, so that a
     /// depth hit the GPU read back finds its way home (Phase 41c).
     pub(crate) owner: Option<(ackee_ecs::Entity, u32)>,
+    /// Every particle is stepped on the CPU, whatever the description says: an effect's CPU
+    /// update module moves them, so they cannot be placed in closed form (Phase 76b).
+    pub scripted: bool,
 }
 
 impl Component for ParticleEmitter {}
@@ -224,6 +227,7 @@ impl ParticleEmitter {
             desc,
             next_id: 0,
             owner: None,
+            scripted: false,
         }
     }
 
@@ -266,6 +270,7 @@ impl ParticleEmitter {
             trail_texture: self.trail_texture,
             next_id: self.next_id,
             owner: self.owner,
+            scripted: self.scripted,
         }
     }
 
@@ -297,10 +302,15 @@ impl ParticleEmitter {
     /// Emits `count` particles at once at `position`, each also going `velocity`: a
     /// sub-emitter fired.
     pub fn emit_at(&mut self, position: Vec3, velocity: Vec3, count: u32) {
-        let at = Transform::from_translation(position);
+        self.emit_from(&Transform::from_translation(position), velocity, count);
+    }
+
+    /// Emits `count` particles at once from `at` (its rotation turns the emitter's direction),
+    /// each also going `velocity`: a data channel's event (Phase 76d), or a sub-emitter fired.
+    pub fn emit_from(&mut self, at: &Transform, velocity: Vec3, count: u32) {
         let room = (self.desc.max_particles as usize).saturating_sub(self.particles.len());
         for _ in 0..(count as usize).min(room) {
-            let mut particle = self.spawn(&at);
+            let mut particle = self.spawn(at);
             particle.velocity += velocity;
             if let Some((_, v)) = particle.stepped.as_mut() {
                 *v += velocity;
@@ -709,7 +719,7 @@ impl ParticleEmitter {
             age: 0.0,
             lifetime,
             rotation,
-            stepped: is_stepped(&self.desc).then_some((position, velocity)),
+            stepped: (self.scripted || is_stepped(&self.desc)).then_some((position, velocity)),
             from: position,
             stuck: false,
             id,
@@ -843,7 +853,8 @@ impl ParticleEmitter {
             gravity_drag: Vec3::from(self.desc.gravity)
                 .extend(self.desc.drag.max(0.0))
                 .to_array(),
-            size: [size_start, size_end, 0.0, 0.0],
+            // z: how much its particles follow the wind (Phase 53d's volume reads it).
+            size: [size_start, size_end, self.desc.wind, 0.0],
             color_start: self.desc.color_start,
             color_end: self.desc.color_end,
             curves: [curves.unwrap_or(NO_CURVES), 0, 0, 0],
@@ -936,6 +947,90 @@ fn respond(
     (at, velocity)
 }
 
+/// Light from an emitter's particles (Phase 76e): point lights through the clustered lights,
+/// at most `max_lights` of the emitter's particles at once, each coloured by its particle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleLights {
+    /// Linear RGB, times the particle's colour.
+    pub color: [f32; 3],
+    /// Lumens of one particle at full alpha.
+    pub intensity: f32,
+    /// Metres the light reaches.
+    pub range: f32,
+    pub max_lights: u32,
+    /// Scale each light by its particle's alpha.
+    pub fade_with_alpha: bool,
+}
+
+impl Component for ParticleLights {}
+
+/// The most particle lights a frame gives the clustered lights, across every emitter: the
+/// nearest to the camera are kept.
+pub const PARTICLE_LIGHT_BUDGET: usize = 64;
+
+/// One particle's light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleLight {
+    pub position: Vec3,
+    /// Linear RGB.
+    pub color: [f32; 3],
+    /// Lumens.
+    pub intensity: f32,
+    pub range: f32,
+}
+
+/// An emitter's lights: `max_lights` of its live particles spread evenly through them in birth
+/// order (so a steady fire keeps lights across its whole column rather than only its newest
+/// embers), each at the particle with its colour and alpha.
+pub fn emitter_lights(emitter: &ParticleEmitter, lights: &ParticleLights) -> Vec<ParticleLight> {
+    let live = emitter.particles.len();
+    let take = (lights.max_lights as usize).min(live);
+    if take == 0 || lights.intensity <= 0.0 {
+        return Vec::new();
+    }
+    let instances: Vec<ParticleInstance> = emitter.instances().collect();
+    (0..take)
+        .map(|k| {
+            let index = k * live / take;
+            let instance = &instances[index];
+            let [r, g, b, a] = instance.color;
+            let fade = if lights.fade_with_alpha {
+                a.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            ParticleLight {
+                position: Vec3::from(instance.center),
+                color: [
+                    lights.color[0] * r.max(0.0),
+                    lights.color[1] * g.max(0.0),
+                    lights.color[2] * b.max(0.0),
+                ],
+                intensity: lights.intensity * fade,
+                range: lights.range,
+            }
+        })
+        .filter(|l| l.intensity > 0.0)
+        .collect()
+}
+
+/// Every lit emitter's lights, the nearest `budget` to `camera` kept (ties by the order they
+/// were found, which is entity order).
+pub fn particle_lights<'a>(
+    emitters: impl Iterator<Item = (&'a ParticleEmitter, &'a ParticleLights)>,
+    camera: Vec3,
+    budget: usize,
+) -> Vec<ParticleLight> {
+    let mut all: Vec<(f32, usize, ParticleLight)> = emitters
+        .flat_map(|(emitter, lights)| emitter_lights(emitter, lights))
+        .enumerate()
+        .map(|(i, l)| (l.position.distance_squared(camera), i, l))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    all.truncate(budget);
+    all.into_iter().map(|(.., l)| l).collect()
+}
+
 /// Depth hits the compute pass records in a frame at most; more wait for a later frame, where
 /// the particles that made them are still behind the surface and drawn as if they were not.
 pub(crate) const MAX_DEPTH_HITS: u32 = 4096;
@@ -990,6 +1085,8 @@ pub(crate) struct ParticleCamera {
     pub inverse_view_proj: [[f32; 4]; 4],
     /// x, y: the scene depth's size in texels; z: 1 when it is bound this frame.
     pub depth: [f32; 4],
+    /// The wind volume's window (Phase 53d): zero for none.
+    pub wind_volume: [f32; 4],
 }
 
 impl ParticleCamera {
@@ -998,6 +1095,7 @@ impl ParticleCamera {
         view_proj: [[0.0; 4]; 4],
         inverse_view_proj: [[0.0; 4]; 4],
         depth: [0.0; 4],
+        wind_volume: [0.0; 4],
     };
 }
 
@@ -1043,6 +1141,8 @@ pub(crate) struct ParticleCompute {
     camera: wgpu::Buffer,
     /// Stands in for the scene depth in a frame without one.
     no_depth: wgpu::TextureView,
+    /// The wind volume (Phase 53d).
+    wind_volume: wgpu::TextureView,
     /// This frame's bind group, made again each frame since the depth it reads may change.
     bind_group: Option<wgpu::BindGroup>,
     particles: u32,
@@ -1058,6 +1158,11 @@ pub(crate) struct ParticleCompute {
 }
 
 impl ParticleCompute {
+    /// The wind volume's view (Phase 53d): what the particles drift in, where they are.
+    pub(crate) fn set_wind_volume(&mut self, view: &wgpu::TextureView, _window: [f32; 4]) {
+        self.wind_volume = view.clone();
+    }
+
     pub fn new(
         device: &wgpu::Device,
         shader: &str,
@@ -1112,6 +1217,17 @@ impl ParticleCompute {
                     count: None,
                 },
                 storage(7, false),
+                // The wind round the camera (Phase 53d).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline = Self::pipeline(device, &layout, shader, cache);
@@ -1145,6 +1261,7 @@ impl ParticleCompute {
                     view_formats: &[],
                 })
                 .create_view(&Default::default()),
+            wind_volume: crate::wind_volume::still_air(device),
             counts: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ackee particle counts"),
                 size: 16,
@@ -1273,6 +1390,10 @@ impl ParticleCompute {
                     },
                     entry(6, &self.camera),
                     entry(7, &self.hits),
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(&self.wind_volume),
+                    },
                 ],
             });
             self.bind_group = Some(group);

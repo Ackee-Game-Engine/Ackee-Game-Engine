@@ -85,6 +85,10 @@ pub struct Extensions {
     pending: HashMap<String, Interaction>,
     /// What extensions logged, for the console.
     log: Vec<String>,
+    /// Where the undo group `history.begin_group` opened starts (Phase 84c).
+    group: Option<u64>,
+    /// The last action's result, for an extension whose buffer it did not fit.
+    last_action: Option<String>,
 }
 
 impl Extensions {
@@ -406,6 +410,50 @@ extern "C" fn host_log(h: *mut AckeeEditorHost, s: *const c_char) {
     host(h).log.push(text(s));
 }
 
+extern "C" fn host_run_action(
+    h: *mut AckeeEditorHost,
+    action: *const c_char,
+    args_json: *const c_char,
+    out: *mut c_char,
+    out_len: u32,
+) -> i32 {
+    let editor = &mut *host(h).editor;
+    let result = if action.is_null() {
+        // The last result again, for a buffer it did not fit.
+        editor
+            .extensions
+            .last_action
+            .clone()
+            .unwrap_or_else(|| serde_json::json!({ "error": "no action has been run" }).to_string())
+    } else {
+        let args = text(args_json);
+        match serde_json::from_str::<serde_json::Value>(if args.trim().is_empty() {
+            "null"
+        } else {
+            &args
+        }) {
+            Ok(args) => {
+                let mut group = editor.extensions.group.take();
+                let result =
+                    crate::extension_actions::run_action(editor, &mut group, &text(action), &args);
+                editor.extensions.group = group;
+                result.to_string()
+            }
+            Err(error) => {
+                serde_json::json!({ "error": format!("the arguments are not JSON: {error}") })
+                    .to_string()
+            }
+        }
+    };
+    let needed = result.len() + 1;
+    editor.extensions.last_action = Some(result);
+    if out.is_null() || needed > out_len as usize {
+        return -i32::try_from(needed).unwrap_or(i32::MAX);
+    }
+    let result = editor.extensions.last_action.as_deref().unwrap_or_default();
+    write_out(result, out, out_len) as i32
+}
+
 static API: AckeeEditorApi = AckeeEditorApi {
     version: ACKEE_EDITOR_API_VERSION,
     size: std::mem::size_of::<AckeeEditorApi>() as u32,
@@ -421,6 +469,7 @@ static API: AckeeEditorApi = AckeeEditorApi {
     position: host_position,
     gizmo_line: host_gizmo_line,
     log: host_log,
+    run_action: Some(host_run_action),
 };
 
 // ----- The editor's side ------------------------------------------------------------------

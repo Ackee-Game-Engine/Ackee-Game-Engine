@@ -1,11 +1,49 @@
 use alloc::sync::Arc;
 use core::ops::Deref;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use windows::core::Interface as _;
 use windows::Win32::Graphics::{Direct3D, Direct3D12};
 
 use super::D3D12Lib;
 use crate::auxil::dxgi::factory::DxgiAdapter;
+
+/// Ackee: what came of D3D12's debug layer the last time an instance asked for validation. See
+/// third_party/PATCHES.md.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugLayerState {
+    /// No D3D12 instance has asked for validation.
+    NotAsked,
+    /// The debug layer is on: D3D12 validates.
+    On,
+    /// There is no debug layer to turn on (`d3d12SDKLayers.dll` is not installed).
+    Missing,
+    /// The debug layer does not work with the D3D12 runtime in use and was left off.
+    Mismatched,
+}
+
+static DEBUG_LAYER: AtomicU8 = AtomicU8::new(0);
+
+/// Ackee: what came of D3D12's debug layer the last time an instance of this process asked for
+/// validation. See third_party/PATCHES.md.
+pub fn debug_layer_state() -> DebugLayerState {
+    match DEBUG_LAYER.load(Ordering::Relaxed) {
+        1 => DebugLayerState::On,
+        2 => DebugLayerState::Missing,
+        3 => DebugLayerState::Mismatched,
+        _ => DebugLayerState::NotAsked,
+    }
+}
+
+fn note_debug_layer(state: DebugLayerState) {
+    let value = match state {
+        DebugLayerState::NotAsked => 0,
+        DebugLayerState::On => 1,
+        DebugLayerState::Missing => 2,
+        DebugLayerState::Mismatched => 3,
+    };
+    DEBUG_LAYER.store(value, Ordering::Relaxed);
+}
 
 /// Abstraction over D3D12 device creation.
 ///
@@ -110,15 +148,20 @@ impl DeviceFactory {
                     Ok(debug) => debug,
                     Err(err) => {
                         log::warn!("Failed to get debug interface from device factory: {err}");
+                        note_debug_layer(DebugLayerState::Missing); // Ackee
                         return;
                     }
                 }
             }
             Self::Legacy => match lib.debug_interface() {
                 Ok(Some(debug)) => debug,
-                Ok(None) => return,
+                Ok(None) => {
+                    note_debug_layer(DebugLayerState::Missing); // Ackee
+                    return;
+                }
                 Err(err) => {
                     log::warn!("Failed to get debug interface: {err}");
+                    note_debug_layer(DebugLayerState::Missing); // Ackee
                     return;
                 }
             },
@@ -126,6 +169,42 @@ impl DeviceFactory {
 
         if flags.intersects(wgt::InstanceFlags::VALIDATION) {
             unsafe { debug_controller.EnableDebugLayer() }
+            // Ackee: a debug layer that does not match the D3D12 runtime (a Windows update that
+            // moved one and not the other) lets no device open, which would read as a machine
+            // with no D3D12 adapter. Where that is so, carry on without it and say why. See
+            // third_party/PATCHES.md.
+            note_debug_layer(DebugLayerState::On);
+            if !self.opens_a_device(lib) {
+                let without = debug_controller
+                    .cast::<Direct3D12::ID3D12Debug4>()
+                    .is_ok_and(|debug4| {
+                        unsafe { debug4.DisableDebugLayer() };
+                        self.opens_a_device(lib)
+                    });
+                if without {
+                    // The layer to match is the one beside the runtime in use: the Agility
+                    // SDK's runtime takes the layer from its own directory.
+                    let remedy = match self {
+                        Self::Independent(_) => {
+                            "This process runs the Agility SDK's D3D12 runtime, which needs the \
+                             same SDK's d3d12SDKLayers.dll beside its D3D12Core.dll."
+                        }
+                        Self::Legacy => {
+                            "d3d12SDKLayers.dll (Windows' optional feature \"Graphics Tools\") \
+                             usually needs updating to match."
+                        }
+                    };
+                    log::warn!(
+                        "The D3D12 debug layer on this machine does not work with its D3D12 \
+                         runtime: no device opens with it on, and one does without it. \
+                         {remedy} Carrying on without D3D12 validation."
+                    );
+                    note_debug_layer(DebugLayerState::Mismatched);
+                    return;
+                }
+                // No device opens either way: leave things as upstream would have them.
+                unsafe { debug_controller.EnableDebugLayer() }
+            }
         }
         if flags.intersects(wgt::InstanceFlags::GPU_BASED_VALIDATION) {
             if let Ok(debug1) = debug_controller.cast::<Direct3D12::ID3D12Debug1>() {
@@ -133,6 +212,25 @@ impl DeviceFactory {
             } else {
                 log::warn!("Failed to enable GPU-based validation");
             }
+        }
+    }
+
+    /// Ackee: whether the system's default adapter opens a device as things stand (with or
+    /// without the debug layer, as it was last set). See third_party/PATCHES.md.
+    fn opens_a_device(&self, lib: &D3D12Lib) -> bool {
+        match self {
+            Self::Independent(factory) => {
+                let mut device: Option<Direct3D12::ID3D12Device> = None;
+                unsafe {
+                    factory.CreateDevice(
+                        None::<&windows::core::IUnknown>,
+                        Direct3D::D3D_FEATURE_LEVEL_11_0,
+                        &mut device,
+                    )
+                }
+                .is_ok()
+            }
+            Self::Legacy => lib.would_create_device(Direct3D::D3D_FEATURE_LEVEL_11_0),
         }
     }
 

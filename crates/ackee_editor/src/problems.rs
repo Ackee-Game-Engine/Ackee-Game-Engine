@@ -5,8 +5,10 @@
 //! four, a missing map), each a link to its asset; the materials whose textures did not fit the
 //! GPU's bindless table, which ray-traced reflections show without their maps, each a link to
 //! an entity drawn with it; the GPU features the renderer draws without, each with why (most
-//! often a missing DXC on D3D12, Phase 28k); and the errors the log has seen, which the status
-//! bar shows for six seconds and the console scrolls away.
+//! often a missing DXC on D3D12, Phase 28k); the asset database's findings (Phase 73a, 73e):
+//! references that cannot be followed and the `[assets]` rules, each with its asset, line and
+//! fix, a link to the asset; and the errors the log has seen, which the status bar shows for
+//! six seconds and the console scrolls away.
 
 use ackee_editor_core::Editor;
 use ackee_editor_core::graph_editor::section_name;
@@ -75,18 +77,23 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let asset_rows = !editor.pending_source_changes().is_empty()
         || !state.import_warnings.is_empty()
         || !state.asset.problems.is_empty();
-    let ray_rows = ray_material_rows(editor.world());
+    let mut ray_rows = ray_material_rows(editor.world());
+    ray_rows.extend(deferred_rows(editor.world()));
     if state.gpu_features_off.is_none()
         && let Some(renderer) = editor.world().resource::<Renderer>()
     {
         state.gpu_features_off = Some(renderer.features_off());
     }
     let gpu_rows = state.gpu_features_off.clone().unwrap_or_default();
+    // The asset database's checks, as of its file watcher's last look (errors first).
+    let mut rule_rows = editor.asset_problems();
+    rule_rows.sort_by_key(|p| !p.error);
     if rows.is_empty()
         && log_errors.is_empty()
         && !asset_rows
         && ray_rows.is_empty()
         && gpu_rows.is_empty()
+        && rule_rows.is_empty()
     {
         widgets::empty_state(
             ui,
@@ -100,6 +107,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let mut go_to = None;
     let mut open_console = false;
     let mut select = None;
+    let mut select_asset: Option<String> = None;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -124,6 +132,33 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 for ray_row in &ray_rows {
                     if row(ui, theme::WARNING, &ray_row.message, &ray_row.place).clicked() {
                         select = ray_row.entity;
+                    }
+                }
+            }
+            if !rule_rows.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("ASSET RULES")
+                        .monospace()
+                        .size(9.5)
+                        .color(theme::TEXT_TERTIARY),
+                );
+                for problem in &rule_rows {
+                    let color = if problem.error {
+                        theme::ERROR
+                    } else {
+                        theme::WARNING
+                    };
+                    let place = match problem.line {
+                        Some(line) => format!("{}:{line}", problem.asset),
+                        None => problem.asset.clone(),
+                    };
+                    let message = format!("{} -- {}", problem.message, problem.fix);
+                    if row(ui, color, &message, &place)
+                        .on_hover_text(format!("{}: {}", problem.rule.label(), problem.fix))
+                        .clicked()
+                    {
+                        select_asset = Some(problem.asset.clone());
                     }
                 }
             }
@@ -170,6 +205,13 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     if let Some(entity) = select {
         editor.select(Some(entity));
     }
+    if let Some(asset) = select_asset {
+        let path = editor.asset_root().join(&asset);
+        state.content_dir = path.parent().map(std::path::Path::to_path_buf);
+        state.content_listing = None;
+        crate::asset::select(editor, state, path);
+        state.pending = Some(PendingAction::ShowTab(Tab::Content));
+    }
 }
 
 /// A material the renderer drew without its maps in ray-traced reflections, as the panel
@@ -215,6 +257,44 @@ fn ray_material_rows(world: &World) -> Vec<RayMaterialRow> {
             }
         })
         .collect()
+}
+
+/// What the deferred pipeline draws forward, and a frame that asked for it and drew forward
+/// (ADR 0069): shown only while a frame asks for deferred.
+fn deferred_rows(world: &World) -> Vec<RayMaterialRow> {
+    let Some(renderer) = world.resource::<Renderer>() else {
+        return Vec::new();
+    };
+    let stats = renderer.stats().deferred;
+    if !stats.asked {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    if let Some(why) = stats.fallback {
+        rows.push(RayMaterialRow {
+            message: format!(
+                "Deferred was asked for and the frame drew forward: {}",
+                why.reason()
+            ),
+            place: "deferred pipeline".to_owned(),
+            entity: None,
+        });
+    }
+    for (material, why) in renderer.non_deferrable_materials() {
+        let entity = entities_drawn_with(world, material).into_iter().next();
+        let (name, asset) = entity.map_or((None, None), |entity| describe(world, entity));
+        let what = match (&name, &asset) {
+            (_, Some(asset)) => format!("The material {asset}"),
+            (Some(name), None) => format!("The material on {name}"),
+            (None, None) => format!("Material {}", material.index()),
+        };
+        rows.push(RayMaterialRow {
+            message: format!("{what} draws forward in the deferred pipeline: {why}"),
+            place: name.unwrap_or_else(|| format!("material {}", material.index())),
+            entity,
+        });
+    }
+    rows
 }
 
 /// The entities drawn with `material`, in the world's order: as a mesh's material, a skinned

@@ -141,6 +141,11 @@ impl<T> SharedPool<T> {
         outer(self.pool_mut().insert(Arc::new(value)))
     }
 
+    /// The slot index the next [`SharedPool::insert`] will hand out.
+    pub fn next_index(&self) -> u32 {
+        self.current.0.next_index()
+    }
+
     /// Puts `value` in `handle`'s place, handing back the one it replaces: every handle sees
     /// the new value and a snapshot taken before keeps the old. `None` for a stale handle.
     pub fn replace(&mut self, handle: Handle<T>, value: Arc<T>) -> Option<Arc<T>> {

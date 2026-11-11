@@ -38,17 +38,27 @@
 //! keeps where each one is ([`Audio::set_position`] moves it), so what a positional sound
 //! sounds like is known without a device ([`Audio::spatial_mix`]).
 
+pub mod attenuation;
 mod cache;
+pub mod channels;
+pub mod convolution;
+pub mod debug;
 pub mod dsp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod encode;
 mod fx;
+pub mod hrtf;
+pub mod loudness;
 pub mod mix;
+pub mod modulation;
 pub mod music;
+pub mod quantized;
 pub mod reverb;
 pub mod spatial;
 pub mod stream;
 pub mod voices;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -67,13 +77,16 @@ use kira::{
     AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Panning, PlaybackRate, Tween,
 };
 
+pub use attenuation::{AirAbsorption, SourceShape};
 pub use cache::DEFAULT_CACHE_BUDGET;
 use cache::SoundCache;
+pub use debug::{AudioDebugView, AudioTimeline, Diagnosis, Silence, why_silent};
 pub use dsp::{CompressorSettings, DuckSettings, EqBand, FilterSettings};
 pub use fx::MAX_BUSES;
 use fx::{FxBuilder, FxControl, Levels};
 use mix::Blend;
 pub use mix::{BusDef, BusMix, DuckDef, MasterDynamics, MixConfig, Snapshot, SnapshotBus};
+pub use modulation::{ModRoute, ModSource, ModTarget, Modulation};
 use music::{MusicCommand, MusicControl, MusicSoundData, StemSound};
 pub use music::{Quantize, Tempo};
 use reverb::{ReverbControl, ReverbEffectBuilder};
@@ -398,6 +411,35 @@ pub enum AudioEvent {
         handle: SoundHandle,
         trigger: String,
     },
+    /// A positional sound was given a shape (Phase 83c).
+    Shape {
+        handle: SoundHandle,
+        shape: SourceShape,
+    },
+    /// A bus's convolution reverb was set (Phase 83c): its response's file (or `generated`
+    /// and its seconds), and how much is mixed in; `None` turns it off.
+    Convolution {
+        bus: Bus,
+        response: Option<String>,
+        mix: f32,
+    },
+    /// A control bus's envelope was gated on or off on a frame (Phase 83e).
+    ControlGate { name: String, on: bool, frame: u64 },
+    /// A control bus was set to a value on a frame.
+    ControlSet {
+        name: String,
+        value: f32,
+        frame: u64,
+    },
+    /// A sound was asked to start on the music's next beat or bar (Phase 83e).
+    Quantized {
+        handle: SoundHandle,
+        bus: Bus,
+        path: PathBuf,
+        volume: f32,
+        quantize: Quantize,
+        frame: u64,
+    },
 }
 
 /// The words a report line gives filter settings: the low-pass and the high-pass, then the EQ
@@ -506,7 +548,7 @@ impl AudioEvent {
                 number(position.z),
                 number(spatial.min_distance),
                 number(spatial.max_distance),
-                spatial.rolloff.name()
+                spatial.rolloff.label()
             ),
             AudioEvent::Attach { handle, entity } => format!("spatial {handle} attach {entity}"),
             AudioEvent::BusFilter {
@@ -602,7 +644,78 @@ impl AudioEvent {
             AudioEvent::VoiceReal { handle, offset } => {
                 format!("voice {handle} real {}", number(*offset as f32))
             }
+            AudioEvent::Shape { handle, shape } => {
+                format!("spatial {handle} shape {}", shape_words(shape))
+            }
+            AudioEvent::Convolution { bus, response, mix } => match response {
+                Some(response) => format!("bus {bus} convolution {response} {}", number(*mix)),
+                None => format!("bus {bus} convolution off"),
+            },
+            AudioEvent::ControlGate { name, on, frame } => format!(
+                "control {name} gate {} frame {frame}",
+                if *on { "on" } else { "off" }
+            ),
+            AudioEvent::ControlSet { name, value, frame } => {
+                format!("control {name} set {} frame {frame}", number(*value))
+            }
+            AudioEvent::Quantized {
+                handle,
+                bus,
+                path,
+                volume,
+                quantize,
+                frame,
+            } => format!(
+                "quantized {handle} {bus} {} {} {} frame {frame}",
+                file(path),
+                number(*volume),
+                quantize.name()
+            ),
         })
+    }
+}
+
+/// The words a report line gives a sound's shape.
+fn shape_words(shape: &SourceShape) -> String {
+    let v = |v: Vec3| format!("{} {} {}", number(v.x), number(v.y), number(v.z));
+    let q = |q: ackee_core::math::Quat| {
+        format!(
+            "{} {} {} {}",
+            number(q.x),
+            number(q.y),
+            number(q.z),
+            number(q.w)
+        )
+    };
+    match *shape {
+        SourceShape::Point => "point".into(),
+        SourceShape::Sphere { radius } => format!("sphere {}", number(radius)),
+        SourceShape::Box {
+            half_extents,
+            rotation,
+        } => format!("box {} {}", v(half_extents), q(rotation)),
+        SourceShape::Capsule {
+            radius,
+            half_height,
+            rotation,
+        } => format!(
+            "capsule {} {} {}",
+            number(radius),
+            number(half_height),
+            q(rotation)
+        ),
+        SourceShape::Cone {
+            forward,
+            inner,
+            outer,
+            outer_gain,
+        } => format!(
+            "cone {} {} {} {}",
+            v(forward),
+            number(inner),
+            number(outer),
+            number(outer_gain)
+        ),
     }
 }
 
@@ -749,6 +862,34 @@ enum Command {
     },
     /// Sounds larger than this many bytes stream (Phase 39b).
     StreamOver(Option<u64>),
+    /// A positional sound's shape (Phase 83c).
+    Shape {
+        handle: SoundHandle,
+        shape: SourceShape,
+    },
+    /// The air's absorption (Phase 83c).
+    Air(AirAbsorption),
+    /// Binaural sound for headphones on or off (Phase 83c): voices started from now on.
+    Hrtf(bool),
+    /// A bus's convolution reverb, made on the calling thread (Phase 83c).
+    Convolution {
+        bus: Bus,
+        convolver: Option<Box<convolution::Convolver>>,
+        mix: f32,
+    },
+    /// A sound started on the music's next beat or bar (Phase 83e).
+    PlayQuantized {
+        bus: Bus,
+        path: PathBuf,
+        volume: f32,
+        quantize: Quantize,
+    },
+    /// A control bus's factors on a voice's volume and pitch (Phase 83e).
+    Modulate {
+        handle: SoundHandle,
+        volume: f32,
+        pitch: f32,
+    },
     Shutdown,
 }
 
@@ -889,7 +1030,22 @@ pub struct Audio {
     stream_over: Option<u64>,
     /// Each loop's or positional sound's own filters, as last sent.
     voice_filters: BTreeMap<SoundHandle, FilterSettings>,
+    /// What the debugger shows of each voice (Phase 83a), and the last one-shots started.
+    sources: BTreeMap<SoundHandle, debug::SourceInfo>,
+    recent_one_shots: VecDeque<(PathBuf, Bus, f32, u64)>,
+    /// The device's meters, one per bus.
+    levels: Option<Arc<Levels>>,
+    /// Positional sounds' shapes, the air, and whether voices are binaural (Phase 83c).
+    shapes: BTreeMap<SoundHandle, SourceShape>,
+    air: AirAbsorption,
+    hrtf: bool,
+    /// Control buses (Phase 83e), and the factors last sent for each voice they move.
+    modulation: Modulation,
+    modulated_voices: BTreeMap<SoundHandle, (f32, f32)>,
 }
+
+/// One-shots the debugger remembers (Phase 83a).
+const RECENT_ONE_SHOTS: usize = 32;
 
 /// A sound counted towards its bus's level by the record's ducking (Phase 40a).
 #[derive(Debug, Clone, PartialEq)]
@@ -939,13 +1095,25 @@ impl Audio {
         let (finished_send, finished_recv) = channel();
         let music_clock: Arc<music::MusicClock> = Arc::default();
         let thread_clock = music_clock.clone();
+        let levels = Levels::new();
+        let thread_levels = levels.clone();
         let thread = std::thread::Builder::new()
             .name("ackee-audio".into())
-            .spawn(move || audio_thread(receiver, ready_send, finished_send, budget, thread_clock))
+            .spawn(move || {
+                audio_thread(
+                    receiver,
+                    ready_send,
+                    finished_send,
+                    budget,
+                    thread_clock,
+                    thread_levels,
+                )
+            })
             .ok();
         match (thread, ready_recv.recv()) {
             (Some(thread), Ok(true)) => {
                 let mut audio = Self::silent();
+                audio.levels = Some(levels);
                 audio.music_clock = music_clock;
                 audio.sender = Some(sender);
                 audio.thread = Some(thread);
@@ -990,6 +1158,14 @@ impl Audio {
             clips: HashMap::new(),
             stream_over: None,
             voice_filters: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            recent_one_shots: VecDeque::new(),
+            levels: None,
+            shapes: BTreeMap::new(),
+            air: AirAbsorption::default(),
+            hrtf: false,
+            modulation: Modulation::default(),
+            modulated_voices: BTreeMap::new(),
         }
     }
 
@@ -1027,6 +1203,11 @@ impl Audio {
             path: path.clone(),
             volume,
         });
+        if self.recent_one_shots.len() == RECENT_ONE_SHOTS {
+            self.recent_one_shots.pop_front();
+        }
+        self.recent_one_shots
+            .push_back((path.clone(), bus, volume, self.frame));
         self.key(bus, None, &path, volume, 1.0, false);
         self.send(Command::Play { bus, path, volume });
     }
@@ -1069,6 +1250,15 @@ impl Audio {
             path: path.clone(),
             volume,
         });
+        self.remember(
+            handle,
+            debug::VoiceKind::Loop,
+            &path,
+            bus,
+            volume,
+            1.0,
+            true,
+        );
         self.live.insert(handle);
         self.key(bus, Some(handle), &path, volume, 1.0, true);
         self.send(Command::PlayLoop {
@@ -1089,7 +1279,57 @@ impl Audio {
     /// Writes an event in the record without doing anything: what a caller that plays
     /// through [`Audio::play_custom`] tells the report.
     pub fn note(&mut self, event: AudioEvent) {
+        match &event {
+            AudioEvent::Synth {
+                handle,
+                bus,
+                path,
+                volume,
+            } => {
+                let path = path.clone();
+                self.remember(
+                    *handle,
+                    debug::VoiceKind::Synth,
+                    &path,
+                    *bus,
+                    *volume,
+                    1.0,
+                    true,
+                );
+            }
+            AudioEvent::Stop { handle, .. } => {
+                self.sources.remove(handle);
+            }
+            _ => {}
+        }
         self.events.push(event);
+    }
+
+    /// Writes down what the debugger shows of a voice (Phase 83a).
+    #[expect(clippy::too_many_arguments, reason = "one call per kind of voice")]
+    fn remember(
+        &mut self,
+        handle: SoundHandle,
+        kind: debug::VoiceKind,
+        path: &Path,
+        bus: Bus,
+        volume: f32,
+        pitch: f32,
+        looping: bool,
+    ) {
+        self.sources.insert(
+            handle,
+            debug::SourceInfo {
+                kind,
+                path: path.to_owned(),
+                bus,
+                volume,
+                pitch,
+                frame: self.frame,
+                start: self.clock,
+                looping,
+            },
+        );
     }
 
     /// Where the music is, for synth clocks that follow it (Phase 64).
@@ -1137,6 +1377,15 @@ impl Audio {
         if looping {
             self.live.insert(handle);
         }
+        self.remember(
+            handle,
+            debug::VoiceKind::Positional,
+            &path,
+            bus,
+            volume,
+            1.0,
+            looping,
+        );
         self.spatial.insert(
             handle,
             SpatialSound {
@@ -1228,7 +1477,7 @@ impl Audio {
     /// its occlusion and its way through the rooms included.
     pub fn spatial_mix(&self, handle: SoundHandle) -> Option<SpatialMix> {
         let sound = self.spatial.get(&handle)?;
-        Some(spatial::mix_heard(
+        Some(spatial::mix_shaped(
             &self.listener,
             sound.position,
             sound.volume,
@@ -1239,6 +1488,8 @@ impl Audio {
                 velocity: sound.velocity,
                 doppler: self.doppler,
             },
+            &self.shapes.get(&handle).copied().unwrap_or_default(),
+            &self.air,
         ))
     }
 
@@ -1353,6 +1604,9 @@ impl Audio {
 
     /// Sets a loop's volume at once.
     pub fn set_volume(&mut self, handle: SoundHandle, volume: f32) {
+        if let Some(source) = self.sources.get_mut(&handle) {
+            source.volume = volume;
+        }
         if let Some(sound) = self.spatial.get_mut(&handle) {
             sound.volume = volume;
         }
@@ -1387,6 +1641,9 @@ impl Audio {
     /// Sets a loop's playback rate: 1.0 is the file's own pitch, 2.0 an octave up and twice
     /// as fast.
     pub fn set_pitch(&mut self, handle: SoundHandle, rate: f32) {
+        if let Some(source) = self.sources.get_mut(&handle) {
+            source.pitch = rate;
+        }
         self.events.push(AudioEvent::Pitch { handle, rate });
         self.send(Command::SetPitch { handle, rate });
     }
@@ -1396,6 +1653,9 @@ impl Audio {
         self.events.push(AudioEvent::Stop { handle, seconds });
         self.live.remove(&handle);
         self.spatial.remove(&handle);
+        self.sources.remove(&handle);
+        self.shapes.remove(&handle);
+        self.modulated_voices.remove(&handle);
         self.voice_filters.remove(&handle);
         self.keyed.retain(|k| k.handle != Some(handle));
         self.send(Command::Stop { handle, seconds });
@@ -1631,6 +1891,15 @@ impl Audio {
             frame: self.frame,
         });
         self.live.insert(handle);
+        self.remember(
+            handle,
+            debug::VoiceKind::Container,
+            &path,
+            bus,
+            volume,
+            pitch,
+            looping,
+        );
         self.key(bus, Some(handle), &path, volume, pitch, looping);
         if let Some((position, spatial)) = place {
             // Kept until its voice ends by the clock, not by the device.
@@ -1781,6 +2050,199 @@ impl Audio {
     }
 
     /// A bus's volume and filters with every snapshot applied, in name order.
+    /// Whether a sound at `path` will stream rather than be decoded whole: marked by a
+    /// side-car, or larger than `[audio] stream_over_kb` (Phase 39b).
+    pub fn will_stream(&self, path: &Path) -> bool {
+        ackee_vfs::size(path).is_ok_and(|size| wants_stream(path, size, self.stream_over))
+    }
+
+    /// Gives a positional sound a shape (Phase 83c): heard from its nearest surface, or as a
+    /// cone. A report line, since it changes what the sound sounds like.
+    pub fn set_shape(&mut self, handle: SoundHandle, shape: SourceShape) {
+        self.events.push(AudioEvent::Shape { handle, shape });
+        if shape == SourceShape::Point {
+            self.shapes.remove(&handle);
+        } else {
+            self.shapes.insert(handle, shape);
+        }
+        self.send(Command::Shape { handle, shape });
+    }
+
+    /// A positional sound's shape.
+    pub fn shape(&self, handle: SoundHandle) -> SourceShape {
+        self.shapes.get(&handle).copied().unwrap_or_default()
+    }
+
+    /// How much the air darkens far sounds (Phase 83c): 0 for not at all, 1 for the physical
+    /// amount. A project's setting, so not a report line.
+    pub fn set_air_absorption(&mut self, air: AirAbsorption) {
+        self.air = air;
+        self.send(Command::Air(air));
+    }
+
+    pub fn air_absorption(&self) -> AirAbsorption {
+        self.air
+    }
+
+    /// Binaural sound for headphones (Phase 83c): positional voices started from now on are
+    /// convolved with head-related responses ([`hrtf`]) instead of panned. A player's setting,
+    /// so not a report line; what the record works out (gains, the report) does not change.
+    pub fn set_hrtf(&mut self, on: bool) {
+        if on {
+            // The table is made here, on the game's thread, not on the audio thread.
+            let _ = hrtf::HrirSet::generated();
+        }
+        self.hrtf = on;
+        self.send(Command::Hrtf(on));
+    }
+
+    pub fn hrtf(&self) -> bool {
+        self.hrtf
+    }
+
+    /// Gives a bus a convolution reverb (Phase 83c): `response` heard `mix` of the way in,
+    /// named `label` in the report (its file, or `generated <seconds>`). `None` turns it off.
+    /// The partitions' transforms are made here, not on the audio thread.
+    pub fn set_bus_convolution(
+        &mut self,
+        bus: Bus,
+        response: Option<(&str, &convolution::ImpulseResponse)>,
+        mix: f32,
+    ) {
+        let mix = if mix.is_finite() {
+            mix.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.events.push(AudioEvent::Convolution {
+            bus,
+            response: response.map(|(label, _)| label.to_owned()),
+            mix,
+        });
+        let convolver = response
+            .filter(|_| self.sender.is_some())
+            .map(|(_, ir)| Box::new(convolution::Convolver::new(ir)));
+        self.send(Command::Convolution {
+            bus,
+            convolver,
+            mix,
+        });
+    }
+
+    /// Defines a control bus (Phase 83e): a project's `[[audio.control]]`.
+    pub fn define_control(&mut self, name: &str, source: ModSource, routes: Vec<ModRoute>) {
+        self.modulation.define(name, source, routes);
+    }
+
+    /// The control buses.
+    pub fn modulation(&self) -> &Modulation {
+        &self.modulation
+    }
+
+    /// Gates a control bus's envelope on or off, on this tick; whether it exists.
+    pub fn control_gate(&mut self, name: &str, on: bool) -> bool {
+        if !self.modulation.gate(name, on) {
+            return false;
+        }
+        self.events.push(AudioEvent::ControlGate {
+            name: name.to_owned(),
+            on,
+            frame: self.frame,
+        });
+        true
+    }
+
+    /// Sets a value control bus; whether it exists.
+    pub fn control_set(&mut self, name: &str, value: f32) -> bool {
+        if !self.modulation.set(name, value) {
+            return false;
+        }
+        self.events.push(AudioEvent::ControlSet {
+            name: name.to_owned(),
+            value,
+            frame: self.frame,
+        });
+        true
+    }
+
+    /// Moves the control buses a fixed tick of `dt` seconds on and sends the device what their
+    /// routes do to voices (buses follow in [`Audio::advance`]).
+    pub fn tick_modulation(&mut self, dt: f64) {
+        if self.modulation.is_empty() {
+            return;
+        }
+        self.modulation.tick(dt);
+        let mut factors: BTreeMap<SoundHandle, (f32, f32)> = BTreeMap::new();
+        for (target, value) in self.modulation.voice_routes() {
+            match target {
+                ModTarget::VoiceVolume(handle) => {
+                    factors.entry(handle).or_insert((1.0, 1.0)).0 *= value
+                }
+                ModTarget::VoicePitch(handle) => {
+                    factors.entry(handle).or_insert((1.0, 1.0)).1 *= value
+                }
+                _ => {}
+            }
+        }
+        for (handle, (volume, pitch)) in factors {
+            if self.modulated_voices.get(&handle) != Some(&(volume, pitch)) {
+                self.modulated_voices.insert(handle, (volume, pitch));
+                self.send(Command::Modulate {
+                    handle,
+                    volume,
+                    pitch,
+                });
+            }
+        }
+    }
+
+    /// Plays a sound on the music's next beat or bar (Phase 83e), at once with no music. The
+    /// device starts it to the sample ([`quantized`]); the record writes the request and its
+    /// frame.
+    pub fn play_quantized(
+        &mut self,
+        bus: Bus,
+        path: impl AsRef<Path>,
+        volume: f32,
+        quantize: Quantize,
+    ) -> SoundHandle {
+        let handle = self.next_handle();
+        self.play_quantized_with_handle(handle, bus, path, volume, quantize);
+        handle
+    }
+
+    /// [`Audio::play_quantized`] under a handle taken from [`Audio::next_handle`] earlier: what
+    /// a request made by gameplay applies at the end of the frame.
+    pub fn play_quantized_with_handle(
+        &mut self,
+        handle: SoundHandle,
+        bus: Bus,
+        path: impl AsRef<Path>,
+        volume: f32,
+        quantize: Quantize,
+    ) {
+        let path = path.as_ref().to_path_buf();
+        self.events.push(AudioEvent::Quantized {
+            handle,
+            bus,
+            path: path.clone(),
+            volume,
+            quantize,
+            frame: self.frame,
+        });
+        if self.recent_one_shots.len() == RECENT_ONE_SHOTS {
+            self.recent_one_shots.pop_front();
+        }
+        self.recent_one_shots
+            .push_back((path.clone(), bus, volume, self.frame));
+        self.send(Command::PlayQuantized {
+            bus,
+            path,
+            volume,
+            quantize,
+        });
+    }
+
     fn mix_now(&self, bus: Bus) -> BusMix {
         let state = self.bus(bus);
         let mut mix = BusMix {
@@ -1794,6 +2256,16 @@ impl Audio {
                 .and_then(|snapshot| snapshot.buses.get(bus.name()))
             {
                 mix::apply_snapshot(&mut mix, settings, blend.value());
+            }
+        }
+        if !self.modulation.is_empty() {
+            let (volume, low, high) = self.modulation.bus(bus);
+            mix.volume *= volume;
+            if let Some(low) = low {
+                mix.filter.low_pass = mix.filter.low_pass.min(low);
+            }
+            if let Some(high) = high {
+                mix.filter.high_pass = mix.filter.high_pass.max(high);
             }
         }
         mix
@@ -2147,6 +2619,8 @@ struct Mixer {
     /// Each bus's reverb and effect, by [`Bus::index`].
     reverbs: Vec<Option<ReverbControl>>,
     fx: Vec<Option<FxControl>>,
+    /// Each bus's convolution reverb (Phase 83c), by [`Bus::index`].
+    convolutions: Vec<Option<convolution::ConvolutionControl>>,
     levels: std::sync::Arc<Levels>,
 }
 
@@ -2157,7 +2631,7 @@ impl Mixer {
     /// The mixer, on a manager whose main track was built with `master`'s reverb and effect.
     fn new(
         manager: AudioManager,
-        master: (ReverbControl, FxControl),
+        master: (ReverbControl, FxControl, convolution::ConvolutionControl),
         levels: std::sync::Arc<Levels>,
     ) -> Result<Self, String> {
         let mut mixer = Self {
@@ -2165,10 +2639,12 @@ impl Mixer {
             tracks: (0..MAX_BUSES).map(|_| None).collect(),
             reverbs: (0..MAX_BUSES).map(|_| None).collect(),
             fx: (0..MAX_BUSES).map(|_| None).collect(),
+            convolutions: (0..MAX_BUSES).map(|_| None).collect(),
             levels,
         };
         mixer.reverbs[0] = Some(master.0);
         mixer.fx[0] = Some(master.1);
+        mixer.convolutions[0] = Some(master.2);
         for bus in [Bus::Ambience, Bus::Sfx, Bus::Music] {
             mixer.add_bus(bus, Bus::Master)?;
         }
@@ -2183,10 +2659,8 @@ impl Mixer {
         }
         let mut builder = TrackBuilder::new().sub_track_capacity(VOICE_TRACKS);
         let reverb = builder.add_effect(ReverbEffectBuilder);
-        let fx = builder.add_effect(FxBuilder {
-            bus: Some(bus.index()),
-            levels: self.levels.clone(),
-        });
+        let convolution = builder.add_effect(convolution::ConvolutionEffectBuilder);
+        let fx = builder.add_effect(FxBuilder::new(Some(bus.index()), self.levels.clone()));
         let track = match parent.index() as usize {
             0 => self.manager.add_sub_track(builder),
             at => match self.tracks.get_mut(at).and_then(Option::as_mut) {
@@ -2197,6 +2671,7 @@ impl Mixer {
         .map_err(|e| e.to_string())?;
         self.tracks[index] = Some(track);
         self.reverbs[index] = Some(reverb);
+        self.convolutions[index] = Some(convolution);
         self.fx[index] = Some(fx);
         Ok(())
     }
@@ -2256,14 +2731,25 @@ impl Mixer {
         bus: Bus,
         source: Source,
     ) -> Result<(Playing, Option<(TrackHandle, FxControl)>), String> {
+        self.play_on_own_track_as(bus, source, false)
+    }
+
+    /// [`Mixer::play_on_own_track`], binaural when `binaural` (Phase 83c).
+    fn play_on_own_track_as(
+        &mut self,
+        bus: Bus,
+        source: Source,
+        binaural: bool,
+    ) -> Result<(Playing, Option<(TrackHandle, FxControl)>), String> {
         let mut builder = TrackBuilder::new()
             .sub_track_capacity(0)
             .sound_capacity(4)
             .persist_until_sounds_finish(true);
-        let fx = builder.add_effect(FxBuilder {
-            bus: None,
-            levels: self.levels.clone(),
-        });
+        let mut fx_builder = FxBuilder::new(None, self.levels.clone());
+        if binaural {
+            fx_builder = fx_builder.binaural();
+        }
+        let fx = builder.add_effect(fx_builder);
         let track = match self.track(bus) {
             Some(parent) => parent.add_sub_track(builder),
             None => self.manager.add_sub_track(builder),
@@ -2410,6 +2896,12 @@ struct Voice {
     rear: f32,
     /// For a container's voice, what it takes to start it again after it was parked.
     replay: Option<Replay>,
+    /// Its own volume (a loop's; a positional sound's is in `spatial`), and what control
+    /// buses multiply its volume and pitch by (Phase 83e).
+    volume: f32,
+    modulation: (f32, f32),
+    /// The air's low-pass, in steps of a tenth of an octave, as last sent (Phase 83c).
+    air: f32,
 }
 
 /// What a parked voice needs to start again (Phase 40d).
@@ -2443,6 +2935,9 @@ impl Voice {
                 .low_pass
                 .min(occlusion.filter(state.occlusion).low_pass);
         }
+        if self.air < dsp::LOW_PASS_OFF {
+            filter.low_pass = filter.low_pass.min(self.air);
+        }
         if self.rear > 0.0 {
             let rear = FilterSettings::OFF
                 .lerp(FilterSettings::low_pass(spatial::REAR_LOW_PASS), self.rear);
@@ -2473,14 +2968,18 @@ struct VoiceSpatial {
     route: Option<Route>,
     /// How fast it moves (Phase 40c).
     velocity: Vec3,
+    /// What it comes from (Phase 83c).
+    shape: SourceShape,
 }
 
-/// What the device needs besides a voice to place it: occlusion's settings and the Doppler
-/// scale.
+/// What the device needs besides a voice to place it: occlusion's settings, the Doppler
+/// scale, the air and whether voices are binaural.
 #[derive(Debug, Clone, Copy)]
 struct Placing {
     occlusion: OcclusionSettings,
     doppler: f32,
+    air: AirAbsorption,
+    hrtf: bool,
 }
 
 impl VoiceSpatial {
@@ -2500,7 +2999,7 @@ impl VoiceSpatial {
 
     fn mix(&mut self, listener: &Listener, now: Instant, placing: &Placing) -> SpatialMix {
         let volume = self.volume(now);
-        spatial::mix_heard(
+        spatial::mix_shaped(
             listener,
             self.position,
             volume,
@@ -2511,6 +3010,8 @@ impl VoiceSpatial {
                 velocity: self.velocity,
                 doppler: placing.doppler,
             },
+            &self.shape,
+            &placing.air,
         )
     }
 }
@@ -2521,16 +3022,36 @@ fn apply_spatial(voice: &mut Voice, listener: &Listener, now: Instant, placing: 
         return;
     };
     let mix = state.mix(listener, now, placing);
-    voice
-        .sound
-        .set_volume(linear_to_decibels(mix.gain), tween(0.0));
-    voice.sound.set_panning(Panning(mix.pan), tween(0.0));
+    voice.sound.set_volume(
+        linear_to_decibels(mix.gain * voice.modulation.0),
+        tween(0.0),
+    );
+    // A binaural voice is mixed in the middle and placed by its track's convolution.
+    let binaural = voice.track.as_ref().is_some_and(|(_, fx)| fx.binaural());
+    if binaural {
+        voice.sound.set_panning(Panning(0.0), tween(0.0));
+        if let Some((_, fx)) = voice.track.as_mut() {
+            fx.set_direction(mix.direction);
+        }
+    } else {
+        voice.sound.set_panning(Panning(mix.pan), tween(0.0));
+    }
     if mix.pitch != voice.doppler {
         voice.doppler = mix.pitch;
         voice.sound.set_playback_rate(
-            PlaybackRate(f64::from(voice.rate * voice.doppler)),
+            PlaybackRate(f64::from(voice.rate * voice.doppler * voice.modulation.1)),
             tween(0.0),
         );
+    }
+    // In tenths of an octave, so a sound walked away from does not send a change a frame.
+    let air = if mix.air_low_pass >= dsp::LOW_PASS_OFF {
+        dsp::LOW_PASS_OFF
+    } else {
+        libm::exp2f((libm::log2f(mix.air_low_pass) * 10.0).round() / 10.0)
+    };
+    if air != voice.air {
+        voice.air = air;
+        voice.send_filter(&placing.occlusion, 0.05);
     }
     // In twentieths, so turning the head does not send the filter a change every frame.
     let rear = (mix.rear * 20.0).round() / 20.0;
@@ -2596,7 +3117,8 @@ fn start_parked(
     if replay.looping {
         data = data.looped();
     }
-    match mixer.play_on_own_track(replay.bus, data) {
+    let binaural = placing.hrtf && spatial.is_some();
+    match mixer.play_on_own_track_as(replay.bus, data, binaural) {
         Ok((sound, track)) => {
             let mut voice = Voice {
                 sound,
@@ -2608,9 +3130,15 @@ fn start_parked(
                 doppler,
                 rear: 0.0,
                 replay: Some(replay),
+                volume: replay.volume,
+                modulation: (1.0, 1.0),
+                air: dsp::LOW_PASS_OFF,
             };
             if filter != FilterSettings::OFF || voice.spatial.is_some_and(|s| s.occlusion > 0.0) {
                 voice.send_filter(&placing.occlusion, 0.0);
+            }
+            if voice.spatial.is_some() {
+                apply_spatial(&mut voice, listener, now, placing);
             }
             Some(voice)
         }
@@ -2627,24 +3155,37 @@ fn audio_thread(
     finished: Sender<SoundHandle>,
     budget: usize,
     music_clock: Arc<music::MusicClock>,
+    levels: Arc<Levels>,
 ) {
+    // Built without the audio devices (a dedicated server, Phase 88a): no output to open.
+    if !cfg!(feature = "devices") {
+        ackee_core::log::info!("built without audio devices; sounds are silent");
+        let _ = (commands, finished, budget, music_clock);
+        let _ = ready.send(false);
+        return;
+    }
     let mut settings = AudioManagerSettings::<DefaultBackend>::default();
     settings.capacities.sub_track_capacity = VOICE_TRACKS;
-    let levels = Levels::new();
     let master_reverb = settings.main_track_builder.add_effect(ReverbEffectBuilder);
-    let master_fx = settings.main_track_builder.add_effect(FxBuilder {
-        bus: Some(Bus::Master.index()),
-        levels: levels.clone(),
-    });
+    let master_convolution = settings
+        .main_track_builder
+        .add_effect(convolution::ConvolutionEffectBuilder);
+    let master_fx = settings
+        .main_track_builder
+        .add_effect(FxBuilder::new(Some(Bus::Master.index()), levels.clone()));
     let manager = match AudioManager::<DefaultBackend>::new(settings) {
         Ok(manager) => manager,
         Err(error) => {
-            ackee_core::log::warn!(%error, "no audio output device; sounds will be silent");
+            ackee_core::log::warn!(?error, "no audio output device; sounds will be silent");
             let _ = ready.send(false);
             return;
         }
     };
-    let mut mixer = match Mixer::new(manager, (master_reverb, master_fx), levels) {
+    let mut mixer = match Mixer::new(
+        manager,
+        (master_reverb, master_fx, master_convolution),
+        levels,
+    ) {
         Ok(mixer) => mixer,
         Err(error) => {
             ackee_core::log::warn!(%error, "cannot build the mixer buses; sounds will be silent");
@@ -2662,6 +3203,8 @@ fn audio_thread(
     let mut placing = Placing {
         occlusion: OcclusionSettings::default(),
         doppler: 1.0,
+        air: AirAbsorption::default(),
+        hrtf: false,
     };
     loop {
         // While a positional sound is fading, wake often enough to move its volume along.
@@ -2736,6 +3279,9 @@ fn audio_thread(
                                 doppler: 1.0,
                                 rear: 0.0,
                                 replay: None,
+                                volume,
+                                modulation: (1.0, 1.0),
+                                air: dsp::LOW_PASS_OFF,
                             },
                         );
                     }
@@ -2764,6 +3310,7 @@ fn audio_thread(
                     occlusion: 0.0,
                     route: None,
                     velocity: Vec3::ZERO,
+                    shape: SourceShape::Point,
                 };
                 let mix = state.mix(&listener, now, &placing);
                 let mut data = data
@@ -2773,7 +3320,7 @@ fn audio_thread(
                 if looping {
                     data = data.looped();
                 }
-                match mixer.play_on_own_track(bus, data) {
+                match mixer.play_on_own_track_as(bus, data, placing.hrtf) {
                     Ok((sound, track)) => {
                         voices.insert(
                             handle,
@@ -2787,8 +3334,14 @@ fn audio_thread(
                                 doppler: mix.pitch,
                                 rear: 0.0,
                                 replay: None,
+                                volume,
+                                modulation: (1.0, 1.0),
+                                air: dsp::LOW_PASS_OFF,
                             },
                         );
+                        if let Some(voice) = voices.get_mut(&handle) {
+                            apply_spatial(voice, &listener, now, &placing);
+                        }
                     }
                     Err(error) => {
                         ackee_core::log::warn!(%error, "cannot play positional sound");
@@ -2830,6 +3383,7 @@ fn audio_thread(
                     occlusion: 0.0,
                     route: None,
                     velocity: Vec3::ZERO,
+                    shape: SourceShape::Point,
                 });
                 let parked_voice = Parked {
                     replay,
@@ -2960,9 +3514,11 @@ fn audio_thread(
                         state.volume = volume;
                         apply_spatial(voice, &listener, now, &placing);
                     } else {
-                        voice
-                            .sound
-                            .set_volume(linear_to_decibels(volume), tween(seconds));
+                        voice.volume = volume;
+                        voice.sound.set_volume(
+                            linear_to_decibels(volume * voice.modulation.0),
+                            tween(seconds),
+                        );
                     }
                 }
             }
@@ -2970,7 +3526,7 @@ fn audio_thread(
                 if let Some(voice) = voices.get_mut(&handle) {
                     voice.rate = rate;
                     voice.sound.set_playback_rate(
-                        PlaybackRate(f64::from(rate * voice.doppler)),
+                        PlaybackRate(f64::from(rate * voice.doppler * voice.modulation.1)),
                         tween(0.0),
                     );
                 }
@@ -3060,6 +3616,78 @@ fn audio_thread(
                 }
             }
             Command::StreamOver(bytes) => stream_over = bytes,
+            Command::Shape { handle, shape } => {
+                if let Some(voice) = voices.get_mut(&handle)
+                    && let Some(state) = voice.spatial.as_mut()
+                {
+                    state.shape = shape;
+                    apply_spatial(voice, &listener, now, &placing);
+                } else if let Some(state) = parked.get_mut(&handle).and_then(|p| p.spatial.as_mut())
+                {
+                    state.shape = shape;
+                }
+            }
+            Command::Air(air) => {
+                placing.air = air;
+                for voice in voices.values_mut() {
+                    apply_spatial(voice, &listener, now, &placing);
+                }
+            }
+            Command::Hrtf(on) => placing.hrtf = on,
+            Command::Convolution {
+                bus,
+                convolver,
+                mix,
+            } => {
+                if let Some(Some(control)) = mixer.convolutions.get_mut(bus.index() as usize) {
+                    control.set(convolver, mix);
+                }
+            }
+            Command::PlayQuantized {
+                bus,
+                path,
+                volume,
+                quantize,
+            } => {
+                let Some(data) = source(&mut cache, &pinned, &path, stream_over) else {
+                    continue;
+                };
+                let data = data.volume(linear_to_decibels(volume));
+                let sound = match data {
+                    Source::Static(d) => kira::sound::SoundData::into_sound(d).ok().map(|(s, _)| s),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Source::Streaming(d) => {
+                        kira::sound::SoundData::into_sound(d).ok().map(|(s, _)| s)
+                    }
+                };
+                if let Some(sound) = sound {
+                    let held = quantized::QuantizedSound::new(sound, music_clock.clone(), quantize);
+                    if let Err(error) = mixer.play_data(bus, CustomSoundData(Box::new(held))) {
+                        ackee_core::log::warn!(%error, "cannot play a sound on the beat");
+                    }
+                }
+            }
+            Command::Modulate {
+                handle,
+                volume,
+                pitch,
+            } => {
+                if let Some(voice) = voices.get_mut(&handle) {
+                    voice.modulation = (volume, pitch);
+                    if voice.spatial.is_some() {
+                        apply_spatial(voice, &listener, now, &placing);
+                    } else {
+                        voice.sound.set_volume(
+                            linear_to_decibels(voice.volume * volume),
+                            tween(1.0 / 60.0),
+                        );
+                    }
+                    voice.sound.set_playback_rate(
+                        PlaybackRate(f64::from(voice.rate * voice.doppler * pitch)),
+                        tween(1.0 / 60.0),
+                    );
+                }
+            }
             Command::BusReverb {
                 bus,
                 reverb,
@@ -3079,6 +3707,10 @@ fn audio_thread(
         });
     }
 }
+
+/// The player setting binaural sound (headphones) is kept under (Phase 83c): 1 on, 0 off. It
+/// wins over a project's `hrtf`.
+pub const HRTF_SETTING: &str = "audio.hrtf";
 
 /// The player setting a bus's volume is kept under (Phase 39b): `audio.music_volume` and so
 /// on, beside the game's other player settings.
@@ -3142,20 +3774,70 @@ fn source(
 }
 
 /// A file from the virtual file system as symphonia reads one: in pieces, seeking as it needs.
+/// A primed stream's first bytes come from memory ([`prime_stream`], Phase 83b), the rest from
+/// the file.
 #[cfg(not(target_arch = "wasm32"))]
-struct VfsMedia(ackee_vfs::Reader);
+struct VfsMedia {
+    reader: ackee_vfs::Reader,
+    prefix: Option<Arc<Vec<u8>>>,
+    /// Where symphonia is, and where the reader is (it is moved only when read past the
+    /// prefix).
+    position: u64,
+    reader_at: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl VfsMedia {
+    fn new(reader: ackee_vfs::Reader, prefix: Option<Arc<Vec<u8>>>) -> Self {
+        Self {
+            reader,
+            prefix,
+            position: 0,
+            reader_at: 0,
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl std::io::Read for VfsMedia {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        std::io::Read::read(&mut self.0, buf)
+        if let Some(prefix) = &self.prefix
+            && (self.position as usize) < prefix.len()
+        {
+            let from = &prefix[self.position as usize..];
+            let n = from.len().min(buf.len());
+            buf[..n].copy_from_slice(&from[..n]);
+            self.position += n as u64;
+            return Ok(n);
+        }
+        if self.reader_at != self.position {
+            self.reader_at =
+                std::io::Seek::seek(&mut self.reader, std::io::SeekFrom::Start(self.position))?;
+        }
+        let n = std::io::Read::read(&mut self.reader, buf)?;
+        self.position += n as u64;
+        self.reader_at = self.position;
+        Ok(n)
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl std::io::Seek for VfsMedia {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        std::io::Seek::seek(&mut self.0, pos)
+        let len = self.reader.len() as i128;
+        let target = match pos {
+            std::io::SeekFrom::Start(at) => i128::from(at),
+            std::io::SeekFrom::End(delta) => len + i128::from(delta),
+            std::io::SeekFrom::Current(delta) => i128::from(self.position) + i128::from(delta),
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a seek before the start",
+            ));
+        }
+        self.position = target as u64;
+        Ok(self.position)
     }
 }
 
@@ -3166,7 +3848,7 @@ impl symphonia_core::io::MediaSource for VfsMedia {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        Some(self.0.len())
+        Some(self.reader.len())
     }
 }
 
@@ -3174,11 +3856,67 @@ impl symphonia_core::io::MediaSource for VfsMedia {
 /// buffer ahead of where it plays, and the file is read a piece at a time as it does, so a
 /// track of any length holds a fixed amount of memory. (A pack entry stored compressed can
 /// only be read whole; the cook stores sounds marked to stream as they are, see
-/// [`stream_marker`].)
+/// [`stream_marker`].) A primed stream reads its first bytes from memory.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_streaming(path: &Path) -> Result<StreamingSoundData<FromFileError>, String> {
     let reader = ackee_vfs::open(path).map_err(|e| e.to_string())?;
-    StreamingSoundData::from_media_source(VfsMedia(reader)).map_err(|e| e.to_string())
+    let prefix = primed().lock().ok().and_then(|p| p.get(path).cloned());
+    StreamingSoundData::from_media_source(VfsMedia::new(reader, prefix)).map_err(|e| e.to_string())
+}
+
+/// The streams primed so far, by path.
+#[cfg(not(target_arch = "wasm32"))]
+fn primed() -> &'static std::sync::Mutex<HashMap<PathBuf, Arc<Vec<u8>>>> {
+    static PRIMED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>> =
+        std::sync::OnceLock::new();
+    PRIMED.get_or_init(Default::default)
+}
+
+/// Bytes a stream with no priming of its own is primed with: a few pages of any Ogg.
+pub const DEFAULT_PRIME_BYTES: usize = 64 * 1024;
+
+/// Reads a stream's first bytes ahead, so it starts without waiting on the disk (Phase 83b):
+/// as many as its cook wrote down (`ACKEE_PRIME_BYTES`, the headers and half a second of
+/// audio), or [`DEFAULT_PRIME_BYTES`] for a file the cook did not encode. Called where a
+/// sound that will stream is first known (a music track loaded); the bytes are kept until
+/// [`unprime_stream`]. Returns how many are held.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prime_stream(path: &Path) -> Result<usize, String> {
+    if let Some(held) = primed()
+        .lock()
+        .ok()
+        .and_then(|p| p.get(path).map(|b| b.len()))
+    {
+        return Ok(held);
+    }
+    let mut reader = ackee_vfs::open(path).map_err(|e| e.to_string())?;
+    let len = reader.len() as usize;
+    let mut head = vec![0u8; DEFAULT_PRIME_BYTES.min(len)];
+    std::io::Read::read_exact(&mut reader, &mut head).map_err(|e| e.to_string())?;
+    let wanted = encode::vorbis_comment(&head, "ACKEE_PRIME_BYTES")
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_PRIME_BYTES)
+        .min(len);
+    if wanted > head.len() {
+        let mut rest = vec![0u8; wanted - head.len()];
+        std::io::Read::read_exact(&mut reader, &mut rest).map_err(|e| e.to_string())?;
+        head.extend(rest);
+    } else {
+        head.truncate(wanted);
+    }
+    let held = head.len();
+    if let Ok(mut map) = primed().lock() {
+        map.insert(path.to_owned(), Arc::new(head));
+    }
+    Ok(held)
+}
+
+/// Lets a primed stream's bytes go.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn unprime_stream(path: &Path) {
+    if let Ok(mut map) = primed().lock() {
+        map.remove(path);
+    }
 }
 
 /// The decoded clip for `path`, or `None` after logging why not.

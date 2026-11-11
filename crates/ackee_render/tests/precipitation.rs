@@ -522,6 +522,80 @@ fn snow_falls_slower_than_rain() {
     );
 }
 
+/// Phase 53c: sleet, hail, dust and ash each draw a picture of their own, on both tiers, and
+/// each is the same picture twice for the same tick.
+#[test]
+fn every_kind_draws_its_own_field() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let world = boxed_scene(&mut renderer, Vec3::ZERO);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let mut pictures: Vec<(PrecipitationKind, Vec<u8>)> = Vec::new();
+        for kind in PrecipitationKind::ALL {
+            let frame = PrecipitationFrame {
+                kind,
+                intensity: 1.0,
+                wind: Vec3::new(6.0, 0.0, 2.0),
+                ..rain(240)
+            };
+            renderer.set_precipitation(Some(frame));
+            renderer.render_world(&world).unwrap();
+            let first = renderer.read_pixels().unwrap();
+            renderer.render_world(&world).unwrap();
+            let again = renderer.read_pixels().unwrap();
+            assert_eq!(
+                first.rgba8, again.rgba8,
+                "{kind:?} draws the same tick the same way on {tier:?}"
+            );
+            save(&first, &format!("precipitation_{kind:?}_{tier:?}.png"));
+            for (other, picture) in &pictures {
+                assert_ne!(
+                    &first.rgba8, picture,
+                    "{kind:?} and {other:?} draw alike on {tier:?}"
+                );
+            }
+            pictures.push((kind, first.rgba8));
+        }
+    }
+    renderer.set_precipitation(None);
+}
+
+/// Phase 53c, the Full tier: hailstones over the floor bounce, so the drop buffer holds stones
+/// alive within the bounce's height above the floor, which no raindrop ever is once it lands.
+#[test]
+fn hail_bounces_off_the_floor() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.info().tier != Tier::Full {
+        eprintln!("skipping: the drop buffer is a Full-tier thing");
+        return;
+    }
+    let world = boxed_scene(&mut renderer, Vec3::ZERO);
+    let rising = |renderer: &mut Renderer, kind| {
+        let frame = PrecipitationFrame {
+            kind,
+            intensity: 1.0,
+            ..rain(600)
+        };
+        renderer.set_precipitation(Some(frame));
+        renderer.render_world(&world).unwrap();
+        renderer.render_world(&world).unwrap();
+        renderer
+            .precipitation_drops()
+            .iter()
+            .filter(|d| d.position_radius[3] > 0.0 && d.velocity_fall[1] > 0.0)
+            .count()
+    };
+    let stones = rising(&mut renderer, PrecipitationKind::Hail);
+    let drops = rising(&mut renderer, PrecipitationKind::Rain);
+    assert_eq!(drops, 0, "nothing rises in the rain");
+    assert!(stones > 0, "hailstones rise off the floor they struck");
+    renderer.set_precipitation(None);
+}
+
 /// The `RainOcclusion` debug view shows the map, and is blank without precipitation.
 #[test]
 fn the_debug_view_shows_the_occlusion_map() {

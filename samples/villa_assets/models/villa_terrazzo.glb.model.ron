@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_terrazzo.glb",
+        source_hash: "2d7adfa5b7d3d9e9",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

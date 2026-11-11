@@ -7,6 +7,10 @@
 //! a download each run on a worker thread, and only the import — which changes the scene's
 //! history — runs on the editor's. Poly Haven's terms ask that the interface say where the
 //! content comes from, so each source is named on its own toggle and on every tile.
+//!
+//! The **Starter pack** (Phase 91d) is the engine's own CC0 pack, `samples/starter_assets`: it
+//! needs no network, and an item comes in with everything it names
+//! (`ackee_editor_core::starter_pack`), placed in front of the camera when it is a prop.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -105,6 +109,12 @@ pub struct LibraryPanel {
     pub last: Option<LibraryImport>,
     /// An HDRI opened in the 360° preview.
     pub sky_preview: Option<SkyPreview>,
+    /// Showing the engine's starter pack rather than the online sources (Phase 91d).
+    pub starter: bool,
+    /// The starter pack, read the first time it is shown.
+    pub starter_pack: Option<Result<ackee_editor_core::starter_pack::StarterPack, String>>,
+    pub starter_kind: Option<ackee_editor_core::starter_pack::PackKind>,
+    pub starter_search: String,
 }
 
 impl Default for LibraryPanel {
@@ -129,6 +139,10 @@ impl Default for LibraryPanel {
             set_sky: false,
             last: None,
             sky_preview: None,
+            starter: false,
+            starter_pack: None,
+            starter_kind: None,
+            starter_search: String::new(),
         }
     }
 }
@@ -328,6 +342,26 @@ impl LibraryPanel {
 
 /// The Library tab.
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    ui.horizontal(|ui| {
+        widgets::segmented(
+            ui,
+            &mut state.library.starter,
+            &[(true, "Starter pack"), (false, "Online")],
+        );
+        crate::help::help_button(
+            ui,
+            "The starter pack and the online libraries",
+            crate::help::BookLink {
+                page: "editor.md",
+                anchor: "the-asset-library",
+            },
+        );
+    });
+    ui.add_space(4.0);
+    if state.library.starter {
+        starter(ui, editor, state);
+        return;
+    }
     if !state.prefs.online_library {
         offline(ui, editor, state);
         return;
@@ -591,6 +625,114 @@ fn grid(ui: &mut egui::Ui, panel: &mut LibraryPanel) {
     if let Some(index) = clicked {
         panel.selected = Some(index);
         panel.resolution = None;
+    }
+}
+
+/// The engine's starter pack: its items by kind, each brought into the project with what it
+/// names, and placed when it is a prop.
+fn starter(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    use ackee_editor_core::starter_pack::{PackKind, StarterPack};
+
+    let panel = &mut state.library;
+    let pack = panel
+        .starter_pack
+        .get_or_insert_with(|| StarterPack::of_engine(&crate::help::engine_root()));
+    let pack = match pack {
+        Ok(pack) => pack.clone(),
+        Err(error) => {
+            widgets::empty_state(ui, Icon::Warning, "The starter pack is not here", error);
+            return;
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        if widgets::chip(ui, panel.starter_kind.is_none(), "All").clicked() {
+            panel.starter_kind = None;
+        }
+        for kind in PackKind::ALL {
+            if pack.items.iter().any(|item| item.kind == kind)
+                && widgets::chip(ui, panel.starter_kind == Some(kind), kind.label()).clicked()
+            {
+                panel.starter_kind = Some(kind);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let width = ui.available_width();
+    widgets::filter_field(
+        ui,
+        &mut panel.starter_search,
+        "Search the starter pack",
+        width,
+    );
+    ui.label(
+        RichText::new(format!(
+            "{}, made for Ackee, all {}",
+            pack.name, pack.licence
+        ))
+        .size(11.5)
+        .color(theme::TEXT_TERTIARY),
+    );
+    ui.add_space(2.0);
+    let items: Vec<_> = pack
+        .search(panel.starter_kind, &panel.starter_search)
+        .into_iter()
+        .cloned()
+        .collect();
+    let mut chosen = None;
+    egui::ScrollArea::vertical()
+        .id_salt("library_starter")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for item in &items {
+                ui.horizontal(|ui| {
+                    let icon = match item.kind {
+                        PackKind::Prefab | PackKind::Model => Icon::Cube,
+                        PackKind::Material | PackKind::Texture => Icon::Image,
+                        PackKind::Effect => Icon::Particles,
+                        PackKind::Sound => Icon::Sound,
+                    };
+                    widgets::icon(ui, icon, theme::ACCENT);
+                    ui.label(RichText::new(&item.title).size(12.5).color(theme::TEXT))
+                        .on_hover_text(&item.description);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if item.kind.placeable() {
+                            "Place"
+                        } else {
+                            "Add"
+                        };
+                        if widgets::button(ui, Some(Icon::Plus), label, ButtonKind::Quiet)
+                            .on_hover_text(format!(
+                                "Copies {} and what it names into the project's assets{}",
+                                item.path,
+                                if item.kind.placeable() {
+                                    ", and places it in front of the camera"
+                                } else {
+                                    ""
+                                }
+                            ))
+                            .clicked()
+                        {
+                            chosen = Some(item.clone());
+                        }
+                    });
+                });
+            }
+        });
+    let Some(item) = chosen else {
+        return;
+    };
+    let brought = pack.bring_in(&item, editor.asset_root());
+    match brought {
+        Ok(brought) => {
+            let summary = brought.summary(&item.title);
+            if item.kind.placeable() {
+                let point = editor.placement_point();
+                let placed = editor.instantiate(&brought.path, point);
+                state.report(placed);
+            }
+            state.notify(summary);
+        }
+        Err(error) => state.error(error),
     }
 }
 

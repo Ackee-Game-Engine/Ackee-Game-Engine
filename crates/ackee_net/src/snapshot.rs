@@ -20,7 +20,10 @@
 //! Spawns and despawns of entities that were not in the level travel on the reliable
 //! ordered channel ([`Spawn`], [`Despawn`]), stamped with their tick.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 
 use ackee_core::math::Vec3;
 use ackee_ecs::World;
@@ -28,7 +31,7 @@ use ackee_reflect::PropertyValue;
 use ackee_reflect::binary::{BitReader, BitWriter, DecodeError};
 
 use crate::ids::NetId;
-use crate::registry::ReplicationRegistry;
+use crate::registry::{FieldCondition, ReplicationRegistry};
 use crate::replicated::{Owner, Relevancy, Replicated};
 use crate::transport::PeerId;
 use crate::wire;
@@ -49,6 +52,57 @@ pub const HYSTERESIS: f32 = 8.0;
 /// by component index.
 pub type EntityValues = Vec<(usize, Vec<PropertyValue>)>;
 
+/// The world origin a far session's positions are relative to (Phase 55c): how many times
+/// the server's world has moved, where its origin is in absolute metres, and the first tick
+/// simulated there. A snapshot of a session whose origin has moved carries it
+/// ([`wire::SNAPSHOT_FAR`]); one whose origin never moved carries none and is written as it
+/// always was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OriginStamp {
+    pub epoch: u64,
+    pub offset: [f64; 3],
+    pub since: u64,
+}
+
+impl OriginStamp {
+    /// The session's origin before it ever moved.
+    pub const START: Self = Self {
+        epoch: 0,
+        offset: [0.0; 3],
+        since: 0,
+    };
+
+    fn write(&self, writer: &mut BitWriter) {
+        writer.write_varint(self.epoch);
+        for axis in self.offset {
+            writer.write_f64(axis);
+        }
+        writer.write_varint(self.since);
+    }
+
+    fn read(reader: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let epoch = reader.read_varint()?;
+        let mut offset = [0.0; 3];
+        for axis in &mut offset {
+            *axis = reader.read_f64()?;
+            if !axis.is_finite() {
+                return Err(DecodeError::Invalid("an origin is not a number"));
+            }
+        }
+        let since = reader.read_varint()?;
+        Ok(Self {
+            epoch,
+            offset,
+            since,
+        })
+    }
+
+    /// The move from `from` to here, as the world sees it: what `shift_world` takes.
+    pub fn delta_from(&self, from: &OriginStamp) -> [f32; 3] {
+        std::array::from_fn(|i| (self.offset[i] - from.offset[i]) as f32)
+    }
+}
+
 /// Per component: its index and one flag per field that differs from the baseline.
 type DirtyFields = Vec<(usize, Vec<bool>)>;
 
@@ -60,6 +114,27 @@ pub struct ReplicatedEntity {
     pub position: Vec3,
     pub replicated: Replicated,
     pub values: EntityValues,
+    /// The replication groups it is in, as a mask (Phase 88c, [`crate::NetGroups`]): 0 is
+    /// none, and it goes to every client its relevancy picks; otherwise only to clients that
+    /// see one of its groups, and to its owner.
+    pub groups: u64,
+    /// While it is dormant (Phase 88c, [`crate::Dormant`]), the epoch of the values it froze
+    /// at: once a client holds those, its snapshots skip it without comparing.
+    pub dormant: Option<u32>,
+}
+
+impl ReplicatedEntity {
+    /// An entity in no group and awake.
+    pub fn new(id: NetId, position: Vec3, replicated: Replicated, values: EntityValues) -> Self {
+        Self {
+            id,
+            position,
+            replicated,
+            values,
+            groups: 0,
+            dormant: None,
+        }
+    }
 }
 
 /// Buckets entities by 32 m cells so distance relevancy looks at a few cells, not at
@@ -106,45 +181,229 @@ impl SpatialGrid {
 }
 
 /// The state a client knows after applying one snapshot: every entity it holds and the
-/// values it has for them.
+/// values it has for them. Values are shared between records (and, on a server, between
+/// clients) where they are the same (Phase 88c).
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotRecord {
     pub tick: u64,
     /// In the order the entities were listed, which the next delta relies on.
-    pub entities: Vec<(NetId, EntityValues)>,
+    entities: Vec<(NetId, Arc<EntityValues>)>,
+    /// Each id with its first place in `entities`, sorted by id.
+    index: Vec<(NetId, u32)>,
 }
 
 impl SnapshotRecord {
+    fn new(tick: u64) -> Self {
+        Self {
+            tick,
+            ..Self::default()
+        }
+    }
+
+    fn push(&mut self, id: NetId, values: Arc<EntityValues>) {
+        self.entities.push((id, values));
+    }
+
+    /// Indexes the entities once the record is complete.
+    fn seal(&mut self) {
+        self.index = self
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (*id, i as u32))
+            .collect();
+        // Stable: of an id listed twice (only a malformed message does that), the first.
+        self.index.sort_by_key(|(id, _)| *id);
+    }
+
+    /// Every entity and its values, in the order they were listed.
+    pub fn entities(&self) -> impl Iterator<Item = (NetId, &EntityValues)> + '_ {
+        self.entities.iter().map(|(id, values)| (*id, &**values))
+    }
+
     fn index_of(&self, id: NetId) -> Option<usize> {
-        self.entities.iter().position(|(e, _)| *e == id)
+        let at = self.index.partition_point(|(e, _)| *e < id);
+        self.index
+            .get(at)
+            .filter(|(e, _)| *e == id)
+            .map(|(_, i)| *i as usize)
+    }
+
+    fn values_of(&self, id: NetId) -> Option<&Arc<EntityValues>> {
+        self.index_of(id).map(|i| &self.entities[i].1)
+    }
+
+    fn shift_positions(&mut self, registry: &ReplicationRegistry, delta: [f32; 3]) {
+        for (_, values) in &mut self.entities {
+            registry.shift_positions(Arc::make_mut(values).as_mut_slice(), delta);
+        }
     }
 }
 
+/// Hashes network ids by multiplication: the snapshot pass looks ids up a few times per
+/// entity per client, and nothing it sends depends on a map's order.
+#[derive(Debug, Default, Clone, Copy)]
+struct IdHasher(u64);
+
+const ID_HASH_MULTIPLIER: u64 = 0x517c_c1b7_2722_0a95;
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(ID_HASH_MULTIPLIER);
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n)).wrapping_mul(ID_HASH_MULTIPLIER);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(ID_HASH_MULTIPLIER);
+    }
+}
+
+type IdMap<V> = HashMap<NetId, V, BuildHasherDefault<IdHasher>>;
+
 /// Per-client sending state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ClientSnapshots {
-    ring: VecDeque<SnapshotRecord>,
+    ring: VecDeque<Arc<SnapshotRecord>>,
     acked: Option<u64>,
-    accumulators: HashMap<NetId, f32>,
-    /// Entities that were relevant last time (for hysteresis).
-    relevant: HashSet<NetId>,
+    accumulators: IdMap<f32>,
+    /// Entities that were relevant last time (for hysteresis), sorted.
+    relevant: Vec<NetId>,
+    /// The replication groups this client sees (Phase 88c): an entity in groups is relevant
+    /// only to clients sharing one of them, and to its owner.
+    groups: u64,
+    /// A spectator or a recorder (Phase 88d): every entity is relevant, whatever its
+    /// relevancy, groups or the connection filter say.
+    sees_everything: bool,
+    /// This connection's byte budget for a snapshot, when budgets adapt (Phase 88c).
+    budget: usize,
+    /// The share of packets this connection loses, as its transport measures it.
+    loss: f32,
+    /// Dormant entities whose frozen values every record since the tick named holds: their
+    /// diff is skipped (Phase 88c). Keyed by entity, with the dormancy epoch and owner it held
+    /// for.
+    settled: IdMap<Settled>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Settled {
+    epoch: u32,
+    owner: Owner,
+    since: u64,
+}
+
+impl Default for ClientSnapshots {
+    fn default() -> Self {
+        Self {
+            ring: VecDeque::new(),
+            acked: None,
+            accumulators: IdMap::default(),
+            relevant: Vec::new(),
+            groups: 0,
+            sees_everything: false,
+            budget: SNAPSHOT_BUDGET_BYTES,
+            loss: 0.0,
+            settled: IdMap::default(),
+        }
+    }
 }
 
 impl ClientSnapshots {
-    fn baseline(&self, tick: u64) -> Option<&SnapshotRecord> {
+    fn baseline(&self, tick: u64) -> Option<Arc<SnapshotRecord>> {
         let acked = self.acked?;
         if tick.saturating_sub(acked) > MAX_BASELINE_AGE * 4 {
             return None;
         }
-        self.ring.iter().find(|r| r.tick == acked)
+        self.ring.iter().find(|r| r.tick == acked).cloned()
+    }
+
+    fn is_relevant(&self, id: NetId) -> bool {
+        self.relevant.binary_search(&id).is_ok()
+    }
+
+    /// Snapshots sent since the one last acknowledged; none before the first acknowledgement.
+    fn unacked(&self) -> usize {
+        match self.acked {
+            Some(acked) => self.ring.iter().filter(|r| r.tick > acked).count(),
+            None => 0,
+        }
+    }
+
+    /// Adapts the budget after a snapshot (Phase 88c): additive increase while entities wait
+    /// for room and the link keeps up, multiplicative decrease when acknowledgements fall
+    /// behind or packets are lost.
+    fn adapt_budget(&mut self, deferred: usize) {
+        if self.unacked() > LAGGING_SNAPSHOTS || self.loss > LOSSY_LINK {
+            self.budget = (self.budget * 3 / 4).max(MIN_BUDGET_BYTES);
+        } else if deferred > 0 {
+            self.budget = (self.budget + BUDGET_STEP_BYTES).min(MAX_BUDGET_BYTES);
+        }
+    }
+}
+
+/// The least an adaptive budget falls to (Phase 88c).
+pub const MIN_BUDGET_BYTES: usize = 300;
+/// The most an adaptive budget grows to: about four of the transport's packets.
+pub const MAX_BUDGET_BYTES: usize = 4 * crate::PACKET_PAYLOAD_BYTES;
+/// What an adaptive budget grows by after a snapshot that left entities waiting.
+pub const BUDGET_STEP_BYTES: usize = 128;
+/// Unacknowledged snapshots past which a connection is taken to be falling behind.
+pub const LAGGING_SNAPSHOTS: usize = 6;
+/// Packet loss past which a connection's budget shrinks.
+pub const LOSSY_LINK: f32 = 0.05;
+
+/// Decides, for each client, whether an entity may be sent to it at all (Phase 88c), after
+/// its relevancy and groups; an entity's owner and a client that sees everything are never
+/// asked.
+pub type ConnectionFilter = std::sync::Arc<dyn Fn(PeerId, &ReplicatedEntity) -> bool + Send + Sync>;
+
+/// How the snapshot pass scales (Phase 88c).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScaleSettings {
+    /// Each connection's budget adapts to how it keeps up (`net.adaptive_budget`); off, every
+    /// snapshot has [`SNAPSHOT_BUDGET_BYTES`].
+    pub adaptive_budget: bool,
+    /// From this many clients the per-client pass runs on the worker pool
+    /// (`net.parallel_snapshots_from`); 0 never does. Each client's snapshot is the same
+    /// either way.
+    pub parallel_from: usize,
+}
+
+impl Default for ScaleSettings {
+    fn default() -> Self {
+        Self {
+            adaptive_budget: false,
+            parallel_from: 8,
+        }
     }
 }
 
 /// Builds each client's snapshots on the server.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Snapshotter {
     clients: HashMap<PeerId, ClientSnapshots>,
     grid: SpatialGrid,
+    filter: Option<ConnectionFilter>,
+    settings: ScaleSettings,
+    /// Each entity's values as [`build_all`](Self::build_all) last shared them: an entity
+    /// whose values have not changed keeps the same shared values, so a client that holds
+    /// them is seen to without comparing.
+    last_values: IdMap<Arc<EntityValues>>,
+}
+
+impl std::fmt::Debug for Snapshotter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshotter")
+            .field("clients", &self.clients.len())
+            .field("filter", &self.filter.is_some())
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A snapshot the server built: the message, and what it holds.
@@ -157,6 +416,26 @@ pub struct BuiltSnapshot {
     pub new: usize,
     /// Relevant entities whose changes did not fit the budget.
     pub deferred: usize,
+    /// The budget it was built to.
+    pub budget: usize,
+}
+
+/// What every client's snapshot of one tick is built from.
+struct Shared<'a> {
+    tick: u64,
+    entities: &'a [ReplicatedEntity],
+    registry: &'a ReplicationRegistry,
+    world: &'a World,
+    origin: Option<OriginStamp>,
+    grid: &'a SpatialGrid,
+    filter: Option<&'a ConnectionFilter>,
+    settings: ScaleSettings,
+    /// The farthest any distance-relevant entity reaches, hysteresis included.
+    far_reach: f32,
+    /// Each entity's values, shared by every record that holds them as they are.
+    values: Vec<Arc<EntityValues>>,
+    /// Whether any replicated field has a condition (most games have none).
+    conditions: bool,
 }
 
 impl Snapshotter {
@@ -186,6 +465,15 @@ impl Snapshotter {
         }
     }
 
+    /// Forgets what `peer` acknowledged, so its next snapshot is whole (Phase 88d: a
+    /// recording's keyframe).
+    pub fn forget_ack(&mut self, peer: PeerId) {
+        if let Some(client) = self.clients.get_mut(&peer) {
+            client.acked = None;
+            client.settled.clear();
+        }
+    }
+
     /// The last tick `peer` acknowledged.
     pub fn acked(&self, peer: PeerId) -> Option<u64> {
         self.clients.get(&peer)?.acked
@@ -195,7 +483,54 @@ impl Snapshotter {
     pub fn is_relevant(&self, peer: PeerId, id: NetId) -> bool {
         self.clients
             .get(&peer)
-            .is_some_and(|client| client.relevant.contains(&id))
+            .is_some_and(|client| client.is_relevant(id))
+    }
+
+    /// The replication groups `peer` sees (Phase 88c), as a mask: an entity whose
+    /// [`ReplicatedEntity::groups`] share none of them is not sent to it unless it owns it.
+    pub fn set_groups(&mut self, peer: PeerId, groups: u64) {
+        self.clients.entry(peer).or_default().groups = groups;
+    }
+
+    /// The groups `peer` sees.
+    pub fn groups(&self, peer: PeerId) -> u64 {
+        self.clients.get(&peer).map_or(0, |client| client.groups)
+    }
+
+    /// Makes `peer` a spectator (Phase 88d): every entity is relevant to it.
+    pub fn set_sees_everything(&mut self, peer: PeerId, on: bool) {
+        self.clients.entry(peer).or_default().sees_everything = on;
+    }
+
+    /// The connection filter (Phase 88c), or none.
+    pub fn set_filter(&mut self, filter: Option<ConnectionFilter>) {
+        self.filter = filter;
+    }
+
+    pub fn settings(&self) -> ScaleSettings {
+        self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: ScaleSettings) {
+        self.settings = settings;
+    }
+
+    /// `peer`'s current byte budget for a snapshot.
+    pub fn budget(&self, peer: PeerId) -> usize {
+        match self.settings.adaptive_budget {
+            true => self
+                .clients
+                .get(&peer)
+                .map_or(SNAPSHOT_BUDGET_BYTES, |client| client.budget),
+            false => SNAPSHOT_BUDGET_BYTES,
+        }
+    }
+
+    /// Tells the budget how lossy `peer`'s link is (0 to 1), as its transport measures it.
+    pub fn set_link_loss(&mut self, peer: PeerId, loss: f32) {
+        if let Some(client) = self.clients.get_mut(&peer) {
+            client.loss = if loss.is_finite() { loss } else { 0.0 };
+        }
     }
 
     /// Call once per snapshot before [`build`](Self::build) for each client.
@@ -203,18 +538,16 @@ impl Snapshotter {
         self.grid.rebuild(entities);
     }
 
-    /// Which of `entities` `peer` should get: everything `Always`, its own `OwnerOnly`
-    /// entities, and `Distance` ones within reach of `view` (with hysteresis).
-    fn relevant(
-        &mut self,
-        peer: PeerId,
-        view: Option<Vec3>,
-        entities: &[ReplicatedEntity],
-    ) -> Vec<usize> {
-        let client = self.clients.entry(peer).or_default();
-        let mut result = Vec::new();
-        let mut now_relevant = HashSet::new();
-        let mut near = Vec::new();
+    #[allow(clippy::too_many_arguments)]
+    fn shared<'a>(
+        &'a self,
+        tick: u64,
+        entities: &'a [ReplicatedEntity],
+        registry: &'a ReplicationRegistry,
+        world: &'a World,
+        origin: Option<OriginStamp>,
+        values: Vec<Arc<EntityValues>>,
+    ) -> Shared<'a> {
         let far_reach = entities
             .iter()
             .filter_map(|e| match e.replicated.relevancy {
@@ -222,39 +555,19 @@ impl Snapshotter {
                 _ => None,
             })
             .fold(0.0f32, f32::max);
-        if let Some(view) = view
-            && far_reach > 0.0
-        {
-            near = self.grid.near(view, far_reach);
-            near.sort_unstable();
+        Shared {
+            tick,
+            entities,
+            registry,
+            world,
+            origin,
+            grid: &self.grid,
+            filter: self.filter.as_ref(),
+            settings: self.settings,
+            far_reach,
+            values,
+            conditions: registry.any_conditions(),
         }
-        for (index, entity) in entities.iter().enumerate() {
-            let owned = entity.replicated.owner == Owner::Client(peer);
-            let include = match entity.replicated.relevancy {
-                Relevancy::Always => true,
-                Relevancy::OwnerOnly => owned,
-                Relevancy::Distance(radius) => {
-                    owned
-                        || match view {
-                            Some(view) if near.binary_search(&index).is_ok() => {
-                                let limit = if client.relevant.contains(&entity.id) {
-                                    radius + HYSTERESIS
-                                } else {
-                                    radius
-                                };
-                                view.distance(entity.position) <= limit
-                            }
-                            _ => false,
-                        }
-                }
-            };
-            if include {
-                result.push(index);
-                now_relevant.insert(entity.id);
-            }
-        }
-        client.relevant = now_relevant;
-        result
     }
 
     /// Builds the snapshot of `tick` for `peer`: `entities` are every replicated entity with
@@ -268,137 +581,416 @@ impl Snapshotter {
         registry: &ReplicationRegistry,
         world: &World,
     ) -> BuiltSnapshot {
-        let relevant = self.relevant(peer, view, entities);
-        let client = self.clients.entry(peer).or_default();
-        let baseline = client.baseline(tick).cloned();
+        self.build_with_origin(peer, tick, view, entities, registry, world, None)
+    }
 
-        // Sort relevant entities into: in the baseline (unchanged, changed or gone) and new.
-        let mut changed: Vec<(usize, DirtyFields)> = Vec::new();
-        let mut new: Vec<usize> = Vec::new();
-        let mut in_baseline: HashMap<NetId, usize> = HashMap::new();
-        for &index in &relevant {
-            let entity = &entities[index];
-            match baseline.as_ref().and_then(|b| b.index_of(entity.id)) {
-                Some(position) => {
-                    in_baseline.insert(entity.id, index);
-                    let dirty = dirty_fields(
-                        &baseline.as_ref().expect("checked").entities[position].1,
-                        &entity.values,
-                    );
-                    if !dirty.is_empty() {
-                        changed.push((index, dirty));
-                    }
-                }
-                None => new.push(index),
+    /// Moves the world positions of every record a delta may be taken against by `-delta`:
+    /// the server's world moved by `delta` (Phase 55c), and its clients' records move with
+    /// it, as theirs do when they follow.
+    pub fn shift_positions(&mut self, registry: &ReplicationRegistry, delta: [f32; 3]) {
+        for client in self.clients.values_mut() {
+            for record in &mut client.ring {
+                Arc::make_mut(record).shift_positions(registry, delta);
             }
-        }
-
-        // Priority: everything with changes gains its priority; the highest go first.
-        for &(index, _) in &changed {
-            let entity = &entities[index];
-            *client.accumulators.entry(entity.id).or_insert(0.0) +=
-                entity.replicated.priority.max(0.0);
-        }
-        for &index in &new {
-            client.accumulators.remove(&entities[index].id);
-        }
-        changed.sort_by(|a, b| {
-            let pa = client
-                .accumulators
-                .get(&entities[a.0].id)
-                .copied()
-                .unwrap_or(0.0);
-            let pb = client
-                .accumulators
-                .get(&entities[b.0].id)
-                .copied()
-                .unwrap_or(0.0);
-            pb.partial_cmp(&pa)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| entities[a.0].id.cmp(&entities[b.0].id))
-        });
-
-        // Encode. New entities always go (a client must learn they exist); changed ones fill
-        // what is left of the budget.
-        let mut writer = BitWriter::new();
-        writer.write_bits(u64::from(wire::SNAPSHOT), 8);
-        writer.write_varint(tick);
-        writer.write_varint(baseline.as_ref().map_or(0, |b| b.tick));
-        let mut record = SnapshotRecord {
-            tick,
-            entities: Vec::new(),
-        };
-        let mut sent_changed = 0;
-        let mut deferred = 0;
-
-        // New entities first: a client must learn they exist, whatever the budget.
-        writer.write_varint(new.len() as u64);
-        for &index in &new {
-            let entity = &entities[index];
-            writer.write_varint(u64::from(entity.id.0));
-            encode_values(&mut writer, registry, world, &entity.values);
-            record.entities.push((entity.id, entity.values.clone()));
-        }
-
-        // Then the baseline's entities in order, as unchanged, changed or gone.
-        // Two bits per baseline entity come after the changes; reserve them first.
-        let baseline_bits = 2 * baseline.as_ref().map_or(0, |b| b.entities.len());
-        let budget_bits =
-            (SNAPSHOT_BUDGET_BYTES * 8).saturating_sub(writer.bit_len() + baseline_bits);
-        let mut fits: HashMap<NetId, &DirtyFields> = HashMap::new();
-        let mut used_bits = 0;
-        for (index, dirty) in &changed {
-            let entity = &entities[*index];
-            let mut probe = BitWriter::new();
-            encode_changes(&mut probe, registry, world, &entity.values, dirty);
-            let cost = probe.bit_len();
-            if used_bits + cost <= budget_bits {
-                used_bits += cost;
-                fits.insert(entity.id, dirty);
-                client.accumulators.insert(entity.id, 0.0);
-                sent_changed += 1;
-            } else {
-                deferred += 1;
-            }
-        }
-        if let Some(baseline) = &baseline {
-            for (id, old_values) in &baseline.entities {
-                match in_baseline.get(id) {
-                    None => {
-                        writer.write_bits(GONE, 2);
-                    }
-                    Some(&index) => match fits.get(id) {
-                        Some(dirty) => {
-                            writer.write_bits(CHANGED, 2);
-                            let entity = &entities[index];
-                            encode_changes(&mut writer, registry, world, &entity.values, dirty);
-                            record.entities.push((*id, entity.values.clone()));
-                        }
-                        None => {
-                            writer.write_bits(UNCHANGED, 2);
-                            record.entities.push((*id, old_values.clone()));
-                        }
-                    },
-                }
-            }
-        }
-
-        client.ring.push_back(record);
-        while client.ring.len() > RING {
-            client.ring.pop_front();
-        }
-        BuiltSnapshot {
-            bytes: writer.finish(),
-            changed: sent_changed,
-            new: new.len(),
-            deferred,
         }
     }
+
+    /// [`build`](Self::build), saying where the session's origin is when it has moved (Phase
+    /// 55c): the snapshot is then a [`wire::SNAPSHOT_FAR`] carrying `origin`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_origin(
+        &mut self,
+        peer: PeerId,
+        tick: u64,
+        view: Option<Vec3>,
+        entities: &[ReplicatedEntity],
+        registry: &ReplicationRegistry,
+        world: &World,
+        origin: Option<OriginStamp>,
+    ) -> BuiltSnapshot {
+        let mut client = self.clients.remove(&peer).unwrap_or_default();
+        let values = entities
+            .iter()
+            .map(|e| Arc::new(e.values.clone()))
+            .collect();
+        let built = {
+            let shared = self.shared(tick, entities, registry, world, origin, values);
+            build_for(&mut client, peer, view, &shared)
+        };
+        self.clients.insert(peer, client);
+        built
+    }
+
+    /// Every client's snapshot of `tick` at once (Phase 88c), in the order of `requests` (a
+    /// client and the place it sees from). From [`ScaleSettings::parallel_from`] clients the
+    /// pass runs on the worker pool; each snapshot is the one [`build_with_origin`] makes for
+    /// that client, byte for byte, whichever thread made it.
+    ///
+    /// [`build_with_origin`]: Self::build_with_origin
+    pub fn build_all(
+        &mut self,
+        requests: &[(PeerId, Option<Vec3>)],
+        tick: u64,
+        entities: &[ReplicatedEntity],
+        registry: &ReplicationRegistry,
+        world: &World,
+        origin: Option<OriginStamp>,
+    ) -> Vec<BuiltSnapshot> {
+        let work: Vec<(PeerId, Option<Vec3>, ClientSnapshots)> = requests
+            .iter()
+            .map(|&(peer, view)| (peer, view, self.clients.remove(&peer).unwrap_or_default()))
+            .collect();
+        let parallel =
+            self.settings.parallel_from > 0 && requests.len() >= self.settings.parallel_from;
+        // Values that have not changed since the last pass keep their shared copy.
+        let mut last_values = std::mem::take(&mut self.last_values);
+        let values: Vec<Arc<EntityValues>> = entities
+            .iter()
+            .map(|e| match last_values.get(&e.id) {
+                Some(old) if **old == e.values => old.clone(),
+                _ => Arc::new(e.values.clone()),
+            })
+            .collect();
+        last_values.clear();
+        last_values.extend(entities.iter().zip(&values).map(|(e, v)| (e.id, v.clone())));
+        self.last_values = last_values;
+        let done: Vec<(PeerId, ClientSnapshots, BuiltSnapshot)> = {
+            let shared = self.shared(tick, entities, registry, world, origin, values);
+            let one = |(peer, view, mut client): (PeerId, Option<Vec3>, ClientSnapshots)| {
+                let built = build_for(&mut client, peer, view, &shared);
+                (peer, client, built)
+            };
+            match parallel {
+                true => ackee_core::tasks::par_map(work, one),
+                false => work.into_iter().map(one).collect(),
+            }
+        };
+        done.into_iter()
+            .map(|(peer, client, built)| {
+                self.clients.insert(peer, client);
+                built
+            })
+            .collect()
+    }
 }
+
+/// Which of the entities `peer` should get: everything `Always`, its own `OwnerOnly`
+/// entities, and `Distance` ones within reach of `view` (with hysteresis); then only those in
+/// a group it sees and that the connection filter lets through (Phase 88c). A client that
+/// sees everything gets every entity.
+fn relevant(
+    client: &mut ClientSnapshots,
+    peer: PeerId,
+    view: Option<Vec3>,
+    shared: &Shared<'_>,
+) -> Vec<usize> {
+    let entities = shared.entities;
+    let mut result = Vec::new();
+    let mut now_relevant = Vec::new();
+    if client.sees_everything {
+        result.extend(0..entities.len());
+        now_relevant.extend(entities.iter().map(|e| e.id));
+        now_relevant.sort_unstable();
+        client.relevant = now_relevant;
+        return result;
+    }
+    let mut near = Vec::new();
+    if let Some(view) = view
+        && shared.far_reach > 0.0
+    {
+        near = shared.grid.near(view, shared.far_reach);
+        near.sort_unstable();
+    }
+    for (index, entity) in entities.iter().enumerate() {
+        let owned = entity.replicated.owner == Owner::Client(peer);
+        let mut include = match entity.replicated.relevancy {
+            Relevancy::Always => true,
+            Relevancy::OwnerOnly => owned,
+            Relevancy::Distance(radius) => {
+                owned
+                    || match view {
+                        Some(view) if near.binary_search(&index).is_ok() => {
+                            let limit = if client.is_relevant(entity.id) {
+                                radius + HYSTERESIS
+                            } else {
+                                radius
+                            };
+                            view.distance(entity.position) <= limit
+                        }
+                        _ => false,
+                    }
+            }
+        };
+        if include && !owned {
+            include = (entity.groups == 0 || entity.groups & client.groups != 0)
+                && shared.filter.is_none_or(|filter| filter(peer, entity));
+        }
+        if include {
+            result.push(index);
+            now_relevant.push(entity.id);
+        }
+    }
+    now_relevant.sort_unstable();
+    client.relevant = now_relevant;
+    result
+}
+
+/// The values `peer` is shown of `entity` (Phase 88c): its own, but for fields with a
+/// condition, which keep for this client the type's zero (owner-only fields of another's
+/// entity) or what the client already holds (skip-owner fields of its own entity, and
+/// initial-only fields, once it has the entity).
+fn view_values<'e>(
+    registry: &ReplicationRegistry,
+    entity: &'e ReplicatedEntity,
+    peer: PeerId,
+    held: Option<&EntityValues>,
+) -> Cow<'e, EntityValues> {
+    if !entity
+        .values
+        .iter()
+        .any(|(component, _)| registry.has_conditions(*component))
+    {
+        return Cow::Borrowed(&entity.values);
+    }
+    let owned = entity.replicated.owner == Owner::Client(peer);
+    let mut values = entity.values.clone();
+    for (component, fields) in &mut values {
+        if !registry.has_conditions(*component) {
+            continue;
+        }
+        let held_fields = held.and_then(|held| {
+            held.iter()
+                .find(|(c, f)| c == component && f.len() == fields.len())
+                .map(|(_, f)| f)
+        });
+        for (field, value) in fields.iter_mut().enumerate() {
+            match registry.condition(*component, field) {
+                FieldCondition::Always => {}
+                FieldCondition::OwnerOnly => {
+                    if !owned
+                        && let Some(desc) = registry
+                            .component(*component)
+                            .and_then(|c| c.fields().get(field))
+                    {
+                        *value = PropertyValue::default_for(&desc.ty);
+                    }
+                }
+                FieldCondition::SkipOwner => {
+                    if owned && let Some(held) = held_fields {
+                        value.clone_from(&held[field]);
+                    }
+                }
+                FieldCondition::InitialOnly => {
+                    if let Some(held) = held_fields {
+                        value.clone_from(&held[field]);
+                    }
+                }
+            }
+        }
+    }
+    Cow::Owned(values)
+}
+
+/// Builds one client's snapshot (see [`Snapshotter::build_with_origin`]).
+fn build_for(
+    client: &mut ClientSnapshots,
+    peer: PeerId,
+    view: Option<Vec3>,
+    shared: &Shared<'_>,
+) -> BuiltSnapshot {
+    let (tick, entities, registry, world) =
+        (shared.tick, shared.entities, shared.registry, shared.world);
+    let relevant = relevant(client, peer, view, shared);
+    let baseline = client.baseline(tick);
+    let budget = match shared.settings.adaptive_budget {
+        true => client.budget,
+        false => SNAPSHOT_BUDGET_BYTES,
+    };
+
+    // Sort relevant entities into: in the baseline (unchanged, changed or gone) and new,
+    // each with the values this client is shown.
+    // By the baseline's order: the entity each of its entries is now, if still relevant.
+    let empty = SnapshotRecord::default();
+    let held_record = baseline.as_deref().unwrap_or(&empty);
+    let mut slots: Vec<u32> = vec![GONE_SLOT; held_record.entities.len()];
+    let mut changed: Vec<(usize, usize, DirtyFields, f32)> = Vec::new();
+    let mut new: Vec<usize> = Vec::new();
+    let mut shown: IdMap<Arc<EntityValues>> = IdMap::default();
+    for &index in &relevant {
+        let entity = &entities[index];
+        match held_record.index_of(entity.id) {
+            Some(position) => {
+                slots[position] = index as u32;
+                let held = &held_record.entities[position].1;
+                // A dormant entity this client already holds as it is costs nothing more.
+                if let (Some(epoch), Some(settled)) =
+                    (entity.dormant, client.settled.get(&entity.id))
+                    && settled.epoch == epoch
+                    && settled.owner == entity.replicated.owner
+                    && baseline.as_ref().is_some_and(|b| b.tick >= settled.since)
+                {
+                    continue;
+                }
+                // Values shared since the client was sent them are the same without looking.
+                let values = match shared.conditions {
+                    true => view_values(registry, entity, peer, Some(&**held)),
+                    false => Cow::Borrowed(&**shared.values.get(index).expect("one per entity")),
+                };
+                let same =
+                    !matches!(values, Cow::Owned(_)) && Arc::ptr_eq(held, &shared.values[index]);
+                if same || **held == *values {
+                    if let Some(epoch) = entity.dormant {
+                        client.settled.entry(entity.id).or_insert(Settled {
+                            epoch,
+                            owner: entity.replicated.owner,
+                            since: tick,
+                        });
+                    }
+                } else {
+                    client.settled.remove(&entity.id);
+                    changed.push((index, position, dirty_fields(held, &values), 0.0));
+                }
+                if let Cow::Owned(values) = values {
+                    shown.insert(entity.id, Arc::new(values));
+                }
+            }
+            None => {
+                if shared.conditions
+                    && let Cow::Owned(values) = view_values(registry, entity, peer, None)
+                {
+                    shown.insert(entity.id, Arc::new(values));
+                }
+                new.push(index);
+            }
+        }
+    }
+    let values_of = |index: usize| -> &Arc<EntityValues> {
+        shown
+            .get(&entities[index].id)
+            .unwrap_or(&shared.values[index])
+    };
+
+    // Priority: everything with changes gains its priority; the highest go first.
+    for (index, _, _, priority) in &mut changed {
+        let entity = &entities[*index];
+        let accumulated = client.accumulators.entry(entity.id).or_insert(0.0);
+        *accumulated += entity.replicated.priority.max(0.0);
+        *priority = *accumulated;
+    }
+    for &index in &new {
+        client.accumulators.remove(&entities[index].id);
+    }
+    changed.sort_by(|a, b| {
+        b.3.partial_cmp(&a.3)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| entities[a.0].id.cmp(&entities[b.0].id))
+    });
+
+    // Encode. New entities always go (a client must learn they exist); changed ones fill
+    // what is left of the budget.
+    let mut writer = BitWriter::new();
+    match &shared.origin {
+        None => writer.write_bits(u64::from(wire::SNAPSHOT), 8),
+        Some(origin) => {
+            writer.write_bits(u64::from(wire::SNAPSHOT_FAR), 8);
+            origin.write(&mut writer);
+        }
+    }
+    writer.write_varint(tick);
+    writer.write_varint(baseline.as_ref().map_or(0, |b| b.tick));
+    let mut record = SnapshotRecord::new(tick);
+    let mut sent_changed = 0;
+    let mut deferred = 0;
+
+    // New entities first: a client must learn they exist, whatever the budget.
+    writer.write_varint(new.len() as u64);
+    for &index in &new {
+        let entity = &entities[index];
+        let values = values_of(index);
+        writer.write_varint(u64::from(entity.id.0));
+        encode_values(&mut writer, registry, world, values);
+        record.push(entity.id, values.clone());
+    }
+
+    // Then the baseline's entities in order, as unchanged, changed or gone.
+    // Two bits per baseline entity come after the changes; reserve them first.
+    let baseline_bits = 2 * baseline.as_ref().map_or(0, |b| b.entities.len());
+    let budget_bits = (budget * 8).saturating_sub(writer.bit_len() + baseline_bits);
+    // Each change that fits, encoded once, by the baseline's order.
+    let mut fits: Vec<Option<BitWriter>> = vec![None; held_record.entities.len()];
+    let mut used_bits = 0;
+    for (index, position, dirty, _) in &changed {
+        let entity = &entities[*index];
+        // No change is shorter than this; once less is left, the rest wait without trying.
+        if budget_bits.saturating_sub(used_bits) < MIN_CHANGE_BITS {
+            deferred += 1;
+            client.settled.remove(&entity.id);
+            continue;
+        }
+        let held = Some(&*held_record.entities[*position].1);
+        let mut probe = BitWriter::new();
+        encode_changes(&mut probe, registry, world, values_of(*index), held, dirty);
+        let cost = probe.bit_len();
+        if used_bits + cost <= budget_bits {
+            used_bits += cost;
+            fits[*position] = Some(probe);
+            client.accumulators.insert(entity.id, 0.0);
+            sent_changed += 1;
+        } else {
+            deferred += 1;
+            // What the client holds is no longer what a dormant entity froze at.
+            client.settled.remove(&entity.id);
+        }
+    }
+    for (position, (id, old_values)) in held_record.entities.iter().enumerate() {
+        match slots[position] {
+            GONE_SLOT => writer.write_bits(GONE, 2),
+            index => match &fits[position] {
+                Some(change) => {
+                    writer.write_bits(CHANGED, 2);
+                    writer.append(change);
+                    record.push(*id, values_of(index as usize).clone());
+                }
+                None => {
+                    writer.write_bits(UNCHANGED, 2);
+                    record.push(*id, old_values.clone());
+                }
+            },
+        }
+    }
+    record.seal();
+
+    client.ring.push_back(Arc::new(record));
+    while client.ring.len() > RING {
+        client.ring.pop_front();
+    }
+    // Settled entries that no longer apply go: a dormant entity woke or left.
+    client.settled.retain(|id, _| {
+        held_record
+            .index_of(*id)
+            .is_some_and(|position| slots[position] != GONE_SLOT)
+    });
+    if shared.settings.adaptive_budget {
+        client.adapt_budget(deferred);
+    }
+    BuiltSnapshot {
+        bytes: writer.finish(),
+        changed: sent_changed,
+        new: new.len(),
+        deferred,
+        budget,
+    }
+}
+
+/// The fewest bits a changed entity takes: its component count, a component index, a field's
+/// changed bit and a value of at least a bit.
+const MIN_CHANGE_BITS: usize = 8 + 8 + 1 + 1;
 
 const UNCHANGED: u64 = 0;
 const CHANGED: u64 = 1;
 const GONE: u64 = 2;
+/// A baseline entry no relevant entity is now.
+const GONE_SLOT: u32 = u32::MAX;
 
 /// Per component the entity has now: the component index and one flag per field that
 /// differs from the baseline (a component the baseline lacks is all dirty). Empty when
@@ -437,12 +1029,15 @@ fn encode_values(
     }
 }
 
-/// The dirty fields of the dirty components.
+/// The dirty fields of the dirty components. A changed array field (Phase 88c) starts with
+/// one bit: 0 and the whole value, or 1 and its elements one by one against the value the
+/// client holds (`held`), whichever is shorter.
 fn encode_changes(
     writer: &mut BitWriter,
     registry: &ReplicationRegistry,
     world: &World,
     values: &EntityValues,
+    held: Option<&EntityValues>,
     dirty: &[(usize, Vec<bool>)],
 ) {
     writer.write_varint(dirty.len() as u64);
@@ -451,15 +1046,66 @@ fn encode_changes(
         let Some((_, fields)) = values.iter().find(|(c, _)| c == component) else {
             continue;
         };
+        let held_fields = held
+            .and_then(|held| held.iter().find(|(c, _)| c == component))
+            .map(|(_, f)| f)
+            .filter(|f| f.len() == fields.len());
         for (field, (value, &is_dirty)) in fields.iter().zip(flags).enumerate() {
             writer.write_bool(is_dirty);
-            if is_dirty
-                && let Err(error) = registry.encode_field(world, writer, *component, field, value)
-            {
+            if !is_dirty {
+                continue;
+            }
+            let result = match registry.is_array(*component, field) {
+                true => encode_array_change(
+                    writer,
+                    registry,
+                    world,
+                    *component,
+                    field,
+                    value,
+                    held_fields.map(|f| &f[field]),
+                ),
+                false => registry.encode_field(world, writer, *component, field, value),
+            };
+            if let Err(error) = result {
                 tracing::error!(%error, "replicated value not encodable");
             }
         }
     }
+}
+
+/// A changed array field: whole, or element by element against `held` when both are
+/// arrays and that is shorter (Phase 88c).
+fn encode_array_change(
+    writer: &mut BitWriter,
+    registry: &ReplicationRegistry,
+    world: &World,
+    component: usize,
+    field: usize,
+    value: &PropertyValue,
+    held: Option<&PropertyValue>,
+) -> Result<(), String> {
+    let mut whole = BitWriter::new();
+    registry.encode_field(world, &mut whole, component, field, value)?;
+    let by_element = match (value, held) {
+        (PropertyValue::Array(items), Some(PropertyValue::Array(old))) => {
+            let mut out = BitWriter::new();
+            registry.encode_array_elements(world, &mut out, component, field, items, old)?;
+            Some(out)
+        }
+        _ => None,
+    };
+    match by_element {
+        Some(elements) if elements.bit_len() < whole.bit_len() => {
+            writer.write_bool(true);
+            writer.append(&elements);
+        }
+        _ => {
+            writer.write_bool(false);
+            writer.append(&whole);
+        }
+    }
+    Ok(())
 }
 
 /// One field value a snapshot changed.
@@ -475,6 +1121,8 @@ pub struct FieldChange {
 #[derive(Debug, Default)]
 pub struct SnapshotUpdate {
     pub tick: u64,
+    /// The server's origin, for a far session's snapshot (Phase 55c).
+    pub origin: Option<OriginStamp>,
     /// Entities listed for the first time, with every field.
     pub new: Vec<NetId>,
     pub changes: Vec<FieldChange>,
@@ -531,12 +1179,29 @@ impl SnapshotClient {
 
     /// The values the client holds for `id`, from the newest record.
     pub fn values(&self, id: NetId) -> Option<&EntityValues> {
-        self.ring
-            .back()?
-            .entities
-            .iter()
-            .find(|(e, _)| *e == id)
-            .map(|(_, v)| v)
+        self.ring.back()?.values_of(id).map(|v| &**v)
+    }
+
+    /// Moves the world positions of every record by `-delta`, as the world moved (Phase 55c):
+    /// what a client does when it follows its server's origin, before it decodes the snapshot
+    /// that said so.
+    pub fn shift_positions(&mut self, registry: &ReplicationRegistry, delta: [f32; 3]) {
+        for record in &mut self.ring {
+            record.shift_positions(registry, delta);
+        }
+    }
+
+    /// The origin a snapshot message says its positions are relative to (Phase 55c): `None`
+    /// for an ordinary one.
+    pub fn peek_origin(bytes: &[u8]) -> Result<Option<OriginStamp>, SnapshotError> {
+        let mut reader = BitReader::new(bytes);
+        match reader.read_bits(8)? {
+            kind if kind == u64::from(wire::SNAPSHOT) => Ok(None),
+            kind if kind == u64::from(wire::SNAPSHOT_FAR) => {
+                Ok(Some(OriginStamp::read(&mut reader)?))
+            }
+            _ => Err(SnapshotError::NotASnapshot),
+        }
     }
 
     /// Decodes a snapshot message and records the state it leaves the client in.
@@ -547,9 +1212,11 @@ impl SnapshotClient {
         world: &World,
     ) -> Result<SnapshotUpdate, SnapshotError> {
         let mut reader = BitReader::new(bytes);
-        if reader.read_bits(8)? != u64::from(wire::SNAPSHOT) {
-            return Err(SnapshotError::NotASnapshot);
-        }
+        let origin = match reader.read_bits(8)? {
+            kind if kind == u64::from(wire::SNAPSHOT) => None,
+            kind if kind == u64::from(wire::SNAPSHOT_FAR) => Some(OriginStamp::read(&mut reader)?),
+            _ => return Err(SnapshotError::NotASnapshot),
+        };
         let tick = reader.read_varint()?;
         if let Some(latest) = self.latest
             && tick <= latest
@@ -557,24 +1224,22 @@ impl SnapshotClient {
             return Err(SnapshotError::Stale { tick, latest });
         }
         let baseline_tick = reader.read_varint()?;
+        let empty = SnapshotRecord::default();
         let baseline = if baseline_tick == 0 {
-            SnapshotRecord::default()
+            &empty
         } else {
             self.ring
                 .iter()
                 .find(|r| r.tick == baseline_tick)
-                .cloned()
                 .ok_or(SnapshotError::UnknownBaseline(baseline_tick))?
         };
 
         let mut update = SnapshotUpdate {
             tick,
+            origin,
             ..Default::default()
         };
-        let mut record = SnapshotRecord {
-            tick,
-            entities: Vec::new(),
-        };
+        let mut record = SnapshotRecord::new(tick);
         let count = reader.read_varint()?;
         if count > MAX_ENTITIES_PER_SNAPSHOT {
             return Err(DecodeError::Invalid("too many new entities").into());
@@ -585,14 +1250,14 @@ impl SnapshotClient {
             );
             let values = decode_values(&mut reader, registry, world, id, &mut update.changes)?;
             update.new.push(id);
-            record.entities.push((id, values));
+            record.push(id, Arc::new(values));
         }
         for (id, old_values) in &baseline.entities {
             match reader.read_bits(2)? {
-                UNCHANGED => record.entities.push((*id, old_values.clone())),
+                UNCHANGED => record.push(*id, old_values.clone()),
                 GONE => {}
                 CHANGED => {
-                    let mut values = old_values.clone();
+                    let mut values = (**old_values).clone();
                     decode_changes(
                         &mut reader,
                         registry,
@@ -601,11 +1266,12 @@ impl SnapshotClient {
                         &mut values,
                         &mut update.changes,
                     )?;
-                    record.entities.push((*id, values));
+                    record.push(*id, Arc::new(values));
                 }
                 _ => return Err(DecodeError::Invalid("entity state").into()),
             }
         }
+        record.seal();
 
         self.latest = Some(tick);
         self.ring.push_back(record);
@@ -679,7 +1345,17 @@ fn decode_changes(
         };
         for field in 0..field_count {
             if reader.read_bool()? {
-                let value = registry.decode_field(world, reader, component, field)?;
+                // A changed array may come element by element (Phase 88c).
+                let value = match registry.is_array(component, field) && reader.read_bool()? {
+                    true => registry.decode_array_elements(
+                        world,
+                        reader,
+                        component,
+                        field,
+                        &values[slot].1[field],
+                    )?,
+                    false => registry.decode_field(world, reader, component, field)?,
+                };
                 changes.push(FieldChange {
                     id,
                     component,
@@ -884,12 +1560,12 @@ mod tests {
     }
 
     fn entity(id: u32, position: Vec3, a: i32, b: f32) -> ReplicatedEntity {
-        ReplicatedEntity {
-            id: NetId(id),
+        ReplicatedEntity::new(
+            NetId(id),
             position,
-            replicated: Replicated::default(),
-            values: vec![(0, vec![PropertyValue::I32(a), PropertyValue::F32(b)])],
-        }
+            Replicated::default(),
+            vec![(0, vec![PropertyValue::I32(a), PropertyValue::F32(b)])],
+        )
     }
 
     fn values_of(update: &SnapshotUpdate, id: NetId) -> Vec<(usize, PropertyValue)> {
@@ -993,6 +1669,91 @@ mod tests {
             client.values(NetId(2)).unwrap()[0].1[0],
             PropertyValue::I32(8)
         );
+    }
+
+    /// Phase 55c: a rebase on the server moves its records and the client's with it, so a
+    /// delta taken across the rebase sends only what really moved; the snapshot carries the
+    /// origin, and a session whose origin never moved sends the bytes it always did.
+    #[test]
+    fn a_rebase_keeps_deltas_small_and_the_snapshot_says_where_the_origin_is() {
+        let mut registry = registry();
+        let place = |name: &str| FieldDesc {
+            name: name.into(),
+            ty: TypeDesc::Vec3,
+            offset: 0,
+            meta: FieldMeta {
+                flags: FieldFlags::REPLICATED,
+                quantization: Some(Quantization {
+                    min: -4096.0,
+                    max: 4096.0,
+                    bits: 23,
+                }),
+                ..FieldMeta::default()
+            },
+        };
+        registry.register("Place", vec![place("at")], BlobSource);
+        registry.mark_position("Place", "at");
+        let place_index = registry.index_of("Place").unwrap();
+        let world = World::new();
+        let peer = PeerId(1);
+        let mut server = Snapshotter::new();
+        server.add_client(peer);
+        let mut client = SnapshotClient::new();
+        let thing = |id: u32, at: [f32; 3]| {
+            ReplicatedEntity::new(
+                NetId(id),
+                Vec3::from_array(at),
+                Replicated::default(),
+                vec![(place_index, vec![PropertyValue::Vec3(at)])],
+            )
+        };
+        let mut entities = vec![thing(1, [3000.0, 1.0, 5.0]), thing(2, [3100.0, 0.0, -7.25])];
+        server.begin(&entities);
+        let full = server.build(peer, 10, None, &entities, &registry, &world);
+        assert_eq!(full.bytes[0], wire::SNAPSHOT);
+        assert_eq!(
+            server
+                .build_with_origin(peer, 10, None, &entities, &registry, &world, None)
+                .bytes,
+            full.bytes,
+            "no origin, the same message"
+        );
+        assert_eq!(SnapshotClient::peek_origin(&full.bytes), Ok(None));
+        client.decode(&full.bytes, &registry, &world).unwrap();
+        server.ack(peer, 10);
+
+        // The server's world moves 2048 m back; one entity walks on a metre.
+        let delta = [2048.0, 0.0, 0.0];
+        server.shift_positions(&registry, delta);
+        for e in &mut entities {
+            registry.shift_positions(&mut e.values, delta);
+        }
+        entities[0].values[0].1[0] = PropertyValue::Vec3([953.0, 1.0, 5.0]);
+        let origin = OriginStamp {
+            epoch: 1,
+            offset: [2048.0, 0.0, 0.0],
+            since: 11,
+        };
+        let far =
+            server.build_with_origin(peer, 12, None, &entities, &registry, &world, Some(origin));
+        assert_eq!(far.bytes[0], wire::SNAPSHOT_FAR);
+        assert_eq!((far.new, far.changed), (0, 1), "only the walker changed");
+        // The client follows before it decodes.
+        let stamp = SnapshotClient::peek_origin(&far.bytes).unwrap().unwrap();
+        assert_eq!(stamp, origin);
+        assert_eq!(stamp.delta_from(&OriginStamp::START), delta);
+        client.shift_positions(&registry, stamp.delta_from(&OriginStamp::START));
+        let update = client.decode(&far.bytes, &registry, &world).unwrap();
+        assert_eq!(update.origin, Some(origin));
+        let at = |id: u32| {
+            let PropertyValue::Vec3(v) = client.values(NetId(id)).unwrap()[0].1[0] else {
+                panic!("a vec3");
+            };
+            v
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+        assert!(near(at(1), [953.0, 1.0, 5.0]), "{:?}", at(1));
+        assert!(near(at(2), [1052.0, 0.0, -7.25]), "{:?}", at(2));
     }
 
     #[test]
@@ -1140,7 +1901,8 @@ mod tests {
 
         // Deferred entities gained priority and go next; nothing is lost over time.
         server.ack(peer, 2);
-        let mut got: HashSet<NetId> = update.changes.iter().map(|c| c.id).collect();
+        let mut got: std::collections::HashSet<NetId> =
+            update.changes.iter().map(|c| c.id).collect();
         for tick in 3..40 {
             let delta = server.build(peer, tick, None, &entities, &registry, &world);
             let update = client.decode(&delta.bytes, &registry, &world).unwrap();

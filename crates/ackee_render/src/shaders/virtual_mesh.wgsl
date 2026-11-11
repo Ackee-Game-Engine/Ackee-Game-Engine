@@ -90,16 +90,32 @@ var<workgroup> vg_mesh_out: VgMeshOutput;
 // (the view's times the model's, as the vertex path multiplies them), `coverage` what its
 // triangles carry, and `live` whether the workgroup has a cluster at all. Every lane calls it
 // with the same arguments, so the counts are written in uniform control flow.
-fn vg_mesh_emit(pair: VirtualPair, clip: mat4x4<f32>, coverage: vec2<f32>, live: bool, lane: u32) {
+//
+// A swaying material's vertices are leant by the wind one at a time (Phase 86b), with
+// `view_proj` and `object`; everything else is placed by `clip` as it always was.
+fn vg_mesh_emit(
+    pair: VirtualPair,
+    clip: mat4x4<f32>,
+    view_proj: mat4x4<f32>,
+    object: VirtualObject,
+    coverage: vec2<f32>,
+    live: bool,
+    lane: u32,
+) {
     let cluster = vg_clusters[pair.y];
     let vertices = select(0u, cluster.vertex_count, live);
     let triangles = select(0u, cluster.triangle_count, live);
     vg_mesh_out.vertex_count = vertices;
     vg_mesh_out.primitive_count = triangles;
     let base = vg_page_base(cluster);
+    let sways = vg_sways(vg_instances[pair.x], cluster);
     if lane < vertices {
         let v = vg_vertex(base, cluster, lane);
-        vg_mesh_out.vertices[lane].clip_position = clip * vec4<f32>(v.position, 1.0);
+        var placed = clip * vec4<f32>(v.position, 1.0);
+        if sways {
+            placed = view_proj * vg_world(object, true, v.position, vg_raster.wind_time.x);
+        }
+        vg_mesh_out.vertices[lane].clip_position = placed;
         vg_mesh_out.vertices[lane].instance = pair.x;
         vg_mesh_out.vertices[lane].coverage = coverage;
     }
@@ -126,6 +142,8 @@ fn ms_vg_raster(
     vg_mesh_emit(
         pair,
         frame.view_proj * object.model,
+        frame.view_proj,
+        object,
         vg_object_coverage(object) + vec2<f32>(0.0, f32(frame.debug.y)),
         live,
         local_id.x,
@@ -178,16 +196,22 @@ struct VgShadowOutput {
 
 var<workgroup> vg_shadow_out: VgShadowOutput;
 
-fn vg_shadow_emit(pair: VirtualPair, clip: mat4x4<f32>, live: bool, lane: u32) {
+fn vg_shadow_emit(pair: VirtualPair, object: VirtualObject, live: bool, lane: u32) {
     let cluster = vg_clusters[pair.y];
     let vertices = select(0u, cluster.vertex_count, live);
     let triangles = select(0u, cluster.triangle_count, live);
     vg_shadow_out.vertex_count = vertices;
     vg_shadow_out.primitive_count = triangles;
     let base = vg_page_base(cluster);
+    let sways = vg_sways(vg_instances[pair.x], cluster);
+    let clip = vg_raster.view_proj * object.model;
     if lane < vertices {
         let v = vg_vertex(base, cluster, lane);
-        vg_shadow_out.vertices[lane].clip_position = clip * vec4<f32>(v.position, 1.0);
+        var placed = clip * vec4<f32>(v.position, 1.0);
+        if sways {
+            placed = vg_raster.view_proj * vg_world(object, true, v.position, vg_raster.wind_time.x);
+        }
+        vg_shadow_out.vertices[lane].clip_position = placed;
     }
     for (var t = lane; t < triangles; t += VG_MESH_LANES) {
         vg_shadow_out.primitives[t].indices = vg_triangle(base, cluster, t);
@@ -203,7 +227,7 @@ fn ms_vg_shadow(
     let live = slot < vg_mesh_count();
     let pair = vg_lists[vg_raster.bin.x + select(0u, slot, live)];
     let object = vg_objects[vg_instances[pair.x].data.x];
-    vg_shadow_emit(pair, vg_raster.view_proj * object.model, live, local_id.x);
+    vg_shadow_emit(pair, object, live, local_id.x);
 }
 
 // The cascade of a frame with a virtual model under an appearance override's opacity: the
@@ -239,10 +263,16 @@ fn ms_vg_shadow_dithered(
     vg_shadow_dithered_out.vertex_count = vertices;
     vg_shadow_dithered_out.primitive_count = triangles;
     let base = vg_page_base(cluster);
+    let sways = vg_sways(vg_instances[pair.x], cluster);
     if lane < vertices {
         let v = vg_vertex(base, cluster, lane);
-        vg_shadow_dithered_out.vertices[lane].clip_position =
-            vg_raster.view_proj * object.model * vec4<f32>(v.position, 1.0);
+        vg_shadow_dithered_out.vertices[lane].clip_position = vg_clip(
+            vg_raster.view_proj,
+            object,
+            sways,
+            v.position,
+            vg_raster.wind_time.x,
+        );
         vg_shadow_dithered_out.vertices[lane].coverage = vg_object_coverage(object);
     }
     for (var t = lane; t < triangles; t += VG_MESH_LANES) {
@@ -259,6 +289,114 @@ struct VgShadowFragment {
 fn fs_vg_mesh_shadow_dithered(in: VgShadowFragment) {
     if in.coverage.x > 0.0
         && !coverage_keeps(ordered_dither(in.clip_position.xy), 1.0, in.coverage, 0.0) {
+        discard;
+    }
+}
+
+// ----- the material bin (Phase 86a) ------------------------------------------------------------
+
+// A cut-out or two-sided material's clusters, a bucket at a time as `vs_vg_raster_material`
+// draws them, with a mesh workgroup a cluster: a workgroup whose cluster is another bucket's
+// emits nothing. The vertices carry what the coverage test reads.
+
+struct VgMaterialVertex {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) @interpolate(flat) instance: u32,
+    @location(1) @interpolate(flat) coverage: vec2<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv1: vec2<f32>,
+    @location(4) world_position: vec3<f32>,
+};
+
+struct VgMaterialOutput {
+    @builtin(vertex_count) vertex_count: u32,
+    @builtin(vertices) vertices: array<VgMaterialVertex, 64>,
+    @builtin(primitive_count) primitive_count: u32,
+    @builtin(primitives) primitives: array<VgMeshPrimitive, 124>,
+};
+
+var<workgroup> vg_material_out: VgMaterialOutput;
+
+// Emits one material-bin cluster, placed by `view_proj`, if it is this pass's bucket's.
+fn vg_material_emit(group: vec3<u32>, lane: u32, view_proj: mat4x4<f32>, phase: f32) {
+    let slot = vg_mesh_slot(group);
+    let in_bin = slot < vg_mesh_count();
+    let pair = vg_lists[vg_raster.bin.x + select(0u, slot, in_bin)];
+    let instance = vg_instances[pair.x];
+    let cluster = vg_clusters[pair.y];
+    let material_slot = vg_slot(cluster);
+    let live = in_bin && vg_bucket(instance, material_slot) == vg_raster.bin.w;
+    let object = vg_objects[instance.data.x];
+    let vertices = select(0u, cluster.vertex_count, live);
+    let triangles = select(0u, cluster.triangle_count, live);
+    vg_material_out.vertex_count = vertices;
+    vg_material_out.primitive_count = triangles;
+    let base = vg_page_base(cluster);
+    let sways = vg_slot_has(instance.slots.z, material_slot);
+    if lane < vertices {
+        let v = vg_vertex(base, cluster, lane);
+        let world = vg_world(object, sways, v.position, vg_raster.wind_time.x);
+        vg_material_out.vertices[lane].clip_position = view_proj * world;
+        vg_material_out.vertices[lane].instance = pair.x;
+        vg_material_out.vertices[lane].coverage =
+            vg_object_coverage(object) + vec2<f32>(0.0, phase);
+        vg_material_out.vertices[lane].uv = v.uv;
+        vg_material_out.vertices[lane].uv1 = v.uv1;
+        vg_material_out.vertices[lane].world_position = world.xyz;
+    }
+    for (var t = lane; t < triangles; t += VG_MESH_LANES) {
+        vg_material_out.primitives[t].indices = vg_triangle(base, cluster, t);
+        vg_material_out.primitives[t].id = vg_pack_id(pair.y, t);
+    }
+}
+
+@mesh(vg_material_out) @workgroup_size(64)
+fn ms_vg_raster_material(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+    vg_material_emit(group, local_id.x, frame.view_proj, f32(frame.debug.y));
+}
+
+@mesh(vg_material_out) @workgroup_size(64)
+fn ms_vg_shadow_material(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+    vg_material_emit(group, local_id.x, vg_raster.view_proj, 0.0);
+}
+
+struct VgMaterialFragment {
+    @builtin(position) clip_position: vec4<f32>,
+    @builtin(primitive_index) id: u32,
+    @location(0) @interpolate(flat) instance: u32,
+    @location(1) @interpolate(flat) coverage: vec2<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv1: vec2<f32>,
+    @location(4) world_position: vec3<f32>,
+};
+
+@fragment
+fn fs_vg_mesh_raster_masked(in: VgMaterialFragment) -> @location(0) vec2<u32> {
+    if !vg_covers(in.clip_position, in.world_position, in.uv, in.uv1)
+        || !vg_dither_keeps(in.clip_position, in.coverage) {
+        discard;
+    }
+    return vec2<u32>(in.id, in.instance);
+}
+
+@fragment
+fn fs_vg_mesh_raster_two_sided(in: VgMaterialFragment) -> @location(0) vec2<u32> {
+    if !vg_dither_keeps(in.clip_position, in.coverage) {
+        discard;
+    }
+    return vec2<u32>(in.id, in.instance);
+}
+
+@fragment
+fn fs_vg_mesh_shadow_masked(in: VgMaterialFragment) {
+    if !vg_covers(in.clip_position, in.world_position, in.uv, in.uv1)
+        || !vg_dither_keeps(in.clip_position, in.coverage) {
         discard;
     }
 }
@@ -308,6 +446,8 @@ fn ms_vg_raster_amplified(
     vg_mesh_emit(
         pair,
         frame.view_proj * object.model,
+        frame.view_proj,
+        object,
         vec2<f32>(0.0, f32(frame.debug.y)),
         true,
         local_id.x,
@@ -326,7 +466,7 @@ fn ms_vg_shadow_amplified(
 ) {
     let pair = vg_lists[vg_raster.bin.x + vg_payload.first + group.x];
     let object = vg_objects[vg_instances[pair.x].data.x];
-    vg_shadow_emit(pair, vg_raster.view_proj * object.model, true, local_id.x);
+    vg_shadow_emit(pair, object, true, local_id.x);
 }
 
 // ----- the arguments ---------------------------------------------------------------------------

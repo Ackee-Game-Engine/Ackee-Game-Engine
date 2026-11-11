@@ -105,6 +105,51 @@ One pixel is as fine as the screen can show. Raising it trades detail for triang
 what a scene missing its frame budget should try first; a background model can carry an override
 of its own in its `.model.ron`.
 
+## Materials, cut-outs and wind
+
+A virtual model draws each of its clusters with **its own material slot's material**, up to
+eight a model: the engine hands a model of several materials over by glTF index, and the
+entity's own material stands for the first primitive's, as on the vertex path.
+
+- **Cut-out (masked) materials** — leaves, fences, grilles — are alpha-tested where the
+  visibility buffer and the shadow cascades are written, so light comes through a leaf's holes.
+  Their clusters, and those of **two-sided** materials, are drawn a material at a time with the
+  material bound (through mesh shaders where the GPU has them); a scene's cut-out materials are
+  usually few, so keep them so.
+- **Material graphs** draw through their graphs, a masked graph's opacity mask included.
+- **Swaying materials** (`sway: true`) lean in the wind on clusters exactly as on the vertex
+  path, shadows and motion vectors included, and a model the wind leans into the frame is drawn.
+- A material with `cast_shadows: false` stays out of the cascades.
+
+`Renderer::stats().vg_clusters_material` counts the cut-out and two-sided clusters.
+
+## Foliage as virtual geometry
+
+A foliage file can ask for its layer to be drawn as virtual geometry:
+
+```ron
+(
+    version: 1,
+    lods: [(mesh: "models/palm.glb", distance: 40.0), /* ... */],
+    cull_distance: 450.0,
+    virtual_geometry: true,
+)
+```
+
+Every instance out to the cull distance is then the first level's model as a cluster DAG, its
+detail chosen per instance on the GPU, in place of the levels and the impostor. On a wood of
+20,000 palms at 1080p that was 13–17% less GPU time than the levels and an impostor on the
+RTX 4070, and 1–1.5 ms more CPU time a frame ([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)),
+so measure a CPU-bound scene. A virtual layer sways by its material's `sway`, not by the layer's
+`wind`, and a GPU without virtual geometry draws the levels as before.
+
+## Displacement
+
+`ackee_asset::virtual_geometry::build_displaced` bakes a height map into a model's triangles
+before its DAG is built: subdivided, pushed along the normal, closed across UV seams. On a rock
+close-up it draws real relief for what parallax costs; the price is disk (a rock of 1.3 million
+triangles is 119 MB of pages) and cook time. The model settings do not offer it yet.
+
 ## What stays on the other paths
 
 - **Skinned meshes.** A cluster's bounds describe the rest pose, and the graph is built from
@@ -176,11 +221,14 @@ The traversal sorts its cut into two bins by how large each cluster came out on 
 the small bin can be rasterized in a compute shader instead of drawn — past a certain size a
 triangle costs more to set up than it covers.
 
-It ships **off**, because on the gallery it measures four times *more* expensive than simply
-drawing that bin: a cluster there is tens of pixels across, not a handful. The scene it is for is
-the one with millions of triangles a model. Turn it on with
-`virtual_geometry: (software_raster: true)` and measure — both paths draw the same picture, and a
-test in the engine holds them to it, so the only thing that changes is the cost.
+Where the GPU has 64-bit atomics it rasterizes in **one pass**, writing a pixel's depth and id as
+one word; elsewhere in two. Both draw the same picture bit for bit.
+
+It ships **off**: even in one pass it loses to the mesh-shader raster drawing that bin (0.56
+against 0.38 ms on a stress scene on the RTX 4070), though it beats the vertex raster by a
+third. Turn it on with `virtual_geometry: (software_raster: true)` and measure — both paths draw
+the same picture, and a test in the engine holds them to it, so the only thing that changes is
+the cost.
 
 ## Mesh shaders
 

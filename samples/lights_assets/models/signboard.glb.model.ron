@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/market/export/signboard.glb",
+        source_hash: "b10e969daf5618f6",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

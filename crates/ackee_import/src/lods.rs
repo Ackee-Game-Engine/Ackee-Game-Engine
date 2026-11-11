@@ -13,8 +13,13 @@
 //! it collapses, so a level never leaves the source's bounds.
 //!
 //! What a level keeps of each vertex is what the simplifier carries: position, normal, both
-//! texture coordinates and the tangent. Vertex colours, morph targets and skins do not survive
-//! it, which is why skinned models get no generated levels at all.
+//! texture coordinates and the tangent. A skinned mesh's levels (Phase 75f) keep the skeleton,
+//! and each of their vertices takes the joints and weights of the source vertex at its place,
+//! or of the nearest one where the simplifier put it between two (the middle of an edge it
+//! collapsed): every vertex still follows a bone, and only along a collapsed edge between two
+//! differently weighted vertices does a level bend a little differently. Vertex colours and
+//! morph targets do not survive simplification; a level is for the distance, where neither
+//! shows.
 
 use std::collections::HashMap;
 
@@ -42,6 +47,9 @@ pub fn generate(model: &ModelData, lods: AutoLods) -> Vec<ModelData> {
             materials: model.materials.clone(),
             variants: model.variants.clone(),
             copyright: model.copyright.clone(),
+            // A skinned level is drawn by the same skeleton and animated by the same clips'
+            // joints; the clips themselves stay with the model.
+            skeleton: model.skeleton.clone(),
             ..Default::default()
         };
         without_maps(&mut out);
@@ -116,7 +124,7 @@ pub fn simplify_mesh(mesh: &MeshData, budget: usize) -> MeshData {
     }
     let vertices = &simplified.mesh.vertices;
     let keep = |present: bool| present && !vertices.is_empty();
-    MeshData {
+    let mut out = MeshData {
         positions: vertices.iter().map(|v| v.position).collect(),
         normals: if keep(mesh.normals.len() == count) {
             vertices.iter().map(|v| v.normal).collect()
@@ -140,6 +148,117 @@ pub fn simplify_mesh(mesh: &MeshData, budget: usize) -> MeshData {
         },
         indices: simplified.mesh.indices,
         ..Default::default()
+    };
+    if mesh.is_skinned() {
+        carry_skin(mesh, &mut out);
+    }
+    out
+}
+
+/// Gives each vertex of `level` (simplified from `source`) the skin of the source vertex at its
+/// position, or of the nearest one: an exact match for a vertex the simplifier kept, the
+/// nearest (lowest index on a tie) for one it placed mid-edge.
+fn carry_skin(source: &MeshData, level: &mut MeshData) {
+    let mut exact: HashMap<[u32; 3], usize> = HashMap::new();
+    for (index, p) in source.positions.iter().enumerate() {
+        exact.entry(p.map(|f| (f + 0.0).to_bits())).or_insert(index);
+    }
+    let grid = Grid::new(&source.positions);
+    let from: Vec<usize> = level
+        .positions
+        .iter()
+        .map(|p| match exact.get(&p.map(|f| (f + 0.0).to_bits())) {
+            Some(&index) => index,
+            None => grid.nearest(&source.positions, *p),
+        })
+        .collect();
+    let pick = |sets: &Vec<[u16; 4]>| -> Vec<[u16; 4]> {
+        match sets.len() == source.positions.len() {
+            true => from.iter().map(|&i| sets[i]).collect(),
+            false => Vec::new(),
+        }
+    };
+    let pick_weights = |sets: &Vec<[f32; 4]>| -> Vec<[f32; 4]> {
+        match sets.len() == source.positions.len() {
+            true => from.iter().map(|&i| sets[i]).collect(),
+            false => Vec::new(),
+        }
+    };
+    level.joints = pick(&source.joints);
+    level.weights = pick_weights(&source.weights);
+    level.joints1 = pick(&source.joints1);
+    level.weights1 = pick_weights(&source.weights1);
+    level.joints2 = pick(&source.joints2);
+    level.weights2 = pick_weights(&source.weights2);
+}
+
+/// A uniform grid over a mesh's vertices, for the nearest one to a point.
+struct Grid {
+    min: [f32; 3],
+    cell: f32,
+    cells: HashMap<[i32; 3], Vec<usize>>,
+}
+
+impl Grid {
+    fn new(points: &[[f32; 3]]) -> Self {
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for p in points {
+            for c in 0..3 {
+                min[c] = min[c].min(p[c]);
+                max[c] = max[c].max(p[c]);
+            }
+        }
+        let extent = (0..3).map(|c| max[c] - min[c]).fold(0.0f32, f32::max);
+        // About two points a cell for a mesh spread over a surface.
+        let cell = (extent / (points.len() as f32).sqrt().max(1.0)).max(1e-6);
+        let mut grid = Self {
+            min,
+            cell,
+            cells: HashMap::new(),
+        };
+        for (index, p) in points.iter().enumerate() {
+            let key = grid.key(*p);
+            grid.cells.entry(key).or_default().push(index);
+        }
+        grid
+    }
+
+    fn key(&self, p: [f32; 3]) -> [i32; 3] {
+        std::array::from_fn(|c| ((p[c] - self.min[c]) / self.cell).floor() as i32)
+    }
+
+    /// The nearest point to `p` (the lowest index among equals), searching rings of cells
+    /// outwards until one more ring cannot hold anything nearer.
+    fn nearest(&self, points: &[[f32; 3]], p: [f32; 3]) -> usize {
+        let centre = self.key(p);
+        let mut best: Option<(f32, usize)> = None;
+        for ring in 0..=4096i32 {
+            for dx in -ring..=ring {
+                for dy in -ring..=ring {
+                    for dz in -ring..=ring {
+                        if dx.abs().max(dy.abs()).max(dz.abs()) != ring {
+                            continue;
+                        }
+                        let key = [centre[0] + dx, centre[1] + dy, centre[2] + dz];
+                        for &index in self.cells.get(&key).into_iter().flatten() {
+                            let q = points[index];
+                            let d = (0..3).map(|c| (q[c] - p[c]) * (q[c] - p[c])).sum::<f32>();
+                            if best.is_none_or(|(bd, bi)| d < bd || (d == bd && index < bi)) {
+                                best = Some((d, index));
+                            }
+                        }
+                    }
+                }
+            }
+            // Anything in a further ring is at least `ring` cells away.
+            if let Some((d, _)) = best
+                && d.sqrt() <= ring as f32 * self.cell
+            {
+                break;
+            }
+        }
+        best.map_or(0, |(_, index)| index)
     }
 }
 

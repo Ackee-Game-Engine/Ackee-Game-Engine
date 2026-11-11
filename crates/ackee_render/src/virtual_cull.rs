@@ -41,6 +41,8 @@ const CONTROL_SOFTWARE: u32 = 2;
 const CONTROL_DRAWN: u32 = 3;
 const CONTROL_WANTED: u32 = 4;
 const CONTROL_OVERFLOW: u32 = 5;
+/// Clusters in the material bin (Phase 86a).
+const CONTROL_MATERIAL: u32 = 6;
 const CONTROL_WAVE: u32 = 8;
 const CONTROL_GROUPS: u32 = CONTROL_WAVE + MAX_WAVES;
 const CONTROL_WORDS: u32 = CONTROL_GROUPS + MAX_WAVES;
@@ -63,9 +65,18 @@ struct InstanceGpu {
     /// its claims start.
     data: [u32; 4],
     /// x: the asset, y: its first page-table entry, z: its first group, w: the material
-    /// bucket its pixels are shaded in.
+    /// bucket its first slot's pixels are shaded in.
     asset: [u32; 4],
+    /// The material bucket of each material slot, two 16-bit halves a word.
+    buckets: [u32; 4],
+    /// A bit per material slot: cut out, two-sided, swaying, casting no shadow.
+    slots: [u32; 4],
 }
+
+/// Rasterizer bins a view's cut is sorted into: the hardware bin, the software bin (small
+/// clusters), and the material bin (Phase 86a) -- the clusters of a cut-out or two-sided
+/// material, drawn a material at a time with it bound.
+pub(crate) const BINS: u32 = 3;
 
 /// What a culling pass is told about the view and the wave. Must match `VirtualCull` in
 /// `virtual_cull.wgsl`.
@@ -81,6 +92,40 @@ struct CullUniform {
     pyramid: [f32; 4],
     blocks: [u32; 4],
     pyramid_view_proj: [[f32; 4]; 4],
+    wind: [f32; 4],
+    wind_time: [f32; 4],
+}
+
+/// What a virtual model's material slots say to the traversal and the raster: a bit per slot
+/// (Phase 86).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SlotFlags {
+    /// Cut out by its alpha (a masked material): drawn in the material bin, alpha-tested.
+    pub masked: u32,
+    /// Drawn from both sides: the material bin in a camera view, and no cone test.
+    pub two_sided: u32,
+    /// Leans in the wind (`MaterialDesc::sway`).
+    pub sway: u32,
+    /// Casts no shadow (`MaterialDesc::cast_shadows` off).
+    pub no_shadow: u32,
+}
+
+impl SlotFlags {
+    fn packed(self) -> [u32; 4] {
+        [self.masked, self.two_sided, self.sway, self.no_shadow]
+    }
+}
+
+/// The frame's wind as the traversal and the raster lean a swaying material by (Phase 86b).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct VirtualWind {
+    /// `WindFrame::packed`: the direction's x and z, the speed, the gust.
+    pub wind: [f32; 4],
+    /// This frame's sway time and last frame's.
+    pub seconds: f32,
+    pub previous_seconds: f32,
+    /// `SWAY_AMPLITUDE`.
+    pub amplitude: f32,
 }
 
 /// One virtual model, as the frame's builder is handed it.
@@ -91,8 +136,10 @@ pub(crate) struct VirtualDraw {
     pub bounds: crate::gpu_scene::Aabb,
     pub asset: u32,
     pub group_offset: u32,
-    /// Which of the frame's material buckets shades this instance's pixels.
-    pub material_bucket: u32,
+    /// The frame's material bucket of each of the model's material slots, two to a word.
+    pub buckets: [u32; 4],
+    /// What its slots are.
+    pub slots: SlotFlags,
     pub group_count: u32,
     pub page_offset: u32,
     pub root_offset: u32,
@@ -118,6 +165,9 @@ pub(crate) struct VirtualView {
     /// cascade wanting a page it has not got should draw a coarser cluster, not pull the
     /// streamer away from what is on the screen.
     pub requests_pages: bool,
+    /// Whether this is a shadow view: both faces of everything are drawn, so only a cut-out
+    /// slot needs the material bin, and a slot that casts no shadow is left out.
+    pub shadow: bool,
 }
 
 /// The depth pyramid a view's occlusion test reads.
@@ -155,6 +205,8 @@ pub(crate) struct VirtualCounts {
     /// Clusters in each rasterizer bin.
     pub hardware: u32,
     pub software: u32,
+    /// Clusters of a cut-out or two-sided material, in the camera's material bin.
+    pub material: u32,
     /// Appends that found their buffer full, which is what makes the buffers grow.
     pub overflow: u32,
     /// Clusters the shadow views' cuts came to, summed over the cascades.
@@ -253,7 +305,11 @@ impl VirtualCuller {
         Self {
             instance_cull: pipeline("cs_vg_instance_cull", "ackee virtual instance cull"),
             traverse: pipeline("cs_vg_traverse", "ackee virtual traverse"),
-            instances: storage(device, "ackee virtual instances", 64 * 64),
+            instances: storage(
+                device,
+                "ackee virtual instances",
+                64 * size_of::<InstanceGpu>() as u64,
+            ),
             instance_capacity: 64,
             lists: storage(device, "ackee virtual lists", 8 * 4096),
             list_capacity: 4096,
@@ -316,8 +372,13 @@ impl VirtualCuller {
 
     /// Where a view's hardware and software bins start in the list buffer.
     pub fn bin_offsets(&self, view: u32) -> (u32, u32) {
-        let base = self.wave_capacity * 2 * self.views_prepared() + view * self.bin_capacity * 2;
+        let base = self.wave_capacity * 2 * self.views_prepared() + view * self.bin_capacity * BINS;
         (base, base + self.bin_capacity)
+    }
+
+    /// Where a view's material bin starts in the list buffer: after its other two.
+    pub fn material_bin_offset(&self, view: u32) -> u32 {
+        self.bin_offsets(view).0 + self.bin_capacity * 2
     }
 
     /// Views the buffers were laid out for, which the offsets are relative to.
@@ -334,6 +395,7 @@ impl VirtualCuller {
         draws: &[VirtualDraw],
         views: &[(VirtualView, Option<VirtualPyramid>)],
         waves: u32,
+        wind: &VirtualWind,
     ) -> VirtualFrame {
         self.poll(device);
         if draws.is_empty() || views.is_empty() || waves == 0 {
@@ -360,8 +422,10 @@ impl VirtualCuller {
                         draw.asset,
                         draw.page_offset,
                         draw.group_offset,
-                        draw.material_bucket,
+                        draw.buckets[0] & 0xffff,
                     ],
+                    buckets: draw.buckets,
+                    slots: draw.slots.packed(),
                 }
             })
             .collect();
@@ -429,11 +493,18 @@ impl VirtualCuller {
                         CONTROL_WORDS * views_count,
                         MAX_REQUESTS,
                         self.claim_base,
-                        0,
+                        self.material_bin_offset(index),
                     ],
                     pyramid_view_proj: pyramid
                         .map_or(Mat4::IDENTITY, |p| p.view_proj)
                         .to_cols_array_2d(),
+                    wind: wind.wind,
+                    wind_time: [
+                        wind.seconds,
+                        wind.amplitude,
+                        f32::from(u8::from(view.shadow)),
+                        0.0,
+                    ],
                 };
                 let at = (index * MAX_WAVES + wave) as usize * self.uniform_stride as usize;
                 uniforms[at..at + size_of::<CullUniform>()]
@@ -564,6 +635,7 @@ impl VirtualCuller {
                 wanted: words[CONTROL_WANTED as usize],
                 hardware: words[CONTROL_HARDWARE as usize],
                 software: words[CONTROL_SOFTWARE as usize],
+                material: words[CONTROL_MATERIAL as usize],
                 overflow: words[CONTROL_OVERFLOW as usize],
                 // Every view's counters come back in one copy; the cascades are the rest.
                 shadow: (1..self.views)
@@ -683,12 +755,17 @@ impl VirtualCuller {
         &self.control
     }
 
-    /// Where a view's two bin counts sit in the control buffer, in bytes.
+    /// Where a view's hardware and software bin counts sit in the control buffer, in bytes.
     pub fn bin_counters(&self, view: u32) -> (u64, u64) {
         (
             u64::from(view * CONTROL_WORDS + CONTROL_HARDWARE) * 4,
             u64::from(view * CONTROL_WORDS + CONTROL_SOFTWARE) * 4,
         )
+    }
+
+    /// Where a view's material bin count sits in the control buffer, in bytes.
+    pub fn material_counter(&self, view: u32) -> u64 {
+        u64::from(view * CONTROL_WORDS + CONTROL_MATERIAL) * 4
     }
 
     /// Reads the clusters the last recorded frame selected, waiting for the GPU.
@@ -701,7 +778,7 @@ impl VirtualCuller {
         }
         let (hardware, software) = self.bin_offsets(0);
         let counts = u64::from(CONTROL_WORDS) * 4;
-        let bins = u64::from(self.bin_capacity) * 2 * 8;
+        let bins = u64::from(self.bin_capacity) * u64::from(BINS) * 8;
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ackee virtual visible readback"),
             size: counts + bins,
@@ -724,6 +801,13 @@ impl VirtualCuller {
             u64::from(software) * 8,
             &staging,
             counts + u64::from(self.bin_capacity) * 8,
+            u64::from(self.bin_capacity) * 8,
+        );
+        encoder.copy_buffer_to_buffer(
+            &self.lists,
+            u64::from(self.material_bin_offset(0)) * 8,
+            &staging,
+            counts + u64::from(self.bin_capacity) * 16,
             u64::from(self.bin_capacity) * 8,
         );
         queue.submit([encoder.finish()]);
@@ -753,6 +837,7 @@ impl VirtualCuller {
             for (bin, counter) in [
                 (0usize, CONTROL_HARDWARE as usize),
                 (1, CONTROL_SOFTWARE as usize),
+                (2, CONTROL_MATERIAL as usize),
             ] {
                 let count = words[counter].min(self.bin_capacity) as usize;
                 let at = base + bin * self.bin_capacity as usize * 2;
@@ -789,7 +874,7 @@ impl VirtualCuller {
             );
             moved = true;
         }
-        let lists = self.wave_capacity * 2 * views + self.bin_capacity * 2 * views;
+        let lists = self.wave_capacity * 2 * views + self.bin_capacity * BINS * views;
         if lists > self.list_capacity {
             self.list_capacity = lists;
             self.lists = storage(
@@ -922,8 +1007,8 @@ mod tests {
 
     #[test]
     fn the_gpu_structs_are_the_size_the_shaders_read() {
-        assert_eq!(size_of::<InstanceGpu>(), 64);
-        assert_eq!(size_of::<CullUniform>(), 272);
+        assert_eq!(size_of::<InstanceGpu>(), 96);
+        assert_eq!(size_of::<CullUniform>(), 304);
         assert_eq!(size_of::<InstanceGpu>() % 16, 0);
     }
 
@@ -939,6 +1024,7 @@ mod tests {
             CONTROL_DRAWN,
             CONTROL_WANTED,
             CONTROL_OVERFLOW,
+            CONTROL_MATERIAL,
         ];
         let mut all: Vec<u32> = singles.to_vec();
         all.sort_unstable();

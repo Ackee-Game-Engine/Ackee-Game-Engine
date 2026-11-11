@@ -1,6 +1,6 @@
 # Third-party notices
 
-The Ackee Engine is proprietary (see [LICENSE](LICENSE)). This file lists everything in this
+The Ackee Engine is under the Ackee Engine License (see [LICENSE](LICENSE)). This file lists everything in this
 repository, or fetched into a build of it, that is **not** Ackee's own: what it is, where it is,
 the licence it comes under, and where that licence's text is kept. The licence texts themselves
 are in the files it points to.
@@ -23,6 +23,7 @@ Two generated files hold the full texts for what ships in binaries. Both are gen
 | Azeret Mono, a font | `crates/ackee_editor/fonts/` (the editor, and the wordmark in `docs/branding`) | SIL Open Font License 1.1 | [OFL-AzeretMono.txt](crates/ackee_editor/fonts/OFL-AzeretMono.txt) |
 | AMD FidelityFX SDK v1.1.4: FSR 1, the FSR 3.1 upscaler and FSR 3 frame generation, ported to WGSL and Rust | `crates/ackee_upscale` | MIT | [crates/ackee_upscale/LICENSES.md](crates/ackee_upscale/LICENSES.md), with every ported file listed, and the header of each ported shader |
 | Minimal AgX by Benjamin Wrensch: the AgX tonemapper's constants and curve fit | `crates/ackee_render/src/grading.rs`, `crates/ackee_render/src/shaders/post.wgsl` | MIT | [licenses/components/Minimal-AgX.txt](licenses/components/Minimal-AgX.txt), and the comment beside each copy |
+| NVAPI's declarations for NVIDIA Reflex: the function ids, parameter structures and marker numbers of its low latency calls, transcribed from `nvapi.h`, `nvapi_lite_common.h` and `nvapi_interface.h` (<https://github.com/NVIDIA/nvapi>). No NVIDIA library is linked or shipped; the calls go to the `nvapi64.dll` the display driver installs | `crates/ackee_render/src/low_latency/nvapi.rs` | MIT | [licenses/components/NVAPI.txt](licenses/components/NVAPI.txt), and the comment at the head of the file |
 | The Rust crates in `Cargo.lock` | compiled in | their own; none is GPL or AGPL only | the two generated files above |
 
 The Rust crates include some under the Mozilla Public License 2.0 (symphonia, which decodes audio,
@@ -56,7 +57,7 @@ data files are used, as `content/humans/LICENSES.md` explains.
 
 `tools/face_capture` can use MediaPipe and OpenCV if they are installed. They are not shipped.
 
-## Not proprietary: the Blender add-on
+## Under its own licence: the Blender add-on
 
 `tools/blender/` is licensed under the **GNU GPL, version 3 or later** ([LICENSE](tools/blender/LICENSE),
 full text in [COPYING](tools/blender/COPYING)). It shares no code with the engine. The two
@@ -65,7 +66,7 @@ communicate only through files and a documented socket protocol
 
 ## Trademarks
 
-NVIDIA, DLSS and RTX are trademarks of NVIDIA Corporation. AMD, FidelityFX and FSR are trademarks
+NVIDIA, DLSS, RTX and NVIDIA Reflex are trademarks of NVIDIA Corporation. AMD, FidelityFX and FSR are trademarks
 of Advanced Micro Devices, Inc. Unreal and Unreal Engine are trademarks of Epic Games, Inc. Unity
 is a trademark of Unity Technologies. Blender is a trademark of the Blender Foundation. ARKit is a
 trademark of Apple Inc. Autodesk, FBX, Maya and 3ds Max are trademarks of Autodesk, Inc. Substance 3D

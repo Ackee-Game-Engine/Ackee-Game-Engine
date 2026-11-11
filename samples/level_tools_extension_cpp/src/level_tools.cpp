@@ -98,6 +98,20 @@ void reset_spawner(Host& host) {
     }
 }
 
+// The count to ten and the radius to six as one undo step, through the editor's actions
+// (Phase 84c), logging what the editor answered, as the Rust sample does.
+void grow_spawner(Host& host) {
+    const auto entity = host.selected();
+    if (!entity) {
+        return;
+    }
+    host.log(host.run_action("history.begin_group", "{}"));
+    host.set_property(*entity, spawner, "count", "10");
+    host.set_property(*entity, spawner, "radius", "6");
+    host.log(host.run_action("history.end_group", R"({"label":"Grow spawner"})"));
+    host.log(host.run_action("batch.shuffle", ""));
+}
+
 const AckeeEditorPanel panels[] = {
     {"Level Tools", ackee::editor::panel<level_tools>},
 };
@@ -109,6 +123,7 @@ const AckeeEditorGizmo gizmos[] = {
 };
 const AckeeEditorMenuItem menu_items[] = {
     {"Level/Reset spawner", ackee::editor::menu_item<reset_spawner>},
+    {"Level/Grow spawner", ackee::editor::menu_item<grow_spawner>},
 };
 
 }  // namespace

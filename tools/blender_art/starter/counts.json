@@ -1,0 +1,14 @@
+{
+ "barrel": 576,
+ "campfire_logs": 128,
+ "campfire_stones": 120,
+ "crate": 156,
+ "gem": 24,
+ "mannequin": 996,
+ "pillar": 36,
+ "pine_crown": 72,
+ "pine_trunk": 80,
+ "rock": 252,
+ "target": 116,
+ "wall": 24
+}

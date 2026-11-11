@@ -487,10 +487,10 @@ mod tests {
     }
 
     /// The renderer's copy of the specular albedo approximation is the Ray Reconstruction
-    /// library's, token for token: this crate's preprocessor cannot include across crates.
+    /// library's, token for token: a module of this crate cannot import across crates.
     #[test]
     fn the_specular_albedo_is_the_librarys() {
-        let renderer = include_str!("shaders/common/rr_specular_albedo.wgsl");
+        let renderer = include_str!("shaders/common/rr_specular_albedo.wesl");
         assert_eq!(
             function(renderer, "rr_specular_albedo"),
             function(
@@ -503,7 +503,7 @@ mod tests {
     /// The sky's values in the guide pass are the library's constants.
     #[test]
     fn the_sky_values_are_the_librarys() {
-        let shader = include_str!("shaders/ray_reconstruction.wgsl");
+        let shader = include_str!("shaders/ray_reconstruction.wesl");
         let constant = |name: &str| -> String {
             let start = shader
                 .find(&format!("const {name}"))

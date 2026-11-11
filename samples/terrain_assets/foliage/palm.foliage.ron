@@ -1,9 +1,12 @@
-// Palms painted on the island's tiles, each with a capsule collider to walk into.
+// Palms painted on the island's tiles, each with a capsule collider to walk into. Made in
+// Blender (tools/blender_art/island/plants.py) with two coarser levels of its own; past the last
+// the layer is drawn as an octahedral impostor baked from it (Phase 51g).
 (
     version: 1,
     lods: [
-        (mesh: "models/palm.gltf", distance: 90.0),
-        (mesh: "models/palm_far.gltf", distance: 240.0),
+        (mesh: "models/palm.glb", distance: 40.0),
+        (mesh: "models/palm_mid.glb", distance: 110.0),
+        (mesh: "models/palm_far.glb", distance: 200.0),
     ],
     scale: (0.9, 1.25),
     random_yaw: true,
@@ -14,4 +17,5 @@
     wind: (strength: 0.06, frequency: 0.5),
     shadows: true,
     collider: Some((radius: 0.35, height: 5.4)),
+    impostor: Some((distance: 160.0, fade: 30.0)),
 )

@@ -9,6 +9,10 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+# The Rust SDK's layout code and widget kit, which the engine draws the layouts it holds for
+# graphs with (ABI 1.51, Phase 82), so they draw exactly what a module's do.
+ackee.workspace = true
+ackee_abi_core.workspace = true
 ackee_2d.workspace = true
 ackee_audio.workspace = true
 ackee_core.workspace = true
@@ -32,8 +36,6 @@ ackee_terragen.workspace = true
 libloading.workspace = true
 
 [dev-dependencies]
-# The native component of the dispatch bench.
-ackee.workspace = true
 ackee_asset.workspace = true
 # The character systems the ABI 1.14 calls reach, for the integration tests alone: the engine
 # depends on this crate, so this is a dev-dependency cycle, which Cargo allows. It is what lets

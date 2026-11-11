@@ -56,25 +56,50 @@ fn describe(data: &NavData) {
     }
 }
 
-/// `ackee nav bake|info [project-dir] [--scene level.ron]`.
-pub fn cmd_nav(scene: PathBuf, action: &str) -> Result<(), String> {
+/// `ackee nav bake|info [project-dir] [--scene level.ron] [--gpu|--cpu] [--verify]`. A bake
+/// runs on `device` (Phase 57e: the GPU rasterizes and filters, to the CPU's bytes; `auto`
+/// keeps the CPU), and `verify` bakes on both and fails on any byte of difference.
+pub fn cmd_nav(
+    scene: PathBuf,
+    action: &str,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<(), String> {
     match action {
         "bake" => {
             let started = std::time::Instant::now();
             let (input, settings, agents) = collect(&scene)?;
-            let mut data = ackee_engine::nav::bake(&input, &settings, &agents);
+            let collected = started.elapsed();
+            let baking = std::time::Instant::now();
+            let (mut data, ran) =
+                ackee_engine::nav::gpu::bake_on(&input, &settings, &agents, device, verify)?;
+            let baked = baking.elapsed();
             let bytes = ackee_engine::nav::format::write(&data);
             let out = nav_file_for(&scene);
             std::fs::write(&out, &bytes)
                 .map_err(|e| format!("cannot write `{}`: {e}", out.display()))?;
             data.connect(&input);
+            let on = match (&ran, verify) {
+                (ackee_gpu_jobs::Ran::Gpu, true) => "on the GPU and the CPU, the same bytes",
+                (ackee_gpu_jobs::Ran::Gpu, false) => "rasterized and filtered on the GPU",
+                (ackee_gpu_jobs::Ran::Cpu { .. }, _) => "on the CPU",
+            };
             println!(
-                "baked {} ({} bytes, input {:016x}) in {:.2} s",
+                "baked {} ({} bytes, input {:016x}) in {:.2} s: the scene read in {:.1} ms, \
+                 the bake {:.1} ms {on}",
                 out.display(),
                 bytes.len(),
                 data.input_hash,
-                started.elapsed().as_secs_f64()
+                started.elapsed().as_secs_f64(),
+                collected.as_secs_f64() * 1000.0,
+                baked.as_secs_f64() * 1000.0,
             );
+            if let ackee_gpu_jobs::Ran::Cpu {
+                reason: Some(reason),
+            } = &ran
+            {
+                println!("  (not on the GPU: {reason})");
+            }
             describe(&data);
             Ok(())
         }

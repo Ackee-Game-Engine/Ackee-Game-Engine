@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_shutters.glb",
+        source_hash: "af7805dec97f3436",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

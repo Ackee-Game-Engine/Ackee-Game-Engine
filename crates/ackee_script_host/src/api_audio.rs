@@ -6,19 +6,19 @@
 //! off a bus gameplay holds. They change state the whole world hears, so they are refused in a
 //! parallel tick, as loops are.
 
-use std::ffi::{c_char, c_void};
+use crate::api::HostState;
+use ackee_ecs::World;
 
 use ackee_scene::{AudioRequest, EngineRequests};
 use ackee_script_api::*;
 
-use crate::api::with_host;
-use crate::api_gameplay::{requests, text};
+use crate::api_gameplay::requests;
 use crate::from_abi_entity;
 
 /// The bus index the engine's audio uses (`ackee_audio::Bus::index`), or `None` for a number
 /// that names no bus. The ABI's `ACKEE_BUS_*` values are those indices, and a project's own
 /// buses (ABI 1.27's `audio_bus_find`) follow them.
-fn bus(bus: u32) -> Option<u8> {
+pub(crate) fn bus(bus: u32) -> Option<u8> {
     match bus {
         ACKEE_BUS_MASTER | ACKEE_BUS_AMBIENCE | ACKEE_BUS_SFX | ACKEE_BUS_MUSIC => Some(bus as u8),
         index => {
@@ -49,20 +49,13 @@ fn seconds(value: f32) -> f32 {
     }
 }
 
-pub(crate) unsafe extern "C" fn audio_bus_find(
-    _host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-) -> i32 {
-    // SAFETY: the module passes a valid string.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return -1;
-    };
+pub(crate) fn audio_bus_find(name: &str) -> i32 {
     ackee_audio::Bus::parse(name).map_or(-1, |bus| i32::from(bus.index()))
 }
 
-pub(crate) unsafe extern "C" fn audio_bus_filter_set(
-    host: *mut c_void,
+pub(crate) fn audio_bus_filter_set(
+    state: &mut HostState,
+    world: &mut World,
     bus_index: u32,
     low_pass: f32,
     high_pass: f32,
@@ -75,7 +68,7 @@ pub(crate) unsafe extern "C" fn audio_bus_filter_set(
             filter,
             seconds: seconds(time),
         });
-    post(host, request)
+    post(state, world, request)
 }
 
 /// An equaliser band from the ABI's numbers (ABI 1.49): its index and `[freq, gain_db, q]`,
@@ -95,8 +88,10 @@ fn eq_band(band: u32, freq_hz: f32, gain_db: f32, q: f32) -> Option<(u8, [f32; 3
     ))
 }
 
-pub(crate) unsafe extern "C" fn audio_bus_eq_set(
-    host: *mut c_void,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn audio_bus_eq_set(
+    state: &mut HostState,
+    world: &mut World,
     bus_index: u32,
     band: u32,
     freq_hz: f32,
@@ -113,11 +108,13 @@ pub(crate) unsafe extern "C" fn audio_bus_eq_set(
                 eq,
                 seconds: seconds(time),
             });
-    post(host, request)
+    post(state, world, request)
 }
 
-pub(crate) unsafe extern "C" fn sound_eq_set(
-    host: *mut c_void,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sound_eq_set(
+    state: &mut HostState,
+    world: &mut World,
     sound: u32,
     band: u32,
     freq_hz: f32,
@@ -133,33 +130,28 @@ pub(crate) unsafe extern "C" fn sound_eq_set(
             eq,
             seconds: seconds(time),
         });
-    post(host, request)
+    post(state, world, request)
 }
 
-pub(crate) unsafe extern "C" fn audio_snapshot_blend(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
+pub(crate) fn audio_snapshot_blend(
+    state: &mut HostState,
+    world: &mut World,
+    name: &str,
     weight: f32,
     time: f32,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return ACKEE_ERROR;
-    };
     if !weight.is_finite() {
         return ACKEE_ERROR;
     }
-    let known = with_host(host, false, |_, world| {
-        world
-            .resource::<ackee_audio::Audio>()
-            .is_some_and(|audio| audio.snapshot_names().any(|n| n == name))
-    });
+    let known = world
+        .resource::<ackee_audio::Audio>()
+        .is_some_and(|audio| audio.snapshot_names().any(|n| n == name));
     if !known {
         return ACKEE_ERROR;
     }
     post(
-        host,
+        state,
+        world,
         Some(AudioRequest::Snapshot {
             name: name.to_owned(),
             weight: weight.clamp(0.0, 1.0),
@@ -168,8 +160,9 @@ pub(crate) unsafe extern "C" fn audio_snapshot_blend(
     )
 }
 
-pub(crate) unsafe extern "C" fn sound_filter_set(
-    host: *mut c_void,
+pub(crate) fn sound_filter_set(
+    state: &mut HostState,
+    world: &mut World,
     handle: u32,
     low_pass: f32,
     high_pass: f32,
@@ -180,79 +173,72 @@ pub(crate) unsafe extern "C" fn sound_filter_set(
         filter,
         seconds: seconds(time),
     });
-    post(host, request)
+    post(state, world, request)
 }
 
 /// Posts a container's voice under a handle from the audio's counter.
-fn container(host: *mut c_void, path: &str, position: Option<[f32; 3]>, volume: f32) -> u32 {
+fn container(
+    _: &mut HostState,
+    world: &mut World,
+    path: &str,
+    position: Option<[f32; 3]>,
+    volume: f32,
+) -> u32 {
     if !volume.is_finite() || position.is_some_and(|p| !p.iter().all(|v| v.is_finite())) {
         return 0;
     }
-    with_host(host, 0, |_, world| {
-        let Some(audio) = world.resource_mut::<ackee_audio::Audio>() else {
-            return 0;
-        };
-        let handle = audio.next_handle().0;
-        requests(world).audio.push(AudioRequest::Container {
-            handle,
-            path: path.to_owned(),
-            position,
-            volume: volume.max(0.0),
-        });
-        handle
-    })
-}
-
-pub(crate) unsafe extern "C" fn sound_container_play(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
-    volume: f32,
-) -> u32 {
-    // SAFETY: the module passes a valid string.
-    let Some(path) = (unsafe { text(path, length) }) else {
+    let Some(audio) = world.resource_mut::<ackee_audio::Audio>() else {
         return 0;
     };
-    container(host, path, None, volume)
+    let handle = audio.next_handle().0;
+    requests(world).audio.push(AudioRequest::Container {
+        handle,
+        path: path.to_owned(),
+        position,
+        volume: volume.max(0.0),
+    });
+    handle
 }
 
-pub(crate) unsafe extern "C" fn sound_container_play_at(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
-    position: *const AckeeVec3,
+pub(crate) fn sound_container_play(
+    state: &mut HostState,
+    world: &mut World,
+    path: &str,
     volume: f32,
 ) -> u32 {
-    // SAFETY: the module passes a valid string and a readable position or null.
-    let (Some(path), Some(position)) =
-        (unsafe { text(path, length) }, unsafe { position.as_ref() })
-    else {
-        return 0;
-    };
+    container(state, world, path, None, volume)
+}
+
+pub(crate) fn sound_container_play_at(
+    state: &mut HostState,
+    world: &mut World,
+    path: &str,
+    position: AckeeVec3,
+    volume: f32,
+) -> u32 {
     container(
-        host,
+        state,
+        world,
         path,
         Some([position.x, position.y, position.z]),
         volume,
     )
 }
 
-fn quantize(value: u32) -> Option<u8> {
+pub(crate) fn quantize(value: u32) -> Option<u8> {
     match value {
         ACKEE_QUANTIZE_NOW | ACKEE_QUANTIZE_BEAT | ACKEE_QUANTIZE_BAR => Some(value as u8),
         _ => None,
     }
 }
 
-pub(crate) unsafe extern "C" fn music_play(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
+pub(crate) fn music_play(
+    state: &mut HostState,
+    world: &mut World,
+    path: Option<&str>,
     at: u32,
     fade: f32,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string.
-    let path = unsafe { text(path, length) };
     let request = path
         .zip(quantize(at))
         .map(|(path, quantize)| AudioRequest::MusicPlay {
@@ -260,18 +246,16 @@ pub(crate) unsafe extern "C" fn music_play(
             quantize,
             fade: seconds(fade),
         });
-    post(host, request)
+    post(state, world, request)
 }
 
-pub(crate) unsafe extern "C" fn music_stinger(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
+pub(crate) fn music_stinger(
+    state: &mut HostState,
+    world: &mut World,
+    path: Option<&str>,
     at: u32,
     volume: f32,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string.
-    let path = unsafe { text(path, length) };
     let request = path
         .zip(quantize(at))
         .filter(|_| volume.is_finite())
@@ -280,13 +264,14 @@ pub(crate) unsafe extern "C" fn music_stinger(
             quantize,
             volume: volume.max(0.0),
         });
-    post(host, request)
+    post(state, world, request)
 }
 
-pub(crate) unsafe extern "C" fn music_intensity_set(host: *mut c_void, value: f32, time: f32) {
+pub(crate) fn music_intensity_set(state: &mut HostState, world: &mut World, value: f32, time: f32) {
     if value.is_finite() {
         post(
-            host,
+            state,
+            world,
             Some(AudioRequest::MusicIntensity {
                 value: value.clamp(0.0, 1.0),
                 seconds: seconds(time),
@@ -295,10 +280,11 @@ pub(crate) unsafe extern "C" fn music_intensity_set(host: *mut c_void, value: f3
     }
 }
 
-pub(crate) unsafe extern "C" fn music_stop(host: *mut c_void, at: u32, fade: f32) {
+pub(crate) fn music_stop(state: &mut HostState, world: &mut World, at: u32, fade: f32) {
     if let Some(quantize) = quantize(at) {
         post(
-            host,
+            state,
+            world,
             Some(AudioRequest::MusicStop {
                 quantize,
                 fade: seconds(fade),
@@ -307,19 +293,18 @@ pub(crate) unsafe extern "C" fn music_stop(host: *mut c_void, at: u32, fade: f32
     }
 }
 
-fn post(host: *mut c_void, request: Option<AudioRequest>) -> AckeeStatus {
+fn post(_: &mut HostState, world: &mut World, request: Option<AudioRequest>) -> AckeeStatus {
     let Some(request) = request else {
         return ACKEE_ERROR;
     };
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let requests: &mut EngineRequests = requests(world);
-        requests.audio.push(request);
-        ACKEE_OK
-    })
+    let requests: &mut EngineRequests = requests(world);
+    requests.audio.push(request);
+    ACKEE_OK
 }
 
-pub(crate) unsafe extern "C" fn audio_bus_volume_set(
-    host: *mut c_void,
+pub(crate) fn audio_bus_volume_set(
+    state: &mut HostState,
+    world: &mut World,
     bus_index: u32,
     volume: f32,
 ) -> AckeeStatus {
@@ -332,33 +317,35 @@ pub(crate) unsafe extern "C" fn audio_bus_volume_set(
         1.0
     };
     // Kept in the player's settings, as the engine's own `audio::set_bus_volume` keeps it.
-    with_host(host, (), |_, world| {
-        if let Some(settings) = world.resource_mut::<ackee_scene::PlayerSettings>() {
-            let key = ackee_audio::bus_volume_setting(ackee_audio::Bus::from_index(index));
-            if settings.values.get(&key) != Some(&f64::from(volume)) {
-                settings.values.insert(key, f64::from(volume));
-                settings.dirty = true;
-            }
+    if let Some(settings) = world.resource_mut::<ackee_scene::PlayerSettings>() {
+        let key = ackee_audio::bus_volume_setting(ackee_audio::Bus::from_index(index));
+        if settings.values.get(&key) != Some(&f64::from(volume)) {
+            settings.values.insert(key, f64::from(volume));
+            settings.dirty = true;
         }
-    });
-    post(host, Some(AudioRequest::BusVolume { bus: index, volume }))
+    }
+    post(
+        state,
+        world,
+        Some(AudioRequest::BusVolume { bus: index, volume }),
+    )
 }
 
-pub(crate) unsafe extern "C" fn audio_bus_volume_get(host: *mut c_void, bus_index: u32) -> f32 {
+pub(crate) fn audio_bus_volume_get(_: &mut HostState, world: &mut World, bus_index: u32) -> f32 {
     let Some(index) = bus(bus_index) else {
         return 1.0;
     };
-    with_host(host, 1.0, |_, world| {
-        let key = ackee_audio::bus_volume_setting(ackee_audio::Bus::from_index(index));
-        world
-            .resource::<ackee_scene::PlayerSettings>()
-            .and_then(|settings| settings.values.get(&key).copied())
-            .map_or(1.0, |volume| volume as f32)
-    })
+    let key = ackee_audio::bus_volume_setting(ackee_audio::Bus::from_index(index));
+    world
+        .resource::<ackee_scene::PlayerSettings>()
+        .and_then(|settings| settings.values.get(&key).copied())
+        .map_or(1.0, |volume| volume as f32)
 }
 
-pub(crate) unsafe extern "C" fn sound_set_reverb(
-    host: *mut c_void,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sound_set_reverb(
+    state: &mut HostState,
+    world: &mut World,
     bus_index: u32,
     mix: f32,
     feedback: f32,
@@ -367,7 +354,8 @@ pub(crate) unsafe extern "C" fn sound_set_reverb(
     seconds: f32,
 ) -> AckeeStatus {
     post(
-        host,
+        state,
+        world,
         bus(bus_index).map(|bus| AudioRequest::BusReverb {
             bus,
             mix,
@@ -379,13 +367,15 @@ pub(crate) unsafe extern "C" fn sound_set_reverb(
     )
 }
 
-pub(crate) unsafe extern "C" fn sound_clear_reverb(
-    host: *mut c_void,
+pub(crate) fn sound_clear_reverb(
+    state: &mut HostState,
+    world: &mut World,
     bus_index: u32,
     seconds: f32,
 ) -> AckeeStatus {
     post(
-        host,
+        state,
+        world,
         bus(bus_index).map(|bus| AudioRequest::ClearBusReverb { bus, seconds }),
     )
 }
@@ -402,22 +392,35 @@ fn spatial_or_default(spatial: Option<&AckeeSoundSpatial>) -> AckeeSoundSpatial 
     })
 }
 
-pub(crate) unsafe extern "C" fn sound_play_at(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
-    position: *const AckeeVec3,
+/// The rolloff a module asked for, as `ackee_audio::Rolloff::index` numbers it: from ABI 1.51
+/// the logarithmic law and the project's curves too; a module built before hears what 1.50 gave
+/// it (linear, or else the inverse law).
+fn rolloff(caller_minor: u32, rolloff: u32) -> u8 {
+    if caller_minor < ACKEE_MIX_DESK_MINOR {
+        return u8::from(rolloff == ACKEE_ROLLOFF_LINEAR);
+    }
+    match rolloff {
+        ACKEE_ROLLOFF_LINEAR | ACKEE_ROLLOFF_LOGARITHMIC => rolloff as u8,
+        curve
+            if curve >= ACKEE_ROLLOFF_CURVE_BASE
+                && curve - ACKEE_ROLLOFF_CURVE_BASE
+                    < ackee_audio::attenuation::MAX_CURVES as u32 =>
+        {
+            curve as u8
+        }
+        _ => 0,
+    }
+}
+
+pub(crate) fn sound_play_at(
+    state: &mut HostState,
+    world: &mut World,
+    path: &str,
+    position: AckeeVec3,
     volume: f32,
-    spatial: *const AckeeSoundSpatial,
+    spatial: Option<AckeeSoundSpatial>,
 ) -> u32 {
-    // SAFETY: the module passes a valid string, and null or readable values.
-    let (Some(path), Some(position)) =
-        (unsafe { text(path, length) }, unsafe { position.as_ref() })
-    else {
-        return 0;
-    };
-    // SAFETY: as above.
-    let spatial = spatial_or_default(unsafe { spatial.as_ref() });
+    let spatial = spatial_or_default(spatial.as_ref());
     let position = [position.x, position.y, position.z];
     let Some(bus) = bus(spatial.bus) else {
         return 0;
@@ -425,30 +428,29 @@ pub(crate) unsafe extern "C" fn sound_play_at(
     if !position.iter().all(|v| v.is_finite()) || !volume.is_finite() {
         return 0;
     }
-    with_host(host, 0, |_, world| {
-        // The handle comes from the audio's own counter, as a loop's does, so that ids stay one
-        // run of numbers.
-        let Some(audio) = world.resource_mut::<ackee_audio::Audio>() else {
-            return 0;
-        };
-        let handle = audio.next_handle().0;
-        requests(world).audio.push(AudioRequest::PlayAt {
-            handle,
-            bus,
-            path: path.to_owned(),
-            position,
-            volume,
-            min_distance: spatial.min_distance,
-            max_distance: spatial.max_distance,
-            rolloff: u8::from(spatial.rolloff == ACKEE_ROLLOFF_LINEAR),
-            looping: spatial.flags & ACKEE_SOUND_LOOP != 0,
-        });
-        handle
-    })
+    // The handle comes from the audio's own counter, as a loop's does, so that ids stay one
+    // run of numbers.
+    let Some(audio) = world.resource_mut::<ackee_audio::Audio>() else {
+        return 0;
+    };
+    let handle = audio.next_handle().0;
+    requests(world).audio.push(AudioRequest::PlayAt {
+        handle,
+        bus,
+        path: path.to_owned(),
+        position,
+        volume,
+        min_distance: spatial.min_distance,
+        max_distance: spatial.max_distance,
+        rolloff: rolloff(state.caller_minor, spatial.rolloff),
+        looping: spatial.flags & ACKEE_SOUND_LOOP != 0,
+    });
+    handle
 }
 
-pub(crate) unsafe extern "C" fn sound_attach(
-    host: *mut c_void,
+pub(crate) fn sound_attach(
+    _: &mut HostState,
+    world: &mut World,
     handle: u32,
     entity: AckeeEntity,
 ) -> AckeeStatus {
@@ -456,20 +458,19 @@ pub(crate) unsafe extern "C" fn sound_attach(
         return ACKEE_ERROR;
     }
     let entity = from_abi_entity(entity);
-    with_host(host, ACKEE_ERROR, |_, world| {
-        if !world.is_alive(entity) {
-            return ACKEE_ERROR;
-        }
-        requests(world)
-            .audio
-            .push(AudioRequest::Attach { handle, entity });
-        ACKEE_OK
-    })
+    if !world.is_alive(entity) {
+        return ACKEE_ERROR;
+    }
+    requests(world)
+        .audio
+        .push(AudioRequest::Attach { handle, entity });
+    ACKEE_OK
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::{c_char, c_void};
 
     #[test]
     fn the_abi_s_buses_are_the_audio_s_indices_and_nothing_else_is_a_bus() {
@@ -482,12 +483,38 @@ mod tests {
     }
 
     #[test]
+    fn a_module_built_before_1_51_hears_the_rolloffs_it_knew() {
+        for minor in [50, ACKEE_API_VERSION_MINOR] {
+            assert_eq!(rolloff(minor, ACKEE_ROLLOFF_INVERSE), 0);
+            assert_eq!(rolloff(minor, ACKEE_ROLLOFF_LINEAR), 1);
+            assert_eq!(rolloff(minor, 7), 0);
+        }
+        assert_eq!(rolloff(50, ACKEE_ROLLOFF_LOGARITHMIC), 0);
+        assert_eq!(rolloff(50, ACKEE_ROLLOFF_CURVE_BASE + 3), 0);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_LOGARITHMIC), 2);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_CURVE_BASE + 3), 19);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_CURVE_BASE + 239), 255);
+        assert_eq!(rolloff(51, ACKEE_ROLLOFF_CURVE_BASE + 240), 0);
+    }
+
+    #[test]
     fn a_bus_that_is_not_one_is_refused_before_the_host_is_touched() {
         // SAFETY: a refused bus never reads the host pointer.
-        let status = unsafe { sound_set_reverb(std::ptr::null_mut(), 7, 0.3, 0.5, 0.5, 0.0, 0.0) };
+        let status = unsafe {
+            (crate::api::HOST_API.sound_set_reverb)(
+                std::ptr::null_mut(),
+                7,
+                0.3,
+                0.5,
+                0.5,
+                0.0,
+                0.0,
+            )
+        };
         assert_eq!(status, ACKEE_ERROR);
         // SAFETY: as above.
-        let status = unsafe { sound_clear_reverb(std::ptr::null_mut(), 7, 0.0) };
+        let status =
+            unsafe { (crate::api::HOST_API.sound_clear_reverb)(std::ptr::null_mut(), 7, 0.0) };
         assert_eq!(status, ACKEE_ERROR);
     }
 

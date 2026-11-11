@@ -589,7 +589,14 @@ impl Editor {
     pub fn capture_reflections(&mut self) -> Result<Vec<String>, String> {
         self.require_editing()?;
         let root = self.asset_root().to_path_buf();
-        let captured = ackee_engine::reflection_capture::capture_probes(self.world_mut(), &root)?;
+        // Prefiltered on the editor's tool device (Phase 57f): `auto` keeps the CPU.
+        let device = self.tool_device;
+        let captured = ackee_engine::reflection_capture::capture_probes_on(
+            self.world_mut(),
+            &root,
+            device,
+            false,
+        )?;
         if captured.is_empty() {
             return Err(
                 "no reflection probe names a `captured` file: set one in its inspector".into(),

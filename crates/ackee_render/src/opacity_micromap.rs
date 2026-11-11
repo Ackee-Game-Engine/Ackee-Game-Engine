@@ -51,20 +51,13 @@ pub fn allow_opacity_micromaps(allowed: bool) {
 
 /// Whether a renderer made now should use opacity micromaps where it can.
 pub(crate) fn asked_for() -> bool {
-    match std::env::var("ACKEE_OPACITY_MICROMAPS")
-        .map(|value| value.to_ascii_lowercase())
-        .as_deref()
-    {
-        Ok("off" | "0" | "false") => false,
-        Ok("on" | "1" | "true") => true,
-        _ => ALLOWED.load(Ordering::Relaxed),
-    }
+    // `r.opacity_micromaps`, or its old name `ACKEE_OPACITY_MICROMAPS` (Phase 85b).
+    ackee_core::cvar::switch("r.opacity_micromaps").or(ALLOWED.load(Ordering::Relaxed))
 }
 
 /// Whether `ACKEE_OPACITY_MICROMAPS` refuses them outright.
 pub(crate) fn forced_off() -> bool {
-    std::env::var("ACKEE_OPACITY_MICROMAPS")
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+    ackee_core::cvar::forced_off("r.opacity_micromaps")
 }
 
 /// Whether `device` builds opacity micromaps: on Vulkan, made with `VK_EXT_opacity_micromap`

@@ -4,7 +4,7 @@
 
 | For | You need |
 |---|---|
-| The engine, editor, player, CLI and Rust gameplay | Rust 1.96 or newer ([rustup](https://rustup.rs)); on Windows the MSVC toolchain |
+| The engine, editor, player, CLI and Rust gameplay | Rust 1.97.1 or newer ([rustup](https://rustup.rs)); on Windows the MSVC toolchain |
 | C++ gameplay | CMake 3.28+ and MSVC 19.38+ (Visual Studio 2022 17.8), Clang 17+ or GCC 13+ |
 | `import ackee;` (C++ modules, optional) | Ninja or Visual Studio 17.8+, and GCC 14+ on Linux |
 | Linux | Vulkan drivers and the ALSA development headers (`libasound2-dev`) |
@@ -52,6 +52,10 @@ Use `--lang cpp` for a C++ project. A new project contains:
 | `ackee.toml` | The project: its name, language, startup scene and window ([reference](reference/project-files.md)) |
 | `Cargo.toml` + `src/lib.rs` | Rust: the gameplay crate (a `cdylib`) |
 | `CMakeLists.txt` + `src/*.cpp` | C++: the gameplay module, built with `ackee_add_module` |
+
+Or start from a whole small game: `ackee new my_game --template fps --lang rust` makes a
+first-person shooter, dressed in the engine's CC0 starter pack, ready to change and package.
+[Your first game](first-game/index.md) walks through it.
 
 Open it in the editor:
 

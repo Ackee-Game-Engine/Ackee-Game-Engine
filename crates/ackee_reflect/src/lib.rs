@@ -327,6 +327,16 @@ impl FieldFlags {
     pub const EDIT_READ_ONLY: Self = Self(1 << 4);
     /// Not shown in the inspector.
     pub const HIDDEN: Self = Self(1 << 5);
+    /// A replicated field its owner receives only the first time (Phase 88c): the owner
+    /// predicts it, so updates would only fight its own simulation. Not yet an `ACKEE_FIELD_*`
+    /// constant (that waits for ABI 1.51); engine components and graphs set it.
+    pub const REP_SKIP_OWNER: Self = Self(1 << 6);
+    /// A replicated field only the entity's owner receives (Phase 88c); every other client
+    /// holds the type's zero value.
+    pub const REP_OWNER_ONLY: Self = Self(1 << 7);
+    /// A replicated field sent when a client first learns of the entity and never again
+    /// (Phase 88c).
+    pub const REP_INITIAL_ONLY: Self = Self(1 << 8);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

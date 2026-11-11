@@ -6,6 +6,8 @@ members = [
     "crates/ackee_voice",
     "crates/ackee_destruction",
     "crates/ackee_synth",
+    "crates/ackee_material",
+    "crates/ackee_fx",
     "crates/ackee_crowd",
     "crates/ackee_reflect",
     "crates/ackee_reflect_derive",
@@ -13,10 +15,13 @@ members = [
     "crates/ackee_render",
     "crates/ackee_upscale",
     "crates/ackee_ngx",
+    "crates/ackee_audio_shim",
+    "crates/ackee_audio_middleware",
     "crates/ackee_platform_services",
     "crates/ackee_steam",
     "crates/ackee_asset",
     "crates/ackee_anim",
+    "crates/ackee_curve",
     "crates/ackee_character",
     "crates/ackee_geometry",
     "crates/ackee_bake",
@@ -28,6 +33,7 @@ members = [
     "crates/ackee_ragdoll",
     "crates/ackee_terrain",
     "crates/ackee_terragen",
+    "crates/ackee_pcg",
     "crates/ackee_water",
     "crates/ackee_gameplay",
     "crates/ackee_nav",
@@ -35,8 +41,10 @@ members = [
     "crates/ackee_graph",
     "crates/ackee_audio",
     "crates/ackee_vfs",
+    "crates/ackee_assetdb",
     "crates/ackee_report",
     "crates/ackee_script_api",
+    "crates/ackee_abi_core",
     "crates/ackee_script_host",
     "crates/ackee_engine",
     "crates/ackee_project",
@@ -73,9 +81,17 @@ members = [
     "samples/nav_tower_rust",
     "samples/reach_rust",
     "samples/hound_rust",
+    "samples/sentry_rust",
     "samples/buggy_rust",
     "samples/highlands_rust",
     "samples/harbour_rust",
+    "samples/dissolve_rust",
+    "samples/fire_smoke_rust",
+    "samples/panning_water_rust",
+    "samples/starter_fps_rust",
+    "samples/starter_third_person_rust",
+    "samples/starter_top_down_rust",
+    "samples/starter_survival_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
@@ -107,6 +123,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_47",
     "crates/ackee_script_host/test_modules/probe_abi_1_48",
     "crates/ackee_script_host/test_modules/probe_abi_1_49",
+    "crates/ackee_script_host/test_modules/probe_abi_1_50",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -116,15 +133,18 @@ exclude = ["third_party"]
 version = "0.1.0"
 # Ackee supports Rust edition 2024 or newer only. Do not lower this.
 edition = "2024"
-rust-version = "1.96"
-license = "LicenseRef-Proprietary"
+rust-version = "1.97.1"
+license = "LicenseRef-Ackee-Engine-License-1.0"
 authors = ["Ackee Engine contributors"]
 
 [workspace.dependencies]
+arboard = { version = "3.6.1", default-features = false }
 ackee_core = { path = "crates/ackee_core" }
 ackee_voice = { path = "crates/ackee_voice" }
 ackee_destruction = { path = "crates/ackee_destruction" }
 ackee_synth = { path = "crates/ackee_synth" }
+ackee_material = { path = "crates/ackee_material" }
+ackee_fx = { path = "crates/ackee_fx" }
 ackee_crowd = { path = "crates/ackee_crowd" }
 ackee_platform_services = { path = "crates/ackee_platform_services" }
 ackee_ecs = { path = "crates/ackee_ecs" }
@@ -135,6 +155,7 @@ ackee_render = { path = "crates/ackee_render" }
 ackee_upscale = { path = "crates/ackee_upscale" }
 ackee_asset = { path = "crates/ackee_asset" }
 ackee_anim = { path = "crates/ackee_anim" }
+ackee_curve = { path = "crates/ackee_curve" }
 ackee_character = { path = "crates/ackee_character" }
 ackee_geometry = { path = "crates/ackee_geometry" }
 ackee_bake = { path = "crates/ackee_bake" }
@@ -146,15 +167,19 @@ ackee_physics = { path = "crates/ackee_physics" }
 ackee_ragdoll = { path = "crates/ackee_ragdoll" }
 ackee_terrain = { path = "crates/ackee_terrain" }
 ackee_terragen = { path = "crates/ackee_terragen" }
+ackee_pcg = { path = "crates/ackee_pcg" }
 ackee_water = { path = "crates/ackee_water" }
 ackee_gameplay = { path = "crates/ackee_gameplay" }
 ackee_nav = { path = "crates/ackee_nav" }
 ackee_net = { path = "crates/ackee_net" }
 ackee_graph = { path = "crates/ackee_graph" }
 ackee_audio = { path = "crates/ackee_audio" }
+ackee_audio_middleware = { path = "crates/ackee_audio_middleware" }
 ackee_vfs = { path = "crates/ackee_vfs" }
+ackee_assetdb = { path = "crates/ackee_assetdb" }
 ackee_report = { path = "crates/ackee_report" }
 ackee_script_api = { path = "crates/ackee_script_api" }
+ackee_abi_core = { path = "crates/ackee_abi_core" }
 ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
@@ -195,8 +220,9 @@ gltf = { version = "1.4", features = [
 # `ogg` is the container and `vorbis` the codec inside it; a long ambience bed is an .ogg, so
 # both are needed to decode one. `mp3` and `flac` (Phase 39b) are symphonia's decoders, under
 # the MPL-2.0 the licence gate already admits for symphonia.
+# `cpal` (the audio devices) is `ackee_audio`'s `devices` feature, so a dedicated server can
+# leave it out (Phase 88a).
 kira = { version = "0.12", default-features = false, features = [
-    "cpal",
     "wav",
     "pcm",
     "ogg",
@@ -207,6 +233,11 @@ kira = { version = "0.12", default-features = false, features = [
 # A sound that streams decodes from the virtual file system a piece at a time (Phase 39b), which
 # kira takes as symphonia's `MediaSource`: the version kira's own symphonia depends on.
 symphonia-core = { version = "0.6", default-features = false }
+# Sounds encoded at cook (Phase 83b): a pure-Rust port of libvorbis 1.3.7's encoder, MIT (with
+# libvorbis's BSD-3-Clause notices), bit-identical to libvorbis; the core crate pins its SIMD
+# kernels to scalar so a cook's bytes do not depend on the machine.
+zvidlib-vorbis-encoder = "=0.5.0"
+zvidlib-core = "=0.5.0"
 libloading = "0.8.9"
 # Voice chat (Phase 61c): libopus, BSD-3-Clause, built from source by opusic-sys with CMake.
 opus = "0.4.0"
@@ -268,6 +299,10 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 wgpu = "30.0"
 # wgpu's shader compiler, so the built-in WGSL can be checked without a GPU.
 naga = { version = "30.0", features = ["wgsl-in"] }
+# WESL shader modules (Phase 92a): a release at least two weeks old when the milestone started.
+wesl = "=0.6.0"
+# Its parser, already in the build through `wesl`, for the syntax trait its declarations use.
+wgsl-parse = "=0.6.0"
 winit = "0.30.13"
 # Terrain edits in the editor's undo history are stored compressed.
 zstd = "0.13"
@@ -301,6 +336,10 @@ opt-level = 1
 # built, which a debug player does at load for a sample like the highlands: at opt-level 1 that
 # is minutes rather than seconds.
 [profile.dev.package.ackee_terragen]
+opt-level = 3
+
+# Point graphs (Phase 79) generate cells while a debug player runs, as the terrain does.
+[profile.dev.package.ackee_pcg]
 opt-level = 3
 
 [profile.dev.package."*"]

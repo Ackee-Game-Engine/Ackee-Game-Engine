@@ -87,6 +87,9 @@ pub(crate) struct StreamedInfo {
     /// The finest level this texture may ever have: 0, or what the device's size limit and
     /// the scalability's `texture_quality` leave of it.
     pub floor: u32,
+    /// How strongly its wants count against other textures': 16 for an ungrouped texture, and
+    /// sixteenths of its group's `priority` for one in a texture group (Phase 75c).
+    pub weight: u32,
 }
 
 impl StreamedInfo {
@@ -482,7 +485,9 @@ impl TextureStreamer {
             })
             .map(|(slot, entry)| {
                 let deficit = u64::from(entry.resident - entry.wanted);
-                let priority = deficit * u64::from(entry.coverage().max(1));
+                let priority = deficit
+                    * u64::from(entry.coverage().max(1))
+                    * u64::from(entry.info.weight.max(1));
                 (priority, entry.last_seen, *slot)
             })
             .collect();
@@ -678,6 +683,7 @@ mod tests {
                 .collect(),
             tail: source.streamed() as u32,
             floor,
+            weight: 16,
         }
     }
 

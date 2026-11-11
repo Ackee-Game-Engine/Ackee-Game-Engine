@@ -35,6 +35,38 @@ impl TextAlign {
     }
 }
 
+/// How [`UiCommand::StyledText`] is drawn (Phase 70c). The default draws exactly what
+/// [`UiCommand::TextBox`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TextStyle {
+    /// Drawn from the multi-channel signed distance field atlas instead of the coverage atlas:
+    /// sharp at any scale, on a world canvas or zoomed, with true outlines and soft shadows.
+    /// The coverage atlas, which rasterizes each glyph at the size it is drawn, stays the
+    /// default.
+    pub distance_field: bool,
+    /// UI units added between characters.
+    pub letter_spacing: f32,
+    /// Lines this many times the size apart; zero is one, as text always was.
+    pub line_height: f32,
+    /// Wrapped lines but the last of each paragraph stretched to the width, at their spaces
+    /// (between their characters where they have none, as Chinese and Japanese do).
+    pub justify: bool,
+    /// At most this many lines; zero is any number.
+    pub max_lines: u32,
+    /// Text cut short by `max_lines`, or a line that will not fit the width, ends in "…".
+    pub ellipsis: bool,
+    /// An outline round each glyph this many UI units wide; zero is none.
+    pub outline_width: f32,
+    pub outline_color: [f32; 4],
+    /// A shadow this far right and down in UI units, behind the outline; a transparent
+    /// `shadow_color` is none.
+    pub shadow_offset: [f32; 2],
+    /// How far the shadow's edge spreads, in UI units (drawn soft with the distance field;
+    /// the coverage atlas draws it hard).
+    pub shadow_softness: f32,
+    pub shadow_color: [f32; 4],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
     /// A filled rectangle: x, y, width, height.
@@ -68,6 +100,19 @@ pub enum UiCommand {
     /// Clips every command after it to a rectangle (x, y, width, height), or stops clipping
     /// (ABI 1.22).
     Clip(Option<[f32; 4]>),
+    /// Text in a font as [`UiCommand::TextBox`] draws it, with a [`TextStyle`] (Phase 70c):
+    /// the distance-field atlas, letter spacing, line height, justification, an ellipsis,
+    /// outlines and shadows.
+    StyledText {
+        position: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        align: TextAlign,
+        font: u32,
+        max_width: f32,
+        text: String,
+        style: TextStyle,
+    },
     /// An image as a nine-slice (Phase 59a): `slice` is the borders of the image (left, top,
     /// right, bottom, as fractions of its width and height) that are drawn `borders` UI units
     /// wide and never stretched; the edges stretch along one axis and the middle along both.
@@ -313,6 +358,32 @@ impl UiCanvas {
             font,
             max_width,
             text: text.into(),
+        });
+    }
+
+    /// Text with a [`TextStyle`] (Phase 70c), wrapped at `max_width` as
+    /// [`UiCanvas::text_box`] is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn styled_text(
+        &mut self,
+        position: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        align: TextAlign,
+        font: u32,
+        max_width: f32,
+        text: &str,
+        style: TextStyle,
+    ) {
+        self.commands.push(UiCommand::StyledText {
+            position,
+            size,
+            color,
+            align,
+            font,
+            max_width,
+            text: text.to_owned(),
+            style,
         });
     }
 

@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/market/export/grill.glb",
+        source_hash: "14b41caeef8786e8",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

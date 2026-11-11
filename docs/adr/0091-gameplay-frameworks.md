@@ -113,3 +113,42 @@ action's first two keys or buttons and, on Apply, sets the actions that changed,
 does not show (a pad's buttons). Its seven replays, run with the module before and after the move
 on the same engine, report the same, apart from the loose barrels and crates, whose positions
 already differ between two runs of one module in one process.
+
+## Addendum: tags as filters (Phase 54a, 2026-10-26)
+
+The tag query became the filter of three systems that had their own forms, each written as a
+query's text (`"Ground.Wet, !Area.Village"`: required, `?` one of several, `!` absent), and each
+asking nothing — and so changing nothing — when it is left out:
+
+- **Scatter.** A `*.scatter.ron` lists tagged `areas` (circles and turned boxes, in the
+  terrain's metres; `areas_from_scene` reads a scene's tagged trigger volumes, and `ackee terrain
+  obstacles`, the editor's *Keep clear of the scene* and MCP's `keep_clear` write them), and a
+  layer's `tags` keeps a point only where the tags of the areas it falls in match. Ground in no
+  area has no tags. The filter is applied after every draw, so a dropped point never moves
+  another, and a dropped point never makes room for one of its own layer: outside the areas a
+  filtered layer is exactly the unfiltered one.
+- **Behaviour.** A `tags(of: agent | key("target"), query: "...", aborts: ...)` decorator
+  enters its node only while the agent's tags, or those of the entity a blackboard key holds,
+  match; `aborts` works as an observer's. Tags are the entity's own and its effects'
+  (`tags_of`).
+- **Weather.** A weather volume's `affects` makes it felt only by those whose tags match.
+  `weather_for(entity)` samples the field at an entity with its tags; every question asked of a
+  place (`weather_at`, the camera's local weather, the surface grid, the wind and the storms'
+  steering) is asked with no tags, so a volume that asks for a tag leaves places alone and one
+  that only excludes is felt there as before. The weather section's `tracks` says whose feet and
+  bodies press tracks into the surface grid. Areas of the ground are not tagged for weather:
+  volumes are already areas, and what they do to the ground is theirs.
+
+`weather_for` is reachable from gameplay only through the engine until a later ABI step adds a
+call for it.
+
+## Addendum: abilities, cameras, rules and records (Phase 87, 2026-10-26)
+
+This ADR said abilities, costs and cooldowns stay in game code. Phase 87 builds them from this
+ADR's parts, as [ADR 0107](0107-game-rules.md) records: an ability's cost and cooldown are
+effects, its gates are tag queries, its running tags are part of `tags_of`, and a predicted
+activation is settled where predicted effects are, its cost and cooldown being predicted effects
+themselves. `GameplayAbilities` replicates each granted ability's activation count, which is
+what the client settles against and what de-duplicates a predicted cue. `ackee_gameplay` also
+gained `cameras` (rigs, shakes, modifiers, blends) and `rules` (a thin match), and the gameplay
+hash gained a row for each entity with abilities (none without, so no report changed).

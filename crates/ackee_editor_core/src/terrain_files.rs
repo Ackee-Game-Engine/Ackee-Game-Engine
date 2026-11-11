@@ -664,6 +664,24 @@ impl Editor {
         ))
     }
 
+    /// The scene's tagged trigger volumes on an entity's terrain, as a scatter's tagged areas
+    /// (Phase 54a; metres from the terrain's −X −Z corner).
+    pub fn terrain_tag_areas(
+        &mut self,
+        entity: Entity,
+    ) -> Result<Vec<ackee_engine::terragen::scatter::TagArea>, String> {
+        let desc = self
+            .terrain_desc(entity)
+            .ok_or("the entity has no terrain")?;
+        let tiles = self.terrain_manifest(entity)?.tiles;
+        let depth = desc.world_size * tiles.1 as f32 / tiles.0 as f32;
+        Ok(ackee_engine::terragen::scatter::areas_from_scene(
+            &self.document().entities,
+            &desc.asset,
+            depth,
+        ))
+    }
+
     /// The full path of an entity's terrain's manifest.
     fn terrain_manifest_path(&mut self, entity: Entity) -> Result<PathBuf, String> {
         let desc = self

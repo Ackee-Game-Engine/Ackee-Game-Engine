@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 50;
+pub const ACKEE_API_VERSION_MINOR: u32 = 51;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -281,6 +281,275 @@ pub const ACKEE_REQUIREMENTS_MINOR: u32 = 49;
 /// The first minor version with DLC, [`AckeeApi::dlc_owned`], [`AckeeApi::store_open`] and
 /// [`AckeeApi::dlc_take_installed`] (Phase 44f).
 pub const ACKEE_DLC_MINOR: u32 = 50;
+/// The first minor version with a 2D skeleton's events and a 2D light's shape,
+/// [`AckeeApi::skeleton2d_event_count`], [`AckeeApi::skeleton2d_event`] and
+/// [`AckeeApi::light2d_set_shape`] (Phases 58d and 58c).
+pub const ACKEE_TWO_D_EXTRAS_MINOR: u32 = 51;
+/// The first minor version with deep snow and mud at a point and the weather an entity
+/// feels, [`AckeeApi::weather_deep_snow_resistance`], [`AckeeApi::weather_deep_snow_depth`],
+/// [`AckeeApi::weather_mud`] and [`AckeeApi::weather_for`] (Phases 53f and 54a).
+pub const ACKEE_WEATHER_SURFACES_MINOR: u32 = 51;
+/// The first minor version with data layers and the streaming grid from gameplay,
+/// [`AckeeApi::data_layer_set`], [`AckeeApi::data_layer_get`], [`AckeeApi::grid_cell_state`],
+/// [`AckeeApi::grid_ready_at`] and [`AckeeApi::grid_hold_clock`] (Phase 77).
+pub const ACKEE_FAR_FIELD_MINOR: u32 = 51;
+/// The first minor version with material parameters set on one entity,
+/// [`AckeeApi::material_entity_parameter_set`], [`AckeeApi::material_entity_parameter_get`]
+/// and [`AckeeApi::material_entity_parameters_clear`] (Phase 74c).
+pub const ACKEE_ENTITY_MATERIALS_MINOR: u32 = 51;
+/// The first minor version with effects' data channels from gameplay,
+/// [`AckeeApi::fx_channel_write`] and [`AckeeApi::fx_channel_stats`] (Phases 76d and 76f).
+pub const ACKEE_FX_CHANNELS_MINOR: u32 = 51;
+/// [`AckeeApi::fx_channel_stats`]'s counts, by index: events written.
+pub const ACKEE_CHANNEL_WRITTEN: usize = 0;
+/// Events drained into the pool.
+pub const ACKEE_CHANNEL_TAKEN: usize = 1;
+/// Events dropped for their distance from the camera.
+pub const ACKEE_CHANNEL_CULLED: usize = 2;
+/// Events dropped for the channel's budget.
+pub const ACKEE_CHANNEL_OVER_BUDGET: usize = 3;
+/// Particles burst.
+pub const ACKEE_CHANNEL_PARTICLES: usize = 4;
+/// The first minor version with what text fields and menus needed of Phase 70: the IME's
+/// composition and where its candidate window goes ([`AckeeApi::input_composition`],
+/// [`AckeeApi::input_ime_area`]), the clipboard ([`AckeeApi::clipboard_get`],
+/// [`AckeeApi::clipboard_set`]), the Home, End and Delete keys ([`ACKEE_KEY_HOME`],
+/// [`ACKEE_KEY_END`], [`ACKEE_KEY_DELETE`]), styled text ([`AckeeApi::ui_text_styled`]) and
+/// switching the running game's language ([`AckeeApi::locale_set`]) (Phases 70c, 70d, 70f).
+pub const ACKEE_TEXT_EXTRAS_MINOR: u32 = 51;
+/// [`AckeeTextStyle::flags`]: drawn from the multi-channel signed distance field atlas, sharp
+/// at any scale, with true outlines and soft shadows (the coverage atlas otherwise).
+pub const ACKEE_TEXT_DISTANCE_FIELD: u32 = 1 << 0;
+/// Wrapped lines but the last of each paragraph stretched to the width.
+pub const ACKEE_TEXT_JUSTIFY: u32 = 1 << 1;
+/// Text cut short by `max_lines`, or a line that will not fit the width, ends in "…".
+pub const ACKEE_TEXT_ELLIPSIS: u32 = 1 << 2;
+/// The first minor version with a leaderboard's rows ([`AckeeApi::leaderboard_request`],
+/// [`AckeeApi::leaderboard_count`], [`AckeeApi::leaderboard_entry`]), the store's lobby search
+/// ([`AckeeApi::lobby_search`], [`AckeeApi::lobby_search_result`],
+/// [`AckeeApi::lobby_search_data`]) and why a server refused this client
+/// ([`AckeeApi::net_refusal`]) (Phases 69b and 69c).
+pub const ACKEE_ONLINE_EXTRAS_MINOR: u32 = 51;
+/// [`AckeeApi::leaderboard_request`]'s ranges: ranks `first` to `last`, from 1 (the best).
+pub const ACKEE_SCORES_TOP: i32 = 0;
+/// The player's own row, with `before` rows above it and `after` below.
+pub const ACKEE_SCORES_AROUND_PLAYER: i32 = 1;
+/// The player and their friends.
+pub const ACKEE_SCORES_FRIENDS: i32 = 2;
+/// [`AckeeLobbyFilter::comparison`]: the lobby's value is at most the filter's (Steam's
+/// `ELobbyComparison`).
+pub const ACKEE_LOBBY_LESS_OR_EQUAL: i32 = -2;
+pub const ACKEE_LOBBY_LESS: i32 = -1;
+pub const ACKEE_LOBBY_EQUAL: i32 = 0;
+pub const ACKEE_LOBBY_GREATER: i32 = 1;
+pub const ACKEE_LOBBY_GREATER_OR_EQUAL: i32 = 2;
+pub const ACKEE_LOBBY_NOT_EQUAL: i32 = 3;
+/// [`AckeeLobbyQuery::distance`]: as far as the store looks by default; then near, the store's
+/// default, far and the whole world (Steam's `ELobbyDistanceFilter`).
+pub const ACKEE_LOBBY_DISTANCE_ANY: i32 = -1;
+pub const ACKEE_LOBBY_DISTANCE_CLOSE: i32 = 0;
+pub const ACKEE_LOBBY_DISTANCE_DEFAULT: i32 = 1;
+pub const ACKEE_LOBBY_DISTANCE_FAR: i32 = 2;
+pub const ACKEE_LOBBY_DISTANCE_WORLDWIDE: i32 = 3;
+/// How many filters an [`AckeeLobbyQuery`] holds.
+pub const ACKEE_LOBBY_FILTERS_MAX: usize = 8;
+/// The first minor version with gameplay's console variables ([`AckeeApi::cvar_register`],
+/// [`AckeeApi::cvar_get_bool`], [`AckeeApi::cvar_get_number`], [`AckeeApi::cvar_get_text`],
+/// [`AckeeApi::cvar_set`], [`AckeeApi::cvar_generation`]) and console commands
+/// ([`AckeeApi::console_command_register`], [`AckeeApi::console_command_next`],
+/// [`AckeeApi::console_print`]) (Phases 85b and 85c).
+pub const ACKEE_INSTRUMENTS_MINOR: u32 = 51;
+/// The first minor version with the dedicated server's controls (Phases 88c, 88d and 88e):
+/// replication groups ([`AckeeApi::net_set_groups`], [`AckeeApi::net_groups`],
+/// [`AckeeApi::net_set_client_groups`]), dormancy ([`AckeeApi::net_set_dormant`],
+/// [`AckeeApi::net_flush_dormancy`]), spectators ([`AckeeApi::net_set_spectator`]), network
+/// replays ([`AckeeApi::net_record_start`], [`AckeeApi::net_record_save`],
+/// [`AckeeApi::net_replay_start`], [`AckeeApi::net_replay_seek`],
+/// [`AckeeApi::net_replay_set_speed`], [`AckeeApi::net_replay_stop`],
+/// [`AckeeApi::net_replay_state`]) and why anti-cheat objected
+/// ([`AckeeApi::net_anti_cheat_violation`]); and the field flags `ACKEE_FIELD_REP_SKIP_OWNER`,
+/// `ACKEE_FIELD_REP_OWNER_ONLY` and `ACKEE_FIELD_REP_INITIAL_ONLY`.
+pub const ACKEE_SERVERS_MINOR: u32 = 51;
+/// [`AckeeCvarDesc::kind`]: `true` or `false` (`on`/`off`, `1`/`0`, `yes`/`no` are read too).
+pub const ACKEE_CVAR_BOOL: u32 = 0;
+/// `auto`, `on` or `off`.
+pub const ACKEE_CVAR_SWITCH: u32 = 1;
+/// A whole number in `min..=max`.
+pub const ACKEE_CVAR_INT: u32 = 2;
+/// A number in `min..=max`.
+pub const ACKEE_CVAR_FLOAT: u32 = 3;
+/// Any text.
+pub const ACKEE_CVAR_TEXT: u32 = 4;
+/// One of the `|`-separated words of the call's `choices`.
+pub const ACKEE_CVAR_CHOICE: u32 = 5;
+/// [`AckeeCvarDesc::flags`]: a shipped game honours it too (without, a development variable,
+/// which a shipping build refuses from every source).
+pub const ACKEE_CVAR_SHIPPING: u32 = 1 << 0;
+/// A cheat: the console refuses it in a networked session unless the host allows cheats
+/// (`net.allow_cheats`). Also a flag of [`AckeeApi::console_command_register`].
+pub const ACKEE_CVAR_CHEAT: u32 = 1 << 1;
+/// The first minor version with the game rules of Phase 87 from gameplay: state graphs
+/// ([`AckeeApi::state_machine_start`], [`AckeeApi::state_machine_send`],
+/// [`AckeeApi::state_machine_state`]), abilities ([`AckeeApi::ability_grant`],
+/// [`AckeeApi::ability_revoke`], [`AckeeApi::ability_activate`], [`AckeeApi::ability_cancel`],
+/// [`AckeeApi::ability_active`], [`AckeeApi::ability_event`], [`AckeeApi::ability_finish_task`],
+/// [`AckeeApi::ability_cue_next`]), gameplay cameras ([`AckeeApi::camera_view_target`],
+/// [`AckeeApi::camera_shake`], [`AckeeApi::camera_modifier_add`],
+/// [`AckeeApi::camera_modifier_remove`], [`AckeeApi::camera_rig_turn`]), the match and its
+/// players ([`AckeeApi::rules_join`], [`AckeeApi::rules_player`], [`AckeeApi::rules_score`],
+/// [`AckeeApi::rules_killed`], [`AckeeApi::rules_phase`], [`AckeeApi::pawn_possess`],
+/// [`AckeeApi::pawn_of`], [`AckeeApi::persist_set`], [`AckeeApi::persist_get`]), typed records
+/// ([`AckeeApi::record_save`], [`AckeeApi::record_load`]), and the senses `ACKEE_SENSE_TEAM`
+/// and `ACKEE_SENSE_TOUCH`, which [`AckeeApi::perception_sense`] reports from this version on
+/// (Phases 87a-87f).
+pub const ACKEE_GAME_RULES_MINOR: u32 = 51;
+/// [`AckeeApi::ability_activate`]: it activated (its id is written).
+pub const ACKEE_ABILITY_OK: i32 = 0;
+/// The call was refused (a parallel tick, text that is not UTF-8).
+pub const ACKEE_ABILITY_REFUSED: i32 = -1;
+/// The entity was not granted it.
+pub const ACKEE_ABILITY_NOT_GRANTED: i32 = 1;
+/// It is running already.
+pub const ACKEE_ABILITY_ACTIVE: i32 = 2;
+/// The entity's tags do not match the ability's `required`.
+pub const ACKEE_ABILITY_MISSING_TAGS: i32 = 3;
+/// The entity carries one of the ability's `blocked` tags.
+pub const ACKEE_ABILITY_BLOCKED_BY_TAGS: i32 = 4;
+/// Its cooldown is in force.
+pub const ACKEE_ABILITY_ON_COOLDOWN: i32 = 5;
+/// Its cost would take an attribute below zero.
+pub const ACKEE_ABILITY_CANNOT_AFFORD: i32 = 6;
+/// Its cost or cooldown effect does not load.
+pub const ACKEE_ABILITY_MISSING_EFFECT: i32 = 7;
+/// [`AckeeApi::camera_view_target`]'s blend: at an even pace.
+pub const ACKEE_CAMERA_BLEND_LINEAR: u32 = 0;
+/// Slow at both ends (smoothstep).
+pub const ACKEE_CAMERA_BLEND_EASE_IN_OUT: u32 = 1;
+/// Fast, then slow.
+pub const ACKEE_CAMERA_BLEND_EASE_OUT: u32 = 2;
+/// [`AckeeApi::rules_join`]'s answer when there is no match, and [`AckeeApi::rules_killed`]'s
+/// `by` for a death nobody caused is -1.
+pub const ACKEE_RULES_NO_PLAYER: u32 = u32::MAX;
+/// [`AckeeApi::rules_phase`]: there is no match.
+pub const ACKEE_MATCH_NONE: u32 = 0;
+/// Waiting for enough players.
+pub const ACKEE_MATCH_WAITING: u32 = 1;
+/// Warming up.
+pub const ACKEE_MATCH_WARMUP: u32 = 2;
+/// Playing.
+pub const ACKEE_MATCH_PLAYING: u32 = 3;
+/// Over: a winner or a draw.
+pub const ACKEE_MATCH_ENDED: u32 = 4;
+/// [`AckeePersistValue::kind`]: nothing (to [`AckeeApi::persist_set`], forget the value).
+pub const ACKEE_PERSIST_NONE: u32 = 0;
+/// `boolean`.
+pub const ACKEE_PERSIST_BOOL: u32 = 1;
+/// `integer`.
+pub const ACKEE_PERSIST_INT: u32 = 2;
+/// `number`.
+pub const ACKEE_PERSIST_FLOAT: u32 = 3;
+/// Text, passed and read beside the struct.
+pub const ACKEE_PERSIST_TEXT: u32 = 4;
+/// [`AckeeRecordField::type_`]: `boolean`.
+pub const ACKEE_RECORD_BOOL: u32 = 0;
+/// `integer`.
+pub const ACKEE_RECORD_INT: u32 = 1;
+/// `number`.
+pub const ACKEE_RECORD_FLOAT: u32 = 2;
+/// The field's text.
+pub const ACKEE_RECORD_TEXT: u32 = 3;
+/// A list of texts: the field's text, one item a line (an item holds no line break).
+pub const ACKEE_RECORD_TEXT_LIST: u32 = 4;
+/// The first minor version with the mix desk of Phase 83 from gameplay: control buses
+/// ([`AckeeApi::audio_control_set`], [`AckeeApi::audio_control_gate`],
+/// [`AckeeApi::audio_control_get`]), any sound on the beat ([`AckeeApi::sound_play_quantized`]),
+/// a positional sound's shape ([`AckeeApi::sound_shape_set`]), the logarithmic law and the
+/// project's attenuation curves for [`AckeeSoundSpatial::rolloff`]
+/// ([`ACKEE_ROLLOFF_LOGARITHMIC`], [`ACKEE_ROLLOFF_CURVE_BASE`], [`AckeeApi::audio_curve_find`]),
+/// binaural sound for headphones ([`AckeeApi::audio_hrtf_set`], [`AckeeApi::audio_hrtf_get`])
+/// and middleware ([`AckeeApi::audio_middleware_post`], [`AckeeApi::audio_middleware_stop`],
+/// [`AckeeApi::audio_middleware_parameter`]) (Phases 83c, 83d and 83e).
+pub const ACKEE_MIX_DESK_MINOR: u32 = 51;
+/// The first minor version with an entity's spline at run time (its `spline` section's curve,
+/// in the world): [`AckeeApi::spline_sample`], [`AckeeApi::spline_length`] and
+/// [`AckeeApi::spline_nearest`] (Phase 78b).
+pub const ACKEE_SPLINES_MINOR: u32 = 51;
+/// The first minor version with Phase 80's tools for animators from gameplay: a clip's float
+/// curve ([`AckeeApi::animation_curve`]), whether a notify state is open
+/// ([`AckeeApi::animation_notify_active`]), linked layers ([`AckeeApi::animation_link_layer`],
+/// [`AckeeApi::animation_unlink_layer`]), warping root motion to a target
+/// ([`AckeeApi::animation_warp_target`], [`AckeeApi::animation_clear_warp`]), the first
+/// motion-matching node's choice ([`AckeeApi::animation_match_state`]), and whether an entity
+/// can play a clip ([`AckeeApi::animation_has_clip`], Phase 91) (Phases 80a, 80c, 80e, 80f).
+pub const ACKEE_ANIMATORS_MINOR: u32 = 51;
+/// The first minor version with runtime procedural volumes from gameplay (Phases 79c and 79d):
+/// [`AckeeApi::procedural_cells`], [`AckeeApi::procedural_request_cells`],
+/// [`AckeeApi::procedural_follow_sources`], [`AckeeApi::procedural_instances_near`],
+/// [`AckeeApi::procedural_point_key`] and [`AckeeApi::procedural_remove`].
+pub const ACKEE_PROCEDURAL_MINOR: u32 = 51;
+/// The first minor version with [`AckeeApi::prefab_spawn_with`]: a prefab spawned with
+/// gameplay components' fields set before their first tick (Phase 91).
+pub const ACKEE_SPAWN_WITH_MINOR: u32 = 51;
+/// The first minor version with Phase 81's cinematics from gameplay: pausing, seeking and
+/// binding a sequence ([`AckeeApi::sequence_pause`], [`AckeeApi::sequence_seek`],
+/// [`AckeeApi::sequence_bind`]), playing one shot ([`AckeeApi::sequence_play_shot`]), the fade
+/// ([`AckeeApi::sequence_fade`]), cinematic rigs ([`AckeeApi::cine_camera_set`],
+/// [`AckeeApi::cine_camera_get`], [`AckeeApi::cine_camera_look_at`],
+/// [`AckeeApi::cine_camera_focus_on`]) and the take recorder ([`AckeeApi::take_record_start`],
+/// [`AckeeApi::take_record_stop`]).
+pub const ACKEE_CINEMATICS_MINOR: u32 = 51;
+/// The first minor version with Phase 82's UI designer from gameplay: text assets and how often
+/// they changed ([`AckeeApi::asset_read_text`], [`AckeeApi::asset_generation`]), what the SDKs'
+/// `Ui::load` and `Ui::reload_if_changed` read layouts with, and layouts the engine holds, lays
+/// out and draws for code that cannot hold an SDK object ([`AckeeApi::ui_layout_open`] ..
+/// [`AckeeApi::ui_layout_fired`]) on a stack of screens ([`AckeeApi::ui_screen_push`],
+/// [`AckeeApi::ui_screen_pop`], [`AckeeApi::ui_screen_top`], [`AckeeApi::ui_screens_draw`]).
+pub const ACKEE_UI_DESIGNER_MINOR: u32 = 51;
+/// The first minor version with the window's low latency mode from gameplay (NVIDIA Reflex,
+/// ADR 0126): the technology it would run on and why there is none
+/// ([`AckeeApi::low_latency_technology`], [`AckeeApi::low_latency_reason`]), the mode asked for
+/// ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`]) and the latency figures
+/// ([`AckeeApi::latency_report`]). Added on 2026-11-09, before 1.51 shipped.
+pub const ACKEE_LOW_LATENCY_MINOR: u32 = 51;
+/// [`AckeeApi::asset_read_text`]'s answer for a file that is not there or not UTF-8.
+pub const ACKEE_ASSET_MISSING: usize = -1isize as usize;
+/// A low latency mode ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`],
+/// ABI 1.51): off, the GPU's driver does not pace frames.
+pub const ACKEE_LOW_LATENCY_OFF: u32 = 0;
+/// The driver starts each frame just in time for the GPU.
+pub const ACKEE_LOW_LATENCY_ON: u32 = 1;
+/// As [`ACKEE_LOW_LATENCY_ON`], and the GPU keeps its clocks up while it waits for a CPU-bound
+/// game, at some cost in power.
+pub const ACKEE_LOW_LATENCY_BOOST: u32 = 2;
+/// [`AckeeApi::low_latency_technology`]'s answer (ABI 1.51) where the window has no low latency
+/// mode.
+pub const ACKEE_LATENCY_TECH_NONE: u32 = 0;
+/// NVIDIA Reflex.
+pub const ACKEE_LATENCY_TECH_NVIDIA_REFLEX: u32 = 1;
+/// A cinematic rig's keyable numbers ([`AckeeApi::cine_camera_set`], ABI 1.51), the
+/// `CineCamera` fields a sequence keys: where along its rail it is, 0 to 1 (`rail_position`).
+pub const ACKEE_CINE_RAIL: u32 = 0;
+/// The crane's turn about the vertical, degrees (`crane_yaw`).
+pub const ACKEE_CINE_CRANE_YAW: u32 = 1;
+/// The crane's lift, degrees above the horizontal (`crane_lift`).
+pub const ACKEE_CINE_CRANE_LIFT: u32 = 2;
+/// The crane's arm, metres (`crane_arm`).
+pub const ACKEE_CINE_CRANE_ARM: u32 = 3;
+/// Metres added to the focus distance (`focus_offset`).
+pub const ACKEE_CINE_FOCUS_OFFSET: u32 = 4;
+/// The handheld shake's scale, 1 as rigged (`shake_scale`).
+pub const ACKEE_CINE_SHAKE: u32 = 5;
+/// [`AckeeSoundShape::kind`]: a point (the shape a sound has until one is set).
+pub const ACKEE_SOUND_SHAPE_POINT: u32 = 0;
+/// A ball of `radius` metres round the sound: full volume inside, heard from its surface.
+pub const ACKEE_SOUND_SHAPE_SPHERE: u32 = 1;
+/// A box of `half_extents` turned by `rotation`, centred on the sound.
+pub const ACKEE_SOUND_SHAPE_BOX: u32 = 2;
+/// A capsule: a segment `half_height` either way along `rotation`'s Y, `radius` round it.
+pub const ACKEE_SOUND_SHAPE_CAPSULE: u32 = 3;
+/// A point facing `forward`: full volume within `inner_degrees` (the whole cone's angle),
+/// `outer_gain` beyond `outer_degrees`, eased between.
+pub const ACKEE_SOUND_SHAPE_CONE: u32 = 4;
 /// [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 pub const ACKEE_NO_CROWD_AGENT: u32 = u32::MAX;
 /// [`AckeeApi::vat_add_member`]'s answer when the entity is not a crowd.
@@ -335,6 +604,20 @@ pub const ACKEE_NO_TILE: u32 = u32::MAX;
 pub const ACKEE_MOVE2D_MOVED: u32 = 1;
 /// [`AckeeApi::character2d_move`]'s answer: it stands on something after the move.
 pub const ACKEE_MOVE2D_GROUNDED: u32 = 2;
+/// [`AckeeApi::skeleton2d_event`]'s kind: a named event (a footstep, a hit frame).
+pub const ACKEE_SKELETON_EVENT_EVENT: i32 = 0;
+/// A sound to play, by name.
+pub const ACKEE_SKELETON_EVENT_SOUND: i32 = 1;
+/// [`AckeeApi::grid_cell_state`]: no grid, or the partition has no such cell.
+pub const ACKEE_GRID_CELL_NONE: i32 = -1;
+/// The grid has not asked for the cell: it is out of every source's reach.
+pub const ACKEE_GRID_CELL_IDLE: i32 = 0;
+/// Being read on the I/O workers, or its preload still decoding.
+pub const ACKEE_GRID_CELL_LOADING: i32 = 1;
+/// Read and decoded, waiting to be due.
+pub const ACKEE_GRID_CELL_LOADED: i32 = 2;
+/// In the world.
+pub const ACKEE_GRID_CELL_IN_WORLD: i32 = 3;
 
 /// [`AckeeTableCell::kind`]: there is no such cell.
 pub const ACKEE_CELL_NONE: u32 = 0;
@@ -371,6 +654,12 @@ pub const ACKEE_SENSE_HEARING: u32 = 1;
 pub const ACKEE_SENSE_SIGHT: u32 = 2;
 /// It was last hurt by it.
 pub const ACKEE_SENSE_DAMAGE: u32 = 3;
+/// A teammate within its team sense's radius sensed it this step and passed it on: the
+/// weakest sense (ABI 1.51; before, it was reported as `ACKEE_SENSE_SIGHT`).
+pub const ACKEE_SENSE_TEAM: u32 = 4;
+/// It touched it, or gameplay reported a touch: between sight and damage (ABI 1.51; before, it
+/// was reported as `ACKEE_SENSE_DAMAGE`).
+pub const ACKEE_SENSE_TOUCH: u32 = 5;
 
 /// [`AckeeApi::scene_added_state`]: no scene with that handle is added.
 pub const ACKEE_SCENE_NONE: u32 = 0;
@@ -423,6 +712,14 @@ pub const ACKEE_ROLLOFF_INVERSE: u32 = 0;
 /// [`AckeeSoundSpatial::rolloff`]: full volume at the minimum distance, falling in a straight
 /// line to silence at the maximum.
 pub const ACKEE_ROLLOFF_LINEAR: u32 = 1;
+/// [`AckeeSoundSpatial::rolloff`]: falling evenly in decibels, from 0 dB at the minimum
+/// distance to -60 dB at the maximum, then silence (ABI 1.51, [`ACKEE_MIX_DESK_MINOR`]; an
+/// older host hears it as [`ACKEE_ROLLOFF_INVERSE`]).
+pub const ACKEE_ROLLOFF_LOGARITHMIC: u32 = 2;
+/// [`AckeeSoundSpatial::rolloff`]: this plus a project curve's number
+/// ([`AckeeApi::audio_curve_find`]) falls as that `[[audio.attenuation]]` curve draws (ABI 1.51;
+/// an older host hears it as [`ACKEE_ROLLOFF_INVERSE`]).
+pub const ACKEE_ROLLOFF_CURVE_BASE: u32 = 16;
 /// [`AckeeSoundSpatial::flags`]: the sound loops until [`AckeeApi::sound_stop`] stops it.
 pub const ACKEE_SOUND_LOOP: u32 = 1;
 /// A font id for the text calls: the engine's default, Hack, with the project's fallback fonts
@@ -560,6 +857,13 @@ pub const ACKEE_FIELD_SAVE_GAME: u32 = 1 << 2;
 pub const ACKEE_FIELD_TRANSIENT: u32 = 1 << 3;
 pub const ACKEE_FIELD_EDIT_READ_ONLY: u32 = 1 << 4;
 pub const ACKEE_FIELD_HIDDEN: u32 = 1 << 5;
+/// Replicated to every client but the entity's owner, who gets it only when it first learns of
+/// the entity (ABI 1.51, Phase 88c): what the owner predicts for itself.
+pub const ACKEE_FIELD_REP_SKIP_OWNER: u32 = 1 << 6;
+/// Replicated to the entity's owner alone; other clients hold the type's zero (ABI 1.51).
+pub const ACKEE_FIELD_REP_OWNER_ONLY: u32 = 1 << 7;
+/// Replicated only when a client first learns of the entity (ABI 1.51).
+pub const ACKEE_FIELD_REP_INITIAL_ONLY: u32 = 1 << 8;
 /// `range_min` and `range_max` are set.
 pub const ACKEE_FIELD_HAS_RANGE: u32 = 1 << 16;
 /// `step` is set.
@@ -633,6 +937,11 @@ pub const ACKEE_KEY_MINUS: u32 = 53;
 pub const ACKEE_KEY_EQUAL: u32 = 54;
 pub const ACKEE_KEY_PERIOD: u32 = 55;
 pub const ACKEE_KEY_F1: u32 = 56;
+/// Home, End and Delete (ABI 1.51, [`ACKEE_TEXT_EXTRAS_MINOR`]); an older host answers them as
+/// a key there is not.
+pub const ACKEE_KEY_HOME: u32 = 57;
+pub const ACKEE_KEY_END: u32 = 58;
+pub const ACKEE_KEY_DELETE: u32 = 59;
 
 pub const ACKEE_MOUSE_LEFT: u32 = 1;
 pub const ACKEE_MOUSE_RIGHT: u32 = 2;
@@ -863,8 +1172,9 @@ pub struct AckeeSoundSpatial {
     pub min_distance: f32,
     /// Metres beyond which it is silent; at least the minimum distance.
     pub max_distance: f32,
-    /// How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`] or
-    /// [`ACKEE_ROLLOFF_LINEAR`].
+    /// How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`],
+    /// [`ACKEE_ROLLOFF_LINEAR`], or (ABI 1.51) [`ACKEE_ROLLOFF_LOGARITHMIC`] or
+    /// [`ACKEE_ROLLOFF_CURVE_BASE`] plus a project curve's number.
     pub rolloff: u32,
     /// The mixer bus it plays on (`ACKEE_BUS_*`), whose volume and reverb it takes:
     /// [`ACKEE_BUS_SFX`] for most sounds, [`ACKEE_BUS_AMBIENCE`] for a bed with a place.
@@ -4368,6 +4678,1364 @@ pub struct AckeeApi {
     pub store_open: unsafe extern "C" fn(host: *mut c_void, app_id: u32, add_to_cart: bool) -> bool,
     /// A DLC that finished installing since the last call, one at a time; 0 for none.
     pub dlc_take_installed: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    // ----- ABI 1.51 -------------------------------------------------------------------------
+    // The calls Phases 68g-91 recorded while the ABI was held at 1.50 (ADR 0125), grouped by
+    // area. Each area has an `ACKEE_*_MINOR` of 51 for modules to check.
+
+    // 2D (Phases 58d and 58c, ADR 0093): what a 2D skeleton's clip passed this frame, and a
+    // 2D light's shape. `ACKEE_TWO_D_EXTRAS_MINOR`.
+    /// How many events the entity's 2D skeleton's clip passed in its last step, in order
+    /// (footsteps, sounds); 0 for an entity without a 2D skeleton or a clip.
+    pub skeleton2d_event_count: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u32,
+    /// Event `index` of those: its name copied into `name` (up to `name_length` bytes, no
+    /// terminator) and what it is, `ACKEE_SKELETON_EVENT_*`, into `kind` (either may be null).
+    /// Returns the name's whole length in bytes, or -1 for an index past the count.
+    pub skeleton2d_event: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        index: u32,
+        name: *mut c_char,
+        name_length: u32,
+        kind: *mut i32,
+    ) -> i32,
+    /// Shapes a 2D light: `height` world units above the plane, which normal-mapped sprites are
+    /// shaded from; `softness` world units its shadows' edges soften over at its radius; and
+    /// `penetration` world units it reaches into the occluders it falls on, so the faces of
+    /// walls toward it are lit. False for an entity without a 2D light, and values that are
+    /// not finite or are negative.
+    pub light2d_set_shape: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        height: f32,
+        softness: f32,
+        penetration: f32,
+    ) -> bool,
+
+    // Weather surfaces and the weather an entity feels (Phases 53f and 54a, ADRs 0090 and
+    // 0091): deep snow and mud where gameplay asks, and the weather through the volumes an
+    // entity's gameplay tags match. `ACKEE_WEATHER_SURFACES_MINOR`.
+    /// How hard the deep snow at a world point holds back something wading through it, 0 to 1:
+    /// what gameplay scales a character's or a vehicle's speed by (the engine slows nothing
+    /// on its own). 0 without deep snow, and for a point that is not finite.
+    pub weather_deep_snow_resistance:
+        unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> f32,
+    /// The deep snow's surface above the ground at a world point, metres: the plain snow
+    /// cover where there is no deep snow, 0 without the surface simulation.
+    pub weather_deep_snow_depth:
+        unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> f32,
+    /// The mud's rut at a world point, 0 (none) to 1: 0 without mud.
+    pub weather_mud: unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> f32,
+    /// The weather an entity feels where it stands: the global weather with the volumes, the
+    /// storms and the climate there, through the volumes its gameplay tags (its own and those
+    /// its effects grant) match. False without weather, and for an entity that is not placed.
+    pub weather_for: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeWeatherSample,
+    ) -> bool,
+
+    // The far field (Phase 77, ADR 0116): data layers switched from gameplay, and the
+    // streaming grid's cells. Positions are the world's, relative to a moved origin as every
+    // other position is; the host makes them absolute for the grid. `ACKEE_FAR_FIELD_MINOR`.
+    /// Switches a data layer on or off: its entities come into the world or leave it at the
+    /// end of this frame, in the order the switches were asked for (`data_layer_get` answers
+    /// with the switch at once). False for a layer the scene does not declare, and on a
+    /// networked client (the server's switch reaches clients on the same tick by itself).
+    pub data_layer_set: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, on: bool) -> bool,
+    /// Whether a data layer is on: 1 on, 0 off, -1 for a layer the scene does not declare.
+    pub data_layer_get: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> i32,
+    /// The streaming grid's state for the cell of `layer` under a world point, as
+    /// `ACKEE_GRID_CELL_*`: `ACKEE_GRID_CELL_NONE` without a grid or where the partition has
+    /// no such cell.
+    pub grid_cell_state:
+        unsafe extern "C" fn(host: *mut c_void, layer: AckeeStr, position: AckeeVec3) -> i32,
+    /// Whether every grid layer's cells around a world point are in the world: what a spawn or
+    /// a teleport there waits for. True where there is no grid.
+    pub grid_ready_at: unsafe extern "C" fn(host: *mut c_void, position: AckeeVec3) -> bool,
+    /// Whether the grid is holding the game's clock this frame (a due cell is still loading):
+    /// for a loading indicator.
+    pub grid_hold_clock: unsafe extern "C" fn(host: *mut c_void) -> bool,
+
+    // Materials (Phase 74c, ADR 0117): a graph material's parameters set on one entity, over
+    // its instance's values, as a block of its own. The values are simulation state (they
+    // replicate with the entity and so record into network replays) and are kept with or
+    // without a renderer. `ACKEE_ENTITY_MATERIALS_MINOR`.
+    /// Sets a scalar or vector parameter (four floats; a scalar reads `value[0]`) of the graph
+    /// materials `entity` is drawn with, over its instance's values: the entity is drawn with a
+    /// block of its own from the next frame. A name its graphs do not have is kept and has no
+    /// effect. `ACKEE_ERROR` for a dead entity, an empty name and a value that is not finite.
+    pub material_entity_parameter_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        value: *const f32,
+    ) -> AckeeStatus,
+    /// Reads a parameter back into `value` (four floats): the entity's own value, else its
+    /// first graph material's (the instance's, else the graph's default). `ACKEE_ERROR` where
+    /// it has neither (always, for a parameter it has not set, without a renderer).
+    pub material_entity_parameter_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        value: *mut f32,
+    ) -> AckeeStatus,
+    /// Drops the entity's own values: it is drawn with its instance's again from the next
+    /// frame. `ACKEE_ERROR` for a dead entity.
+    pub material_entity_parameters_clear:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> AckeeStatus,
+
+    // Effects (Phases 76d and 76f, ADR 0121): gameplay writing to an effect's data channel,
+    // and what the channel did. `ACKEE_FX_CHANNELS_MINOR`.
+    /// Writes an event to the data channel `channel` (an impact, a footstep): it is drained
+    /// into the channel's pool at the end of the frame, culled by distance from the camera and
+    /// held to the channel's budget, each event a burst along its normal. In order; refused in
+    /// a parallel tick. False when no loaded effect declares the channel, for a null event or
+    /// a `struct_size` below 1.51's, and for a position or normal that is not finite.
+    pub fx_channel_write: unsafe extern "C" fn(
+        host: *mut c_void,
+        channel: AckeeStr,
+        event: *const AckeeChannelEvent,
+    ) -> bool,
+    /// What a data channel has done since it was made, into `out` (five counts, or null):
+    /// events written, taken, culled for distance and dropped for the budget, and particles
+    /// burst. False when no loaded effect declares the channel.
+    pub fx_channel_stats:
+        unsafe extern "C" fn(host: *mut c_void, channel: AckeeStr, out: *mut u64) -> bool,
+
+    // Text (Phases 70c, 70d and 70f, ADR 0104): what a text field needs of the platform, styled
+    // text and the running game's language. `ACKEE_TEXT_EXTRAS_MINOR`.
+    /// What the IME is composing and has not committed, as UTF-8: writes up to `capacity`
+    /// bytes to `out` (not NUL-terminated) and returns the full length, 0 while nothing is
+    /// being composed. `caret` (or null) gets the IME's caret in bytes into that text: the
+    /// text's length where the IME hides it. Recorded and replayed with the rest of the input.
+    pub input_composition: unsafe extern "C" fn(
+        host: *mut c_void,
+        out: *mut c_char,
+        capacity: usize,
+        caret: *mut u32,
+    ) -> u32,
+    /// Where the focused text field's caret is, in UI units: the IME puts its candidate window
+    /// beside it while the IME is on ([`AckeeApi::input_text_capture`]). Null, or a rectangle
+    /// that is not finite, for none: the platform places it. Applied at the end of the frame;
+    /// refused in a parallel tick.
+    pub input_ime_area: unsafe extern "C" fn(host: *mut c_void, rect: *const AckeeRect),
+    /// The clipboard's text as UTF-8, written as [`AckeeApi::input_text`] writes: the system's
+    /// in a windowed game, the text last set by [`AckeeApi::clipboard_set`] where the system
+    /// has none (a headless run, a server). 0 for an empty clipboard. Not recorded with the
+    /// input; refused in a parallel tick.
+    pub clipboard_get:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Copies UTF-8 text to the clipboard (the system's too in a windowed game). Refused in a
+    /// parallel tick and for text that is not UTF-8.
+    pub clipboard_set: unsafe extern "C" fn(host: *mut c_void, text: *const c_char, length: usize),
+    /// Draws text as [`AckeeApi::ui_text_box`] does, with a style: the distance-field atlas,
+    /// letter spacing and line height in UI units and line heights, justification, a line
+    /// limit with an ellipsis, an outline and a drop shadow. A zeroed style (its `struct_size`
+    /// set) draws exactly what `ui_text_box` draws. Nothing is drawn for a null style or one
+    /// whose `struct_size` is below 1.51's.
+    pub ui_text_styled: unsafe extern "C" fn(
+        host: *mut c_void,
+        font: u32,
+        x: f32,
+        y: f32,
+        size: f32,
+        max_width: f32,
+        color: *const AckeeColor,
+        align: u32,
+        text: *const c_char,
+        length: usize,
+        style: *const AckeeTextStyle,
+    ),
+    /// Switches the running game's language (`pt-BR`, `ja`, or the pseudo-locale `qps-ploc`):
+    /// its string tables are loaded if they were not, every [`AckeeApi::text_get`] from now on
+    /// answers in it (through its language to the project's default where it has no entry),
+    /// and the UI's fonts by locale follow it. False for an empty locale and without strings;
+    /// refused in a parallel tick.
+    pub locale_set:
+        unsafe extern "C" fn(host: *mut c_void, locale: *const c_char, length: usize) -> bool,
+
+    // Online (Phases 69b and 69c, ADR 0082): a leaderboard's rows, the store's lobby search, and
+    // why a server refused this client. `ACKEE_ONLINE_EXTRAS_MINOR`.
+    /// Asks the store for a range of a leaderboard's rows (`ACKEE_SCORES_*`): ranks
+    /// `first_or_before` to `last_or_after` from 1 for the top, `first_or_before` rows above
+    /// the player's and `last_or_after` below for around the player; the friends' ignore both.
+    /// The rows arrive later ([`AckeeApi::leaderboard_count`]). False without a store, for a
+    /// range there is not, a negative count or a top range that is empty; refused in a
+    /// parallel tick.
+    pub leaderboard_request: unsafe extern "C" fn(
+        host: *mut c_void,
+        board: *const c_char,
+        length: usize,
+        range: i32,
+        first_or_before: i32,
+        last_or_after: i32,
+    ) -> bool,
+    /// How many rows of the board were last downloaded, -1 until any arrive. Refused in a
+    /// parallel tick.
+    pub leaderboard_count:
+        unsafe extern "C" fn(host: *mut c_void, board: *const c_char, length: usize) -> i32,
+    /// Row `index` of the board's last download, best first: its rank (from 1), score and the
+    /// player's name (UTF-8 up to `capacity` bytes, not NUL-terminated, its whole length into
+    /// `name_length`). Each out may be null. False past the last row and before any arrive.
+    pub leaderboard_entry: unsafe extern "C" fn(
+        host: *mut c_void,
+        board: *const c_char,
+        length: usize,
+        index: u32,
+        rank: *mut u32,
+        score: *mut i64,
+        name: *mut c_char,
+        capacity: usize,
+        name_length: *mut usize,
+    ) -> bool,
+    /// Searches the store's lobbies, as a server browser does: the lobbies whose data passes
+    /// every filter, with the places free, as far afield and as many as `query` says. Returns
+    /// how many it found, kept for [`AckeeApi::lobby_search_result`] until the next search; -1
+    /// without a store or before it answers (search again later). Refused in a parallel tick.
+    pub lobby_search: unsafe extern "C" fn(host: *mut c_void, query: *const AckeeLobbyQuery) -> i32,
+    /// The last search's lobby `index`: its id, and its members and limit into the outs (each
+    /// may be null). 0 past the last.
+    pub lobby_search_result: unsafe extern "C" fn(
+        host: *mut c_void,
+        index: u32,
+        members: *mut u32,
+        max_members: *mut u32,
+    ) -> u64,
+    /// The last search's lobby `index`'s data under `key`, written as
+    /// [`AckeeApi::input_text`] writes; 0 for a key it has not got and past the last lobby.
+    pub lobby_search_data: unsafe extern "C" fn(
+        host: *mut c_void,
+        index: u32,
+        key: *const c_char,
+        key_length: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Why the server refused this client the last time it tried (another protocol, a full
+    /// server, no connect token, ...), written as [`AckeeApi::input_text`] writes; 0 when it
+    /// was not refused. A new connection forgets it.
+    pub net_refusal:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+
+    // Instruments (Phases 85b and 85c, ADR 0106): gameplay's own console variables, in the
+    // process's one registry beside the engine's, and console commands. `ACKEE_INSTRUMENTS_MINOR`.
+    /// Registers a console variable `name` (`category.name`, one word) of `desc`'s kind
+    /// (`ACKEE_CVAR_*`), defaulting to `default_value` (text the kind reads), with a help line
+    /// and, for a choice, its `|`-separated `choices`. An int or float takes `desc`'s range
+    /// (`min == max` for none). Values a profile or the command line gave the name before it
+    /// was registered apply now. Registering the same definition again is `ACKEE_OK` (a module
+    /// reloaded); `ACKEE_ERROR` for a bad name, kind, range or default, a definition other than
+    /// the one the name has, and a null `desc`. Refused in a parallel tick.
+    pub cvar_register: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        default_value: AckeeStr,
+        help: AckeeStr,
+        choices: AckeeStr,
+        desc: *const AckeeCvarDesc,
+    ) -> AckeeStatus,
+    /// A flag's value (a switch: `false` only when `off`); false for any other kind and a name
+    /// nothing registered.
+    pub cvar_get_bool: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> bool,
+    /// An int's or a float's value (a flag 1 or 0); NaN for any other kind and a name nothing
+    /// registered.
+    pub cvar_get_number: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> f64,
+    /// Any variable's value as the console shows it (`true`, `auto`, `3`, `0.5`, the text),
+    /// written as [`AckeeApi::input_text`] writes; 0 for a name nothing registered.
+    pub cvar_get_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Sets a variable as the console does (the highest source), from text its kind reads.
+    /// `ACKEE_ERROR` for a name nothing registered, a value out of its kind or range, and a
+    /// development variable in a shipping build. Gameplay is not refused cheats. Refused in a
+    /// parallel tick.
+    pub cvar_set:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, value: AckeeStr) -> AckeeStatus,
+    /// Goes up whenever any console variable may have changed, from any source: read it each
+    /// tick and look again only when it moved.
+    pub cvar_generation: unsafe extern "C" fn(host: *mut c_void) -> u64,
+    /// Registers a console command (one word, not a built-in's or a variable's name), with its
+    /// arguments for help (`<item> [count]`), a help line and `ACKEE_CVAR_CHEAT` for a cheat. A
+    /// command of the same name is replaced (a module reloaded). Lines typed for it wait for
+    /// [`AckeeApi::console_command_next`]. Refused in a parallel tick.
+    pub console_command_register: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        usage: AckeeStr,
+        help: AckeeStr,
+        flags: u32,
+    ) -> AckeeStatus,
+    /// The arguments of the oldest line typed for command `name` that gameplay has not taken
+    /// (the words after the name, one space apart), written into `args_out` and taken; returns
+    /// their length, or -1 when none waits. When they do not fit `capacity` nothing is taken
+    /// or written and the length is returned: call again with room. Refused in a parallel tick.
+    pub console_command_next: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: AckeeStr,
+        args_out: *mut c_char,
+        capacity: usize,
+    ) -> i64,
+    /// Prints a line in the console (and the log). Refused in a parallel tick.
+    pub console_print: unsafe extern "C" fn(host: *mut c_void, line: AckeeStr),
+
+    // Servers (Phases 88c, 88d and 88e, ADR 0109): replication groups, dormancy, spectators,
+    // network replays and anti-cheat. `ACKEE_SERVERS_MINOR`.
+    /// Puts a replicated entity in replication groups (a mask of up to 64 the game names): it
+    /// then goes only to clients that see one of its groups, and to its owner. 0 takes it out
+    /// of every group (it goes to everyone again). False for an entity that is not live and
+    /// replicated. Refused in a parallel tick.
+    pub net_set_groups:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, groups: u64) -> bool,
+    /// The entity's replication groups; 0 for none.
+    pub net_groups: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+    /// The groups a client sees (server only). False on a client or standalone, and for a
+    /// client that has not joined. Refused in a parallel tick.
+    pub net_set_client_groups:
+        unsafe extern "C" fn(host: *mut c_void, client: u32, groups: u64) -> bool,
+    /// Puts a replicated entity to sleep (`dormant`) or wakes it: the server stops reading a
+    /// sleeping entity's values and clients keep what they were last sent. False for an entity
+    /// that is not live and replicated. Refused in a parallel tick.
+    pub net_set_dormant:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, dormant: bool) -> bool,
+    /// Sends a sleeping entity's values as they are now, then sleeps again. False for an
+    /// entity that is not asleep. Refused in a parallel tick.
+    pub net_flush_dormancy: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+    /// Lets every entity through to a client, whatever its relevancy and groups: a spectator
+    /// (server only). False on a client or standalone, and for a client that has not joined.
+    /// Refused in a parallel tick.
+    pub net_set_spectator: unsafe extern "C" fn(host: *mut c_void, client: u32, on: bool) -> bool,
+    /// Starts recording the session this server runs, as a spectator would be sent it:
+    /// `keyframe_ticks` between whole snapshots (0 for 120), keeping only the last
+    /// `window_ticks` ticks (0 keeps everything; a killcam keeps a few seconds). False on a
+    /// client or standalone and while recording already. Refused in a parallel tick.
+    pub net_record_start:
+        unsafe extern "C" fn(host: *mut c_void, keyframe_ticks: u32, window_ticks: u32) -> bool,
+    /// Writes what was recorded to `path` under the game's save directory (relative, without
+    /// `..`). Without a window it stops recording; with one it writes the window and goes on
+    /// (save the killcam, keep recording the next). False when not recording, for a path that
+    /// leaves the save directory and when the file cannot be written. Refused in a parallel
+    /// tick.
+    pub net_record_save:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
+    /// Plays a recording from `path` under the save directory in this world, which becomes a
+    /// spectating client of it from its first tick, at the end of this frame (so
+    /// [`AckeeApi::net_replay_state`] answers from the next): the level the recording was made
+    /// in must be loaded and the build must replicate what the recording's did (a recording of
+    /// other fields is refused then, in the log). False for a file that is not a recording of
+    /// this protocol, while a session runs or a replay is asked for already. Refused in a
+    /// parallel tick.
+    pub net_replay_start:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> bool,
+    /// Moves the playing replay to `tick` (on from what it shows, or back from its start).
+    /// False with no replay playing. Refused in a parallel tick.
+    pub net_replay_seek: unsafe extern "C" fn(host: *mut c_void, tick: u64) -> bool,
+    /// Ticks the replay plays per tick of real time: 1 is real time, 0 pauses (below 0 and not
+    /// finite are 0). Refused in a parallel tick.
+    pub net_replay_set_speed: unsafe extern "C" fn(host: *mut c_void, speed: f32),
+    /// Ends the replay and the client session it plays through, at the end of this frame (or
+    /// forgets one asked to start). Refused in a parallel tick.
+    pub net_replay_stop: unsafe extern "C" fn(host: *mut c_void),
+    /// Where the playing replay is, into `out` (may be null). False with no replay playing.
+    pub net_replay_state:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeReplayState) -> bool,
+    /// What the anti-cheat service last found wrong with this machine, so a game can tell the
+    /// player why it was disconnected, written as [`AckeeApi::input_text`] writes; 0 for
+    /// nothing (and without a service).
+    pub net_anti_cheat_violation:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+
+    // State graphs (Phase 87a, ADR 0107): an entity's `*.states.ron` machine, its events and
+    // the state it is in. Machines step on the fixed tick, at the behaviours, on the machine
+    // with authority. `ACKEE_GAME_RULES_MINOR`.
+    /// Gives an entity the state graph at `path` (relative to the asset root) and starts it,
+    /// replacing any machine it ran; it loads and takes its first step on the next fixed
+    /// step. False for an entity that is not alive. Refused in a parallel tick.
+    pub state_machine_start: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Queues an event for the entity's machine's next step (events are heard before its
+    /// conditions and timers). False for an entity without a machine. In a parallel tick, only
+    /// for the callback's own entity.
+    pub state_machine_send: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        event: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// The state the entity's machine is in, written as [`AckeeApi::input_text`] writes; 0 for
+    /// none (no machine, or one that has not taken its first step). In a parallel tick, only
+    /// for the callback's own entity.
+    pub state_machine_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+
+    // Abilities (Phase 87b, ADR 0107): `*.ability.ron` granted to an entity, activated with
+    // their cost and cooldown as effects, their latent tasks and their cues. A client's
+    // predicted activation is settled as the engine's own are. `ACKEE_GAME_RULES_MINOR`.
+    /// Grants an entity the ability at `path` (relative to the asset root). False when it had
+    /// it, for an ability that does not load and an entity that is not alive. Refused in a
+    /// parallel tick.
+    pub ability_grant: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Takes an ability away, ending it (cancelled) if it runs. False when it was not granted.
+    /// In a parallel tick, only for the callback's own entity.
+    pub ability_revoke: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Activates an entity's ability: ends what it cancels, commits (pays its cost and starts
+    /// its cooldown) now unless a task commits it, fires its activation cues and runs its tasks
+    /// as far as they go. `ACKEE_ABILITY_OK` and the activation's id in `out_id` (may be null),
+    /// or why not (`ACKEE_ABILITY_*`). `predicted` marks a client's guess at the tick it
+    /// predicts: the server's state confirms it or takes it back (no end cues, its cost,
+    /// cooldown and serial undone), as with the engine's own predicted activations; a server
+    /// passes false. Refused in a parallel tick (`ACKEE_ABILITY_REFUSED`).
+    pub ability_activate: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+        predicted: bool,
+        out_id: *mut u64,
+    ) -> i32,
+    /// Ends the running activation of an ability, cancelled. False when none ran. In a parallel
+    /// tick, only for the callback's own entity.
+    pub ability_cancel: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Whether an entity's ability is running. In a parallel tick, only for the callback's own
+    /// entity.
+    pub ability_active: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        path: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Sends a gameplay event to an entity's abilities: the activations waiting for it
+    /// (`WaitEvent`) go on at once. False for an entity without abilities. Refused in a
+    /// parallel tick.
+    pub ability_event: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        event: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Finishes the external task `name` of the entity's running activations that are on it,
+    /// as succeeded or failed (a failure ends the activation): how many were. Refused in a
+    /// parallel tick (0).
+    pub ability_finish_task: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        succeeded: bool,
+    ) -> u32,
+    /// The oldest cue the entity's abilities played that the caller has not taken: its serial
+    /// and lengths into `out` (may be null), and its ability's path then its cue's name into
+    /// `text`, back to back; it is taken. Returns the two texts' length together, or -1 when
+    /// none waits. When they do not fit `capacity` nothing is taken or written but `out`, and
+    /// the length is returned: call again with room. The engine keeps the last 256 cues of
+    /// every entity together, so read them each tick. Refused in a parallel tick.
+    pub ability_cue_next: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeCue,
+        text: *mut c_char,
+        capacity: usize,
+    ) -> i64,
+
+    // Gameplay cameras (Phase 87c, ADR 0107): rigs (`camera_rig` sections, stepped once a
+    // fixed step after the physics) shown through a director that blends between them and lays
+    // shakes and modifiers over the view. `ACKEE_GAME_RULES_MINOR`.
+    /// Shows `rig`'s view on `camera` from now on, blending from what was shown over `seconds`
+    /// (0 cuts) along `curve` (`ACKEE_CAMERA_BLEND_*`). Starts the director the other camera
+    /// calls need. False for an entity without a rig, an unknown curve and a time that is not
+    /// finite (below 0 is 0). Refused in a parallel tick.
+    pub camera_view_target: unsafe extern "C" fn(
+        host: *mut c_void,
+        camera: AckeeEntity,
+        rig: AckeeEntity,
+        seconds: f32,
+        curve: u32,
+    ) -> bool,
+    /// Shakes the directed camera, `scale` times as hard. False without a director, and for a
+    /// shake or scale that is not finite or below 0. Refused in a parallel tick.
+    pub camera_shake:
+        unsafe extern "C" fn(host: *mut c_void, shake: *const AckeeShake, scale: f32) -> bool,
+    /// Lays a modifier over the directed camera's view, blending in: its id, 0 without a
+    /// director and for a modifier that is not finite or has a time below 0. Refused in a
+    /// parallel tick.
+    pub camera_modifier_add:
+        unsafe extern "C" fn(host: *mut c_void, modifier: *const AckeeCameraModifier) -> u64,
+    /// Blends a modifier out and takes it away. False when it was not there. Refused in a
+    /// parallel tick.
+    pub camera_modifier_remove: unsafe extern "C" fn(host: *mut c_void, id: u64) -> bool,
+    /// Turns a rig by degrees of yaw and pitch, as its look axes would (within its pitch
+    /// limits). False for an entity without a loaded rig and angles that are not finite. In a
+    /// parallel tick, only for the callback's own entity.
+    pub camera_rig_turn:
+        unsafe extern "C" fn(host: *mut c_void, rig: AckeeEntity, yaw: f32, pitch: f32) -> bool,
+
+    // The match and its players (Phase 87d, ADR 0107): the scene's `rules` stepped on the fixed
+    // tick, pawns players possess, and named values a scene change keeps.
+    // `ACKEE_GAME_RULES_MINOR`.
+    /// A player joins the match, onto the smallest team: their id (from 0, never reused in a
+    /// match), or `ACKEE_RULES_NO_PLAYER` without a match. Refused in a parallel tick.
+    pub rules_join:
+        unsafe extern "C" fn(host: *mut c_void, name: *const c_char, length: usize) -> u32,
+    /// A player's state into `out` (a versioned struct: set `struct_size`), their name into
+    /// `name` and their team into `team` as [`AckeeApi::input_text`] writes (the whole lengths
+    /// are `out`'s `name_length` and `team_length`). False for no such player or no match.
+    pub rules_player: unsafe extern "C" fn(
+        host: *mut c_void,
+        player: u32,
+        out: *mut AckeePlayerState,
+        name: *mut c_char,
+        name_capacity: usize,
+        team: *mut c_char,
+        team_capacity: usize,
+    ) -> bool,
+    /// Points for a player (negative takes them away). False for no such player, no match and
+    /// a match not playing. Refused in a parallel tick.
+    pub rules_score: unsafe extern "C" fn(host: *mut c_void, player: u32, points: i32) -> bool,
+    /// A player was killed, by player `by` or by nothing (-1): deaths, kills (none for a
+    /// teammate, points only while playing) and the respawn timer count, and their pawn is let
+    /// go of. False for no such player, one already dead and no match. Refused in a parallel
+    /// tick.
+    pub rules_killed: unsafe extern "C" fn(host: *mut c_void, victim: u32, by: i64) -> bool,
+    /// The match's phase, `ACKEE_MATCH_*`.
+    pub rules_phase: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// A player possesses `pawn`, letting go of any pawn they had. False for an entity that is
+    /// not alive. Refused in a parallel tick.
+    pub pawn_possess:
+        unsafe extern "C" fn(host: *mut c_void, player: u32, pawn: AckeeEntity) -> bool,
+    /// The pawn a player possesses (the first in entity order); the null entity for none.
+    pub pawn_of: unsafe extern "C" fn(host: *mut c_void, player: u32) -> AckeeEntity,
+    /// Keeps a named value across scene changes: `value`'s kind and member, and for
+    /// `ACKEE_PERSIST_TEXT` the text beside it; `ACKEE_PERSIST_NONE` forgets the name. False
+    /// for an unknown kind, a number that is not finite and (forgetting) a name not kept.
+    /// Refused in a parallel tick.
+    pub persist_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        value: *const AckeePersistValue,
+        text: *const c_char,
+        text_length: usize,
+    ) -> bool,
+    /// A value kept across scene changes into `out` (may be null), and a text's into `text` as
+    /// [`AckeeApi::input_text`] writes. Returns the text's whole length (0 for the other
+    /// kinds), or -1 for a name not kept.
+    pub persist_get: unsafe extern "C" fn(
+        host: *mut c_void,
+        name: *const c_char,
+        length: usize,
+        out: *mut AckeePersistValue,
+        text: *mut c_char,
+        capacity: usize,
+    ) -> i64,
+
+    // Typed records (Phase 87e, ADR 0107): a record of a `*.schema.ron` written to a save slot
+    // on a worker (and to the cloud), read back migrated to the schema's version.
+    // `ACKEE_GAME_RULES_MINOR`.
+    /// Saves a record of the schema at `schema` (relative to the asset root) to the save slot
+    /// `slot` (a plain name), on the engine's worker: every field the schema has, of its type,
+    /// and no other, in any order. Each field's name, and its text for a text or a text list,
+    /// are byte ranges of `text`. False for a schema that does not load, a slot that is not a
+    /// plain name, a range outside `text`, and a record the schema refuses. Refused in a
+    /// parallel tick.
+    pub record_save: unsafe extern "C" fn(
+        host: *mut c_void,
+        schema: *const c_char,
+        schema_length: usize,
+        slot: *const c_char,
+        slot_length: usize,
+        fields: *const AckeeRecordField,
+        count: u32,
+        text: *const c_char,
+        text_length: usize,
+    ) -> bool,
+    /// Reads the record in `slot` (falling back to its backup), migrated to the schema's
+    /// version and checked: up to `capacity` fields into `out` in the schema's order, their
+    /// names and texts as byte ranges of what is written into `text` (as
+    /// [`AckeeApi::input_text`] writes; its whole length into `text_length`), and the version
+    /// it was written at into `written_at`. Returns how many fields there are, or -1 for a
+    /// schema that does not load, a missing or damaged record, one of another kind or one newer
+    /// than the schema. A save still on the worker is waited for first. Refused in a parallel
+    /// tick.
+    pub record_load: unsafe extern "C" fn(
+        host: *mut c_void,
+        schema: *const c_char,
+        schema_length: usize,
+        slot: *const c_char,
+        slot_length: usize,
+        out: *mut AckeeRecordField,
+        capacity: u32,
+        text: *mut c_char,
+        text_capacity: usize,
+        text_length: *mut usize,
+        written_at: *mut u32,
+    ) -> i32,
+
+    // Mix desk (Phase 83, ADR 0108): control buses, any sound on the beat, a positional sound's
+    // shape, the project's attenuation curves, headphones and middleware. Each change is applied
+    // at the end of the frame with the loops, in the order it was asked for, and refused in a
+    // parallel tick. `ACKEE_MIX_DESK_MINOR`.
+    /// Sets a value control bus (`[[audio.control]] source = "value"`) to `value` at the end of
+    /// the frame: a report line with its frame. False for a name that is no value control bus
+    /// and a value that is not finite. Refused in a parallel tick.
+    pub audio_control_set:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, value: f32) -> bool,
+    /// Opens (`on`) or closes an envelope control bus's gate at the end of the frame: its attack
+    /// starts on that tick, or its release. A report line with its frame. False for a name that
+    /// is no envelope control bus. Refused in a parallel tick.
+    pub audio_control_gate:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, on: bool) -> bool,
+    /// A control bus's value now (a set or a gate asked for this frame shows from the next);
+    /// NaN for a name no control bus has.
+    pub audio_control_get: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> f32,
+    /// Plays the sound at `path` (relative to the asset directory) once on `bus`
+    /// (`ACKEE_BUS_*` or a project bus) at `volume`, starting on the music's next beat or bar
+    /// (`ACKEE_QUANTIZE_*`), at once with no music: a report line with the frame it was asked
+    /// on. Returns its handle, or 0 for a bus or a quantize that is none, a volume that is not
+    /// finite, and in a parallel tick.
+    pub sound_play_quantized: unsafe extern "C" fn(
+        host: *mut c_void,
+        bus: u32,
+        path: AckeeStr,
+        volume: f32,
+        quantize: u32,
+    ) -> u32,
+    /// Gives the positional sound `sound` a shape (a report line) at the end of the frame: heard
+    /// from the shape's nearest surface, or as a cone; [`ACKEE_SOUND_SHAPE_POINT`] makes it a
+    /// point again. False for handle 0, a null `shape` or one whose `struct_size` is below
+    /// 1.51's, a kind that is none, and a value that is not finite. Refused in a parallel tick.
+    pub sound_shape_set:
+        unsafe extern "C" fn(host: *mut c_void, sound: u32, shape: *const AckeeSoundShape) -> bool,
+    /// The number of the project's attenuation curve `name` (`[[audio.attenuation]]`): a sound
+    /// falls as it draws with [`AckeeSoundSpatial::rolloff`] set to
+    /// [`ACKEE_ROLLOFF_CURVE_BASE`] plus it. -1 for a name no curve has.
+    pub audio_curve_find: unsafe extern "C" fn(host: *mut c_void, name: AckeeStr) -> i32,
+    /// Binaural sound for headphones on or off, kept in the player's `audio.hrtf` setting (which
+    /// wins over the project's `hrtf` from the next run on); positional sounds started from the
+    /// end of the frame are heard through it. Not a report line: what the record works out does
+    /// not change. Refused in a parallel tick.
+    pub audio_hrtf_set: unsafe extern "C" fn(host: *mut c_void, on: bool),
+    /// Whether sound is binaural: the player's `audio.hrtf` setting, else the project's.
+    pub audio_hrtf_get: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// Posts the middleware event `event` (FMOD's `event:/...` path or Wwise's event name) at the
+    /// end of the frame, on `entity`, which the engine then places as a middleware object
+    /// every frame while it lives; null for no object. Returns the engine's number for it, to
+    /// stop it with, or 0 without middleware (`[audio.middleware]`), for an entity that is not
+    /// alive, and in a parallel tick. Nothing middleware does is in the game report.
+    pub audio_middleware_post:
+        unsafe extern "C" fn(host: *mut c_void, event: AckeeStr, entity: AckeeEntity) -> u32,
+    /// Stops a posted middleware event, fading over `fade` seconds (0 at once), at the end of the
+    /// frame. Refused in a parallel tick.
+    pub audio_middleware_stop: unsafe extern "C" fn(host: *mut c_void, playing: u32, fade: f32),
+    /// Sets the middleware parameter (FMOD) or RTPC (Wwise) `name` to `value` at the end of the
+    /// frame, on `entity` (placed as a middleware object, as a post's is) or globally for null.
+    /// Ignored for a value that is not finite and an entity that is not alive. Refused in a
+    /// parallel tick.
+    pub audio_middleware_parameter:
+        unsafe extern "C" fn(host: *mut c_void, name: AckeeStr, value: f32, entity: AckeeEntity),
+
+    // Splines (Phase 78b, ADR 0111): the curve of an entity's `spline` section, kept at run time
+    // beside the mesh and instances the editor baked from it, for gameplay that follows a road,
+    // a rail or a patrol path. Asked of in the world: the curve carried through the entity's
+    // transform, distances in world metres along it. `ACKEE_SPLINES_MINOR`.
+    /// The frame `distance` metres along `entity`'s spline (clamped to its ends, or wrapped round
+    /// a closed one), in the world, into `out` (or null): where it is and which ways are forward,
+    /// right and up there (upright, turned by the points' roll). False for an entity without a
+    /// spline and a distance that is not finite.
+    pub spline_sample: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        distance: f32,
+        out: *mut AckeeSplineFrame,
+    ) -> bool,
+    /// `entity`'s spline's length in world metres, or -1 for an entity without one.
+    pub spline_length: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> f32,
+    /// How far along `entity`'s spline (world metres from its start) the point of it nearest
+    /// `point` (in the world) is, or -1 for an entity without one and a point that is not finite.
+    pub spline_nearest:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, point: AckeeVec3) -> f32,
+
+    // Animators (Phase 80, ADR 0112): what an entity's animation graph worked out on its last
+    // fixed tick (a clip's float curves, its notify states, the first motion-matching node's
+    // choice), the character file's linked layers, and warping root motion onto a target.
+    // `ACKEE_ANIMATORS_MINOR`. Notify states themselves need no call: they are clip events named
+    // `<state>:begin`, `<state>:tick` and `<state>:end` (ABI 1.14's `animation_event`).
+    /// The float curve `name`'s value as of the entity's graph's last tick (the mean of the
+    /// playing clips carrying it, by the weight each shows), into `out` (or null). False for an
+    /// entity with no animation graph and a curve no playing clip carries.
+    pub animation_curve: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        out: *mut f32,
+    ) -> bool,
+    /// Whether the notify state `state` is open now: its `<state>:begin` heard on the graph's last
+    /// tick or before, and its `<state>:end` not yet (so a component that starts listening inside
+    /// the window knows it is in it). False for an entity with no animation graph.
+    pub animation_notify_active: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        state: *const c_char,
+        length: usize,
+    ) -> bool,
+    /// Links one of the character file's `layers` (clip substitutions; the last linked wins) from
+    /// the graph's next tick. Fails for an entity with no animation graph and a layer the file has
+    /// not got.
+    pub animation_link_layer: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        layer: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Unlinks a linked layer from the graph's next tick. Fails for an entity with no animation
+    /// graph and a layer that is not linked.
+    pub animation_unlink_layer: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        layer: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// Warps the entity's root motion onto `position` (in its transform's space, metres) over the
+    /// next `seconds`: each fixed tick the clips' travel is turned and scaled on the ground (and
+    /// its rise scaled) by what turns the travel left onto the way left to the target, so the
+    /// entity arrives there as the time runs out; the turn the clips make is kept. The travel
+    /// left is the tick's own continued at its pace, so a clip that does not travel is not
+    /// warped. Setting a name that is warping again moves its target and restarts its time;
+    /// several names warp one after another in the order they were first set. Fails for an
+    /// entity with no animation graph or whose character's root motion is off, an empty name, a
+    /// position that is not finite and `seconds` not above zero.
+    pub animation_warp_target: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+        position: AckeeVec3,
+        seconds: f32,
+    ) -> AckeeStatus,
+    /// Stops the warp `name`, warping or waiting; the root motion is the clips' own again. Fails
+    /// for an entity with no animation graph and a name that is not set.
+    pub animation_clear_warp: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        name: *const c_char,
+        length: usize,
+    ) -> AckeeStatus,
+    /// What the graph's first motion-matching node chose on its last tick, into `out` (or null),
+    /// and the clip it plays into `clip` (up to `capacity` bytes, not terminated;
+    /// `out->clip_length` is the whole length). The first ask starts writing the entity's ticks
+    /// down (the animation debugger's record, kept for it from then on), so it answers from the
+    /// next tick. False for an entity with no animation graph, no motion-matching node, and
+    /// until then. In a parallel tick only for the callback's own entity.
+    pub animation_match_state: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        out: *mut AckeeMatchState,
+        clip: *mut c_char,
+        capacity: usize,
+    ) -> bool,
+    /// Whether the entity can play the clip `clip` (ABI 1.1's `animation_play` would take it):
+    /// its animator has a clip of that name. False for an entity with no animator.
+    pub animation_has_clip:
+        unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity, clip: AckeeStr) -> bool,
+
+    // Procedural volumes (Phases 79c and 79d, ADR 0114): a runtime volume (a `procedural`
+    // section marked `runtime`) generates its point graph's cells round the streaming sources,
+    // or the cells gameplay asks for, and spawns what they place as entities named
+    // `<stem>#<key>`. `ACKEE_PROCEDURAL_MINOR`.
+    /// The cells the runtime volume `volume` holds now and each one's output hash (FNV-1a of
+    /// its bytes, the same on every machine), in cell order (x, then z), as many as fit into
+    /// `out` (`capacity` of them; null with 0 to count). Returns how many there are; 0 for an
+    /// entity that is not a runtime volume.
+    pub procedural_cells: unsafe extern "C" fn(
+        host: *mut c_void,
+        volume: AckeeEntity,
+        out: *mut AckeeProceduralCell,
+        capacity: u32,
+    ) -> u32,
+    /// Gives the runtime volume the cells to hold, in the order to make them (within its
+    /// budget a frame), in place of the cells round the streaming sources, from the end of the
+    /// frame; an empty list holds none. False for an entity that is not a runtime volume.
+    /// Refused in a parallel tick.
+    pub procedural_request_cells: unsafe extern "C" fn(
+        host: *mut c_void,
+        volume: AckeeEntity,
+        cells: *const AckeeCellXZ,
+        count: u32,
+    ) -> bool,
+    /// Hands the runtime volume back to the streaming sources (undoes
+    /// [`AckeeApi::procedural_request_cells`]). False for an entity that is not a runtime volume.
+    /// Refused in a parallel tick.
+    pub procedural_follow_sources:
+        unsafe extern "C" fn(host: *mut c_void, volume: AckeeEntity) -> bool,
+    /// The instances the runtime volume has spawned within `radius` metres of `center` (both in
+    /// the world), nearest first (equal distances by entity), as many as fit into `entities`
+    /// (`capacity`; null with 0 to count). Returns how many there are; 0 for an entity that is
+    /// not a runtime volume, and a centre or radius that is not finite.
+    pub procedural_instances_near: unsafe extern "C" fn(
+        host: *mut c_void,
+        volume: AckeeEntity,
+        center: AckeeVec3,
+        radius: f32,
+        entities: *mut AckeeEntity,
+        capacity: u32,
+    ) -> u32,
+    /// The key of the point a generated instance stands on (the `#<key>` of its name), the same
+    /// each time its cell is made: what gameplay keeps per-instance state by. 0 for an entity
+    /// that is not a generated instance.
+    pub procedural_point_key: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> u64,
+    /// Removes the instance `key` from the runtime volume for good: a `Removed` edit, so the
+    /// cell made again leaves it out, and the instance (with its children) despawned at the end
+    /// of the frame if its cell is held now. False for an entity that is not a runtime volume
+    /// and key 0. Refused in a parallel tick.
+    pub procedural_remove:
+        unsafe extern "C" fn(host: *mut c_void, volume: AckeeEntity, key: u64) -> bool,
+
+    // Spawning with values (Phase 91): a prefab whose gameplay components' fields are set from
+    // the start, before any of them ticks. `ACKEE_SPAWN_WITH_MINOR`.
+    /// Spawns the prefab `path` as ABI 1.1's `spawn_prefab` does (its components added at the end
+    /// of the frame), with fields of its gameplay components set as they are added: `fields`
+    /// holds `count` pairs of strings (a component's type, `Type` or `module.Type`, then its
+    /// field's name) and `values` the `count` values, in the same order. Each value must convert
+    /// to its field's type, as `component_set_field` converts it; a component the prefab turns
+    /// out not to have is skipped (logged). Returns the entity, or null (nothing spawned) for an
+    /// empty path, a type or field the host does not know, a value of the wrong type, and the two
+    /// counts differing. Refused in a parallel tick.
+    pub prefab_spawn_with: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        transform: *const AckeeTransform,
+        fields: *const AckeeStr,
+        field_count: u32,
+        values: *const AckeeValue,
+        value_count: u32,
+    ) -> AckeeEntity,
+
+    // Cinematics (Phase 81, ADR 0118): the sequences ABI 1.28's `sequence_play` starts (the
+    // same handles), cinematic rigs (`cine_camera` sections) and the take recorder, all on the
+    // fixed tick. `ACKEE_CINEMATICS_MINOR`.
+    /// Holds the playing sequence `handle` where it is (`paused`), or lets it go on: held, its
+    /// moments and tracks stop moving and its fade, takes' poses and cameras stay; `sequence_time`
+    /// keeps answering. Paused before its first tick, it does not start until let go. False for a
+    /// handle not playing. Refused in a parallel tick.
+    pub sequence_pause: unsafe extern "C" fn(host: *mut c_void, handle: u32, paused: bool) -> bool,
+    /// Jumps the playing sequence `handle` to `seconds`: on its next tick (paused or not) its
+    /// tracks are written at that time and only the moments exactly at it happen (as keys at 0
+    /// do on the first tick), none of those skipped over; then it goes on from there.
+    /// `sequence_time` answers the time sought at once. A time past the end is the end. False for
+    /// a handle not playing and a time that is not finite or below 0. Refused in a parallel tick.
+    pub sequence_seek: unsafe extern "C" fn(host: *mut c_void, handle: u32, seconds: f32) -> bool,
+    /// Before the sequence's first tick, plays every track, cut, take and key naming `path` on
+    /// `entity` instead, and those naming a path under it on the entity found under `entity` by
+    /// the rest (a cutscene played on whichever character the player has). False once it has
+    /// started, for a handle not playing, a dead entity and a path none of its tracks names.
+    /// Refused in a parallel tick.
+    pub sequence_bind: unsafe extern "C" fn(
+        host: *mut c_void,
+        handle: u32,
+        path: AckeeStr,
+        entity: AckeeEntity,
+    ) -> bool,
+    /// Starts the shot `shot` of the `*.sequence.ron` at `path` alone, as `sequence_play` starts a
+    /// sequence (its handle, its first moments on the next fixed tick), from the shot's start,
+    /// and stops it at the shot's end, where its moments are no longer reached; it leaves what its
+    /// `stop` setting says. 0 for a sequence that does not load and a shot it has not got.
+    /// Refused in a parallel tick.
+    pub sequence_play_shot:
+        unsafe extern "C" fn(host: *mut c_void, path: AckeeStr, shot: AckeeStr) -> u32,
+    /// How far a sequence's fade covers the frame now, 0 (clear) to 1; 0 without one.
+    pub sequence_fade: unsafe extern "C" fn(host: *mut c_void) -> f32,
+    /// Sets the cinematic rig on `camera`'s keyable number `control` (`ACKEE_CINE_*`), as a
+    /// sequence's track keys it; the camera moves on the next fixed step. False for an entity
+    /// with no rig, an unknown control and a value that is not finite. In a parallel tick only
+    /// for the callback's own entity.
+    pub cine_camera_set: unsafe extern "C" fn(
+        host: *mut c_void,
+        camera: AckeeEntity,
+        control: u32,
+        value: f32,
+    ) -> bool,
+    /// The cinematic rig on `camera`'s keyable number `control` (`ACKEE_CINE_*`); NaN for an
+    /// entity with no rig and an unknown control.
+    pub cine_camera_get:
+        unsafe extern "C" fn(host: *mut c_void, camera: AckeeEntity, control: u32) -> f32,
+    /// Aims the rig on `camera` at the entity at the path `target` from the next fixed step, its
+    /// aim closing most of the gap in `lag` seconds (0 at once); an empty `target` stops it
+    /// aiming. An earlier look-at's offset from its target is kept. False for an entity with no
+    /// rig and a lag that is not finite or below 0. In a parallel tick only for the callback's own
+    /// entity.
+    pub cine_camera_look_at: unsafe extern "C" fn(
+        host: *mut c_void,
+        camera: AckeeEntity,
+        target: AckeeStr,
+        lag: f32,
+    ) -> bool,
+    /// Focuses the rig on `camera`'s lens on the entity at the path `target`, `offset` metres
+    /// further (its `ACKEE_CINE_FOCUS_OFFSET`, set too), closing most of the gap in `lag` seconds;
+    /// an empty `target` stops it focusing. False for an entity with no rig, an offset that is not
+    /// finite and a lag that is not finite or below 0. In a parallel tick only for the callback's
+    /// own entity.
+    pub cine_camera_focus_on: unsafe extern "C" fn(
+        host: *mut c_void,
+        camera: AckeeEntity,
+        target: AckeeStr,
+        offset: f32,
+        lag: f32,
+    ) -> bool,
+    /// Starts recording a take: at the end of every fixed tick, the transforms of the entities at
+    /// the `count` paths `targets` (0: every named top-level entity) and the camera the frame is
+    /// drawn from, the world as it is now its first key. False while a take records (gameplay's
+    /// or `--record-take`'s) and for a path that is not UTF-8. Refused in a parallel tick.
+    pub take_record_start:
+        unsafe extern "C" fn(host: *mut c_void, targets: *const AckeeStr, count: usize) -> bool,
+    /// Stops the take and writes it as a sequence (a property track for each part of a transform
+    /// that moved, a cut wherever the camera changed) to `path` under the save directory, which
+    /// must be relative, without `..`, and end in `.sequence.ron`. False with no take recording
+    /// (the CLI's included) and for such a path, which leaves it recording; a file that cannot be
+    /// written also leaves it recording. Refused in a parallel tick.
+    pub take_record_stop: unsafe extern "C" fn(host: *mut c_void, path: AckeeStr) -> bool,
+
+    // UI designer (Phase 82, ADR 0115): text assets, which the SDKs' own layouts load and
+    // reload (`Ui::load`, `Ui::reload_if_changed`), and layouts the engine holds for code that
+    // cannot hold an SDK object (graphs), laid out and drawn with the Rust SDK's own layout code
+    // and widget kit, so they draw exactly what a module's `Ui` draws. `ACKEE_UI_DESIGNER_MINOR`.
+    /// Reads the UTF-8 text asset at `path` (`length` bytes; relative to the asset directory,
+    /// from a mounted pack or the disk) into `out`, up to `capacity` bytes and with no
+    /// terminator (null `out` asks only the length). Returns the text's whole length in bytes;
+    /// `ACKEE_ASSET_MISSING` (`SIZE_MAX`) for a file that is not there, a path that is absolute
+    /// or goes up (`..`), and a file that is not UTF-8. Refused in a parallel tick.
+    pub asset_read_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        path: *const c_char,
+        length: usize,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// A number that changes whenever the asset at `path` changes (the editor's designer saves
+    /// it; it is written again): 1 the first time it is asked of, one more each time it is found
+    /// changed since it was last asked of. 0 for a file that is not there and the paths
+    /// `asset_read_text` refuses. A packed file does not change. Refused in a parallel tick (0).
+    pub asset_generation:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u64,
+    /// Opens the `*.ui.ron` layout at `path` as the engine's own: read as `asset_read_text`
+    /// reads, kept with its values, theme, animations and widget state. Returns its handle (1 and
+    /// up), 0 when the file does not read or is not a layout (the reason is logged). The layout
+    /// reloads in place when its file changes (`asset_generation`), the next time it is drawn.
+    /// Refused in a parallel tick.
+    pub ui_layout_open:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, length: usize) -> u32,
+    /// Closes the layout `ui`, taking it off the stack of screens if it is on it (its input
+    /// context made inactive). False for a handle not open. Refused in a parallel tick.
+    pub ui_layout_close: unsafe extern "C" fn(host: *mut c_void, ui: u32) -> bool,
+    /// Sets the value `name` the layout `ui` reads to a number. False for a handle not open and
+    /// an empty name. Refused in a parallel tick.
+    pub ui_layout_set_number:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr, value: f64) -> bool,
+    /// Sets the value `name` the layout `ui` reads to text. As `ui_layout_set_number`.
+    pub ui_layout_set_text:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr, value: AckeeStr) -> bool,
+    /// Sets the value `name` the layout `ui` reads to a bool. As `ui_layout_set_number`.
+    pub ui_layout_set_bool:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr, value: bool) -> bool,
+    /// The value `name` of the layout `ui` as a number (what its widgets wrote, or what was
+    /// set): a bool is 1 or 0, text and a value not set are 0. NaN for a handle not open.
+    /// Refused in a parallel tick (NaN).
+    pub ui_layout_get_number:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr) -> f64,
+    /// The value `name` of the layout `ui` as text (a text field's), written to `out` up to
+    /// `capacity` bytes; returns its whole length. 0 for a value that is not text, a handle not
+    /// open and in a parallel tick.
+    pub ui_layout_get_text: unsafe extern "C" fn(
+        host: *mut c_void,
+        ui: u32,
+        name: AckeeStr,
+        out: *mut c_char,
+        capacity: usize,
+    ) -> usize,
+    /// Draws the layout `ui` with its theme `theme` from now on (the base styles for an empty
+    /// name or one the layout has not got). False for a handle not open. Refused in a parallel
+    /// tick.
+    pub ui_layout_set_theme:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, theme: AckeeStr) -> bool,
+    /// Starts the layout `ui`'s animation `animation` (82c). False for a handle not open and an
+    /// animation it has not got. Refused in a parallel tick.
+    pub ui_layout_play:
+        unsafe extern "C" fn(host: *mut c_void, ui: u32, animation: AckeeStr) -> bool,
+    /// Tweens the layout `ui` to its state `state` by its transition (82c). False for a handle
+    /// not open and a state it has not got. Refused in a parallel tick.
+    pub ui_layout_go_to: unsafe extern "C" fn(host: *mut c_void, ui: u32, state: AckeeStr) -> bool,
+    /// Draws the layout `ui` this frame as a module's `Ui::draw` does, with the engine's input,
+    /// on the caller's canvas: first its file is reloaded if it changed and its animations move
+    /// on by the frame's time (once a frame, as a module's `ui.update(dt)`), then it is laid out
+    /// on the screen and drawn with the widget kit. Returns whether the player asked to go back
+    /// (Escape, the pad's east button). False for a handle not open. Refused in a parallel tick.
+    pub ui_layout_draw: unsafe extern "C" fn(host: *mut c_void, ui: u32) -> bool,
+    /// Whether the node with the id `id` was used in the layout `ui`'s last draw: a button
+    /// pressed, a widget changed. False for a handle not open. Refused in a parallel tick.
+    pub ui_layout_fired: unsafe extern "C" fn(host: *mut c_void, ui: u32, id: AckeeStr) -> bool,
+    /// Opens the layout `ui` as the screen `name` on top of the engine's stack of screens (82d),
+    /// making its layout's input context active. False for a handle not open, one already on the
+    /// stack and an empty name. Refused in a parallel tick.
+    pub ui_screen_push: unsafe extern "C" fn(host: *mut c_void, ui: u32, name: AckeeStr) -> bool,
+    /// Closes the top screen (its layout stays open), making its input context inactive. False
+    /// with no screen. Refused in a parallel tick.
+    pub ui_screen_pop: unsafe extern "C" fn(host: *mut c_void) -> bool,
+    /// The top screen's name, written to `out` up to `capacity` bytes; returns its whole length,
+    /// 0 with no screen and in a parallel tick.
+    pub ui_screen_top:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Draws every screen of the stack, bottom first, as a module's `Screens::draw` does: only
+    /// the top one gets the input, a modal top screen dims those under it, and each is reloaded
+    /// and moved on as `ui_layout_draw` does. Back closes the top screen unless its layout says
+    /// `back: false`; returns whether it did. False with no screen. Refused in a parallel tick.
+    pub ui_screens_draw: unsafe extern "C" fn(host: *mut c_void) -> bool,
+
+    // Low latency (ADR 0126): the GPU driver's low latency mode for the window (NVIDIA Reflex),
+    // which `graphics_get` and `graphics_set` also reach by name (`low_latency`), with what a
+    // name cannot carry: the technology, the reason there is none, and the whole latency
+    // report. Added on 2026-11-09, before 1.51 shipped. `ACKEE_LOW_LATENCY_MINOR`.
+    /// The technology the window's low latency mode would run on: [`ACKEE_LATENCY_TECH_NONE`]
+    /// (0) where it has none, [`ACKEE_LATENCY_TECH_NVIDIA_REFLEX`] (1). 0 without a renderer.
+    /// Refused in a parallel tick.
+    pub low_latency_technology: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Why there is none, written to `out` up to `capacity` bytes with no terminator (null `out`
+    /// asks only the length); returns its whole length, 0 where a technology is available.
+    /// Refused in a parallel tick.
+    pub low_latency_reason:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut c_char, capacity: usize) -> usize,
+    /// Asks for a mode: [`ACKEE_LOW_LATENCY_OFF`] (0), [`ACKEE_LOW_LATENCY_ON`] (1),
+    /// [`ACKEE_LOW_LATENCY_BOOST`] (2). Kept on any machine with a renderer and acted on where a
+    /// technology is available. False for a mode that is not one, and without a renderer.
+    /// Refused in a parallel tick.
+    pub low_latency_set: unsafe extern "C" fn(host: *mut c_void, mode: u32) -> bool,
+    /// The mode asked for (`ACKEE_LOW_LATENCY_*`); 0 without a renderer. Refused in a parallel
+    /// tick.
+    pub low_latency_get: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The latest latency figures into `out` (a versioned struct: set `struct_size`). False,
+    /// with `out` zeroed but for its size, before the first frame was presented and without a
+    /// renderer. Refused in a parallel tick, which leaves `out` as it was.
+    pub latency_report:
+        unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeLatencyReport) -> bool,
+}
+
+/// The window's latest latency figures ([`AckeeApi::latency_report`], ABI 1.51), every time in
+/// milliseconds. A versioned struct, so set `struct_size` to `sizeof(AckeeLatencyReport)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeLatencyReport {
+    pub struct_size: u32,
+    /// How many frames the driver's figures are the mean of; 0 where the driver has reported
+    /// nothing (no technology, the mode's report not filled yet), and every figure after
+    /// `input_to_present_ms` is then 0.
+    pub driver_frames: u32,
+    /// The newest frame whose real present returned, as the engine numbers frames.
+    pub frame: u64,
+    /// The engine's own measure: from a frame's input being read to the present of its real
+    /// frame returning, smoothed.
+    pub input_to_present_ms: f32,
+    /// The driver's: from the simulation's start to the GPU finishing the frame.
+    pub driver_total_ms: f32,
+    /// From the simulation's start to the driver handing the frame on.
+    pub driver_game_ms: f32,
+    /// From the frame entering the OS render queue to the GPU finishing it.
+    pub driver_render_ms: f32,
+    pub simulation_ms: f32,
+    pub render_submit_ms: f32,
+    pub present_ms: f32,
+    pub driver_ms: f32,
+    pub os_render_queue_ms: f32,
+    pub gpu_render_ms: f32,
+}
+
+/// What a graph's first motion-matching node chose on its last tick
+/// ([`AckeeApi::animation_match_state`], ABI 1.51). The clip's name goes beside it, in the call's
+/// text buffer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeMatchState {
+    /// Seconds into the clip it plays after the tick.
+    pub time: f32,
+    /// The cheapest candidate's cost (the whole squared distance from the query) on a tick it
+    /// searched; 0 on one it did not.
+    pub cost: f32,
+    /// The clip's name's whole length in bytes.
+    pub clip_length: u32,
+    /// Whether it searched this tick, and whether it switched to what it found.
+    pub searched: bool,
+    pub switched: bool,
+}
+
+/// A cell of a point graph's grid ([`AckeeApi::procedural_request_cells`], ABI 1.51): its x and
+/// z, in cells of the graph's size from the world's origin.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeCellXZ {
+    pub x: i32,
+    pub z: i32,
+}
+
+/// A cell a runtime procedural volume holds ([`AckeeApi::procedural_cells`], ABI 1.51), and the
+/// hash of what it made.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeProceduralCell {
+    pub cell: AckeeCellXZ,
+    pub hash: u64,
+}
+
+/// A frame on a spline ([`AckeeApi::spline_sample`], ABI 1.51): a world position and three unit
+/// directions.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeSplineFrame {
+    pub position: AckeeVec3,
+    pub forward: AckeeVec3,
+    pub right: AckeeVec3,
+    pub up: AckeeVec3,
+}
+
+/// What a positional sound comes from ([`AckeeApi::sound_shape_set`], ABI 1.51): `kind`
+/// (`ACKEE_SOUND_SHAPE_*`) names the fields that count. A versioned struct, so set
+/// `struct_size` to `sizeof(AckeeSoundShape)`. Metres and degrees; `outer_gain` is linear.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AckeeSoundShape {
+    pub struct_size: u32,
+    pub kind: u32,
+    /// A sphere's or a capsule's radius.
+    pub radius: f32,
+    /// Half a capsule's segment, along its rotation's Y.
+    pub half_height: f32,
+    /// A box's half extents.
+    pub half_extents: AckeeVec3,
+    /// A box's or a capsule's rotation (a quaternion; all zeros is none).
+    pub rotation: AckeeQuat,
+    /// Which way a cone faces, in the world.
+    pub forward: AckeeVec3,
+    /// A cone's inner angle (the whole cone's), within which it is at full volume.
+    pub inner_degrees: f32,
+    /// A cone's outer angle, beyond which it is at `outer_gain`.
+    pub outer_degrees: f32,
+    pub outer_gain: f32,
+}
+
+/// A cue an entity's ability played ([`AckeeApi::ability_cue_next`], ABI 1.51): the
+/// activation's serial (the ability's activation count when it started) and the lengths of the
+/// ability's path and the cue's name, written back to back beside it. `predicted` marks a cue a
+/// client's prediction played that the server has not answered yet.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeCue {
+    pub serial: u32,
+    pub ability_length: u32,
+    pub cue_length: u32,
+    pub predicted: bool,
+}
+
+/// A camera shake ([`AckeeApi::camera_shake`], ABI 1.51): seeded value noise (no random
+/// state), faded out over its last `blend_out` seconds. A versioned struct, so set
+/// `struct_size` to `sizeof(AckeeShake)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeShake {
+    pub struct_size: u32,
+    /// Seconds.
+    pub duration: f32,
+    /// Noise cycles a second (0 for the default, 12).
+    pub frequency: f32,
+    /// Metres along the camera's right, up and back.
+    pub position: AckeeVec3,
+    /// Degrees of pitch, yaw and roll.
+    pub rotation: AckeeVec3,
+    /// Seconds at the end it fades out over.
+    pub blend_out: f32,
+    pub seed: u32,
+}
+
+/// A modifier laid over the directed camera's view ([`AckeeApi::camera_modifier_add`],
+/// ABI 1.51): a field-of-view kick and an offset in the camera's frame, blended in and out. A
+/// versioned struct, so set `struct_size` to `sizeof(AckeeCameraModifier)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCameraModifier {
+    pub struct_size: u32,
+    /// Degrees added to the field of view.
+    pub fov: f32,
+    /// Metres along the camera's right, up and back.
+    pub offset: AckeeVec3,
+    /// Seconds in all; 0 lasts until it is removed.
+    pub duration: f32,
+    pub blend_in: f32,
+    pub blend_out: f32,
+}
+
+/// A player of the match ([`AckeeApi::rules_player`], ABI 1.51). A versioned struct, so set
+/// `struct_size` to `sizeof(AckeePlayerState)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeePlayerState {
+    pub struct_size: u32,
+    pub id: u32,
+    pub score: i32,
+    pub kills: u32,
+    pub deaths: u32,
+    /// Seconds until they respawn, while dead.
+    pub respawn_in: f32,
+    /// The whole lengths of the name and the team written beside it.
+    pub name_length: u32,
+    pub team_length: u32,
+    pub alive: bool,
+    /// Whether they are on a team (the rules have teams).
+    pub has_team: bool,
+}
+
+/// A value kept across scene changes ([`AckeeApi::persist_set`], [`AckeeApi::persist_get`],
+/// ABI 1.51): `kind` (`ACKEE_PERSIST_*`) names the member that holds it; text goes beside it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeePersistValue {
+    pub kind: u32,
+    pub boolean: bool,
+    pub integer: i64,
+    pub number: f64,
+}
+
+/// One field of a typed record ([`AckeeApi::record_save`], [`AckeeApi::record_load`],
+/// ABI 1.51): its type (`ACKEE_RECORD_*`) names the member that holds it; its name, and a text's
+/// or a text list's text (one item a line), are byte ranges of the call's text.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeRecordField {
+    pub type_: u32,
+    pub name_start: u32,
+    pub name_length: u32,
+    pub text_start: u32,
+    pub text_length: u32,
+    pub boolean: bool,
+    pub integer: i64,
+    pub number: f64,
+}
+
+/// Where a network replay is ([`AckeeApi::net_replay_state`], ABI 1.51): the tick shown, the
+/// recording's first and last ticks, how many keyframes it has (where seeking lands) and
+/// whether it has played to its end.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AckeeReplayState {
+    pub tick: u64,
+    pub first: u64,
+    pub last: u64,
+    pub keyframes: u32,
+    pub finished: bool,
+}
+
+/// What kind of console variable [`AckeeApi::cvar_register`] registers (ABI 1.51): a
+/// versioned struct, so set `struct_size` to `sizeof(AckeeCvarDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeCvarDesc {
+    pub struct_size: u32,
+    /// `ACKEE_CVAR_BOOL` .. `ACKEE_CVAR_CHOICE`.
+    pub kind: u32,
+    /// An int's or float's range, inclusive; `min == max` for none.
+    pub min: f64,
+    pub max: f64,
+    /// `ACKEE_CVAR_SHIPPING`, `ACKEE_CVAR_CHEAT`.
+    pub flags: u32,
+}
+
+/// One condition of an [`AckeeLobbyQuery`] (ABI 1.51): the lobby's data under `key` compared
+/// (`ACKEE_LOBBY_*`) with `text`, or with `number` when `is_number` (data that is not a number
+/// fails a number filter).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeLobbyFilter {
+    pub key: AckeeStr,
+    pub comparison: i32,
+    pub is_number: bool,
+    pub text: AckeeStr,
+    pub number: i64,
+}
+
+/// What [`AckeeApi::lobby_search`] looks for (ABI 1.51): `filter_count` filters (at most
+/// [`ACKEE_LOBBY_FILTERS_MAX`]; the rest are not read), lobbies with at least `open_slots`
+/// places free (0 for any), `distance` (`ACKEE_LOBBY_DISTANCE_*`) and at most `max_results`
+/// lobbies (0 for the store's limit).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AckeeLobbyQuery {
+    pub filters: [AckeeLobbyFilter; ACKEE_LOBBY_FILTERS_MAX],
+    pub filter_count: u32,
+    pub open_slots: u32,
+    pub distance: i32,
+    pub max_results: u32,
+}
+
+/// How [`AckeeApi::ui_text_styled`] draws text (ABI 1.51, Phase 70c): a versioned struct, so
+/// set `struct_size` to `sizeof(AckeeTextStyle)`. Zero elsewhere is the plain text box.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTextStyle {
+    pub struct_size: u32,
+    /// `ACKEE_TEXT_DISTANCE_FIELD`, `ACKEE_TEXT_JUSTIFY`, `ACKEE_TEXT_ELLIPSIS`.
+    pub flags: u32,
+    /// At most this many lines; zero is any number.
+    pub max_lines: u32,
+    /// UI units added between characters.
+    pub letter_spacing: f32,
+    /// Lines this many times the size apart; zero is one.
+    pub line_height: f32,
+    /// An outline round each glyph this many UI units wide; zero is none.
+    pub outline_width: f32,
+    pub outline_color: AckeeColor,
+    /// A shadow this far right and down in UI units, behind the outline; a transparent
+    /// `shadow_color` is none.
+    pub shadow_offset: AckeeVec2,
+    /// How far the shadow's edge spreads in UI units (soft with the distance field, hard with
+    /// the coverage atlas).
+    pub shadow_softness: f32,
+    pub shadow_color: AckeeColor,
+}
+
+/// An event for an effect's data channel (ABI 1.51, [`AckeeApi::fx_channel_write`]): a
+/// versioned struct, so set `struct_size` to `sizeof(AckeeChannelEvent)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeChannelEvent {
+    pub struct_size: u32,
+    /// World metres.
+    pub position: AckeeVec3,
+    /// The surface's normal, or the way the event faces: the burst points along it.
+    pub normal: AckeeVec3,
+    /// Scales the burst's particle count, 0 to 1.
+    pub strength: f32,
 }
 
 /// One binding of an input action (ABI 1.49).
@@ -5066,7 +6734,88 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, net_set_host_migration) == ACKEE_API_1_48_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_48_SIZE + 20 * 8);
     assert!(std::mem::offset_of!(AckeeApi, dlc_owned) == ACKEE_API_1_49_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_49_SIZE + 3 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, dlc_take_installed) == ACKEE_API_1_49_SIZE + 2 * 8);
+    assert!(ACKEE_API_1_50_SIZE == ACKEE_API_1_49_SIZE + 3 * 8);
+    // ABI 1.51's entries begin where 1.50's end; its size grows by 8 bytes per call.
+    // 2D: the first of 1.51.
+    assert!(std::mem::offset_of!(AckeeApi, skeleton2d_event_count) == ACKEE_API_1_50_SIZE);
+    // Weather surfaces: after 2D's three.
+    assert!(
+        std::mem::offset_of!(AckeeApi, weather_deep_snow_resistance) == ACKEE_API_1_50_SIZE + 3 * 8
+    );
+    // The far field: after the weather's four.
+    assert!(std::mem::offset_of!(AckeeApi, data_layer_set) == ACKEE_API_1_50_SIZE + 7 * 8);
+    // Materials: after the far field's five.
+    assert!(
+        std::mem::offset_of!(AckeeApi, material_entity_parameter_set)
+            == ACKEE_API_1_50_SIZE + 12 * 8
+    );
+    // Effects: after the materials' three.
+    assert!(std::mem::offset_of!(AckeeApi, fx_channel_write) == ACKEE_API_1_50_SIZE + 15 * 8);
+    // Text: after the effects' two.
+    assert!(std::mem::offset_of!(AckeeApi, input_composition) == ACKEE_API_1_50_SIZE + 17 * 8);
+    // Online: after the text's six.
+    assert!(std::mem::offset_of!(AckeeApi, leaderboard_request) == ACKEE_API_1_50_SIZE + 23 * 8);
+    // Instruments: after the online calls' seven.
+    assert!(std::mem::offset_of!(AckeeApi, cvar_register) == ACKEE_API_1_50_SIZE + 30 * 8);
+    // Servers: after the instruments' nine.
+    assert!(std::mem::offset_of!(AckeeApi, net_set_groups) == ACKEE_API_1_50_SIZE + 39 * 8);
+    // Game rules: after the servers' fourteen.
+    assert!(std::mem::offset_of!(AckeeApi, state_machine_start) == ACKEE_API_1_50_SIZE + 53 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, ability_grant) == ACKEE_API_1_50_SIZE + 56 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, camera_view_target) == ACKEE_API_1_50_SIZE + 64 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, rules_join) == ACKEE_API_1_50_SIZE + 69 * 8);
+    assert!(std::mem::offset_of!(AckeeApi, record_save) == ACKEE_API_1_50_SIZE + 78 * 8);
+    // The mix desk: after the game rules' twenty-seven.
+    assert!(std::mem::offset_of!(AckeeApi, audio_control_set) == ACKEE_API_1_50_SIZE + 80 * 8);
+    // Splines: after the mix desk's eleven.
+    assert!(std::mem::offset_of!(AckeeApi, spline_sample) == ACKEE_API_1_50_SIZE + 91 * 8);
+    // Animators: after the splines' three.
+    assert!(std::mem::offset_of!(AckeeApi, animation_curve) == ACKEE_API_1_50_SIZE + 94 * 8);
+    // Procedural volumes: after the animators' eight.
+    assert!(std::mem::offset_of!(AckeeApi, procedural_cells) == ACKEE_API_1_50_SIZE + 102 * 8);
+    // Spawning with values: after the procedural volumes' six.
+    assert!(std::mem::offset_of!(AckeeApi, prefab_spawn_with) == ACKEE_API_1_50_SIZE + 108 * 8);
+    // Cinematics: after spawning with values.
+    assert!(std::mem::offset_of!(AckeeApi, sequence_pause) == ACKEE_API_1_50_SIZE + 109 * 8);
+    // UI designer (Phase 82).
+    assert!(std::mem::offset_of!(AckeeApi, asset_read_text) == ACKEE_API_1_50_SIZE + 120 * 8);
+    // Low latency (ADR 0126): after the UI designer's eighteen.
+    assert!(
+        std::mem::offset_of!(AckeeApi, low_latency_technology) == ACKEE_API_1_50_SIZE + 138 * 8
+    );
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_50_SIZE + 143 * 8);
+    assert!(size_of::<AckeeLatencyReport>() == 56);
+    assert!(align_of::<AckeeLatencyReport>() == 8);
+    assert!(std::mem::offset_of!(AckeeLatencyReport, frame) == 8);
+    assert!(std::mem::offset_of!(AckeeLatencyReport, input_to_present_ms) == 16);
+    assert!(std::mem::offset_of!(AckeeLatencyReport, gpu_render_ms) == 52);
+    assert!(size_of::<AckeeMatchState>() == 16);
+    assert!(size_of::<AckeeCellXZ>() == 8);
+    assert!(size_of::<AckeeProceduralCell>() == 16);
+    assert!(size_of::<AckeeSplineFrame>() == 48);
+    assert!(size_of::<AckeeSoundShape>() == 68);
+    assert!(std::mem::offset_of!(AckeeSoundShape, outer_gain) == 64);
+    assert!(size_of::<AckeeCue>() == 16);
+    assert!(size_of::<AckeeShake>() == 44);
+    assert!(std::mem::offset_of!(AckeeShake, seed) == 40);
+    assert!(size_of::<AckeeCameraModifier>() == 32);
+    assert!(std::mem::offset_of!(AckeeCameraModifier, blend_out) == 28);
+    assert!(size_of::<AckeePlayerState>() == 36);
+    assert!(std::mem::offset_of!(AckeePlayerState, has_team) == 33);
+    assert!(size_of::<AckeePersistValue>() == 24);
+    assert!(size_of::<AckeeRecordField>() == 40);
+    assert!(std::mem::offset_of!(AckeeRecordField, number) == 32);
+    assert!(size_of::<AckeeReplayState>() == 32);
+    assert!(std::mem::offset_of!(AckeeReplayState, finished) == 28);
+    assert!(size_of::<AckeeCvarDesc>() == 32);
+    assert!(std::mem::offset_of!(AckeeCvarDesc, flags) == 24);
+    assert!(size_of::<AckeeLobbyFilter>() == 48);
+    assert!(size_of::<AckeeLobbyQuery>() == 48 * ACKEE_LOBBY_FILTERS_MAX + 16);
+    assert!(size_of::<AckeeTextStyle>() == 68);
+    assert!(std::mem::offset_of!(AckeeTextStyle, shadow_color) == 52);
+    assert!(size_of::<AckeeChannelEvent>() == 32);
+    assert!(std::mem::offset_of!(AckeeChannelEvent, strength) == 28);
     assert!(size_of::<AckeeBinding>() == 16);
     assert!(size_of::<AckeeCrowdBands>() == 12);
     assert!(size_of::<AckeeImpostor>() == 24);
@@ -5224,6 +6973,10 @@ pub const ACKEE_API_1_48_SIZE: usize = 3272;
 /// The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_49_SIZE: usize = 3432;
+
+/// The size of [`AckeeApi`] as ABI 1.50 laid it out, which is where the 1.51 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_50_SIZE: usize = 3456;
 
 #[cfg(test)]
 mod tests {

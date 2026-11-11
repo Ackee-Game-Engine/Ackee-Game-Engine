@@ -448,10 +448,9 @@ time, prints who joins and leaves, and runs until it is stopped. `ackee package 
 it next to the game, with a `server.toml` that listens on the project's port (see
 [Cooking and packaging](packaging.md)); players join with `my_game --connect host:port`.
 
-Servers are insecure for now: anyone who can reach the port may connect, and the handshake
-admits only builds of the same game (the same replication, input and RPC schemas). Clients
-connect under a random id. Connect tokens, which `ackee_net` already supports, need a
-matchmaking or login service to hand them out, and the executables don't use them yet.
+The handshake admits only builds of the same game (the same replication, input and RPC
+schemas), and a server reachable from a network takes only clients with a connect token (see
+[Who may join](#who-may-join)).
 
 From engine code the same two calls do it, after the level has loaded:
 
@@ -461,6 +460,108 @@ use ackee_engine::netplay::{host_udp, join_udp};
 let address = host_udp(world, "0.0.0.0:7777".parse()?, NetRole::DedicatedServer)?;
 let client_id = join_udp(world, "192.168.1.20:7777".parse()?)?;
 ```
+
+## Dedicated servers in production
+
+*(Phase 88, [ADR 0109](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0109-dedicated-servers-and-scale.md).)*
+
+```bash
+ackee_server --config server.toml --status 0.0.0.0:7778 --fleet agones --drain-seconds 30
+ackee package my_game --server --target linux --server-exe linux/ackee_server
+```
+
+- **Status**: `--status` (or `[server] status` in `server.toml`) serves `/healthz` (the process
+  is alive), `/readyz` (it takes players: 503 while starting and draining), `/status` (state,
+  players, tick and the tick's mean, 99th-percentile and worst time over ten seconds, in ms and
+  fps, as JSON) and `/metrics` (the same for Prometheus). It only reads; keep it off the public
+  internet. `ackee_server --probe 127.0.0.1:7778` asks `/healthz` and exits 0 or 1: a
+  container's health check without `curl`.
+- **Fleets**: `--fleet agones` tells Agones' sidecar (`AGONES_SDK_HTTP_PORT`) when the server is
+  ready, that it is healthy every two seconds, its player count (a `players` label) and its
+  shutdown, and learns when it has been allocated (shown as `allocated` in `/status`).
+- **Stopping**: `SIGTERM` and `SIGINT` (and Ctrl+C or closing the console on Windows) drain the
+  server: it stops being ready, waits up to `--drain-seconds` for its players to leave, and then
+  stops as it does after `--frames`, writing its report and recording.
+- **Linux**: `ackee package --server --target linux` writes `dist/<name>_server_linux/`: the
+  server, the module, the pack, `server.toml` (the status endpoint on the port after the game's),
+  a `Dockerfile`, a systemd unit and `agones/fleet.yaml`, with a README. Windows cannot link for
+  Linux, so the server (`--server-exe`) and a Rust or C++ module (`--server-module`) are built on
+  Linux or in WSL first; a graph game packages from anywhere.
+- **No audio devices**: built on its own, `ackee_server` leaves out the engine's
+  `audio-devices` feature, so it links no audio library (no ALSA in the image).
+  `ackee_engine::AUDIO_DEVICES` says which way a build went. It still links the renderer, and
+  never opens a GPU.
+
+### Replication at scale
+
+| What | How | Default |
+|---|---|---|
+| Who gets a field | `#[property(replicated)]` fields flagged skip-owner, owner-only or initial-only (`FieldFlags::REP_*`, `ReplicationRegistry::set_condition`) | everyone |
+| Who gets an entity | `NetGroups` on it and `ServerSession::set_client_groups`; `set_connection_filter`; `set_spectator` | its relevancy |
+| Sleeping | `Dormant` on an entity: not read or compared until it wakes or `flush`es | awake |
+| Arrays | a changed array goes element by element when that is shorter | always |
+| Compression | `net.compression`: spawns and snapshots as LZ4 when that saves bytes | on |
+| Budgets | `net.adaptive_budget`: each connection's budget grows while entities wait, shrinks when it falls behind | off (1,100 bytes) |
+| Threads | `net.parallel_snapshots_from`: clients from which the snapshot pass uses the worker pool | 8 |
+
+A condition never changes a message's shape: a client that may not have a field keeps the
+type's zero (or what it first got), so the client needs to know nothing about it. The session
+protocol is 10 (10 added whether the host allows cheats to the welcome).
+
+From gameplay (ABI 1.51) a field takes a condition beside `replicated`:
+`#[property(replicated, owner_only)]` (or `skip_owner`, `initial_only`) in Rust,
+`ackee::owner_only` (and `ackee::skip_owner`, `ackee::initial_only`) in C++'s field list, and
+`flags: [replicated, owner_only]` on a graph variable; one condition a field. On the server,
+`ctx.net_set_groups(entity, groups)` and `ctx.net_set_client_groups(client, groups)` (bit masks;
+an entity reaches the clients sharing a bit), `ctx.net_set_dormant(entity, true)` and
+`ctx.net_flush_dormancy(entity)`, and `ctx.net_set_spectator(client, true)`, with the same names
+in C++ and nodes under Networking|Groups, Networking|Dormancy and Networking. They answer false
+for an entity that is not replicated or a client that has not joined. A connection filter is
+still Rust engine code only.
+
+### Recording and replays
+
+```rust
+use ackee_engine::netplay::{self, RecordSettings};
+
+// On the server: the last ten seconds, for a killcam.
+netplay::start_recording(world, RecordSettings { window: Some(600), ..Default::default() }, "level.ron")?;
+let bytes = netplay::recording(world).unwrap().encode();
+
+// On a client world with the same level loaded:
+netplay::start_replay(world, ackee_engine::net::replay::NetRecording::decode(&bytes)?)?;
+netplay::replay_seek(world, tick)?;            // back or forward
+world.resource_mut::<netplay::NetReplay>().unwrap().speed = 0.5;
+```
+
+A recording is what a spectator would be sent: whole snapshots every keyframe interval (two
+seconds by default) and deltas between them, with every reliable message the clients got.
+Playing it makes the world a client of the recording, so a replay looks exactly as the match
+did to a client that saw everything. `ackee_server --record match.acknrep [--record-window 10]`
+records from the command line.
+
+Gameplay records and plays them too (ABI 1.51): `ctx.net_record_start(keyframe_ticks,
+window_ticks)` on the server (0 for the default keyframes and for keeping everything), `ctx.net_record_save("killcams/last.acknrep")`
+under the save directory (a recording with a window saves a copy and goes on recording; one
+without stops), and on a client world `ctx.net_replay_start(path)`, `net_replay_seek(tick)`,
+`net_replay_set_speed(speed)` (0 pauses), `net_replay_stop()` and `net_replay_state()` (the
+tick, the first and last, the keyframes and whether it has finished). A replay starts and stops
+at the end of the frame, so its state answers from the next one; the call checks the file and its
+protocol at once. C++ has the same names and graphs have them under Networking|Replays. The
+player has no `--net-replay <file>` yet.
+
+### Anti-cheat and EOS
+
+`netplay::use_anti_cheat_server` and `use_anti_cheat_client` give a session an anti-cheat
+service (`ackee_platform_services::anti_cheat`); the engine carries its messages over the
+session and disconnects the client the service says to. Easy Anti-Cheat comes through the EOS
+shim (`ackee_eos`, built against Epic's SDK by whoever ships with it, to the table in
+`crates/ackee_platform_services/include/ackee_eos.h`), which also gives `EosServices`: sign-in,
+achievements, stats, presence, lobbies, the P2P relay and voice rooms, as a `PlatformServices`
+backend. No shim is built in this repository; `eos::fake` stands in for one in tests.
+Gameplay reads the newest violation the service reported with `ctx.net_anti_cheat_violation()`
+(C++ the same, the node **Anti Cheat Violation** under Networking; ABI 1.51). A game cannot yet
+choose EOS in `game.toml` as it chooses Steam.
 
 ## Playing in the editor
 
@@ -489,7 +590,9 @@ replication schema hash of its build and the hash of the terrain it loaded. The 
 answers with a welcome (the client's id, the current tick, the rates) or a refusal: another
 protocol, another schema, another terrain, a full server, or a first message that was not a
 hello. A client that says nothing for five seconds is dropped. Both sides report
-`SessionEvent`s: `Joined`, `Left` and `Refused`.
+`SessionEvent`s: `Joined`, `Left` and `Refused`. Gameplay on a refused client reads why with
+`ctx.net_refusal()` (`Option<String>`, the refusal as text, until the next connection starts;
+C++ `net_refusal`, the node **Net Refusal** under Networking; ABI 1.51).
 
 ```rust
 use std::time::Duration;
@@ -545,6 +648,56 @@ assert_eq!(server.terrain_hash(), client.terrain_hash());
 A server starts at most ten handshakes a second, in bursts of up to 32
 (`NetServer::set_handshake_limit` changes that). Connections beyond it are dropped straight
 away and reported as `Refused` with `Refusal::Busy`.
+
+### Who may join
+
+A server others can reach from a network admits only clients whose hello carries a **connect
+token** (Phase 69c, `ackee_net::auth`): a short statement signed with HMAC-SHA-256 -- this
+player (`subject`) may join this server (`audience`) until this time -- with a nonce, so each
+token admits one connection. Tokens come from one of two places:
+
+- **A backend** -- a matchmaker or a game's own service -- holding a key the server shares.
+  `ackee token new-key backend.key` makes one; the backend signs a token per player (or
+  `ackee token issue --key backend.key --subject 42 --audience <server's>` does, for testing);
+  the server takes them with `--token-key backend.key`; the player joins with `--token <token>`.
+- **The host, for a store's auth ticket.** A client without a token sends its Steam session
+  ticket in its hello instead. The host has Steam check it, and only once Steam vouches for it
+  signs a token with its own key and sends it back; the client says hello again with it.
+
+A client with nothing is refused (`Refusal::Unauthenticated`), as is a token that is forged,
+altered, for another server, expired or already used (`Refusal::Token(why)`), and a ticket the
+store turns down (`Refusal::Ticket`). A client taking its own seat back (rejoining, or after a
+host migration) is admitted by its rejoin token, which only an admitted client was given.
+
+| Where | Who may join |
+|---|---|
+| `ackee_server`, the player's `--listen` (`host_udp`) | tokens; `--insecure` lets anyone in |
+| A lobby's host over the store's relay | tokens, for tickets Steam checks; a store that checks none (the stand-in in tests) is open, since its relay reaches only the lobby |
+| A host migration's successor | as the host it succeeds |
+| `start_server` over the loopback, play in the editor | anyone: nothing outside the process reaches it |
+
+`--insecure` is for development on a LAN, and the log says so every time such a server starts:
+
+```text
+WARN ackee_engine::netplay::security: insecure: anyone who can reach this server may join (--insecure is for development on a LAN; ...) server="UDP 0.0.0.0:7777"
+```
+
+```sh
+ackee token new-key backend.key
+ackee_server --module game.dll --scene level.ron --listen 0.0.0.0:7777 --token-key backend.key --audience ac0069
+ackee token issue --key backend.key --subject 42 --audience ac0069      # prints ackt1_...
+ackee_player --module game.dll --scene level.ron --connect server:7777 --token ackt1_...
+```
+
+In code, `NetServer::with_admission(Admission::Tokens(gate))` and
+`NetClient::with_credential(credential)`; in the engine, the `NetSecurity` and `NetCredential`
+world resources, and `netplay::issue_token` for a host that hands a player a token over another
+channel. The tokens decide who joins and nothing after: the net arena plays the same, value for
+value, with and without them (`connect_tokens_change_nothing_the_match_does`).
+
+The UDP traffic itself is not encrypted on this path: renet2's netcode transport runs in its
+insecure mode, and its own encrypted connect tokens would need a backend to issue netcode tokens
+as well, which is a later step.
 
 ## Staying connected
 
@@ -707,8 +860,8 @@ burst of calls over the rate limit costs little, but a sustained flood ends the 
 Engine code can add its own offenses to the same count with `ServerSession::strike`.
 A client drops messages from the server that break the limits too.
 
-Every decoder those bytes reach (handshake, snapshots, acknowledgements, input, spawns,
-despawns, ownership, RPCs) is fuzzed. `crates/ackee_net/tests/fuzz.rs` runs a mutation
+Every decoder those bytes reach (handshake, connect tokens, snapshots, acknowledgements, input,
+spawns, despawns, ownership, RPCs) is fuzzed. `crates/ackee_net/tests/fuzz.rs` runs a mutation
 fuzzer on all of them with every test run, and `scripts/fuzz.sh` fuzzes for longer:
 
 ```sh
@@ -806,8 +959,9 @@ let mut client = UdpClient::connect(token, now)?;
 ```
 
 The token carries the session keys, so every packet after the handshake is encrypted and
-authenticated. A server built without a key is *insecure*: any client that knows the
-protocol id may connect with `UdpClient::connect_insecure`, which is fine on a LAN or while
-developing. Both ends time out after the token's timeout without packets.
+authenticated. A server built without a key is *insecure* at this layer: any client that knows
+the protocol id may connect with `UdpClient::connect_insecure`. The engine's servers use that
+mode and check who may join at the handshake instead, with connect tokens (see
+[Who may join](#who-may-join)). Both ends time out after the token's timeout without packets.
 
 Browser transports (WebTransport with a WebSocket fallback) are planned for the deferred macOS and Web phase.

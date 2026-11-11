@@ -3,13 +3,20 @@
 //! Each registers its tools through a `&'static [ToolDesc]` table (see [`crate::desc`]) and
 //! reaches the project through the shared [`crate::session::Session`].
 
+pub mod animation;
 pub mod assets;
+pub mod audio;
 pub mod characters;
+pub mod cinematics;
 pub mod code;
+pub mod console;
+pub mod effects;
 pub mod gameplay;
 pub mod graph;
 pub mod live;
 pub mod nav;
+pub mod pcg;
+pub mod pipeline;
 pub mod project;
 pub mod rooms;
 pub mod run;
@@ -17,8 +24,11 @@ pub mod scene;
 pub mod sky;
 pub mod terrain;
 pub mod two_d;
+pub mod ui;
+pub mod vcs;
 pub mod water;
 pub mod weather_map;
+pub mod world;
 
 use serde_json::{Map, Value, json};
 
@@ -36,9 +46,13 @@ pub fn add_all(
     server
         .add(Box::new(project::ProjectTools::new(session.clone())))
         .add(Box::new(assets::AssetTools::new(session.clone())))
+        .add(Box::new(assets::database::AssetDbTools::new(
+            session.clone(),
+        )))
         .add(Box::new(scene::SceneTools::new(session.clone())))
         .add(Box::new(sky::SkyTools::new(session.clone())))
         .add(Box::new(terrain::TerrainTools::new(session.clone())))
+        .add(Box::new(pcg::PcgTools::new(session.clone())))
         .add(Box::new(water::WaterTools::new(session.clone())))
         .add(Box::new(weather_map::WeatherMapTools::new(session.clone())))
         .add(Box::new(two_d::TilemapTools::new(session.clone())))
@@ -51,7 +65,16 @@ pub fn add_all(
         .add(Box::new(
             run::RunTools::new(session.clone()).with_logs(logs),
         ))
-        .add(Box::new(live::LiveTools::new(session)));
+        .add(Box::new(console::ConsoleTools::new(session.clone())))
+        .add(Box::new(live::LiveTools::new(session.clone())))
+        .add(Box::new(audio::AudioTools::new(session.clone())))
+        .add(Box::new(pipeline::PipelineTools::new(session.clone())))
+        .add(Box::new(vcs::VcsTools::new(session.clone())))
+        .add(Box::new(animation::AnimationTools::new(session.clone())))
+        .add(Box::new(ui::UiTools::new(session.clone())))
+        .add(Box::new(world::WorldTools::new(session.clone())))
+        .add(Box::new(cinematics::CinematicsTools::new(session.clone())))
+        .add(Box::new(effects::EffectTools::new(session)));
 }
 
 use crate::toolset::ToolError;
@@ -64,9 +87,11 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
     project::TOOLS
         .iter()
         .chain(assets::TOOLS)
+        .chain(assets::database::TOOLS)
         .chain(scene::TOOLS)
         .chain(sky::TOOLS)
         .chain(terrain::TOOLS)
+        .chain(pcg::TOOLS)
         .chain(water::TOOLS)
         .chain(weather_map::TOOLS)
         .chain(two_d::TOOLS)
@@ -77,7 +102,16 @@ pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
         .chain(graph::TOOLS)
         .chain(characters::TOOLS)
         .chain(run::TOOLS)
+        .chain(console::TOOLS)
         .chain(live::TOOLS)
+        .chain(audio::TOOLS)
+        .chain(pipeline::TOOLS)
+        .chain(vcs::TOOLS)
+        .chain(animation::TOOLS)
+        .chain(ui::TOOLS)
+        .chain(world::TOOLS)
+        .chain(cinematics::TOOLS)
+        .chain(effects::TOOLS)
         .collect()
 }
 

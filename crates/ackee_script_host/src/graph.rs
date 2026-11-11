@@ -57,6 +57,8 @@ pub(crate) struct GraphRuntime {
     pub(crate) fields: Vec<FieldDesc>,
     /// Actions with `InputPressed` or `InputReleased` events.
     pub(crate) input_actions: Vec<String>,
+    /// Gameplay console commands with `ConsoleCommand` events (ABI 1.51).
+    pub(crate) console_commands: Vec<String>,
     /// What a function name reaches: a graph function, or a custom event by index.
     pub(crate) callables: HashMap<String, Callable>,
     /// The lifecycle events' indices, found once rather than on every call.
@@ -333,6 +335,25 @@ pub(crate) fn load_module(
                 )],
             });
         }
+        if asset.kind == GraphKind::StateMachine {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "a state graph is an asset, not a module component: name it `{stem}{}`",
+                    ackee_graph::state_graph::STATE_GRAPH_EXTENSION
+                )],
+            });
+        }
+        if asset.kind == GraphKind::Material {
+            return Err(ScriptError::GraphInvalid {
+                path,
+                messages: vec![format!(
+                    "a material graph is a material, not a module component: name it \
+                     `{stem}{}`",
+                    ackee_graph::MATERIAL_GRAPH_EXTENSION
+                )],
+            });
+        }
         if asset.kind == GraphKind::Synth {
             return Err(ScriptError::GraphInvalid {
                 path,
@@ -352,7 +373,9 @@ pub(crate) fn load_module(
         | GraphKind::MacroLibrary
         | GraphKind::Animation
         | GraphKind::Behaviour
-        | GraphKind::Synth => stem.to_owned(),
+        | GraphKind::Synth
+        | GraphKind::Material
+        | GraphKind::StateMachine => stem.to_owned(),
     };
     let mut registry = registry(host, world, name);
     // Types first, so components' variables and functions can use them.
@@ -384,12 +407,14 @@ pub(crate) fn load_module(
             GraphKind::FunctionLibrary => {
                 libraries.push((stem.clone(), Arc::new(vm::Program::new(graph))));
             }
-            // Macro libraries compile where they are used, and animation, behaviour and synth
-            // graphs are refused above.
+            // Macro libraries compile where they are used, and animation, behaviour, synth and
+            // state graphs are refused above.
             GraphKind::MacroLibrary
             | GraphKind::Animation
             | GraphKind::Behaviour
             | GraphKind::Synth
+            | GraphKind::Material
+            | GraphKind::StateMachine
             | GraphKind::Types => {}
         }
     }
@@ -552,6 +577,16 @@ fn component_def(
         .collect();
     input_actions.sort();
     input_actions.dedup();
+    let mut console_commands: Vec<String> = compiled
+        .events
+        .iter()
+        .filter_map(|e| match &e.op {
+            EventOp::ConsoleCommand(command) => Some(command.clone()),
+            _ => None,
+        })
+        .collect();
+    console_commands.sort();
+    console_commands.dedup();
 
     let name = format!("{module}.{stem}");
     ComponentDef {
@@ -574,12 +609,14 @@ fn component_def(
             program,
             fields,
             input_actions,
+            console_commands,
             callables,
             orphans: std::sync::Mutex::new(Vec::new()),
         })),
         // Graph components stay serial: the VM keeps state the host does not own.
         parallel: false,
         requires: asset.requires.clone(),
+        abi_minor: ackee_script_api::ACKEE_API_VERSION_MINOR,
     }
 }
 
@@ -781,6 +818,30 @@ pub(crate) unsafe fn run_lifecycle(
 ) {
     let mut vm_host = GraphHost::new(host, entity, &graph.name);
     let program = &graph.program;
+    // Lines typed for the graph's console commands, taken before the object runs: each fires
+    // its command's event once, oldest first, on this tick (ABI 1.51). The command is
+    // registered the first time, so the event needs no registering node.
+    let typed: Vec<(usize, String)> = match &call {
+        Lifecycle::Tick(_) if !graph.console_commands.is_empty() => {
+            crate::api::with_host(host, Vec::new(), |_, world| {
+                let mut typed = Vec::new();
+                for command in &graph.console_commands {
+                    crate::api_instruments::ensure_command(world, command);
+                    let Some(event) = program.event(&EventOp::ConsoleCommand(command.clone()))
+                    else {
+                        continue;
+                    };
+                    while let Some((_, Some(args))) =
+                        crate::api_instruments::next_command(world, command, None)
+                    {
+                        typed.push((event, args));
+                    }
+                }
+                typed
+            })
+        }
+        _ => Vec::new(),
+    };
     let fire =
         |state: &mut GraphObject, host: &mut GraphHost, event: Option<usize>, args: &[Value]| {
             if let Some(event) = event
@@ -828,6 +889,14 @@ pub(crate) unsafe fn run_lifecycle(
                             &[],
                         );
                     }
+                }
+                for (event, args) in &typed {
+                    fire(
+                        state,
+                        &mut vm_host,
+                        Some(*event),
+                        &[Value::String(args.as_str().into())],
+                    );
                 }
                 fire(state, &mut vm_host, graph.tick, &[Value::F32(delta)]);
             }
@@ -1009,8 +1078,8 @@ impl<'a> GraphHost<'a> {
         // SAFETY: `host` is a live callback host pointer and the name is valid for the call.
         unsafe {
             (
-                crate::api_gameplay::action_pressed(self.host, ptr, len),
-                crate::api_gameplay::action_down(self.host, ptr, len),
+                (crate::api::HOST_API.action_pressed)(self.host, ptr, len),
+                (crate::api::HOST_API.action_down)(self.host, ptr, len),
             )
         }
     }
@@ -1213,19 +1282,24 @@ impl vm::Host for GraphHost<'_> {
 
     fn has_authority(&mut self, target: u64) -> bool {
         // SAFETY: `host` is a live callback host pointer.
-        unsafe { crate::api_net::net_has_authority(self.host, to_abi_entity(self.target(target))) }
+        unsafe {
+            (crate::api::HOST_API.net_has_authority)(self.host, to_abi_entity(self.target(target)))
+        }
     }
 
     fn is_locally_controlled(&mut self, target: u64) -> bool {
         // SAFETY: as above.
         unsafe {
-            crate::api_net::net_is_locally_controlled(self.host, to_abi_entity(self.target(target)))
+            (crate::api::HOST_API.net_is_locally_controlled)(
+                self.host,
+                to_abi_entity(self.target(target)),
+            )
         }
     }
 
     fn is_server(&mut self) -> bool {
         // SAFETY: as above.
-        unsafe { crate::api_net::net_is_server(self.host) }
+        unsafe { (crate::api::HOST_API.net_is_server)(self.host) }
     }
 
     fn call_rpc(

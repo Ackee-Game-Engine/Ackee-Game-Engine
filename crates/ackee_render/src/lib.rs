@@ -28,6 +28,7 @@ mod components;
 pub mod ddgi;
 pub mod debug_lines;
 pub mod decals;
+pub mod deferred;
 mod device_health;
 pub mod device_memory;
 mod dlss_device;
@@ -42,6 +43,7 @@ pub mod foliage;
 mod frame_generation;
 mod frame_meshes;
 mod geometry;
+pub mod gpu_breadcrumbs;
 mod gpu_scene;
 mod gpu_timing;
 pub mod grading;
@@ -49,9 +51,11 @@ pub mod graph;
 pub mod hair;
 mod hair_pass;
 pub mod impostor;
+pub mod low_latency;
 pub mod mega_geometry;
 pub mod meshlets;
 mod morphs;
+pub mod msdf;
 pub mod native_caps;
 pub mod opacity_micromap;
 mod overlay;
@@ -103,6 +107,7 @@ mod vulkan_device;
 #[cfg(windows)]
 mod vulkan_raw;
 pub mod water;
+pub mod wind_volume;
 
 /// How far below the output an upscaler draws ([`PostSettings::upscaler_quality`]).
 pub use ackee_upscale::Quality as UpscalerQuality;
@@ -129,6 +134,7 @@ pub use components::{
     horizon_fade,
 };
 pub use debug_lines::DebugLine;
+pub use deferred::{DeferredFallback, DeferredStats, GBufferView, RenderPipeline};
 pub use dlss_device::allow_dlss;
 pub use dynamic_resolution::{DynamicResolution, FrameTiming, ResolutionController};
 pub use environment::DOWNLEVEL_MAX_BACKDROP_SIZE;
@@ -154,7 +160,10 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
-pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor};
+pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor, view_axes};
+pub use low_latency::{
+    LatencyMarker, LatencyReport, LatencyTechnology, LowLatency, LowLatencyMode, allow_low_latency,
+};
 pub use morphs::VERTEX_MORPH_SLOTS;
 pub use native_caps::NativeCaps;
 pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
@@ -182,16 +191,18 @@ pub use reflection_probes::{MAX_REFLECTION_PROBES, REFLECTION_PROBE_MIPS, REFLEC
 pub use renderer::set_parallel_pipelines;
 pub use renderer::{
     ALLOCATION_KINDS, AllocatorReport, GeometryMemoryReport, GpuMemoryReport, GpuMesh, GpuTexture,
-    KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassView, Readback,
-    Renderer, RendererInfo, TextureOptions, TextureStreamingStats, allocation_kind,
-    file_allocations, read_texture, read_texture_async,
+    KindUsage, Material, MaterialDesc, MaterialTexture, PassBuffer, PassImage, PassTexels,
+    PassView, Readback, Renderer, RendererInfo, TextureOptions, TextureStreamingStats,
+    allocation_kind, file_allocations, read_texture, read_texture_async,
 };
+pub use renderer::{CapturePassSet, CapturePasses};
 pub use renderer::{
     DebugView, MAX_PHOTOMETRIC_PROFILES, MaterialTemplate, VIEW_MODEL_DEPTH, WIND_MAX_SCALE,
     WIND_REFERENCE_SPEED, WindFrame,
 };
+pub use renderer::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, GraphShader};
 pub use rooms::{Portal, Room, RoomReport};
-pub use scalability::Scalability;
+pub use scalability::{Scalability, TextureGroupLimits};
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use surface_state::{
@@ -206,10 +217,12 @@ pub use toon::{OutlineSettings, ToonSettings};
 pub use trails::{Trail, TrailPoint, TrailRenderer};
 pub use vat::{GpuVat, VatImpostor, VatInstance, VatRenderer};
 pub use virtual_geometry::{
-    PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh, VirtualRasterPath,
-    VirtualSettings,
+    MAX_VIRTUAL_MATERIALS, PAGE_BYTES, PAGE_WORDS, RasterPath, StreamingSettings, VirtualMesh,
+    VirtualRasterPath, VirtualSettings,
 };
+pub use virtual_software::SoftwareAtomics;
 pub use visibility::Visibility;
+pub use wind_volume::{WIND_VOLUME_CELLS, WIND_VOLUME_SPACING, WindVolumeFrame};
 
 pub use ddgi::{
     PROBE_CASCADES, PROBE_COUNTS, PROBE_IRRADIANCE_SIZE, PROBE_MAX_OFFSET, PROBE_RAYS,

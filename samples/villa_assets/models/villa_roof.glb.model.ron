@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_roof.glb",
+        source_hash: "e64c9462d97f31e2",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

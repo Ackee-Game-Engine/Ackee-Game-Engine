@@ -1,0 +1,60 @@
+// The dissolve sample (Phase 74), shared by samples/dissolve_rust and samples/dissolve_cpp.
+//
+// Three shapes under a sun, made of one material graph (materials/dissolve.matgraph.ron) by
+// three routes: the sphere names the graph itself and overrides nothing, the cube is an
+// instance of it (ember.material.ron), and the capsule an instance of that instance with the
+// graph's static switch turned off (ember_plain.material.ron). A `Dissolver` sets the global
+// material parameter `dissolve` each tick, so all three burn away and come back together, their
+// shadows with them; the `Drift`s slide them so the world-space noise moves across them.
+(
+    environment: (
+        exposure: 1.0,
+        bloom_threshold: 1.2,
+        bloom_intensity: 0.3,
+        ambient_occlusion: Some((radius: 0.4, intensity: 1.0)),
+        seed: 74,
+    ),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-48.0, 35.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.88), intensity: 1.1, ambient: (0.05, 0.055, 0.07))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 2.4, 6.2), look_at: Some((0.0, 0.9, 0.0))),
+            camera: Some((fov_degrees: 55.0, far: 80.0, clear_color: (0.05, 0.055, 0.07, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            transform: (translation: (0.0, -0.1, 0.0), scale: (14.0, 0.2, 14.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.18, 0.18, 0.2, 1.0), roughness: 0.7)),
+        ),
+        (
+            name: Some("Dissolver"),
+            components: [(type: "Dissolver", properties: {"seconds": 6.0})],
+        ),
+        (
+            name: Some("Sphere"),
+            transform: (translation: (-2.0, 1.0, 0.0), scale: (1.8, 1.8, 1.8)),
+            mesh: Some(Sphere),
+            material: Some((parent: Some("materials/dissolve.matgraph.ron"))),
+            components: [(type: "Drift", properties: {"distance": 0.3, "seconds": 4.0})],
+        ),
+        (
+            name: Some("Cube"),
+            transform: (translation: (0.0, 0.9, -0.4), scale: (1.4, 1.4, 1.4)),
+            mesh: Some(Cube),
+            material: Some((asset: Some("materials/ember.material.ron"))),
+            components: [(type: "Drift", properties: {"distance": 0.25, "seconds": 5.0})],
+        ),
+        (
+            name: Some("Capsule"),
+            transform: (translation: (2.0, 1.1, 0.0)),
+            mesh: Some(Capsule(radius: 0.55, half_height: 0.5)),
+            material: Some((asset: Some("materials/ember_plain.material.ron"))),
+            components: [(type: "Drift", properties: {"distance": 0.35, "seconds": 3.0})],
+        ),
+    ],
+)

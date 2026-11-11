@@ -793,6 +793,1396 @@ public:
 };
 ACKEE_REGISTER(CppStall);
 
+// Every ABI 1.51 2D call from gameplay code, like `Flipbook` in the Rust probe.
+class CppFlipbook : public ackee::Component {
+    ACKEE_COMPONENT(CppFlipbook)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, count) = 0;
+    ACKEE_PROPERTY(bool, first_step) = false;
+    ACKEE_PROPERTY(std::int32_t, second_length) = 0;
+    ACKEE_PROPERTY(bool, second_sound) = false;
+    ACKEE_PROPERTY(bool, shaped) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+
+    void listen() {
+        const ackee::Entity me = entity();
+        has = has_2d_extras();
+        const auto events = skeleton2d_events(me);
+        count = static_cast<std::int32_t>(events.size());
+        first_step = !events.empty() && events[0].name == "step" &&
+                     events[0].kind == ackee::Skeleton2dEventKind::Event;
+        second_length = events.size() > 1 ? static_cast<std::int32_t>(events[1].name.size()) : -1;
+        second_sound = events.size() > 1 && events[1].kind == ackee::Skeleton2dEventKind::Sound;
+        shaped = set_light_2d_shape(me, 2.5f, 0.75f, 0.125f);
+        refused = !set_light_2d_shape(me, 1.0f, -1.0f, 0.0f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(listen))
+};
+ACKEE_REGISTER(CppFlipbook);
+
+// Every ABI 1.51 weather surface call and weather_for, like `Wader` in the Rust probe.
+class CppWader : public ackee::Component {
+    ACKEE_COMPONENT(CppWader)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(float, resistance_path) = 0.0f;
+    ACKEE_PROPERTY(float, resistance_drift) = 0.0f;
+    ACKEE_PROPERTY(float, depth_path) = 0.0f;
+    ACKEE_PROPERTY(float, mud) = 0.0f;
+    ACKEE_PROPERTY(bool, felt) = false;
+    ACKEE_PROPERTY(float, felt_temperature) = 0.0f;
+    ACKEE_PROPERTY(bool, bare_feels) = false;
+
+    void wade() {
+        has = has_weather_surfaces();
+        resistance_path = deep_snow_resistance({5.0f, 0.0f, 0.0f});
+        resistance_drift = deep_snow_resistance({5.0f, 0.0f, 3.0f});
+        depth_path = deep_snow_at({5.0f, 0.0f, 0.0f});
+        mud = mud_at({4.0f, 0.0f, -10.0f});
+        const auto weather = weather_for(entity());
+        felt = weather.has_value();
+        felt_temperature = weather ? weather->temperature : 0.0f;
+        const auto bare = find_entity("Bare");
+        bare_feels = bare && weather_for(*bare).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(wade))
+};
+ACKEE_REGISTER(CppWader);
+
+// Every ABI 1.51 far field call, like `Cartographer` in the Rust probe.
+class CppCartographer : public ackee::Component {
+    ACKEE_COMPONENT(CppCartographer)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, night_before) = 0;
+    ACKEE_PROPERTY(bool, switched) = false;
+    ACKEE_PROPERTY(std::int32_t, night_after) = 0;
+    ACKEE_PROPERTY(std::int32_t, day) = 0;
+    ACKEE_PROPERTY(bool, nowhere_switched) = false;
+    ACKEE_PROPERTY(std::int32_t, nowhere) = 0;
+    ACKEE_PROPERTY(std::int32_t, in_world) = 0;
+    ACKEE_PROPERTY(std::int32_t, loading) = 0;
+    ACKEE_PROPERTY(std::int32_t, idle) = 0;
+    ACKEE_PROPERTY(std::int32_t, no_cell) = 0;
+    ACKEE_PROPERTY(std::int32_t, no_layer) = 0;
+    ACKEE_PROPERTY(bool, ready) = false;
+    ACKEE_PROPERTY(bool, not_ready) = false;
+    ACKEE_PROPERTY(bool, held) = false;
+
+    static std::int32_t layer_code(std::optional<bool> on) { return on ? (*on ? 1 : 0) : -1; }
+
+    void survey() {
+        has = has_far_field();
+        night_before = layer_code(data_layer("night"));
+        switched = set_data_layer("night", true);
+        night_after = layer_code(data_layer("night"));
+        day = layer_code(data_layer("day"));
+        nowhere_switched = set_data_layer("nowhere", true);
+        nowhere = layer_code(data_layer("nowhere"));
+        const ackee::Vec3 home{-246.0f, 0.0f, 10.0f};
+        in_world = static_cast<std::int32_t>(grid_cell("main", home));
+        loading = static_cast<std::int32_t>(grid_cell("main", {44.0f, 0.0f, 10.0f}));
+        idle = static_cast<std::int32_t>(grid_cell("main", {-246.0f, 0.0f, 300.0f}));
+        no_cell = static_cast<std::int32_t>(grid_cell("main", {-556.0f, 0.0f, 10.0f}));
+        no_layer = static_cast<std::int32_t>(grid_cell("far", home));
+        ready = world_ready_at(home);
+        not_ready = world_ready_at({44.0f, 0.0f, 10.0f});
+        held = world_streaming_held();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(survey))
+};
+ACKEE_REGISTER(CppCartographer);
+
+// Every ABI 1.51 per-entity material call, like `Painter` in the Rust probe.
+class CppPainter : public ackee::Component {
+    ACKEE_COMPONENT(CppPainter)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, set) = false;
+    ACKEE_PROPERTY(float, read_y) = 0.0f;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, refused_nan) = false;
+    ACKEE_PROPERTY(bool, refused_empty) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, gone) = false;
+
+    void paint() {
+        const ackee::Entity me = entity();
+        has = has_entity_materials();
+        const float glow[4] = {1.0f, 0.5f, 0.25f, 1.0f};
+        set = set_material_parameter(me, "glow", glow);
+        const auto read = material_parameter(me, "glow");
+        read_y = read ? (*read)[1] : -1.0f;
+        missing = !material_parameter(me, "never").has_value();
+        const float nan[4] = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f};
+        refused_nan = !set_material_parameter(me, "glow", nan);
+        const float ones[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        refused_empty = !set_material_parameter(me, "", ones);
+    }
+
+    void wipe() {
+        const ackee::Entity me = entity();
+        cleared = clear_material_parameters(me);
+        gone = !material_parameter(me, "glow").has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(paint), ACKEE_FUNCTION(wipe))
+};
+ACKEE_REGISTER(CppPainter);
+
+// Every ABI 1.51 data channel call, like `Sparker` in the Rust probe.
+class CppSparker : public ackee::Component {
+    ACKEE_COMPONENT(CppSparker)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, written) = false;
+    ACKEE_PROPERTY(bool, nowhere) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(std::int64_t, count_written) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_taken) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_culled) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_over_budget) = 0;
+    ACKEE_PROPERTY(std::int64_t, count_particles) = 0;
+    ACKEE_PROPERTY(bool, no_stats) = false;
+
+    void spark() {
+        has = has_fx_channels();
+        const ackee::Vec3 up{0.0f, 1.0f, 0.0f};
+        written = write_channel("impacts", {1.0f, 0.0f, 2.0f}, up) && write_channel("impacts", {500.0f, 0.0f, 0.0f}, up, 0.5f);
+        nowhere = write_channel("nowhere", {}, up);
+        refused = !write_channel("impacts", {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, up);
+        read();
+    }
+
+    void read() {
+        const ackee::ChannelStats stats = channel_stats("impacts").value_or(ackee::ChannelStats{});
+        count_written = static_cast<std::int64_t>(stats.written);
+        count_taken = static_cast<std::int64_t>(stats.taken);
+        count_culled = static_cast<std::int64_t>(stats.culled);
+        count_over_budget = static_cast<std::int64_t>(stats.over_budget);
+        count_particles = static_cast<std::int64_t>(stats.particles);
+        no_stats = !channel_stats("nowhere").has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(spark), ACKEE_FUNCTION(read))
+};
+ACKEE_REGISTER(CppSparker);
+
+// Every ABI 1.51 text call, like `Scribe` in the Rust probe.
+class CppScribe : public ackee::Component {
+    ACKEE_COMPONENT(CppScribe)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(ackee::String, composing);
+    ACKEE_PROPERTY(std::int64_t, composing_caret) = 0;
+    ACKEE_PROPERTY(bool, pressed_home) = false;
+    ACKEE_PROPERTY(bool, pressed_end) = false;
+    ACKEE_PROPERTY(bool, pressed_delete) = false;
+    ACKEE_PROPERTY(ackee::String, pasted);
+    ACKEE_PROPERTY(bool, switched) = false;
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(ackee::String, locale);
+    ACKEE_PROPERTY(ackee::String, field);
+    ACKEE_PROPERTY(std::int64_t, field_caret) = 0;
+    ACKEE_PROPERTY(std::int64_t, field_ime) = 0;
+    ACKEE_PROPERTY(bool, field_copied) = false;
+
+    void write() {
+        has = has_text_extras();
+        const ackee::Composition composition = input_composition().value_or(ackee::Composition{});
+        composing = composition.text;
+        composing_caret = static_cast<std::int64_t>(composition.caret);
+        pressed_home = key_pressed(ackee::Key::Home);
+        pressed_end = key_pressed(ackee::Key::End);
+        pressed_delete = key_pressed(ackee::Key::Delete);
+        set_ime_area(ackee::Rect{10.0f, 20.0f, 2.0f, 17.0f});
+        set_clipboard("\xE3\x82\xB3\xE3\x83\x94\xE3\x83\xBC copied");
+        pasted = clipboard();
+        ackee::TextStyle style;
+        style.distance_field = true;
+        style.ellipsis = true;
+        style.max_lines = 2;
+        style.letter_spacing = 1.5f;
+        style.line_height = 1.25f;
+        style.outline_width = 2.0f;
+        style.outline_color = ackee::Color::rgb(0.0f, 0.0f, 0.0f);
+        style.shadow_offset = ackee::Vec2{2.0f, 3.0f};
+        style.shadow_softness = 1.5f;
+        style.shadow_color = ackee::Color::rgba(0.0f, 0.0f, 0.0f, 0.5f);
+        ui_text_styled(ackee::Font{}, ackee::Vec2{40.0f, 60.0f}, 24.0f, 300.0f, "Styled \xE6\x97\xA5\xE6\x9C\xAC",
+                       ackee::Color::rgba(1.0f, 0.5f, 0.25f, 1.0f), ackee::Align::Center, style);
+        switched = set_locale("de");
+        refused = !set_locale("");
+        locale = ackee::Component::locale();
+    }
+
+    void edit() {
+        // The field has the keyboard from the third frame, as in the Rust probe.
+        text_ = "xyz";
+        for (int i = 0; i < 3; ++i) {
+            frame();
+        }
+    }
+
+    void copy() { frame(); }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(write), ACKEE_FUNCTION(edit), ACKEE_FUNCTION(copy))
+
+private:
+    void frame() {
+        ui_.begin(*this, false);
+        ui_.text_field(*this, ackee::Rect{40.0f, 20.0f, 400.0f, 36.0f}, "Name", text_, 24);
+        field = text_;
+        field_caret = static_cast<std::int64_t>(ui_.edit.caret);
+        field_ime = ui_.ime_area ? static_cast<std::int64_t>(std::lround(ui_.ime_area->x * 100.0f)) : -1;
+        field_copied = ui_.copied;
+    }
+
+    ackee::Widgets ui_;
+    std::string text_;
+};
+ACKEE_REGISTER(CppScribe);
+
+// Every ABI 1.51 online call, like `Ranker` in the Rust probe.
+class CppRanker : public ackee::Component {
+    ACKEE_COMPONENT(CppRanker)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, none_before) = false;
+    ACKEE_PROPERTY(bool, requested) = false;
+    ACKEE_PROPERTY(ackee::String, top);
+    ACKEE_PROPERTY(bool, refused) = false;
+    ACKEE_PROPERTY(ackee::String, friends);
+    ACKEE_PROPERTY(std::int64_t, found) = 0;
+    ACKEE_PROPERTY(ackee::String, lobbies);
+    ACKEE_PROPERTY(bool, too_many) = false;
+    ACKEE_PROPERTY(ackee::String, refusal);
+
+    static std::string rows_text(const std::vector<ackee::LeaderboardEntry>& rows) {
+        std::string out;
+        for (const auto& row : rows) {
+            out += std::format("{}:{}:{};", row.rank, row.name, row.score);
+        }
+        return out;
+    }
+
+    void rank() {
+        using ackee::LobbyComparison;
+        has = has_online_extras();
+        none_before = !scores("ghost").has_value();
+        requested = request_scores("arena", ackee::ScoreRange::top(2, 4));
+        top = rows_text(scores("arena").value_or(std::vector<ackee::LeaderboardEntry>{}));
+        refused = !request_scores("arena", ackee::ScoreRange::top(3, 1));
+        request_scores("arena", ackee::ScoreRange::friends());
+        friends = rows_text(scores("arena").value_or(std::vector<ackee::LeaderboardEntry>{}));
+        ackee::LobbyQuery query;
+        query.open_slots = 1;
+        query.distance = ackee::LobbyDistance::Worldwide;
+        query.max_results = 10;
+        query.text("mode", LobbyComparison::Equal, "coop").number("level", LobbyComparison::GreaterOrEqual, 5);
+        const std::array<std::string_view, 2> keys{"name", "missing"};
+        const auto listings = search_lobbies(query, keys).value_or(std::vector<ackee::LobbyListing>{});
+        found = static_cast<std::int64_t>(listings.size());
+        std::string text;
+        for (const auto& lobby : listings) {
+            text += std::format("{}:{}/{}:{}:{};", lobby.id, lobby.members, lobby.max_members,
+                                lobby.get("name").value_or("-"), lobby.data.size());
+        }
+        lobbies = text;
+        ackee::LobbyQuery crowded;
+        for (int i = 0; i < 9; ++i) {
+            crowded.number(std::format("k{}", i), LobbyComparison::Equal, i);
+        }
+        too_many = !search_lobbies(crowded).has_value();
+        refusal = net_refusal().value_or(std::string{});
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(rank))
+};
+ACKEE_REGISTER(CppRanker);
+
+// Every ABI 1.51 console call from gameplay code; `probe_rust.Operator` does exactly the same.
+class CppOperator : public ackee::Component {
+    ACKEE_COMPONENT(CppOperator)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, registered) = 0;
+    ACKEE_PROPERTY(bool, bad_default) = false;
+    ACKEE_PROPERTY(bool, same_again) = false;
+    ACKEE_PROPERTY(bool, other_def) = false;
+    ACKEE_PROPERTY(double, gravity) = 0.0;
+    ACKEE_PROPERTY(bool, god) = false;
+    ACKEE_PROPERTY(ackee::String, mode);
+    ACKEE_PROPERTY(ackee::String, lives_text);
+    ACKEE_PROPERTY(bool, unknown) = false;
+    ACKEE_PROPERTY(bool, set_ok) = false;
+    ACKEE_PROPERTY(bool, set_refused) = false;
+    ACKEE_PROPERTY(double, lives_after) = 0.0;
+    ACKEE_PROPERTY(bool, generation_moved) = false;
+    ACKEE_PROPERTY(bool, command_ok) = false;
+    ACKEE_PROPERTY(bool, built_in_refused) = false;
+    ACKEE_PROPERTY(bool, variable_refused) = false;
+    ACKEE_PROPERTY(bool, none_waiting) = false;
+    ACKEE_PROPERTY(ackee::String, first);
+    ACKEE_PROPERTY(std::int32_t, second_length) = 0;
+    ACKEE_PROPERTY(bool, third_none) = false;
+    ACKEE_PROPERTY(ackee::String, mode_now);
+    ACKEE_PROPERTY(bool, god_now) = false;
+
+    void configure() {
+        has = has_instruments();
+        const ackee::CvarDef gravity_def{"probe.gravity", ackee::CvarKind::Float, "9.5", "how fast things fall", 0.0,
+                                         100.0, {}, true, false};
+        static constexpr std::array<std::string_view, 3> modes{"easy", "normal", "hard"};
+        const std::array<ackee::CvarDef, 4> defs{
+            gravity_def,
+            ackee::CvarDef{"probe.god", ackee::CvarKind::Bool, "false", "nothing hurts", 0.0, 0.0, {}, false, true},
+            ackee::CvarDef{"probe.mode", ackee::CvarKind::Choice, "normal", "how hard", 0.0, 0.0, modes, true, false},
+            ackee::CvarDef{"probe.lives", ackee::CvarKind::Int, "3", "lives at the start", 1.0, 9.0, {}, false, false},
+        };
+        registered = 0;
+        for (const ackee::CvarDef& def : defs) {
+            if (register_cvar(def)) {
+                ++registered;
+            }
+        }
+        bad_default =
+            !register_cvar(ackee::CvarDef{"probe.bad", ackee::CvarKind::Int, "12", "", 1.0, 9.0, {}, false, false});
+        same_again = register_cvar(gravity_def);
+        ackee::CvarDef other = gravity_def;
+        other.default_value = "1";
+        other_def = !register_cvar(other);
+        gravity = cvar_number("probe.gravity").value_or(-1.0);
+        god = cvar_bool("probe.god");
+        mode = cvar_text("probe.mode");
+        lives_text = cvar_text("probe.lives");
+        unknown = !cvar_number("probe.none") && cvar_text("probe.none").empty();
+        const std::uint64_t before = cvar_generation();
+        set_ok = set_cvar("probe.lives", "5");
+        set_refused = !set_cvar("probe.lives", "12");
+        lives_after = cvar_number("probe.lives").value_or(-1.0);
+        generation_moved = cvar_generation() > before;
+        command_ok = register_console_command("probe.give", "<item> [count]", "gives the player something", true);
+        built_in_refused = !register_console_command("help", "", "");
+        variable_refused = !register_console_command("probe.gravity", "", "");
+        none_waiting = !take_console_command("probe.give");
+        console_print("probe ready");
+    }
+
+    void listen() {
+        const std::string given = take_console_command("probe.give").value_or("");
+        first = given;
+        const auto second = take_console_command("probe.give");
+        second_length = second ? static_cast<std::int32_t>(second->size()) : -1;
+        third_none = !take_console_command("probe.give");
+        mode_now = cvar_text("probe.mode");
+        god_now = cvar_bool("probe.god");
+        console_print("gave " + given);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(configure), ACKEE_FUNCTION(listen))
+};
+ACKEE_REGISTER(CppOperator);
+
+// Every ABI 1.51 server call from gameplay code; `probe_rust.Broadcaster` does exactly the same.
+class CppBroadcaster : public ackee::Component {
+    ACKEE_COMPONENT(CppBroadcaster)
+public:
+    ACKEE_PROPERTY(std::int32_t, secret, ackee::replicated, ackee::owner_only) = 0;
+    ACKEE_PROPERTY(std::int32_t, score, ackee::replicated, ackee::skip_owner) = 0;
+    ACKEE_PROPERTY(std::int32_t, motd, ackee::replicated, ackee::initial_only) = 0;
+    ACKEE_PROPERTY(bool, grouped) = false;
+    ACKEE_PROPERTY(std::uint64_t, groups) = 0;
+    ACKEE_PROPERTY(bool, client_grouped) = false;
+    ACKEE_PROPERTY(bool, stranger) = false;
+    ACKEE_PROPERTY(bool, slept) = false;
+    ACKEE_PROPERTY(bool, flushed) = false;
+    ACKEE_PROPERTY(bool, woke) = false;
+    ACKEE_PROPERTY(bool, flush_awake) = false;
+    ACKEE_PROPERTY(bool, spectating) = false;
+    ACKEE_PROPERTY(bool, recording) = false;
+    ACKEE_PROPERTY(bool, record_again) = false;
+    ACKEE_PROPERTY(ackee::String, server_violation);
+    ACKEE_PROPERTY(bool, saved) = false;
+    ACKEE_PROPERTY(bool, save_escape) = false;
+    ACKEE_PROPERTY(bool, save_again) = false;
+    ACKEE_PROPERTY(bool, play_missing) = false;
+    ACKEE_PROPERTY(bool, playing) = false;
+    ACKEE_PROPERTY(bool, play_twice) = false;
+    ACKEE_PROPERTY(bool, playing_at_once) = false;
+    ACKEE_PROPERTY(std::uint64_t, first) = 0;
+    ACKEE_PROPERTY(std::uint64_t, last) = 0;
+    ACKEE_PROPERTY(std::uint32_t, keyframes) = 0;
+    ACKEE_PROPERTY(std::uint64_t, start_tick) = 0;
+    ACKEE_PROPERTY(bool, seek_ok) = false;
+    ACKEE_PROPERTY(std::uint64_t, seek_tick) = 0;
+    ACKEE_PROPERTY(ackee::String, violation);
+    ACKEE_PROPERTY(bool, playing_after) = false;
+    ACKEE_PROPERTY(bool, seek_after) = false;
+
+    void serve() {
+        const ackee::Entity me = entity();
+        secret = 7;
+        score = 11;
+        motd = 3;
+        grouped = net_set_groups(me, 0b101);
+        groups = net_groups(me);
+        client_grouped = net_set_client_groups(1, 0b100);
+        stranger = net_set_client_groups(99, 1);
+        slept = net_set_dormant(me, true);
+        flushed = net_flush_dormancy(me);
+        woke = net_set_dormant(me, false);
+        flush_awake = net_flush_dormancy(me);
+        spectating = net_set_spectator(1, true);
+        recording = net_record_start(30, 0);
+        record_again = net_record_start(30, 0);
+        server_violation = net_anti_cheat_violation().value_or(std::string{});
+    }
+
+    void save() {
+        save_escape = net_record_save("../escape.acknrep");
+        saved = net_record_save("replays/probe.acknrep");
+        save_again = net_record_save("replays/again.acknrep");
+    }
+
+    void watch() {
+        play_missing = net_replay_start("replays/none.acknrep");
+        playing = net_replay_start("replays/probe.acknrep");
+        play_twice = net_replay_start("replays/probe.acknrep");
+        playing_at_once = net_replay_state().has_value();
+    }
+
+    void scrub() {
+        const ackee::ReplayState state = net_replay_state().value_or(ackee::ReplayState{});
+        first = state.first;
+        last = state.last;
+        keyframes = state.keyframes;
+        start_tick = state.tick;
+        seek_ok = net_replay_seek(100);
+        net_replay_set_speed(0.0f);
+        const auto after = net_replay_state();
+        seek_tick = after ? after->tick : 0;
+        violation = net_anti_cheat_violation().value_or(std::string{});
+    }
+
+    void finish() { net_replay_stop(); }
+
+    void after() {
+        playing_after = net_replay_state().has_value();
+        seek_after = net_replay_seek(5);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(serve), ACKEE_FUNCTION(save), ACKEE_FUNCTION(watch), ACKEE_FUNCTION(scrub),
+                    ACKEE_FUNCTION(finish), ACKEE_FUNCTION(after))
+};
+ACKEE_REGISTER(CppBroadcaster);
+
+// Every ABI 1.51 game rules call, exactly as probe_rust's `Referee` makes them.
+class CppReferee : public ackee::Component {
+    ACKEE_COMPONENT(CppReferee)
+public:
+    ACKEE_PROPERTY(ackee::Entity, stranger);
+    ACKEE_PROPERTY(ackee::Entity, camera);
+    ACKEE_PROPERTY(ackee::Entity, rig);
+    ACKEE_PROPERTY(ackee::Entity, told);
+    ACKEE_PROPERTY(ackee::Entity, toucher);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, started) = false;
+    ACKEE_PROPERTY(ackee::String, state_before);
+    ACKEE_PROPERTY(bool, stranger_sent) = false;
+    ACKEE_PROPERTY(bool, granted) = false;
+    ACKEE_PROPERTY(bool, granted_again) = false;
+    ACKEE_PROPERTY(bool, granted_missing) = false;
+    ACKEE_PROPERTY(bool, granted_dash) = false;
+    ACKEE_PROPERTY(std::uint64_t, strike_id) = 0;
+    ACKEE_PROPERTY(std::int32_t, activate_again) = 0;
+    ACKEE_PROPERTY(bool, active_strike) = false;
+    ACKEE_PROPERTY(std::uint32_t, early_finish) = 0;
+    ACKEE_PROPERTY(bool, evented) = false;
+    ACKEE_PROPERTY(std::uint32_t, finished) = 0;
+    ACKEE_PROPERTY(bool, active_after) = false;
+    ACKEE_PROPERTY(std::int32_t, cooling) = 0;
+    ACKEE_PROPERTY(std::uint64_t, dash_id) = 0;
+    ACKEE_PROPERTY(bool, cancelled_missing) = false;
+    ACKEE_PROPERTY(bool, revoked) = false;
+    ACKEE_PROPERTY(bool, revoked_again) = false;
+    ACKEE_PROPERTY(bool, event_stranger) = false;
+    ACKEE_PROPERTY(bool, viewed) = false;
+    ACKEE_PROPERTY(bool, viewed_stranger) = false;
+    ACKEE_PROPERTY(bool, shaken) = false;
+    ACKEE_PROPERTY(std::uint64_t, modifier) = 0;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, removed_missing) = false;
+    ACKEE_PROPERTY(bool, turned) = false;
+    ACKEE_PROPERTY(bool, turned_stranger) = false;
+    ACKEE_PROPERTY(std::uint32_t, phase_before) = 0;
+    ACKEE_PROPERTY(std::uint32_t, ada) = 0;
+    ACKEE_PROPERTY(std::uint32_t, bo) = 0;
+    ACKEE_PROPERTY(ackee::String, bo_name);
+    ACKEE_PROPERTY(ackee::String, bo_team);
+    ACKEE_PROPERTY(bool, scored_waiting) = false;
+    ACKEE_PROPERTY(bool, possessed) = false;
+    ACKEE_PROPERTY(bool, pawn_is_me) = false;
+    ACKEE_PROPERTY(bool, no_pawn) = false;
+    ACKEE_PROPERTY(bool, killed) = false;
+    ACKEE_PROPERTY(bool, killed_again) = false;
+    ACKEE_PROPERTY(std::uint32_t, bo_deaths) = 0;
+    ACKEE_PROPERTY(bool, bo_alive) = false;
+    ACKEE_PROPERTY(std::uint32_t, ada_kills) = 0;
+    ACKEE_PROPERTY(bool, no_player) = false;
+    ACKEE_PROPERTY(std::int64_t, kept_coins) = 0;
+    ACKEE_PROPERTY(bool, kept_hard) = false;
+    ACKEE_PROPERTY(double, kept_speed) = 0.0;
+    ACKEE_PROPERTY(ackee::String, kept_hero);
+    ACKEE_PROPERTY(bool, forgot) = false;
+    ACKEE_PROPERTY(bool, forgot_again) = false;
+    ACKEE_PROPERTY(bool, coins_gone) = false;
+    ACKEE_PROPERTY(bool, saved) = false;
+    ACKEE_PROPERTY(bool, saved_wrong) = false;
+    ACKEE_PROPERTY(std::uint32_t, written_at) = 0;
+    ACKEE_PROPERTY(std::int64_t, record_coins) = 0;
+    ACKEE_PROPERTY(ackee::String, record_visited);
+    ACKEE_PROPERTY(double, record_speed) = 0.0;
+    ACKEE_PROPERTY(bool, record_hard) = false;
+    ACKEE_PROPERTY(ackee::String, record_hero);
+    ACKEE_PROPERTY(std::int32_t, record_fields) = 0;
+    ACKEE_PROPERTY(bool, no_slot) = false;
+    ACKEE_PROPERTY(std::uint32_t, sense_team) = 0;
+    ACKEE_PROPERTY(std::uint32_t, sense_touch) = 0;
+    ACKEE_PROPERTY(ackee::String, state_first);
+    ACKEE_PROPERTY(bool, sent) = false;
+    ACKEE_PROPERTY(ackee::String, cues);
+    ACKEE_PROPERTY(std::int32_t, cue_count) = 0;
+    ACKEE_PROPERTY(bool, scored) = false;
+    ACKEE_PROPERTY(std::uint32_t, phase_playing) = 0;
+    ACKEE_PROPERTY(std::int32_t, ada_score) = 0;
+    ACKEE_PROPERTY(ackee::String, state_after);
+    ACKEE_PROPERTY(bool, stranger_state) = false;
+
+    static constexpr std::string_view strike = "abilities/strike.ability.ron";
+    static constexpr std::string_view dash = "abilities/dash.ability.ron";
+    static constexpr std::string_view schema = "progress.schema.ron";
+
+    /// Why an activation was refused, as the ABI numbers it (0 when it activated).
+    static std::int32_t blocked_code(const ackee::AbilityActivation& activation) {
+        return activation ? 0 : static_cast<std::int32_t>(activation.blocked);
+    }
+    static std::uint32_t phase_code(std::optional<ackee::MatchPhase> phase) {
+        return phase ? static_cast<std::uint32_t>(*phase) : 0u;
+    }
+    static std::uint32_t sense_code(std::optional<ackee::Sense> sense) {
+        return sense ? static_cast<std::uint32_t>(*sense) : 0u;
+    }
+
+    void begin() {
+        const ackee::Entity me = entity();
+        has = has_game_rules();
+        // State graphs.
+        started = start_state_machine(me, "ai/guard.states.ron");
+        state_before = current_state(me).value_or("");
+        stranger_sent = send_state_event(stranger, "alert");
+        // Abilities.
+        granted = grant_ability(me, strike);
+        granted_again = grant_ability(me, strike);
+        granted_missing = grant_ability(me, "abilities/none.ability.ron");
+        granted_dash = grant_ability(me, dash);
+        strike_id = activate_ability(me, strike).id;
+        activate_again = blocked_code(activate_ability(me, strike));
+        active_strike = ability_active(me, strike);
+        early_finish = finish_ability_task(me, "Aim", true);
+        evented = send_ability_event(me, "Hit");
+        finished = finish_ability_task(me, "Aim", true);
+        active_after = ability_active(me, strike);
+        cooling = blocked_code(activate_ability(me, strike));
+        dash_id = activate_ability(me, dash, true).id;
+        cancelled_missing = cancel_ability(me, strike);
+        revoked = revoke_ability(me, dash);
+        revoked_again = revoke_ability(me, dash);
+        event_stranger = send_ability_event(stranger, "Hit");
+        // Cameras.
+        viewed = set_view_target(camera, rig, 0.5f, ackee::CameraBlend::EaseOut);
+        viewed_stranger = set_view_target(camera, stranger, 0.0f, ackee::CameraBlend::Linear);
+        ackee::CameraShake shake;
+        shake.duration = 0.5f;
+        shake.position = ackee::Vec3{0.0f, 0.2f, 0.0f};
+        shake.rotation = ackee::Vec3{2.0f, 1.0f, 0.0f};
+        shake.blend_out = 0.25f;
+        shake.seed = 77;
+        shaken = shake_camera(shake, 1.5f);
+        ackee::CameraModifier kick;
+        kick.fov = 10.0f;
+        kick.offset = ackee::Vec3{0.0f, 0.0f, -0.5f};
+        kick.duration = 1.0f;
+        kick.blend_in = 0.1f;
+        kick.blend_out = 0.2f;
+        modifier = add_camera_modifier(kick).value_or(0);
+        removed = remove_camera_modifier(modifier);
+        removed_missing = remove_camera_modifier(99);
+        turned = turn_camera_rig(rig, 30.0f, -10.0f);
+        turned_stranger = turn_camera_rig(stranger, 30.0f, -10.0f);
+        // The match.
+        phase_before = phase_code(match_phase());
+        ada = join_match("Ada").value_or(0xFFFFFFFFu);
+        bo = join_match("Bo").value_or(0xFFFFFFFFu);
+        const ackee::MatchPlayer bo_player = match_player(bo).value_or(ackee::MatchPlayer{});
+        bo_name = bo_player.name;
+        bo_team = bo_player.team.value_or("");
+        scored_waiting = add_score(ada, 5);
+        possessed = possess(ada, me);
+        pawn_is_me = pawn_of(ada) == me;
+        no_pawn = !pawn_of(7).has_value();
+        killed = player_killed(bo, ada);
+        killed_again = player_killed(bo, ada);
+        const ackee::MatchPlayer bo_after = match_player(bo).value_or(ackee::MatchPlayer{});
+        bo_deaths = bo_after.deaths;
+        bo_alive = bo_after.alive;
+        ada_kills = match_player(ada).value_or(ackee::MatchPlayer{}).kills;
+        no_player = !match_player(9).has_value();
+        // Values kept across scene changes.
+        const std::string hero = "a name kept across levels: " + std::string(60, 'n');
+        persist("run.coins", std::int64_t{42});
+        persist("run.hard", true);
+        persist("run.speed", 2.5);
+        persist("run.hero", hero);
+        if (const auto v = persisted("run.coins"); v && std::holds_alternative<std::int64_t>(*v)) {
+            kept_coins = std::get<std::int64_t>(*v);
+        }
+        kept_hard = persisted("run.hard") == ackee::PersistValue{true};
+        if (const auto v = persisted("run.speed"); v && std::holds_alternative<double>(*v)) {
+            kept_speed = std::get<double>(*v);
+        }
+        if (const auto v = persisted("run.hero"); v && std::holds_alternative<std::string>(*v)) {
+            kept_hero = std::get<std::string>(*v);
+        }
+        forgot = forget_persisted("run.coins");
+        forgot_again = forget_persisted("run.coins");
+        coins_gone = !persisted("run.coins").has_value();
+        // A typed record.
+        const std::vector<std::string> visited{"docks", "mill"};
+        saved = save_record(schema, "slot1",
+                            {{"hero", std::string("Ada ") + std::string(300, 'h')},
+                             {"hard", true},
+                             {"coins", std::int64_t{42}},
+                             {"speed", 2.25},
+                             {"visited", visited}});
+        saved_wrong = save_record(schema, "slot2",
+                                  {{"hero", std::string("Bo")},
+                                   {"hard", true},
+                                   {"coins", 1.0},
+                                   {"speed", 2.25},
+                                   {"visited", visited}});
+        if (const std::optional<ackee::Record> record = load_record(schema, "slot1")) {
+            written_at = record->written_at;
+            record_fields = static_cast<std::int32_t>(record->fields.size());
+            for (const auto& [name, value] : record->fields) {
+                if (name == "coins" && std::holds_alternative<std::int64_t>(value)) {
+                    record_coins = std::get<std::int64_t>(value);
+                } else if (name == "visited" && std::holds_alternative<std::vector<std::string>>(value)) {
+                    std::string joined;
+                    for (const std::string& item : std::get<std::vector<std::string>>(value)) {
+                        joined += joined.empty() ? item : "|" + item;
+                    }
+                    record_visited = joined;
+                } else if (name == "speed" && std::holds_alternative<double>(value)) {
+                    record_speed = std::get<double>(value);
+                } else if (name == "hard" && std::holds_alternative<bool>(value)) {
+                    record_hard = std::get<bool>(value);
+                } else if (name == "hero" && std::holds_alternative<std::string>(value)) {
+                    record_hero = std::get<std::string>(value);
+                }
+            }
+        }
+        no_slot = !load_record(schema, "missing").has_value();
+        // The senses.
+        sense_team = sense_code(perception_sense(me, told));
+        sense_touch = sense_code(perception_sense(me, toucher));
+    }
+
+    void middle() {
+        const ackee::Entity me = entity();
+        state_first = current_state(me).value_or("");
+        sent = send_state_event(me, "alert");
+        std::string all;
+        while (const std::optional<ackee::AbilityCue> cue = next_ability_cue(me)) {
+            all += cue->ability + "#" + std::to_string(cue->serial) + "#" + cue->cue + "#" +
+                   (cue->predicted ? "true" : "false") + ";";
+            ++cue_count;
+        }
+        cues = all;
+        scored = add_score(ada, 5);
+        phase_playing = phase_code(match_phase());
+        ada_score = match_player(ada).value_or(ackee::MatchPlayer{}).score;
+    }
+
+    void finish() {
+        state_after = current_state(entity()).value_or("");
+        stranger_state = !current_state(stranger).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(begin), ACKEE_FUNCTION(middle), ACKEE_FUNCTION(finish))
+};
+ACKEE_REGISTER(CppReferee);
+
+// Every ABI 1.51 mix desk call, like `MixDesk` in the Rust probe.
+class CppMixDesk : public ackee::Component {
+    ACKEE_COMPONENT(CppMixDesk)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, set) = false;
+    ACKEE_PROPERTY(bool, set_wrong) = false;
+    ACKEE_PROPERTY(bool, gated) = false;
+    ACKEE_PROPERTY(bool, gate_wrong) = false;
+    ACKEE_PROPERTY(float, duck) = 0.0f;
+    ACKEE_PROPERTY(bool, no_control) = false;
+    ACKEE_PROPERTY(std::uint32_t, beat) = 0;
+    ACKEE_PROPERTY(std::uint32_t, beat_refused) = 0;
+    ACKEE_PROPERTY(std::uint32_t, curve) = 0;
+    ACKEE_PROPERTY(bool, no_curve) = false;
+    ACKEE_PROPERTY(std::uint32_t, hum) = 0;
+    ACKEE_PROPERTY(std::uint32_t, click) = 0;
+    ACKEE_PROPERTY(bool, shaped) = false;
+    ACKEE_PROPERTY(bool, shape_refused) = false;
+    ACKEE_PROPERTY(bool, binaural) = false;
+    ACKEE_PROPERTY(std::uint32_t, posted) = 0;
+    ACKEE_PROPERTY(std::uint32_t, global) = 0;
+    ACKEE_PROPERTY(bool, no_post) = false;
+
+    void mix() {
+        has = has_mix_desk();
+        set = set_control("duck", 0.5f);
+        set_wrong = set_control("swell", 0.5f);
+        gated = gate_control("swell", true);
+        gate_wrong = gate_control("duck", true);
+        duck = control("duck").value_or(-1.0f);
+        no_control = !control("nothing").has_value();
+        beat = play_on_beat(ackee::Bus::Ambience, "sounds/hit.wav", 0.8f, ackee::Quantize::Bar).handle;
+        beat_refused = play_on_beat(ackee::Bus::Sfx, "sounds/hit.wav", std::numeric_limits<float>::quiet_NaN(),
+                                    ackee::Quantize::Beat)
+                           .handle;
+        const std::optional<ackee::Rolloff> found = find_audio_curve("probe_muffled");
+        curve = found ? static_cast<std::uint32_t>(*found) : 0;
+        no_curve = !find_audio_curve("no_such_curve").has_value();
+        ackee::Spatial bed;
+        bed.rolloff = found.value_or(ackee::Rolloff::Inverse);
+        const ackee::Sound sound = play_sound_at("sounds/hum.ogg", {0.0f, 0.0f, -4.0f}, 0.5f, bed.looped());
+        hum = sound.handle;
+        ackee::Spatial near = ackee::Spatial::range(2.0f, 20.0f);
+        near.rolloff = ackee::Rolloff::Logarithmic;
+        click = play_sound_at("sounds/click.wav", {0.0f, 0.0f, 0.0f}, 1.0f, near).handle;
+        shaped = set_sound_shape(sound, ackee::SoundShape::box({1.0f, 2.0f, 3.0f}));
+        shape_refused = !set_sound_shape(ackee::Sound{}, ackee::SoundShape::sphere(1.0f));
+        set_headphones(true);
+        binaural = headphones();
+        posted = post_middleware_event("event:/Hum", entity()).value_or(0);
+        global = post_middleware_event("event:/Music").value_or(0);
+        no_post = !post_middleware_event("").has_value();
+        set_middleware_parameter("Speed", 0.25f, entity());
+        stop_middleware_event(posted, 0.5f);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(mix))
+};
+ACKEE_REGISTER(CppMixDesk);
+
+// Every ABI 1.51 spline call, like `Rambler` in the Rust probe.
+class CppRambler : public ackee::Component {
+    ACKEE_COMPONENT(CppRambler)
+public:
+    ACKEE_PROPERTY(ackee::Entity, road);
+    ACKEE_PROPERTY(ackee::Entity, rock);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(float, length) = 0.0f;
+    ACKEE_PROPERTY(bool, no_length) = false;
+    ACKEE_PROPERTY(ackee::Vec3, at);
+    ACKEE_PROPERTY(ackee::Vec3, forward);
+    ACKEE_PROPERTY(ackee::Vec3, right);
+    ACKEE_PROPERTY(ackee::Vec3, up);
+    ACKEE_PROPERTY(ackee::Vec3, start);
+    ACKEE_PROPERTY(bool, no_frame) = false;
+    ACKEE_PROPERTY(bool, nan_refused) = false;
+    ACKEE_PROPERTY(float, nearest) = 0.0f;
+    ACKEE_PROPERTY(bool, no_nearest) = false;
+
+    void ramble() {
+        has = has_splines();
+        length = spline_length(road).value_or(-2.0f);
+        no_length = !spline_length(rock).has_value();
+        if (const auto frame = spline_at(road, 5.0f)) {
+            at = frame->position;
+            forward = frame->forward;
+            right = frame->right;
+            up = frame->up;
+        }
+        const auto first = spline_at(road, -3.0f);
+        start = first ? first->position : ackee::Vec3{};
+        no_frame = !spline_at(rock, 1.0f).has_value();
+        nan_refused = !spline_at(road, std::numeric_limits<float>::quiet_NaN()).has_value();
+        nearest = spline_nearest(road, {12.0f, 0.0f, -5.0f}).value_or(-2.0f);
+        no_nearest = !spline_nearest(rock, {}).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(ramble))
+};
+ACKEE_REGISTER(CppRambler);
+
+// Every ABI 1.51 animators' call, like `Choreographer` in the Rust probe.
+class CppChoreographer : public ackee::Component {
+    ACKEE_COMPONENT(CppChoreographer)
+public:
+    ACKEE_PROPERTY(ackee::Entity, hero);
+    ACKEE_PROPERTY(ackee::Entity, matcher);
+    ACKEE_PROPERTY(ackee::Entity, rock);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(float, glow) = 0.0f;
+    ACKEE_PROPERTY(bool, no_curve) = false;
+    ACKEE_PROPERTY(bool, rock_no_curve) = false;
+    ACKEE_PROPERTY(bool, trail_open) = false;
+    ACKEE_PROPERTY(bool, hit_open) = false;
+    ACKEE_PROPERTY(bool, linked) = false;
+    ACKEE_PROPERTY(bool, link_refused) = false;
+    ACKEE_PROPERTY(bool, unlinked) = false;
+    ACKEE_PROPERTY(bool, unlink_refused) = false;
+    ACKEE_PROPERTY(bool, warped) = false;
+    ACKEE_PROPERTY(bool, warp_refused) = false;
+    ACKEE_PROPERTY(bool, cleared) = false;
+    ACKEE_PROPERTY(bool, clear_refused) = false;
+    ACKEE_PROPERTY(bool, has_swing) = false;
+    ACKEE_PROPERTY(bool, no_fly) = false;
+    ACKEE_PROPERTY(bool, rock_no_clip) = false;
+    ACKEE_PROPERTY(bool, first_match) = false;
+    ACKEE_PROPERTY(bool, matched) = false;
+    ACKEE_PROPERTY(ackee::String, match_clip);
+    ACKEE_PROPERTY(float, match_time) = 0.0f;
+    ACKEE_PROPERTY(float, match_cost) = 0.0f;
+    ACKEE_PROPERTY(bool, match_searched) = false;
+    ACKEE_PROPERTY(bool, match_switched) = false;
+    ACKEE_PROPERTY(bool, hero_no_match) = false;
+
+    void observe() {
+        has = has_animators();
+        glow = animation_curve(hero, "Glow").value_or(-1.0f);
+        no_curve = !animation_curve(hero, "Nothing").has_value();
+        rock_no_curve = !animation_curve(rock, "Glow").has_value();
+        trail_open = animation_notify_active(hero, "Trail");
+        hit_open = animation_notify_active(hero, "Hit");
+        linked = link_animation_layer(hero, "Guarded");
+        link_refused = !link_animation_layer(hero, "NoSuchLayer");
+        unlinked = unlink_animation_layer(hero, "Guarded");
+        unlink_refused = !unlink_animation_layer(hero, "Guarded");
+        warped = set_warp_target(hero, "Vault", {1.0f, 0.0f, -3.0f}, 0.75f);
+        warp_refused = !set_warp_target(hero, "Vault", {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, 1.0f) &&
+                       !set_warp_target(hero, "Ledge", {}, 0.0f) && !set_warp_target(rock, "Vault", {}, 1.0f);
+        cleared = clear_warp(hero, "Vault");
+        clear_refused = !clear_warp(hero, "Vault");
+        has_swing = has_clip(hero, "Swing");
+        no_fly = !has_clip(hero, "Fly");
+        rock_no_clip = !has_clip(rock, "Swing");
+        first_match = motion_match_state(matcher).has_value();
+    }
+
+    void read_match() {
+        if (const auto choice = motion_match_state(matcher)) {
+            matched = true;
+            match_clip = choice->clip;
+            match_time = choice->time;
+            match_cost = choice->cost;
+            match_searched = choice->searched;
+            match_switched = choice->switched;
+        }
+        hero_no_match = !motion_match_state(hero).has_value();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(observe), ACKEE_FUNCTION(read_match))
+};
+ACKEE_REGISTER(CppChoreographer);
+
+// Every ABI 1.51 procedural call, like `Groundskeeper` in the Rust probe.
+class CppGroundskeeper : public ackee::Component {
+    ACKEE_COMPONENT(CppGroundskeeper)
+public:
+    ACKEE_PROPERTY(ackee::Entity, meadow);
+    ACKEE_PROPERTY(ackee::Entity, walker);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, asked) = false;
+    ACKEE_PROPERTY(bool, ask_refused) = false;
+    ACKEE_PROPERTY(std::uint32_t, cells) = 0;
+    ACKEE_PROPERTY(std::int32_t, first_x) = 0;
+    ACKEE_PROPERTY(std::int32_t, last_x) = 0;
+    ACKEE_PROPERTY(std::uint64_t, first_hash) = 0;
+    ACKEE_PROPERTY(std::uint64_t, last_hash) = 0;
+    ACKEE_PROPERTY(bool, no_cells) = false;
+    ACKEE_PROPERTY(std::uint32_t, near) = 0;
+    ACKEE_PROPERTY(ackee::Entity, nearest);
+    ACKEE_PROPERTY(ackee::Entity, farthest);
+    ACKEE_PROPERTY(std::uint64_t, key) = 0;
+    ACKEE_PROPERTY(bool, no_key) = false;
+    ACKEE_PROPERTY(bool, removed) = false;
+    ACKEE_PROPERTY(bool, remove_refused) = false;
+    ACKEE_PROPERTY(bool, followed) = false;
+    ACKEE_PROPERTY(bool, follow_refused) = false;
+
+    void ask() {
+        has = has_procedural();
+        asked = request_procedural_cells(meadow, {ackee::CellXZ{0, 0}, ackee::CellXZ{1, 0}});
+        ask_refused = !request_procedural_cells(walker, {ackee::CellXZ{0, 0}});
+    }
+
+    void look() {
+        const std::vector<ackee::ProceduralCell> held = procedural_cells(meadow);
+        cells = static_cast<std::uint32_t>(held.size());
+        if (!held.empty()) {
+            first_x = held.front().cell.x;
+            last_x = held.back().cell.x;
+            first_hash = held.front().hash;
+            last_hash = held.back().hash;
+        }
+        no_cells = procedural_cells(walker).empty();
+        const std::vector<ackee::Entity> found = procedural_near(meadow, {8.0f, 0.0f, 8.0f}, 6.0f);
+        near = static_cast<std::uint32_t>(found.size());
+        nearest = found.empty() ? ackee::Entity{} : found.front();
+        farthest = found.empty() ? ackee::Entity{} : found.back();
+        key = procedural_key(nearest).value_or(0);
+        no_key = !procedural_key(walker).has_value();
+        removed = procedural_remove(meadow, key);
+        remove_refused = !procedural_remove(meadow, 0) && !procedural_remove(walker, key) &&
+                         procedural_near(walker, {}, 100.0f).empty();
+        followed = follow_streaming_sources(meadow);
+        follow_refused = !follow_streaming_sources(walker);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(ask), ACKEE_FUNCTION(look))
+};
+ACKEE_REGISTER(CppGroundskeeper);
+
+// A spawned prefab's component for `CppQuartermaster`, like `Bolt` in the Rust probe.
+class CppBolt : public ackee::Component {
+    ACKEE_COMPONENT(CppBolt)
+public:
+    ACKEE_PROPERTY(float, dir_x) = 0.0f;
+    ACKEE_PROPERTY(ackee::String, owner);
+    ACKEE_PROPERTY(std::int32_t, hp) = 0;
+    ACKEE_PROPERTY(float, seen_dir_x) = 0.0f;
+    ACKEE_PROPERTY(ackee::String, seen_owner);
+    ACKEE_PROPERTY(std::int32_t, seen_hp) = 0;
+
+    void on_begin_play() override {
+        seen_dir_x = dir_x.get();
+        seen_owner = std::string(owner->view());
+        seen_hp = hp.get();
+    }
+};
+ACKEE_REGISTER(CppBolt);
+
+// ABI 1.51's `prefab_spawn_with`, like `Quartermaster` in the Rust probe.
+class CppQuartermaster : public ackee::Component {
+    ACKEE_COMPONENT(CppQuartermaster)
+public:
+    ACKEE_PROPERTY(ackee::String, bolt_type);
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(ackee::Entity, spawned);
+    ACKEE_PROPERTY(bool, no_type) = false;
+    ACKEE_PROPERTY(bool, no_field) = false;
+    ACKEE_PROPERTY(bool, wrong_value) = false;
+
+    void spawn() {
+        const std::string bolt(bolt_type->view());
+        const ackee::Transform at = ackee::Transform::from_translation({3.0f, 0.0f, 0.0f});
+        has = has_spawn_with();
+        spawned = spawn_prefab_with("prefabs/bolt.ron", at,
+                                    {{bolt, "dir_x", 0.5f},
+                                     {bolt, "owner", std::string_view{"ranger"}},
+                                     {bolt, "hp", std::int32_t{3}}});
+        const ackee::Entity none{};
+        no_type = spawn_prefab_with("prefabs/bolt.ron", at, {{"NoSuchType", "hp", std::int32_t{1}}}) == none;
+        no_field = spawn_prefab_with("prefabs/bolt.ron", at, {{bolt, "speed", 1.0f}}) == none;
+        wrong_value = spawn_prefab_with("prefabs/bolt.ron", at, {{bolt, "hp", 1.0f}}) == none;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(spawn))
+};
+ACKEE_REGISTER(CppQuartermaster);
+
+// Every ABI 1.51 cinematics call from gameplay code, like `Cinematographer` in the Rust probe.
+class CppCinematographer : public ackee::Component {
+    ACKEE_COMPONENT(CppCinematographer)
+public:
+    ACKEE_PROPERTY(ackee::Entity, lamp);
+    ACKEE_PROPERTY(ackee::Entity, stand_in);
+    ACKEE_PROPERTY(ackee::Entity, rig);
+    ACKEE_PROPERTY(std::uint32_t, cut) = 0;
+    ACKEE_PROPERTY(std::uint32_t, shot) = 0;
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, no_path) = false;
+    ACKEE_PROPERTY(bool, bound) = false;
+    ACKEE_PROPERTY(bool, no_shot) = false;
+    ACKEE_PROPERTY(float, fade_before) = 0.0f;
+    ACKEE_PROPERTY(bool, rail_set) = false;
+    ACKEE_PROPERTY(bool, arm_set) = false;
+    ACKEE_PROPERTY(bool, rig_refused) = false;
+    ACKEE_PROPERTY(float, rail) = 0.0f;
+    ACKEE_PROPERTY(bool, no_rig) = false;
+    ACKEE_PROPERTY(bool, looked) = false;
+    ACKEE_PROPERTY(bool, focused) = false;
+    ACKEE_PROPERTY(float, focus_offset) = 0.0f;
+    ACKEE_PROPERTY(bool, look_refused) = false;
+    ACKEE_PROPERTY(bool, recording) = false;
+    ACKEE_PROPERTY(bool, record_refused) = false;
+    ACKEE_PROPERTY(bool, bind_late) = false;
+    ACKEE_PROPERTY(float, time_before) = 0.0f;
+    ACKEE_PROPERTY(bool, paused) = false;
+    ACKEE_PROPERTY(bool, sought) = false;
+    ACKEE_PROPERTY(float, sought_time) = 0.0f;
+    ACKEE_PROPERTY(bool, seek_refused) = false;
+    ACKEE_PROPERTY(bool, pause_refused) = false;
+    ACKEE_PROPERTY(float, shot_time) = 0.0f;
+    ACKEE_PROPERTY(float, fade) = 0.0f;
+    ACKEE_PROPERTY(bool, shot_done) = false;
+    ACKEE_PROPERTY(float, held_time) = 0.0f;
+    ACKEE_PROPERTY(bool, resumed) = false;
+    ACKEE_PROPERTY(bool, stop_refused) = false;
+    ACKEE_PROPERTY(bool, stopped) = false;
+    ACKEE_PROPERTY(bool, stop_again) = false;
+    ACKEE_PROPERTY(float, fade_after) = 0.0f;
+
+    void begin() {
+        constexpr std::string_view path = "cutscenes/probe.sequence.ron";
+        has = has_cinematics();
+        cut = play_sequence(path).handle;
+        const ackee::SequenceHandle sequence{cut};
+        no_path = !bind_sequence(sequence, "Nobody", stand_in);
+        bound = bind_sequence(sequence, "Lamp", stand_in);
+        shot = play_shot(path, "close").handle;
+        no_shot = !play_shot(path, "missing");
+        fade_before = screen_fade();
+        rail_set = set_cine_camera(rig, ackee::CineControl::Rail, 0.25f);
+        arm_set = set_cine_camera(rig, ackee::CineControl::CraneArm, 3.0f);
+        rig_refused = !set_cine_camera(lamp, ackee::CineControl::Rail, 0.5f) &&
+                      !set_cine_camera(rig, ackee::CineControl::Rail, std::numeric_limits<float>::quiet_NaN());
+        rail = cine_camera(rig, ackee::CineControl::Rail).value_or(-1.0f);
+        no_rig = !cine_camera(lamp, ackee::CineControl::Rail);
+        looked = cine_look_at(rig, "Stand-in", 0.5f);
+        focused = cine_focus_on(rig, "Stand-in", 0.25f, 0.1f);
+        focus_offset = cine_camera(rig, ackee::CineControl::FocusOffset).value_or(-1.0f);
+        look_refused = !cine_look_at(rig, "Lamp", -1.0f) && !cine_focus_on(lamp, "Lamp", 0.0f, 0.0f);
+        recording = record_take({"Stand-in"});
+        record_refused = !record_take({});
+    }
+
+    void middle() {
+        const ackee::SequenceHandle sequence{cut};
+        const ackee::SequenceHandle shot_played{shot};
+        bind_late = !bind_sequence(sequence, "Lamp", lamp);
+        time_before = sequence_time(sequence).value_or(-1.0f);
+        paused = pause_sequence(sequence, true);
+        sought = seek_sequence(sequence, 0.4f);
+        sought_time = sequence_time(sequence).value_or(-1.0f);
+        seek_refused = !seek_sequence(sequence, -1.0f) && !seek_sequence(ackee::SequenceHandle{999}, 0.5f);
+        pause_refused = !pause_sequence(ackee::SequenceHandle{999}, true);
+        shot_time = sequence_time(shot_played).value_or(-1.0f);
+        fade = screen_fade();
+    }
+
+    void finish() {
+        const ackee::SequenceHandle sequence{cut};
+        const ackee::SequenceHandle shot_played{shot};
+        shot_done = !sequence_time(shot_played);
+        held_time = sequence_time(sequence).value_or(-1.0f);
+        resumed = pause_sequence(sequence, false);
+        stop_refused = !stop_take("../escape.sequence.ron") && !stop_take("takes/probe.ron");
+        stopped = stop_take("takes/probe.sequence.ron");
+        stop_again = !stop_take("takes/probe.sequence.ron");
+        fade_after = screen_fade();
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(begin), ACKEE_FUNCTION(middle), ACKEE_FUNCTION(finish))
+};
+ACKEE_REGISTER(CppCinematographer);
+
+// Every ABI 1.51 UI designer call from gameplay code, like `Designer` in the Rust probe: the C++
+// SDK's own `Ui` and `Screens` and the engine's layouts and screens, drawing the same.
+namespace designer {
+constexpr std::string_view designed = "ui/parity.ui.ron";
+constexpr std::array<std::string_view, 7> ids{"tabs", "play", "subtitles", "volume", "difficulty", "name", "pick"};
+constexpr std::array<std::string_view, 3> screen_ids{"play", "options", "quit"};
+} // namespace designer
+
+class CppDesigner : public ackee::Component {
+    ACKEE_COMPONENT(CppDesigner)
+public:
+    ACKEE_PROPERTY(std::uint32_t, text_length) = 0;
+    ACKEE_PROPERTY(bool, missing) = false;
+    ACKEE_PROPERTY(bool, escape) = false;
+    ACKEE_PROPERTY(bool, binary) = false;
+    ACKEE_PROPERTY(std::uint64_t, generation) = 0;
+    ACKEE_PROPERTY(bool, no_generation) = false;
+    ACKEE_PROPERTY(bool, loaded) = false;
+    ACKEE_PROPERTY(bool, no_load) = false;
+    ACKEE_PROPERTY(std::uint32_t, layout) = 0;
+    ACKEE_PROPERTY(bool, no_layout) = false;
+    ACKEE_PROPERTY(bool, set_all) = false;
+    ACKEE_PROPERTY(bool, set_refused) = false;
+    ACKEE_PROPERTY(bool, themed) = false;
+    ACKEE_PROPERTY(bool, played) = false;
+    ACKEE_PROPERTY(bool, no_animation) = false;
+    ACKEE_PROPERTY(bool, went) = false;
+    ACKEE_PROPERTY(bool, no_state) = false;
+    ACKEE_PROPERTY(double, number) = 0.0;
+    ACKEE_PROPERTY(bool, no_number) = false;
+    ACKEE_PROPERTY(ackee::String, text);
+    ACKEE_PROPERTY(bool, local_back) = false;
+    ACKEE_PROPERTY(ackee::String, local_fired);
+    ACKEE_PROPERTY(double, local_subtitles) = 0.0;
+    ACKEE_PROPERTY(bool, engine_back) = false;
+    ACKEE_PROPERTY(ackee::String, engine_fired);
+    ACKEE_PROPERTY(double, engine_subtitles) = 0.0;
+    ACKEE_PROPERTY(bool, reloaded) = false;
+    ACKEE_PROPERTY(std::uint64_t, generation_after) = 0;
+    ACKEE_PROPERTY(bool, reload_again) = false;
+    ACKEE_PROPERTY(std::uint32_t, menu) = 0;
+    ACKEE_PROPERTY(std::uint32_t, confirm) = 0;
+    ACKEE_PROPERTY(bool, pushed) = false;
+    ACKEE_PROPERTY(bool, push_refused) = false;
+    ACKEE_PROPERTY(ackee::String, top);
+    ACKEE_PROPERTY(ackee::String, local_closed);
+    ACKEE_PROPERTY(ackee::String, top_after);
+    ACKEE_PROPERTY(bool, popped) = false;
+    ACKEE_PROPERTY(bool, pop_empty) = false;
+    ACKEE_PROPERTY(bool, top_none) = false;
+    ACKEE_PROPERTY(bool, closed_on_stack) = false;
+    ACKEE_PROPERTY(bool, close_again) = false;
+
+    void open() {
+        using ackee::layout::Ui;
+        const std::optional<std::string> source = read_asset_text(designer::designed);
+        text_length = source ? static_cast<std::uint32_t>(source->size()) : 0u;
+        missing = !read_asset_text("ui/missing.ui.ron");
+        escape = !read_asset_text("../escape.ui.ron");
+        binary = !read_asset_text("ui/binary.ui.ron");
+        generation = asset_generation(designer::designed).value_or(0);
+        no_generation = !asset_generation("ui/missing.ui.ron");
+        ui_ = Ui::load(*this, designer::designed);
+        loaded = ui_.has_value();
+        no_load = !Ui::load(*this, "ui/missing.ui.ron") && !Ui::load(*this, "ui/binary.ui.ron");
+        layout = open_layout(designer::designed).handle;
+        no_layout = !open_layout("ui/missing.ui.ron") && !open_layout("ui/binary.ui.ron");
+        const ackee::LayoutHandle h{layout};
+        const ackee::LayoutHandle gone{999};
+        bool all = true;
+        const std::array<std::pair<std::string_view, double>, 7> numbers{{
+            {"score", 1234.0},
+            {"hp", 0.456},
+            {"lives", 3.0},
+            {"volume", 0.5},
+            {"difficulty", 1.0},
+            {"scroll", 10.0},
+            {"fade", 0.75},
+        }};
+        for (const auto& [name, value] : numbers) {
+            all = set_layout_number(h, name, value) && all;
+            if (ui_) {
+                ui_->set(name, value);
+            }
+        }
+        all = set_layout_text(h, "name", "Ada") && all;
+        const std::array<std::pair<std::string_view, bool>, 3> flags{{
+            {"subtitles", true},
+            {"alive", true},
+            {"debug", false},
+        }};
+        for (const auto& [name, value] : flags) {
+            all = set_layout_bool(h, name, value) && all;
+            if (ui_) {
+                ui_->set(name, value);
+            }
+        }
+        set_all = all;
+        set_refused = !set_layout_number(h, "", 1.0) && !set_layout_text(gone, "name", "x") &&
+                      !set_layout_bool(gone, "alive", true);
+        themed = set_layout_theme(h, "contrast") && !set_layout_theme(gone, "contrast");
+        played = play_layout_animation(h, "intro");
+        no_animation = !play_layout_animation(h, "nope");
+        went = go_to_layout_state(h, "open");
+        no_state = !go_to_layout_state(h, "nope");
+        if (ui_) {
+            ui_->set("name", "Ada");
+            ui_->theme = "contrast";
+            ui_->play("intro");
+            ui_->go_to("open");
+        }
+        number = layout_number(h, "score").value_or(-1.0);
+        no_number = !layout_number(gone, "score");
+        text = layout_text(h, "name");
+    }
+
+    void draw_local(float dt) {
+        if (!ui_) {
+            return;
+        }
+        ui_->update(dt);
+        local_back = ui_->draw(*this);
+        std::string fired;
+        for (std::string_view id : designer::ids) {
+            if (ui_->fired(id)) {
+                fired += fired.empty() ? std::string(id) : "," + std::string(id);
+            }
+        }
+        local_fired = fired;
+        local_subtitles = ui_->number("subtitles");
+    }
+
+    void draw_engine() {
+        const ackee::LayoutHandle h{layout};
+        engine_back = draw_layout(h);
+        std::string fired;
+        for (std::string_view id : designer::ids) {
+            if (layout_fired(h, id)) {
+                fired += fired.empty() ? std::string(id) : "," + std::string(id);
+            }
+        }
+        engine_fired = fired;
+        engine_subtitles = layout_number(h, "subtitles").value_or(-1.0);
+    }
+
+    void reload() {
+        if (!ui_) {
+            return;
+        }
+        reloaded = ui_->reload_if_changed(*this);
+        generation_after = asset_generation(designer::designed).value_or(0);
+        reload_again = ui_->reload_if_changed(*this);
+    }
+
+    void screens_open() {
+        using ackee::layout::Ui;
+        menu = open_layout("ui/menu.ui.ron").handle;
+        confirm = open_layout("ui/confirm.ui.ron").handle;
+        const ackee::LayoutHandle menu_layout{menu};
+        const ackee::LayoutHandle confirm_layout{confirm};
+        std::optional<Ui> menu_ui = Ui::load(*this, "ui/menu.ui.ron");
+        std::optional<Ui> confirm_ui = Ui::load(*this, "ui/confirm.ui.ron");
+        if (!menu_ui || !confirm_ui) {
+            return;
+        }
+        screens_.push(*this, "menu", std::move(*menu_ui));
+        pushed = push_screen(menu_layout, "menu");
+        push_refused = !push_screen(menu_layout, "again") && !push_screen(confirm_layout, "") &&
+                       !push_screen(ackee::LayoutHandle{999}, "gone");
+        screens_.push(*this, "confirm", std::move(*confirm_ui));
+        pushed = push_screen(confirm_layout, "confirm") && pushed;
+        top = top_screen().value_or("");
+    }
+
+    void screens_local() {
+        local_closed = screens_.draw(*this).value_or("");
+        std::string fired;
+        if (ackee::layout::Screen* m = screens_.get(std::string_view("menu"))) {
+            for (std::string_view id : designer::screen_ids) {
+                if (m->ui.fired(id)) {
+                    fired += fired.empty() ? std::string(id) : "," + std::string(id);
+                }
+            }
+        }
+        local_fired = fired;
+    }
+
+    void screens_engine() {
+        const ackee::LayoutHandle menu_layout{menu};
+        engine_back = draw_screens();
+        top_after = top_screen().value_or("");
+        std::string fired;
+        for (std::string_view id : designer::screen_ids) {
+            if (layout_fired(menu_layout, id)) {
+                fired += fired.empty() ? std::string(id) : "," + std::string(id);
+            }
+        }
+        engine_fired = fired;
+    }
+
+    void screens_close() {
+        const ackee::LayoutHandle menu_layout{menu};
+        const ackee::LayoutHandle confirm_layout{confirm};
+        popped = pop_screen();
+        pop_empty = !pop_screen();
+        top_none = !top_screen();
+        closed_on_stack = push_screen(confirm_layout, "confirm") && close_layout(confirm_layout) && !top_screen();
+        close_again = !close_layout(confirm_layout) && close_layout(menu_layout);
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(open), ACKEE_FUNCTION(draw_local, ackee::params("dt")), ACKEE_FUNCTION(draw_engine),
+                    ACKEE_FUNCTION(reload), ACKEE_FUNCTION(screens_open), ACKEE_FUNCTION(screens_local),
+                    ACKEE_FUNCTION(screens_engine), ACKEE_FUNCTION(screens_close))
+
+private:
+    std::optional<ackee::layout::Ui> ui_;
+    ackee::layout::Screens screens_;
+};
+ACKEE_REGISTER(CppDesigner);
+
+// Every ABI 1.51 low latency call, like `Pacer` in the Rust probe.
+class CppPacer : public ackee::Component {
+    ACKEE_COMPONENT(CppPacer)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(ackee::String, technology);
+    ACKEE_PROPERTY(ackee::String, reason);
+    ACKEE_PROPERTY(std::uint32_t, mode_before) = 0;
+    ACKEE_PROPERTY(bool, set_on) = false;
+    ACKEE_PROPERTY(std::uint32_t, mode_on) = 0;
+    ACKEE_PROPERTY(bool, set_boost) = false;
+    ACKEE_PROPERTY(std::uint32_t, mode_boost) = 0;
+    ACKEE_PROPERTY(bool, reported) = false;
+    ACKEE_PROPERTY(std::uint64_t, frame) = 0;
+    ACKEE_PROPERTY(std::uint32_t, driver_frames) = 0;
+    ACKEE_PROPERTY(float, input_to_present_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_total_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_game_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_render_ms) = 0.0f;
+    ACKEE_PROPERTY(float, simulation_ms) = 0.0f;
+    ACKEE_PROPERTY(float, render_submit_ms) = 0.0f;
+    ACKEE_PROPERTY(float, present_ms) = 0.0f;
+    ACKEE_PROPERTY(float, driver_ms) = 0.0f;
+    ACKEE_PROPERTY(float, os_render_queue_ms) = 0.0f;
+    ACKEE_PROPERTY(float, gpu_render_ms) = 0.0f;
+
+    void pace() {
+        const auto number = [](ackee::LowLatencyMode mode) { return static_cast<std::uint32_t>(mode); };
+        has = has_low_latency();
+        const std::optional<ackee::LatencyTechnology> found = low_latency_technology();
+        technology = found ? ackee::latency_technology_name(*found) : std::string_view{};
+        reason = low_latency_reason().value_or(std::string{});
+        mode_before = number(low_latency());
+        set_on = set_low_latency(ackee::LowLatencyMode::On);
+        mode_on = number(low_latency());
+        set_boost = set_low_latency(ackee::LowLatencyMode::Boost);
+        mode_boost = number(low_latency());
+        const std::optional<ackee::LatencyReport> read = latency_report();
+        reported = read.has_value();
+        const ackee::LatencyReport report = read.value_or(ackee::LatencyReport{});
+        const ackee::DriverLatency driver = report.driver.value_or(ackee::DriverLatency{});
+        frame = report.frame;
+        driver_frames = driver.frames;
+        input_to_present_ms = report.input_to_present_ms;
+        driver_total_ms = driver.total_ms;
+        driver_game_ms = driver.game_ms;
+        driver_render_ms = driver.render_ms;
+        simulation_ms = driver.simulation_ms;
+        render_submit_ms = driver.render_submit_ms;
+        present_ms = driver.present_ms;
+        driver_ms = driver.driver_ms;
+        os_render_queue_ms = driver.os_render_queue_ms;
+        gpu_render_ms = driver.gpu_render_ms;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(pace))
+};
+ACKEE_REGISTER(CppPacer);
+
+// ----- end of the ABI 1.51 probes -----
+
 // Every ABI 1.31 call from gameplay code, like `Agent` in the Rust probe.
 class CppAgent : public ackee::Component {
     ACKEE_COMPONENT(CppAgent)
@@ -1540,6 +2930,59 @@ public:
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
 };
 ACKEE_REGISTER(CppMenus);
+
+// A text field's editing (Phase 70d) through a scripted session, like `Typist` in the Rust
+// probe: the logs and the draws must match.
+class CppTypist : public ackee::Component {
+    ACKEE_COMPONENT(CppTypist)
+public:
+    ACKEE_PROPERTY(ackee::String, log);
+
+    void play() {
+        using ackee::Composition;
+        using ackee::Rect;
+        using ackee::Vec2;
+        using ackee::WidgetInput;
+        ackee::Widgets ui;
+        std::string text;
+        const std::optional<Vec2> field = Vec2{300.0f, 38.0f};
+        std::vector<WidgetInput> script(18);
+        for (auto& input : script) {
+            input.mouse = field;
+        }
+        script[0].click = script[0].held = true;
+        script[0].typed = "hello world";
+        script[1].left = script[1].word = script[1].select = true;
+        script[2].copy = true;
+        script[3].typed = "there";
+        script[4].home = true;
+        script[5].paste = true;
+        script[6].undo = true;
+        script[7].undo = true;
+        script[8].redo = true;
+        script[9].select_all = script[9].cut = true;
+        script[10].paste = true;
+        script[11].composing = Composition{"\xE3\x81\xAB\xE3\x81\xBB", 6};
+        script[12].composing = Composition{"\xE6\x97\xA5\xE6\x9C\xAC", 3};
+        script[13].typed = "\xE6\x97\xA5\xE6\x9C\xAC";
+        script[14].left = true;
+        script[15].delete_ = true;
+        script[16].erase = true;
+        script[17].right = script[17].select = true;
+        std::string out;
+        for (std::size_t number = 0; number < script.size(); ++number) {
+            ui.begin_with(script[number], false);
+            const bool changed = ui.text_field(*this, Rect{40.0f, 20.0f, 400.0f, 36.0f}, "Name", text, 24);
+            const int ime = ui.ime_area ? static_cast<int>(std::round(ui.ime_area->x * 100.0f)) : -1;
+            out += std::format("{}:{}|{}|{}|{}|{}|{}|{};", number, text, ui.edit.caret, ui.edit.anchor, ui.clipboard,
+                               ui.copied ? 1 : 0, changed ? 1 : 0, ime);
+        }
+        log = out;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(play))
+};
+ACKEE_REGISTER(CppTypist);
 
 // Every ABI 1.40 call from gameplay code, like `Placard` in the Rust probe.
 class CppPlacard : public ackee::Component {
@@ -2482,3 +3925,278 @@ public:
     ACKEE_FUNCTIONS(ACKEE_FUNCTION(read), ACKEE_FUNCTION(shake))
 };
 ACKEE_REGISTER(CppGamer);
+
+// Phase 80a: hears a character's notify states through the event calls ABI 1.14 already has, a
+// fixed tick at a time, exactly as `Notifier` in the Rust probe does.
+class CppNotifier : public ackee::Component {
+    ACKEE_COMPONENT(CppNotifier)
+public:
+    ACKEE_PROPERTY(std::int32_t, ticks) = 0;
+    ACKEE_PROPERTY(ackee::String, log);
+    ACKEE_PROPERTY(std::int32_t, inside) = 0;
+    ACKEE_PROPERTY(std::int32_t, open) = 0;
+
+    void listen() {
+        ticks = ticks + 1;
+        const ackee::Entity me = entity();
+        std::string written(log.get().view());
+        const auto ends_with = [](const std::string& text, std::string_view suffix) {
+            return text.size() >= suffix.size() &&
+                   text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        for (const ackee::AnimationEvent& event : animation_events(me)) {
+            if (ends_with(event.name, ":tick")) {
+                inside = inside + 1;
+                continue;
+            }
+            if (ends_with(event.name, ":begin")) {
+                open = open + 1;
+            } else if (ends_with(event.name, ":end")) {
+                open = open - 1;
+            } else {
+                continue;
+            }
+            written += std::to_string(ticks) + " " + event.name + ";";
+        }
+        log = written;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(listen))
+};
+ACKEE_REGISTER(CppNotifier);
+
+#include <bit>
+
+// UI layouts (Phase 82), like `Layouts` in the Rust probe: a layout laid out at a screen size after
+// some seconds of its animations, a scripted run of its widgets, and a scripted stack of screens.
+// The rectangles must match the engine's to the bit, and the logs and draws the Rust probe's.
+namespace layouts_probe {
+
+inline std::uint32_t bits(float f) { return std::bit_cast<std::uint32_t>(f); }
+
+inline std::string describe_placed(const std::vector<ackee::layout::Placed>& placed) {
+    std::string out;
+    for (const ackee::layout::Placed& p : placed) {
+        out += std::format("{}.{}:{:08x},{:08x},{:08x},{:08x}", p.node, p.copy, bits(p.rect.v[0]), bits(p.rect.v[1]),
+                           bits(p.rect.v[2]), bits(p.rect.v[3]));
+        if (p.clip) {
+            out += std::format("/{:08x},{:08x},{:08x},{:08x}", bits(p.clip->v[0]), bits(p.clip->v[1]),
+                               bits(p.clip->v[2]), bits(p.clip->v[3]));
+        }
+        out += std::format("@{:08x};", bits(p.opacity));
+    }
+    return out;
+}
+
+inline std::string describe_values(const ackee::layout::Values& values) {
+    std::string out;
+    bool first = true;
+    for (const auto& [k, v] : values) {
+        if (!first) {
+            out += ',';
+        }
+        first = false;
+        out += k + "=" + ackee::layout::format_value(v, "");
+    }
+    return out;
+}
+
+inline std::string join(const std::vector<std::string>& parts, std::string_view by) {
+    std::string out;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) {
+            out += by;
+        }
+        out += parts[i];
+    }
+    return out;
+}
+
+inline std::optional<ackee::Vec2> centre_of(const ackee::layout::Ui& ui, ackee::Vec2 screen, std::string_view id) {
+    const std::optional<std::size_t> node = ui.layout.find(id);
+    if (!node) {
+        return std::nullopt;
+    }
+    for (const ackee::layout::Placed& p : ui.lay_out(screen)) {
+        if (p.node == *node) {
+            const float half_w = p.rect.v[2] * 0.5f;
+            const float half_h = p.rect.v[3] * 0.5f;
+            return ackee::Vec2{p.rect.v[0] + half_w, p.rect.v[1] + half_h};
+        }
+    }
+    return std::nullopt;
+}
+
+inline bool has(std::string_view fired, std::string_view id) {
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t comma = fired.find(',', start);
+        const std::string_view part = fired.substr(start, comma == std::string_view::npos ? fired.npos : comma - start);
+        if (part == id) {
+            return true;
+        }
+        if (comma == std::string_view::npos) {
+            return false;
+        }
+        start = comma + 1;
+    }
+}
+
+} // namespace layouts_probe
+
+class CppLayouts : public ackee::Component {
+    ACKEE_COMPONENT(CppLayouts)
+public:
+    ACKEE_PROPERTY(ackee::String, rects);
+    ACKEE_PROPERTY(ackee::String, log);
+
+    void lay_out(std::string_view source, float width, float height, float seconds) {
+        using namespace ackee::layout;
+        Error error;
+        const std::optional<Layout> layout = Layout::parse(source, &error);
+        if (!layout) {
+            rects = std::format("error: line {}: {}", error.line, error.message);
+            return;
+        }
+        Animator animator;
+        if (layout->states.contains("open")) {
+            animator.go_to(*layout, "open");
+        }
+        for (const auto& [name, animation] : layout->animations) {
+            (void)animation;
+            animator.play(*layout, name);
+        }
+        const int steps = static_cast<int>(std::round(seconds * 60.0f));
+        for (int i = 0; i < steps; ++i) {
+            animator.update(1.0f / 60.0f);
+        }
+        Frame frame;
+        frame.screen[0] = width;
+        frame.screen[1] = height;
+        frame.safe[0] = width * 0.03f;
+        frame.safe[1] = height * 0.04f;
+        frame.safe[2] = width * 0.03f;
+        frame.safe[3] = height * 0.04f;
+        rects = layouts_probe::describe_placed(ackee::layout::lay_out(*layout, frame, layout->preview, animator));
+    }
+
+    void draw(std::string_view source) {
+        using namespace ackee::layout;
+        using layouts_probe::centre_of;
+        Error error;
+        std::optional<Ui> parsed = Ui::parse(source, &error);
+        if (!parsed) {
+            log = std::format("error: line {}: {}", error.line, error.message);
+            return;
+        }
+        Ui& ui = *parsed;
+        ui.values = ui.layout.preview;
+        const ackee::Vec2 screen = ui_screen_size();
+        std::string out;
+        for (int frame = 0; frame < 12; ++frame) {
+            ackee::WidgetInput input;
+            switch (frame) {
+            case 1:
+            case 5: input.down = true; break;
+            case 2:
+            case 7: input.accept = true; break;
+            case 3:
+            case 6: input.right = true; break;
+            case 4:
+                input.mouse = centre_of(ui, screen, "play");
+                input.click = input.held = true;
+                break;
+            case 8:
+                input.mouse = centre_of(ui, screen, "scroll");
+                input.wheel = -1.0f;
+                break;
+            case 9:
+                input.mouse = centre_of(ui, screen, "name");
+                input.click = input.held = true;
+                input.typed = "Ada";
+                break;
+            case 10:
+                input.mouse = centre_of(ui, screen, "name");
+                input.erase = true;
+                break;
+            case 11: input.back = true; break;
+            default: break;
+            }
+            if (frame == 7) {
+                ui.theme = "contrast";
+            }
+            ui.update(1.0f / 60.0f);
+            const bool back = ui.draw_with(*this, std::move(input));
+            out += std::format("{}:{}|focus={}|{}{};", frame, layouts_probe::join(ui.events(), ","), ui.widgets.focus,
+                               layouts_probe::describe_values(ui.values), back ? "|back" : "");
+        }
+        log = out;
+    }
+
+    void screens(std::string_view menu, std::string_view options, std::string_view confirm) {
+        using namespace ackee::layout;
+        using layouts_probe::centre_of;
+        using layouts_probe::has;
+        std::optional<Ui> menu_ui = Ui::parse(menu);
+        if (!menu_ui || !Ui::parse(options) || !Ui::parse(confirm)) {
+            log = std::string("error: a screen's layout");
+            return;
+        }
+        const ackee::Vec2 screen = ui_screen_size();
+        Screens stack;
+        stack.push(*this, "menu", std::move(*menu_ui));
+        std::string out;
+        for (int frame = 0; frame < 12; ++frame) {
+            ackee::WidgetInput input;
+            switch (frame) {
+            case 1:
+                input.mouse = stack.top() ? centre_of(stack.top()->ui, screen, "options") : std::nullopt;
+                input.click = input.held = true;
+                break;
+            case 2:
+            case 9: input.down = true; break;
+            case 3: {
+                // Where the menu's quit button is, under the options: the menu must not hear it.
+                Screen* under = stack.get("menu");
+                input.mouse = under ? centre_of(under->ui, screen, "quit") : std::nullopt;
+                input.click = input.held = true;
+                break;
+            }
+            case 4:
+            case 11: input.back = true; break;
+            case 5:
+            case 7:
+                input.mouse = stack.top() ? centre_of(stack.top()->ui, screen, "quit") : std::nullopt;
+                input.click = input.held = true;
+                break;
+            case 6:
+            case 10: input.accept = true; break;
+            default: break;
+            }
+            const std::optional<std::string> closed = stack.draw_with(*this, std::move(input));
+            const std::string fired = stack.top() ? layouts_probe::join(stack.top()->ui.events(), ",") : std::string();
+            out += std::format("{}:{}|{}|{}", frame, layouts_probe::join(stack.names(), ">"), fired,
+                               closed ? *closed : std::string("-"));
+            // The game's side: what the menus' buttons do.
+            if (has(fired, "options")) {
+                stack.push(*this, "options", std::move(*Ui::parse(options)));
+            }
+            if (has(fired, "quit")) {
+                stack.push(*this, "confirm", std::move(*Ui::parse(confirm)));
+            }
+            if (has(fired, "no") || has(fired, "yes")) {
+                stack.pop(*this);
+                if (has(fired, "yes")) {
+                    out += "|quit";
+                }
+            }
+            out += ";";
+        }
+        log = out;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(lay_out, ackee::params("source", "width", "height", "seconds")),
+                    ACKEE_FUNCTION(draw, ackee::params("source")),
+                    ACKEE_FUNCTION(screens, ackee::params("menu", "options", "confirm")))
+};
+ACKEE_REGISTER(CppLayouts);

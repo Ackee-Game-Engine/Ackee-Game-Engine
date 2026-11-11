@@ -16,7 +16,9 @@
 //!   moving a point moves only what stands along the pieces it shapes; or within a volume, the
 //!   ground's Poisson-disk points inside a box;
 //! - a point survives where its layer's conditions (slope, height, biome, splat) hold, with
-//!   probability its density;
+//!   probability its density, and where the gameplay tags of the areas it falls in match the
+//!   layer's `tags` (Phase 54a: the scatter's tagged [`TagArea`]s, which
+//!   [`areas_from_scene`] reads from a scene's tagged trigger volumes);
 //! - layers are pruned in order: a later layer's point too near an earlier one's is dropped,
 //!   and so is any point too near a placed object (the scatter's `obstacles`, which
 //!   [`obstacles_from_scene`] reads from a scene's colliders, and any the caller adds);
@@ -29,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ackee_gameplay::tags::{TagQuery, TagSet};
 use serde::{Deserialize, Serialize};
 
 use crate::field::Field;
@@ -126,6 +129,47 @@ pub struct ObstacleDesc {
     pub radius: f32,
 }
 
+/// The ground an area covers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum AreaShape {
+    /// A circle of this radius, metres.
+    Circle(f32),
+    /// A box with these half extents along its own X and Z, turned `yaw` radians around +Y
+    /// (as an entity's rotation turns it: its X axis lies along `(cos yaw, −sin yaw)`).
+    Box {
+        half_extents: [f32; 2],
+        #[serde(default)]
+        yaw: f32,
+    },
+}
+
+/// A tagged area of the ground (Phase 54a), in metres from the terrain's −X −Z corner: a
+/// layer with `tags` keeps only the points whose areas' tags match them. A village marked
+/// `Area.Village` keeps a forest out (`tags: "!Area.Village"`); a marsh marked `Ground.Wet`
+/// takes the reeds (`tags: "Ground.Wet"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagArea {
+    pub at: [f32; 2],
+    pub shape: AreaShape,
+    pub tags: TagSet,
+}
+
+impl TagArea {
+    /// Whether a point is inside the area (its edge included).
+    pub fn contains(&self, x: f32, z: f32) -> bool {
+        let (dx, dz) = (x - self.at[0], z - self.at[1]);
+        match self.shape {
+            AreaShape::Circle(radius) => dx * dx + dz * dz <= radius * radius,
+            AreaShape::Box { half_extents, yaw } => {
+                let (c, s) = (crate::math::cos(yaw), crate::math::sin(yaw));
+                let (lx, lz) = (dx * c - dz * s, dx * s + dz * c);
+                lx.abs() <= half_extents[0] && lz.abs() <= half_extents[1]
+            }
+        }
+    }
+}
+
 /// What a layer places.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Place {
@@ -174,6 +218,16 @@ pub struct ScatterLayer {
     /// foliage layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impostor: Option<ackee_scene::render_extras::ImpostorDesc>,
+    /// Only where the tags of the areas a point falls in match (Phase 54a), written as a tag
+    /// query's text: `"Biome.Forest, !Area.Village"`. Ground in no area has no tags, so a
+    /// layer that asks for a tag grows only in areas that have it, and one that only excludes
+    /// grows everywhere else. Empty (the default), every point.
+    #[serde(
+        default,
+        with = "ackee_gameplay::tags::query_text",
+        skip_serializing_if = "TagQuery::is_empty"
+    )]
+    pub tags: TagQuery,
 }
 
 fn is_surface(sampler: &Sampler) -> bool {
@@ -196,6 +250,9 @@ pub struct Scatter {
     /// Placed objects every layer keeps clear of (by the object's radius plus half its own).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub obstacles: Vec<ObstacleDesc>,
+    /// Tagged areas layers include or exclude by their `tags` (Phase 54a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<TagArea>,
     /// The splines the layers' samplers follow, by file name, read with [`Scatter::resolve`].
     #[serde(skip)]
     pub splines: BTreeMap<String, Spline>,
@@ -346,6 +403,22 @@ impl Scatter {
         out
     }
 
+    /// The tags of every area a point is in (none outside them all).
+    pub fn area_tags(&self, x: f32, z: f32) -> TagSet {
+        let mut tags = TagSet::new();
+        for area in self.areas.iter().filter(|a| a.contains(x, z)) {
+            for tag in area.tags.iter() {
+                tags.add(tag);
+            }
+        }
+        tags
+    }
+
+    /// Whether a layer's tag filter lets a point in.
+    fn tags_allow(&self, layer: &ScatterLayer, x: f32, z: f32) -> bool {
+        layer.tags.is_empty() || layer.tags.matches(&self.area_tags(x, z))
+    }
+
     pub fn to_ron(&self) -> String {
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .expect("a scatter serializes")
@@ -423,7 +496,10 @@ impl Scatter {
                     draw.next(),
                     draw.next(),
                 );
-                if keep >= layer.density || !layer.allows(ground, x, z) {
+                if keep >= layer.density
+                    || !layer.allows(ground, x, z)
+                    || !self.tags_allow(layer, x, z)
+                {
                     continue;
                 }
                 let crowded = placed.iter().any(|p| {
@@ -521,34 +597,10 @@ pub fn obstacles_from_scene(
     terrain: &str,
     depth: f32,
 ) -> Vec<ObstacleDesc> {
-    use ackee_scene::format::{EntityDesc, ShapeDesc};
-    fn walk(
-        entity: &EntityDesc,
-        parent: &ackee_scene::Transform,
-        out: &mut Vec<(ackee_scene::Transform, EntityDesc)>,
-    ) {
-        let transform = parent.mul_transform(&entity.transform.to_transform());
-        out.push((transform, entity.clone()));
-        for child in &entity.children {
-            walk(child, &transform, out);
-        }
-    }
-    let mut all = Vec::new();
-    for entity in entities {
-        walk(entity, &ackee_scene::Transform::default(), &mut all);
-    }
-    let Some((placed, desc)) = all.iter().find_map(|(t, e)| {
-        e.terrain
-            .as_ref()
-            .filter(|d| d.asset == terrain)
-            .map(|d| (*t, d.clone()))
-    }) else {
+    use ackee_scene::format::ShapeDesc;
+    let Some((all, desc, corner)) = on_terrain(entities, terrain, depth) else {
         return Vec::new();
     };
-    let corner = (
-        placed.translation.x - desc.world_size * 0.5,
-        placed.translation.z - depth * 0.5,
-    );
     let mut out = Vec::new();
     for (transform, entity) in &all {
         let Some(collider) = &entity.collider else {
@@ -620,6 +672,118 @@ pub fn obstacles_from_scene(
                 radius: short * std::f32::consts::SQRT_2,
             });
         }
+    }
+    out
+}
+
+/// Every entity of a scene with its world transform, the terrain section that places
+/// `terrain` and the terrain's −X −Z corner in the world; `None` without that terrain.
+#[allow(clippy::type_complexity)]
+fn on_terrain(
+    entities: &[ackee_scene::format::EntityDesc],
+    terrain: &str,
+    depth: f32,
+) -> Option<(
+    Vec<(ackee_scene::Transform, ackee_scene::format::EntityDesc)>,
+    ackee_scene::format::TerrainDesc,
+    (f32, f32),
+)> {
+    use ackee_scene::format::EntityDesc;
+    fn walk(
+        entity: &EntityDesc,
+        parent: &ackee_scene::Transform,
+        out: &mut Vec<(ackee_scene::Transform, EntityDesc)>,
+    ) {
+        let transform = parent.mul_transform(&entity.transform.to_transform());
+        out.push((transform, entity.clone()));
+        for child in &entity.children {
+            walk(child, &transform, out);
+        }
+    }
+    let mut all = Vec::new();
+    for entity in entities {
+        walk(entity, &ackee_scene::Transform::default(), &mut all);
+    }
+    let (placed, desc) = all.iter().find_map(|(t, e)| {
+        e.terrain
+            .as_ref()
+            .filter(|d| d.asset == terrain)
+            .map(|d| (*t, d.clone()))
+    })?;
+    let corner = (
+        placed.translation.x - desc.world_size * 0.5,
+        placed.translation.z - depth * 0.5,
+    );
+    Some((all, desc, corner))
+}
+
+/// The tagged areas of a scene a terrain's scatter layers filter by (Phase 54a): every entity
+/// with gameplay tags and a trigger (sensor) collider, its footprint as a circle (balls,
+/// capsules, cylinders, cones) or a turned box, in metres from the terrain's −X −Z corner.
+/// `terrain` names the terrain's manifest as the scene does; `depth` is its size along Z.
+/// Areas wholly off the terrain are left out. Solid colliders are obstacles instead
+/// ([`obstacles_from_scene`]).
+pub fn areas_from_scene(
+    entities: &[ackee_scene::format::EntityDesc],
+    terrain: &str,
+    depth: f32,
+) -> Vec<TagArea> {
+    use ackee_scene::format::ShapeDesc;
+    let Some((all, desc, corner)) = on_terrain(entities, terrain, depth) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (transform, entity) in &all {
+        let (Some(collider), Some(names)) = (&entity.collider, &entity.tags) else {
+            continue;
+        };
+        let tags = TagSet::of(names.iter().cloned());
+        if !collider.sensor || tags.is_empty() {
+            continue;
+        }
+        let at = [
+            transform.translation.x - corner.0,
+            transform.translation.z - corner.1,
+        ];
+        let shape = match &collider.shape {
+            ShapeDesc::Cuboid { half_extents } => (half_extents[0], half_extents[2], 0.0),
+            ShapeDesc::RoundCuboid {
+                half_extents,
+                border_radius,
+            } => (
+                half_extents[0] + border_radius,
+                half_extents[2] + border_radius,
+                0.0,
+            ),
+            ShapeDesc::Ball { radius }
+            | ShapeDesc::Capsule { radius, .. }
+            | ShapeDesc::Cylinder { radius, .. }
+            | ShapeDesc::Cone { radius, .. } => (0.0, 0.0, radius.abs()),
+            _ => continue,
+        };
+        let (shape, reach) = match shape {
+            (_, _, radius) if radius > 0.0 => (AreaShape::Circle(radius), radius),
+            (half_x, half_z, _) => {
+                let axis = transform.rotation * ackee_core::math::Vec3::X;
+                let yaw = libm::atan2f(-axis.z, axis.x);
+                let (half_x, half_z) = (half_x.abs(), half_z.abs());
+                (
+                    AreaShape::Box {
+                        half_extents: [half_x, half_z],
+                        yaw,
+                    },
+                    (half_x * half_x + half_z * half_z).sqrt(),
+                )
+            }
+        };
+        if at[0] + reach < 0.0
+            || at[1] + reach < 0.0
+            || at[0] - reach > desc.world_size
+            || at[1] - reach > depth
+        {
+            continue;
+        }
+        out.push(TagArea { at, shape, tags });
     }
     out
 }
@@ -891,6 +1055,99 @@ mod tests {
         assert!(!covered([100.0, 79.0 - 1.0]), "past its end");
         assert!(!covered([102.0, 100.0]), "beside it");
         assert!(found.iter().all(|o| o.radius < 1.0), "{found:?}");
+    }
+
+    /// Phase 54a: a layer keeps or drops its points by the tags of the areas they fall in.
+    #[test]
+    fn a_layer_includes_or_excludes_by_the_tags_of_its_areas() {
+        let text = r#"(seed: 9, cell: 32.0,
+            layers: [
+                (name: "trees", place: Tree(0), radius: 4.0, tags: "!Area.Village"),
+                (name: "reeds", place: Prefab("prefabs/reed.prefab.ron"), radius: 1.5, tags: "Ground.Wet, !Area.Village"),
+            ],
+            areas: [
+                (at: (48.0, 48.0), shape: Circle(20.0), tags: ["Area.Village"]),
+                (at: (130.0, 40.0), shape: Box(half_extents: (20.0, 10.0)), tags: ["Ground.Wet.Marsh"]),
+                (at: (52.0, 52.0), shape: Box(half_extents: (4.0, 4.0), yaw: 0.5), tags: ["Ground.Wet"]),
+            ],
+        )"#;
+        let scatter = Scatter::parse(text).unwrap();
+        let area = [0.0, 0.0, 192.0, 96.0];
+        let points = scatter.points_in(area, &Flat, &[], true);
+        assert_eq!(points, scatter.points_in(area, &Flat, &[], true));
+        let in_village = |p: &Point| (p.x - 48.0).powi(2) + (p.z - 48.0).powi(2) <= 400.0;
+        let trees: Vec<&Point> = points.iter().filter(|p| p.layer == 0).collect();
+        let reeds: Vec<&Point> = points.iter().filter(|p| p.layer == 1).collect();
+        assert!(trees.len() > 100, "{}", trees.len());
+        assert!(trees.iter().all(|p| !in_village(p)));
+        // The reeds grow in the marsh (its tag is under `Ground.Wet`) and nowhere else: not in
+        // the small wet patch, which is inside the village.
+        assert!(reeds.len() > 20, "{}", reeds.len());
+        assert!(
+            reeds
+                .iter()
+                .all(|p| (p.x - 130.0).abs() <= 20.0 && (p.z - 40.0).abs() <= 10.0),
+            "{reeds:?}"
+        );
+        assert_eq!(
+            scatter.area_tags(52.0, 52.0),
+            TagSet::of(["Area.Village", "Ground.Wet"])
+        );
+        assert!(scatter.area_tags(10.0, 90.0).is_empty());
+
+        // Outside the village the trees are exactly where a scatter without areas puts them:
+        // a dropped point never makes room for another of its own layer.
+        let mut plain = scatter.clone();
+        plain.areas.clear();
+        plain.layers.truncate(1);
+        let unfiltered = plain.points_in(area, &Flat, &[], true);
+        assert_eq!(
+            trees.into_iter().copied().collect::<Vec<_>>(),
+            unfiltered
+                .into_iter()
+                .filter(|p| !in_village(p))
+                .collect::<Vec<_>>()
+        );
+
+        // The filters and areas are written and read back.
+        let again = Scatter::parse(&scatter.to_ron()).unwrap();
+        assert_eq!(again, scatter);
+        assert!(scatter.to_ron().contains("Ground.Wet, !Area.Village"));
+        assert!(Scatter::parse(&text.replace("!Area.Village\"", "!Area..Village\"")).is_err());
+    }
+
+    /// Phase 54a: a scene's tagged trigger volumes are the areas; solid or untagged colliders
+    /// are not.
+    #[test]
+    fn a_scenes_tagged_triggers_become_areas_on_its_terrain() {
+        let scene = ackee_scene::format::SceneFile::parse(
+            r#"(entities: [
+                (name: Some("Land"), transform: (translation: (100.0, 0.0, 100.0)), terrain: Some((asset: "terrain/land.terrain.ron", world_size: 200.0, height_scale: 50.0))),
+                (name: Some("Village"), tags: Some(["Area.Village"]), transform: (translation: (40.0, 0.0, 60.0)), collider: Some((shape: Ball(radius: 15.0), sensor: true))),
+                (name: Some("Road"), tags: Some(["Area.Road"]), transform: (translation: (100.0, 0.0, 100.0), rotation: (0.0, 90.0, 0.0)), collider: Some((shape: Cuboid(half_extents: (40.0, 1.0, 2.0)), sensor: true))),
+                (name: Some("Hut"), tags: Some(["Area.Village"]), transform: (translation: (40.0, 0.0, 60.0)), collider: Some((shape: Cuboid(half_extents: (2.0, 2.0, 2.0))))),
+                (name: Some("Trigger"), transform: (translation: (40.0, 0.0, 60.0)), collider: Some((shape: Ball(radius: 5.0), sensor: true))),
+                (name: Some("Far"), tags: Some(["Area.Far"]), transform: (translation: (900.0, 0.0, 0.0)), collider: Some((shape: Ball(radius: 5.0), sensor: true))),
+            ])"#,
+            std::path::Path::new("level.ron"),
+        )
+        .unwrap();
+        let areas = areas_from_scene(&scene.entities, "terrain/land.terrain.ron", 200.0);
+        assert_eq!(areas.len(), 2, "{areas:?}");
+        assert_eq!(areas[0].at, [40.0, 60.0]);
+        assert_eq!(areas[0].shape, AreaShape::Circle(15.0));
+        assert_eq!(areas[0].tags, TagSet::of(["Area.Village"]));
+        // The road, turned a quarter round, runs along Z through the terrain's middle.
+        let road = &areas[1];
+        for k in -38..=38 {
+            assert!(road.contains(100.0, 100.0 + k as f32), "{k}");
+        }
+        assert!(!road.contains(100.0, 145.0));
+        assert!(!road.contains(110.0, 100.0));
+        assert!(road.contains(101.5, 100.0));
+        // The solid hut is an obstacle, not an area.
+        let obstacles = obstacles_from_scene(&scene.entities, "terrain/land.terrain.ron", 200.0);
+        assert_eq!(obstacles.len(), 1);
     }
 
     #[test]

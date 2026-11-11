@@ -81,6 +81,12 @@ pub const HANDLED_NATIVES: &[&str] = &[
     "anim.constraint",
     "anim.spring",
     "anim.output",
+    // Phase 80c and 80f.
+    "anim.motion_match_database",
+    "anim.aim_offset",
+    "anim.distance_match",
+    "anim.orientation_warp",
+    "anim.slope_warp",
 ];
 
 /// The rate a motion-matching database samples its clips at, frames per second.
@@ -204,6 +210,43 @@ pub struct AnimationGraph {
     /// [`MONTAGE_RESULTS_KEPT`], so a character playing one-shots all game keeps a bounded
     /// record.
     montage_results: BTreeMap<u32, ackee_anim::MontageResult>,
+    /// The clips' float curves on the last tick (Phase 80a).
+    curves: BTreeMap<String, f32>,
+    /// What the character file names for Phase 80: databases, choosers, correctives, layers.
+    animator: Arc<crate::animators::AnimatorAssets>,
+    /// The layers linked now (Phase 80f).
+    layers: ackee_anim::LinkedLayers,
+    /// The model's morph target names, which corrective shapes name theirs from.
+    morph_names: Vec<String>,
+    /// Each chooser table's choice as of the last tick: the database and its tags.
+    chosen: BTreeMap<String, (String, Vec<String>)>,
+    /// The targets root motion is warped onto (ABI 1.51), the first warping and the rest
+    /// waiting, in the order they were first set.
+    warps: Vec<WarpTarget>,
+    /// Whether this entity's ticks are written down for gameplay's questions, whatever the
+    /// debugger does (ABI 1.51's `animation_match_state`).
+    record_own: bool,
+}
+
+/// A target root motion is warped onto (Phase 80f, ABI 1.51's `animation_warp_target`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WarpTarget {
+    pub name: String,
+    /// Where the entity is to arrive, in its transform's space.
+    pub position: ackee_core::math::Vec3,
+    /// The seconds left until it does.
+    pub seconds: f32,
+}
+
+/// What a graph's first motion-matching node chose on a tick, as gameplay asks after it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MatchChoice {
+    pub clip: String,
+    pub time: f32,
+    /// The cheapest candidate's cost on a tick it searched, 0 on one it did not.
+    pub cost: f32,
+    pub searched: bool,
+    pub switched: bool,
 }
 
 /// How many ended montages a graph remembers. Ids only grow, so the oldest go first; asked
@@ -264,7 +307,192 @@ impl AnimationGraph {
             events: Vec::new(),
             reported: false,
             montage_results: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            animator: Arc::default(),
+            layers: ackee_anim::LinkedLayers::default(),
+            morph_names: Vec::new(),
+            chosen: BTreeMap::new(),
+            warps: Vec::new(),
+            record_own: false,
         }
+    }
+
+    /// Gives the graph what the character file names for Phase 80 (databases and choosers
+    /// for its Motion Match Database nodes, corrective shapes, linked layers) and the model's
+    /// morph target names, which the corrective shapes are found by.
+    pub fn set_animator_assets(
+        &mut self,
+        assets: Arc<crate::animators::AnimatorAssets>,
+        morph_names: Vec<String>,
+    ) {
+        self.animator = assets;
+        self.morph_names = morph_names;
+    }
+
+    /// The clips' float curves as of the last tick, by name (Phase 80a).
+    pub fn curves(&self) -> &BTreeMap<String, f32> {
+        &self.curves
+    }
+
+    /// One float curve's value as of the last tick; `None` when no clip playing carries it.
+    pub fn curve(&self, name: &str) -> Option<f32> {
+        self.curves.get(name).copied()
+    }
+
+    /// Links one of the character file's layers (Phase 80f): its clips play instead of the
+    /// ones they substitute from the next tick, over any linked before. False for a layer the
+    /// file has not got.
+    pub fn link_layer(&mut self, name: &str) -> bool {
+        let Some(clips) = self.animator.layers.get(name).cloned() else {
+            return false;
+        };
+        self.layers.link(name, clips);
+        true
+    }
+
+    /// Links a layer of substitutions given here rather than in the file.
+    pub fn link_layer_clips(&mut self, name: &str, clips: BTreeMap<String, String>) {
+        self.layers.link(name, clips);
+    }
+
+    /// Unlinks a layer; whether it was linked.
+    pub fn unlink_layer(&mut self, name: &str) -> bool {
+        self.layers.unlink(name)
+    }
+
+    /// The layers linked, oldest first.
+    pub fn linked_layers(&self) -> Vec<&str> {
+        self.layers.names()
+    }
+
+    /// Whether each of this graph's ticks is written down (Phase 80e), from the next one, as the
+    /// animation debugger writes every graph's down while it records: what [`Self::debug`] and
+    /// [`Self::match_choice`] read.
+    pub fn set_record_debug(&mut self, record: bool) {
+        self.record_own = record;
+        self.state.record_debug = record;
+    }
+
+    /// Whether this graph's ticks are written down for itself ([`Self::set_record_debug`]).
+    pub fn records_debug(&self) -> bool {
+        self.record_own
+    }
+
+    /// What the first motion-matching node chose on the last tick, if that tick was written
+    /// down ([`Self::set_record_debug`]) and the graph has one.
+    pub fn match_choice(&self) -> Option<MatchChoice> {
+        if !self.state.record_debug {
+            return None;
+        }
+        let choice = self.state.debug().matches.first()?;
+        Some(MatchChoice {
+            clip: choice.clip.clone(),
+            time: choice.time,
+            cost: choice.candidates.first().map_or(0.0, |c| c.cost),
+            searched: choice.searched,
+            switched: choice.switched,
+        })
+    }
+
+    /// Whether the notify state `state` is open: walking the last tick's events in order, its
+    /// last `<state>:begin` or `<state>:tick` came after its last `<state>:end`.
+    pub fn notify_active(&self, state: &str) -> bool {
+        let mut open = false;
+        for event in &self.events {
+            let Some(phase) = event
+                .name
+                .strip_prefix(state)
+                .and_then(|rest| rest.strip_prefix(':'))
+            else {
+                continue;
+            };
+            match phase {
+                "begin" | "tick" => open = true,
+                "end" => open = false,
+                _ => {}
+            }
+        }
+        open
+    }
+
+    /// Warps root motion onto `position` (the transform's space) over the next `seconds`
+    /// (ABI 1.51, Phase 80f): each fixed tick the clips' travel is turned and scaled by
+    /// [`ackee_anim::extras::warp_step`] so the steps left add up to the way left. Setting a
+    /// name already set moves its target and restarts its time; names warp one after another.
+    /// False, changing nothing, while root motion is off, for an empty name, a position that is
+    /// not finite and `seconds` not above zero.
+    pub fn set_warp_target(
+        &mut self,
+        name: &str,
+        position: ackee_core::math::Vec3,
+        seconds: f32,
+    ) -> bool {
+        if !self.root_motion
+            || name.is_empty()
+            || !position.is_finite()
+            || !seconds.is_finite()
+            || seconds <= 0.0
+        {
+            return false;
+        }
+        match self.warps.iter_mut().find(|w| w.name == name) {
+            Some(warp) => {
+                warp.position = position;
+                warp.seconds = seconds;
+            }
+            None => self.warps.push(WarpTarget {
+                name: name.to_owned(),
+                position,
+                seconds,
+            }),
+        }
+        true
+    }
+
+    /// Stops the warp `name`. Whether it was set.
+    pub fn clear_warp(&mut self, name: &str) -> bool {
+        let before = self.warps.len();
+        self.warps.retain(|w| w.name != name);
+        self.warps.len() != before
+    }
+
+    /// The warps set, the first warping now.
+    pub fn warps(&self) -> &[WarpTarget] {
+        &self.warps
+    }
+
+    /// What the last tick looked like to the animation debugger.
+    pub fn debug(&self) -> &ackee_anim::AnimDebug {
+        self.state.debug()
+    }
+
+    /// Each chooser's choice, from the parameters as they stand.
+    fn choose(&mut self) {
+        if self.animator.choosers.is_empty() {
+            return;
+        }
+        use ackee_anim::motion_assets::ChooserValue;
+        let program = self.program.clone();
+        let instance = &self.instance;
+        let lookup = |name: &str| {
+            Some(match instance.variable(&program, name)? {
+                Value::Bool(v) => ChooserValue::Bool(*v),
+                Value::F32(v) => ChooserValue::Number(*v),
+                Value::I32(v) | Value::Enum(v) => ChooserValue::Number(*v as f32),
+                Value::String(v) | Value::Asset(v) => ChooserValue::Text(v.to_string()),
+                _ => return None,
+            })
+        };
+        let mut chosen = BTreeMap::new();
+        for (path, table) in &self.animator.choosers {
+            if let Some(choice) = table.choose(lookup) {
+                chosen.insert(
+                    path.clone(),
+                    (choice.database.to_owned(), choice.tags.to_vec()),
+                );
+            }
+        }
+        self.chosen = chosen;
     }
 
     /// Plays a montage into a slot of the graph (Phase 42d), from `section` if it names one,
@@ -275,6 +503,8 @@ impl AnimationGraph {
         montage: ackee_anim::Montage,
         section: Option<&str>,
     ) -> u32 {
+        let mut montage = montage;
+        montage.clip = self.layers.resolve(&montage.clip).to_owned();
         let id = self.state.play_montage(slot, montage, section);
         self.collect_montage_ends();
         id
@@ -410,6 +640,7 @@ impl AnimationGraph {
     fn tick(&mut self, step: f32, world: ackee_core::math::Mat4) -> Result<(), RuntimeError> {
         self.arena.clear();
         self.machine_nodes.clear();
+        self.choose();
         let program = self.program.clone();
         let mut host = ArenaHost {
             arena: &mut self.arena,
@@ -418,6 +649,9 @@ impl AnimationGraph {
             databases: &mut self.databases,
             match_joints: self.match_joints,
             velocity: self.velocity,
+            layers: &self.layers,
+            animator: &self.animator,
+            chosen: &self.chosen,
         };
         let result = vm::evaluate(&program, &mut self.instance, &mut host, step);
         if let Err(error) = result {
@@ -430,6 +664,20 @@ impl AnimationGraph {
         self.pose = pose;
         self.root = output.root_motion;
         self.events = output.events;
+        self.curves = output.curves;
+        if !self.animator.correctives.is_empty() {
+            let weights = ackee_anim::extras::corrective_weights(
+                &self.animator.correctives,
+                &self.clips.skeleton,
+                &self.pose.joints,
+                &self.morph_names,
+            );
+            for (index, weight) in weights {
+                if let Some(slot) = self.pose.morphs.get_mut(index) {
+                    *slot = weight;
+                }
+            }
+        }
         self.collect_montage_ends();
         self.ragdoll_weight = self.arena.ragdoll_weight;
         Ok(())
@@ -489,6 +737,10 @@ struct ArenaHost<'a> {
     match_joints: Option<MatchJoints>,
     /// The entity's velocity on the ground, in its own space.
     velocity: [f32; 2],
+    /// The layers linked, whose clips the graph's clip names resolve to (Phase 80f).
+    layers: &'a ackee_anim::LinkedLayers,
+    animator: &'a crate::animators::AnimatorAssets,
+    chosen: &'a BTreeMap<String, (String, Vec<String>)>,
 }
 
 /// The joints motion matching describes a frame by: the root-motion joint (or the hips), the
@@ -587,6 +839,61 @@ impl ArenaHost<'_> {
     }
 }
 
+impl ArenaHost<'_> {
+    /// A clip name as the linked layers have it.
+    fn clip_name(&self, name: Arc<str>) -> Arc<str> {
+        if self.layers.is_empty() {
+            return name;
+        }
+        match self.layers.resolve(&name) {
+            resolved if resolved == &*name => name,
+            resolved => Arc::from(resolved),
+        }
+    }
+
+    /// The database a Motion Match Database node names (a `*.mmdb.ron`, or a `*.chooser.ron`
+    /// whose choice is taken), with the chosen tags' clips only, built the first time.
+    fn named_database(&mut self, native: &str, path: &str) -> Result<Arc<MotionDatabase>, String> {
+        let (database, tags) = match self.chosen.get(path) {
+            Some((database, tags)) => (database.as_str(), tags.clone()),
+            None if path.ends_with(ackee_anim::motion_assets::CHOOSER_SUFFIX) => {
+                return Err(format!(
+                    "`{native}`: the chooser `{path}` picks nothing, or the character does not \
+                     list it in `motion_databases`"
+                ));
+            }
+            None => (path, Vec::new()),
+        };
+        let asset = self.animator.databases.get(database).ok_or_else(|| {
+            format!("`{native}`: the character does not list `{database}` in `motion_databases`")
+        })?;
+        let key = format!("mmdb:{database}|{}", tags.join(","));
+        if let Some(found) = self.databases.get(&key) {
+            return Ok(found.clone());
+        }
+        let allowed = asset.allowed(&tags);
+        let clips: Vec<DatabaseClip> = asset
+            .clip_list()
+            .into_iter()
+            .zip(allowed)
+            .filter(|(_, ok)| *ok)
+            .map(|(clip, _)| clip)
+            .collect();
+        let joints = self.match_joints.ok_or_else(|| {
+            format!("`{native}` needs a skeleton whose hips and feet can be told apart")
+        })?;
+        let built = Arc::new(MotionDatabase::build(
+            self.clips,
+            joints,
+            &clips,
+            asset.rate,
+            asset.weights.into(),
+        ));
+        self.databases.insert(key, built.clone());
+        Ok(built)
+    }
+}
+
 fn wrong(native: &str, what: &str) -> String {
     format!("`{native}` was given {what}")
 }
@@ -636,7 +943,7 @@ impl Host for ArenaHost<'_> {
         let handle = match name {
             "anim.clip" => self.arena.push(PoseExpr::Clip {
                 node,
-                clip: text(name, args, 1)?,
+                clip: self.clip_name(text(name, args, 1)?),
                 speed: number(name, args, 2)?,
                 looping: flag(name, args, 3)?,
                 start: number(name, args, 4)?,
@@ -646,6 +953,7 @@ impl Host for ArenaHost<'_> {
                 let clips: Vec<Arc<str>> = items(name, args, 1)?
                     .iter()
                     .filter_map(|v| v.as_str().map(Arc::from))
+                    .map(|clip| self.clip_name(clip))
                     .collect();
                 let positions: Vec<f32> = items(name, args, 2)?
                     .iter()
@@ -667,6 +975,7 @@ impl Host for ArenaHost<'_> {
                 let clips: Vec<Arc<str>> = items(name, args, 1)?
                     .iter()
                     .filter_map(|v| v.as_str().map(Arc::from))
+                    .map(|clip| self.clip_name(clip))
                     .collect();
                 let positions: Vec<[f32; 2]> = items(name, args, 2)?
                     .iter()
@@ -708,6 +1017,65 @@ impl Host for ArenaHost<'_> {
                     blend: number(name, args, 8)?,
                 })
             }
+            "anim.motion_match_database" => {
+                let path = text(name, args, 1)?;
+                let database = self.named_database(name, &path)?;
+                let from_controller = flag(name, args, 4)?;
+                self.arena.push(PoseExpr::MotionMatch {
+                    node,
+                    database,
+                    velocity: if from_controller {
+                        self.velocity
+                    } else {
+                        vec2(name, args, 2)?
+                    },
+                    facing: vec2(name, args, 3)?,
+                    interval: number(name, args, 5)?,
+                    bias: number(name, args, 6)?,
+                    blend: number(name, args, 7)?,
+                })
+            }
+            "anim.aim_offset" => {
+                let clips: Vec<Arc<str>> = items(name, args, 1)?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(Arc::from))
+                    .map(|clip| self.clip_name(clip))
+                    .collect();
+                let positions: Vec<[f32; 2]> = items(name, args, 2)?
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Vec2(point) => Some(*point),
+                        _ => None,
+                    })
+                    .collect();
+                self.arena.push(PoseExpr::AimOffset {
+                    node,
+                    base: handle(name, args, 3)?,
+                    clips,
+                    positions,
+                    point: vec2(name, args, 4)?,
+                    reference: self.clip_name(text(name, args, 5)?),
+                    weight: number(name, args, 6)?,
+                })
+            }
+            "anim.distance_match" => self.arena.push(PoseExpr::DistanceMatch {
+                node,
+                clip: self.clip_name(text(name, args, 1)?),
+                distance: number(name, args, 2)?,
+                start: flag(name, args, 3)?,
+            }),
+            "anim.orientation_warp" => self.arena.push(PoseExpr::OrientationWarp {
+                node,
+                source: handle(name, args, 1)?,
+                angle: number(name, args, 2)?,
+                weight: number(name, args, 3)?,
+            }),
+            "anim.slope_warp" => self.arena.push(PoseExpr::SlopeWarp {
+                node,
+                source: handle(name, args, 1)?,
+                normal: vec3(name, args, 2)?,
+                weight: number(name, args, 3)?,
+            }),
             "anim.blend" => self.arena.push(PoseExpr::Blend {
                 a: handle(name, args, 1)?,
                 b: handle(name, args, 2)?,
@@ -907,6 +1275,30 @@ pub fn build_clip_set(
     libraries: &[(Arc<Skeleton>, Arc<Vec<AnimationClip>>)],
     profile: Option<&RetargetProfile>,
 ) -> ClipSet {
+    build_clip_set_with(
+        skeleton,
+        clips,
+        morphs,
+        asset,
+        libraries,
+        profile,
+        &crate::animators::AnimatorAssets::default(),
+    )
+}
+
+/// [`build_clip_set`] with what the character names for Phase 80: libraries with other
+/// skeletons retargeted by its chain map where it has one (any skeleton, quadrupeds
+/// included), the mirrored clips its motion-matching databases ask for, and its notify states
+/// and float curves.
+pub fn build_clip_set_with(
+    skeleton: Arc<Skeleton>,
+    clips: Arc<Vec<AnimationClip>>,
+    morphs: usize,
+    asset: &CharacterAsset,
+    libraries: &[(Arc<Skeleton>, Arc<Vec<AnimationClip>>)],
+    profile: Option<&RetargetProfile>,
+    animator: &crate::animators::AnimatorAssets,
+) -> ClipSet {
     let target_profile = match profile {
         Some(profile) => profile.clone(),
         None => RetargetProfile::detect(&skeleton),
@@ -916,6 +1308,22 @@ pub fn build_clip_set(
         if same_skeleton(&skeleton, source_skeleton) {
             all.extend(source_clips.iter().cloned());
             continue;
+        }
+        if let Some(map) = &animator.chain_map {
+            match ackee_anim::ChainRetargeter::new(source_skeleton, &skeleton, map) {
+                Ok(retargeter) => {
+                    all.extend(
+                        source_clips
+                            .iter()
+                            .map(|clip| retargeter.retarget_clip(clip, RETARGET_RATE)),
+                    );
+                    continue;
+                }
+                Err(error) => ackee_core::log::warn!(
+                    %error,
+                    "the chain map does not fit a clip library; it is retargeted by humanoid roles",
+                ),
+            }
         }
         let source_profile = RetargetProfile::detect(source_skeleton);
         for clip in source_clips.iter() {
@@ -933,7 +1341,10 @@ pub fn build_clip_set(
             }
         }
     }
+    let mirrored = crate::animators::mirrored_clips(&skeleton, &all, animator);
+    all.extend(mirrored);
     let mut set = ClipSet::new(skeleton.clone(), Arc::new(all), morphs);
+    crate::animators::author_clip_set(&mut set, asset);
     for (clip, events) in &asset.events {
         set.set_events(
             clip,
@@ -1019,6 +1430,8 @@ pub fn update_animation_graphs(world: &mut World) {
     // Entity order, so the events of two characters reach the queue in the same order however
     // the world stores them.
     entities.sort_unstable_by_key(|entity| entity.to_bits());
+    let recording = crate::animators::recording(world);
+    let mut traces = Vec::new();
 
     let mut results: Vec<TickResult> = Vec::with_capacity(entities.len());
     for &entity in &entities {
@@ -1028,6 +1441,7 @@ pub fn update_animation_graphs(world: &mut World) {
             continue;
         };
         graph.observe(transform.as_ref(), step);
+        graph.state.record_debug = recording || graph.record_own;
         if let Err(error) = graph.tick(step, matrix)
             && !graph.reported
         {
@@ -1056,6 +1470,27 @@ pub fn update_animation_graphs(world: &mut World) {
                 })
                 .collect(),
         });
+        if recording && let Some(graph) = world.get::<AnimationGraph>(entity) {
+            let name = world
+                .get::<ackee_scene::Name>(entity)
+                .map_or_else(String::new, |n| n.0.clone());
+            let parameters = graph
+                .parameters()
+                .into_iter()
+                .map(|(k, v)| (k, format!("{v:?}")))
+                .collect();
+            traces.push(crate::animators::character_trace(
+                entity,
+                &name,
+                &graph.path,
+                graph.debug(),
+                parameters,
+            ));
+        }
+    }
+    if recording && let Some(debugger) = world.resource_mut::<crate::animators::AnimationDebugger>()
+    {
+        debugger.push(traces);
     }
 
     let mut fired: Vec<AnimationEvent> = Vec::new();
@@ -1072,7 +1507,20 @@ pub fn update_animation_graphs(world: &mut World) {
         }
         apply_ragdoll_weight(world, entity, result.ragdoll_weight);
         if result.root_motion {
-            apply_root_motion(world, entity, result.root, step);
+            let warp = world
+                .get::<AnimationGraph>(entity)
+                .and_then(|graph| graph.warps.first().cloned());
+            apply_root_motion(world, entity, result.root, step, warp.as_ref());
+            if warp.is_some()
+                && let Some(graph) = world.get_mut::<AnimationGraph>(entity)
+                && let Some(first) = graph.warps.first_mut()
+            {
+                // Arrived: the tick that used the last of its time is its last.
+                first.seconds -= step;
+                if first.seconds <= step * 0.5 {
+                    graph.warps.remove(0);
+                }
+            }
         }
         fired.extend(result.events);
     }
@@ -1105,12 +1553,33 @@ fn apply_ragdoll_weight(world: &mut World, entity: Entity, weight: Option<f32>) 
 /// and climbs steps; one without is moved by its transform, which is what a cut-scene actor
 /// wants. Either way the turn goes on the transform: `move_character` translates and nothing
 /// else.
-fn apply_root_motion(world: &mut World, entity: Entity, root: RootMotion, step: f32) {
+///
+/// With a warp target (ABI 1.51), the travel is warped onto it first: the travel left is this
+/// tick's continued at its pace for the warp's seconds left (at least this tick's), and
+/// [`ackee_anim::extras::warp_step`] turns and scales the tick's travel by what turns that
+/// onto the way left to the target, in the character's space. On the warp's last tick the
+/// travel left is this tick's, so the step lands on the target.
+fn apply_root_motion(
+    world: &mut World,
+    entity: Entity,
+    root: RootMotion,
+    step: f32,
+    warp: Option<&WarpTarget>,
+) {
     let Some(transform) = world.get::<Transform>(entity) else {
         return;
     };
     let facing = transform.rotation;
-    let travel = facing * root.translation;
+    let local = match warp {
+        Some(warp) if step > 0.0 => {
+            let ticks = (warp.seconds / step).max(1.0);
+            let remaining = root.translation * ticks;
+            let wanted = facing.inverse() * (warp.position - transform.translation);
+            ackee_anim::extras::warp_step(root.translation, remaining, wanted)
+        }
+        _ => root.translation,
+    };
+    let travel = facing * local;
     let turn = root.rotation;
     if let Some(transform) = world.get_mut::<Transform>(entity) {
         transform.rotation = (transform.rotation * turn).normalize();
@@ -1224,6 +1693,61 @@ pub fn current_state(world: &World, entity: Entity, machine: &str) -> Option<Str
         .get::<AnimationGraph>(entity)?
         .machine_state(machine)
         .map(ToOwned::to_owned)
+}
+
+/// A float curve's value as of the entity's graph's last tick (Phase 80a); `None` for an entity
+/// with no graph and a curve no playing clip carries.
+pub fn curve(world: &World, entity: Entity, name: &str) -> Option<f32> {
+    world.get::<AnimationGraph>(entity)?.curve(name)
+}
+
+/// Whether a notify state is open on the entity's graph ([`AnimationGraph::notify_active`]).
+pub fn notify_active(world: &World, entity: Entity, state: &str) -> bool {
+    world
+        .get::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.notify_active(state))
+}
+
+/// Links one of the character file's layers on the entity's graph (Phase 80f).
+pub fn link_layer(world: &mut World, entity: Entity, layer: &str) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.link_layer(layer))
+}
+
+/// Unlinks a layer on the entity's graph.
+pub fn unlink_layer(world: &mut World, entity: Entity, layer: &str) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.unlink_layer(layer))
+}
+
+/// Warps the entity's root motion onto a target ([`AnimationGraph::set_warp_target`]).
+pub fn set_warp_target(
+    world: &mut World,
+    entity: Entity,
+    name: &str,
+    position: ackee_core::math::Vec3,
+    seconds: f32,
+) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.set_warp_target(name, position, seconds))
+}
+
+/// Stops one of the entity's warps.
+pub fn clear_warp(world: &mut World, entity: Entity, name: &str) -> bool {
+    world
+        .get_mut::<AnimationGraph>(entity)
+        .is_some_and(|graph| graph.clear_warp(name))
+}
+
+/// What the entity's graph's first motion-matching node chose on its last tick. The first ask
+/// starts writing the entity's ticks down, so it answers from the next one.
+pub fn match_choice(world: &mut World, entity: Entity) -> Option<MatchChoice> {
+    let graph = world.get_mut::<AnimationGraph>(entity)?;
+    graph.record_own = true;
+    graph.match_choice()
 }
 
 /// A compiled graph from the cache, compiling it on the first ask.

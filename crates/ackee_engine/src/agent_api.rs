@@ -4,7 +4,8 @@
 
 use ackee_ecs::{Entity, World};
 use ackee_script_host::ffi::{
-    ACKEE_SENSE_DAMAGE, ACKEE_SENSE_HEARING, ACKEE_SENSE_NONE, ACKEE_SENSE_SIGHT,
+    ACKEE_SENSE_DAMAGE, ACKEE_SENSE_HEARING, ACKEE_SENSE_NONE, ACKEE_SENSE_SIGHT, ACKEE_SENSE_TEAM,
+    ACKEE_SENSE_TOUCH,
 };
 use ackee_script_host::{AgentApi, ScriptHost};
 
@@ -96,6 +97,9 @@ impl AgentApi for EngineAgents {
             Some(Sense::Hearing) => ACKEE_SENSE_HEARING,
             Some(Sense::Sight) => ACKEE_SENSE_SIGHT,
             Some(Sense::Damage) => ACKEE_SENSE_DAMAGE,
+            // Phase 87f's senses, numbered from ABI 1.51.
+            Some(Sense::Team) => ACKEE_SENSE_TEAM,
+            Some(Sense::Touch) => ACKEE_SENSE_TOUCH,
         }
     }
 

@@ -869,7 +869,7 @@ fn full_tier(adapter: &wgpu::Adapter) -> bool {
     let limits = adapter.limits();
     // `ACKEE_BAKE_SOFTWARE=1` lets a software adapter bake, for machines (and CI containers)
     // with no GPU, where it is slow but checks the shader.
-    let software_allowed = std::env::var_os("ACKEE_BAKE_SOFTWARE").is_some_and(|v| v == "1");
+    let software_allowed = ackee_core::cvar::flag("tools.gpu_software");
     (info.device_type != wgpu::DeviceType::Cpu || software_allowed)
         && info.backend != wgpu::Backend::Gl
         && downlevel

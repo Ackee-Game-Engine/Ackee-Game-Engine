@@ -163,6 +163,34 @@ impl Bvh {
         closest
     }
 
+    /// The closest triangle a ray hits before `max_distance` that `accept` takes (given the
+    /// triangle's index into [`Self::triangles`] and the distance): a cut-out texel's
+    /// triangle is passed over and the ray goes on behind it.
+    pub fn intersect_where(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        mut accept: impl FnMut(usize, f32) -> bool,
+    ) -> Option<Hit> {
+        let mut closest: Option<Hit> = None;
+        self.traverse(origin, direction, max_distance, |start, count, limit| {
+            for i in start..start + count {
+                if let Some(t) = self.triangles[i].intersect(origin, direction, *limit)
+                    && accept(i, t)
+                {
+                    *limit = t;
+                    closest = Some(Hit {
+                        distance: t,
+                        triangle: i,
+                    });
+                }
+            }
+            false
+        });
+        closest
+    }
+
     /// Whether any triangle blocks the ray before `max_distance`.
     pub fn occluded(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> bool {
         let mut blocked = false;

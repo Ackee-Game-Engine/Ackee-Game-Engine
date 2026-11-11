@@ -1,0 +1,19 @@
+[package]
+name = "ackee_audio_shim"
+description = "A C shim over audio middleware (FMOD Studio, Wwise), built as ackee_audio_shim.dll with whichever SDK is named and loaded by ackee_audio_middleware at run time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+# The DLL the engine loads, and a Rust library so its own tests can call the exports.
+crate-type = ["cdylib", "rlib"]
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

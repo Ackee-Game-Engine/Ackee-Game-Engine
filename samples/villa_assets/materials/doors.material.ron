@@ -1,0 +1,12 @@
+// Walnut: the doors.
+// Written by hand for the villa (Phase 71); the maps are made by tools/blender_art/villa/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/wood_albedo.png"),
+    metallic: 0.0,
+    roughness: 1.0,
+    normal_map: Some("textures/wood_normal.png"),
+    metallic_roughness_map: Some("textures/wood_orm.png"),
+    occlusion_map: Some("textures/wood_orm.png"),
+    weather: false,
+)

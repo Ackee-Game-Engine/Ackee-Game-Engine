@@ -1,0 +1,3 @@
+# The renders write every frame here; render.py makes them again, so only the packed sheets in
+# samples/blaster_assets/textures are committed.
+export/

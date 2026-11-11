@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::assets::{AssetEntry, AssetKind, classify, list_directory};
 use crate::editor::Editor;
-use crate::history::{self, Edit};
+use crate::history;
 
 /// Files larger than this aren't read looking for references (no RON asset is this big).
 const MAX_TEXT_FILE: u64 = 16 * 1024 * 1024;
@@ -137,11 +137,25 @@ fn copy_recursively(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Copies an asset (or a folder) beside itself under a free name, and returns the copy.
+/// Copies an asset (or a folder) beside itself under a free name, and returns the copy. The
+/// copy is a new asset: an id the original had written down is not copied (Phase 73a), so the
+/// copy has an id of its own, derived from where it is.
 pub fn duplicate(path: &Path) -> Result<PathBuf, String> {
     let copy = free_name(path);
     copy_recursively(path, &copy).map_err(|e| format!("cannot copy `{}`: {e}", path.display()))?;
+    forget_ids(&copy)?;
     Ok(copy)
+}
+
+fn forget_ids(path: &Path) -> Result<(), String> {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+            forget_ids(&entry.map_err(|e| e.to_string())?.path())?;
+        }
+        Ok(())
+    } else {
+        ackee_engine::assetdb::ops::forget_id(path)
+    }
 }
 
 /// Makes a folder called "New Folder" (or "New Folder (2)", ...) in `dir`.
@@ -261,49 +275,32 @@ impl Editor {
         }
     }
 
-    /// Renames an asset and everything that refers to it: files on disk, and the open scene
-    /// in memory (as one undo step, so its unsaved edits stay and saving writes the new
-    /// name).
+    /// Renames an asset and everything that refers to it -- files on disk, a glTF's relative
+    /// paths, and the open scene in memory, so its unsaved edits stay and saving writes the
+    /// new name -- as **one undo step**, leaving a redirect at the old name and the asset's id
+    /// written down (Phase 73a; see [`Editor::move_asset`]).
     pub fn rename_asset(&mut self, path: &Path, name: &str) -> Result<Renamed, String> {
-        let root = self.asset_root().to_path_buf();
-        let old = asset_reference(&root, path);
-        let skip: Vec<PathBuf> = self
-            .scene_path()
-            .map(Path::to_path_buf)
-            .into_iter()
-            .collect();
-        let renamed = rename(&root, path, name, &skip)?;
-        if let (Some(old), Some(new)) = (old, asset_reference(&root, &renamed.path))
-            && self.is_editing()
-        {
-            self.update_references(&old, &new)?;
+        if !valid_name(name) {
+            return Err(format!("`{name}` can't name a file"));
         }
-        Ok(renamed)
-    }
-
-    /// Rewrites the open scene's references from `old` to `new`, one undo step.
-    fn update_references(&mut self, old: &str, new: &str) -> Result<(), String> {
-        let mut edits = Vec::new();
-        for index in 0..self.document().entities.len() {
-            let before = self.document().entities[index].clone();
-            let text = ron::to_string(&before).map_err(|e| e.to_string())?;
-            let rewritten = rewrite_references(&text, old, new);
-            if rewritten == text {
-                continue;
-            }
-            let after = ron::from_str(&rewritten).map_err(|e| e.to_string())?;
-            edits.push(Edit::Entity {
-                path: vec![index],
-                before,
-                after,
+        let target = path.with_file_name(name.trim());
+        if target == path {
+            return Ok(Renamed {
+                path: target,
+                updated: Vec::new(),
             });
         }
-        if edits.is_empty() {
-            return Ok(());
+        if target.exists() {
+            return Err(format!("`{}` already exists", target.display()));
         }
-        self.perform_batch(edits, "Update References", None)?;
-        self.history.seal();
-        Ok(())
+        if asset_reference(self.asset_root(), path).is_none() {
+            return Err("only assets inside the asset directory can be renamed here".into());
+        }
+        let moved = self.move_asset(path, &target)?;
+        Ok(Renamed {
+            path: moved.path,
+            updated: moved.updated,
+        })
     }
 
     /// How many entities of the open scene refer to an asset (an [`asset_reference`]).

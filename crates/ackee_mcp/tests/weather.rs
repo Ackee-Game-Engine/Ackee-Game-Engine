@@ -100,6 +100,38 @@ fn a_volume_makes_its_part_of_the_map_cold_and_snowy_and_is_one_undo_step() {
     assert_eq!(cell(map, 1, 3)["temperature"], 12.0);
 }
 
+/// Phase 54a: a volume only the undead feel leaves the map (a place, untagged) alone, is
+/// listed with its filter, and a malformed tag is refused.
+#[test]
+fn a_volume_for_tagged_entities_leaves_the_map_alone() {
+    let (_dir, _session, mut harness) = weathered("weather_volume_affects");
+    let result = harness.call(
+        "weather.volume",
+        json!({
+            "name": "Grave chill",
+            "at": [150.0, 0.0, 0.0],
+            "size": [50.0, 100.0, 300.0],
+            "falloff": 0.0,
+            "temperature": -20.0,
+            "affects": "Faction.Undead",
+        }),
+    );
+    assert!(ok(&result)["id"].is_i64(), "{result}");
+    let result = harness.call(
+        "weather.map",
+        json!({ "center": [0.0, 0.0], "extent": 400.0, "cells": 4 }),
+    );
+    let map = ok(&result);
+    assert_eq!(cell(map, 1, 3)["temperature"], 12.0, "a place has no tags");
+    assert_eq!(map["volumes"][0]["affects"], "Faction.Undead");
+
+    let result = harness.call(
+        "weather.volume",
+        json!({ "name": "Bad", "affects": "Faction..Undead" }),
+    );
+    assert!(result.to_string().contains("is not a tag"), "{result}");
+}
+
 #[test]
 fn a_storm_is_listed_and_rains_at_its_heart_at_full_strength() {
     let (_dir, _session, mut harness) = weathered("weather_storm");
@@ -146,4 +178,93 @@ fn a_storm_is_listed_and_rains_at_its_heart_at_full_strength() {
     for part in ["\"grow\":10.0", "\"hold\":30.0", "\"decay\":20.0"] {
         assert!(entity.contains(part), "{part} in {entity}");
     }
+}
+
+/// Phase 53h: a storm cell is one undo step, as a volume is, and the map forgets it with it.
+#[test]
+fn a_storm_is_one_undo_step() {
+    let (_dir, _session, mut harness) = weathered("weather_storm_undo");
+    ok(&harness.call(
+        "weather.storm",
+        json!({ "name": "Squall", "at": [0.0, 0.0], "radius": 300.0, "precipitation": 1.0 }),
+    ));
+    let sample = |harness: &mut ackee_mcp::testing::Harness| {
+        let result = harness.call(
+            "weather.map",
+            json!({ "center": [0.0, 0.0], "extent": 10.0, "cells": 1 }),
+        );
+        let map = ok(&result).clone();
+        (
+            map["storms"].as_array().unwrap().len(),
+            cell(&map, 0, 0)["precipitation"].as_f64().unwrap(),
+        )
+    };
+    let (storms, rain) = sample(&mut harness);
+    assert_eq!(storms, 1);
+    assert!(rain > 0.9, "it rains under the storm: {rain}");
+    ok(&harness.call("scene.undo", json!({})));
+    assert_eq!(sample(&mut harness), (0, 0.0), "undone, the sky is clear");
+    ok(&harness.call("scene.redo", json!({})));
+    assert_eq!(sample(&mut harness).0, 1, "and redone, it is back");
+}
+
+/// Phase 53h: a sphere volume holds its weather inside its radius and fades to the weather
+/// outside over its falloff: half way out of the falloff it is half way between.
+#[test]
+fn a_sphere_volume_fades_over_its_falloff() {
+    let (_dir, _session, mut harness) = weathered("weather_sphere");
+    ok(&harness.call(
+        "weather.volume",
+        json!({
+            "name": "Hollow",
+            "shape": "sphere",
+            "radius": 100.0,
+            "falloff": 100.0,
+            "temperature": -8.0,
+        }),
+    ));
+    let temperature = |harness: &mut ackee_mcp::testing::Harness, x: f64| {
+        let result = harness.call(
+            "weather.map",
+            json!({ "center": [x, 0.0], "extent": 1.0, "cells": 1 }),
+        );
+        cell(ok(&result), 0, 0)["temperature"].as_f64().unwrap()
+    };
+    assert_eq!(temperature(&mut harness, 0.0), -8.0, "inside");
+    assert_eq!(temperature(&mut harness, 400.0), 12.0, "beyond the falloff");
+    let half = temperature(&mut harness, 150.0);
+    assert!(
+        half > -8.0 && half < 12.0,
+        "half way out of the falloff the weather is between: {half}"
+    );
+}
+
+/// Phase 53h: the map samples at the height it is asked for, so a box volume's top is where its
+/// weather ends.
+#[test]
+fn the_map_samples_at_its_height_and_a_box_ends_at_its_top() {
+    let (_dir, _session, mut harness) = weathered("weather_height");
+    ok(&harness.call(
+        "weather.volume",
+        json!({
+            "name": "Fogbank",
+            "shape": "box",
+            "size": [500.0, 30.0, 500.0],
+            "falloff": 0.0,
+            "fog_density": 0.05,
+            "temperature": 4.0,
+        }),
+    ));
+    let at = |harness: &mut ackee_mcp::testing::Harness, height: f64| {
+        let result = harness.call(
+            "weather.map",
+            json!({ "center": [0.0, 0.0], "extent": 10.0, "cells": 1, "height": height }),
+        );
+        cell(ok(&result), 0, 0)["temperature"].as_f64().unwrap()
+    };
+    assert_eq!(at(&mut harness, 10.0), 4.0, "inside the bank");
+    assert_eq!(at(&mut harness, 200.0), 12.0, "above it");
+    // A malformed point is refused with a reason rather than read as the origin.
+    let message = failed(&harness.call("weather.map", json!({ "center": [1.0] })));
+    assert!(message.contains("center"), "{message}");
 }

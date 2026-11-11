@@ -1,0 +1,61 @@
+// Ackee Blaster's HUD (Phase 82): the score, the lives, the title and the game over screen. Both
+// languages draw it (`Hud` in blaster_rust and blaster_cpp), and it draws exactly what the
+// hand-written HUD it replaced drew (`ackee_engine`'s `tests/ui_layouts.rs`).
+(
+    styles: {
+        "score": (size: Some(36.0)),
+        "title": (size: Some(80.0), color: Some((1.0, 0.85, 0.3, 1.0)), align: Some(Center)),
+        "hint": (size: Some(26.0), color: Some((0.8, 0.85, 1.0, 1.0)), align: Some(Center)),
+        "shade": (fill: Some((0.0, 0.0, 0.0, 0.55))),
+        "over": (size: Some(96.0), color: Some((1.0, 0.35, 0.3, 1.0)), align: Some(Center)),
+        "final": (size: Some(30.0), align: Some(Center)),
+    },
+    preview: {
+        "score": Number(1250.0),
+        "lives": Number(3.0),
+        "title": Bool(true),
+        "title_alpha": Number(1.0),
+        "game_over": Bool(false),
+    },
+    root: (
+        kind: Overlay,
+        slot: (anchor: (0.0, 0.0, 1.0, 1.0)),
+        children: [
+            (id: "score", kind: Text(text: "SCORE {score:05}"), style: "score", slot: (pos: (28.0, 20.0))),
+            (
+                id: "lives",
+                kind: Grid(columns: 10, cell: (44.0, 36.0), reverse: true),
+                repeat: "lives",
+                slot: (anchor: (1.0, 0.0, 1.0, 0.0), pivot: (1.0, 0.0), pos: (-28.0, 22.0), size: (0.0, 36.0)),
+                children: [(kind: Image(path: "textures/ship_icon.png"), slot: (size: (36.0, 36.0)))],
+            ),
+            (
+                id: "title",
+                kind: Overlay,
+                visible: "title",
+                opacity: "title_alpha",
+                slot: (anchor: (0.0, 0.0, 1.0, 1.0)),
+                children: [
+                    (kind: Text(text: "ACKEE BLASTER"), style: "title", slot: (anchor: (0.5, 0.0, 0.5, 0.0), pos: (0.0, 250.0))),
+                    (
+                        kind: Text(text: "Arrows or WASD to fly, Space to fire"),
+                        style: "hint",
+                        slot: (anchor: (0.5, 0.0, 0.5, 0.0), pos: (0.0, 350.0)),
+                    ),
+                ],
+            ),
+            (
+                id: "game_over",
+                kind: Rect,
+                style: "shade",
+                visible: "game_over",
+                slot: (anchor: (0.0, 0.0, 1.0, 1.0)),
+                children: [
+                    (kind: Text(text: "GAME OVER"), style: "over", slot: (anchor: (0.5, 0.0, 0.5, 0.0), pos: (0.0, 250.0))),
+                    (kind: Text(text: "Final score {score}"), style: "final", slot: (anchor: (0.5, 0.0, 0.5, 0.0), pos: (0.0, 380.0))),
+                    (kind: Text(text: "Press R to play again"), style: "hint", slot: (anchor: (0.5, 0.0, 0.5, 0.0), pos: (0.0, 430.0))),
+                ],
+            ),
+        ],
+    ),
+)

@@ -59,20 +59,30 @@ pub fn island() -> TerrainAsset {
         tile.set_trees(palms(tx, tz));
     }
 
-    terrain.manifest.grass = vec![GrassLayer {
-        foliage: "foliage/grass.foliage.ron".into(),
-        layer: Some("grass".into()),
-    }];
+    terrain.manifest.grass = vec![
+        GrassLayer {
+            foliage: "foliage/grass.foliage.ron".into(),
+            layer: Some("grass".into()),
+        },
+        GrassLayer {
+            foliage: "foliage/bush.foliage.ron".into(),
+            layer: Some("grass".into()),
+        },
+    ];
     terrain.manifest.trees = vec!["foliage/palm.foliage.ron".into()];
     terrain.update_hashes();
     terrain
 }
 
+/// A splat layer wearing the procedural maps `tools/blender_art/island/textures.py` paints for
+/// it: an albedo with the blend height in its alpha, a normal map and an
+/// occlusion-roughness-metallic map.
 fn layer(name: &str, albedo: [f32; 3], size: f32) -> TerrainLayer {
     let mut layer = TerrainLayer::new(name).with_albedo(albedo);
-    layer.albedo_texture = Some(format!("textures/{name}.png"));
+    layer.albedo_texture = Some(format!("textures/ground_{name}.png"));
+    layer.normal_texture = Some(format!("textures/ground_{name}_normal.png"));
+    layer.orm_texture = Some(format!("textures/ground_{name}_orm.png"));
     layer.size = size;
-    layer.roughness = if name == "rock" { 0.85 } else { 1.0 };
     layer
 }
 

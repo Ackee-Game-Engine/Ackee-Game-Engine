@@ -12,12 +12,22 @@ publish = false
 ackee_2d.workspace = true
 ackee_vfs.workspace = true
 ackee_core.workspace = true
+ackee_curve.workspace = true
 ackee_destruction.workspace = true
 ackee_ecs.workspace = true
 ackee_gameplay.workspace = true
 ackee_reflect.workspace = true
 ron.workspace = true
 serde.workspace = true
+# Localisation that ships (Phase 70f): numbers, dates, currencies and ordinal rules by locale
+# from ICU4X (Unicode-3.0), pinned to its 2.3 line, and XLIFF read with quick-xml (MIT).
+fixed_decimal = "=0.7.2"
+icu_datetime = { version = "~2.3.0", default-features = false, features = ["compiled_data"] }
+icu_decimal = { version = "~2.3.0", default-features = false, features = ["compiled_data"] }
+icu_experimental = { version = "~0.6.0", default-features = false, features = ["compiled_data"] }
+icu_locale_core = "~2.3.0"
+icu_plurals = { version = "~2.3.0", default-features = false, features = ["compiled_data"] }
+quick-xml = "0.41"
 
 [lints]
 workspace = true

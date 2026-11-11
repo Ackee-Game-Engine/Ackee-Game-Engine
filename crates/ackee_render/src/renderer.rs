@@ -15,8 +15,12 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::caps::{RenderCaps, Tier};
+pub use capture_passes::{CapturePassSet, CapturePasses};
 
+mod capture_passes;
+mod deferred;
 mod frame_debugger;
+mod graphs;
 mod memory;
 mod texture_residency;
 use crate::clustered::gpu::{ClusterData, ClusterShaders, FrameResources, frame_layout};
@@ -58,7 +62,8 @@ use crate::voxel::{
     VoxelSnapshot, VoxelView,
 };
 pub use ackee_scene::format::MaterialTemplate;
-pub use frame_debugger::{PassBuffer, PassImage, PassView};
+pub use frame_debugger::{PassBuffer, PassImage, PassTexels, PassView};
+pub use graphs::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, GraphShader};
 pub use memory::{
     ALLOCATION_KINDS, AllocatorReport, GpuMemoryReport, KindUsage, allocation_kind,
     file_allocations,
@@ -591,6 +596,14 @@ pub struct MaterialDesc {
     /// its normal and the blue is its region mask, so three maps and three masks cost one
     /// binding.
     pub wrinkle_texture: Option<MaterialTexture>,
+    /// A material graph's surface instead of the template's (Phase 74): the graph registered
+    /// with [`Renderer::register_material_graph`] and its parameter block. The texture fields
+    /// above are then the graph's texture parameters, slot for slot, and the template, the
+    /// alpha cutoff and the flags still say how it blends, casts and weathers. What lighting
+    /// reads from the uniform -- the occlusion strength, the emissive factor and strength, the
+    /// index of refraction -- multiplies the graph's values as it does a template's maps, so a
+    /// graph that wants its own sets them to one.
+    pub graph: Option<GraphMaterial>,
 }
 
 impl Default for MaterialDesc {
@@ -637,6 +650,7 @@ impl Default for MaterialDesc {
             region_texture: None,
             micro_texture: None,
             wrinkle_texture: None,
+            graph: None,
         }
     }
 }
@@ -1454,7 +1468,8 @@ struct MaterialUniform {
     /// rgb: emissive
     emissive: [f32; 4],
     /// x: 1 with a normal map; y: a bit per map (in [`MaterialDesc::maps`] order) that uses
-    /// the second UV set
+    /// the second UV set; z: the material's slot in the pool, which only the deferred
+    /// pipeline reads (its G-buffer's material slot and the frame's material table, ADR 0069)
     maps: [u32; 4],
     /// x: alpha cutoff, y: 1 for a first-person view model ([`MaterialDesc::view_model`])
     alpha: [f32; 4],
@@ -1550,6 +1565,9 @@ struct PipelineKey {
     /// no targets is never this, which is what keeps every pipeline it has ever used exactly
     /// the pipeline it used before there was a vertex morph path at all.
     morphing: bool,
+    /// The material graph whose pipelines draw it (Phase 74, [`GraphId`]), or zero for a
+    /// template material.
+    graph: u16,
 }
 
 impl PipelineKey {
@@ -1571,6 +1589,7 @@ impl PipelineKey {
                     skinned,
                     double_sided,
                     morphing: false,
+                    graph: 0,
                 },
             )
         })
@@ -1591,16 +1610,18 @@ impl PipelineKey {
             skinned: self.skinned,
             double_sided: true,
             morphing: false,
+            graph: self.graph,
         })
     }
 
     /// Opaque draws are sorted by this.
-    fn order(self) -> (u8, bool, bool, bool) {
+    fn order(self) -> (u8, bool, bool, bool, u16) {
         (
             self.template as u8,
             self.skinned,
             self.morphing,
             self.double_sided,
+            self.graph,
         )
     }
 
@@ -1610,6 +1631,7 @@ impl PipelineKey {
     fn takes_meshlets(self) -> bool {
         !self.skinned
             && !self.morphing
+            && self.graph == 0
             && matches!(
                 self.template,
                 MaterialTemplate::Lit | MaterialTemplate::Unlit | MaterialTemplate::Masked
@@ -1669,7 +1691,9 @@ impl Draw {
     /// has an appearance override, whose dither the shadow views need a fragment stage for.
     /// The GPU-driven path emits its vertices and picks its casters without a material to ask.
     fn needs_vertex_path(&self) -> bool {
-        self.sway
+        // A graph material's pipelines are the vertex path's (renderer/graphs.rs).
+        self.key.graph != 0
+            || self.sway
             || !self.cast_shadows
             || self.view_model
             || self.appearance != crate::appearance::ObjectAppearance::default()
@@ -1679,6 +1703,10 @@ impl Draw {
     /// material's cutoff, and an override's dither), 2 an opaque material under an override's
     /// opacity (the dither alone).
     fn shadow_mode(&self) -> u8 {
+        // A masked graph casts through its own pipeline, which runs its mask.
+        if self.key.graph != 0 && self.key.template == MaterialTemplate::Masked {
+            return graphs::GRAPH_SHADOW_MODE;
+        }
         match (
             self.key.template == MaterialTemplate::Masked,
             self.appearance.dithered(),
@@ -1836,12 +1864,16 @@ pub(crate) struct FrameSettings {
     foliage_sway: crate::foliage::FoliageSways,
     /// The material parameters' values; their slots stay with their names.
     parameters: crate::parameters::MaterialParameterValues,
+    /// The game's time a material graph's Time node reads ([`Renderer::set_material_time`]).
+    material_time: f32,
     precipitation: Option<PrecipitationFrame>,
     clouds: Option<crate::clouds::CloudsFrame>,
     /// The grade, shared with the renderer's own until the schedule sets another.
     grading: std::sync::Arc<crate::grading::ColorGrading>,
     /// The surface-state image, likewise shared.
     surface: Option<std::sync::Arc<crate::surface_state::SurfaceStateImage>>,
+    /// The wind round the camera (Phase 53d), likewise.
+    wind_volume: Option<std::sync::Arc<crate::wind_volume::WindVolumeImage>>,
     /// Whether a material or texture changed since the last frame took the flag, so the ray
     /// scene's material table is rebuilt from this frame's pools.
     material_table_stale: bool,
@@ -1862,6 +1894,9 @@ pub(crate) struct FrameSettings {
     /// The profiler's frame when the world was read, which is the frame the GPU's timings
     /// are filed under.
     profiler_frame: Option<u64>,
+    /// The frame's number for the low latency mode's markers
+    /// ([`crate::low_latency::LowLatency::begin_frame`]); 0 where no frame was begun.
+    latency_frame: u64,
     /// The render scales asked for ([`Renderer::set_render_scale`], and the quality mode's).
     render_scale: RenderScale,
     /// DLSS switched on over the device's capability, and the model it runs.
@@ -1891,6 +1926,11 @@ pub(crate) struct FrameSettings {
     opacity_micromaps: bool,
     /// Whether the forward pass tests against the pre-pass's depth ([`Renderer::set_depth_reuse`]).
     depth_reuse: bool,
+    /// Where the frame's pipeline comes from (ADR 0069): the graphics setting and the project,
+    /// with the active camera's filled in as the frame is taken.
+    pipeline: crate::deferred::PipelineChoice,
+    /// A G-buffer debug view, shown in a deferred frame (72e).
+    gbuffer_view: crate::deferred::GBufferView,
     /// The scalability settings ([`Renderer::set_scalability`]): read by extraction (the level
     /// of detail bias) and by the draw (foliage, the light list, the fog shafts).
     scalability: crate::scalability::Scalability,
@@ -1991,6 +2031,8 @@ pub(crate) struct FrameContent {
     virtual_room_culled: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)>,
     skinned: Vec<SkinnedEntry>,
     sprites: Vec<(Mat4, Sprite)>,
+    /// 2D skeletons' mesh slots (Phase 58d), drawn among the sprites.
+    sprite_meshes: Vec<(Mat4, crate::two_d::SpriteMesh)>,
     /// The 2D lights sprites are lit by, when the scene has them (Phase 58c).
     lighting_2d: Option<crate::two_d::Lighting2d>,
     /// The emitters with anything alive, copied: an empty one draws nothing and counts nothing.
@@ -3315,6 +3357,9 @@ struct HeldFrame {
     generated: Option<wgpu::BindGroup>,
     real: wgpu::BindGroup,
     profiler_frame: Option<u64>,
+    /// The window's low latency mode and the frame's number, for the presents' markers.
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
+    latency_frame: u64,
     /// Where the GPU keeps time ([`crate::present_timing`]).
     clock: Option<std::sync::Arc<crate::present_timing::ReadyClock>>,
     pacing: HeldPacing,
@@ -3742,7 +3787,17 @@ fn present_held_image(
     };
     {
         ackee_core::profile_scope!("present");
+        use crate::low_latency::LatencyMarker;
+        let (start, end) = match generated {
+            false => (LatencyMarker::PresentStart, LatencyMarker::PresentEnd),
+            true => (
+                LatencyMarker::GeneratedPresentStart,
+                LatencyMarker::GeneratedPresentEnd,
+            ),
+        };
+        held.low_latency.mark(start, held.latency_frame);
         held.queue.present(texture);
+        held.low_latency.mark(end, held.latency_frame);
     }
     let at = ackee_core::profile::now();
     shown.presents.push((at, generated, key));
@@ -3832,7 +3887,8 @@ impl RenderFrame {
                 }
             }
             if reconfigure && let Target::Surface { surface, config } = &self.target {
-                surface.configure(&self.device, config);
+                self.low_latency
+                    .reconfigure(|| surface.configure(&self.device, config));
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -3944,6 +4000,8 @@ impl RenderFrame {
                 generated: present_generated.then_some(generated),
                 real,
                 profiler_frame: self.profiler_frame,
+                low_latency: std::sync::Arc::clone(&self.low_latency),
+                latency_frame: self.latency_frame,
                 clock,
                 pacing,
             };
@@ -4036,6 +4094,9 @@ pub(crate) struct RenderAssets {
     /// reads ([`Renderer::set_frame_rate_limit`], [`Renderer::set_display_refresh_rate`]).
     frame_rate_limit: f32,
     display_refresh_rate: f32,
+    /// The window's low latency mode, shared with the frame half
+    /// ([`Renderer::low_latency`]).
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
     /// Whether an environment was set, and whether a probe volume was, as the assets half
     /// knows at once; the frame's own state follows by message.
     environment_present: bool,
@@ -4184,6 +4245,10 @@ pub(crate) struct RenderFrame {
     pass_inspect: Option<crate::graph::PassInspect>,
     frame_passes: Vec<crate::graph::PassInfo>,
     pass_capture: Option<crate::graph::PassCapture>,
+    /// The passes an offline capture reads beside each frame (Phase 81c), and the entity of
+    /// each object the last frame drew, by object index, for its object ids.
+    capture_passes: CapturePassSet,
+    capture_object_entities: Vec<Option<Entity>>,
     renderdoc_requested: bool,
     renderdoc_capturing: bool,
     shader_sources: ShaderSources,
@@ -4208,6 +4273,10 @@ pub(crate) struct RenderFrame {
     frame_camera_physical: Option<crate::exposure::PhysicalCamera>,
     /// The profiler's frame the frame being drawn was read in (see [`FrameSettings`]).
     profiler_frame: Option<u64>,
+    /// The window's low latency mode, and the number of the frame being drawn for its
+    /// markers (see [`FrameSettings`]).
+    low_latency: std::sync::Arc<crate::low_latency::LowLatency>,
+    latency_frame: u64,
 
     scene: ScenePipelines,
     /// The frame bind group layout per tier (Full only where the GPU has it).
@@ -4261,6 +4330,20 @@ pub(crate) struct RenderFrame {
     /// The outline pass, built the first frame that draws outlines and dropped whenever the
     /// shaders are rebuilt, so a renderer that never draws one never compiles it.
     outline_gpu: Option<crate::toon::OutlineGpu>,
+    /// The deferred pipeline (ADR 0069): where this frame's choice comes from, and its GPU
+    /// half, built the first frame that draws deferred and dropped whenever the shaders are
+    /// rebuilt, so a renderer that never draws deferred never compiles it.
+    pipeline_choice: crate::deferred::PipelineChoice,
+    gbuffer_view: crate::deferred::GBufferView,
+    deferred_gpu: Option<deferred::DeferredGpu>,
+    /// The material graphs' shaders and the pipelines not in the scene's maps (Phase 74).
+    material_graphs: graphs::GraphPipelines,
+    /// Whether building it failed on this device (reported once; the frames draw forward).
+    deferred_failed: bool,
+    /// Whether asking for deferred on the Downlevel tier has been reported.
+    deferred_downlevel_reported: bool,
+    /// The reasons a frame that asked for deferred drew forward, each logged once.
+    deferred_reported: Vec<crate::deferred::DeferredFallback>,
     /// The procedural sky's tables, and whether a scene has asked for them.
     atmosphere: crate::atmosphere::AtmosphereGpu,
     /// What the scene says the air is made of. `None` leaves the cube-map sky alone.
@@ -4430,6 +4513,9 @@ pub(crate) struct RenderFrame {
     /// it and what has walked through it. Allocated with the renderer and zero until a scene
     /// feeds it ([`Renderer::set_surface_state`]).
     surface_state: crate::surface_state::SurfaceStateGpu,
+    /// The wind round the camera as a 3D texture (Phase 53d): still air until a scene feeds it
+    /// ([`Renderer::set_wind_volume`]), and never fed on the Downlevel tier.
+    wind_volume: crate::wind_volume::WindVolumeGpu,
     /// The grade the frame last drew with, by identity, so an unchanged one costs no
     /// comparison of its lookup table.
     drawn_grading: std::sync::Arc<crate::grading::ColorGrading>,
@@ -4501,6 +4587,9 @@ pub(crate) struct RenderFrame {
     /// What the compute rasterizer came to this frame.
     virtual_software_frame: SoftwareFrame,
     virtual_buckets: Vec<Handle<Material>>,
+    /// How each of those buckets is drawn into the visibility buffer and the cascades
+    /// (Phase 86a): cut out, two-sided, and by which material graph.
+    virtual_bucket_rasters: Vec<crate::virtual_raster::BucketRaster>,
     /// What the traversal came to this frame, from the preparation to the recording.
     virtual_frame: VirtualFrame,
     /// How virtual geometry picks its cut and how many pages it keeps, from the scene.
@@ -4687,6 +4776,10 @@ impl Renderer {
         // must not wait for the first present to reach the display.
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
+        let surface = std::sync::Arc::new(surface);
+        // The driver's low latency mode, where it was asked for and the window has one
+        // (NVIDIA Reflex, ADR 0126); it takes the swapchain just configured.
+        let low_latency = crate::low_latency::LowLatency::for_window(&adapter, &device, &surface);
 
         let color_format = config.format;
         let health = crate::device_health::DeviceHealth::watch(&device);
@@ -4695,16 +4788,15 @@ impl Renderer {
             device,
             queue,
             health,
-            Target::Surface {
-                surface: std::sync::Arc::new(surface),
-                config,
-            },
+            Target::Surface { surface, config },
             color_format,
             width.max(1),
             height.max(1),
         );
         renderer.frame.sync_mut().vsync_mode = vsync_mode;
         renderer.assets.settings.vsync = vsync_mode;
+        renderer.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
+        renderer.assets.low_latency = low_latency;
         renderer.frame.sync_mut().present_modes = caps.present_modes;
         renderer.assets.backend_outcome = backend_outcome;
         Ok(renderer)
@@ -4884,6 +4976,8 @@ impl Renderer {
         // is easy to miss: every other axis here narrows to a feature the device was given.
         caps.gpu_driven &= RenderCaps::gpu_driven_limits(&device.limits());
         caps.mesh_shaders &= caps.gpu_driven;
+        caps.wide_atomics &=
+            caps.gpu_driven && device_features.contains(RenderCaps::WIDE_ATOMIC_FEATURES);
         // DLSS as the adapter allows it, narrowed to what the device was created with: the
         // questions `detect` asked of the adapter, then, on Vulkan, whether the instance and
         // device carry NGX's extensions (`dlss_device`).
@@ -5207,10 +5301,17 @@ impl Renderer {
                     label: Some("ackee virtual software shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+                let wide_module = shaders.virtual_software_wide.as_ref().map(|source| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual software wide shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+                });
                 VirtualSoftware::new(
                     &device,
                     &SoftwareShaders {
                         module: &module,
+                        wide_module: wide_module.as_ref(),
                         visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
                         depth_format: DEPTH_FORMAT,
                     },
@@ -5308,6 +5409,7 @@ impl Renderer {
             let water = crate::water::WaterRenderer::new(
                 &device,
                 &shaders.water,
+                shaders.water_fft.as_deref(),
                 shaders.water_refracts,
                 frame_layout,
                 cache,
@@ -5386,6 +5488,7 @@ impl Renderer {
             cache,
         );
         let surface_state = crate::surface_state::SurfaceStateGpu::new(&device, &queue);
+        let wind_volume = crate::wind_volume::WindVolumeGpu::new(&device, &queue);
         let mut terrain = crate::terrain::TerrainGpu::new(
             &device,
             mesh_storage,
@@ -5496,6 +5599,7 @@ impl Renderer {
             })
         };
         let mut foliage = crate::foliage::FoliageGpu::new(&device, foliage_compute(&caps));
+        foliage.virtual_layers = caps.gpu_driven;
         let build_terrain = || {
             terrain.build_pipelines(
                 &device,
@@ -5668,10 +5772,12 @@ impl Renderer {
             previous_wind_seconds: 0.0,
             foliage_sway: Default::default(),
             parameters: crate::parameters::UNSET_PARAMETERS,
+            material_time: 0.0,
             precipitation: precipitation.frame(),
             clouds: clouds.frame(),
             grading: Default::default(),
             surface: None,
+            wind_volume: None,
             material_table_stale: false,
             capture_jitter: None,
             hair: HairSettings::default(),
@@ -5683,6 +5789,7 @@ impl Renderer {
             frame_real_delta: 1.0 / 60.0,
             physical_camera: None,
             profiler_frame: None,
+            latency_frame: 0,
             post_effects: Default::default(),
             render_scale: RenderScale {
                 scale: 1.0,
@@ -5715,15 +5822,31 @@ impl Renderer {
             mega_geometry: true,
             opacity_micromaps: true,
             depth_reuse: false,
+            pipeline: crate::deferred::PipelineChoice {
+                project: crate::deferred::RenderPipeline::from_env(),
+                ..Default::default()
+            },
+            // `ACKEE_GBUFFER_VIEW=gbuffer_shading_normal` (or any G-buffer view's name) shows
+            // that channel in a deferred frame from the start, for looking at a sample's
+            // G-buffer without an editor.
+            gbuffer_view: std::env::var("ACKEE_GBUFFER_VIEW")
+                .ok()
+                .and_then(|name| crate::deferred::GBufferView::named(&name))
+                .unwrap_or_default(),
             scalability: Default::default(),
             texture_feedback: None,
         };
         let photometric_view = photometric_profiles.view.clone();
         let post_effects_gpu = crate::post_effects::PostEffectsGpu::new(&device, &queue);
+        // No window, no low latency mode: a window's renderer is given its own
+        // (`with_surface_hdr`).
+        let low_latency =
+            crate::low_latency::LowLatency::unavailable(crate::low_latency::Unavailable::NoWindow);
         let mut renderer = Self {
             assets: RenderAssets {
                 frame_rate_limit: 0.0,
                 display_refresh_rate: 0.0,
+                low_latency: std::sync::Arc::clone(&low_latency),
                 caps,
                 detected_caps: caps,
                 backend_outcome: crate::backend::BackendOutcome::told(adapter_backend),
@@ -5819,6 +5942,8 @@ impl Renderer {
                 pass_inspect: None,
                 frame_passes: Vec::new(),
                 pass_capture: None,
+                capture_passes: CapturePassSet::default(),
+                capture_object_entities: Vec::new(),
                 renderdoc_requested: false,
                 renderdoc_capturing: false,
                 shader_sources,
@@ -5830,6 +5955,8 @@ impl Renderer {
                 character_uniforms: CharacterUniforms::default(),
                 frame_camera_physical: None,
                 profiler_frame: None,
+                low_latency,
+                latency_frame: 0,
                 frame_layout_full,
                 frame_layout_downlevel,
                 shadow_sampler,
@@ -5885,6 +6012,13 @@ impl Renderer {
                 toon: None,
                 outline: None,
                 outline_gpu: None,
+                pipeline_choice: Default::default(),
+                gbuffer_view: Default::default(),
+                deferred_gpu: None,
+                material_graphs: Default::default(),
+                deferred_failed: false,
+                deferred_downlevel_reported: false,
+                deferred_reported: Vec::new(),
                 atmosphere,
                 atmosphere_settings: None,
                 night_sky: Default::default(),
@@ -5930,6 +6064,7 @@ impl Renderer {
                 soft_dot: Handle::from_raw_parts(u32::MAX, 0),
                 terrain,
                 surface_state,
+                wind_volume,
                 drawn_grading: Default::default(),
                 foliage,
                 foliage_layers: Default::default(),
@@ -5947,10 +6082,7 @@ impl Renderer {
                 morph_weight_capacity: 1,
                 // Off draws every skinned mesh through the vertex shader, which is what the
                 // Downlevel tier does and what the two paths are compared against.
-                gpu_skinning: !matches!(
-                    std::env::var("ACKEE_GPU_SKINNING").as_deref(),
-                    Ok("off" | "0")
-                ),
+                gpu_skinning: !ackee_core::cvar::forced_off("r.gpu_skinning"),
                 ray_scene,
                 meshlets,
                 virtual_geometry,
@@ -5960,6 +6092,7 @@ impl Renderer {
                 virtual_raster_frame: RasterFrame::default(),
                 virtual_software_frame: SoftwareFrame::default(),
                 virtual_buckets: Vec::new(),
+                virtual_bucket_rasters: Vec::new(),
                 virtual_frame: VirtualFrame::default(),
                 virtual_settings: VirtualSettings::default(),
                 meshlet_frame: MeshletFrame::default(),
@@ -6135,6 +6268,7 @@ fn tier_caps(detected: RenderCaps, tier: Tier) -> Result<RenderCaps, String> {
             bindless_materials: false,
             gpu_driven: false,
             mesh_shaders: false,
+            wide_atomics: false,
             dlss: false,
             ray_reconstruction: false,
             mega_geometry: false,
@@ -6634,6 +6768,7 @@ impl Renderer {
                 clear_color: [0.0, 0.0, 0.0, 1.0],
                 active: true,
                 physical: None,
+                pipeline: None,
             };
             if let Err(error) = self.render_world_with_camera(world, Some((transform, camera))) {
                 result = Err(error);
@@ -7426,11 +7561,14 @@ impl RenderFrame {
         // On this thread alone: the validation error scope below is this thread's (wgpu keeps
         // them per thread), and a pipeline a worker built would fail outside it.
         let _serial = SerialPipelines::begin();
+        let _ = crate::shader::take_builds();
         let shaders =
             BuiltShaders::build(&self.shader_sources, &self.caps).map_err(|e| e.to_string())?;
         // Built again from these sources, against this tier's frame layout, the next frame that
         // draws outlines.
         self.outline_gpu = None;
+        self.deferred_gpu = None;
+        self.deferred_failed = false;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let full = self.caps.tier == Tier::Full;
         // A joint palette is a storage block on the Full tier and a uniform one below it, so a
@@ -7519,10 +7657,18 @@ impl RenderFrame {
                     label: Some("ackee virtual software shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
                 });
+            let wide_module = shaders.virtual_software_wide.as_ref().map(|source| {
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("ackee virtual software wide shader"),
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+                    })
+            });
             software.rebuild_pipelines(
                 &self.device,
                 &SoftwareShaders {
                     module: &module,
+                    wide_module: wide_module.as_ref(),
                     visibility_format: crate::virtual_raster::VISIBILITY_FORMAT,
                     depth_format: DEPTH_FORMAT,
                 },
@@ -7782,7 +7928,18 @@ impl RenderFrame {
                 .rebuild_pipelines(&self.device, &shaders.clusters(), cache);
         }
         if let Some(error) = pollster::block_on(scope.pop()) {
-            return Err(error.to_string());
+            // wgpu's message points into the generated WGSL; naga, run again over what was
+            // built, says which module and line hold the mistake (Phase 92c).
+            let located = crate::shader::take_builds()
+                .into_iter()
+                .find_map(|(name, defines)| {
+                    let defines: Vec<&str> = defines.iter().map(String::as_str).collect();
+                    self.shader_sources.check(&name, &defines, &[]).err()
+                });
+            return Err(match located {
+                Some(located) => format!("{located}\n{error}"),
+                None => error.to_string(),
+            });
         }
         if let Some(screen_space) = screen_space {
             self.screen_space = screen_space;
@@ -7868,6 +8025,8 @@ impl RenderFrame {
             self.foliage_layers.reset();
         }
         self.foliage.set_pipelines(foliage_pipelines);
+        // A layer drawn as virtual geometry is the traversal's where there is one (Phase 86d).
+        self.foliage.virtual_layers = self.caps.gpu_driven;
         self.vat.set_inputs(
             &foliage_inputs(
                 &shaders,
@@ -7951,6 +8110,7 @@ impl RenderFrame {
         self.water = crate::water::WaterRenderer::new(
             &self.device,
             &shaders.water,
+            shaders.water_fft.as_deref(),
             shaders.water_refracts,
             frame_layout,
             cache,
@@ -7960,6 +8120,9 @@ impl RenderFrame {
         self.clouds.set(overhead);
         // The frame group names the cloud shadow map, and the map is a new texture now.
         self.rebuild_frame_bind_group();
+        // The graphs' pipelines went with the scene's, and are built again from the new sources
+        // for the tier (renderer/graphs.rs).
+        self.rebuild_graph_pipelines();
         tracing::info!("shaders reloaded");
         Ok(())
     }
@@ -8243,9 +8406,59 @@ impl Renderer {
                 crate::impostor::ImpostorBake {
                     impostor: handle,
                     parts: parts.to_vec(),
+                    uploaded: false,
                 },
             ));
         handle
+    }
+
+    /// An impostor from an atlas baked elsewhere (Phase 57f: `ackee_bake::impostor`, a tool
+    /// job on the CPU or the GPU) rather than drawn by [`Self::bake_impostor`]: its top level
+    /// is written at once and its mips made with the next frame, as a drawn bake's are.
+    /// `albedo` and `normal_depth` are `atlas_size²` texels of four bytes, laid out as
+    /// [`Self::read_impostor_atlas`] gives them; `(center, radius)` is the sphere it was baked
+    /// in. Atlases of the wrong size are refused.
+    pub fn impostor_from_atlas(
+        &mut self,
+        settings: crate::ImpostorSettings,
+        (center, radius): (Vec3, f32),
+        albedo: &[u8],
+        normal_depth: &[u8],
+    ) -> Result<Handle<crate::GpuImpostor>, RenderError> {
+        let impostor = crate::impostor::ImpostorGpu::create(
+            &self.assets.device,
+            &self.assets.queue,
+            (&self.assets.impostor_layout, &self.assets.impostor_sampler),
+            settings,
+            (center, radius),
+        );
+        let size = impostor.settings().atlas_size() as usize;
+        if albedo.len() != size * size * 4 || normal_depth.len() != size * size * 4 {
+            return Err(RenderError::Readback(format!(
+                "an impostor atlas of {size}² texels is {} bytes, not {} and {}",
+                size * size * 4,
+                albedo.len(),
+                normal_depth.len()
+            )));
+        }
+        crate::impostor::ImpostorGpu::write_atlas(
+            &self.assets.queue,
+            &impostor,
+            albedo,
+            normal_depth,
+        );
+        let handle = self.assets.impostors.insert(impostor);
+        self.assets
+            .pending
+            .changes
+            .push(crate::asset_changes::AssetChange::ImpostorBake(
+                crate::impostor::ImpostorBake {
+                    impostor: handle,
+                    parts: Vec::new(),
+                    uploaded: true,
+                },
+            ));
+        Ok(handle)
     }
 
     pub fn impostor(&self, impostor: Handle<crate::GpuImpostor>) -> Option<&crate::GpuImpostor> {
@@ -9021,6 +9234,110 @@ impl RenderFrame {
         true
     }
 
+    /// The deferred pipeline's GPU half (ADR 0069), built the first frame that asks for it, as
+    /// the outline pass is. False where it cannot be built on this device, which is reported
+    /// once; the frames that ask then draw forward.
+    /// Builds the object id pass (Phase 81c) the first frame a capture asks for ids: the
+    /// pre-pass's shader with `OBJECT_IDS`, and its target at the pre-pass's size.
+    fn ensure_object_ids(&mut self) {
+        let mut defines = shader_defines(&self.caps);
+        defines.push("OBJECT_IDS");
+        match self.shader_sources.build("motion.wgsl", &defines) {
+            Ok(source) => {
+                let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+                self.screen_space.ensure_object_ids(
+                    &self.device,
+                    &source,
+                    &self.material_layout,
+                    &motion_vertex_layouts(),
+                    cache,
+                );
+            }
+            Err(error) => {
+                tracing::error!(%error, "the object id pass does not build");
+            }
+        }
+    }
+
+    fn ensure_deferred(&mut self) -> bool {
+        if self.deferred_gpu.is_some() {
+            return true;
+        }
+        if self.deferred_failed {
+            return false;
+        }
+        self.deferred_failed = true;
+        let Some(frame_layout) = self.frame_layout_full.as_ref() else {
+            return false;
+        };
+        let defines = shader_defines(&self.caps);
+        let build = |name, extra: &[&'static str]| {
+            self.shader_sources
+                .build(name, &with_defines(&defines, extra))
+        };
+        let meshlet = self
+            .caps
+            .gpu_driven
+            .then(|| build("meshlet_draw.wgsl", &["DEFERRED"]))
+            .transpose();
+        let meshlet_mesh = self
+            .caps
+            .mesh_shaders
+            .then(|| build("meshlet_mesh.wgsl", &["DEFERRED"]))
+            .transpose();
+        let shaders = match (
+            build("forward.wgsl", &["DEFERRED"]),
+            build("deferred_surface.wgsl", &[]),
+            build("deferred_lighting.wgsl", &[]),
+            meshlet.and_then(|meshlet| meshlet_mesh.map(|mesh| (meshlet, mesh))),
+            build("deferred_normals.wgsl", &[]),
+        ) {
+            (Ok(gbuffer), Ok(surface), Ok(lighting), Ok((meshlet, meshlet_mesh)), Ok(normals)) => {
+                deferred::DeferredShaders {
+                    gbuffer,
+                    surface,
+                    lighting,
+                    normals,
+                    meshlet,
+                    meshlet_mesh,
+                }
+            }
+            (Err(error), ..)
+            | (_, Err(error), ..)
+            | (_, _, Err(error), ..)
+            | (_, _, _, Err(error), _)
+            | (.., Err(error)) => {
+                tracing::error!(%error, "the deferred pipeline's shaders do not build");
+                return false;
+            }
+        };
+        let _serial = SerialPipelines::begin();
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+        let gpu = deferred::DeferredGpu::new(
+            &self.device,
+            cache,
+            &shaders,
+            &deferred::DeferredLayouts {
+                frame: frame_layout,
+                material: &self.material_layout,
+                object: self.object_layout(),
+                skin: &self.skin_layout,
+                meshlet: self.meshlets.as_ref().map(MeshletRenderer::draw_layout),
+            },
+            defines.contains(&"EARLY_FEEDBACK"),
+        );
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            tracing::error!(%error, "the deferred pipeline cannot be built on this device");
+            return false;
+        }
+        self.deferred_gpu = Some(gpu);
+        self.deferred_failed = false;
+        // And the graphs' G-buffer pipelines, now there is a deferred pipeline to hold them.
+        self.build_graph_gbuffers();
+        true
+    }
+
     /// The outline pass for this frame: its pipeline the first time it is wanted, its uniform,
     /// and its bind group over the pre-pass's depth and normals.
     ///
@@ -9165,8 +9482,34 @@ impl Renderer {
         frame.water.read_ripples(&frame.device, &frame.queue)
     }
 
+    /// The FFT ocean's tiles as the last frame drew them (Phase 52b), one per cascade: its
+    /// displacement (x, y, z, dDx/dz) and slopes (dh/dx, dh/dz, dDx/dx, dDz/dz) row by row. For
+    /// tests and tools; `None` on Downlevel or with no ocean drawn.
+    pub fn water_fft(&mut self) -> Option<Vec<crate::water::FftTile>> {
+        let frame = self.frame.sync_mut();
+        frame.water.read_fft(&frame.device, &frame.queue)
+    }
+
+    /// The FFT ocean's heights over points (relative to the ocean's origin) through the water
+    /// shader's own sampling (Phase 52b): each cascade's in x, y and z and their sum in w. For
+    /// tests; `None` on Downlevel or with no ocean drawn.
+    pub fn water_fft_probe(&mut self, points: &[[f32; 2]]) -> Option<Vec<[f32; 4]>> {
+        let frame = self.frame.sync_mut();
+        frame.water.probe_fft(&frame.device, &frame.queue, points)
+    }
+
     pub fn device(&self) -> &wgpu::Device {
         &self.assets.device
+    }
+
+    /// Tells the renderer its device was lost, as wgpu's device-lost callback does (Phase 85e's
+    /// test of the crash report a removed D3D12 device leaves, where wgpu does not call back
+    /// in time).
+    #[doc(hidden)]
+    pub fn report_device_lost_for_test(&self, message: &str) {
+        self.assets
+            .health
+            .device_lost(wgpu::DeviceLostReason::Unknown, message);
     }
 
     pub fn queue(&self) -> &wgpu::Queue {
@@ -9228,7 +9571,8 @@ impl RenderFrame {
             Target::Surface { surface, config } => {
                 config.width = width;
                 config.height = height;
-                surface.configure(&self.device, config);
+                self.low_latency
+                    .reconfigure(|| surface.configure(&self.device, config));
             }
             Target::Offscreen { texture, view } => {
                 (*texture, *view) = create_offscreen_target(&self.device, width, height);
@@ -9453,7 +9797,8 @@ impl RenderFrame {
         {
             tracing::info!(?mode, from = ?config.present_mode, to = ?present_mode, "V-Sync");
             config.present_mode = present_mode;
-            surface.configure(&self.device, config);
+            self.low_latency
+                .reconfigure(|| surface.configure(&self.device, config));
         }
     }
 }
@@ -9463,6 +9808,20 @@ impl Renderer {
     /// by default.
     pub fn vsync_mode(&self) -> crate::VsyncMode {
         self.assets.settings.vsync
+    }
+
+    /// The window's low latency mode ([`crate::low_latency`]): the GPU driver's, where the
+    /// window has one (NVIDIA Reflex), and the engine's own measure of latency either way. A
+    /// renderer without a window has one that is unavailable and measures nothing.
+    pub fn low_latency(&self) -> &std::sync::Arc<crate::low_latency::LowLatency> {
+        &self.assets.low_latency
+    }
+
+    /// Gives the renderer a low latency mode of the caller's making: a test's fake driver.
+    #[doc(hidden)]
+    pub fn set_low_latency(&mut self, low_latency: std::sync::Arc<crate::low_latency::LowLatency>) {
+        self.frame.sync_mut().low_latency = std::sync::Arc::clone(&low_latency);
+        self.assets.low_latency = low_latency;
     }
 
     /// The present mode the window's surface uses, or `None` for a renderer without one
@@ -9747,14 +10106,16 @@ impl RenderFrame {
                     Ok(Some(Acquired::Surface(texture)))
                 }
                 wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                    surface.configure(&self.device, config);
+                    self.low_latency
+                        .reconfigure(|| surface.configure(&self.device, config));
                     Ok(Some(Acquired::Surface(texture)))
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                     Ok(None)
                 }
                 wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    surface.configure(&self.device, config);
+                    self.low_latency
+                        .reconfigure(|| surface.configure(&self.device, config));
                     Ok(None)
                 }
                 wgpu::CurrentSurfaceTexture::Validation => Err(RenderError::SurfaceValidation),
@@ -9770,6 +10131,17 @@ impl RenderFrame {
     /// Presents an acquired texture whose commands are submitted, and notes it.
     fn present(&mut self, acquired: Acquired, generated: bool) -> Result<(), RenderError> {
         ackee_core::profile_scope!("present");
+        // A real frame's present is the frame's; a generated frame's is marked as one that
+        // belongs to no simulation of its own.
+        use crate::low_latency::LatencyMarker;
+        let (start, end) = match generated {
+            false => (LatencyMarker::PresentStart, LatencyMarker::PresentEnd),
+            true => (
+                LatencyMarker::GeneratedPresentStart,
+                LatencyMarker::GeneratedPresentEnd,
+            ),
+        };
+        self.low_latency.mark(start, self.latency_frame);
         match acquired {
             Acquired::Surface(texture) => self.queue.present(texture),
             Acquired::Recording(texture) => {
@@ -9779,6 +10151,7 @@ impl RenderFrame {
                 }
             }
         }
+        self.low_latency.mark(end, self.latency_frame);
         self.frame_generation.log_mut().record(generated);
         Ok(())
     }
@@ -10129,6 +10502,28 @@ impl Renderer {
     /// Whether a scene has fed any surface state.
     pub fn surface_state(&self) -> bool {
         self.assets.settings.surface.is_some()
+    }
+
+    /// Sets the wind round the camera (Phase 53d): the engine's wind field on a lattice of
+    /// [`WIND_VOLUME_CELLS`](crate::WIND_VOLUME_CELLS) points, which grass and trees, cloth,
+    /// hair, GPU particles and precipitation read where each of them is on the Full tier.
+    /// `None` puts them back on the frame's one wind, which is all the Downlevel tier ever
+    /// reads. Uploaded with the frame, once a version.
+    pub fn set_wind_volume(&mut self, volume: Option<crate::WindVolumeFrame<'_>>) {
+        let same = match (&self.assets.settings.wind_volume, &volume) {
+            (Some(held), Some(new)) => held.version() == new.version,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.assets.settings.wind_volume =
+            volume.and_then(crate::wind_volume::WindVolumeImage::accept);
+    }
+
+    /// Whether a wind volume is set.
+    pub fn has_wind_volume(&self) -> bool {
+        self.assets.settings.wind_volume.is_some()
     }
 }
 
@@ -10665,6 +11060,24 @@ impl Renderer {
         materials: Vec<Handle<Material>>,
         proxy: Option<Handle<GpuMesh>>,
     ) -> Option<Handle<VirtualMesh>> {
+        self.upload_virtual_model(name, header, materials, None, proxy)
+    }
+
+    /// [`Renderer::upload_virtual_mesh`] for a model of several materials (Phase 86a):
+    /// `materials` are the model's, by the material index its clusters carry, and the entity's
+    /// own material stands for index `entity_slot` whatever `materials` holds there -- the
+    /// model's first primitive's, as the vertex path's entity draws that primitive with its own
+    /// material and the model's other primitives with theirs. Up to
+    /// [`crate::MAX_VIRTUAL_MATERIALS`] slots are drawn; a cluster past the last is drawn with
+    /// the last.
+    pub fn upload_virtual_model(
+        &mut self,
+        name: &str,
+        header: &ackee_geometry::GeometryHeader,
+        materials: Vec<Handle<Material>>,
+        entity_slot: Option<u32>,
+        proxy: Option<Handle<GpuMesh>>,
+    ) -> Option<Handle<VirtualMesh>> {
         if !self.gpu_driven() || !self.assets.virtual_streamer {
             return None;
         }
@@ -10679,12 +11092,9 @@ impl Renderer {
                 header: Box::new(header.clone()),
                 placed,
             });
-        Some(self.assets.virtual_meshes.insert(VirtualMesh::new(
-            header.clone(),
-            placed,
-            materials,
-            proxy,
-        )))
+        let mut mesh = VirtualMesh::new(header.clone(), placed, materials, proxy);
+        mesh.set_entity_slot(entity_slot);
+        Some(self.assets.virtual_meshes.insert(mesh))
     }
 
     /// A loaded virtual geometry asset: its clusters, levels and pages, for the inspector and
@@ -10982,6 +11392,70 @@ impl Renderer {
     /// ([`Renderer::set_depth_reuse`]).
     pub fn depth_reuse(&self) -> bool {
         self.assets.settings.depth_reuse
+    }
+
+    /// The `render_pipeline` graphics setting (ADR 0069): the pipeline a player or a script
+    /// chose, over the active camera's and the project's, or `None` to hand the choice back.
+    /// Takes effect at the next frame; deferred on the Downlevel tier draws forward.
+    pub fn set_render_pipeline(&mut self, pipeline: Option<crate::deferred::RenderPipeline>) {
+        self.assets.settings.pipeline.setting = pipeline;
+    }
+
+    /// The `render_pipeline` setting as set ([`Renderer::set_render_pipeline`]).
+    pub fn render_pipeline_setting(&self) -> Option<crate::deferred::RenderPipeline> {
+        self.assets.settings.pipeline.setting
+    }
+
+    /// The project's `[render] pipeline` (`ACKEE_RENDER_PIPELINE` sets it when the renderer is
+    /// made, and a project's own setting replaces that unless the variable is set).
+    pub fn set_project_pipeline(&mut self, pipeline: Option<crate::deferred::RenderPipeline>) {
+        self.assets.settings.pipeline.project =
+            crate::deferred::RenderPipeline::from_env().or(pipeline);
+    }
+
+    /// The project's pipeline as set ([`Renderer::set_project_pipeline`]).
+    pub fn project_pipeline(&self) -> Option<crate::deferred::RenderPipeline> {
+        self.assets.settings.pipeline.project
+    }
+
+    /// The pipeline the last frame drew its opaque scene with (`render_pipeline_active`). With
+    /// a render thread it is a frame late.
+    pub fn render_pipeline_active(&self) -> crate::deferred::RenderPipeline {
+        match self.stats().deferred.drawn {
+            true => crate::deferred::RenderPipeline::Deferred,
+            false => crate::deferred::RenderPipeline::Forward,
+        }
+    }
+
+    /// Whether this renderer can draw deferred at all (`render_pipeline_available_deferred`):
+    /// the Full tier.
+    pub fn deferred_available(&self) -> bool {
+        self.caps().tier == Tier::Full
+    }
+
+    /// Shows a G-buffer channel in place of the lit frame, in a frame drawn deferred (72e).
+    pub fn set_gbuffer_view(&mut self, view: crate::deferred::GBufferView) {
+        self.assets.settings.gbuffer_view = view;
+    }
+
+    pub fn gbuffer_view(&self) -> crate::deferred::GBufferView {
+        self.assets.settings.gbuffer_view
+    }
+
+    /// The materials a deferred frame draws forward, and why: each one the G-buffer cannot
+    /// carry ([`crate::deferred::non_deferrable_reason`]), for `render.stats` and the Problems
+    /// panel. Sorted by slot.
+    pub fn non_deferrable_materials(&self) -> Vec<(Handle<Material>, &'static str)> {
+        let mut list: Vec<_> = self
+            .assets
+            .materials
+            .iter()
+            .filter_map(|(handle, material)| {
+                crate::deferred::non_deferrable_reason(&material.desc).map(|why| (handle, why))
+            })
+            .collect();
+        list.sort_by_key(|(handle, _)| handle.index());
+        list
     }
 
     /// Whether the last frame drawn traced virtual models through their clusters: the device
@@ -11954,7 +12428,7 @@ impl Renderer {
         // texture already carries the smaller versions of itself, so the top levels are simply
         // not uploaded and the first one that fits becomes level zero. The scalability's
         // `texture_quality` caps it further, the same way (ADR 0071).
-        let limit = self.material_texture_limit();
+        let limit = self.material_texture_limit_for(texture.width, texture.height);
         let dropped = levels_over_limit(texture.width, texture.height, texture.levels.len(), limit);
         if dropped > 0 {
             let (width, height) = (texture.width, texture.height);
@@ -11972,13 +12446,15 @@ impl Renderer {
                 // A chain that stops before a level that fits (a cooked texture with only some
                 // of its mips): decode what is left and shrink it the way a raw image is.
                 let smallest = texture.decode_level(texture.levels.len() - 1);
-                return self.upload_texture_with(
-                    &smallest,
-                    TextureOptions {
-                        color_space,
-                        mipmaps: true,
-                    },
-                );
+                return self.with_bias_spent(|renderer| {
+                    renderer.upload_texture_with(
+                        &smallest,
+                        TextureOptions {
+                            color_space,
+                            mipmaps: true,
+                        },
+                    )
+                });
             }
             let trimmed = CookedTexture {
                 width: kept.0,
@@ -11986,7 +12462,8 @@ impl Renderer {
                 encoding: texture.encoding,
                 levels: texture.levels[dropped..].to_vec(),
             };
-            return self.upload_cooked_whole(&trimmed, color_space);
+            return self
+                .with_bias_spent(|renderer| renderer.upload_cooked_whole(&trimmed, color_space));
         }
         let srgb = color_space == ColorSpace::Srgb;
         let compressed = self.assets.caps.compressed_textures;
@@ -12002,6 +12479,18 @@ impl Renderer {
             TextureEncoding::Bc5 if compressed => {
                 (wgpu::TextureFormat::Bc5RgUnorm, texture.levels.concat())
             }
+            TextureEncoding::Bc1 if compressed => (
+                if srgb {
+                    wgpu::TextureFormat::Bc1RgbaUnormSrgb
+                } else {
+                    wgpu::TextureFormat::Bc1RgbaUnorm
+                },
+                texture.levels.concat(),
+            ),
+            // One linear channel: BC4 has no sRGB form either.
+            TextureEncoding::Bc4 if compressed => {
+                (wgpu::TextureFormat::Bc4RUnorm, texture.levels.concat())
+            }
             // Linear light, whatever the slot's colour space: neither format has an sRGB form.
             TextureEncoding::Bc6h if compressed => {
                 (wgpu::TextureFormat::Bc6hRgbUfloat, texture.levels.concat())
@@ -12014,7 +12503,10 @@ impl Renderer {
                     .collect(),
             ),
             TextureEncoding::Rgba8 => (rgba8_format(color_space), texture.levels.concat()),
-            TextureEncoding::Bc7 | TextureEncoding::Bc5 => (
+            TextureEncoding::Bc7
+            | TextureEncoding::Bc5
+            | TextureEncoding::Bc1
+            | TextureEncoding::Bc4 => (
                 rgba8_format(color_space),
                 (0..texture.levels.len())
                     .flat_map(|level| texture.decode_level(level).rgba8)
@@ -12051,7 +12543,7 @@ impl Renderer {
         // averaging each 2x2 block, until both sides fit what the device allows -- and, for a
         // material map (one with mips), what the scalability's `texture_quality` allows.
         let limit = match options.mipmaps {
-            true => self.material_texture_limit(),
+            true => self.material_texture_limit_for(image.width, image.height),
             false => self.assets.caps.max_texture_size,
         };
         if !fits_texture_limit(image.width, image.height, limit) {
@@ -12064,7 +12556,7 @@ impl Renderer {
                 fitted.width,
                 fitted.height,
             );
-            return self.upload_texture_with(&fitted, options);
+            return self.with_bias_spent(|renderer| renderer.upload_texture_with(&fitted, options));
         }
         let levels = if options.mipmaps {
             image.mip_chain(options.color_space)
@@ -12112,13 +12604,62 @@ impl Renderer {
     }
 
     /// The largest a material texture is uploaded at: the device's limit, under the
-    /// scalability's `texture_quality`.
+    /// scalability's `texture_quality` -- or, for a texture in a group (Phase 75c), the group's
+    /// size for the preset where it gives one.
     fn material_texture_limit(&self) -> u32 {
         let device = self.assets.caps.max_texture_size;
-        match self.assets.settings.scalability.max_texture_size() {
+        let group = self.assets.streaming.group.and_then(|group| group.max_size);
+        match group.or(self.assets.settings.scalability.max_texture_size()) {
             Some(cap) => cap.min(device),
             None => device,
         }
+    }
+
+    /// [`Self::material_texture_limit`] for a `width` × `height` texture, with its group's
+    /// `lod_bias` taken off: the size of the level that many below the first that fits.
+    fn material_texture_limit_for(&self, width: u32, height: u32) -> u32 {
+        let limit = self.material_texture_limit();
+        let bias = self
+            .assets
+            .streaming
+            .group
+            .map_or(0, |group| group.lod_bias);
+        if bias == 0 {
+            return limit;
+        }
+        let mut size = width.max(height).max(1);
+        while size > limit.max(1) {
+            size = (size / 2).max(1);
+        }
+        (size >> bias.min(31)).max(1)
+    }
+
+    /// Runs `upload` on a texture already brought down to its group's level: the size limit
+    /// still holds, but the group's `lod_bias` has been taken and is not taken again.
+    fn with_bias_spent<T>(&mut self, upload: impl FnOnce(&mut Self) -> T) -> T {
+        let group = self.assets.streaming.group;
+        if let Some(limits) = &mut self.assets.streaming.group {
+            limits.lod_bias = 0;
+        }
+        let out = upload(self);
+        self.assets.streaming.group = group;
+        out
+    }
+
+    /// [`Self::upload_texture_data`] for a material texture in a texture group (Phase 75c):
+    /// the group's size for the current preset in place of `texture_quality`'s, its
+    /// `lod_bias` more top levels left out, and its priority with the texture streamer.
+    /// [`crate::scalability::TextureGroupLimits::default`] is exactly [`Self::upload_texture_data`].
+    pub fn upload_texture_data_in_group(
+        &mut self,
+        texture: &TextureData,
+        options: TextureOptions,
+        group: crate::TextureGroupLimits,
+    ) -> Handle<GpuTexture> {
+        let previous = self.assets.streaming.group.replace(group);
+        let handle = self.upload_texture_data(texture, options);
+        self.assets.streaming.group = previous;
+        handle
     }
 
     /// Creates a sampled texture from every mip level's bytes, level 0 first.
@@ -12211,9 +12752,12 @@ impl Renderer {
     /// Creates a material. Stale texture handles sample as if the map were missing.
     pub fn create_material(&mut self, desc: MaterialDesc) -> Handle<Material> {
         let profile = self.subsurface_index(&desc);
-        let material = self.build_material(desc, profile);
+        // Its own slot, which the deferred pipeline's G-buffer carries (ADR 0069).
+        let slot = self.assets.materials.next_index();
+        let material = self.build_material(desc, profile, slot);
         self.assets.settings.material_table_stale = true;
         let handle = self.assets.materials.insert(material);
+        debug_assert_eq!(handle.index(), slot);
         self.assets.streaming.users.add(handle, &desc);
         handle
     }
@@ -12225,7 +12769,7 @@ impl Renderer {
             return false;
         }
         let profile = self.subsurface_index(&desc);
-        let mut rebuilt = self.build_material(desc, profile);
+        let mut rebuilt = self.build_material(desc, profile, handle.index());
         let slot = self
             .assets
             .materials
@@ -12493,12 +13037,15 @@ impl Renderer {
             .and_then(|profile| self.diffusion_profile(profile))
     }
 
-    fn build_material(&self, desc: MaterialDesc, subsurface: Option<u32>) -> Material {
+    /// `slot` is the material's index in the pool, which its uniform carries for the deferred
+    /// pipeline's material table ([`MaterialUniform::maps`]).
+    fn build_material(&self, desc: MaterialDesc, subsurface: Option<u32>, slot: u32) -> Material {
         let maps = desc
             .maps()
             .map(|map| map.filter(|m| self.assets.textures.contains(m.texture)));
         let views: [&wgpu::TextureView; MATERIAL_MAPS] = std::array::from_fn(|i| {
-            let fallback = if i == 1 {
+            // A graph's texture parameter with no file reads white in every slot.
+            let fallback = if i == 1 && desc.graph.is_none() {
                 self.assets.flat_normal_texture
             } else {
                 self.assets.white_texture
@@ -12559,204 +13106,224 @@ impl Renderer {
         if desc.surface_kind == crate::faces::SurfaceKind::Skin && desc.skin.lobe_mix > 0.0 {
             layer_flags |= LAYER_DUAL_LOBE;
         }
+        // A graph's slots hold its own textures, not layers: its layers are the clear coat and
+        // the anisotropy it wires (renderer/graphs.rs).
+        if let Some(graph) = &desc.graph {
+            layer_flags = 0;
+            if graph.clear_coat {
+                layer_flags |= LAYER_CLEARCOAT;
+            }
+            if graph.anisotropy {
+                layer_flags |= LAYER_ANISOTROPY;
+            }
+        }
+        let template_uniform = MaterialUniform {
+            base_color: desc.base_color,
+            params: [
+                desc.metallic.clamp(0.0, 1.0),
+                desc.roughness.clamp(0.04, 1.0),
+                desc.normal_scale,
+                desc.occlusion_strength.clamp(0.0, 1.0),
+            ],
+            emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
+            maps: [u32::from(maps[1].is_some()), uv1_maps, slot, 0],
+            alpha: [
+                desc.alpha_cutoff,
+                f32::from(u8::from(desc.view_model)),
+                0.0,
+                0.0,
+            ],
+            parameters: [
+                crate::parameters::slot_code(desc.base_color_parameter),
+                crate::parameters::slot_code(desc.roughness_parameter),
+                crate::parameters::slot_code(desc.emissive_parameter),
+                // The diffusion profile, as index + 1 so that zero is "this surface
+                // does not scatter". The pre-pass writes it into its normal target,
+                // which is how the blur knows where to run.
+                crate::parameters::slot_code(subsurface),
+            ],
+            layers: [
+                e.clearcoat.clamp(0.0, 1.0),
+                e.clearcoat_roughness.clamp(0.0, 1.0),
+                // Vellus hair is a soft wide lobe, not a fabric's tight one.
+                match fuzz {
+                    true => FUZZ_ROUGHNESS,
+                    false => e.sheen_roughness.clamp(0.0, 1.0),
+                },
+                e.specular.clamp(0.0, 1.0),
+            ],
+            sheen: {
+                // Peach fuzz is the sheen lobe with a grazing bias on it, so skin
+                // writes its weight where a sheen colour would have gone. It is
+                // colourless: the hair is unpigmented and takes the light's own colour.
+                let colour = match fuzz {
+                    true => [desc.skin.fuzz.clamp(0.0, 1.0); 3],
+                    false => e.sheen_color,
+                };
+                [colour[0], colour[1], colour[2], e.dielectric_f0()]
+            },
+            specular: [
+                e.specular_color[0],
+                e.specular_color[1],
+                e.specular_color[2],
+                e.emissive_strength,
+            ],
+            anisotropy: [
+                e.anisotropy.clamp(-1.0, 1.0),
+                e.anisotropy_rotation,
+                e.transmission.clamp(0.0, 1.0),
+                e.thickness.max(0.0),
+            ],
+            volume: [
+                attenuation[0],
+                attenuation[1],
+                attenuation[2],
+                f32::from(u8::from(attenuation != [0.0; 3])),
+            ],
+            iridescence: [
+                e.iridescence.clamp(0.0, 1.0),
+                e.iridescence_ior.max(1.0),
+                e.iridescence_thickness_min,
+                e.iridescence_thickness_max,
+            ],
+            transform: [
+                transform.scale[0],
+                transform.scale[1],
+                transform.offset[0],
+                transform.offset[1],
+            ],
+            subsurface: {
+                let profile = desc.subsurface.unwrap_or_default();
+                [
+                    profile.transmission_tint[0],
+                    profile.transmission_tint[1],
+                    profile.transmission_tint[2],
+                    profile.thickness_scale,
+                ]
+            },
+            surface: [
+                // Parallax costs nothing without a height map to walk.
+                match desc.height_texture.is_some() {
+                    true => desc.height_scale.max(0.0),
+                    false => 0.0,
+                },
+                desc.detail_scale.max(1e-3),
+                match desc.detail_normal_texture.is_some() {
+                    true => desc.detail_strength.clamp(0.0, 1.0),
+                    false => 0.0,
+                },
+                // The weather, in one number: how much darker the wet goes, or a
+                // negative for a surface it does not touch at all. A face is never
+                // weathered whatever it asked for -- skin under rain is a thing the
+                // skin shading does, not a thing a wet pavement does -- and the shader
+                // enforces that as well, so neither side can forget. Nor is a view model:
+                // the surface state under it is whatever the gun is poking through, and
+                // snow settling on a rifle's receiver indoors is not weather.
+                match desc.weather
+                    && !desc.view_model
+                    && desc.surface_kind == crate::faces::SurfaceKind::Standard
+                {
+                    true => desc.porosity.clamp(0.0, 1.0),
+                    false => -1.0,
+                },
+            ],
+            skin_lobes: [
+                desc.skin.lobe_ratio.clamp(0.05, 8.0),
+                desc.skin.lobe_mix.clamp(0.0, 1.0),
+                desc.skin.micro_tiling.max(1e-3),
+                match desc.micro_texture.is_some() {
+                    true => desc.skin.micro_strength.clamp(0.0, 1.0),
+                    false => 0.0,
+                },
+            ],
+            skin_detail: [
+                desc.skin.cavity_strength.clamp(0.0, 1.0),
+                desc.skin.specular_occlusion.clamp(0.0, 1.0),
+                desc.skin.fuzz.clamp(0.0, 1.0),
+                desc.skin.fuzz_bias.max(0.0),
+            ],
+            skin_regions: match desc.region_texture.is_some() {
+                true => desc.skin.region_roughness,
+                // No mask is every region at once, which has to come out as the
+                // roughness the material already had rather than as four of them
+                // multiplied together.
+                false => [1.0; 4],
+            },
+            // The weights are this frame's and are written again each frame the morphs
+            // that drive them move; what is built here is the material at rest.
+            skin_wrinkles: [
+                0.0,
+                0.0,
+                0.0,
+                match desc.wrinkle_texture.is_some() {
+                    true => desc.skin.wrinkle_strength.max(0.0),
+                    false => 0.0,
+                },
+            ],
+            eye_iris: [
+                desc.eye.iris_depth.max(0.0),
+                desc.eye.cornea_ior.max(1.0),
+                desc.eye.iris_radius.max(1e-4),
+                desc.eye.limbus_width.max(0.0),
+            ],
+            eye_pupil: [
+                desc.eye.iris_centre[0],
+                desc.eye.iris_centre[1],
+                // As the material at rest: a frame with an eye in it writes the pupil
+                // the light asked for over this.
+                desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
+                desc.eye.caustic.max(0.0),
+            ],
+            character: [
+                desc.surface_kind.code(),
+                desc.skin.micro_fade.max(1e-3),
+                match desc.micro_texture.is_some() {
+                    true => desc.eye.veins.clamp(0.0, 1.0),
+                    false => 0.0,
+                },
+                match desc.surface_kind {
+                    crate::faces::SurfaceKind::EyeOcclusion => {
+                        desc.eye.occlusion_strength.clamp(0.0, 1.0)
+                    }
+                    _ => desc.teeth.back_darkening.clamp(0.0, 1.0),
+                },
+            ],
+            character_extra: [
+                desc.teeth.gradient[0],
+                desc.teeth.gradient[1],
+                desc.eye.texture_pupil.clamp(1e-3, 1.0),
+                // 1 for a material that keeps its physical shading in a toon scene;
+                // zero, as it always was, for one that follows the scene.
+                f32::from(u8::from(!desc.toon)),
+            ],
+            streams,
+            transform_extra: [
+                transform.rotation.sin(),
+                transform.rotation.cos(),
+                // The flags count, they are not bits: `f32::from_bits(2)` is a
+                // subnormal, and a GPU that flushes subnormals to zero reads it as no
+                // layers at all. Every flag fits exactly in a float as a number.
+                layer_flags as f32,
+                0.0,
+            ],
+        };
+        // A graph material's parameter block follows the template's uniform (Phase 74).
+        let mut contents = bytemuck::bytes_of(&template_uniform).to_vec();
+        if let Some(graph) = &desc.graph {
+            contents.extend_from_slice(bytemuck::bytes_of(&graph.uniform()));
+        }
         let uniform = self
             .assets
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ackee material uniforms"),
-                contents: bytemuck::bytes_of(&MaterialUniform {
-                    base_color: desc.base_color,
-                    params: [
-                        desc.metallic.clamp(0.0, 1.0),
-                        desc.roughness.clamp(0.04, 1.0),
-                        desc.normal_scale,
-                        desc.occlusion_strength.clamp(0.0, 1.0),
-                    ],
-                    emissive: [desc.emissive[0], desc.emissive[1], desc.emissive[2], 0.0],
-                    maps: [u32::from(maps[1].is_some()), uv1_maps, 0, 0],
-                    alpha: [
-                        desc.alpha_cutoff,
-                        f32::from(u8::from(desc.view_model)),
-                        0.0,
-                        0.0,
-                    ],
-                    parameters: [
-                        crate::parameters::slot_code(desc.base_color_parameter),
-                        crate::parameters::slot_code(desc.roughness_parameter),
-                        crate::parameters::slot_code(desc.emissive_parameter),
-                        // The diffusion profile, as index + 1 so that zero is "this surface
-                        // does not scatter". The pre-pass writes it into its normal target,
-                        // which is how the blur knows where to run.
-                        crate::parameters::slot_code(subsurface),
-                    ],
-                    layers: [
-                        e.clearcoat.clamp(0.0, 1.0),
-                        e.clearcoat_roughness.clamp(0.0, 1.0),
-                        // Vellus hair is a soft wide lobe, not a fabric's tight one.
-                        match fuzz {
-                            true => FUZZ_ROUGHNESS,
-                            false => e.sheen_roughness.clamp(0.0, 1.0),
-                        },
-                        e.specular.clamp(0.0, 1.0),
-                    ],
-                    sheen: {
-                        // Peach fuzz is the sheen lobe with a grazing bias on it, so skin
-                        // writes its weight where a sheen colour would have gone. It is
-                        // colourless: the hair is unpigmented and takes the light's own colour.
-                        let colour = match fuzz {
-                            true => [desc.skin.fuzz.clamp(0.0, 1.0); 3],
-                            false => e.sheen_color,
-                        };
-                        [colour[0], colour[1], colour[2], e.dielectric_f0()]
-                    },
-                    specular: [
-                        e.specular_color[0],
-                        e.specular_color[1],
-                        e.specular_color[2],
-                        e.emissive_strength,
-                    ],
-                    anisotropy: [
-                        e.anisotropy.clamp(-1.0, 1.0),
-                        e.anisotropy_rotation,
-                        e.transmission.clamp(0.0, 1.0),
-                        e.thickness.max(0.0),
-                    ],
-                    volume: [
-                        attenuation[0],
-                        attenuation[1],
-                        attenuation[2],
-                        f32::from(u8::from(attenuation != [0.0; 3])),
-                    ],
-                    iridescence: [
-                        e.iridescence.clamp(0.0, 1.0),
-                        e.iridescence_ior.max(1.0),
-                        e.iridescence_thickness_min,
-                        e.iridescence_thickness_max,
-                    ],
-                    transform: [
-                        transform.scale[0],
-                        transform.scale[1],
-                        transform.offset[0],
-                        transform.offset[1],
-                    ],
-                    subsurface: {
-                        let profile = desc.subsurface.unwrap_or_default();
-                        [
-                            profile.transmission_tint[0],
-                            profile.transmission_tint[1],
-                            profile.transmission_tint[2],
-                            profile.thickness_scale,
-                        ]
-                    },
-                    surface: [
-                        // Parallax costs nothing without a height map to walk.
-                        match desc.height_texture.is_some() {
-                            true => desc.height_scale.max(0.0),
-                            false => 0.0,
-                        },
-                        desc.detail_scale.max(1e-3),
-                        match desc.detail_normal_texture.is_some() {
-                            true => desc.detail_strength.clamp(0.0, 1.0),
-                            false => 0.0,
-                        },
-                        // The weather, in one number: how much darker the wet goes, or a
-                        // negative for a surface it does not touch at all. A face is never
-                        // weathered whatever it asked for -- skin under rain is a thing the
-                        // skin shading does, not a thing a wet pavement does -- and the shader
-                        // enforces that as well, so neither side can forget. Nor is a view model:
-                        // the surface state under it is whatever the gun is poking through, and
-                        // snow settling on a rifle's receiver indoors is not weather.
-                        match desc.weather
-                            && !desc.view_model
-                            && desc.surface_kind == crate::faces::SurfaceKind::Standard
-                        {
-                            true => desc.porosity.clamp(0.0, 1.0),
-                            false => -1.0,
-                        },
-                    ],
-                    skin_lobes: [
-                        desc.skin.lobe_ratio.clamp(0.05, 8.0),
-                        desc.skin.lobe_mix.clamp(0.0, 1.0),
-                        desc.skin.micro_tiling.max(1e-3),
-                        match desc.micro_texture.is_some() {
-                            true => desc.skin.micro_strength.clamp(0.0, 1.0),
-                            false => 0.0,
-                        },
-                    ],
-                    skin_detail: [
-                        desc.skin.cavity_strength.clamp(0.0, 1.0),
-                        desc.skin.specular_occlusion.clamp(0.0, 1.0),
-                        desc.skin.fuzz.clamp(0.0, 1.0),
-                        desc.skin.fuzz_bias.max(0.0),
-                    ],
-                    skin_regions: match desc.region_texture.is_some() {
-                        true => desc.skin.region_roughness,
-                        // No mask is every region at once, which has to come out as the
-                        // roughness the material already had rather than as four of them
-                        // multiplied together.
-                        false => [1.0; 4],
-                    },
-                    // The weights are this frame's and are written again each frame the morphs
-                    // that drive them move; what is built here is the material at rest.
-                    skin_wrinkles: [
-                        0.0,
-                        0.0,
-                        0.0,
-                        match desc.wrinkle_texture.is_some() {
-                            true => desc.skin.wrinkle_strength.max(0.0),
-                            false => 0.0,
-                        },
-                    ],
-                    eye_iris: [
-                        desc.eye.iris_depth.max(0.0),
-                        desc.eye.cornea_ior.max(1.0),
-                        desc.eye.iris_radius.max(1e-4),
-                        desc.eye.limbus_width.max(0.0),
-                    ],
-                    eye_pupil: [
-                        desc.eye.iris_centre[0],
-                        desc.eye.iris_centre[1],
-                        // As the material at rest: a frame with an eye in it writes the pupil
-                        // the light asked for over this.
-                        desc.eye.pupil_override.unwrap_or(desc.eye.texture_pupil),
-                        desc.eye.caustic.max(0.0),
-                    ],
-                    character: [
-                        desc.surface_kind.code(),
-                        desc.skin.micro_fade.max(1e-3),
-                        match desc.micro_texture.is_some() {
-                            true => desc.eye.veins.clamp(0.0, 1.0),
-                            false => 0.0,
-                        },
-                        match desc.surface_kind {
-                            crate::faces::SurfaceKind::EyeOcclusion => {
-                                desc.eye.occlusion_strength.clamp(0.0, 1.0)
-                            }
-                            _ => desc.teeth.back_darkening.clamp(0.0, 1.0),
-                        },
-                    ],
-                    character_extra: [
-                        desc.teeth.gradient[0],
-                        desc.teeth.gradient[1],
-                        desc.eye.texture_pupil.clamp(1e-3, 1.0),
-                        // 1 for a material that keeps its physical shading in a toon scene;
-                        // zero, as it always was, for one that follows the scene.
-                        f32::from(u8::from(!desc.toon)),
-                    ],
-                    streams,
-                    transform_extra: [
-                        transform.rotation.sin(),
-                        transform.rotation.cos(),
-                        // The flags count, they are not bits: `f32::from_bits(2)` is a
-                        // subnormal, and a GPU that flushes subnormals to zero reads it as no
-                        // layers at all. Every flag fits exactly in a float as a number.
-                        layer_flags as f32,
-                        0.0,
-                    ],
-                }),
+                contents: &contents,
                 // Written to after creation as well as at it: an eye's pupil and a face's
                 // wrinkles are what the frame is doing, not what the material was made with.
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                // Copied into the deferred pipeline's material table (ADR 0069).
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             });
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -12931,7 +13498,7 @@ impl Renderer {
                 continue;
             };
             let profile = self.subsurface_index(&desc);
-            let mut rebuilt = self.build_material(desc, profile);
+            let mut rebuilt = self.build_material(desc, profile, material_handle.index());
             let material = self
                 .assets
                 .materials
@@ -12985,10 +13552,12 @@ impl Renderer {
                 (time.delta_secs(), time.real_delta_secs())
             });
         let physical_camera = camera.and_then(|(_, camera)| camera.physical);
+        let camera_pipeline = camera.and_then(|(_, camera)| camera.pipeline);
         self.refresh_hidden(world);
         self.refresh_appearances(world);
         let extract_scope = ackee_core::profile::scope("render extract");
-        let settings = self.take_frame_settings(frame_delta, frame_real_delta, physical_camera);
+        let mut settings = self.take_frame_settings(frame_delta, frame_real_delta, physical_camera);
+        settings.pipeline.camera = camera_pipeline;
         let changes = std::mem::take(&mut self.assets.pending);
         // The size the frame half will draw at, which is what the camera's aspect follows. With
         // a render thread this frame is read while the frame before is still being drawn, so
@@ -12997,6 +13566,9 @@ impl Renderer {
         let render_size = self.render_size();
         let packet = self.extract(world, camera, settings, changes, render_size);
         drop(extract_scope);
+        // The frame is read and ready to draw: its simulation ends here, whichever thread
+        // draws it.
+        self.assets.low_latency.end_simulation();
         let drawn = self.frame.draw(packet);
         // A device lost while the frame was drawn is why the draw failed, if it did.
         self.assets.health.check()?;
@@ -13022,6 +13594,7 @@ impl Renderer {
             frame_real_delta,
             physical_camera,
             profiler_frame: ackee_core::profile::current_frame(),
+            latency_frame: self.assets.low_latency.current_frame(),
             ..self.assets.settings.clone()
         }
     }
@@ -13049,10 +13622,12 @@ impl RenderFrame {
             previous_wind_seconds,
             foliage_sway,
             parameters,
+            material_time,
             precipitation,
             clouds,
             grading,
             surface,
+            wind_volume,
             material_table_stale,
             capture_jitter,
             hair,
@@ -13064,6 +13639,7 @@ impl RenderFrame {
             frame_real_delta,
             physical_camera,
             profiler_frame,
+            latency_frame,
             render_scale,
             dlss,
             dlss_model,
@@ -13083,10 +13659,14 @@ impl RenderFrame {
             mega_geometry,
             opacity_micromaps,
             depth_reuse,
+            pipeline,
+            gbuffer_view,
             scalability,
             texture_feedback,
             post_effects,
         } = settings;
+        self.pipeline_choice = pipeline;
+        self.gbuffer_view = gbuffer_view;
         self.post_effect_list = post_effects;
         self.texture_feedback_frame = texture_feedback.filter(|_| self.texture_feedback.is_some());
         if dlss != self.dlss_enabled {
@@ -13111,6 +13691,7 @@ impl RenderFrame {
         self.previous_wind_seconds = previous_wind_seconds;
         self.foliage_sway = foliage_sway;
         self.parameters.set_values(&parameters);
+        self.parameters.set_time(material_time);
         self.precipitation.set_frame(&self.queue, precipitation);
         self.clouds.set(clouds);
         // The grade and the surface state upload here, with the frame, where their setters
@@ -13124,6 +13705,17 @@ impl RenderFrame {
         }
         self.surface_state
             .set(&self.queue, surface.as_deref().map(|image| image.frame()));
+        // The wind volume (Phase 53d), and its window to everything on the Full tier that
+        // reads it.
+        self.wind_volume.set(&self.queue, wind_volume.as_deref());
+        let (view, window) = (self.wind_volume.view().clone(), self.wind_volume.window());
+        self.foliage.set_wind_volume(&view, window);
+        self.precipitation.set_wind_volume(&view, window);
+        self.cloth.set_wind_volume(&view, window);
+        self.hair.set_wind_volume(&view, window);
+        if let Some(compute) = self.particle_compute.as_mut() {
+            compute.set_wind_volume(&view, window);
+        }
         // The terrain's own passes bind a light's or a view's uniform at group 0, so the
         // window has to reach them through the terrain uniform as well, or the shadow of a
         // footprint would be cast by ground that had not been pressed down.
@@ -13140,6 +13732,7 @@ impl RenderFrame {
         self.frame_real_delta = frame_real_delta;
         self.frame_camera_physical = physical_camera;
         self.profiler_frame = profiler_frame;
+        self.latency_frame = latency_frame;
         self.frame_generation.set_enabled(frame_generation);
         if vsync != self.vsync_mode {
             self.apply_vsync_mode(vsync);
@@ -13383,6 +13976,34 @@ impl Renderer {
             .chain(discs)
             .filter(|light| !light.is_dark())
             .collect();
+        // Light from effects (Phase 76e): the nearest of every lit emitter's particles, within
+        // the particle light budget, as point lights through the same clusters.
+        let lit_emitters = world
+            .query_ref::<(
+                Entity,
+                &crate::particles::ParticleEmitter,
+                &crate::particles::ParticleLights,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+            .map(|(_, emitter, lights)| (emitter, lights));
+        let eye = camera.as_ref().map_or(Vec3::ZERO, |(t, _)| t.translation);
+        local_lights.extend(
+            crate::particles::particle_lights(
+                lit_emitters,
+                eye,
+                crate::particles::PARTICLE_LIGHT_BUDGET,
+            )
+            .into_iter()
+            .map(|l| LocalLight {
+                kind: LightKind::Point,
+                position: l.position,
+                color: l.color,
+                intensity: l.intensity / (4.0 * std::f32::consts::PI),
+                range: l.range,
+                ..Default::default()
+            })
+            .filter(|light| !light.is_dark()),
+        );
         let aspect = render_size.0 as f32 / render_size.1 as f32;
         let camera_2d = world
             .query_ref::<(
@@ -13849,7 +14470,7 @@ impl Renderer {
             }
         }
         let mut virtual_room_culled = Vec::new();
-        let virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
+        let mut virtual_meshes: Vec<(Option<Entity>, Mat4, VirtualMeshRenderer)> = world
             .query_ref::<(
                 Entity,
                 &Transform,
@@ -13885,6 +14506,28 @@ impl Renderer {
                 kept
             })
             .collect();
+        // Foliage layers drawn as virtual geometry (Phase 86d): their instances within reach
+        // are virtual models for the frame, after the entities', set by set in the world's
+        // order. The traversal culls them; the foliage cull leaves the layer alone.
+        if self.gpu_driven() {
+            let scalability = &settings.scalability;
+            for (_, foliage) in world
+                .query_ref::<(Entity, &crate::foliage::FoliageRenderer)>()
+                .filter(|(e, _)| !self.assets.hidden.contains(e))
+            {
+                let Some(set) = self.assets.foliage_sets.get(foliage.foliage) else {
+                    continue;
+                };
+                let instances = set.virtual_instances(
+                    view.position,
+                    |distance| scalability.cull_distance(distance),
+                    |position| scalability.keeps_foliage(position),
+                );
+                virtual_meshes.extend(instances.into_iter().map(|(model, asset, material)| {
+                    (None, model, VirtualMeshRenderer { asset, material })
+                }));
+            }
+        }
         // Mesh particles (Phase 41d): every live particle of an emitter that has a mesh, as
         // that mesh, culled by the rooms as the emitter is.
         let particle_meshes: Vec<(Mat4, MeshRenderer, crate::Appearance)> = world
@@ -13997,6 +14640,7 @@ impl Renderer {
                 })
                 .map(|(_, t, g, i, s)| (render_transform(t, g, i, alpha).matrix(), *s))
                 .collect(),
+            sprite_meshes: Vec::new(),
             lighting_2d: None,
             particles: world
                 .query_ref::<(Entity, &ParticleEmitter)>()
@@ -14217,6 +14861,20 @@ impl Renderer {
             let model = render_transform(t, g, i, alpha).matrix();
             crate::two_d::visible_tiles(map, model, view.view_proj, &mut content.sprites);
         }
+        // 2D skeletons' mesh slots (Phase 58d), drawn with the sprites.
+        for (_, t, g, i, mesh) in world
+            .query_ref::<(
+                Entity,
+                &Transform,
+                Option<&GlobalTransform>,
+                Option<&Interpolated>,
+                &crate::two_d::SpriteMesh,
+            )>()
+            .filter(|(e, ..)| !self.assets.hidden.contains(e))
+        {
+            let model = render_transform(t, g, i, alpha).matrix();
+            content.sprite_meshes.push((model, mesh.clone()));
+        }
         // 2D lights (Phase 58c): a scene with an ambient draws its sprites lit.
         if let Some(&crate::two_d::Ambient2d(ambient)) = world.resource::<crate::two_d::Ambient2d>()
         {
@@ -14404,6 +15062,7 @@ impl RenderFrame {
                 cone_culling: true,
                 perspective: true,
                 requests_pages: true,
+                shadow: false,
             },
             None,
         )];
@@ -14438,6 +15097,7 @@ impl RenderFrame {
                     // page it has not got should draw a coarser cluster rather than pull the
                     // streamer away from what is on the screen.
                     requests_pages: false,
+                    shadow: true,
                 },
                 None,
             ));
@@ -14453,8 +15113,9 @@ impl RenderFrame {
             .as_ref()
             .map_or(0, MeshletRenderer::pyramid_generation);
         views[0].1 = pyramid;
+        let wind = self.virtual_wind();
         let culler = self.virtual_culler.as_mut().expect("checked above");
-        let frame = culler.prepare(&self.device, &self.queue, draws, &views, waves);
+        let frame = culler.prepare(&self.device, &self.queue, draws, &views, waves, &wind);
         let generation = culler.generation();
         if let (Some(culler), Some(resident), Some(pyramid_view)) = (
             self.virtual_culler.as_mut(),
@@ -14476,12 +15137,24 @@ impl RenderFrame {
         frame
     }
 
+    /// The frame's wind as virtual geometry leans a swaying material by (Phase 86b): the
+    /// vertex path's, this frame's and last frame's.
+    fn virtual_wind(&self) -> crate::virtual_cull::VirtualWind {
+        crate::virtual_cull::VirtualWind {
+            wind: self.wind.packed(),
+            seconds: self.wind.seconds,
+            previous_seconds: self.previous_wind_seconds,
+            amplitude: SWAY_AMPLITUDE,
+        }
+    }
+
     /// Lays out the frame's visibility buffer and the resolve passes over it.
     fn prepare_virtual_raster(
         &mut self,
         view_projs: &[Mat4],
         motion: &MotionMatrices,
     ) -> RasterFrame {
+        let wind = self.virtual_wind();
         let (Some(rasterer), Some(culler), Some(resident)) = (
             self.virtual_rasterer.as_mut(),
             self.virtual_culler.as_ref(),
@@ -14495,17 +15168,24 @@ impl RenderFrame {
             &self.device,
             self.virtual_settings.raster.resolve(self.caps.mesh_shaders),
         );
-        let bins: Vec<(u32, u32)> = (0..self.virtual_frame.views)
-            .map(|view| (culler.bin_offsets(view).0, culler.bin_capacity()))
+        let bins: Vec<(u32, u32, u32)> = (0..self.virtual_frame.views)
+            .map(|view| {
+                (
+                    culler.bin_offsets(view).0,
+                    culler.material_bin_offset(view),
+                    culler.bin_capacity(),
+                )
+            })
             .collect();
         let frame = rasterer.prepare(
             &self.device,
             &self.queue,
             (self.width, self.height),
-            self.virtual_buckets.len() as u32,
+            &self.virtual_bucket_rasters,
             &bins,
             view_projs,
             motion,
+            &wind,
             draws,
         );
         if !frame.is_empty() {
@@ -14530,6 +15210,7 @@ impl RenderFrame {
     /// hardware is unambiguously good at and where a visibility id has nothing to say — so the
     /// shadow views keep drawing both of their bins the ordinary way.
     fn prepare_virtual_software(&mut self, view_proj: &Mat4) -> SoftwareFrame {
+        let wind = self.virtual_wind();
         let (Some(software), Some(culler), Some(resident)) = (
             self.virtual_software.as_mut(),
             self.virtual_culler.as_ref(),
@@ -14546,6 +15227,7 @@ impl RenderFrame {
             (self.width, self.height),
             (culler.bin_offsets(0).1, culler.bin_capacity()),
             view_proj,
+            &wind,
             draws,
         );
         if !frame.is_empty() {
@@ -14664,6 +15346,26 @@ impl Renderer {
             meshlets.set_mesh_row_width(&frame.device, width);
         }
     }
+
+    /// Which atomics virtual geometry's compute rasterizer writes a pixel with (Phase 86e):
+    /// one 64-bit word where the device has them ([`crate::RenderCaps::wide_atomics`]), or the
+    /// two 32-bit passes whatever it has. Both draw the same pixels; this is for measuring
+    /// them against each other and for the tests that hold them to it.
+    pub fn set_virtual_software_atomics(&mut self, atomics: crate::SoftwareAtomics) {
+        if let Some(software) = self.frame.sync_mut().virtual_software.as_mut() {
+            software.set_atomics(atomics);
+        }
+    }
+
+    /// Whether the compute rasterizer's next frame writes 64-bit words: the device has them
+    /// and nothing asked for the two passes.
+    pub fn virtual_software_is_wide(&self) -> bool {
+        self.frame
+            .sync()
+            .virtual_software
+            .as_ref()
+            .is_some_and(VirtualSoftware::is_wide)
+    }
 }
 
 impl RenderFrame {
@@ -14767,6 +15469,10 @@ impl RenderFrame {
         } = packet;
         let (camera, light_transform, light) = (&camera, &light_transform, &light);
         self.apply_frame_settings(settings);
+        self.low_latency.mark(
+            crate::low_latency::LatencyMarker::RenderSubmitStart,
+            self.latency_frame,
+        );
         self.begin_renderdoc_capture();
         // How long this frame half waited for the frame since it drew the last one: where it
         // waits, the CPU hands the frames over at its own pace (a frame rate limit).
@@ -15231,7 +15937,35 @@ impl RenderFrame {
         let outline_frame = self
             .outline
             .filter(|_| camera.perspective && self.debug_view == DebugView::None);
-        let pre_pass = taa
+        // The deferred pipeline (ADR 0069), as far as it can be decided this early: what was
+        // asked for, on a tier and a camera and in a view that can take it. A frame that asks
+        // draws the pre-pass, whose depth the G-buffer is drawn over.
+        let deferred_asked =
+            self.pipeline_choice.resolve() == crate::deferred::RenderPipeline::Deferred;
+        let mut deferred_fallback = None;
+        if deferred_asked {
+            deferred_fallback = if self.caps.tier != Tier::Full {
+                if !self.deferred_downlevel_reported {
+                    self.deferred_downlevel_reported = true;
+                    tracing::warn!(
+                        "the deferred pipeline was asked for on the Downlevel tier, which draws \
+                         forward only"
+                    );
+                }
+                Some(crate::deferred::DeferredFallback::Downlevel)
+            } else if self.debug_view != DebugView::None {
+                Some(crate::deferred::DeferredFallback::DebugView)
+            } else if !camera.perspective {
+                Some(crate::deferred::DeferredFallback::Camera)
+            } else {
+                None
+            };
+        }
+        let deferred_wanted = deferred_asked && deferred_fallback.is_none();
+        // Its pipelines, the first frame that asks for them.
+        let deferred_built = deferred_wanted && self.ensure_deferred();
+        let pre_pass = deferred_wanted
+            || taa
             || upscaling
             || upscale_debug.is_some()
             || ambient_occlusion.is_some()
@@ -15245,7 +15979,9 @@ impl RenderFrame {
             // pass's depth collision (Phase 41c).
             || content.particles.iter().any(|e| e.desc.soft > 0.0)
             || (self.particle_compute.is_some()
-                && crate::particles::depth_collides(&content.particles));
+                && crate::particles::depth_collides(&content.particles))
+            // An offline capture reading its passes (Phase 81c).
+            || self.capture_passes.any();
         if effects.wanted() {
             self.camera_effects
                 .ensure_targets(&self.device, self.width, self.height);
@@ -15253,6 +15989,11 @@ impl RenderFrame {
         if pre_pass {
             self.screen_space
                 .ensure_targets(&self.device, self.width, self.height);
+        }
+        // The object id pass's pipelines and target, the first frame a capture asks for ids
+        // (Phase 81c). The Full tier's objects are one array, which the ids index.
+        if pre_pass && self.capture_passes.object_ids && self.caps.tier == Tier::Full {
+            self.ensure_object_ids();
         }
         // Soft particles read the pre-pass's depth (Phase 41b); without one they are bound a
         // stand-in and the view uniform says they are not soft this frame.
@@ -16183,6 +16924,12 @@ impl RenderFrame {
                     skinned: skin.is_some() && !from_copy,
                     double_sided: desc.double_sided,
                     morphing: morph_index.is_some(),
+                    // A graph's pipelines are built for the draws that do not morph in the
+                    // vertex shader; one that does keeps its template's.
+                    graph: match morph_index {
+                        None => desc.graph.map_or(0, |g| g.id.index()),
+                        Some(_) => 0,
+                    },
                 },
                 model: *model,
                 skin_offset: (skin.is_some() && !from_copy)
@@ -16586,9 +17333,12 @@ impl RenderFrame {
             rasterer.set_dithered(virtual_dithered);
         }
         // One resolve pass per material, so the buckets are the distinct materials the
-        // frame's virtual models name. The CPU knows them — a virtual model names one — which
-        // is why there is no list built on the GPU here.
+        // frame's virtual models' material slots name (Phase 86a). The CPU knows them — a
+        // model's slots are its own — which is why there is no list built on the GPU here.
+        // A slot whose material is not loaded falls back to the entity's, as a missing slot
+        // always has.
         let mut virtual_buckets: Vec<Handle<Material>> = Vec::new();
+        let mut virtual_bucket_rasters: Vec<crate::virtual_raster::BucketRaster> = Vec::new();
         let virtual_draws: Vec<VirtualDraw> = content
             .virtual_meshes
             .iter()
@@ -16600,21 +17350,54 @@ impl RenderFrame {
                     .map(|mesh| (mesh, renderer.material))
             })
             .enumerate()
-            .map(|(index, (mesh, material))| {
+            .map(|(index, (mesh, entity_material))| {
                 let placed = mesh.placed();
-                let bucket = match virtual_buckets.iter().position(|&m| m == material) {
-                    Some(at) => at as u32,
-                    None => {
-                        virtual_buckets.push(material);
-                        virtual_buckets.len() as u32 - 1
+                let mut buckets = [0u32; 4];
+                let mut slots = crate::virtual_cull::SlotFlags::default();
+                for slot in 0..mesh.material_slots() {
+                    let material = Some(mesh.material(slot, entity_material))
+                        .filter(|&m| self.drawn.materials.contains(m))
+                        .unwrap_or(entity_material);
+                    let bucket = match virtual_buckets.iter().position(|&m| m == material) {
+                        Some(at) => at as u32,
+                        None => {
+                            let desc = self.drawn.materials.get(material).map(|m| *m.desc());
+                            virtual_buckets.push(material);
+                            virtual_bucket_rasters.push(crate::virtual_raster::BucketRaster {
+                                masked: desc
+                                    .is_some_and(|d| d.template == MaterialTemplate::Masked),
+                                two_sided: desc.is_some_and(|d| d.double_sided),
+                                graph: desc
+                                    .and_then(|d| d.graph)
+                                    .map_or(0, |graph| graph.id.index()),
+                            });
+                            virtual_buckets.len() as u32 - 1
+                        }
+                    };
+                    buckets[slot as usize / 2] |= (bucket & 0xffff) << ((slot % 2) * 16);
+                    let bit = 1u32 << slot;
+                    let raster = virtual_bucket_rasters[bucket as usize];
+                    let desc = self.drawn.materials.get(material).map(|m| *m.desc());
+                    if raster.masked {
+                        slots.masked |= bit;
                     }
-                };
+                    if raster.two_sided {
+                        slots.two_sided |= bit;
+                    }
+                    if desc.is_some_and(|d| d.sway) {
+                        slots.sway |= bit;
+                    }
+                    if desc.is_some_and(|d| !d.cast_shadows) {
+                        slots.no_shadow |= bit;
+                    }
+                }
                 VirtualDraw {
                     object: (virtual_object_base + index) as u32,
                     bounds: mesh.bounds(),
                     asset: placed.asset,
                     group_offset: placed.group_offset,
-                    material_bucket: bucket,
+                    buckets,
+                    slots,
                     group_count: placed.group_count,
                     page_offset: placed.page_offset,
                     root_offset: placed.root_offset,
@@ -16623,6 +17406,7 @@ impl RenderFrame {
             })
             .collect();
         self.virtual_buckets = virtual_buckets;
+        self.virtual_bucket_rasters = virtual_bucket_rasters;
 
         // RTX Mega Geometry: where the device can and it is on, each virtual model within reach
         // is offered to the cluster pool first, which answers with the cluster BLAS its ray
@@ -16830,6 +17614,17 @@ impl RenderFrame {
         };
         self.objects
             .upload(&self.device, &self.queue, object_layout, &objects);
+        // Which entity each object is, for a capture's object ids (Phase 81c): laid out as the
+        // objects are, with the shadow casters and tints standing in as nothing.
+        if self.capture_passes.object_ids {
+            self.capture_object_entities = forward
+                .iter()
+                .map(|d| d.entity)
+                .chain(shadow_casters.iter().flatten().map(|_| None))
+                .chain(tint_models.iter().map(|_| None))
+                .chain(virtual_placed.iter().map(|&(entity, _)| entity))
+                .collect();
+        }
         if pre_pass {
             let history = &self.screen_space.history;
             let previous_view_proj = history.view_proj.unwrap_or(view_proj);
@@ -17218,6 +18013,7 @@ impl RenderFrame {
             frame: u64::from(self.screen_space.frame_counter()),
             settings: self.hair_settings,
             delta: self.hair_step.take().unwrap_or(self.frame_delta),
+            wind_volume: self.wind_volume.window(),
         };
         self.hair.prepare(
             &self.device,
@@ -17277,6 +18073,7 @@ impl RenderFrame {
             vg_clusters_coarse: virtual_counts.wanted,
             vg_clusters_hardware: virtual_counts.hardware,
             vg_clusters_software: virtual_counts.software,
+            vg_clusters_material: virtual_counts.material,
             vg_raster_mesh: virtual_raster_path != crate::RasterPath::Vertex,
             vg_raster_amplified: virtual_raster_path == crate::RasterPath::MeshAmplified,
             vg_shadow_clusters: virtual_counts.shadow,
@@ -17304,13 +18101,37 @@ impl RenderFrame {
             ray_terrain_tiles: 0,
             mega_geometry: Default::default(),
             opacity_micromaps: Default::default(),
+            // Decided with the depth target, below.
+            deferred: Default::default(),
         };
         let mut sprite_vertices = std::mem::take(&mut self.overlay.sprite_vertices);
-        let sprite_batches = crate::overlay::build_sprites(
-            &mut content.sprites,
-            content.lighting_2d.as_ref(),
-            &mut sprite_vertices,
-        );
+        // With 2D lights, the sprites draw lit, per pixel (Phase 58c); without, as they always
+        // have.
+        let lit_2d = content.lighting_2d.is_some();
+        let sprite_batches = match &content.lighting_2d {
+            Some(lighting) => {
+                let mut lit = std::mem::take(&mut self.overlay.lights_2d.vertices);
+                let batches = crate::overlay::build_sprites(
+                    &mut content.sprites,
+                    &mut content.sprite_meshes,
+                    &mut lit,
+                );
+                self.overlay.lights_2d.vertices = lit;
+                self.overlay.lights_2d.prepare(
+                    &self.device,
+                    &self.queue,
+                    lighting,
+                    [camera.position.x, camera.position.y],
+                );
+                sprite_vertices.clear();
+                batches
+            }
+            None => crate::overlay::build_sprites(
+                &mut content.sprites,
+                &mut content.sprite_meshes,
+                &mut sprite_vertices,
+            ),
+        };
         // Precipitation, before the particles: on the Downlevel tier its drops go down the
         // tier's own particle path and have to be there when the instances are built.
         self.precipitation.poll_occlusion(&self.device);
@@ -17330,8 +18151,12 @@ impl RenderFrame {
                 view_proj: draw_view_proj.to_cols_array_2d(),
                 inverse_view_proj: draw_view_proj.inverse().to_cols_array_2d(),
                 depth: [self.width as f32, self.height as f32, 1.0, 0.0],
+                wind_volume: self.wind_volume.window(),
             },
-            false => crate::particles::ParticleCamera::NONE,
+            false => crate::particles::ParticleCamera {
+                wind_volume: self.wind_volume.window(),
+                ..crate::particles::ParticleCamera::NONE
+            },
         };
         let particle_batches = if simulate_particles {
             // Last frames' depth hits that have come back go to the game first (Phase 41c).
@@ -17482,10 +18307,35 @@ impl RenderFrame {
                 (texture, *additive, range.clone())
             })
             .collect();
+        // Lit sprites' groups: each texture with its normal map (Phase 58c).
+        let mut lit_groups: std::collections::HashMap<
+            (OverlayTexture, Option<Handle<GpuTexture>>),
+            wgpu::BindGroup,
+        > = std::collections::HashMap::new();
+        if lit_2d {
+            for batch in &sprite_batches {
+                if lit_groups.contains_key(&(batch.texture, batch.normal)) {
+                    continue;
+                }
+                let normal = batch
+                    .normal
+                    .filter(|&handle| self.drawn.textures.contains(handle))
+                    .and_then(|handle| self.drawn.textures.get(handle))
+                    .map(|texture| &texture.view);
+                let group = self.overlay.lights_2d.material(
+                    &self.device,
+                    self.overlay_texture_view(batch.texture),
+                    normal,
+                    &self.overlay.sampler,
+                );
+                lit_groups.insert((batch.texture, batch.normal), group);
+            }
+        }
         let mut overlay_groups: std::collections::HashMap<OverlayTexture, wgpu::BindGroup> =
             std::collections::HashMap::new();
         for texture in sprite_batches
             .iter()
+            .filter(|_| !lit_2d)
             .map(|b| b.texture)
             .chain(particle_batches.iter().map(|b| b.texture))
             .chain(trail_batches.iter().map(|b| b.0))
@@ -17700,8 +18550,8 @@ impl RenderFrame {
                 // half-diagonal is near enough for a ray to reach some corner of it.
                 let reach = ray_distance + size * std::f32::consts::SQRT_2 * 0.5;
                 for ((x, z), slot) in terrain.tile_slots() {
-                    let [min_x, min_z] = layout.tile_min(x, z);
-                    let corner = Vec3::new(origin.x + min_x, origin.y, origin.z + min_z);
+                    // In `f64` for a far or a large terrain (Phase 55b).
+                    let corner = layout.tile_corner_in(origin, x, z);
                     let centre = corner + Vec3::new(size * 0.5, 0.0, size * 0.5);
                     let flat = Vec3::new(
                         centre.x - camera.position.x,
@@ -17890,6 +18740,10 @@ impl RenderFrame {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ackee frame"),
             });
+        // The 2D lights' masks, before anything samples them (Phase 58c).
+        if lit_2d {
+            self.overlay.lights_2d.encode_masks(&mut encoder);
+        }
         // Dynamic resolution's clock starts with the frame's first command.
         let frame_timed = self.dynamic.controller.is_some() && self.dynamic.source.is_none();
         if frame_timed && let Some(timer) = self.dynamic.timer.as_mut() {
@@ -17915,7 +18769,46 @@ impl RenderFrame {
         // hair or virtual geometry write into either depth first, where Ray Reconstruction's
         // guides split the pre-pass, or where a morphing draw on the vertex path has no pipeline
         // that reuses it. The pre-pass's depth is then the frame's.
-        let depth_reuse = self.depth_reuse_on
+        // The rest of the deferred pipeline's decision: the same frame the forward pass's depth
+        // reuse can draw, since the G-buffer is drawn over that depth the same way. A frame
+        // that cannot falls back to forward for itself alone, and says why.
+        if deferred_wanted {
+            deferred_fallback = if !self.hair.is_empty() {
+                Some(crate::deferred::DeferredFallback::Hair)
+            } else if self
+                .virtual_rasterer
+                .as_ref()
+                .is_some_and(|_| !self.virtual_raster_frame.is_empty())
+            {
+                Some(crate::deferred::DeferredFallback::VirtualGeometry)
+            } else if ray_reconstruction {
+                Some(crate::deferred::DeferredFallback::RayReconstruction)
+            } else if forward_batches
+                .iter()
+                .any(|b| b.key.0.template != MaterialTemplate::Transparent && b.key.0.morphing)
+            {
+                Some(crate::deferred::DeferredFallback::Morphing)
+            } else if self.screen_space.target_size() != Some((self.width, self.height)) {
+                Some(crate::deferred::DeferredFallback::Camera)
+            } else if !deferred_built {
+                Some(crate::deferred::DeferredFallback::Unavailable)
+            } else {
+                None
+            };
+        }
+        let deferred_frame = deferred_wanted && deferred_fallback.is_none();
+        // Each reason a frame that asked fell back is logged once, so a run that never draws
+        // deferred says why rather than looking like forward for no reason.
+        if let Some(why) = deferred_fallback
+            && !self.deferred_reported.contains(&why)
+        {
+            self.deferred_reported.push(why);
+            tracing::info!(
+                reason = why.reason(),
+                "a frame asked for deferred and drew forward"
+            );
+        }
+        let depth_reuse = (self.depth_reuse_on || deferred_frame)
             && pre_pass
             && self.caps.tier == Tier::Full
             && self.debug_view == DebugView::None
@@ -17930,11 +18823,106 @@ impl RenderFrame {
                 .iter()
                 .all(|b| b.key.0.template == MaterialTemplate::Transparent || !b.key.0.morphing);
         self.stats.depth_reused = depth_reuse;
+        // What goes into the G-buffer: the opaque batches whose material it can carry, through
+        // the G-buffer pipeline of their key. Everything else opaque is drawn forward after the
+        // lighting, over the same depth.
+        let in_gbuffer: Vec<bool> = match (deferred_frame, self.deferred_gpu.as_ref()) {
+            (true, Some(gpu)) => forward_batches
+                .iter()
+                .map(|b| {
+                    let (key, material, ..) = b.key;
+                    key.template != MaterialTemplate::Transparent
+                        && gpu.gbuffer_pipeline(key).is_some()
+                        && self.drawn.materials.get(material).is_some_and(|m| {
+                            crate::deferred::non_deferrable_reason(&m.desc).is_none()
+                        })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        // The GPU-driven buckets likewise, through the meshlet path's G-buffer pipelines.
+        let meshlet_in_gbuffer: Vec<bool> = match (deferred_frame, self.deferred_gpu.as_ref()) {
+            (true, Some(gpu)) => self
+                .meshlet_buckets
+                .iter()
+                .map(|&(key, material)| {
+                    gpu.meshlet_pipeline(key, false).is_some()
+                        && (self.meshlet_frame.path != crate::meshlets::MeshletPath::MeshShader
+                            || gpu.meshlet_pipeline(key, true).is_some())
+                        && self.drawn.materials.get(material).is_some_and(|m| {
+                            crate::deferred::non_deferrable_reason(&m.desc).is_none()
+                        })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut forward_lit: Vec<Handle<Material>> = Vec::new();
+        let mut table_slots = 0u32;
+        for (&(_, material), &drawn) in self.meshlet_buckets.iter().zip(&meshlet_in_gbuffer) {
+            match drawn {
+                true => table_slots = table_slots.max(material.index() + 1),
+                false => {
+                    if !forward_lit.contains(&material) {
+                        forward_lit.push(material);
+                    }
+                }
+            }
+        }
+        for (b, &drawn) in forward_batches.iter().zip(&in_gbuffer) {
+            let (key, material, ..) = b.key;
+            if drawn {
+                table_slots = table_slots.max(material.index() + 1);
+            } else if key.template != MaterialTemplate::Transparent
+                && !forward_lit.contains(&material)
+            {
+                forward_lit.push(material);
+            }
+        }
+        self.stats.deferred = crate::deferred::DeferredStats {
+            asked: deferred_asked,
+            drawn: deferred_frame,
+            fallback: deferred_fallback,
+            gbuffer_draws: (in_gbuffer.iter().filter(|&&drawn| drawn).count()
+                + meshlet_in_gbuffer.iter().filter(|&&drawn| drawn).count())
+                as u32,
+            forward_lit_draws: match deferred_frame {
+                true => {
+                    forward_batches[..]
+                        .iter()
+                        .zip(&in_gbuffer)
+                        .filter(|(b, drawn)| {
+                            !**drawn && b.key.0.template != MaterialTemplate::Transparent
+                        })
+                        .count() as u32
+                        + meshlet_in_gbuffer.iter().filter(|&&drawn| !drawn).count() as u32
+                }
+                false => 0,
+            },
+            forward_lit_materials: match deferred_frame {
+                true => forward_lit.len() as u32,
+                false => 0,
+            },
+        };
+        if deferred_frame {
+            let uniform = deferred::DeferredUniform::new(
+                draw_view_proj.inverse(),
+                (self.width, self.height),
+                clear_color,
+                self.gbuffer_view,
+            );
+            self.deferred_gpu.as_mut().expect("built above").prepare(
+                &self.device,
+                &self.queue,
+                &uniform,
+                table_slots,
+            );
+        }
         let Self {
             ref device,
             ref queue,
             ref mut graph_pool,
             ref pass_inspect,
+            capture_passes,
             ref mut ui,
             ref post,
             ref upscale,
@@ -17998,6 +18986,8 @@ impl RenderFrame {
             ref frame_generation,
             ref dynamic,
             ref outline_gpu,
+            ref deferred_gpu,
+            ref material_graphs,
             ..
         } = *self;
         // Every pass below that reaches into the arena also needs the ray scene, which only
@@ -18178,8 +19168,17 @@ impl RenderFrame {
                 .filter(|_| !rasterer.dithered())
                 .zip(virtual_culler.as_ref());
             let bins = if software.is_some() { 1 } else { 2 };
+            let virtual_graphs = &material_graphs.virtual_geometry;
             graph.add_pass("virtual raster", &[], &[seen, depth], move |ctx| {
-                rasterer.record_raster(ctx.encoder, ctx.view(depth), frame_bind_group, bins);
+                rasterer.record_raster(
+                    ctx.encoder,
+                    ctx.view(depth),
+                    frame_bind_group,
+                    bins,
+                    virtual_buckets,
+                    materials,
+                    virtual_graphs,
+                );
             });
             if let Some((software, culler)) = software {
                 // Declared rather than a texture: the pixels live in a storage buffer. It is
@@ -18231,6 +19230,7 @@ impl RenderFrame {
                     frame_bind_group,
                     virtual_buckets,
                     materials,
+                    virtual_graphs,
                 );
             });
         }
@@ -18273,10 +19273,23 @@ impl RenderFrame {
             let mut current = None;
             for b in &shadow_batches[index] {
                 let (masked, skinned, morphing, material, handle, skin, posed, morph) = b.key;
-                if current != Some((masked, skinned, morphing)) {
-                    pass.set_pipeline(scene.shadow(masked, skinned, morphing));
+                // A masked graph's own pipeline, by its graph (renderer/graphs.rs).
+                let graph = match masked {
+                    graphs::GRAPH_SHADOW_MODE => material
+                        .and_then(|m| materials.get(m))
+                        .and_then(|m| m.desc.graph)
+                        .map(|g| g.id.index()),
+                    _ => None,
+                };
+                if current != Some((masked, skinned, morphing, graph)) {
+                    let graph_pipeline =
+                        graph.and_then(|g| material_graphs.shadows.get(&(g, skinned)));
+                    pass.set_pipeline(match graph_pipeline {
+                        Some(pipeline) => pipeline,
+                        None => scene.shadow(masked.min(1), skinned, morphing),
+                    });
                     pass.set_bind_group(0, shadow_bind_group, &[view_offset]);
-                    current = Some((masked, skinned, morphing));
+                    current = Some((masked, skinned, morphing, graph));
                 }
                 let mesh = meshes.get(handle).expect("filtered above");
                 if let Some(material) = material {
@@ -18335,7 +19348,13 @@ impl RenderFrame {
                 virtual_rasterer.filter(|_| !virtual_raster_frame.is_empty()),
                 index < cascades.len(),
             ) {
-                rasterer.record_shadow(&mut pass, index as u32 + 1);
+                rasterer.record_shadow(
+                    &mut pass,
+                    index as u32 + 1,
+                    virtual_buckets,
+                    materials,
+                    &material_graphs.virtual_geometry,
+                );
             }
             // The cascades and, after them, the rain occlusion map: every orthographic view
             // the terrain and the foliage picked nodes for. A spot or point layer did not ask
@@ -18768,11 +19787,16 @@ impl RenderFrame {
                                 (false, false, true) => crate::screen_space::MotionPath::Posed,
                                 (false, false, false) => crate::screen_space::MotionPath::Static,
                             };
-                            pass.set_pipeline(match guides {
-                                true => screen_space
+                            let graph_motion = material_graphs
+                                .motion
+                                .get(&(key.graph, path as u8))
+                                .filter(|_| !guides);
+                            pass.set_pipeline(match (guides, graph_motion) {
+                                (false, Some(pipeline)) => pipeline,
+                                (true, _) => screen_space
                                     .guide_motion_pipeline(masked, path)
                                     .expect("built with the guide targets"),
-                                false => screen_space.motion_pipeline(masked, path),
+                                (false, None) => screen_space.motion_pipeline(masked, path),
                             });
                             pass.set_bind_group(0, &screen_space.view_group, &[]);
                             // Every draw, not only the masked ones: the normal and roughness
@@ -18847,6 +19871,7 @@ impl RenderFrame {
                                 &virtual_raster_frame,
                                 virtual_buckets,
                                 materials,
+                                &material_graphs.virtual_geometry,
                             );
                         }
                         terrain.draw_motion(
@@ -18993,10 +20018,112 @@ impl RenderFrame {
                     },
                 );
             }
-            if let (Some(scene), Some(traced_pass), Some(structures)) = (
+            // An offline capture's object ids (Phase 81c): the vertex path's opaque draws again
+            // over the pre-pass's depth, each writing its object's index + 1.
+            if let Some(ids_view) = screen_space
+                .object_id_view()
+                .filter(|_| capture_passes.object_ids)
+            {
+                let ids = graph.import("object ids", ids_view);
+                let id_batches = &forward_batches;
+                graph.add_pass("object ids", &[scene_depth, velocity], &[ids], move |ctx| {
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ackee object ids"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.view(ids),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: screen_space.depth_buffer_view(),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    for (i, b) in id_batches.iter().enumerate() {
+                        let (key, material, handle, skin, posed, morph) = b.key;
+                        if key.template == MaterialTemplate::Transparent {
+                            continue;
+                        }
+                        let masked = key.template == MaterialTemplate::Masked;
+                        let path = match (key.skinned, key.morphing, posed.is_some()) {
+                            (true, true, _) => crate::screen_space::MotionPath::MorphSkinned,
+                            (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                            (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                            (false, false, true) => crate::screen_space::MotionPath::Posed,
+                            (false, false, false) => crate::screen_space::MotionPath::Static,
+                        };
+                        let Some(pipeline) = screen_space.object_id_pipeline(masked, path) else {
+                            continue;
+                        };
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &screen_space.view_group, &[]);
+                        let material = materials.get(material).expect("filtered above");
+                        pass.set_bind_group(1, &material.bind_group, &[]);
+                        let (group, offsets, instance) =
+                            screen_space.object_group(objects, b.first);
+                        pass.set_bind_group(2, group, &offsets);
+                        let mesh = meshes.get(handle).expect("filtered above");
+                        if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                            continue;
+                        }
+                        if let Some(skin) = skin.filter(|_| !key.morphing) {
+                            pass.set_bind_group(3, screen_space.skin_group(), &[skin, skin]);
+                            let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                            pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                        }
+                        if let (true, Some(group), Some(morph), Some(table)) = (
+                            key.morphing,
+                            screen_space.morph_group(handle.to_bits(), key.skinned),
+                            morph,
+                            mesh.vertex_morphs.as_ref(),
+                        ) {
+                            match (key.skinned, skin) {
+                                (true, Some(skin)) => {
+                                    pass.set_bind_group(3, group, &[skin, skin, morph, morph]);
+                                }
+                                _ => pass.set_bind_group(3, group, &[morph, morph]),
+                            }
+                            if key.skinned
+                                && let Some(buffer) = mesh.skin_buffer.as_ref()
+                            {
+                                pass.set_vertex_buffer(1, buffer.slice(..));
+                            }
+                            pass.set_vertex_buffer(
+                                morph_row_slot(key.skinned),
+                                table.rows.slice(..),
+                            );
+                        }
+                        if let (Some(range), Some(skinning)) = (previous_posed[i], skinning) {
+                            let stride = crate::skinning::POSITION_STRIDE;
+                            pass.set_vertex_buffer(
+                                1,
+                                skinning
+                                    .previous_positions(range.warm)
+                                    .slice(u64::from(range.current) * stride..),
+                            );
+                        }
+                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                    }
+                });
+            }
+            // In a deferred frame the traced and screen-space reflections run after the G-buffer's
+            // decals and weather instead, reading its normals (D5, below).
+            if let (Some(scene), Some(traced_pass), Some(structures), false) = (
                 ray_scene.as_ref().filter(|_| traced_reflections),
                 ray_reflections.as_ref().filter(|_| traced_reflections),
                 ray_structures,
+                deferred_frame,
             ) {
                 // What the forward pass reads: the denoised rays, or the raw ones copied there
                 // where Ray Reconstruction denoises them later.
@@ -19032,7 +20159,7 @@ impl RenderFrame {
                 forward_reads.push(target);
                 traced_target = Some(target);
             }
-            if reflections.is_some() {
+            if reflections.is_some() && !deferred_frame {
                 let traced = graph.import("reflections", screen_space.reflection_view(true));
                 // Before the forward pass, which blends them into its own specular: a forward
                 // renderer has nowhere to composite reflections afterwards.
@@ -19187,6 +20314,11 @@ impl RenderFrame {
                             reuse: bool| {
             let mut current = None;
             for i in range {
+                // In a deferred frame, what the G-buffer pass drew is lit already. Empty in a
+                // forward frame, which skips nothing.
+                if in_gbuffer.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
                 let b = &forward_batches[i];
                 let (key, material, handle, skin, posed, morph) = b.key;
                 if current != Some(key) {
@@ -19277,6 +20409,10 @@ impl RenderFrame {
                     let tasks = phase == 0
                         && meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader;
                     for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
+                        // In a deferred frame, what the G-buffer pass drew is lit already.
+                        if meshlet_in_gbuffer.get(bucket).copied().unwrap_or(false) {
+                            continue;
+                        }
                         let pipeline = match (tasks, key.reuse_key().filter(|_| depth_reuse)) {
                             (true, Some(reused)) => scene.meshlet_tasks_reuse.get(&reused),
                             (false, Some(reused)) => scene.meshlet_reuse.get(&reused),
@@ -19327,7 +20463,17 @@ impl RenderFrame {
         // front, then the sprites and the particles.
         let draw_blended = |pass: &mut wgpu::RenderPass<'_>| {
             draw_batches(pass, first_blended..forward_batches.len(), false);
-            if !sprite_batches.is_empty() {
+            if !sprite_batches.is_empty() && lit_2d {
+                let lights = &overlay.lights_2d;
+                pass.set_pipeline(&lights.pipeline);
+                pass.set_bind_group(0, &overlay.view_bind_group, &[]);
+                pass.set_bind_group(2, &lights.lights_group, &[]);
+                pass.set_vertex_buffer(0, lights.vertex_buffer.slice(..));
+                for batch in &sprite_batches {
+                    pass.set_bind_group(1, &lit_groups[&(batch.texture, batch.normal)], &[]);
+                    pass.draw(batch.vertices.clone(), 0..1);
+                }
+            } else if !sprite_batches.is_empty() {
                 pass.set_pipeline(&overlay.sprite_pipeline);
                 pass.set_bind_group(0, &overlay.view_bind_group, &[]);
                 pass.set_vertex_buffer(0, overlay.sprite_buffer.slice(..));
@@ -19371,6 +20517,253 @@ impl RenderFrame {
             Some(_) => &[hdr, depth],
             None => &forward_writes,
         };
+        // The deferred pipeline's own passes (ADR 0069), between the pre-pass and the forward
+        // pass: the G-buffer over the pre-pass's depth, the decals and the weather over it in
+        // place, and the lighting into the HDR target. The forward pass then loads what the
+        // lighting wrote and draws what the G-buffer could not take, the sky and what blends.
+        let deferred_pass = deferred_gpu
+            .as_ref()
+            .filter(|_| deferred_frame)
+            .zip(motion_targets);
+        if let Some((gpu, (scene_depth, velocity, normals, scatter))) = deferred_pass {
+            let (forward_batches, meshes) = (&forward_batches, &meshes);
+            let size = (self.width, self.height);
+            let gbuffer_desc = |label| TextureDesc {
+                label,
+                width: size.0,
+                height: size.1,
+                format: deferred::GBUFFER_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING,
+            };
+            let gbuffer = [
+                graph.create(gbuffer_desc("g-buffer 0")),
+                graph.create(gbuffer_desc("g-buffer 1")),
+                graph.create(gbuffer_desc("g-buffer 2")),
+                graph.create(gbuffer_desc("g-buffer 3")),
+                graph.create(gbuffer_desc("g-buffer 4")),
+            ];
+            let emissive = graph.create(TextureDesc {
+                label: "g-buffer emissive",
+                width: size.0,
+                height: size.1,
+                format: gpu.emissive_format(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+            });
+            let mut gbuffer_writes = gbuffer.to_vec();
+            gbuffer_writes.push(emissive);
+            let in_gbuffer = &in_gbuffer;
+            let meshlet_in_gbuffer = &meshlet_in_gbuffer;
+            let depth_view = screen_space.depth_buffer_view();
+            let normals_view = screen_space.normal_view();
+            let scatter_view = screen_space.scatter_view();
+            graph.begin_group(RecordingGroup::pool("record deferred"));
+            let mut reads = forward_reads.clone();
+            reads.push(depth);
+            graph.add_pass("g-buffer", &reads, &gbuffer_writes, move |ctx| {
+                let targets = deferred::DeferredTargets {
+                    gbuffer: gbuffer.map(|id| ctx.view(id)),
+                    emissive: ctx.view(emissive),
+                    depth: depth_view,
+                    normals: normals_view,
+                    scatter: scatter_view,
+                };
+                let mut pass = deferred::DeferredGpu::begin_gbuffer(ctx.encoder, &targets);
+                let mut current = None;
+                for (i, b) in forward_batches.iter().enumerate() {
+                    if !in_gbuffer.get(i).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let (key, material, handle, skin, posed, _) = b.key;
+                    if current != Some(key) {
+                        pass.set_pipeline(gpu.gbuffer_pipeline(key).expect("filtered above"));
+                        pass.set_bind_group(0, frame_bind_group, &[]);
+                        current = Some(key);
+                    }
+                    let mesh = meshes.get(handle).expect("filtered above");
+                    let material = materials.get(material).expect("filtered above");
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    let (offset, instance) = objects.locate(b.first);
+                    pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                    if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                        continue;
+                    }
+                    if let Some(skin) = skin {
+                        pass.set_bind_group(3, skin_bind_group, &[skin]);
+                        let skin_buffer = mesh.skin_buffer.as_ref().expect("filtered above");
+                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                    }
+                    if indirect {
+                        pass.draw_indexed_indirect(indirect_buffer, i as u64 * 20);
+                    } else {
+                        pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                    }
+                }
+                // The GPU-driven buckets, both phases, as the forward pass draws them.
+                if let Some(meshlets) = meshlets.as_ref().filter(|_| !meshlet_frame.is_empty()) {
+                    let mut current = None;
+                    for phase in 0..2 {
+                        let tasks = phase == 0
+                            && meshlet_frame.path == crate::meshlets::MeshletPath::MeshShader;
+                        for (bucket, &(key, material)) in meshlet_buckets.iter().enumerate() {
+                            if !meshlet_in_gbuffer.get(bucket).copied().unwrap_or(false) {
+                                continue;
+                            }
+                            let Some(pipeline) = gpu.meshlet_pipeline(key, tasks) else {
+                                continue;
+                            };
+                            if current != Some((key, tasks)) {
+                                pass.set_pipeline(pipeline);
+                                pass.set_bind_group(0, frame_bind_group, &[]);
+                                current = Some((key, tasks));
+                            }
+                            let material = materials.get(material).expect("filtered above");
+                            pass.set_bind_group(1, &material.bind_group, &[]);
+                            let (offset, _) = objects.locate(0);
+                            pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                            let entry = crate::meshlets::MeshletRenderer::entry(
+                                meshlet_frame,
+                                0,
+                                phase,
+                                bucket as u32,
+                            );
+                            meshlets.draw_bucket(&mut pass, entry, tasks);
+                        }
+                    }
+                }
+            });
+            // The frame's materials into the table, then the decals and the weather in place.
+            let mut reads = vec![gbuffer[2], light_clusters, depth];
+            reads.extend(forward_reads.iter().copied());
+            graph.add_pass(
+                "deferred surface",
+                &reads,
+                &[gbuffer[0], gbuffer[1], gbuffer[3], gbuffer[4]],
+                move |ctx| {
+                    let mut copied: Vec<u32> = Vec::new();
+                    let uniforms = forward_batches
+                        .iter()
+                        .zip(in_gbuffer)
+                        .filter(|(_, drawn)| **drawn)
+                        .map(|(b, _)| b.key.1)
+                        .chain(
+                            meshlet_buckets
+                                .iter()
+                                .zip(meshlet_in_gbuffer)
+                                .filter(|(_, drawn)| **drawn)
+                                .map(|(&(_, material), _)| material),
+                        )
+                        .filter_map(|handle| {
+                            if copied.contains(&handle.index()) {
+                                return None;
+                            }
+                            copied.push(handle.index());
+                            materials.get(handle).map(|m| (handle.index(), &m.uniform))
+                        })
+                        .collect::<Vec<_>>();
+                    gpu.copy_materials(ctx.encoder, uniforms);
+                    let targets = deferred::DeferredTargets {
+                        gbuffer: gbuffer.map(|id| ctx.view(id)),
+                        emissive: ctx.view(emissive),
+                        depth: depth_view,
+                        normals: normals_view,
+                        scatter: scatter_view,
+                    };
+                    gpu.record_surface(device, ctx.encoder, frame_bind_group, &targets, size);
+                },
+            );
+            // D5: the reflections read what the lighting will light. The G-buffer's shading
+            // normals and roughness, decals and weather in them, go into the pre-pass's normal
+            // target (its alpha, the diffusion code, left alone), and the traced and
+            // screen-space reflections run here, after them, rather than after the pre-pass.
+            // `ACKEE_DEFERRED_PREPASS_NORMALS=1` keeps the pre-pass's normals, so a difference
+            // in the lighting can be told from the ones the G-buffer's normals make.
+            if std::env::var_os("ACKEE_DEFERRED_PREPASS_NORMALS").is_none() {
+                graph.add_pass(
+                    "g-buffer normals",
+                    &[gbuffer[1], gbuffer[4], normals],
+                    &[normals],
+                    move |ctx| {
+                        let targets = deferred::DeferredTargets {
+                            gbuffer: gbuffer.map(|id| ctx.view(id)),
+                            emissive: ctx.view(emissive),
+                            depth: depth_view,
+                            normals: normals_view,
+                            scatter: scatter_view,
+                        };
+                        gpu.record_normals(device, ctx.encoder, &targets);
+                    },
+                );
+            }
+            if let (Some(scene), Some(traced_pass), Some(structures)) = (
+                ray_scene.as_ref().filter(|_| traced_reflections),
+                ray_reflections.as_ref().filter(|_| traced_reflections),
+                ray_structures,
+            ) {
+                let target = graph.import("traced reflections", traced_pass.resolved_view(true));
+                let ray_textures = &ray_textures;
+                let parameters_buffer = self.parameters.buffer();
+                graph.add_pass(
+                    "ray-traced reflections",
+                    &[structures, scene_depth, normals, light_clusters, shadow_map],
+                    &[target],
+                    move |ctx| {
+                        let scene_group = scene.bind_group(
+                            device,
+                            arena.expect("the ray scene has an arena"),
+                            ray_textures,
+                            parameters_buffer,
+                            ray_cluster_buffers,
+                        );
+                        traced_pass.record(
+                            device,
+                            ctx.encoder,
+                            &scene_group,
+                            frame_bind_group,
+                            screen_space.depth_view(),
+                            screen_space.normal_view(),
+                            !ray_reconstruction,
+                        );
+                    },
+                );
+                forward_reads.push(target);
+            }
+            if reflections.is_some() {
+                let traced = graph.import("reflections", screen_space.reflection_view(true));
+                graph.add_pass(
+                    "reflections",
+                    &[scene_depth, velocity, normals],
+                    &[traced],
+                    |ctx| {
+                        screen_space.run_reflections(ctx.encoder);
+                    },
+                );
+                forward_reads.push(traced);
+            }
+            let mut reads = gbuffer_writes.clone();
+            reads.extend([depth, normals, scatter]);
+            reads.extend(forward_reads.iter().copied());
+            graph.add_pass("deferred lighting", &reads, &[hdr], move |ctx| {
+                let targets = deferred::DeferredTargets {
+                    gbuffer: gbuffer.map(|id| ctx.view(id)),
+                    emissive: ctx.view(emissive),
+                    depth: depth_view,
+                    normals: normals_view,
+                    scatter: scatter_view,
+                };
+                gpu.record_lighting(
+                    device,
+                    ctx.encoder,
+                    frame_bind_group,
+                    &targets,
+                    ctx.view(hdr),
+                    size,
+                );
+            });
+            forward_reads.push(hdr);
+        }
         graph.begin_group(RecordingGroup::pool("record forward"));
         graph.add_pass("forward pass", &forward_reads, opaque_writes, |ctx| {
             let (color, depth) = (ctx.view(hdr), ctx.view(depth));
@@ -19383,6 +20776,15 @@ impl RenderFrame {
                 a: clear_color[3],
             });
             let mut pass = match depth_reuse {
+                // A deferred frame: the lighting pass has written every pixel, and the forward
+                // pass inside deferred draws over it.
+                true if deferred_pass.is_some() => begin_forward_pass(
+                    ctx.encoder,
+                    "ackee forward pass inside deferred",
+                    color,
+                    depth,
+                    None,
+                ),
                 // The pre-pass's depth, kept: the colour alone starts afresh.
                 true => begin_forward_pass_over_depth(
                     ctx.encoder,
@@ -19454,6 +20856,14 @@ impl RenderFrame {
             });
         }
         if water_drawn {
+            // The FFT ocean's short waves for this frame (Phase 52b, Full), in a pass of their
+            // own so the profile shows what they cost. It reads and writes no frame target;
+            // it is ordered before the water by naming the target the water draws into.
+            if let Some(spectrum) = water.take_spectrum_work() {
+                graph.add_pass("water spectrum", &[hdr], &[hdr], move |ctx| {
+                    spectrum.record(ctx.encoder);
+                });
+            }
             let scene = post.hdr_texture.as_ref();
             graph.add_pass("water", &[hdr, depth], &[hdr], move |ctx| {
                 water.step_ripples(device, ctx.encoder);
@@ -20198,8 +21608,11 @@ impl RenderFrame {
                 .as_ref()
                 .filter(|_| !self.virtual_raster_frame.is_empty())
             {
-                let counters: Vec<(u64, u64)> = (0..self.virtual_raster_frame.views)
-                    .map(|view| culler.bin_counters(view))
+                let counters: Vec<(u64, u64, u64)> = (0..self.virtual_raster_frame.views)
+                    .map(|view| {
+                        let (hardware, software) = culler.bin_counters(view);
+                        (hardware, software, culler.material_counter(view))
+                    })
                     .collect();
                 rasterer.record_counts(&mut encoder, culler.control(), &counters);
             }
@@ -20326,6 +21739,12 @@ impl RenderFrame {
             timer.submitted(timestamps, self.profiler_frame);
         }
         drop(surface_view);
+        // The frame's own commands are all with the GPU: what follows presents it (and, where
+        // frames are generated, makes the generated one).
+        self.low_latency.mark(
+            crate::low_latency::LatencyMarker::RenderSubmitEnd,
+            self.latency_frame,
+        );
         let presented = match surface_texture {
             Some(texture) => {
                 let presented = self.present(texture, generated);
@@ -21000,11 +22419,21 @@ async fn request_device(
         | wgpu::Features::TIMESTAMP_QUERY
         | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         | wgpu::Features::PIPELINE_CACHE
+        // The deferred pipeline's emissive target (ADR 0069); without it the target is
+        // `Rgba16Float`.
+        | wgpu::Features::RG11B10UFLOAT_RENDERABLE
         | RenderCaps::RAY_QUERY_FEATURES
         | RenderCaps::BINDLESS_FEATURES
         | RenderCaps::MESH_SHADER_FEATURES
+        // Virtual geometry's compute rasterizer in one pass (Phase 86e).
+        | RenderCaps::WIDE_ATOMIC_FEATURES
         | wgpu::Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS;
     let features = adapter.features() & wanted;
+    // Both halves of the 64-bit atomics or neither, as the ray-query pair below.
+    let features = match features.contains(RenderCaps::WIDE_ATOMIC_FEATURES) {
+        true => features,
+        false => features - RenderCaps::WIDE_ATOMIC_FEATURES,
+    };
     // Ray queries and bindless materials go together: the geometry arena is what a BLAS is
     // built from and the material table is what a hit reads, so half of the pair is no use.
     // Asking for neither on an adapter that has only one keeps the device as it was.
@@ -21186,6 +22615,10 @@ async fn request_device(
                     tracing::info!(%reason, "opacity micromaps were asked for; the device is made without them");
                 })
                 .is_ok();
+        // NVIDIA Reflex's extension, where a low latency mode was asked for (a window's
+        // renderer under the player) and the driver offers it.
+        wanted.low_latency =
+            crate::low_latency::asked_for() && crate::low_latency::vulkan::offered(adapter);
         if let Some(device) = crate::vulkan_device::request_device(adapter, &raised, wanted) {
             return Ok(device);
         }
@@ -21478,7 +22911,7 @@ fn create_skin_buffer(
 }
 
 /// What the depth and motion pre-pass reads from mesh vertex buffers.
-fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
+pub(crate) fn motion_vertex_layouts() -> MotionVertexLayouts<'static> {
     MotionVertexLayouts {
         vertex_stride: size_of::<Vertex>() as u64,
         position: VERTEX_ATTRIBUTES[0],
@@ -21640,6 +23073,8 @@ struct BuiltShaders {
     precipitation: Option<String>,
     /// The water surfaces, with `WATER_REFRACTION` on the Full tier.
     water: String,
+    /// The FFT ocean's spectrum and transform (Phase 52b), on the Full tier.
+    water_fft: Option<String>,
     /// Rainbows, cirrus, the horizon band and lens drops (Phase 53g).
     sky_events: String,
     flares: String,
@@ -21707,6 +23142,8 @@ struct BuiltShaders {
     /// Its raster through mesh shaders, built only where the device has them.
     virtual_mesh: Option<String>,
     virtual_software: Option<String>,
+    /// The same with `SOFTWARE_WIDE`, where the device has 64-bit atomics (Phase 86e).
+    virtual_software_wide: Option<String>,
     /// Built with `DEPTH_PACKED`: the pre-pass depth goes into 8-bit channels.
     packed_depth: bool,
     /// Whether the forward shaders have the entry points that force the depth test first
@@ -21855,6 +23292,9 @@ impl BuiltShaders {
                 }
                 false => sources.build("water.wgsl", defines)?,
             },
+            water_fft: precipitation
+                .then(|| sources.build("water_fft.wgsl", defines))
+                .transpose()?,
             water_refracts: precipitation,
             precipitation_debug: sources.build("precipitation_debug.wgsl", defines)?,
             cloud_noise: sources.build("cloud_noise.wgsl", defines)?,
@@ -21956,6 +23396,14 @@ impl BuiltShaders {
             virtual_software: caps
                 .gpu_driven
                 .then(|| sources.build("virtual_software.wgsl", defines))
+                .transpose()?,
+            virtual_software_wide: (caps.gpu_driven && caps.wide_atomics)
+                .then(|| {
+                    sources.build(
+                        "virtual_software.wgsl",
+                        &with_defines(defines, &["SOFTWARE_WIDE"]),
+                    )
+                })
                 .transpose()?,
             packed_depth,
             early_feedback: define_list.contains(&"EARLY_FEEDBACK"),
@@ -22903,7 +24351,7 @@ pub(crate) fn parallel_pipelines() -> bool {
     match PARALLEL_PIPELINES.load(std::sync::atomic::Ordering::Relaxed) {
         1 => false,
         2 => true,
-        _ => !std::env::var("ACKEE_PARALLEL_PIPELINES").is_ok_and(|value| value == "off"),
+        _ => !ackee_core::cvar::forced_off("r.parallel_pipelines"),
     }
 }
 

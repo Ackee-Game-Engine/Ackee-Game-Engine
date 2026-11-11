@@ -127,6 +127,199 @@ fn render_plays_a_sequence_to_its_end() {
     );
 }
 
+/// A cutscene for the movie render (Phase 81c): a dolly on a rail looking at the floor's centre,
+/// two shots, a lamp coming up and a fade in.
+fn movie_project(dir: &Path) -> PathBuf {
+    let out = ackee(&["new", "film", "--lang", "graph"], dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("film");
+    std::fs::write(
+        project.join("level.ron"),
+        r#"(entities: [
+    (name: Some("Dolly"), transform: (translation: (0.0, 1.5, 4.0)),
+     camera: Some((fov_degrees: 50.0, clear_color: (0.02, 0.02, 0.03, 1.0))),
+     cine_camera: Some((
+        rail: Some((points: [(-3.0, 1.5, 4.0), (0.0, 1.8, 4.5), (3.0, 1.5, 4.0)])),
+        look_at: Some((target: "Floor")),
+     ))),
+    (name: Some("Wide"), transform: (translation: (0.0, 6.0, 6.0), look_at: Some((0.0, 0.0, 0.0))),
+     camera: Some((fov_degrees: 70.0))),
+    (name: Some("Floor"), mesh: Some(Plane(uv_repeat: 1.0)), transform: (scale: (8.0, 1.0, 8.0))),
+    (name: Some("Box"), mesh: Some(Cube), transform: (translation: (1.5, 0.5, 0.0))),
+    (name: Some("Lamp"), transform: (translation: (0.0, 2.0, 0.5)),
+     point_light: Some((intensity: 0.0, range: 12.0))),
+])"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join("cutscenes")).unwrap();
+    std::fs::write(
+        project.join("cutscenes/reveal.sequence.ron"),
+        r#"(
+    shots: [
+        (name: "Dolly", start: 0.0, end: 0.1, camera: "Dolly"),
+        (name: "Wide", start: 0.1, end: 0.2, camera: "Wide"),
+    ],
+    curves: [(target: "Dolly", component: "CineCamera", field: "rail_position",
+        curve: [(time: 0.0, value: 0.0, mode: Linear), (time: 0.2, value: 1.0, mode: Linear)])],
+    properties: [(target: "Lamp", component: "PointLight", field: "intensity", keys: [
+        (time: 0.0, value: 0.0), (time: 0.2, value: 40.0),
+    ])],
+    fades: [(time: 0.0, to: 1.0), (time: 0.0, seconds: 0.1, to: 0.0)],
+)"#,
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[game]\nscene = \"level.ron\"\n"),
+    )
+    .unwrap();
+    project
+}
+
+/// Every file a render wrote, by name, with its bytes.
+fn rendered(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn a_movie_render_is_the_same_bytes_twice_in_either_pipeline() {
+    let dir = scratch("render_movie");
+    let real_player = Path::new(env!("CARGO_BIN_EXE_ackee"))
+        .with_file_name(format!("ackee_player{}", std::env::consts::EXE_SUFFIX));
+    if !real_player.is_file() {
+        assert!(
+            std::env::var_os("ACKEE_REQUIRE_GPU").is_none(),
+            "ackee render needs ackee_player beside ackee: `cargo build -p ackee_player`"
+        );
+        eprintln!("skipping: build ackee_player to render");
+        return;
+    }
+    movie_project(&dir);
+    let render = |out: &str, pipeline: &str, extra: &[&str]| {
+        let frames = dir.join(out);
+        let started = std::time::Instant::now();
+        let output = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["render", "film", "--out"])
+            .arg(&frames)
+            .args([
+                "--sequence",
+                "cutscenes/reveal.sequence.ron",
+                "--size",
+                "96x64",
+            ])
+            .args(["--samples", "2", "--passes", "all", "--burn-in"])
+            .args(extra)
+            .current_dir(&dir)
+            .env("ACKEE_PLAYER", &real_player)
+            .env("ACKEE_RENDER_PIPELINE", pipeline)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        eprintln!(
+            "{out} ({pipeline}): {:.2} s\n{}",
+            started.elapsed().as_secs_f64(),
+            text(&output)
+        );
+        rendered(&frames)
+    };
+    for pipeline in ["forward", "deferred"] {
+        let first = render(&format!("{pipeline}_a"), pipeline, &["--exr", "half"]);
+        let second = render(&format!("{pipeline}_b"), pipeline, &["--exr", "half"]);
+        // 0.2 s at 60 a second and the frame showing the last key: 13 PNGs, 13 EXRs and the
+        // object ids' names.
+        let names: Vec<&str> = first.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.len(), 27, "{names:?}");
+        assert!(names.contains(&"object_ids.json"));
+        // The same bytes, file for file.
+        assert_eq!(first.len(), second.len());
+        for ((name, a), (other, b)) in first.iter().zip(&second) {
+            assert_eq!(name, other);
+            assert!(a == b, "{pipeline}: {name} differs between two renders");
+        }
+        // The passes are there and say what the scene is.
+        let exr = dir.join(format!("{pipeline}_a")).join("frame_00012.exr");
+        let image = exr::prelude::read_all_flat_layers_from_file(&exr).unwrap();
+        let layer = &image.layer_data[0];
+        let channel = |name: &str| {
+            layer
+                .channel_data
+                .list
+                .iter()
+                .find(|c| c.name.to_string() == name)
+                .unwrap_or_else(|| panic!("{pipeline}: no `{name}` channel"))
+        };
+        let (w, h) = (layer.size.0, layer.size.1);
+        let centre = (h / 2) * w + w / 2;
+        // The wide shot looks down at the floor's centre from 6 m up and 6 m back.
+        let z = channel("Z")
+            .sample_data
+            .value_by_flat_index(centre)
+            .to_f32();
+        assert!(z > 5.0 && z < 12.0, "{pipeline}: Z {z}");
+        let up = channel("normal.Y")
+            .sample_data
+            .value_by_flat_index(centre)
+            .to_f32();
+        assert!(up > 0.9, "{pipeline}: the floor faces up, {up}");
+        let names: serde_json::Value = serde_json::from_slice(
+            &first
+                .iter()
+                .find(|(n, _)| n == "object_ids.json")
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+        let named: Vec<&str> = names
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(named.contains(&"Floor"), "{pipeline}: {named:?}");
+        let id = match &channel("id").sample_data {
+            exr::prelude::FlatSamples::U32(ids) => ids[centre],
+            other => panic!("{pipeline}: ids are {other:?}"),
+        };
+        assert_eq!(
+            names[id.to_string()].as_str(),
+            Some("Floor"),
+            "{pipeline}: the centre pixel's id"
+        );
+    }
+    // Full float, and one shot alone: the frames showing 0.1 s up to 0.2 s, frame i showing
+    // the sequence at (i + 1) / 60 s.
+    let wide = render("wide", "forward", &["--exr", "float", "--shot", "Wide"]);
+    let pngs: Vec<&str> = wide
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| n.ends_with(".png"))
+        .collect();
+    assert_eq!(pngs.first(), Some(&"frame_00005.png"), "{pngs:?}");
+    assert_eq!(pngs.last(), Some(&"frame_00010.png"), "{pngs:?}");
+    let image =
+        exr::prelude::read_all_flat_layers_from_file(dir.join("wide").join("frame_00005.exr"))
+            .unwrap();
+    let red = image.layer_data[0]
+        .channel_data
+        .list
+        .iter()
+        .find(|c| c.name.to_string() == "R")
+        .unwrap();
+    assert!(matches!(red.sample_data, exr::prelude::FlatSamples::F32(_)));
+}
+
 /// The module `ackee_test_runs_tests_in_processes_of_their_own` tests: two tests that save into
 /// a slot of the same name and read their own marker back, and one that fails with a message
 /// full of what JSON has to escape.
@@ -633,8 +826,10 @@ fn cook_packs_a_games_assets() {
         &repo(),
     );
     assert!(out.status.success(), "{}", text(&out));
+    // Blaster's Blender sheets (Phase 71): the ship, the asteroids, the pickup and their normal
+    // maps, the icon, the laser, the explosion, the smoke and the nebula.
     assert!(
-        text(&out).contains("6 textures, 4 sounds"),
+        text(&out).contains("11 textures, 4 sounds"),
         "{}",
         text(&out)
     );
@@ -1203,7 +1398,7 @@ fn package_assembles_a_runnable_game() {
         .unwrap();
     assert!(run.status.success(), "{}", text(&run));
     assert!(
-        text(&run).contains("blaster_rust.ackpak (17 files)"),
+        text(&run).contains("blaster_rust.ackpak (23 files)"),
         "{}",
         text(&run)
     );
@@ -1922,6 +2117,30 @@ fn import_into_a_project_with_presets_batches_and_reimport() {
     assert!(!out.status.success());
     assert!(text(&out).contains("maya_fbx"), "{}", text(&out));
 
+    // A preset kept in the asset root above the folder the model goes into: not found from
+    // `--into` alone, found once `--asset-root` names the folder it is in.
+    std::fs::create_dir_all(dir.join("assets/import_presets")).unwrap();
+    std::fs::write(
+        dir.join("assets/import_presets/props.importpreset.ron"),
+        "(name: \"props\", settings: (scale: 2.0))",
+    )
+    .unwrap();
+    let args = [
+        "import",
+        "art/hero.glb",
+        "--into",
+        "assets/props",
+        "--preset",
+        "props",
+    ];
+    let out = ackee(&args, &dir);
+    assert!(!out.status.success(), "{}", text(&out));
+    let out = ackee(&[&args[..], &["--asset-root", "assets"]].concat(), &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let settings = std::fs::read_to_string(dir.join("assets/props/hero.glb.model.ron")).unwrap();
+    assert!(settings.contains("preset: Some(\"props\")"), "{settings}");
+    assert!(settings.contains("scale: 2.0"), "{settings}");
+
     // A folder: every model, in its own subfolder, and nothing else.
     let out = ackee(
         &[
@@ -2564,4 +2783,259 @@ fn breachline_ships_as_a_base_pack_and_a_patch_pack() {
         report.contains("\"modded\": 1"),
         "the mod's level: {report}"
     );
+}
+
+/// `ackee strings export` and `import` (Phase 70f): a locale's strings go out to translators
+/// as PO and as XLIFF, and what they translated comes back into its table.
+#[test]
+fn strings_go_to_translators_and_come_back() {
+    let dir = scratch("strings_exchange");
+    std::fs::create_dir_all(dir.join("assets/strings")).unwrap();
+    std::fs::write(
+        dir.join("ackee.toml"),
+        "[project]\nname = \"words\"\nlanguage = \"rust\"\n\n[game]\nscene = \"assets/level.ron\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("assets/strings/en.ron"),
+        "{ \"menu.start\": \"Start\", \"coins\": (one: \"{count} coin\", other: \"{count} coins\") }",
+    )
+    .unwrap();
+    let out = ackee(&["strings", "export", "--locale", "pl"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("2 keys to translate"), "{}", text(&out));
+    let po = dir.join("translations/pl.po");
+    let exported = std::fs::read_to_string(&po).unwrap();
+    assert!(
+        exported.contains("msgstr[3] \"\""),
+        "Polish has four forms: {exported}"
+    );
+    // A translator fills it in.
+    let translated = exported
+        .replace(
+            "msgid \"Start\"\nmsgstr \"\"",
+            "msgid \"Start\"\nmsgstr \"Rozpocznij\"",
+        )
+        .replace(
+            "msgstr[0] \"\"\nmsgstr[1] \"\"\nmsgstr[2] \"\"\nmsgstr[3] \"\"",
+            "msgstr[0] \"{count} moneta\"\nmsgstr[1] \"{count} monety\"\nmsgstr[2] \"{count} monet\"\nmsgstr[3] \"{count} monety\"",
+        );
+    std::fs::write(&po, translated).unwrap();
+    let out = ackee(&["strings", "import", "--file", "translations/pl.po"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("2 translations"), "{}", text(&out));
+    let table = std::fs::read_to_string(dir.join("assets/strings/pl.ron")).unwrap();
+    assert!(
+        table.contains("Rozpocznij") && table.contains("{count} monet"),
+        "{table}"
+    );
+    // XLIFF the same way: Polish is now fully translated.
+    let out = ackee(
+        &["strings", "export", "--locale", "pl", "--format", "xliff"],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("0 keys to translate"), "{}", text(&out));
+    let xliff = std::fs::read_to_string(dir.join("translations/pl.xlf")).unwrap();
+    assert!(xliff.contains("<target>Rozpocznij</target>"), "{xliff}");
+    let out = ackee(
+        &["strings", "import", "--file", "translations/pl.xlf"],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("assets/strings/pl.ron")).unwrap(),
+        table,
+        "importing what was exported changes nothing"
+    );
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == "saves" {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// `ackee assets` and the incremental cook (Phase 73): find, move with a redirect, validate,
+/// fix the redirect, and a second cook that cooks nothing.
+#[test]
+fn assets_command_and_an_incremental_cook() {
+    let dir = scratch("assets");
+    copy_tree(&repo().join("samples/demo_assets"), &dir.join("assets"));
+    std::fs::write(
+        dir.join("ackee.toml"),
+        "[project]\nname = \"assets_demo\"\nlanguage = \"rust\"\n\n[game]\nscene = \"assets/level.ron\"\ninput = \"assets/input.ron\"\n",
+    )
+    .unwrap();
+    let project = dir.to_str().unwrap();
+
+    let out = ackee(
+        &["assets", "find", project, "--type", "Texture", "--json"],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("\"textures/grid.png\""),
+        "{}",
+        text(&out)
+    );
+
+    let out = ackee(
+        &[
+            "assets",
+            "move",
+            project,
+            "--asset",
+            "textures/grid.png",
+            "--to",
+            "art/grid.png",
+        ],
+        &dir,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("left 1 redirect"), "{}", text(&out));
+    assert!(dir.join("assets/textures/grid.png.redirect.ron").is_file());
+    let level = std::fs::read_to_string(dir.join("assets/level.ron")).unwrap();
+    assert!(level.contains("\"art/grid.png\""));
+
+    let out = ackee(
+        &["assets", "dependents", project, "--asset", "art/grid.png"],
+        &dir,
+    );
+    assert!(text(&out).contains("level.ron"), "{}", text(&out));
+    let out = ackee(&["assets", "validate", project], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let out = ackee(&["assets", "fix-redirects", project], &dir);
+    assert!(text(&out).contains("removed 1 redirect"), "{}", text(&out));
+    assert!(!dir.join("assets/textures/grid.png.redirect.ron").exists());
+
+    let pack = dir.join("demo.ackpak");
+    let out = ackee(&["cook", project, "--out", pack.to_str().unwrap()], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("0 from the cache"), "{}", text(&out));
+    let first = std::fs::read(&pack).unwrap();
+    let out = ackee(&["cook", project, "--out", pack.to_str().unwrap()], &dir);
+    assert!(text(&out).contains("cache: 0 cooked"), "{}", text(&out));
+    assert_eq!(std::fs::read(&pack).unwrap(), first, "byte for byte");
+    let out = ackee(&["assets", "size", project, "--asset", "level.ron"], &dir);
+    assert!(text(&out).contains("video memory"), "{}", text(&out));
+    let first_line = text(&out).lines().next().unwrap_or_default().to_owned();
+    assert!(
+        !first_line.contains("estimated"),
+        "a cook measured it: {}",
+        text(&out)
+    );
+}
+
+/// Phase 88b: `ackee package --server --target linux` for a graph game, which has no module and
+/// so packages from any machine, given a Linux server (here a stand-in ELF file).
+#[test]
+fn a_graph_games_linux_server_packages_with_its_container_unit_and_fleet() {
+    let dir = scratch("linux_server");
+    let out = ackee(&["new", "arena_graph", "--lang", "graph"], &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = dir.join("arena_graph");
+    std::fs::write(
+        project.join("level.ron"),
+        "(entities: [(name: Some(\"Spinner\"), components: [(type: \"Rotator\")])])",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(project.join("ackee.toml")).unwrap();
+    std::fs::write(
+        project.join("ackee.toml"),
+        format!("{manifest}\n[game]\nscene = \"level.ron\"\n"),
+    )
+    .unwrap();
+    // An x86-64 Linux executable's header, then the bytes a server built with audio has.
+    let mut elf = vec![0u8; 64];
+    elf[..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2;
+    elf[5] = 1;
+    elf[18] = 62;
+    elf.extend_from_slice(b"\0libasound.so.2\0");
+    let server = dir.join("ackee_server_linux");
+    std::fs::write(&server, &elf).unwrap();
+
+    let package = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["package", "arena_graph", "--server", "--target", "linux"])
+            .args(extra)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    // Without --server, with a module, or with a Windows program it refuses.
+    let out = Command::new(env!("CARGO_BIN_EXE_ackee"))
+        .args(["package", "arena_graph", "--target", "linux"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && text(&out).contains("add --server"),
+        "{}",
+        text(&out)
+    );
+    let windows = dir.join("not_linux.exe");
+    std::fs::write(
+        &windows,
+        b"MZ\x90\x00 a Windows program and some more bytes",
+    )
+    .unwrap();
+    let out = package(&["--server-exe", windows.to_str().unwrap()]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("not an x86-64 Linux binary"),
+        "{}",
+        text(&out)
+    );
+
+    let out = package(&[
+        "--server-exe",
+        server.to_str().unwrap(),
+        "--build-id",
+        "arena-1",
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let package_dir = project.join("dist/arena_graph_server_linux");
+    for file in [
+        "arena_graph_server",
+        "arena_graph.ackpak",
+        "server.toml",
+        "Dockerfile",
+        ".dockerignore",
+        "arena_graph-server.service",
+        "agones/fleet.yaml",
+        "README-server.txt",
+        "THIRD-PARTY-NOTICES.txt",
+        "graphs/arena_graph/Rotator.graph.ron",
+    ] {
+        assert!(package_dir.join(file).is_file(), "missing {file}");
+    }
+    assert_eq!(
+        std::fs::read(package_dir.join("arena_graph_server")).unwrap(),
+        elf
+    );
+    let config = std::fs::read_to_string(package_dir.join("server.toml")).unwrap();
+    assert!(config.contains("listen = \"0.0.0.0:7777\""), "{config}");
+    assert!(config.contains("status = \"0.0.0.0:7778\""), "{config}");
+    assert!(config.contains("build_id = \"arena-1\""), "{config}");
+    let dockerfile = std::fs::read_to_string(package_dir.join("Dockerfile")).unwrap();
+    assert!(
+        dockerfile.contains("libasound2"),
+        "the server links ALSA: {dockerfile}"
+    );
+    assert!(dockerfile.contains("arena_graph-server:arena-1"));
+    // Packaging again over the package replaces it.
+    let out = package(&["--server-exe", server.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
 }

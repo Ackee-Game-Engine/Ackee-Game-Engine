@@ -13,6 +13,13 @@
 //! A tile without trees is written as version 1, so tiles saved before trees existed keep
 //! their bytes and hashes. Integers and floats are little-endian. Heights and splat weights sit on vertices, so a tile's last row
 //! and column repeat its neighbour's first; holes and density belong to cells.
+//!
+//! **Larger tiles (Phase 55b).** A manifest may store its tiles at 512, 1024 or 2048 cells a
+//! side ([`TILE_CELL_SIZES`]): the same layout with the header's vertex resolution 513, 1025 or
+//! 2049, every section sized by it, and trees placed in cells of the whole stored tile. The
+//! runtime never holds one whole: [`decode_pages`] cuts it into the 256-cell [`TileData`]
+//! pages everything else streams, draws and collides, and [`encode_pages`] puts them back, so
+//! a large-tile terrain is, once loaded, exactly the terrain of 256-cell tiles it is cut into.
 
 use crate::TerrainError;
 
@@ -22,6 +29,9 @@ pub const VERTEX_RESOLUTION: u32 = 257;
 pub const CELL_RESOLUTION: u32 = VERTEX_RESOLUTION - 1;
 /// Splat layers a tile can blend.
 pub const MAX_LAYERS: usize = 8;
+/// Cells along a side of a stored tile a manifest may ask for (Phase 55b): today's 256, or a
+/// larger tile holding 2 × 2, 4 × 4 or 8 × 8 pages of 256.
+pub const TILE_CELL_SIZES: [u32; 4] = [256, 512, 1024, 2048];
 
 pub const MAGIC: &[u8; 8] = b"ACKTTILE";
 /// The newest tile version (with trees); version 1 has none.
@@ -332,6 +342,229 @@ impl TileData {
     }
 }
 
+/// A stored tile of `cells` cells a side (one of [`TILE_CELL_SIZES`]) in its file form, from
+/// its pages of 256 cells row by row (`pages[z × k + x]`, `k = cells / 256`). Shared edges are
+/// taken from the page that starts there (the last row and column from the last page), and
+/// trees are written in cells of the whole tile, page by page. For 256 cells it is exactly
+/// [`TileData::encode`].
+pub fn encode_pages(cells: u32, pages: &[TileData]) -> Vec<u8> {
+    let k = cells / CELL_RESOLUTION;
+    assert!(
+        TILE_CELL_SIZES.contains(&cells) && pages.len() == (k * k) as usize,
+        "{} pages are not a stored tile of {cells} cells",
+        pages.len()
+    );
+    if k == 1 {
+        return pages[0].encode();
+    }
+    let resolution = cells + 1;
+    let page = |px: u32, pz: u32| &pages[(pz * k + px) as usize];
+    // Which page holds vertex `v` along an axis, and where in it.
+    let at = |v: u32| {
+        let p = (v / CELL_RESOLUTION).min(k - 1);
+        (p, v - p * CELL_RESOLUTION)
+    };
+    let mut trees = Vec::new();
+    for pz in 0..k {
+        for px in 0..k {
+            for tree in page(px, pz).trees() {
+                trees.push(TreeInstance {
+                    column: tree.column + (px * CELL_RESOLUTION) as f32,
+                    row: tree.row + (pz * CELL_RESOLUTION) as f32,
+                    ..*tree
+                });
+            }
+        }
+    }
+    let version: u32 = if trees.is_empty() { 1 } else { VERSION };
+    let vertices = (resolution * resolution) as usize;
+    let cell_count = (cells * cells) as usize;
+    let mut out = Vec::with_capacity(
+        HEADER_SIZE + vertices * 10 + cell_count.div_ceil(8) + cell_count + 4 + trees.len() * 20,
+    );
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&resolution.to_le_bytes());
+    for row in 0..resolution {
+        let (pz, r) = at(row);
+        for column in 0..resolution {
+            let (px, c) = at(column);
+            out.extend_from_slice(&page(px, pz).height(c, r).to_le_bytes());
+        }
+    }
+    for map in 0..2 {
+        for row in 0..resolution {
+            let (pz, r) = at(row);
+            for column in 0..resolution {
+                let (px, c) = at(column);
+                let i = vertex(c, r) * 4;
+                out.extend_from_slice(&page(px, pz).splat[map][i..i + 4]);
+            }
+        }
+    }
+    let mut holes = vec![0u8; cell_count.div_ceil(8)];
+    let mut density = vec![0u8; cell_count];
+    for row in 0..cells {
+        let (pz, r) = (row / CELL_RESOLUTION, row % CELL_RESOLUTION);
+        for column in 0..cells {
+            let (px, c) = (column / CELL_RESOLUTION, column % CELL_RESOLUTION);
+            let i = (row * cells + column) as usize;
+            if page(px, pz).is_hole(c, r) {
+                holes[i / 8] |= 1 << (i % 8);
+            }
+            density[i] = page(px, pz).density(c, r);
+        }
+    }
+    out.extend_from_slice(&holes);
+    out.extend_from_slice(&density);
+    if version == VERSION {
+        out.extend_from_slice(&(trees.len() as u32).to_le_bytes());
+        for tree in &trees {
+            for value in [tree.column, tree.row, tree.yaw, tree.scale] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            out.extend_from_slice(&[tree.layer, 0, 0, 0]);
+        }
+    }
+    out
+}
+
+/// Reads a stored tile of `cells` cells a side into its pages of 256, row by row (see
+/// [`encode_pages`]). A tree goes to the page its position is in (one on a shared edge to the
+/// page that starts there). For 256 cells it is [`TileData::decode`].
+pub fn decode_pages(cells: u32, bytes: &[u8]) -> Result<Vec<TileData>, String> {
+    if !TILE_CELL_SIZES.contains(&cells) {
+        return Err(format!(
+            "terrain tiles have one of {TILE_CELL_SIZES:?} cells along each side, not {cells}"
+        ));
+    }
+    let k = cells / CELL_RESOLUTION;
+    if k == 1 {
+        return Ok(vec![TileData::decode(bytes)?]);
+    }
+    if !bytes.starts_with(MAGIC) {
+        return Err("not a terrain tile".into());
+    }
+    let word = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let version = word(8).ok_or("the terrain tile is truncated")?;
+    if !(1..=VERSION).contains(&version) {
+        return Err(format!(
+            "terrain tile version {version} is not supported (expected 1 to {VERSION})"
+        ));
+    }
+    let resolution = word(12).ok_or("the terrain tile is truncated")?;
+    if resolution != cells + 1 {
+        return Err(format!(
+            "the terrain's tiles have {} samples along each side, not {resolution}",
+            cells + 1
+        ));
+    }
+    let vertices = (resolution * resolution) as usize;
+    let cell_count = (cells * cells) as usize;
+    let fixed = HEADER_SIZE + vertices * 10 + cell_count.div_ceil(8) + cell_count;
+    let trees = if version == 1 {
+        0
+    } else {
+        word(fixed).ok_or("the terrain tile is truncated")? as usize
+    };
+    let most = MAX_TREES * (k * k) as usize;
+    if trees > most {
+        return Err(format!(
+            "the terrain tile has {trees} trees, more than {most}"
+        ));
+    }
+    let expected = if version == 1 {
+        fixed
+    } else {
+        fixed + 4 + trees * TREE_SIZE
+    };
+    if bytes.len() != expected {
+        return Err(format!(
+            "the terrain tile is truncated or has trailing bytes ({} bytes, expected {expected})",
+            bytes.len()
+        ));
+    }
+    let heights = &bytes[HEADER_SIZE..HEADER_SIZE + vertices * 2];
+    let splat = [
+        &bytes[HEADER_SIZE + vertices * 2..HEADER_SIZE + vertices * 6],
+        &bytes[HEADER_SIZE + vertices * 6..HEADER_SIZE + vertices * 10],
+    ];
+    let holes_at = HEADER_SIZE + vertices * 10;
+    let holes = &bytes[holes_at..holes_at + cell_count.div_ceil(8)];
+    let density = &bytes[holes_at + cell_count.div_ceil(8)..fixed];
+    let mut pages = vec![TileData::flat(0); (k * k) as usize];
+    for pz in 0..k {
+        for px in 0..k {
+            let page = &mut pages[(pz * k + px) as usize];
+            for r in 0..VERTEX_RESOLUTION {
+                for c in 0..VERTEX_RESOLUTION {
+                    let big = ((pz * CELL_RESOLUTION + r) * resolution + px * CELL_RESOLUTION + c)
+                        as usize;
+                    let small = vertex(c, r);
+                    page.heights[small] =
+                        u16::from_le_bytes([heights[big * 2], heights[big * 2 + 1]]);
+                    for (to, from) in page.splat.iter_mut().zip(&splat) {
+                        to[small * 4..small * 4 + 4].copy_from_slice(&from[big * 4..big * 4 + 4]);
+                    }
+                }
+            }
+            for r in 0..CELL_RESOLUTION {
+                for c in 0..CELL_RESOLUTION {
+                    let big =
+                        ((pz * CELL_RESOLUTION + r) * cells + px * CELL_RESOLUTION + c) as usize;
+                    page.set_hole(c, r, holes[big / 8] & (1 << (big % 8)) != 0);
+                    page.set_density(c, r, density[big]);
+                }
+            }
+        }
+    }
+    if version > 1 {
+        let mut per_page: Vec<Vec<TreeInstance>> = vec![Vec::new(); (k * k) as usize];
+        let limit = cells as f32;
+        for i in 0..trees {
+            let at = fixed + 4 + i * TREE_SIZE;
+            let record = &bytes[at..at + TREE_SIZE];
+            let float = |at: usize| f32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+            let tree = TreeInstance {
+                column: float(0),
+                row: float(4),
+                yaw: float(8),
+                scale: float(12),
+                layer: record[16],
+            };
+            let valid = (0.0..=limit).contains(&tree.column)
+                && (0.0..=limit).contains(&tree.row)
+                && tree.yaw.is_finite()
+                && tree.scale.is_finite()
+                && tree.scale > 0.0;
+            if !valid {
+                return Err(format!("the terrain tile has a broken tree: {tree:?}"));
+            }
+            let page = |v: f32| ((v / CELL_RESOLUTION as f32) as u32).min(k - 1);
+            let (px, pz) = (page(tree.column), page(tree.row));
+            per_page[(pz * k + px) as usize].push(TreeInstance {
+                column: tree.column - (px * CELL_RESOLUTION) as f32,
+                row: tree.row - (pz * CELL_RESOLUTION) as f32,
+                ..tree
+            });
+        }
+        for (page, trees) in pages.iter_mut().zip(per_page) {
+            if trees.len() > MAX_TREES {
+                return Err(format!(
+                    "a page of the terrain tile has {} trees, more than {MAX_TREES}",
+                    trees.len()
+                ));
+            }
+            page.trees = trees;
+        }
+    }
+    Ok(pages)
+}
+
 /// A rectangle of a tile's vertices, columns `column..column + width` and rows
 /// `row..row + height`: what an edit changed. The cells it covers are the same ranges without
 /// the tile's last column and row of vertices ([`cells`](Self::cells)).
@@ -504,6 +737,59 @@ mod tests {
         assert_eq!(&bytes[8..12], &2u32.to_le_bytes());
         assert_eq!(bytes.len(), ENCODED_SIZE + 4 + 2 * 20);
         assert_eq!(TileData::decode(&bytes).unwrap(), tile);
+    }
+
+    /// Phase 55b: a stored tile of 512 cells is its four pages, and back.
+    #[test]
+    fn a_large_tile_is_its_pages_and_back() {
+        let mut pages: Vec<TileData> = Vec::new();
+        for pz in 0..2u32 {
+            for px in 0..2u32 {
+                let mut page = TileData::flat(0);
+                for r in 0..VERTEX_RESOLUTION {
+                    for c in 0..VERTEX_RESOLUTION {
+                        // One function of the whole tile's vertex, so shared edges agree.
+                        let (x, z) = (px * 256 + c, pz * 256 + r);
+                        page.set_height(c, r, ((x * 37 + z * 101) % 65_000) as u16);
+                        page.set_splat(c, r, [(x % 251) as u8, (z % 241) as u8, 0, 0, 0, 0, 0, 0]);
+                    }
+                }
+                page.set_hole(px * 10, pz * 20, true);
+                page.set_density(5, 7 + px + pz, 99);
+                page.set_trees(vec![TreeInstance {
+                    column: 12.5 + px as f32,
+                    row: 100.0 + pz as f32,
+                    yaw: 0.5,
+                    scale: 1.25,
+                    layer: (px + 2 * pz) as u8,
+                }]);
+                pages.push(page);
+            }
+        }
+        let bytes = encode_pages(512, &pages);
+        assert_eq!(&bytes[12..16], &513u32.to_le_bytes());
+        let back = decode_pages(512, &bytes).unwrap();
+        assert_eq!(back, pages);
+        assert_eq!(encode_pages(512, &back), bytes, "byte for byte again");
+        // The page's own form is unchanged for 256.
+        assert_eq!(encode_pages(256, &pages[..1]), pages[0].encode());
+        assert_eq!(
+            decode_pages(256, &pages[0].encode()).unwrap(),
+            vec![pages[0].clone()]
+        );
+        // A file of the wrong size is refused, not misread.
+        assert!(decode_pages(1024, &bytes).unwrap_err().contains("not 513"));
+        assert!(
+            decode_pages(512, &pages[0].encode())
+                .unwrap_err()
+                .contains("not 257")
+        );
+        assert!(decode_pages(300, &bytes).unwrap_err().contains("not 300"));
+        assert!(
+            decode_pages(512, &bytes[..bytes.len() - 1])
+                .unwrap_err()
+                .contains("truncated")
+        );
     }
 
     #[test]

@@ -28,10 +28,18 @@ use std::sync::{Arc, Mutex};
 use ackee_ecs::World;
 /// The Steam shim's file name on this platform (`ackee_steam.dll`, `libackee_steam.so`).
 pub use ackee_platform_services::steam::library_name as steam_library_name;
-pub use ackee_platform_services::{
-    DatagramRelay, LeaderboardEntry, Lobby, NullServices, OverlayPage, PlatformServices,
-    RecordingServices, Services, ServicesConfig, load as load_backend,
+/// Restarting through Steam (Phase 69b): whether a run should ask, and asking.
+pub use ackee_platform_services::steam::{
+    restart_if_necessary as steam_restart_if_necessary,
+    should_check_restart as steam_should_check_restart,
 };
+pub use ackee_platform_services::{
+    DatagramRelay, LeaderboardEntry, Lobby, LobbyComparison, LobbyDistance, LobbyListing,
+    LobbyQuery, NullServices, OverlayPage, PlatformServices, RecordingServices, ScoreRange,
+    Services, ServicesConfig, load as load_backend,
+};
+/// Anti-cheat services and Epic Online Services (Phase 88e).
+pub use ackee_platform_services::{anti_cheat, eos};
 
 /// Installs a backend, logging which and, for the null backend, why there is no store, and
 /// fetches the cloud saves `save_dir` lacks.
@@ -45,7 +53,7 @@ pub fn install(world: &mut World, backend: Box<dyn PlatformServices>, save_dir: 
     if let Some(dir) = save_dir {
         fetch_cloud_saves(backend.as_ref(), dir);
     }
-    if let Ok(text) = std::env::var(ackee_platform_services::FAKE_DLC_VAR) {
+    if let Some(text) = ackee_core::cvar::text_given("platform.fake_dlc") {
         let (ids, bad) = ackee_platform_services::parse_fake_dlc(&text);
         ackee_core::log::info!(dlc = ?ids, "ACKEE_FAKE_DLC: these DLC are owned, and store pages open without a store");
         if !bad.is_empty() {
@@ -97,6 +105,24 @@ pub fn stat(world: &World, name: &str) -> Option<f64> {
 /// Submits a score to a leaderboard.
 pub fn submit_score(world: &mut World, board: &str, score: i64) {
     services(world).submit_score(board, score);
+}
+
+/// Asks the store for a range of a leaderboard's rows (Phase 69b): the top, those around the
+/// player, or the player's friends. [`scores`] has them once they arrive. Outside the record:
+/// what a store's board holds differs between players and days.
+pub fn request_scores(world: &mut World, board: &str, range: ScoreRange) -> bool {
+    services(world).backend.request_scores(board, range)
+}
+
+/// A leaderboard's rows as last downloaded, best first; `None` until they arrive.
+pub fn scores(world: &World, board: &str) -> Option<Vec<LeaderboardEntry>> {
+    world.resource::<Services>()?.backend.scores(board)
+}
+
+/// Finds lobbies whose data matches `query` (Phase 69b), as a game's server browser does;
+/// `None` without lobbies or an answer.
+pub fn search_lobbies(world: &mut World, query: &LobbyQuery) -> Option<Vec<LobbyListing>> {
+    services(world).backend.search_lobbies(query)
 }
 
 /// Sets what the player's friends see they are doing; an empty value clears the key.
@@ -297,7 +323,14 @@ pub fn host_over_relay(world: &mut World) -> Result<(), String> {
         return Err("not the owner of a lobby".into());
     }
     let transport = ackee_net::RelayServer::new(relay.clone());
-    crate::netplay::start_server(world, transport, ackee_net::NetRole::ListenServer)?;
+    // Connect tokens for the store's checked tickets where it checks them (Phase 69c).
+    let admission = crate::netplay::security::relay_admission(world);
+    crate::netplay::start_server_with(
+        world,
+        transport,
+        ackee_net::NetRole::ListenServer,
+        admission,
+    )?;
     world.insert_resource(RelaySession::new(relay, Arc::new(AtomicU64::new(id))));
     Ok(())
 }
@@ -328,6 +361,9 @@ pub fn join_over_relay(world: &mut World) -> Result<(), String> {
         .unwrap_or_default();
     let transport = ackee_net::RelayClient::new(relay.clone(), host);
     let host_now = Arc::new(AtomicU64::new(host));
+    // The store's auth ticket, for a host that asks (Phase 69c).
+    let credential = crate::netplay::security::network_credential(world);
+    world.insert_resource(crate::netplay::NetCredential(credential));
     if config.rejoin_grace.is_zero() {
         crate::netplay::start_client(world, transport)?;
     } else {

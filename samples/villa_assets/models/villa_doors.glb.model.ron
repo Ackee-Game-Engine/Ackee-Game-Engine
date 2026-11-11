@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_doors.glb",
+        source_hash: "576c6b290020b874",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

@@ -242,3 +242,45 @@ fn an_opacity_map_becomes_the_base_colours_alpha() {
     let color = ackee_asset::load_image(assets.join("Leaf_color.png")).unwrap();
     assert_eq!(color.pixel(0, 0), [40, 120, 30, 0]);
 }
+
+/// Phase 57b: a set whose maps are packed (occlusion, roughness and metallic into one, opacity
+/// into the base colour's alpha) writes the same files when packed on the GPU with `--verify`
+/// as on the CPU. Skipped where there is no GPU, unless `ACKEE_REQUIRE_GPU=1`.
+#[test]
+fn packing_on_the_gpu_writes_the_same_files() {
+    if ackee_gpu_jobs::GpuJobs::for_tests().is_none() {
+        return;
+    }
+    let download = scratch("gpu-pack-download");
+    map(&download.join("Plank_Color.png"), 24, [150, 110, 70, 255]);
+    grey(&download.join("Plank_Opacity.png"), 12, 200);
+    grey(&download.join("Plank_Roughness.png"), 24, 170);
+    grey(&download.join("Plank_Metalness.png"), 8, 10);
+    grey(&download.join("Plank_AmbientOcclusion.png"), 16, 230);
+    let sets = detect_folder(&download, &DetectOptions::default()).unwrap();
+    let set = &sets[0];
+    let mut written = Vec::new();
+    for (name, device, verify) in [
+        ("gpu-pack-cpu", ackee_gpu_jobs::ToolDevice::Cpu, false),
+        ("gpu-pack-gpu", ackee_gpu_jobs::ToolDevice::Gpu, true),
+    ] {
+        let into = scratch(name);
+        let request = MaterialRequest {
+            asset_root: Some(into.clone()),
+            device,
+            verify,
+            ..MaterialRequest::new(&into)
+        };
+        written.push((into.clone(), write_material(set, &request).unwrap()));
+    }
+    let (cpu_dir, cpu) = &written[0];
+    let (gpu_dir, gpu) = &written[1];
+    assert_eq!(cpu.desc, gpu.desc);
+    for file in ["Plank_orm.png", "Plank_color.png", "Plank.material.ron"] {
+        assert_eq!(
+            std::fs::read(cpu_dir.join(file)).unwrap(),
+            std::fs::read(gpu_dir.join(file)).unwrap(),
+            "{file}"
+        );
+    }
+}

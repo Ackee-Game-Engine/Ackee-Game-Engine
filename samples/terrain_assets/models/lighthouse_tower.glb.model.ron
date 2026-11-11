@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/lighthouse_tower.glb",
+        source_hash: "d24ad7debf03f6a6",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

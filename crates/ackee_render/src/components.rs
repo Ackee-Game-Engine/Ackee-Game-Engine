@@ -21,6 +21,10 @@ pub struct Camera {
     /// is set. Without it the camera has a field of view and nothing else, as before, and an
     /// [`Exposure::Physical`](crate::Exposure::Physical) scene falls back to the defaults.
     pub physical: Option<crate::exposure::PhysicalCamera>,
+    /// The pipeline this camera's frames are drawn with while it is the active camera (ADR
+    /// 0069): over the project's `[render] pipeline`, under the `render_pipeline` graphics
+    /// setting. `None` says nothing.
+    pub pipeline: Option<crate::deferred::RenderPipeline>,
 }
 
 impl Component for Camera {}
@@ -34,6 +38,7 @@ impl Default for Camera {
             clear_color: [0.02, 0.025, 0.04, 1.0],
             active: true,
             physical: None,
+            pipeline: None,
         }
     }
 }
@@ -555,6 +560,9 @@ pub struct Sprite {
     pub flip_y: bool,
     /// Texture region: min u, min v, max u, max v (v grows downward).
     pub uv_rect: [f32; 4],
+    /// A normal map in the texture's layout (green up), which 2D lights shade per pixel
+    /// (Phase 58c). Without 2D lights it is not read.
+    pub normal_map: Option<Handle<crate::renderer::GpuTexture>>,
 }
 
 impl Component for Sprite {}
@@ -570,6 +578,7 @@ impl Default for Sprite {
             flip_x: false,
             flip_y: false,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
+            normal_map: None,
         }
     }
 }

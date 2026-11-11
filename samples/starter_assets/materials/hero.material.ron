@@ -1,0 +1,7 @@
+// The mannequin the templates' players are: a blue suit.
+// The starter pack (Phase 91d), CC0; the maps are made by tools/blender_art/starter/textures.py.
+(
+    base_color: (0.22, 0.42, 0.78, 1.0),
+    metallic: 0.0,
+    roughness: 0.55,
+)

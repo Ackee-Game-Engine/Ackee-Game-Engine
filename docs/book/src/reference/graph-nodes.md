@@ -68,6 +68,12 @@ than one by one:
 | `event.TriggerExit` (event) | Event TriggerExit |  | ▶ `then`, `Other`: entity |
 | `event.WeatherChanged` (event) | Event WeatherChanged |  | ▶ `then` |
 
+## Events / Console
+
+| Node | Title | Inputs | Outputs |
+|---|---|---|---|
+| `event.ConsoleCommand` {command} (event) | On Console Command (give) |  | ▶ `then`, `Args`: string |
+
 ## Events / Custom
 
 | Node | Title | Inputs | Outputs |

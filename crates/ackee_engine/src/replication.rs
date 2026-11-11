@@ -3,7 +3,8 @@
 //! every gameplay component field flagged `replicated`.
 //!
 //! Each engine component is a [`ReplicationSource`] with a fixed set of fields and
-//! quantization: positions to a millimetre within [`WORLD_EXTENT`] of the origin, rotations
+//! quantization: positions to a millimetre within [`WORLD_EXTENT`] of the origin (and whole,
+//! as `f32`, past it: they are the registry's world positions, Phase 55c), rotations
 //! as smallest-three quaternions, velocities to a fraction of a millimetre per second. The
 //! game plugin builds the registry at startup and keeps it as a world resource; the join
 //! handshake compares its schema hash.
@@ -110,6 +111,19 @@ pub fn engine_registry() -> ReplicationRegistry {
         AttributesSource::fields(),
         AttributesSource,
     );
+    registry.register(
+        "GameplayAbilities",
+        AbilitiesSource::fields(),
+        AbilitiesSource,
+    );
+    registry.register(
+        "MaterialParameters",
+        MaterialParametersSource::fields(),
+        MaterialParametersSource,
+    );
+    // World positions (Phase 55c): sent whole past `WORLD_EXTENT`, moved with a rebase.
+    registry.mark_position("Transform", "translation");
+    registry.mark_position("Ragdoll", "root");
     registry
 }
 
@@ -394,6 +408,83 @@ impl ReplicationSource for TagsSource {
     }
 }
 
+/// An entity's own material parameters (Phase 74c): one field, `block`, the component's
+/// [`EntityParameters::to_bytes`] four bytes to a word (little-endian, the last padded with
+/// zeros), so the names and values arrive together and a client's renderer draws the server's
+/// block. A cleared entity keeps an empty component, which is how a client hears of the clear.
+///
+/// [`EntityParameters::to_bytes`]: ackee_material::EntityParameters::to_bytes
+#[derive(Debug)]
+struct MaterialParametersSource;
+
+impl MaterialParametersSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![field(
+            "block",
+            TypeDesc::Array(Box::new(TypeDesc::I32)),
+            None,
+        )]
+    }
+}
+
+/// [`EntityParameters::to_bytes`](ackee_material::EntityParameters::to_bytes) as words.
+pub fn material_parameter_words(parameters: &ackee_material::EntityParameters) -> Vec<i32> {
+    parameters
+        .to_bytes()
+        .chunks(4)
+        .map(|chunk| {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            i32::from_le_bytes(word)
+        })
+        .collect()
+}
+
+/// The inverse of [`material_parameter_words`].
+pub fn material_parameters_from_words(words: &[i32]) -> Option<ackee_material::EntityParameters> {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ackee_material::EntityParameters::from_bytes(&bytes)
+}
+
+impl ReplicationSource for MaterialParametersSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world.has::<ackee_material::EntityParameters>(entity)
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let parameters = world.get::<ackee_material::EntityParameters>(entity)?;
+        Some(vec![PropertyValue::Array(
+            material_parameter_words(parameters)
+                .into_iter()
+                .map(PropertyValue::I32)
+                .collect(),
+        )])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        _field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        let PropertyValue::Array(items) = value else {
+            return Err("expected an array".into());
+        };
+        let words: Vec<i32> = items
+            .iter()
+            .map(|v| match v {
+                PropertyValue::I32(w) => Ok(*w),
+                other => Err(format!("expected an i32, got {}", other.kind().name())),
+            })
+            .collect::<Result<_, _>>()?;
+        let parameters = material_parameters_from_words(&words)
+            .ok_or_else(|| "a material parameter block that does not decode".to_owned())?;
+        let _ = world.insert(entity, parameters);
+        Ok(())
+    }
+}
+
 /// An entity's attributes (Phase 54b): `bases` and `values`, each one number an attribute in
 /// name order (both ends have the same attributes, from the same scene section). A client sets
 /// the bases and, where the server's modifiers make the value differ from the base, holds the
@@ -483,6 +574,81 @@ impl ReplicationSource for AttributesSource {
             }
             _ => return Err("GameplayAttributes has two fields".into()),
         }
+        Ok(())
+    }
+}
+
+/// An entity's abilities (Phase 87b): one field, `activations`, each granted ability's
+/// activation count in grant order (both ends grant from the same scene section or the same
+/// gameplay). A client hears the server's activations through it: each new one plays its
+/// activation cues unless a prediction of the same activation already did, and a prediction
+/// is settled against it (`ackee_engine::abilities`).
+#[derive(Debug)]
+struct AbilitiesSource;
+
+impl AbilitiesSource {
+    fn fields() -> Vec<FieldDesc> {
+        vec![field(
+            "activations",
+            TypeDesc::Array(Box::new(TypeDesc::U32)),
+            None,
+        )]
+    }
+}
+
+/// The server's activation counts as a replicated field carries them, by ability.
+pub fn ability_counts(
+    abilities: &ackee_gameplay::abilities::Abilities,
+    value: &PropertyValue,
+) -> Vec<(String, u32)> {
+    let PropertyValue::Array(items) = value else {
+        return Vec::new();
+    };
+    abilities
+        .granted()
+        .iter()
+        .zip(items)
+        .map(|(granted, count)| {
+            let count = match count {
+                PropertyValue::U32(n) => *n,
+                _ => 0,
+            };
+            (granted.path.clone(), count)
+        })
+        .collect()
+}
+
+impl ReplicationSource for AbilitiesSource {
+    fn has(&self, world: &World, entity: Entity) -> bool {
+        world
+            .get::<crate::abilities::GameplayAbilities>(entity)
+            .is_some()
+    }
+
+    fn read(&self, world: &World, entity: Entity) -> Option<Vec<PropertyValue>> {
+        let abilities = world.get::<crate::abilities::GameplayAbilities>(entity)?;
+        Some(vec![PropertyValue::Array(
+            abilities
+                .0
+                .activation_counts()
+                .into_iter()
+                .map(|(_, n)| PropertyValue::U32(n))
+                .collect(),
+        )])
+    }
+
+    fn write(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        _field: usize,
+        value: &PropertyValue,
+    ) -> Result<(), String> {
+        let abilities = world
+            .get_mut::<crate::abilities::GameplayAbilities>(entity)
+            .ok_or("no GameplayAbilities")?;
+        let counts = ability_counts(&abilities.0, value);
+        abilities.0.receive_activations(&counts);
         Ok(())
     }
 }

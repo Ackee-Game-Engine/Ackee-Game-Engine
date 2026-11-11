@@ -86,6 +86,15 @@ pub fn compile(asset: &GraphAsset, registry: &NodeRegistry) -> CompileOutput {
         return CompileOutput::failed(diagnostics);
     }
     let mut graph = CompiledGraph::default();
+    // A material graph's values are one to four floats that widen and narrow as a shading
+    // language's do, which is not gameplay's typing: once its nodes resolve and its links join
+    // an output to an input, it is `ackee_material`'s to compile to WGSL.
+    if asset.kind == GraphKind::Material {
+        return CompileOutput {
+            graph: Some(graph),
+            diagnostics,
+        };
+    }
     if asset.kind == GraphKind::Types {
         // What its declarations need from elsewhere must resolve; the registry already holds
         // its own types, but a struct may use only enums and the structs before it.

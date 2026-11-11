@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/driftwood_1.glb",
+        source_hash: "207b52a0a36067e2",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

@@ -11,6 +11,15 @@
 //! Everything up to the GPU upload is plain CPU work ([`UiBuilder`]), so what a frame's UI
 //! draws is tested without a device. Clipping (`UiCommand::Clip`) is done there too: quads are
 //! cut to the clip rectangle with their texture coordinates, so a clip costs no draw call.
+//!
+//! **Styled text (Phase 70c).** `UiCommand::StyledText` adds letter spacing, line height,
+//! justification, an ellipsis, outlines and shadows to a text box, and can draw from a second
+//! atlas of multi-channel signed distance fields ([`crate::msdf`]) instead of the coverage
+//! atlas: one field a glyph, made the first time it is drawn at [`crate::msdf::FIELD_EM`]
+//! texels to the em, and drawn by a second pipeline that finds the edge from the field at any
+//! scale (`fs_ui_field` in `ui.wgsl`). On the coverage atlas an outline is the glyph drawn
+//! eight times round its place and a shadow is drawn hard; on the field, both are the field's
+//! true distance (its alpha) read at a wider edge, the shadow softened.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -20,7 +29,7 @@ use ackee_scene::ui::{TextAlign, UI_HEIGHT, UiCanvas, UiCommand};
 use bytemuck::{Pod, Zeroable};
 
 use crate::renderer::GpuTexture;
-use crate::text::{Placed, UiFonts, kern, layout};
+use crate::text::{Placed, TextStyle, UiFonts, kern, layout_styled, line_advance};
 
 /// Width and height of an atlas page, in texels.
 pub const ATLAS_SIZE: u32 = 1024;
@@ -38,6 +47,11 @@ pub struct UiVertex {
     /// A world canvas's depth (Phase 59c): its normalized depth, and 1 to test it against the
     /// scene's or 0 to draw on top, which is what every screen vertex has.
     pub depth: [f32; 2],
+    /// How a distance-field glyph is read (Phase 70c): how far its edge moves out, as a share
+    /// of the field's range (an outline), how soft the edge is in the same units (a shadow),
+    /// and 1 to read the true distance in alpha rather than the channels' median. Zero for
+    /// everything else, which the coverage pipeline does not read.
+    pub field: [f32; 4],
 }
 
 /// A glyph's place in the atlas and its metrics, in pixels.
@@ -59,6 +73,8 @@ pub struct Glyph {
 pub enum UiTexture {
     /// A page of the glyph atlas (page 0 also holds the solid block rectangles sample).
     Atlas(u32),
+    /// A page of the distance-field atlas (Phase 70c), drawn by the field pipeline.
+    Field(u32),
     /// An image, by its path.
     Image(String),
 }
@@ -121,6 +137,8 @@ enum GlyphKey {
 pub struct GlyphAtlas {
     pub pages: Vec<AtlasPage>,
     glyphs: HashMap<(u32, GlyphKey, u32), Option<Glyph>>,
+    /// The distance-field atlas (Phase 70c), which only styled text draws from.
+    pub fields: FieldAtlas,
 }
 
 impl Default for GlyphAtlas {
@@ -128,6 +146,7 @@ impl Default for GlyphAtlas {
         Self {
             pages: vec![AtlasPage::new(true)],
             glyphs: HashMap::new(),
+            fields: FieldAtlas::default(),
         }
     }
 }
@@ -137,7 +156,12 @@ impl GlyphAtlas {
     /// frames, never during one.
     pub fn trim(&mut self) {
         if self.pages.len() > MAX_PAGES {
+            let fields = std::mem::take(&mut self.fields);
             *self = Self::default();
+            self.fields = fields;
+        }
+        if self.fields.pages.len() > MAX_PAGES {
+            self.fields = FieldAtlas::default();
         }
     }
 
@@ -212,6 +236,114 @@ impl GlyphAtlas {
         }
         self.glyphs.insert((face, key, px), Some(glyph));
         Some(glyph)
+    }
+}
+
+/// A page of the distance-field atlas: RGBA texels, packed in shelves.
+#[derive(Debug, Clone)]
+pub struct FieldPage {
+    pub rgba: Vec<u8>,
+    cursor: (u32, u32),
+    row_height: u32,
+    /// Changed since it was last uploaded.
+    pub dirty: bool,
+}
+
+impl Default for FieldPage {
+    fn default() -> Self {
+        Self {
+            rgba: vec![0u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize],
+            cursor: (0, 0),
+            row_height: 0,
+            dirty: true,
+        }
+    }
+}
+
+impl FieldPage {
+    /// Room for a `w` x `h` field with a texel of padding: where, or `None` when full.
+    fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        if self.cursor.0 + w + 1 > ATLAS_SIZE {
+            self.cursor = (0, self.cursor.1 + self.row_height + 1);
+            self.row_height = 0;
+        }
+        if self.cursor.1 + h + 1 > ATLAS_SIZE || w + 1 > ATLAS_SIZE {
+            return None;
+        }
+        let at = self.cursor;
+        self.cursor.0 += w + 1;
+        self.row_height = self.row_height.max(h);
+        Some(at)
+    }
+}
+
+/// A glyph's place in the distance-field atlas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldGlyph {
+    pub page: u32,
+    /// Atlas UV rectangle: min u, min v, max u, max v.
+    pub uv: [f32; 4],
+    /// The field's edges in ems from the pen on the baseline: left, bottom, right, top.
+    pub plane: [f32; 4],
+}
+
+/// The distance-field atlas (Phase 70c): a glyph's field at [`crate::msdf::FIELD_EM`] texels
+/// to the em, whatever size it is drawn at, made the first time it is asked for.
+#[derive(Debug, Clone, Default)]
+pub struct FieldAtlas {
+    pub pages: Vec<FieldPage>,
+    glyphs: HashMap<(u32, GlyphKey), Option<FieldGlyph>>,
+}
+
+impl FieldAtlas {
+    /// The field of a glyph of face `face`, by character or by the shaper's index; `None` for
+    /// one with no outline.
+    fn glyph(&mut self, fonts: &UiFonts, face: u32, key: GlyphKey) -> Option<FieldGlyph> {
+        if let Some(glyph) = self.glyphs.get(&(face, key)) {
+            return *glyph;
+        }
+        let made = fonts.face(face).and_then(|f| {
+            let index = match key {
+                GlyphKey::Character(character) => f.font.lookup_glyph_index(character),
+                GlyphKey::Index(index) => index,
+            };
+            crate::msdf::glyph_field(&f.bytes, index)
+        });
+        let placed = made.and_then(|field| {
+            let (w, h) = (field.width, field.height);
+            if self.pages.is_empty() {
+                self.pages.push(FieldPage::default());
+            }
+            let last = self.pages.len() - 1;
+            let (page, (x0, y0)) = match self.pages[last].place(w, h) {
+                Some(at) => (last, at),
+                None => {
+                    self.pages.push(FieldPage::default());
+                    (last + 1, self.pages[last + 1].place(w, h)?)
+                }
+            };
+            let rgba = &mut self.pages[page].rgba;
+            for row in 0..h {
+                let start = (((y0 + row) * ATLAS_SIZE + x0) * 4) as usize;
+                let src = (row * w * 4) as usize;
+                rgba[start..start + (w * 4) as usize]
+                    .copy_from_slice(&field.rgba[src..src + (w * 4) as usize]);
+            }
+            self.pages[page].dirty = true;
+            let size = ATLAS_SIZE as f32;
+            Some(FieldGlyph {
+                page: page as u32,
+                uv: [
+                    x0 as f32 / size,
+                    y0 as f32 / size,
+                    (x0 + w) as f32 / size,
+                    (y0 + h) as f32 / size,
+                ],
+                plane: field.plane,
+            })
+        });
+        self.glyphs.insert((face, key), placed);
+        placed
     }
 }
 
@@ -358,6 +490,7 @@ impl UiBuilder<'_> {
                     0.0,
                     text,
                     scale,
+                    &TextStyle::default(),
                 ),
                 UiCommand::RichText {
                     position,
@@ -379,6 +512,7 @@ impl UiBuilder<'_> {
                             0.0,
                             text,
                             scale,
+                            &TextStyle::default(),
                         );
                         continue;
                     }
@@ -547,6 +681,27 @@ impl UiBuilder<'_> {
                     *max_width,
                     text,
                     scale,
+                    &TextStyle::default(),
+                ),
+                UiCommand::StyledText {
+                    position,
+                    size,
+                    color,
+                    align,
+                    font,
+                    max_width,
+                    text,
+                    style,
+                } => self.text(
+                    &mut mesh,
+                    (w, h),
+                    clip,
+                    (*position, *size, *color, *align),
+                    *font,
+                    *max_width,
+                    text,
+                    scale,
+                    style,
                 ),
             }
         }
@@ -559,7 +714,10 @@ impl UiBuilder<'_> {
     /// rasterized at the rounded pixel size, its width the sum of their pixel advances, the pen
     /// starting at the rounded left edge. Kerning, which Hack does not have, is added between
     /// neighbours from the same face. A shaped line (Phase 59d) draws the shaper's glyphs, in
-    /// visual order, at the shaper's advances and offsets scaled to the pixel size.
+    /// visual order, at the shaper's advances and offsets scaled to the pixel size. A style
+    /// (Phase 70c) spaces the glyphs, lines and justified words, and draws a shadow and an
+    /// outline behind the glyphs; with its distance field it draws them from the field atlas
+    /// ([`UiBuilder::field_text`]).
     #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
@@ -571,9 +729,24 @@ impl UiBuilder<'_> {
         max_width: f32,
         text: &str,
         scale: f32,
+        style: &TextStyle,
     ) {
+        if style.distance_field {
+            self.field_text(
+                mesh,
+                target,
+                clip,
+                (position, size, color, align),
+                font,
+                max_width,
+                text,
+                scale,
+                style,
+            );
+            return;
+        }
         let px = (size * scale).round().max(1.0) as u32;
-        let lines = layout(self.fonts, font, size, text, max_width);
+        let lines = layout_styled(self.fonts, font, size, text, max_width, style);
         let chain = self.fonts.chain(font);
         let line_metrics = self.fonts.face(chain[0]).and_then(|face| {
             face.font
@@ -581,6 +754,11 @@ impl UiBuilder<'_> {
                 .map(|metrics| metrics.ascent)
         });
         let ascent = line_metrics.unwrap_or(px as f32 * 0.8);
+        let spacing = style.letter_spacing * scale;
+        let line_step = line_advance(size, style);
+        // Every glyph's quad, page and texture coordinates, drawn after the shadow and the
+        // outline made from them.
+        let mut quads: Vec<(u32, Bounds, [f32; 4])> = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             let glyphs: Vec<(Placed, Option<Glyph>)> = line
                 .glyphs
@@ -618,18 +796,30 @@ impl UiBuilder<'_> {
             if has_kerning {
                 text_width += kerning.iter().sum::<f32>();
             }
+            let gaps = glyphs.len().saturating_sub(1) as f32;
+            if spacing != 0.0 {
+                text_width += spacing * gaps;
+            }
+            let (word_extra, gap_extra) =
+                justified(style, line, &glyphs, max_width * scale - text_width);
+            if word_extra != 0.0 || gap_extra != 0.0 {
+                text_width = max_width * scale;
+            }
             let left = position[0] * scale
                 - match align {
                     TextAlign::Left => 0.0,
                     TextAlign::Center => text_width * 0.5,
                     TextAlign::Right => text_width,
                 };
-            let top = (position[1] + size * index as f32) * scale;
+            let top = (position[1] + line_step * index as f32) * scale;
             let baseline = (top + ascent).round();
             let mut pen = left.round();
             for (i, (placed, glyph)) in glyphs.into_iter().enumerate() {
                 if has_kerning {
                     pen += kerning[i];
+                }
+                if i > 0 && (spacing != 0.0 || gap_extra != 0.0) {
+                    pen += spacing + gap_extra;
                 }
                 let Some(glyph) = glyph else { continue };
                 if glyph.width > 0.0 {
@@ -638,19 +828,234 @@ impl UiBuilder<'_> {
                         .map_or([0.0, 0.0], |shaped| shaped.offset.map(|o| o * px as f32));
                     let x0 = pen + glyph.xmin + dx;
                     let y1 = baseline - glyph.ymin - dy;
+                    quads.push((
+                        glyph.page,
+                        [x0, y1 - glyph.height, x0 + glyph.width, y1],
+                        glyph.uv,
+                    ));
+                }
+                pen += glyph.advance;
+                if placed.character == ' ' && word_extra != 0.0 {
+                    pen += word_extra;
+                }
+            }
+        }
+        let moved = |rect: Bounds, [dx, dy]: [f32; 2]| {
+            [rect[0] + dx, rect[1] + dy, rect[2] + dx, rect[3] + dy]
+        };
+        if style.shadow_color[3] > 0.0 {
+            let offset = style.shadow_offset.map(|o| o * scale);
+            for &(page, rect, uv) in &quads {
+                let rect = moved(rect, offset);
+                push_quad(
+                    mesh,
+                    target,
+                    clip,
+                    UiTexture::Atlas(page),
+                    rect,
+                    uv,
+                    style.shadow_color,
+                );
+            }
+        }
+        if style.outline_width > 0.0 {
+            // The glyph eight times round its place, the outline's width away.
+            let r = style.outline_width * scale;
+            for k in 0..8 {
+                let angle = k as f32 * std::f32::consts::FRAC_PI_4;
+                let offset = [r * angle.cos(), r * angle.sin()];
+                for &(page, rect, uv) in &quads {
+                    let rect = moved(rect, offset);
                     push_quad(
                         mesh,
                         target,
                         clip,
-                        UiTexture::Atlas(glyph.page),
-                        [x0, y1 - glyph.height, x0 + glyph.width, y1],
-                        glyph.uv,
-                        color,
+                        UiTexture::Atlas(page),
+                        rect,
+                        uv,
+                        style.outline_color,
                     );
                 }
-                pen += glyph.advance;
             }
         }
+        for (page, rect, uv) in quads {
+            push_quad(mesh, target, clip, UiTexture::Atlas(page), rect, uv, color);
+        }
+    }
+
+    /// Styled text drawn from the distance-field atlas (Phase 70c): laid out as
+    /// [`UiBuilder::text`] lays it out, but placed at the exact (unrounded) pixel size, since
+    /// a field draws as well at any size; the shadow and outline read the field at a wider
+    /// edge.
+    #[allow(clippy::too_many_arguments)]
+    fn field_text(
+        &mut self,
+        mesh: &mut UiMesh,
+        target: (f32, f32),
+        clip: Option<Bounds>,
+        (position, size, color, align): ([f32; 2], f32, [f32; 4], TextAlign),
+        font: u32,
+        max_width: f32,
+        text: &str,
+        scale: f32,
+        style: &TextStyle,
+    ) {
+        let px = (size * scale).max(1.0);
+        let lines = layout_styled(self.fonts, font, size, text, max_width, style);
+        let chain = self.fonts.chain(font);
+        let ascent = self
+            .fonts
+            .face(chain[0])
+            .and_then(|face| face.font.horizontal_line_metrics(px))
+            .map_or(px * 0.8, |metrics| metrics.ascent);
+        let spacing = style.letter_spacing * scale;
+        let line_step = line_advance(size, style);
+        let mut quads: Vec<(u32, Bounds, [f32; 4])> = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            // Each glyph's field and its advance in pixels.
+            let glyphs: Vec<(Placed, Option<FieldGlyph>, f32)> = line
+                .glyphs
+                .iter()
+                .map(|placed| {
+                    let (key, advance) = match placed.shaped {
+                        Some(shaped) => (GlyphKey::Index(shaped.glyph), shaped.advance * px),
+                        None => (
+                            GlyphKey::Character(placed.character),
+                            self.fonts.face(placed.face).map_or(0.0, |f| {
+                                f.font.metrics(placed.character, px).advance_width
+                            }),
+                        ),
+                    };
+                    let field = self.atlas.fields.glyph(self.fonts, placed.face, key);
+                    (*placed, field, advance)
+                })
+                .collect();
+            let kerning: Vec<f32> = (0..glyphs.len())
+                .map(|i| {
+                    if i == 0 {
+                        return 0.0;
+                    }
+                    kern(self.fonts, glyphs[i - 1].0, glyphs[i].0, px).unwrap_or(0.0)
+                })
+                .collect();
+            let gaps = glyphs.len().saturating_sub(1) as f32;
+            let mut text_width: f32 = glyphs.iter().map(|g| g.2).sum::<f32>()
+                + kerning.iter().sum::<f32>()
+                + spacing * gaps;
+            let plain: Vec<(Placed, Option<Glyph>)> = glyphs.iter().map(|g| (g.0, None)).collect();
+            let (word_extra, gap_extra) =
+                justified(style, line, &plain, max_width * scale - text_width);
+            if word_extra != 0.0 || gap_extra != 0.0 {
+                text_width = max_width * scale;
+            }
+            let left = position[0] * scale
+                - match align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Center => text_width * 0.5,
+                    TextAlign::Right => text_width,
+                };
+            let baseline = (position[1] + line_step * index as f32) * scale + ascent;
+            let mut pen = left;
+            for (i, (placed, field, advance)) in glyphs.into_iter().enumerate() {
+                pen += kerning[i];
+                if i > 0 {
+                    pen += spacing + gap_extra;
+                }
+                if let Some(field) = field {
+                    let [dx, dy] = placed
+                        .shaped
+                        .map_or([0.0, 0.0], |shaped| shaped.offset.map(|o| o * px));
+                    let [l, b, r, t] = field.plane;
+                    let x = pen + dx;
+                    let y = baseline - dy;
+                    quads.push((
+                        field.page,
+                        [x + l * px, y - t * px, x + r * px, y - b * px],
+                        field.uv,
+                    ));
+                }
+                pen += advance;
+                if placed.character == ' ' {
+                    pen += word_extra;
+                }
+            }
+        }
+        // The field's range in UI pixels at this size, which outline and shadow widths are
+        // turned into shares of.
+        let range_px = crate::msdf::FIELD_RANGE * px / crate::msdf::FIELD_EM;
+        let range = crate::msdf::FIELD_RANGE;
+        let moved = |rect: Bounds, [dx, dy]: [f32; 2]| {
+            [rect[0] + dx, rect[1] + dy, rect[2] + dx, rect[3] + dy]
+        };
+        // An outline can be at most most of the field's half range wide, and a soft edge only
+        // as soft as what is left: the field ends at the quad's margin.
+        let grow = (style.outline_width * scale / range_px).clamp(0.0, 0.45);
+        if style.shadow_color[3] > 0.0 {
+            let offset = style.shadow_offset.map(|o| o * scale);
+            let soft = (style.shadow_softness * scale / range_px).clamp(0.0, 0.5 - grow);
+            for &(page, rect, uv) in &quads {
+                push_field_quad(
+                    mesh,
+                    target,
+                    clip,
+                    UiTexture::Field(page),
+                    moved(rect, offset),
+                    uv,
+                    style.shadow_color,
+                    [range, grow, soft, 1.0],
+                );
+            }
+        }
+        if style.outline_width > 0.0 {
+            for &(page, rect, uv) in &quads {
+                push_field_quad(
+                    mesh,
+                    target,
+                    clip,
+                    UiTexture::Field(page),
+                    rect,
+                    uv,
+                    style.outline_color,
+                    // The true distance: away from the edge the channels' median is no
+                    // distance at all, and an outline read from it grows stray arcs.
+                    [range, grow, 0.0, 1.0],
+                );
+            }
+        }
+        for (page, rect, uv) in quads {
+            push_field_quad(
+                mesh,
+                target,
+                clip,
+                UiTexture::Field(page),
+                rect,
+                uv,
+                color,
+                [range, 0.0, 0.0, 0.0],
+            );
+        }
+    }
+}
+
+/// How much wider a justified line's spaces are (or, with none, the gaps between its
+/// characters), in pixels: `extra` shared out over a line that is wrapped and does not end its
+/// paragraph, nothing otherwise.
+fn justified(
+    style: &TextStyle,
+    line: &crate::text::Line,
+    glyphs: &[(Placed, Option<Glyph>)],
+    extra: f32,
+) -> (f32, f32) {
+    if !style.justify || line.ends_paragraph || extra <= 0.0 || !extra.is_finite() {
+        return (0.0, 0.0);
+    }
+    let spaces = glyphs.iter().filter(|(p, _)| p.character == ' ').count();
+    if spaces > 0 {
+        (extra / spaces as f32, 0.0)
+    } else if glyphs.len() > 1 {
+        (0.0, extra / (glyphs.len() - 1) as f32)
+    } else {
+        (0.0, 0.0)
     }
 }
 
@@ -741,6 +1146,7 @@ impl UiBuilder<'_> {
                             0.0,
                             &span.text,
                             scale,
+                            &TextStyle::default(),
                         );
                     }
                 }
@@ -767,12 +1173,27 @@ fn append(mesh: &mut UiMesh, more: UiMesh) {
 /// Adds a quad over `rect` (pixels) sampling `uv`, cut to `clip`, to the batch for `texture`.
 fn push_quad(
     mesh: &mut UiMesh,
+    target: (f32, f32),
+    clip: Option<Bounds>,
+    texture: UiTexture,
+    rect: Bounds,
+    uv: [f32; 4],
+    color: [f32; 4],
+) {
+    push_field_quad(mesh, target, clip, texture, rect, uv, color, [0.0; 4]);
+}
+
+/// [`push_quad`] with how a distance-field glyph is read ([`UiVertex::field`]).
+#[allow(clippy::too_many_arguments)]
+fn push_field_quad(
+    mesh: &mut UiMesh,
     (w, h): (f32, f32),
     clip: Option<Bounds>,
     texture: UiTexture,
     rect: Bounds,
     uv: [f32; 4],
     color: [f32; 4],
+    field: [f32; 4],
 ) {
     let (mut rect, mut uv) = (rect, uv);
     if let Some(clip) = clip {
@@ -798,6 +1219,7 @@ fn push_quad(
             uv: [u, v],
             color,
             depth: [0.0, 0.0],
+            field,
         });
     }
     let end = mesh.vertices.len() as u32;
@@ -940,6 +1362,7 @@ fn push_polygon(
                 uv: p.1,
                 color: p.2,
                 depth: [0.0, 0.0],
+                field: [0.0; 4],
             });
         }
     }
@@ -990,12 +1413,16 @@ struct GpuPage {
 
 pub(crate) struct UiRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// Draws distance-field glyphs (Phase 70c): the same vertices, read by `fs_ui_field`.
+    field_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     /// The scene's depth and how to read it, for depth-tested world canvases (Phase 59c).
     depth_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     atlas: GlyphAtlas,
     pages: Vec<GpuPage>,
+    /// The distance-field atlas's pages on the GPU.
+    field_pages: Vec<GpuPage>,
     vertex_buffer: wgpu::Buffer,
     vertex_capacity: usize,
     /// A 1 x 1 depth texture at the far plane, read when the frame has no scene depth.
@@ -1050,35 +1477,49 @@ impl UiRenderer {
             bind_group_layouts: &[Some(&layout), Some(&depth_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ackee ui pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_ui"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<UiVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_ui"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: output_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache,
-        });
+        let make = |label, vertex_entry, fragment_entry, attributes: &[wgpu::VertexAttribute]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex_entry),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<UiVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes,
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment_entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: output_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache,
+            })
+        };
+        let pipeline = make(
+            "ackee ui pipeline",
+            "vs_ui",
+            "fs_ui",
+            &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2],
+        );
+        let field_pipeline = make(
+            "ackee ui field pipeline",
+            "vs_ui_field",
+            "fs_ui_field",
+            &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2, 4 => Float32x4],
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ackee ui sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1113,11 +1554,13 @@ impl UiRenderer {
             vertex_buffer: vertex_buffer(device, vertex_capacity),
             vertex_capacity,
             pipeline,
+            field_pipeline,
             layout,
             depth_layout,
             sampler,
             atlas: GlyphAtlas::default(),
             pages: Vec::new(),
+            field_pages: Vec::new(),
             far: (far, far_view),
             far_cleared: false,
             depth_params,
@@ -1170,6 +1613,56 @@ impl UiRenderer {
             queue.write_texture(
                 gpu.texture.as_image_copy(),
                 &rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * ATLAS_SIZE),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: ATLAS_SIZE,
+                    height: ATLAS_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            page.dirty = false;
+        }
+        // The distance-field pages (Phase 70c), uploaded as they are.
+        let fields = &mut self.atlas.fields.pages;
+        self.field_pages.truncate(fields.len());
+        while self.field_pages.len() < fields.len() {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee glyph field atlas"),
+                size: wgpu::Extent3d {
+                    width: ATLAS_SIZE,
+                    height: ATLAS_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: ATLAS_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let bind_group = bind_texture(
+                device,
+                &self.layout,
+                &texture.create_view(&Default::default()),
+                &self.sampler,
+            );
+            self.field_pages.push(GpuPage {
+                texture,
+                bind_group,
+            });
+            fields[self.field_pages.len() - 1].dirty = true;
+        }
+        for (page, gpu) in fields.iter_mut().zip(&self.field_pages) {
+            if !page.dirty {
+                continue;
+            }
+            queue.write_texture(
+                gpu.texture.as_image_copy(),
+                &page.rgba,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * ATLAS_SIZE),
@@ -1268,7 +1761,7 @@ impl UiRenderer {
             .iter()
             .filter_map(|(texture, _)| match texture {
                 UiTexture::Image(path) => Some(path),
-                UiTexture::Atlas(_) => None,
+                UiTexture::Atlas(_) | UiTexture::Field(_) => None,
             })
             .filter_map(|path| {
                 let view = textures.get(path)?;
@@ -1297,6 +1790,7 @@ impl UiRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(1, &depth_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        let mut drawing_fields = false;
         for (texture, range) in mesh.batches {
             let group = match &texture {
                 UiTexture::Image(path) => match image_groups.get(path.as_str()) {
@@ -1307,7 +1801,21 @@ impl UiRenderer {
                     Some(page) => &page.bind_group,
                     None => continue,
                 },
+                UiTexture::Field(page) => match self.field_pages.get(*page as usize) {
+                    Some(page) => &page.bind_group,
+                    None => continue,
+                },
             };
+            // The field pipeline for distance-field glyphs, the other for everything else.
+            let fields = matches!(texture, UiTexture::Field(_));
+            if fields != drawing_fields {
+                pass.set_pipeline(if fields {
+                    &self.field_pipeline
+                } else {
+                    &self.pipeline
+                });
+                drawing_fields = fields;
+            }
             pass.set_bind_group(0, group, &[]);
             pass.draw(range, 0..1);
         }
@@ -1525,6 +2033,7 @@ mod tests {
                             uv: [u, v],
                             color: [1.0; 4],
                             depth: [0.0, 0.0],
+                            field: [0.0; 4],
                         });
                     }
                 }
@@ -1532,6 +2041,184 @@ mod tests {
             }
         }
         vertices
+    }
+
+    #[test]
+    fn styled_text_with_the_default_style_is_a_text_box() {
+        let text = "Default style: the same vertices as a text box, wrapped too.";
+        let mut plain = UiCanvas::default();
+        plain.text_box(
+            [40.0, 50.0],
+            24.0,
+            [1.0; 4],
+            TextAlign::Center,
+            0,
+            300.0,
+            text,
+        );
+        let mut styled = UiCanvas::default();
+        styled.styled_text(
+            [40.0, 50.0],
+            24.0,
+            [1.0; 4],
+            TextAlign::Center,
+            0,
+            300.0,
+            text,
+            TextStyle::default(),
+        );
+        let fonts = UiFonts::default();
+        let a = build(&plain, &fonts, &mut GlyphAtlas::default());
+        let b = build(&styled, &fonts, &mut GlyphAtlas::default());
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_style_spaces_outlines_shadows_and_justifies() {
+        let fonts = UiFonts::default();
+        let draw = |style: TextStyle, width: f32, text: &str| {
+            let mut canvas = UiCanvas::default();
+            canvas.styled_text(
+                [0.0, 0.0],
+                20.0,
+                [1.0; 4],
+                TextAlign::Left,
+                0,
+                width,
+                text,
+                style,
+            );
+            build(&canvas, &fonts, &mut GlyphAtlas::default())
+        };
+        let right = |mesh: &UiMesh| {
+            mesh.vertices
+                .iter()
+                .map(|v| pixels(v)[0])
+                .fold(f32::MIN, f32::max)
+        };
+        let plain = draw(TextStyle::default(), 0.0, "ABCD");
+        assert_eq!(plain.vertices.len(), 4 * 6);
+        // Spacing: three gaps of 10 units more.
+        let spaced = draw(
+            TextStyle {
+                letter_spacing: 10.0,
+                ..Default::default()
+            },
+            0.0,
+            "ABCD",
+        );
+        assert!(
+            (right(&spaced) - right(&plain) - 30.0).abs() < 1.01,
+            "{} {}",
+            right(&spaced),
+            right(&plain)
+        );
+        // An outline is the glyphs eight times more, a shadow once more, both before them.
+        let outlined = draw(
+            TextStyle {
+                outline_width: 2.0,
+                outline_color: [0.0, 0.0, 1.0, 1.0],
+                shadow_offset: [3.0, 3.0],
+                shadow_color: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            },
+            0.0,
+            "ABCD",
+        );
+        assert_eq!(outlined.vertices.len(), 4 * 6 * 10);
+        assert_eq!(
+            outlined.vertices[0].color,
+            [0.0, 0.0, 0.0, 1.0],
+            "the shadow first"
+        );
+        assert_eq!(
+            outlined.vertices.last().unwrap().color,
+            [1.0; 4],
+            "the glyphs last"
+        );
+        // Justified: every wrapped line but the last reaches the width.
+        let text = "aa bb cc dd ee ff gg hh ii jj";
+        let justified = draw(
+            TextStyle {
+                justify: true,
+                ..Default::default()
+            },
+            100.0,
+            text,
+        );
+        let lines = crate::text::layout(&fonts, 0, 20.0, text, 100.0);
+        assert!(lines.len() > 2);
+        // Each line's quads: the first lines' last glyph ends near 100 units (the glyph's right
+        // edge sits a little inside its advance).
+        let mut ends: std::collections::BTreeMap<i32, f32> = Default::default();
+        for v in &justified.vertices {
+            let [x, y] = pixels(v);
+            let row = (y / 20.0) as i32;
+            let end = ends.entry(row).or_insert(f32::MIN);
+            *end = end.max(x);
+        }
+        let ends: Vec<f32> = ends.into_values().collect();
+        for end in &ends[..ends.len() - 1] {
+            assert!(*end > 92.0 && *end <= 100.5, "{ends:?}");
+        }
+        assert!(
+            ends[ends.len() - 1] < 92.0,
+            "the last line is left as it is: {ends:?}"
+        );
+    }
+
+    #[test]
+    fn distance_field_text_draws_from_the_field_atlas_at_any_size() {
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let mut canvas = UiCanvas::default();
+        let style = TextStyle {
+            distance_field: true,
+            outline_width: 3.0,
+            ..Default::default()
+        };
+        canvas.styled_text(
+            [0.0, 0.0],
+            30.0,
+            [1.0; 4],
+            TextAlign::Left,
+            0,
+            0.0,
+            "Ab",
+            style,
+        );
+        canvas.styled_text(
+            [0.0, 100.0],
+            300.0,
+            [1.0; 4],
+            TextAlign::Left,
+            0,
+            0.0,
+            "Ab",
+            style,
+        );
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        assert!(
+            mesh.batches
+                .iter()
+                .all(|(texture, _)| matches!(texture, UiTexture::Field(0)))
+        );
+        // Two glyphs' fields, made once for both sizes, and nothing in the coverage atlas.
+        assert_eq!(atlas.fields.glyphs.len(), 2);
+        assert_eq!(atlas.glyphs.len(), 0);
+        // Outline then glyph, for two glyphs at two sizes; the outline's edge moves out.
+        assert_eq!(mesh.vertices.len(), 2 * 2 * 2 * 6);
+        assert!(mesh.vertices[0].field[1] > 0.0);
+        assert_eq!(mesh.vertices.last().unwrap().field[1], 0.0);
+        // Ten times the size, ten times the quad.
+        let height = |range: std::ops::Range<usize>| {
+            let ys: Vec<f32> = mesh.vertices[range].iter().map(|v| pixels(v)[1]).collect();
+            ys.iter().copied().fold(f32::MIN, f32::max)
+                - ys.iter().copied().fold(f32::MAX, f32::min)
+        };
+        let small = height(12..18);
+        let large = height(36..42);
+        assert!((large / small - 10.0).abs() < 0.01, "{small} {large}");
     }
 
     #[test]
@@ -1949,6 +2636,56 @@ mod tests {
         }
         .build(&canvas, |_| false);
         assert_eq!(mesh.vertices.len(), 6 * "[Space]".len());
+    }
+
+    #[test]
+    fn distance_field_text_on_a_world_canvas_keeps_its_field() {
+        use ackee_core::math::Mat4;
+        let fonts = UiFonts::default();
+        let mut atlas = GlyphAtlas::default();
+        let view_proj = {
+            #[allow(deprecated)]
+            let p = Mat4::orthographic_rh(-4.0, 4.0, -2.25, 2.25, -10.0, 10.0);
+            p
+        };
+        let to_clip = view_proj * ackee_scene::ui::canvas_to_local([4.0, 2.0], [400.0, 200.0]);
+        let mut canvas = UiCanvas::default();
+        canvas.world.push(ackee_scene::ui::WorldDraw {
+            to_clip: to_clip.to_cols_array_2d(),
+            units: [400.0, 200.0],
+            depth_test: true,
+            commands: vec![UiCommand::StyledText {
+                position: [20.0, 20.0],
+                size: 120.0,
+                color: [1.0; 4],
+                align: TextAlign::Left,
+                font: 0,
+                max_width: 0.0,
+                text: "Hi".into(),
+                style: TextStyle {
+                    distance_field: true,
+                    ..Default::default()
+                },
+            }],
+        });
+        let mesh = build(&canvas, &fonts, &mut atlas);
+        // A nameplate's text: field quads, placed in the world and depth tested, read with
+        // the field's range.
+        assert_eq!(mesh.vertices.len(), 2 * 6);
+        assert!(
+            mesh.batches
+                .iter()
+                .all(|(texture, _)| matches!(texture, UiTexture::Field(_)))
+        );
+        for v in &mesh.vertices {
+            assert_eq!(v.field[0], crate::msdf::FIELD_RANGE);
+            assert_eq!(v.depth[1], 1.0, "depth tested");
+            let [x, y] = pixels(v);
+            assert!(
+                (320.0..=960.0).contains(&x) && (200.0..=520.0).contains(&y),
+                "{x} {y}"
+            );
+        }
     }
 
     #[test]

@@ -5,9 +5,9 @@
 name = "ackee_net_fuzz"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.97.1"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "LicenseRef-Ackee-Engine-License-1.0"
 
 [package.metadata]
 cargo-fuzz = true
@@ -77,6 +77,13 @@ bench = false
 [[bin]]
 name = "rpc"
 path = "fuzz_targets/rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token"
+path = "fuzz_targets/token.rs"
 test = false
 doc = false
 bench = false

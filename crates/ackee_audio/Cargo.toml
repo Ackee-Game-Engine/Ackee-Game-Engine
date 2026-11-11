@@ -16,6 +16,14 @@ libm.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 symphonia-core.workspace = true
+zvidlib-vorbis-encoder.workspace = true
+zvidlib-core.workspace = true
+
+[features]
+# The machine's audio devices, through kira's cpal backend. Off, sounds are mixed nowhere and
+# nothing links the platform's audio library (ALSA on Linux): what a dedicated server wants
+# (Phase 88a). `ackee_engine`'s `audio-devices` turns it on.
+devices = ["kira/cpal"]
 
 [lints]
 workspace = true

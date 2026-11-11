@@ -11,6 +11,9 @@
 //! - `climate` in the weather section makes temperature follow the clock, the season and the
 //!   altitude, and humidity follow the rain.
 //!
+//! A volume can be felt by some entities and not others (Phase 54a): its `affects` is a
+//! gameplay tag query, and `weather_for` an entity answers with the volumes its tags match.
+//!
 //! Every one of them is optional and absent by default, so a scene with only presets has the
 //! weather it had.
 
@@ -105,7 +108,7 @@ impl Default for WeatherVolumeShapeDesc {
 }
 
 /// A `weather_volume` entity section: the weather inside a shape.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WeatherVolumeDesc {
     pub shape: WeatherVolumeShapeDesc,
@@ -114,6 +117,17 @@ pub struct WeatherVolumeDesc {
     /// Metres outside the shape over which it fades to nothing.
     pub falloff: f32,
     pub weather: WeatherOverrideDesc,
+    /// Who feels it (Phase 54a), as a gameplay tag query's text: `"Faction.Undead"` rains
+    /// only on the undead, `"!Status.Sheltered"` on everyone but the sheltered. A place with
+    /// no entity there (the ground, the sky over the camera, `weather_at`) has no tags, so a
+    /// volume that asks for a tag is felt only by entities that carry it, through
+    /// `weather_for`, and one that only excludes is felt everywhere else as before. Empty
+    /// (the default), everyone and everywhere.
+    #[serde(
+        with = "ackee_gameplay::tags::query_text",
+        skip_serializing_if = "ackee_gameplay::tags::TagQuery::is_empty"
+    )]
+    pub affects: ackee_gameplay::tags::TagQuery,
 }
 
 impl Default for WeatherVolumeDesc {
@@ -123,6 +137,7 @@ impl Default for WeatherVolumeDesc {
             priority: 0,
             falloff: 50.0,
             weather: WeatherOverrideDesc::default(),
+            affects: Default::default(),
         }
     }
 }
@@ -331,6 +346,78 @@ pub struct SeasonsDesc {
     /// Named particle emitters whose rate is scaled by the season: falling leaves in autumn,
     /// blossom in spring. Spring, summer, autumn, winter.
     pub particles: Vec<(String, [f32; 4])>,
+}
+
+/// Surfaces that change (Phase 53f), in the weather section: what the surface grid does beyond
+/// wetting, puddling and snowing over the ground. Every part is off without the section, and
+/// a scene without it keeps the surface state it had to the bit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceFeaturesDesc {
+    /// Footprints and wheels leave ruts in wet ground that rain smooths away over
+    /// `mud_smoothing_seconds` of full rain and drying does not.
+    pub mud: bool,
+    pub mud_smoothing_seconds: f32,
+    /// Snow lies on the upward faces of whatever is topmost under the open sky -- roofs,
+    /// walls, crates -- and not only on the ground: the grid finds the top of the static world
+    /// over each cell and the shading puts that cell's open-sky snow on faces at its height.
+    pub mesh_snow: bool,
+    /// Falling snow is carried by the wind into the lee of walls and off the ground in front of
+    /// them: deeper downwind of an obstacle for about `drift_reach` times its height.
+    pub drifts: bool,
+    pub drift_reach: f32,
+    /// A deep-snow heightfield around the camera that characters and bodies plough through.
+    pub deep_snow: Option<DeepSnowDesc>,
+}
+
+impl Default for SurfaceFeaturesDesc {
+    fn default() -> Self {
+        Self {
+            mud: false,
+            mud_smoothing_seconds: 120.0,
+            mesh_snow: false,
+            drifts: false,
+            drift_reach: 6.0,
+            deep_snow: None,
+        }
+    }
+}
+
+/// Deep snow (Phase 53f): a fine heightfield of the snow's surface over the ground around the
+/// camera, which whatever stands in it ploughs a trench through and piles up beside.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeepSnowDesc {
+    /// The deepest snow the heightfield holds, metres.
+    pub max_depth: f32,
+    /// How much of the snow a plough leaves under itself, packed down, 0 to 1.
+    pub packed: f32,
+    /// How much of what it pushes aside piles up beside the trench rather than packing, 0 to 1.
+    pub berm: f32,
+    /// How hard a full depth of it holds back what wades through, 0 to 1: what
+    /// `SurfaceGrid::deep_snow_resistance_at` answers at `max_depth`.
+    pub resistance: f32,
+}
+
+impl Default for DeepSnowDesc {
+    fn default() -> Self {
+        Self {
+            max_depth: 1.5,
+            packed: 0.15,
+            berm: 0.5,
+            resistance: 0.6,
+        }
+    }
+}
+
+/// What a save keeps of the deep snow (Phase 53f): the window's corner cell and every run of
+/// cells where something was ploughed out or piled up, as (first cell, [ploughed, piled]
+/// metres per cell). Absent in every hand-written scene.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeepSnowSaveDesc {
+    pub base: [i32; 2],
+    pub runs: Vec<(u32, Vec<[f32; 2]>)>,
 }
 
 /// The sky's events and the storm's variety (Phase 53g), in the weather section. Without it

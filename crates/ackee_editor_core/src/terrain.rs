@@ -356,7 +356,40 @@ impl TerrainDocument {
     /// written.
     fn save(&mut self) -> Result<Vec<(u32, u32)>, String> {
         let mut written = Vec::new();
-        for &(x, z) in &self.edited {
+        if self.manifest.pages_per_tile() > 1 {
+            // Larger tiles (Phase 55b): a stored tile is written whole, from all its pages,
+            // so the pages of an edited one that were never loaded are read first.
+            let stored: BTreeSet<(u32, u32)> = self
+                .edited
+                .iter()
+                .map(|&(x, z)| self.manifest.stored_tile_of(x, z).0)
+                .collect();
+            for (x, z) in stored {
+                let pages = self.manifest.pages_of(x, z);
+                for &(px, pz) in &pages {
+                    self.load(px, pz)?;
+                }
+                let data: Vec<TileData> = pages.iter().map(|p| self.tiles[p].clone()).collect();
+                let bytes = ackee_engine::terrain::encode_pages(self.manifest.tile_cells, &data);
+                let hash = ackee_engine::vfs::content_hash(&bytes);
+                let file = tile_path(&self.path, x, z);
+                if Some(hash) != self.manifest.stored_hash(x, z) || !file.is_file() {
+                    if let Some(dir) = file.parent() {
+                        std::fs::create_dir_all(dir)
+                            .map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+                    }
+                    std::fs::write(&file, &bytes)
+                        .map_err(|e| format!("cannot write `{}`: {e}", file.display()))?;
+                    written.extend(pages.iter().copied());
+                }
+                for &(px, pz) in &pages {
+                    let index = self.manifest.tile_index(px, pz);
+                    self.manifest.hashes[index] = hash;
+                }
+            }
+        }
+        let pages_are_tiles = self.manifest.pages_per_tile() == 1;
+        for &(x, z) in self.edited.iter().filter(|_| pages_are_tiles) {
             let Some(tile) = self.tiles.get(&(x, z)) else {
                 continue;
             };

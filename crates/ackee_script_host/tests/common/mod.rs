@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+mod abi151;
 mod characters;
 mod connection;
 mod crowd_agents;
@@ -11,6 +12,7 @@ mod frameworks;
 mod front_of_house;
 mod full_body;
 mod inventory;
+mod layouts;
 mod pads;
 mod players;
 mod reactivity;
@@ -22,6 +24,8 @@ mod ui;
 mod weather;
 mod world_origin;
 
+#[allow(unused_imports)]
+pub use abi151::*;
 #[allow(unused_imports)]
 pub use characters::{FeetRun, check_character, check_feet};
 #[allow(unused_imports)]
@@ -44,6 +48,8 @@ pub use full_body::check_full_body;
 #[allow(unused_imports)]
 pub use inventory::inventory_transcript;
 #[allow(unused_imports)]
+pub use layouts::{check_layout_draws, check_layouts, check_screens};
+#[allow(unused_imports)]
 pub use pads::check_pads;
 #[allow(unused_imports)]
 pub use players::check_players;
@@ -58,7 +64,7 @@ pub use timekeeper::{Timekeeping, check_timekeeper};
 #[allow(unused_imports)]
 pub use two_d::check_two_d;
 #[allow(unused_imports)]
-pub use ui::{check_ui, check_widgets, draw_ui};
+pub use ui::{check_typing, check_ui, check_widgets, draw_ui};
 #[allow(unused_imports)]
 pub use weather::{check_weather, check_weather_map};
 #[allow(unused_imports)]
@@ -1879,6 +1885,28 @@ pub fn check_water(
         (1025.0, 0.3),
         "{type_name}"
     );
+}
+
+/// Builds the frozen ABI 1.50 probe module and returns its path.
+pub fn probe_abi_1_50() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_50");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_50", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_50 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_50"))
+    })
+    .clone()
 }
 
 /// Builds the frozen ABI 1.49 probe module and returns its path.

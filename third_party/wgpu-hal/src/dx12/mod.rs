@@ -115,6 +115,8 @@ use windows::{
 };
 
 use self::dcomp::DCompLib;
+// Ackee: what came of the debug layer (third_party/PATCHES.md).
+pub use self::device_creation::{debug_layer_state, DebugLayerState};
 // Ackee: the DXC output cache (third_party/PATCHES.md).
 pub use self::dxc_cache::{
     dxc_cache_directory, set_dxc_cache_directory, set_dxc_cache_identity_salt, DxcCacheStats,
@@ -204,6 +206,30 @@ impl D3D12Lib {
         }
 
         result__.ok_or(CreateDeviceError::RetDeviceIsNull)
+    }
+
+    /// Ackee: whether `D3D12CreateDevice` would make a device on the default adapter, asked
+    /// the way Microsoft documents for a check that creates nothing (a null `ppDevice`). See
+    /// third_party/PATCHES.md.
+    fn would_create_device(&self, feature_level: Direct3D::D3D_FEATURE_LEVEL) -> bool {
+        type Fun = extern "system" fn(
+            padapter: *mut ffi::c_void,
+            minimumfeaturelevel: Direct3D::D3D_FEATURE_LEVEL,
+            riid: *const windows_core::GUID,
+            ppdevice: *mut *mut ffi::c_void,
+        ) -> windows_core::HRESULT;
+        let Ok(func): Result<libloading::Symbol<Fun>, _> =
+            (unsafe { self.lib.get(c"D3D12CreateDevice".to_bytes()) })
+        else {
+            return false;
+        };
+        (func)(
+            core::ptr::null_mut(),
+            feature_level,
+            &Direct3D12::ID3D12Device::IID,
+            core::ptr::null_mut(),
+        )
+        .is_ok()
     }
 
     fn serialize_root_signature(

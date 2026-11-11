@@ -66,6 +66,65 @@ they ask for (`text("…"`, `text_count("…"`, `text_get("…"` and a graph's `
 adds those the default locale lacks to its table, so a translator has every key in one file.
 `ackee cook` warns about every table that lacks keys the default locale has.
 
+## Numbers, dates, currencies and ordinals
+
+A template formats its arguments the way the run's locale writes them (Phase 70f), from
+ICU4X's CLDR data:
+
+```ron
+// strings/en.ron
+{
+    "hud.score": "Score: {points:number}",
+    "hud.accuracy": "{hit:number:1}% on target",
+    "shop.price": "{amount:currency:EUR}",
+    "save.when": "Saved {when:date}",
+    "race.place": (ordinal: true, one: "{count}st", two: "{count}nd", few: "{count}rd", other: "{count}th"),
+}
+```
+
+`{points:number}` is `12,500` in English, `12.500` in German and `12 500` in French;
+`{hit:number:1}` keeps one digit after the separator; `{amount:currency:EUR}` puts the euro
+sign where the locale does, with the currency's own digits (`€4.50`, `4,50 €`, and no
+decimals for the yen); `{when:date}` turns an ISO date (`2026-10-26`) into the locale's, with
+`:short` and `:long` for the other lengths. Arguments are passed as they are today, as text:
+`text("hud.score", [("points", "12500")])`. An argument that is not a number or a date goes in
+as written.
+
+A plural entry with `ordinal: true` chooses its form by the language's *ordinal* rules, which
+are not its cardinal ones: English's `one` is 1st, 21st and 101st, `two` 2nd and 22nd, `few` 3rd,
+and `other` everything else, 11th to 13th included. Pass the number as `count`.
+
+## Translators: PO and XLIFF
+
+`ackee strings export --locale ja` writes `translations/ja.po` (gettext PO, which Poedit,
+Weblate and Crowdin read) with every key of the default locale: its text as the source, the
+Japanese where the table has it, and the key as the entry's context. `--format xliff` writes
+XLIFF 2.0 instead (`translations/ja.xlf`), for memoQ, Trados and Phrase. A plural entry becomes
+a PO plural with a form for each of the language's CLDR categories and the header's
+`Plural-Forms`, or an XLIFF unit for each category (`hud.coins#few`).
+
+`ackee strings import --file translations/ja.po` reads the translator's file back into
+`strings/ja.ron`, the locale its header names: each translation replaces the table's, entries
+left empty or marked fuzzy are skipped, and the table's other keys stay. XLIFF 1.2 files import
+too.
+
+## Switching language while the game runs
+
+The engine's `strings::set_locale(world, "ja")` switches a running game: the locale's table is
+loaded if it was not, every string from the next lookup on is in it, and the fonts by locale
+follow. A game's options menu calls `ctx.set_locale("ja")` (C++ `set_locale`, the graph node
+**Set Locale** under Text|Strings; ABI 1.51), which answers false for an empty or unknown locale;
+the editor's **Show ▸ Language** does it for the game being played.
+
+## The pseudo-locale
+
+The pseudo-locale, `qps-ploc` (Windows' name for it), answers every key with the default text
+accented, in brackets and 40% longer: `Start` is `[Šţáŕţ]`, and `Press {key} to jump` keeps its
+placeholder. Text a layout cuts short loses its closing bracket, text 40% longer than English
+(about what German and Finnish need) shows where it overflows, and text that never went through
+a string table stands out unaccented. Run with `--locale qps-ploc`, or choose **Pseudo (accented,
+40% longer)** in the editor's **Show ▸ Language** while playing.
+
 ## Captions
 
 `captions.ron` beside the scene names the line each sound says. Whenever the sound plays, its
@@ -98,9 +157,10 @@ row of its own.
 
 ## Right-to-left and complex scripts
 
-A line in Hebrew or Arabic, in an Indic script, or with combining marks is put in visual order
-by the Unicode Bidirectional Algorithm and shaped by rustybuzz (HarfBuzz's shaper in Rust), in
-the font that draws it: Arabic letters join, ligatures form, marks stack, and numbers in a
+A line in Hebrew or Arabic, in an Indic script, Thai, or with combining marks is put in visual
+order by the Unicode Bidirectional Algorithm and shaped by rustybuzz (HarfBuzz's shaper in Rust),
+in the font that draws it: Arabic letters join, ligatures form, Devanagari and Bengali make
+their conjuncts and put their vowel signs where they go, marks stack, and numbers in a
 right-to-left line keep their own order. Each line takes its direction from its first strong
 letter. The font must have the script's glyphs; the engine's default font (Hack) has Latin,
 Greek and Cyrillic, so a game in another script loads a font of its own (`ui_font`, [In-game UI](ui.md)). Every
@@ -154,4 +214,7 @@ the screen or asks the player to hold a button.
 
 ## Not yet
 
-- Text in a text field is drawn left to right as typed; shaping applies to drawn text only.
+- A text field's caret moves by Unicode scalar, not by grapheme cluster, and in logical order:
+  in right-to-left text it moves the other way to what the eye expects.
+- What a paste reads from the system clipboard is not in an input recording, so a replay of a
+  run that pasted from outside the game pastes what the machine holds then.

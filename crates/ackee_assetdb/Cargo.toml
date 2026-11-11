@@ -1,0 +1,23 @@
+[package]
+name = "ackee_assetdb"
+description = "The asset database: stable asset ids, the registry of types, tags and dependencies, redirects, the cook's derived-data cache and the validation rules (Phase 73)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_core.workspace = true
+ackee_project.workspace = true
+# Only to read an image's size from its header, for the validation rules and the video-memory
+# estimate; nothing here decodes pixels.
+image.workspace = true
+hmac-sha256.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

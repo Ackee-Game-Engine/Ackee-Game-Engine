@@ -95,6 +95,9 @@ pub enum Edit {
         record: std::sync::Arc<crate::import::ImportRecord>,
         present: bool,
     },
+    /// Moves a file under the asset directory from `from` to `to` (Phase 73a): one file of a
+    /// rename or a move, whatever it holds, text or not. The scene itself doesn't change.
+    Rename { from: PathBuf, to: PathBuf },
     /// Several edits applied in order, undone as one step.
     Batch(Vec<Edit>),
 }
@@ -219,6 +222,7 @@ impl Edit {
                 record,
                 present: !present,
             },
+            Self::Rename { from, to } => Self::Rename { from: to, to: from },
             Self::Batch(edits) => Self::Batch(edits.iter().rev().map(Self::inverse).collect()),
         }
     }
@@ -271,6 +275,7 @@ impl Edit {
             // editor's terrains.
             Self::File { .. }
             | Self::Import { .. }
+            | Self::Rename { .. }
             | Self::Graph { .. }
             | Self::Recipe { .. }
             | Self::TerrainPatch { .. }
@@ -292,11 +297,37 @@ impl Edit {
         Ok(())
     }
 
+    /// The edit with every file it writes keeping the `//@` header (an asset's id, tags and
+    /// reference ids, Phase 73a) the file had before it, where the new text has none: the
+    /// editor's forms write a whole RON file from their own fields and know nothing of the
+    /// header, and an asset should not lose its identity to a save.
+    pub fn keeping_headers(self) -> Self {
+        match self {
+            Self::File {
+                path,
+                before,
+                after: Some(text),
+            } if ackee_engine::assetdb::meta::keeps_header(&path.to_string_lossy()) => {
+                let after = ackee_engine::assetdb::keep_header(before.as_deref(), &text);
+                Self::File {
+                    path,
+                    before,
+                    after: Some(after),
+                }
+            }
+            Self::Batch(edits) => {
+                Self::Batch(edits.into_iter().map(Self::keeping_headers).collect())
+            }
+            other => other,
+        }
+    }
+
     /// Whether the edit changes nothing.
     pub fn is_noop(&self) -> bool {
         match self {
             Self::Entity { before, after, .. } => before == after,
             Self::Move { from, to } => from == to,
+            Self::Rename { from, to } => from == to,
             Self::Environment { before, after } => before == after,
             Self::Globals { before, after } => before == after,
             Self::File { before, after, .. } => before == after,

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 50
+#define ACKEE_API_VERSION_MINOR 51
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -296,6 +296,369 @@
 // [`AckeeApi::dlc_take_installed`] (Phase 44f).
 #define ACKEE_DLC_MINOR 50
 
+// The first minor version with a 2D skeleton's events and a 2D light's shape,
+// [`AckeeApi::skeleton2d_event_count`], [`AckeeApi::skeleton2d_event`] and
+// [`AckeeApi::light2d_set_shape`] (Phases 58d and 58c).
+#define ACKEE_TWO_D_EXTRAS_MINOR 51
+
+// The first minor version with deep snow and mud at a point and the weather an entity
+// feels, [`AckeeApi::weather_deep_snow_resistance`], [`AckeeApi::weather_deep_snow_depth`],
+// [`AckeeApi::weather_mud`] and [`AckeeApi::weather_for`] (Phases 53f and 54a).
+#define ACKEE_WEATHER_SURFACES_MINOR 51
+
+// The first minor version with data layers and the streaming grid from gameplay,
+// [`AckeeApi::data_layer_set`], [`AckeeApi::data_layer_get`], [`AckeeApi::grid_cell_state`],
+// [`AckeeApi::grid_ready_at`] and [`AckeeApi::grid_hold_clock`] (Phase 77).
+#define ACKEE_FAR_FIELD_MINOR 51
+
+// The first minor version with material parameters set on one entity,
+// [`AckeeApi::material_entity_parameter_set`], [`AckeeApi::material_entity_parameter_get`]
+// and [`AckeeApi::material_entity_parameters_clear`] (Phase 74c).
+#define ACKEE_ENTITY_MATERIALS_MINOR 51
+
+// The first minor version with effects' data channels from gameplay,
+// [`AckeeApi::fx_channel_write`] and [`AckeeApi::fx_channel_stats`] (Phases 76d and 76f).
+#define ACKEE_FX_CHANNELS_MINOR 51
+
+// [`AckeeApi::fx_channel_stats`]'s counts, by index: events written.
+#define ACKEE_CHANNEL_WRITTEN 0
+
+// Events drained into the pool.
+#define ACKEE_CHANNEL_TAKEN 1
+
+// Events dropped for their distance from the camera.
+#define ACKEE_CHANNEL_CULLED 2
+
+// Events dropped for the channel's budget.
+#define ACKEE_CHANNEL_OVER_BUDGET 3
+
+// Particles burst.
+#define ACKEE_CHANNEL_PARTICLES 4
+
+// The first minor version with what text fields and menus needed of Phase 70: the IME's
+// composition and where its candidate window goes ([`AckeeApi::input_composition`],
+// [`AckeeApi::input_ime_area`]), the clipboard ([`AckeeApi::clipboard_get`],
+// [`AckeeApi::clipboard_set`]), the Home, End and Delete keys ([`ACKEE_KEY_HOME`],
+// [`ACKEE_KEY_END`], [`ACKEE_KEY_DELETE`]), styled text ([`AckeeApi::ui_text_styled`]) and
+// switching the running game's language ([`AckeeApi::locale_set`]) (Phases 70c, 70d, 70f).
+#define ACKEE_TEXT_EXTRAS_MINOR 51
+
+// [`AckeeTextStyle::flags`]: drawn from the multi-channel signed distance field atlas, sharp
+// at any scale, with true outlines and soft shadows (the coverage atlas otherwise).
+#define ACKEE_TEXT_DISTANCE_FIELD (1 << 0)
+
+// Wrapped lines but the last of each paragraph stretched to the width.
+#define ACKEE_TEXT_JUSTIFY (1 << 1)
+
+// Text cut short by `max_lines`, or a line that will not fit the width, ends in "…".
+#define ACKEE_TEXT_ELLIPSIS (1 << 2)
+
+// The first minor version with a leaderboard's rows ([`AckeeApi::leaderboard_request`],
+// [`AckeeApi::leaderboard_count`], [`AckeeApi::leaderboard_entry`]), the store's lobby search
+// ([`AckeeApi::lobby_search`], [`AckeeApi::lobby_search_result`],
+// [`AckeeApi::lobby_search_data`]) and why a server refused this client
+// ([`AckeeApi::net_refusal`]) (Phases 69b and 69c).
+#define ACKEE_ONLINE_EXTRAS_MINOR 51
+
+// [`AckeeApi::leaderboard_request`]'s ranges: ranks `first` to `last`, from 1 (the best).
+#define ACKEE_SCORES_TOP 0
+
+// The player's own row, with `before` rows above it and `after` below.
+#define ACKEE_SCORES_AROUND_PLAYER 1
+
+// The player and their friends.
+#define ACKEE_SCORES_FRIENDS 2
+
+// [`AckeeLobbyFilter::comparison`]: the lobby's value is at most the filter's (Steam's
+// `ELobbyComparison`).
+#define ACKEE_LOBBY_LESS_OR_EQUAL -2
+
+#define ACKEE_LOBBY_LESS -1
+
+#define ACKEE_LOBBY_EQUAL 0
+
+#define ACKEE_LOBBY_GREATER 1
+
+#define ACKEE_LOBBY_GREATER_OR_EQUAL 2
+
+#define ACKEE_LOBBY_NOT_EQUAL 3
+
+// [`AckeeLobbyQuery::distance`]: as far as the store looks by default; then near, the store's
+// default, far and the whole world (Steam's `ELobbyDistanceFilter`).
+#define ACKEE_LOBBY_DISTANCE_ANY -1
+
+#define ACKEE_LOBBY_DISTANCE_CLOSE 0
+
+#define ACKEE_LOBBY_DISTANCE_DEFAULT 1
+
+#define ACKEE_LOBBY_DISTANCE_FAR 2
+
+#define ACKEE_LOBBY_DISTANCE_WORLDWIDE 3
+
+// How many filters an [`AckeeLobbyQuery`] holds.
+#define ACKEE_LOBBY_FILTERS_MAX 8
+
+// The first minor version with gameplay's console variables ([`AckeeApi::cvar_register`],
+// [`AckeeApi::cvar_get_bool`], [`AckeeApi::cvar_get_number`], [`AckeeApi::cvar_get_text`],
+// [`AckeeApi::cvar_set`], [`AckeeApi::cvar_generation`]) and console commands
+// ([`AckeeApi::console_command_register`], [`AckeeApi::console_command_next`],
+// [`AckeeApi::console_print`]) (Phases 85b and 85c).
+#define ACKEE_INSTRUMENTS_MINOR 51
+
+// The first minor version with the dedicated server's controls (Phases 88c, 88d and 88e):
+// replication groups ([`AckeeApi::net_set_groups`], [`AckeeApi::net_groups`],
+// [`AckeeApi::net_set_client_groups`]), dormancy ([`AckeeApi::net_set_dormant`],
+// [`AckeeApi::net_flush_dormancy`]), spectators ([`AckeeApi::net_set_spectator`]), network
+// replays ([`AckeeApi::net_record_start`], [`AckeeApi::net_record_save`],
+// [`AckeeApi::net_replay_start`], [`AckeeApi::net_replay_seek`],
+// [`AckeeApi::net_replay_set_speed`], [`AckeeApi::net_replay_stop`],
+// [`AckeeApi::net_replay_state`]) and why anti-cheat objected
+// ([`AckeeApi::net_anti_cheat_violation`]); and the field flags `ACKEE_FIELD_REP_SKIP_OWNER`,
+// `ACKEE_FIELD_REP_OWNER_ONLY` and `ACKEE_FIELD_REP_INITIAL_ONLY`.
+#define ACKEE_SERVERS_MINOR 51
+
+// [`AckeeCvarDesc::kind`]: `true` or `false` (`on`/`off`, `1`/`0`, `yes`/`no` are read too).
+#define ACKEE_CVAR_BOOL 0
+
+// `auto`, `on` or `off`.
+#define ACKEE_CVAR_SWITCH 1
+
+// A whole number in `min..=max`.
+#define ACKEE_CVAR_INT 2
+
+// A number in `min..=max`.
+#define ACKEE_CVAR_FLOAT 3
+
+// Any text.
+#define ACKEE_CVAR_TEXT 4
+
+// One of the `|`-separated words of the call's `choices`.
+#define ACKEE_CVAR_CHOICE 5
+
+// [`AckeeCvarDesc::flags`]: a shipped game honours it too (without, a development variable,
+// which a shipping build refuses from every source).
+#define ACKEE_CVAR_SHIPPING (1 << 0)
+
+// A cheat: the console refuses it in a networked session unless the host allows cheats
+// (`net.allow_cheats`). Also a flag of [`AckeeApi::console_command_register`].
+#define ACKEE_CVAR_CHEAT (1 << 1)
+
+// The first minor version with the game rules of Phase 87 from gameplay: state graphs
+// ([`AckeeApi::state_machine_start`], [`AckeeApi::state_machine_send`],
+// [`AckeeApi::state_machine_state`]), abilities ([`AckeeApi::ability_grant`],
+// [`AckeeApi::ability_revoke`], [`AckeeApi::ability_activate`], [`AckeeApi::ability_cancel`],
+// [`AckeeApi::ability_active`], [`AckeeApi::ability_event`], [`AckeeApi::ability_finish_task`],
+// [`AckeeApi::ability_cue_next`]), gameplay cameras ([`AckeeApi::camera_view_target`],
+// [`AckeeApi::camera_shake`], [`AckeeApi::camera_modifier_add`],
+// [`AckeeApi::camera_modifier_remove`], [`AckeeApi::camera_rig_turn`]), the match and its
+// players ([`AckeeApi::rules_join`], [`AckeeApi::rules_player`], [`AckeeApi::rules_score`],
+// [`AckeeApi::rules_killed`], [`AckeeApi::rules_phase`], [`AckeeApi::pawn_possess`],
+// [`AckeeApi::pawn_of`], [`AckeeApi::persist_set`], [`AckeeApi::persist_get`]), typed records
+// ([`AckeeApi::record_save`], [`AckeeApi::record_load`]), and the senses `ACKEE_SENSE_TEAM`
+// and `ACKEE_SENSE_TOUCH`, which [`AckeeApi::perception_sense`] reports from this version on
+// (Phases 87a-87f).
+#define ACKEE_GAME_RULES_MINOR 51
+
+// [`AckeeApi::ability_activate`]: it activated (its id is written).
+#define ACKEE_ABILITY_OK 0
+
+// The call was refused (a parallel tick, text that is not UTF-8).
+#define ACKEE_ABILITY_REFUSED -1
+
+// The entity was not granted it.
+#define ACKEE_ABILITY_NOT_GRANTED 1
+
+// It is running already.
+#define ACKEE_ABILITY_ACTIVE 2
+
+// The entity's tags do not match the ability's `required`.
+#define ACKEE_ABILITY_MISSING_TAGS 3
+
+// The entity carries one of the ability's `blocked` tags.
+#define ACKEE_ABILITY_BLOCKED_BY_TAGS 4
+
+// Its cooldown is in force.
+#define ACKEE_ABILITY_ON_COOLDOWN 5
+
+// Its cost would take an attribute below zero.
+#define ACKEE_ABILITY_CANNOT_AFFORD 6
+
+// Its cost or cooldown effect does not load.
+#define ACKEE_ABILITY_MISSING_EFFECT 7
+
+// [`AckeeApi::camera_view_target`]'s blend: at an even pace.
+#define ACKEE_CAMERA_BLEND_LINEAR 0
+
+// Slow at both ends (smoothstep).
+#define ACKEE_CAMERA_BLEND_EASE_IN_OUT 1
+
+// Fast, then slow.
+#define ACKEE_CAMERA_BLEND_EASE_OUT 2
+
+// [`AckeeApi::rules_join`]'s answer when there is no match, and [`AckeeApi::rules_killed`]'s
+// `by` for a death nobody caused is -1.
+#define ACKEE_RULES_NO_PLAYER UINT32_MAX
+
+// [`AckeeApi::rules_phase`]: there is no match.
+#define ACKEE_MATCH_NONE 0
+
+// Waiting for enough players.
+#define ACKEE_MATCH_WAITING 1
+
+// Warming up.
+#define ACKEE_MATCH_WARMUP 2
+
+// Playing.
+#define ACKEE_MATCH_PLAYING 3
+
+// Over: a winner or a draw.
+#define ACKEE_MATCH_ENDED 4
+
+// [`AckeePersistValue::kind`]: nothing (to [`AckeeApi::persist_set`], forget the value).
+#define ACKEE_PERSIST_NONE 0
+
+// `boolean`.
+#define ACKEE_PERSIST_BOOL 1
+
+// `integer`.
+#define ACKEE_PERSIST_INT 2
+
+// `number`.
+#define ACKEE_PERSIST_FLOAT 3
+
+// Text, passed and read beside the struct.
+#define ACKEE_PERSIST_TEXT 4
+
+// [`AckeeRecordField::type_`]: `boolean`.
+#define ACKEE_RECORD_BOOL 0
+
+// `integer`.
+#define ACKEE_RECORD_INT 1
+
+// `number`.
+#define ACKEE_RECORD_FLOAT 2
+
+// The field's text.
+#define ACKEE_RECORD_TEXT 3
+
+// A list of texts: the field's text, one item a line (an item holds no line break).
+#define ACKEE_RECORD_TEXT_LIST 4
+
+// The first minor version with the mix desk of Phase 83 from gameplay: control buses
+// ([`AckeeApi::audio_control_set`], [`AckeeApi::audio_control_gate`],
+// [`AckeeApi::audio_control_get`]), any sound on the beat ([`AckeeApi::sound_play_quantized`]),
+// a positional sound's shape ([`AckeeApi::sound_shape_set`]), the logarithmic law and the
+// project's attenuation curves for [`AckeeSoundSpatial::rolloff`]
+// ([`ACKEE_ROLLOFF_LOGARITHMIC`], [`ACKEE_ROLLOFF_CURVE_BASE`], [`AckeeApi::audio_curve_find`]),
+// binaural sound for headphones ([`AckeeApi::audio_hrtf_set`], [`AckeeApi::audio_hrtf_get`])
+// and middleware ([`AckeeApi::audio_middleware_post`], [`AckeeApi::audio_middleware_stop`],
+// [`AckeeApi::audio_middleware_parameter`]) (Phases 83c, 83d and 83e).
+#define ACKEE_MIX_DESK_MINOR 51
+
+// The first minor version with an entity's spline at run time (its `spline` section's curve,
+// in the world): [`AckeeApi::spline_sample`], [`AckeeApi::spline_length`] and
+// [`AckeeApi::spline_nearest`] (Phase 78b).
+#define ACKEE_SPLINES_MINOR 51
+
+// The first minor version with Phase 80's tools for animators from gameplay: a clip's float
+// curve ([`AckeeApi::animation_curve`]), whether a notify state is open
+// ([`AckeeApi::animation_notify_active`]), linked layers ([`AckeeApi::animation_link_layer`],
+// [`AckeeApi::animation_unlink_layer`]), warping root motion to a target
+// ([`AckeeApi::animation_warp_target`], [`AckeeApi::animation_clear_warp`]), the first
+// motion-matching node's choice ([`AckeeApi::animation_match_state`]), and whether an entity
+// can play a clip ([`AckeeApi::animation_has_clip`], Phase 91) (Phases 80a, 80c, 80e, 80f).
+#define ACKEE_ANIMATORS_MINOR 51
+
+// The first minor version with runtime procedural volumes from gameplay (Phases 79c and 79d):
+// [`AckeeApi::procedural_cells`], [`AckeeApi::procedural_request_cells`],
+// [`AckeeApi::procedural_follow_sources`], [`AckeeApi::procedural_instances_near`],
+// [`AckeeApi::procedural_point_key`] and [`AckeeApi::procedural_remove`].
+#define ACKEE_PROCEDURAL_MINOR 51
+
+// The first minor version with [`AckeeApi::prefab_spawn_with`]: a prefab spawned with
+// gameplay components' fields set before their first tick (Phase 91).
+#define ACKEE_SPAWN_WITH_MINOR 51
+
+// The first minor version with Phase 81's cinematics from gameplay: pausing, seeking and
+// binding a sequence ([`AckeeApi::sequence_pause`], [`AckeeApi::sequence_seek`],
+// [`AckeeApi::sequence_bind`]), playing one shot ([`AckeeApi::sequence_play_shot`]), the fade
+// ([`AckeeApi::sequence_fade`]), cinematic rigs ([`AckeeApi::cine_camera_set`],
+// [`AckeeApi::cine_camera_get`], [`AckeeApi::cine_camera_look_at`],
+// [`AckeeApi::cine_camera_focus_on`]) and the take recorder ([`AckeeApi::take_record_start`],
+// [`AckeeApi::take_record_stop`]).
+#define ACKEE_CINEMATICS_MINOR 51
+
+// The first minor version with Phase 82's UI designer from gameplay: text assets and how often
+// they changed ([`AckeeApi::asset_read_text`], [`AckeeApi::asset_generation`]), what the SDKs'
+// `Ui::load` and `Ui::reload_if_changed` read layouts with, and layouts the engine holds, lays
+// out and draws for code that cannot hold an SDK object ([`AckeeApi::ui_layout_open`] ..
+// [`AckeeApi::ui_layout_fired`]) on a stack of screens ([`AckeeApi::ui_screen_push`],
+// [`AckeeApi::ui_screen_pop`], [`AckeeApi::ui_screen_top`], [`AckeeApi::ui_screens_draw`]).
+#define ACKEE_UI_DESIGNER_MINOR 51
+
+// The first minor version with the window's low latency mode from gameplay (NVIDIA Reflex,
+// ADR 0126): the technology it would run on and why there is none
+// ([`AckeeApi::low_latency_technology`], [`AckeeApi::low_latency_reason`]), the mode asked for
+// ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`]) and the latency figures
+// ([`AckeeApi::latency_report`]). Added on 2026-11-09, before 1.51 shipped.
+#define ACKEE_LOW_LATENCY_MINOR 51
+
+// [`AckeeApi::asset_read_text`]'s answer for a file that is not there or not UTF-8.
+#define ACKEE_ASSET_MISSING (size_t)-1
+
+// A low latency mode ([`AckeeApi::low_latency_set`], [`AckeeApi::low_latency_get`],
+// ABI 1.51): off, the GPU's driver does not pace frames.
+#define ACKEE_LOW_LATENCY_OFF 0
+
+// The driver starts each frame just in time for the GPU.
+#define ACKEE_LOW_LATENCY_ON 1
+
+// As [`ACKEE_LOW_LATENCY_ON`], and the GPU keeps its clocks up while it waits for a CPU-bound
+// game, at some cost in power.
+#define ACKEE_LOW_LATENCY_BOOST 2
+
+// [`AckeeApi::low_latency_technology`]'s answer (ABI 1.51) where the window has no low latency
+// mode.
+#define ACKEE_LATENCY_TECH_NONE 0
+
+// NVIDIA Reflex.
+#define ACKEE_LATENCY_TECH_NVIDIA_REFLEX 1
+
+// A cinematic rig's keyable numbers ([`AckeeApi::cine_camera_set`], ABI 1.51), the
+// `CineCamera` fields a sequence keys: where along its rail it is, 0 to 1 (`rail_position`).
+#define ACKEE_CINE_RAIL 0
+
+// The crane's turn about the vertical, degrees (`crane_yaw`).
+#define ACKEE_CINE_CRANE_YAW 1
+
+// The crane's lift, degrees above the horizontal (`crane_lift`).
+#define ACKEE_CINE_CRANE_LIFT 2
+
+// The crane's arm, metres (`crane_arm`).
+#define ACKEE_CINE_CRANE_ARM 3
+
+// Metres added to the focus distance (`focus_offset`).
+#define ACKEE_CINE_FOCUS_OFFSET 4
+
+// The handheld shake's scale, 1 as rigged (`shake_scale`).
+#define ACKEE_CINE_SHAKE 5
+
+// [`AckeeSoundShape::kind`]: a point (the shape a sound has until one is set).
+#define ACKEE_SOUND_SHAPE_POINT 0
+
+// A ball of `radius` metres round the sound: full volume inside, heard from its surface.
+#define ACKEE_SOUND_SHAPE_SPHERE 1
+
+// A box of `half_extents` turned by `rotation`, centred on the sound.
+#define ACKEE_SOUND_SHAPE_BOX 2
+
+// A capsule: a segment `half_height` either way along `rotation`'s Y, `radius` round it.
+#define ACKEE_SOUND_SHAPE_CAPSULE 3
+
+// A point facing `forward`: full volume within `inner_degrees` (the whole cone's angle),
+// `outer_gain` beyond `outer_degrees`, eased between.
+#define ACKEE_SOUND_SHAPE_CONE 4
+
 // [`AckeeApi::crowd_agent_add`]'s answer when the entity is not a walking crowd.
 #define ACKEE_NO_CROWD_AGENT UINT32_MAX
 
@@ -375,6 +738,27 @@
 // [`AckeeApi::character2d_move`]'s answer: it stands on something after the move.
 #define ACKEE_MOVE2D_GROUNDED 2
 
+// [`AckeeApi::skeleton2d_event`]'s kind: a named event (a footstep, a hit frame).
+#define ACKEE_SKELETON_EVENT_EVENT 0
+
+// A sound to play, by name.
+#define ACKEE_SKELETON_EVENT_SOUND 1
+
+// [`AckeeApi::grid_cell_state`]: no grid, or the partition has no such cell.
+#define ACKEE_GRID_CELL_NONE -1
+
+// The grid has not asked for the cell: it is out of every source's reach.
+#define ACKEE_GRID_CELL_IDLE 0
+
+// Being read on the I/O workers, or its preload still decoding.
+#define ACKEE_GRID_CELL_LOADING 1
+
+// Read and decoded, waiting to be due.
+#define ACKEE_GRID_CELL_LOADED 2
+
+// In the world.
+#define ACKEE_GRID_CELL_IN_WORLD 3
+
 // [`AckeeTableCell::kind`]: there is no such cell.
 #define ACKEE_CELL_NONE 0
 
@@ -423,6 +807,14 @@
 
 // It was last hurt by it.
 #define ACKEE_SENSE_DAMAGE 3
+
+// A teammate within its team sense's radius sensed it this step and passed it on: the
+// weakest sense (ABI 1.51; before, it was reported as `ACKEE_SENSE_SIGHT`).
+#define ACKEE_SENSE_TEAM 4
+
+// It touched it, or gameplay reported a touch: between sight and damage (ABI 1.51; before, it
+// was reported as `ACKEE_SENSE_DAMAGE`).
+#define ACKEE_SENSE_TOUCH 5
 
 // [`AckeeApi::scene_added_state`]: no scene with that handle is added.
 #define ACKEE_SCENE_NONE 0
@@ -489,6 +881,16 @@
 // [`AckeeSoundSpatial::rolloff`]: full volume at the minimum distance, falling in a straight
 // line to silence at the maximum.
 #define ACKEE_ROLLOFF_LINEAR 1
+
+// [`AckeeSoundSpatial::rolloff`]: falling evenly in decibels, from 0 dB at the minimum
+// distance to -60 dB at the maximum, then silence (ABI 1.51, [`ACKEE_MIX_DESK_MINOR`]; an
+// older host hears it as [`ACKEE_ROLLOFF_INVERSE`]).
+#define ACKEE_ROLLOFF_LOGARITHMIC 2
+
+// [`AckeeSoundSpatial::rolloff`]: this plus a project curve's number
+// ([`AckeeApi::audio_curve_find`]) falls as that `[[audio.attenuation]]` curve draws (ABI 1.51;
+// an older host hears it as [`ACKEE_ROLLOFF_INVERSE`]).
+#define ACKEE_ROLLOFF_CURVE_BASE 16
 
 // [`AckeeSoundSpatial::flags`]: the sound loops until [`AckeeApi::sound_stop`] stops it.
 #define ACKEE_SOUND_LOOP 1
@@ -657,6 +1059,16 @@
 
 #define ACKEE_FIELD_HIDDEN (1 << 5)
 
+// Replicated to every client but the entity's owner, who gets it only when it first learns of
+// the entity (ABI 1.51, Phase 88c): what the owner predicts for itself.
+#define ACKEE_FIELD_REP_SKIP_OWNER (1 << 6)
+
+// Replicated to the entity's owner alone; other clients hold the type's zero (ABI 1.51).
+#define ACKEE_FIELD_REP_OWNER_ONLY (1 << 7)
+
+// Replicated only when a client first learns of the entity (ABI 1.51).
+#define ACKEE_FIELD_REP_INITIAL_ONLY (1 << 8)
+
 // `range_min` and `range_max` are set.
 #define ACKEE_FIELD_HAS_RANGE (1 << 16)
 
@@ -790,6 +1202,14 @@
 #define ACKEE_KEY_PERIOD 55
 
 #define ACKEE_KEY_F1 56
+
+// Home, End and Delete (ABI 1.51, [`ACKEE_TEXT_EXTRAS_MINOR`]); an older host answers them as
+// a key there is not.
+#define ACKEE_KEY_HOME 57
+
+#define ACKEE_KEY_END 58
+
+#define ACKEE_KEY_DELETE 59
 
 #define ACKEE_MOUSE_LEFT 1
 
@@ -1113,6 +1533,9 @@
 // The size of [`AckeeApi`] as ABI 1.49 laid it out, which is where the 1.50 entries begin.
 #define ACKEE_API_1_49_SIZE 3432
 
+// The size of [`AckeeApi`] as ABI 1.50 laid it out, which is where the 1.51 entries begin.
+#define ACKEE_API_1_50_SIZE 3456
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -1394,8 +1817,9 @@ typedef struct {
     float min_distance;
     // Metres beyond which it is silent; at least the minimum distance.
     float max_distance;
-    // How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`] or
-    // [`ACKEE_ROLLOFF_LINEAR`].
+    // How the volume falls between the two: [`ACKEE_ROLLOFF_INVERSE`],
+    // [`ACKEE_ROLLOFF_LINEAR`], or (ABI 1.51) [`ACKEE_ROLLOFF_LOGARITHMIC`] or
+    // [`ACKEE_ROLLOFF_CURVE_BASE`] plus a project curve's number.
     uint32_t rolloff;
     // The mixer bus it plays on (`ACKEE_BUS_*`), whose volume and reverb it takes:
     // [`ACKEE_BUS_SFX`] for most sounds, [`ACKEE_BUS_AMBIENCE`] for a bed with a place.
@@ -1697,6 +2121,263 @@ typedef struct {
     // 1 when the impostor casts shadows past its distance.
     uint32_t shadows;
 } AckeeImpostor;
+
+// An event for an effect's data channel (ABI 1.51, [`AckeeApi::fx_channel_write`]): a
+// versioned struct, so set `struct_size` to `sizeof(AckeeChannelEvent)`.
+typedef struct {
+    uint32_t struct_size;
+    // World metres.
+    AckeeVec3 position;
+    // The surface's normal, or the way the event faces: the burst points along it.
+    AckeeVec3 normal;
+    // Scales the burst's particle count, 0 to 1.
+    float strength;
+} AckeeChannelEvent;
+
+// How [`AckeeApi::ui_text_styled`] draws text (ABI 1.51, Phase 70c): a versioned struct, so
+// set `struct_size` to `sizeof(AckeeTextStyle)`. Zero elsewhere is the plain text box.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_TEXT_DISTANCE_FIELD`, `ACKEE_TEXT_JUSTIFY`, `ACKEE_TEXT_ELLIPSIS`.
+    uint32_t flags;
+    // At most this many lines; zero is any number.
+    uint32_t max_lines;
+    // UI units added between characters.
+    float letter_spacing;
+    // Lines this many times the size apart; zero is one.
+    float line_height;
+    // An outline round each glyph this many UI units wide; zero is none.
+    float outline_width;
+    AckeeColor outline_color;
+    // A shadow this far right and down in UI units, behind the outline; a transparent
+    // `shadow_color` is none.
+    AckeeVec2 shadow_offset;
+    // How far the shadow's edge spreads in UI units (soft with the distance field, hard with
+    // the coverage atlas).
+    float shadow_softness;
+    AckeeColor shadow_color;
+} AckeeTextStyle;
+
+// One condition of an [`AckeeLobbyQuery`] (ABI 1.51): the lobby's data under `key` compared
+// (`ACKEE_LOBBY_*`) with `text`, or with `number` when `is_number` (data that is not a number
+// fails a number filter).
+typedef struct {
+    AckeeStr key;
+    int32_t comparison;
+    bool is_number;
+    AckeeStr text;
+    int64_t number;
+} AckeeLobbyFilter;
+
+// What [`AckeeApi::lobby_search`] looks for (ABI 1.51): `filter_count` filters (at most
+// [`ACKEE_LOBBY_FILTERS_MAX`]; the rest are not read), lobbies with at least `open_slots`
+// places free (0 for any), `distance` (`ACKEE_LOBBY_DISTANCE_*`) and at most `max_results`
+// lobbies (0 for the store's limit).
+typedef struct {
+    AckeeLobbyFilter filters[ACKEE_LOBBY_FILTERS_MAX];
+    uint32_t filter_count;
+    uint32_t open_slots;
+    int32_t distance;
+    uint32_t max_results;
+} AckeeLobbyQuery;
+
+// What kind of console variable [`AckeeApi::cvar_register`] registers (ABI 1.51): a
+// versioned struct, so set `struct_size` to `sizeof(AckeeCvarDesc)`.
+typedef struct {
+    uint32_t struct_size;
+    // `ACKEE_CVAR_BOOL` .. `ACKEE_CVAR_CHOICE`.
+    uint32_t kind;
+    // An int's or float's range, inclusive; `min == max` for none.
+    double min;
+    double max;
+    // `ACKEE_CVAR_SHIPPING`, `ACKEE_CVAR_CHEAT`.
+    uint32_t flags;
+} AckeeCvarDesc;
+
+// Where a network replay is ([`AckeeApi::net_replay_state`], ABI 1.51): the tick shown, the
+// recording's first and last ticks, how many keyframes it has (where seeking lands) and
+// whether it has played to its end.
+typedef struct {
+    uint64_t tick;
+    uint64_t first;
+    uint64_t last;
+    uint32_t keyframes;
+    bool finished;
+} AckeeReplayState;
+
+// A cue an entity's ability played ([`AckeeApi::ability_cue_next`], ABI 1.51): the
+// activation's serial (the ability's activation count when it started) and the lengths of the
+// ability's path and the cue's name, written back to back beside it. `predicted` marks a cue a
+// client's prediction played that the server has not answered yet.
+typedef struct {
+    uint32_t serial;
+    uint32_t ability_length;
+    uint32_t cue_length;
+    bool predicted;
+} AckeeCue;
+
+// A camera shake ([`AckeeApi::camera_shake`], ABI 1.51): seeded value noise (no random
+// state), faded out over its last `blend_out` seconds. A versioned struct, so set
+// `struct_size` to `sizeof(AckeeShake)`.
+typedef struct {
+    uint32_t struct_size;
+    // Seconds.
+    float duration;
+    // Noise cycles a second (0 for the default, 12).
+    float frequency;
+    // Metres along the camera's right, up and back.
+    AckeeVec3 position;
+    // Degrees of pitch, yaw and roll.
+    AckeeVec3 rotation;
+    // Seconds at the end it fades out over.
+    float blend_out;
+    uint32_t seed;
+} AckeeShake;
+
+// A modifier laid over the directed camera's view ([`AckeeApi::camera_modifier_add`],
+// ABI 1.51): a field-of-view kick and an offset in the camera's frame, blended in and out. A
+// versioned struct, so set `struct_size` to `sizeof(AckeeCameraModifier)`.
+typedef struct {
+    uint32_t struct_size;
+    // Degrees added to the field of view.
+    float fov;
+    // Metres along the camera's right, up and back.
+    AckeeVec3 offset;
+    // Seconds in all; 0 lasts until it is removed.
+    float duration;
+    float blend_in;
+    float blend_out;
+} AckeeCameraModifier;
+
+// A player of the match ([`AckeeApi::rules_player`], ABI 1.51). A versioned struct, so set
+// `struct_size` to `sizeof(AckeePlayerState)`.
+typedef struct {
+    uint32_t struct_size;
+    uint32_t id;
+    int32_t score;
+    uint32_t kills;
+    uint32_t deaths;
+    // Seconds until they respawn, while dead.
+    float respawn_in;
+    // The whole lengths of the name and the team written beside it.
+    uint32_t name_length;
+    uint32_t team_length;
+    bool alive;
+    // Whether they are on a team (the rules have teams).
+    bool has_team;
+} AckeePlayerState;
+
+// A value kept across scene changes ([`AckeeApi::persist_set`], [`AckeeApi::persist_get`],
+// ABI 1.51): `kind` (`ACKEE_PERSIST_*`) names the member that holds it; text goes beside it.
+typedef struct {
+    uint32_t kind;
+    bool boolean;
+    int64_t integer;
+    double number;
+} AckeePersistValue;
+
+// One field of a typed record ([`AckeeApi::record_save`], [`AckeeApi::record_load`],
+// ABI 1.51): its type (`ACKEE_RECORD_*`) names the member that holds it; its name, and a text's
+// or a text list's text (one item a line), are byte ranges of the call's text.
+typedef struct {
+    uint32_t type_;
+    uint32_t name_start;
+    uint32_t name_length;
+    uint32_t text_start;
+    uint32_t text_length;
+    bool boolean;
+    int64_t integer;
+    double number;
+} AckeeRecordField;
+
+// What a positional sound comes from ([`AckeeApi::sound_shape_set`], ABI 1.51): `kind`
+// (`ACKEE_SOUND_SHAPE_*`) names the fields that count. A versioned struct, so set
+// `struct_size` to `sizeof(AckeeSoundShape)`. Metres and degrees; `outer_gain` is linear.
+typedef struct {
+    uint32_t struct_size;
+    uint32_t kind;
+    // A sphere's or a capsule's radius.
+    float radius;
+    // Half a capsule's segment, along its rotation's Y.
+    float half_height;
+    // A box's half extents.
+    AckeeVec3 half_extents;
+    // A box's or a capsule's rotation (a quaternion; all zeros is none).
+    AckeeQuat rotation;
+    // Which way a cone faces, in the world.
+    AckeeVec3 forward;
+    // A cone's inner angle (the whole cone's), within which it is at full volume.
+    float inner_degrees;
+    // A cone's outer angle, beyond which it is at `outer_gain`.
+    float outer_degrees;
+    float outer_gain;
+} AckeeSoundShape;
+
+// A frame on a spline ([`AckeeApi::spline_sample`], ABI 1.51): a world position and three unit
+// directions.
+typedef struct {
+    AckeeVec3 position;
+    AckeeVec3 forward;
+    AckeeVec3 right;
+    AckeeVec3 up;
+} AckeeSplineFrame;
+
+// What a graph's first motion-matching node chose on its last tick
+// ([`AckeeApi::animation_match_state`], ABI 1.51). The clip's name goes beside it, in the call's
+// text buffer.
+typedef struct {
+    // Seconds into the clip it plays after the tick.
+    float time;
+    // The cheapest candidate's cost (the whole squared distance from the query) on a tick it
+    // searched; 0 on one it did not.
+    float cost;
+    // The clip's name's whole length in bytes.
+    uint32_t clip_length;
+    // Whether it searched this tick, and whether it switched to what it found.
+    bool searched;
+    bool switched;
+} AckeeMatchState;
+
+// A cell of a point graph's grid ([`AckeeApi::procedural_request_cells`], ABI 1.51): its x and
+// z, in cells of the graph's size from the world's origin.
+typedef struct {
+    int32_t x;
+    int32_t z;
+} AckeeCellXZ;
+
+// A cell a runtime procedural volume holds ([`AckeeApi::procedural_cells`], ABI 1.51), and the
+// hash of what it made.
+typedef struct {
+    AckeeCellXZ cell;
+    uint64_t hash;
+} AckeeProceduralCell;
+
+// The window's latest latency figures ([`AckeeApi::latency_report`], ABI 1.51), every time in
+// milliseconds. A versioned struct, so set `struct_size` to `sizeof(AckeeLatencyReport)`.
+typedef struct {
+    uint32_t struct_size;
+    // How many frames the driver's figures are the mean of; 0 where the driver has reported
+    // nothing (no technology, the mode's report not filled yet), and every figure after
+    // `input_to_present_ms` is then 0.
+    uint32_t driver_frames;
+    // The newest frame whose real present returned, as the engine numbers frames.
+    uint64_t frame;
+    // The engine's own measure: from a frame's input being read to the present of its real
+    // frame returning, smoothed.
+    float input_to_present_ms;
+    // The driver's: from the simulation's start to the GPU finishing the frame.
+    float driver_total_ms;
+    // From the simulation's start to the driver handing the frame on.
+    float driver_game_ms;
+    // From the frame entering the OS render queue to the GPU finishing it.
+    float driver_render_ms;
+    float simulation_ms;
+    float render_submit_ms;
+    float present_ms;
+    float driver_ms;
+    float os_render_queue_ms;
+    float gpu_render_ms;
+} AckeeLatencyReport;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -3831,6 +4512,773 @@ typedef struct {
     bool (*store_open)(void *host, uint32_t app_id, bool add_to_cart);
     // A DLC that finished installing since the last call, one at a time; 0 for none.
     uint32_t (*dlc_take_installed)(void *host);
+    // How many events the entity's 2D skeleton's clip passed in its last step, in order
+    // (footsteps, sounds); 0 for an entity without a 2D skeleton or a clip.
+    uint32_t (*skeleton2d_event_count)(void *host, AckeeEntity entity);
+    // Event `index` of those: its name copied into `name` (up to `name_length` bytes, no
+    // terminator) and what it is, `ACKEE_SKELETON_EVENT_*`, into `kind` (either may be null).
+    // Returns the name's whole length in bytes, or -1 for an index past the count.
+    int32_t (*skeleton2d_event)(void *host,
+                                AckeeEntity entity,
+                                uint32_t index,
+                                char *name,
+                                uint32_t name_length,
+                                int32_t *kind);
+    // Shapes a 2D light: `height` world units above the plane, which normal-mapped sprites are
+    // shaded from; `softness` world units its shadows' edges soften over at its radius; and
+    // `penetration` world units it reaches into the occluders it falls on, so the faces of
+    // walls toward it are lit. False for an entity without a 2D light, and values that are
+    // not finite or are negative.
+    bool (*light2d_set_shape)(void *host,
+                              AckeeEntity entity,
+                              float height,
+                              float softness,
+                              float penetration);
+    // How hard the deep snow at a world point holds back something wading through it, 0 to 1:
+    // what gameplay scales a character's or a vehicle's speed by (the engine slows nothing
+    // on its own). 0 without deep snow, and for a point that is not finite.
+    float (*weather_deep_snow_resistance)(void *host, AckeeVec3 position);
+    // The deep snow's surface above the ground at a world point, metres: the plain snow
+    // cover where there is no deep snow, 0 without the surface simulation.
+    float (*weather_deep_snow_depth)(void *host, AckeeVec3 position);
+    // The mud's rut at a world point, 0 (none) to 1: 0 without mud.
+    float (*weather_mud)(void *host, AckeeVec3 position);
+    // The weather an entity feels where it stands: the global weather with the volumes, the
+    // storms and the climate there, through the volumes its gameplay tags (its own and those
+    // its effects grant) match. False without weather, and for an entity that is not placed.
+    bool (*weather_for)(void *host, AckeeEntity entity, AckeeWeatherSample *out);
+    // Switches a data layer on or off: its entities come into the world or leave it at the
+    // end of this frame, in the order the switches were asked for (`data_layer_get` answers
+    // with the switch at once). False for a layer the scene does not declare, and on a
+    // networked client (the server's switch reaches clients on the same tick by itself).
+    bool (*data_layer_set)(void *host, AckeeStr name, bool on);
+    // Whether a data layer is on: 1 on, 0 off, -1 for a layer the scene does not declare.
+    int32_t (*data_layer_get)(void *host, AckeeStr name);
+    // The streaming grid's state for the cell of `layer` under a world point, as
+    // `ACKEE_GRID_CELL_*`: `ACKEE_GRID_CELL_NONE` without a grid or where the partition has
+    // no such cell.
+    int32_t (*grid_cell_state)(void *host, AckeeStr layer, AckeeVec3 position);
+    // Whether every grid layer's cells around a world point are in the world: what a spawn or
+    // a teleport there waits for. True where there is no grid.
+    bool (*grid_ready_at)(void *host, AckeeVec3 position);
+    // Whether the grid is holding the game's clock this frame (a due cell is still loading):
+    // for a loading indicator.
+    bool (*grid_hold_clock)(void *host);
+    // Sets a scalar or vector parameter (four floats; a scalar reads `value[0]`) of the graph
+    // materials `entity` is drawn with, over its instance's values: the entity is drawn with a
+    // block of its own from the next frame. A name its graphs do not have is kept and has no
+    // effect. `ACKEE_ERROR` for a dead entity, an empty name and a value that is not finite.
+    AckeeStatus (*material_entity_parameter_set)(void *host,
+                                                 AckeeEntity entity,
+                                                 const char *name,
+                                                 size_t length,
+                                                 const float *value);
+    // Reads a parameter back into `value` (four floats): the entity's own value, else its
+    // first graph material's (the instance's, else the graph's default). `ACKEE_ERROR` where
+    // it has neither (always, for a parameter it has not set, without a renderer).
+    AckeeStatus (*material_entity_parameter_get)(void *host,
+                                                 AckeeEntity entity,
+                                                 const char *name,
+                                                 size_t length,
+                                                 float *value);
+    // Drops the entity's own values: it is drawn with its instance's again from the next
+    // frame. `ACKEE_ERROR` for a dead entity.
+    AckeeStatus (*material_entity_parameters_clear)(void *host, AckeeEntity entity);
+    // Writes an event to the data channel `channel` (an impact, a footstep): it is drained
+    // into the channel's pool at the end of the frame, culled by distance from the camera and
+    // held to the channel's budget, each event a burst along its normal. In order; refused in
+    // a parallel tick. False when no loaded effect declares the channel, for a null event or
+    // a `struct_size` below 1.51's, and for a position or normal that is not finite.
+    bool (*fx_channel_write)(void *host, AckeeStr channel, const AckeeChannelEvent *event);
+    // What a data channel has done since it was made, into `out` (five counts, or null):
+    // events written, taken, culled for distance and dropped for the budget, and particles
+    // burst. False when no loaded effect declares the channel.
+    bool (*fx_channel_stats)(void *host, AckeeStr channel, uint64_t *out);
+    // What the IME is composing and has not committed, as UTF-8: writes up to `capacity`
+    // bytes to `out` (not NUL-terminated) and returns the full length, 0 while nothing is
+    // being composed. `caret` (or null) gets the IME's caret in bytes into that text: the
+    // text's length where the IME hides it. Recorded and replayed with the rest of the input.
+    uint32_t (*input_composition)(void *host, char *out, size_t capacity, uint32_t *caret);
+    // Where the focused text field's caret is, in UI units: the IME puts its candidate window
+    // beside it while the IME is on ([`AckeeApi::input_text_capture`]). Null, or a rectangle
+    // that is not finite, for none: the platform places it. Applied at the end of the frame;
+    // refused in a parallel tick.
+    void (*input_ime_area)(void *host, const AckeeRect *rect);
+    // The clipboard's text as UTF-8, written as [`AckeeApi::input_text`] writes: the system's
+    // in a windowed game, the text last set by [`AckeeApi::clipboard_set`] where the system
+    // has none (a headless run, a server). 0 for an empty clipboard. Not recorded with the
+    // input; refused in a parallel tick.
+    size_t (*clipboard_get)(void *host, char *out, size_t capacity);
+    // Copies UTF-8 text to the clipboard (the system's too in a windowed game). Refused in a
+    // parallel tick and for text that is not UTF-8.
+    void (*clipboard_set)(void *host, const char *text, size_t length);
+    // Draws text as [`AckeeApi::ui_text_box`] does, with a style: the distance-field atlas,
+    // letter spacing and line height in UI units and line heights, justification, a line
+    // limit with an ellipsis, an outline and a drop shadow. A zeroed style (its `struct_size`
+    // set) draws exactly what `ui_text_box` draws. Nothing is drawn for a null style or one
+    // whose `struct_size` is below 1.51's.
+    void (*ui_text_styled)(void *host,
+                           uint32_t font,
+                           float x,
+                           float y,
+                           float size,
+                           float max_width,
+                           const AckeeColor *color,
+                           uint32_t align,
+                           const char *text,
+                           size_t length,
+                           const AckeeTextStyle *style);
+    // Switches the running game's language (`pt-BR`, `ja`, or the pseudo-locale `qps-ploc`):
+    // its string tables are loaded if they were not, every [`AckeeApi::text_get`] from now on
+    // answers in it (through its language to the project's default where it has no entry),
+    // and the UI's fonts by locale follow it. False for an empty locale and without strings;
+    // refused in a parallel tick.
+    bool (*locale_set)(void *host, const char *locale, size_t length);
+    // Asks the store for a range of a leaderboard's rows (`ACKEE_SCORES_*`): ranks
+    // `first_or_before` to `last_or_after` from 1 for the top, `first_or_before` rows above
+    // the player's and `last_or_after` below for around the player; the friends' ignore both.
+    // The rows arrive later ([`AckeeApi::leaderboard_count`]). False without a store, for a
+    // range there is not, a negative count or a top range that is empty; refused in a
+    // parallel tick.
+    bool (*leaderboard_request)(void *host,
+                                const char *board,
+                                size_t length,
+                                int32_t range,
+                                int32_t first_or_before,
+                                int32_t last_or_after);
+    // How many rows of the board were last downloaded, -1 until any arrive. Refused in a
+    // parallel tick.
+    int32_t (*leaderboard_count)(void *host, const char *board, size_t length);
+    // Row `index` of the board's last download, best first: its rank (from 1), score and the
+    // player's name (UTF-8 up to `capacity` bytes, not NUL-terminated, its whole length into
+    // `name_length`). Each out may be null. False past the last row and before any arrive.
+    bool (*leaderboard_entry)(void *host,
+                              const char *board,
+                              size_t length,
+                              uint32_t index,
+                              uint32_t *rank,
+                              int64_t *score,
+                              char *name,
+                              size_t capacity,
+                              size_t *name_length);
+    // Searches the store's lobbies, as a server browser does: the lobbies whose data passes
+    // every filter, with the places free, as far afield and as many as `query` says. Returns
+    // how many it found, kept for [`AckeeApi::lobby_search_result`] until the next search; -1
+    // without a store or before it answers (search again later). Refused in a parallel tick.
+    int32_t (*lobby_search)(void *host, const AckeeLobbyQuery *query);
+    // The last search's lobby `index`: its id, and its members and limit into the outs (each
+    // may be null). 0 past the last.
+    uint64_t (*lobby_search_result)(void *host,
+                                    uint32_t index,
+                                    uint32_t *members,
+                                    uint32_t *max_members);
+    // The last search's lobby `index`'s data under `key`, written as
+    // [`AckeeApi::input_text`] writes; 0 for a key it has not got and past the last lobby.
+    size_t (*lobby_search_data)(void *host,
+                                uint32_t index,
+                                const char *key,
+                                size_t key_length,
+                                char *out,
+                                size_t capacity);
+    // Why the server refused this client the last time it tried (another protocol, a full
+    // server, no connect token, ...), written as [`AckeeApi::input_text`] writes; 0 when it
+    // was not refused. A new connection forgets it.
+    size_t (*net_refusal)(void *host, char *out, size_t capacity);
+    // Registers a console variable `name` (`category.name`, one word) of `desc`'s kind
+    // (`ACKEE_CVAR_*`), defaulting to `default_value` (text the kind reads), with a help line
+    // and, for a choice, its `|`-separated `choices`. An int or float takes `desc`'s range
+    // (`min == max` for none). Values a profile or the command line gave the name before it
+    // was registered apply now. Registering the same definition again is `ACKEE_OK` (a module
+    // reloaded); `ACKEE_ERROR` for a bad name, kind, range or default, a definition other than
+    // the one the name has, and a null `desc`. Refused in a parallel tick.
+    AckeeStatus (*cvar_register)(void *host,
+                                 AckeeStr name,
+                                 AckeeStr default_value,
+                                 AckeeStr help,
+                                 AckeeStr choices,
+                                 const AckeeCvarDesc *desc);
+    // A flag's value (a switch: `false` only when `off`); false for any other kind and a name
+    // nothing registered.
+    bool (*cvar_get_bool)(void *host, AckeeStr name);
+    // An int's or a float's value (a flag 1 or 0); NaN for any other kind and a name nothing
+    // registered.
+    double (*cvar_get_number)(void *host, AckeeStr name);
+    // Any variable's value as the console shows it (`true`, `auto`, `3`, `0.5`, the text),
+    // written as [`AckeeApi::input_text`] writes; 0 for a name nothing registered.
+    size_t (*cvar_get_text)(void *host, AckeeStr name, char *out, size_t capacity);
+    // Sets a variable as the console does (the highest source), from text its kind reads.
+    // `ACKEE_ERROR` for a name nothing registered, a value out of its kind or range, and a
+    // development variable in a shipping build. Gameplay is not refused cheats. Refused in a
+    // parallel tick.
+    AckeeStatus (*cvar_set)(void *host, AckeeStr name, AckeeStr value);
+    // Goes up whenever any console variable may have changed, from any source: read it each
+    // tick and look again only when it moved.
+    uint64_t (*cvar_generation)(void *host);
+    // Registers a console command (one word, not a built-in's or a variable's name), with its
+    // arguments for help (`<item> [count]`), a help line and `ACKEE_CVAR_CHEAT` for a cheat. A
+    // command of the same name is replaced (a module reloaded). Lines typed for it wait for
+    // [`AckeeApi::console_command_next`]. Refused in a parallel tick.
+    AckeeStatus (*console_command_register)(void *host,
+                                            AckeeStr name,
+                                            AckeeStr usage,
+                                            AckeeStr help,
+                                            uint32_t flags);
+    // The arguments of the oldest line typed for command `name` that gameplay has not taken
+    // (the words after the name, one space apart), written into `args_out` and taken; returns
+    // their length, or -1 when none waits. When they do not fit `capacity` nothing is taken
+    // or written and the length is returned: call again with room. Refused in a parallel tick.
+    int64_t (*console_command_next)(void *host, AckeeStr name, char *args_out, size_t capacity);
+    // Prints a line in the console (and the log). Refused in a parallel tick.
+    void (*console_print)(void *host, AckeeStr line);
+    // Puts a replicated entity in replication groups (a mask of up to 64 the game names): it
+    // then goes only to clients that see one of its groups, and to its owner. 0 takes it out
+    // of every group (it goes to everyone again). False for an entity that is not live and
+    // replicated. Refused in a parallel tick.
+    bool (*net_set_groups)(void *host, AckeeEntity entity, uint64_t groups);
+    // The entity's replication groups; 0 for none.
+    uint64_t (*net_groups)(void *host, AckeeEntity entity);
+    // The groups a client sees (server only). False on a client or standalone, and for a
+    // client that has not joined. Refused in a parallel tick.
+    bool (*net_set_client_groups)(void *host, uint32_t client, uint64_t groups);
+    // Puts a replicated entity to sleep (`dormant`) or wakes it: the server stops reading a
+    // sleeping entity's values and clients keep what they were last sent. False for an entity
+    // that is not live and replicated. Refused in a parallel tick.
+    bool (*net_set_dormant)(void *host, AckeeEntity entity, bool dormant);
+    // Sends a sleeping entity's values as they are now, then sleeps again. False for an
+    // entity that is not asleep. Refused in a parallel tick.
+    bool (*net_flush_dormancy)(void *host, AckeeEntity entity);
+    // Lets every entity through to a client, whatever its relevancy and groups: a spectator
+    // (server only). False on a client or standalone, and for a client that has not joined.
+    // Refused in a parallel tick.
+    bool (*net_set_spectator)(void *host, uint32_t client, bool on);
+    // Starts recording the session this server runs, as a spectator would be sent it:
+    // `keyframe_ticks` between whole snapshots (0 for 120), keeping only the last
+    // `window_ticks` ticks (0 keeps everything; a killcam keeps a few seconds). False on a
+    // client or standalone and while recording already. Refused in a parallel tick.
+    bool (*net_record_start)(void *host, uint32_t keyframe_ticks, uint32_t window_ticks);
+    // Writes what was recorded to `path` under the game's save directory (relative, without
+    // `..`). Without a window it stops recording; with one it writes the window and goes on
+    // (save the killcam, keep recording the next). False when not recording, for a path that
+    // leaves the save directory and when the file cannot be written. Refused in a parallel
+    // tick.
+    bool (*net_record_save)(void *host, const char *path, size_t length);
+    // Plays a recording from `path` under the save directory in this world, which becomes a
+    // spectating client of it from its first tick, at the end of this frame (so
+    // [`AckeeApi::net_replay_state`] answers from the next): the level the recording was made
+    // in must be loaded and the build must replicate what the recording's did (a recording of
+    // other fields is refused then, in the log). False for a file that is not a recording of
+    // this protocol, while a session runs or a replay is asked for already. Refused in a
+    // parallel tick.
+    bool (*net_replay_start)(void *host, const char *path, size_t length);
+    // Moves the playing replay to `tick` (on from what it shows, or back from its start).
+    // False with no replay playing. Refused in a parallel tick.
+    bool (*net_replay_seek)(void *host, uint64_t tick);
+    // Ticks the replay plays per tick of real time: 1 is real time, 0 pauses (below 0 and not
+    // finite are 0). Refused in a parallel tick.
+    void (*net_replay_set_speed)(void *host, float speed);
+    // Ends the replay and the client session it plays through, at the end of this frame (or
+    // forgets one asked to start). Refused in a parallel tick.
+    void (*net_replay_stop)(void *host);
+    // Where the playing replay is, into `out` (may be null). False with no replay playing.
+    bool (*net_replay_state)(void *host, AckeeReplayState *out);
+    // What the anti-cheat service last found wrong with this machine, so a game can tell the
+    // player why it was disconnected, written as [`AckeeApi::input_text`] writes; 0 for
+    // nothing (and without a service).
+    size_t (*net_anti_cheat_violation)(void *host, char *out, size_t capacity);
+    // Gives an entity the state graph at `path` (relative to the asset root) and starts it,
+    // replacing any machine it ran; it loads and takes its first step on the next fixed
+    // step. False for an entity that is not alive. Refused in a parallel tick.
+    bool (*state_machine_start)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Queues an event for the entity's machine's next step (events are heard before its
+    // conditions and timers). False for an entity without a machine. In a parallel tick, only
+    // for the callback's own entity.
+    bool (*state_machine_send)(void *host, AckeeEntity entity, const char *event, size_t length);
+    // The state the entity's machine is in, written as [`AckeeApi::input_text`] writes; 0 for
+    // none (no machine, or one that has not taken its first step). In a parallel tick, only
+    // for the callback's own entity.
+    size_t (*state_machine_state)(void *host, AckeeEntity entity, char *out, size_t capacity);
+    // Grants an entity the ability at `path` (relative to the asset root). False when it had
+    // it, for an ability that does not load and an entity that is not alive. Refused in a
+    // parallel tick.
+    bool (*ability_grant)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Takes an ability away, ending it (cancelled) if it runs. False when it was not granted.
+    // In a parallel tick, only for the callback's own entity.
+    bool (*ability_revoke)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Activates an entity's ability: ends what it cancels, commits (pays its cost and starts
+    // its cooldown) now unless a task commits it, fires its activation cues and runs its tasks
+    // as far as they go. `ACKEE_ABILITY_OK` and the activation's id in `out_id` (may be null),
+    // or why not (`ACKEE_ABILITY_*`). `predicted` marks a client's guess at the tick it
+    // predicts: the server's state confirms it or takes it back (no end cues, its cost,
+    // cooldown and serial undone), as with the engine's own predicted activations; a server
+    // passes false. Refused in a parallel tick (`ACKEE_ABILITY_REFUSED`).
+    int32_t (*ability_activate)(void *host,
+                                AckeeEntity entity,
+                                const char *path,
+                                size_t length,
+                                bool predicted,
+                                uint64_t *out_id);
+    // Ends the running activation of an ability, cancelled. False when none ran. In a parallel
+    // tick, only for the callback's own entity.
+    bool (*ability_cancel)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Whether an entity's ability is running. In a parallel tick, only for the callback's own
+    // entity.
+    bool (*ability_active)(void *host, AckeeEntity entity, const char *path, size_t length);
+    // Sends a gameplay event to an entity's abilities: the activations waiting for it
+    // (`WaitEvent`) go on at once. False for an entity without abilities. Refused in a
+    // parallel tick.
+    bool (*ability_event)(void *host, AckeeEntity entity, const char *event, size_t length);
+    // Finishes the external task `name` of the entity's running activations that are on it,
+    // as succeeded or failed (a failure ends the activation): how many were. Refused in a
+    // parallel tick (0).
+    uint32_t (*ability_finish_task)(void *host,
+                                    AckeeEntity entity,
+                                    const char *name,
+                                    size_t length,
+                                    bool succeeded);
+    // The oldest cue the entity's abilities played that the caller has not taken: its serial
+    // and lengths into `out` (may be null), and its ability's path then its cue's name into
+    // `text`, back to back; it is taken. Returns the two texts' length together, or -1 when
+    // none waits. When they do not fit `capacity` nothing is taken or written but `out`, and
+    // the length is returned: call again with room. The engine keeps the last 256 cues of
+    // every entity together, so read them each tick. Refused in a parallel tick.
+    int64_t (*ability_cue_next)(void *host,
+                                AckeeEntity entity,
+                                AckeeCue *out,
+                                char *text,
+                                size_t capacity);
+    // Shows `rig`'s view on `camera` from now on, blending from what was shown over `seconds`
+    // (0 cuts) along `curve` (`ACKEE_CAMERA_BLEND_*`). Starts the director the other camera
+    // calls need. False for an entity without a rig, an unknown curve and a time that is not
+    // finite (below 0 is 0). Refused in a parallel tick.
+    bool (*camera_view_target)(void *host,
+                               AckeeEntity camera,
+                               AckeeEntity rig,
+                               float seconds,
+                               uint32_t curve);
+    // Shakes the directed camera, `scale` times as hard. False without a director, and for a
+    // shake or scale that is not finite or below 0. Refused in a parallel tick.
+    bool (*camera_shake)(void *host, const AckeeShake *shake, float scale);
+    // Lays a modifier over the directed camera's view, blending in: its id, 0 without a
+    // director and for a modifier that is not finite or has a time below 0. Refused in a
+    // parallel tick.
+    uint64_t (*camera_modifier_add)(void *host, const AckeeCameraModifier *modifier);
+    // Blends a modifier out and takes it away. False when it was not there. Refused in a
+    // parallel tick.
+    bool (*camera_modifier_remove)(void *host, uint64_t id);
+    // Turns a rig by degrees of yaw and pitch, as its look axes would (within its pitch
+    // limits). False for an entity without a loaded rig and angles that are not finite. In a
+    // parallel tick, only for the callback's own entity.
+    bool (*camera_rig_turn)(void *host, AckeeEntity rig, float yaw, float pitch);
+    // A player joins the match, onto the smallest team: their id (from 0, never reused in a
+    // match), or `ACKEE_RULES_NO_PLAYER` without a match. Refused in a parallel tick.
+    uint32_t (*rules_join)(void *host, const char *name, size_t length);
+    // A player's state into `out` (a versioned struct: set `struct_size`), their name into
+    // `name` and their team into `team` as [`AckeeApi::input_text`] writes (the whole lengths
+    // are `out`'s `name_length` and `team_length`). False for no such player or no match.
+    bool (*rules_player)(void *host,
+                         uint32_t player,
+                         AckeePlayerState *out,
+                         char *name,
+                         size_t name_capacity,
+                         char *team,
+                         size_t team_capacity);
+    // Points for a player (negative takes them away). False for no such player, no match and
+    // a match not playing. Refused in a parallel tick.
+    bool (*rules_score)(void *host, uint32_t player, int32_t points);
+    // A player was killed, by player `by` or by nothing (-1): deaths, kills (none for a
+    // teammate, points only while playing) and the respawn timer count, and their pawn is let
+    // go of. False for no such player, one already dead and no match. Refused in a parallel
+    // tick.
+    bool (*rules_killed)(void *host, uint32_t victim, int64_t by);
+    // The match's phase, `ACKEE_MATCH_*`.
+    uint32_t (*rules_phase)(void *host);
+    // A player possesses `pawn`, letting go of any pawn they had. False for an entity that is
+    // not alive. Refused in a parallel tick.
+    bool (*pawn_possess)(void *host, uint32_t player, AckeeEntity pawn);
+    // The pawn a player possesses (the first in entity order); the null entity for none.
+    AckeeEntity (*pawn_of)(void *host, uint32_t player);
+    // Keeps a named value across scene changes: `value`'s kind and member, and for
+    // `ACKEE_PERSIST_TEXT` the text beside it; `ACKEE_PERSIST_NONE` forgets the name. False
+    // for an unknown kind, a number that is not finite and (forgetting) a name not kept.
+    // Refused in a parallel tick.
+    bool (*persist_set)(void *host,
+                        const char *name,
+                        size_t length,
+                        const AckeePersistValue *value,
+                        const char *text,
+                        size_t text_length);
+    // A value kept across scene changes into `out` (may be null), and a text's into `text` as
+    // [`AckeeApi::input_text`] writes. Returns the text's whole length (0 for the other
+    // kinds), or -1 for a name not kept.
+    int64_t (*persist_get)(void *host,
+                           const char *name,
+                           size_t length,
+                           AckeePersistValue *out,
+                           char *text,
+                           size_t capacity);
+    // Saves a record of the schema at `schema` (relative to the asset root) to the save slot
+    // `slot` (a plain name), on the engine's worker: every field the schema has, of its type,
+    // and no other, in any order. Each field's name, and its text for a text or a text list,
+    // are byte ranges of `text`. False for a schema that does not load, a slot that is not a
+    // plain name, a range outside `text`, and a record the schema refuses. Refused in a
+    // parallel tick.
+    bool (*record_save)(void *host,
+                        const char *schema,
+                        size_t schema_length,
+                        const char *slot,
+                        size_t slot_length,
+                        const AckeeRecordField *fields,
+                        uint32_t count,
+                        const char *text,
+                        size_t text_length);
+    // Reads the record in `slot` (falling back to its backup), migrated to the schema's
+    // version and checked: up to `capacity` fields into `out` in the schema's order, their
+    // names and texts as byte ranges of what is written into `text` (as
+    // [`AckeeApi::input_text`] writes; its whole length into `text_length`), and the version
+    // it was written at into `written_at`. Returns how many fields there are, or -1 for a
+    // schema that does not load, a missing or damaged record, one of another kind or one newer
+    // than the schema. A save still on the worker is waited for first. Refused in a parallel
+    // tick.
+    int32_t (*record_load)(void *host,
+                           const char *schema,
+                           size_t schema_length,
+                           const char *slot,
+                           size_t slot_length,
+                           AckeeRecordField *out,
+                           uint32_t capacity,
+                           char *text,
+                           size_t text_capacity,
+                           size_t *text_length,
+                           uint32_t *written_at);
+    // Sets a value control bus (`[[audio.control]] source = "value"`) to `value` at the end of
+    // the frame: a report line with its frame. False for a name that is no value control bus
+    // and a value that is not finite. Refused in a parallel tick.
+    bool (*audio_control_set)(void *host, AckeeStr name, float value);
+    // Opens (`on`) or closes an envelope control bus's gate at the end of the frame: its attack
+    // starts on that tick, or its release. A report line with its frame. False for a name that
+    // is no envelope control bus. Refused in a parallel tick.
+    bool (*audio_control_gate)(void *host, AckeeStr name, bool on);
+    // A control bus's value now (a set or a gate asked for this frame shows from the next);
+    // NaN for a name no control bus has.
+    float (*audio_control_get)(void *host, AckeeStr name);
+    // Plays the sound at `path` (relative to the asset directory) once on `bus`
+    // (`ACKEE_BUS_*` or a project bus) at `volume`, starting on the music's next beat or bar
+    // (`ACKEE_QUANTIZE_*`), at once with no music: a report line with the frame it was asked
+    // on. Returns its handle, or 0 for a bus or a quantize that is none, a volume that is not
+    // finite, and in a parallel tick.
+    uint32_t (*sound_play_quantized)(void *host,
+                                     uint32_t bus,
+                                     AckeeStr path,
+                                     float volume,
+                                     uint32_t quantize);
+    // Gives the positional sound `sound` a shape (a report line) at the end of the frame: heard
+    // from the shape's nearest surface, or as a cone; [`ACKEE_SOUND_SHAPE_POINT`] makes it a
+    // point again. False for handle 0, a null `shape` or one whose `struct_size` is below
+    // 1.51's, a kind that is none, and a value that is not finite. Refused in a parallel tick.
+    bool (*sound_shape_set)(void *host, uint32_t sound, const AckeeSoundShape *shape);
+    // The number of the project's attenuation curve `name` (`[[audio.attenuation]]`): a sound
+    // falls as it draws with [`AckeeSoundSpatial::rolloff`] set to
+    // [`ACKEE_ROLLOFF_CURVE_BASE`] plus it. -1 for a name no curve has.
+    int32_t (*audio_curve_find)(void *host, AckeeStr name);
+    // Binaural sound for headphones on or off, kept in the player's `audio.hrtf` setting (which
+    // wins over the project's `hrtf` from the next run on); positional sounds started from the
+    // end of the frame are heard through it. Not a report line: what the record works out does
+    // not change. Refused in a parallel tick.
+    void (*audio_hrtf_set)(void *host, bool on);
+    // Whether sound is binaural: the player's `audio.hrtf` setting, else the project's.
+    bool (*audio_hrtf_get)(void *host);
+    // Posts the middleware event `event` (FMOD's `event:/...` path or Wwise's event name) at the
+    // end of the frame, on `entity`, which the engine then places as a middleware object
+    // every frame while it lives; null for no object. Returns the engine's number for it, to
+    // stop it with, or 0 without middleware (`[audio.middleware]`), for an entity that is not
+    // alive, and in a parallel tick. Nothing middleware does is in the game report.
+    uint32_t (*audio_middleware_post)(void *host, AckeeStr event, AckeeEntity entity);
+    // Stops a posted middleware event, fading over `fade` seconds (0 at once), at the end of the
+    // frame. Refused in a parallel tick.
+    void (*audio_middleware_stop)(void *host, uint32_t playing, float fade);
+    // Sets the middleware parameter (FMOD) or RTPC (Wwise) `name` to `value` at the end of the
+    // frame, on `entity` (placed as a middleware object, as a post's is) or globally for null.
+    // Ignored for a value that is not finite and an entity that is not alive. Refused in a
+    // parallel tick.
+    void (*audio_middleware_parameter)(void *host, AckeeStr name, float value, AckeeEntity entity);
+    // The frame `distance` metres along `entity`'s spline (clamped to its ends, or wrapped round
+    // a closed one), in the world, into `out` (or null): where it is and which ways are forward,
+    // right and up there (upright, turned by the points' roll). False for an entity without a
+    // spline and a distance that is not finite.
+    bool (*spline_sample)(void *host, AckeeEntity entity, float distance, AckeeSplineFrame *out);
+    // `entity`'s spline's length in world metres, or -1 for an entity without one.
+    float (*spline_length)(void *host, AckeeEntity entity);
+    // How far along `entity`'s spline (world metres from its start) the point of it nearest
+    // `point` (in the world) is, or -1 for an entity without one and a point that is not finite.
+    float (*spline_nearest)(void *host, AckeeEntity entity, AckeeVec3 point);
+    // The float curve `name`'s value as of the entity's graph's last tick (the mean of the
+    // playing clips carrying it, by the weight each shows), into `out` (or null). False for an
+    // entity with no animation graph and a curve no playing clip carries.
+    bool (*animation_curve)(void *host,
+                            AckeeEntity entity,
+                            const char *name,
+                            size_t length,
+                            float *out);
+    // Whether the notify state `state` is open now: its `<state>:begin` heard on the graph's last
+    // tick or before, and its `<state>:end` not yet (so a component that starts listening inside
+    // the window knows it is in it). False for an entity with no animation graph.
+    bool (*animation_notify_active)(void *host, AckeeEntity entity, const char *state, size_t length);
+    // Links one of the character file's `layers` (clip substitutions; the last linked wins) from
+    // the graph's next tick. Fails for an entity with no animation graph and a layer the file has
+    // not got.
+    AckeeStatus (*animation_link_layer)(void *host,
+                                        AckeeEntity entity,
+                                        const char *layer,
+                                        size_t length);
+    // Unlinks a linked layer from the graph's next tick. Fails for an entity with no animation
+    // graph and a layer that is not linked.
+    AckeeStatus (*animation_unlink_layer)(void *host,
+                                          AckeeEntity entity,
+                                          const char *layer,
+                                          size_t length);
+    // Warps the entity's root motion onto `position` (in its transform's space, metres) over the
+    // next `seconds`: each fixed tick the clips' travel is turned and scaled on the ground (and
+    // its rise scaled) by what turns the travel left onto the way left to the target, so the
+    // entity arrives there as the time runs out; the turn the clips make is kept. The travel
+    // left is the tick's own continued at its pace, so a clip that does not travel is not
+    // warped. Setting a name that is warping again moves its target and restarts its time;
+    // several names warp one after another in the order they were first set. Fails for an
+    // entity with no animation graph or whose character's root motion is off, an empty name, a
+    // position that is not finite and `seconds` not above zero.
+    AckeeStatus (*animation_warp_target)(void *host,
+                                         AckeeEntity entity,
+                                         const char *name,
+                                         size_t length,
+                                         AckeeVec3 position,
+                                         float seconds);
+    // Stops the warp `name`, warping or waiting; the root motion is the clips' own again. Fails
+    // for an entity with no animation graph and a name that is not set.
+    AckeeStatus (*animation_clear_warp)(void *host,
+                                        AckeeEntity entity,
+                                        const char *name,
+                                        size_t length);
+    // What the graph's first motion-matching node chose on its last tick, into `out` (or null),
+    // and the clip it plays into `clip` (up to `capacity` bytes, not terminated;
+    // `out->clip_length` is the whole length). The first ask starts writing the entity's ticks
+    // down (the animation debugger's record, kept for it from then on), so it answers from the
+    // next tick. False for an entity with no animation graph, no motion-matching node, and
+    // until then. In a parallel tick only for the callback's own entity.
+    bool (*animation_match_state)(void *host,
+                                  AckeeEntity entity,
+                                  AckeeMatchState *out,
+                                  char *clip,
+                                  size_t capacity);
+    // Whether the entity can play the clip `clip` (ABI 1.1's `animation_play` would take it):
+    // its animator has a clip of that name. False for an entity with no animator.
+    bool (*animation_has_clip)(void *host, AckeeEntity entity, AckeeStr clip);
+    // The cells the runtime volume `volume` holds now and each one's output hash (FNV-1a of
+    // its bytes, the same on every machine), in cell order (x, then z), as many as fit into
+    // `out` (`capacity` of them; null with 0 to count). Returns how many there are; 0 for an
+    // entity that is not a runtime volume.
+    uint32_t (*procedural_cells)(void *host,
+                                 AckeeEntity volume,
+                                 AckeeProceduralCell *out,
+                                 uint32_t capacity);
+    // Gives the runtime volume the cells to hold, in the order to make them (within its
+    // budget a frame), in place of the cells round the streaming sources, from the end of the
+    // frame; an empty list holds none. False for an entity that is not a runtime volume.
+    // Refused in a parallel tick.
+    bool (*procedural_request_cells)(void *host,
+                                     AckeeEntity volume,
+                                     const AckeeCellXZ *cells,
+                                     uint32_t count);
+    // Hands the runtime volume back to the streaming sources (undoes
+    // [`AckeeApi::procedural_request_cells`]). False for an entity that is not a runtime volume.
+    // Refused in a parallel tick.
+    bool (*procedural_follow_sources)(void *host, AckeeEntity volume);
+    // The instances the runtime volume has spawned within `radius` metres of `center` (both in
+    // the world), nearest first (equal distances by entity), as many as fit into `entities`
+    // (`capacity`; null with 0 to count). Returns how many there are; 0 for an entity that is
+    // not a runtime volume, and a centre or radius that is not finite.
+    uint32_t (*procedural_instances_near)(void *host,
+                                          AckeeEntity volume,
+                                          AckeeVec3 center,
+                                          float radius,
+                                          AckeeEntity *entities,
+                                          uint32_t capacity);
+    // The key of the point a generated instance stands on (the `#<key>` of its name), the same
+    // each time its cell is made: what gameplay keeps per-instance state by. 0 for an entity
+    // that is not a generated instance.
+    uint64_t (*procedural_point_key)(void *host, AckeeEntity entity);
+    // Removes the instance `key` from the runtime volume for good: a `Removed` edit, so the
+    // cell made again leaves it out, and the instance (with its children) despawned at the end
+    // of the frame if its cell is held now. False for an entity that is not a runtime volume
+    // and key 0. Refused in a parallel tick.
+    bool (*procedural_remove)(void *host, AckeeEntity volume, uint64_t key);
+    // Spawns the prefab `path` as ABI 1.1's `spawn_prefab` does (its components added at the end
+    // of the frame), with fields of its gameplay components set as they are added: `fields`
+    // holds `count` pairs of strings (a component's type, `Type` or `module.Type`, then its
+    // field's name) and `values` the `count` values, in the same order. Each value must convert
+    // to its field's type, as `component_set_field` converts it; a component the prefab turns
+    // out not to have is skipped (logged). Returns the entity, or null (nothing spawned) for an
+    // empty path, a type or field the host does not know, a value of the wrong type, and the two
+    // counts differing. Refused in a parallel tick.
+    AckeeEntity (*prefab_spawn_with)(void *host,
+                                     const char *path,
+                                     size_t length,
+                                     const AckeeTransform *transform,
+                                     const AckeeStr *fields,
+                                     uint32_t field_count,
+                                     const AckeeValue *values,
+                                     uint32_t value_count);
+    // Holds the playing sequence `handle` where it is (`paused`), or lets it go on: held, its
+    // moments and tracks stop moving and its fade, takes' poses and cameras stay; `sequence_time`
+    // keeps answering. Paused before its first tick, it does not start until let go. False for a
+    // handle not playing. Refused in a parallel tick.
+    bool (*sequence_pause)(void *host, uint32_t handle, bool paused);
+    // Jumps the playing sequence `handle` to `seconds`: on its next tick (paused or not) its
+    // tracks are written at that time and only the moments exactly at it happen (as keys at 0
+    // do on the first tick), none of those skipped over; then it goes on from there.
+    // `sequence_time` answers the time sought at once. A time past the end is the end. False for
+    // a handle not playing and a time that is not finite or below 0. Refused in a parallel tick.
+    bool (*sequence_seek)(void *host, uint32_t handle, float seconds);
+    // Before the sequence's first tick, plays every track, cut, take and key naming `path` on
+    // `entity` instead, and those naming a path under it on the entity found under `entity` by
+    // the rest (a cutscene played on whichever character the player has). False once it has
+    // started, for a handle not playing, a dead entity and a path none of its tracks names.
+    // Refused in a parallel tick.
+    bool (*sequence_bind)(void *host, uint32_t handle, AckeeStr path, AckeeEntity entity);
+    // Starts the shot `shot` of the `*.sequence.ron` at `path` alone, as `sequence_play` starts a
+    // sequence (its handle, its first moments on the next fixed tick), from the shot's start,
+    // and stops it at the shot's end, where its moments are no longer reached; it leaves what its
+    // `stop` setting says. 0 for a sequence that does not load and a shot it has not got.
+    // Refused in a parallel tick.
+    uint32_t (*sequence_play_shot)(void *host, AckeeStr path, AckeeStr shot);
+    // How far a sequence's fade covers the frame now, 0 (clear) to 1; 0 without one.
+    float (*sequence_fade)(void *host);
+    // Sets the cinematic rig on `camera`'s keyable number `control` (`ACKEE_CINE_*`), as a
+    // sequence's track keys it; the camera moves on the next fixed step. False for an entity
+    // with no rig, an unknown control and a value that is not finite. In a parallel tick only
+    // for the callback's own entity.
+    bool (*cine_camera_set)(void *host, AckeeEntity camera, uint32_t control, float value);
+    // The cinematic rig on `camera`'s keyable number `control` (`ACKEE_CINE_*`); NaN for an
+    // entity with no rig and an unknown control.
+    float (*cine_camera_get)(void *host, AckeeEntity camera, uint32_t control);
+    // Aims the rig on `camera` at the entity at the path `target` from the next fixed step, its
+    // aim closing most of the gap in `lag` seconds (0 at once); an empty `target` stops it
+    // aiming. An earlier look-at's offset from its target is kept. False for an entity with no
+    // rig and a lag that is not finite or below 0. In a parallel tick only for the callback's own
+    // entity.
+    bool (*cine_camera_look_at)(void *host, AckeeEntity camera, AckeeStr target, float lag);
+    // Focuses the rig on `camera`'s lens on the entity at the path `target`, `offset` metres
+    // further (its `ACKEE_CINE_FOCUS_OFFSET`, set too), closing most of the gap in `lag` seconds;
+    // an empty `target` stops it focusing. False for an entity with no rig, an offset that is not
+    // finite and a lag that is not finite or below 0. In a parallel tick only for the callback's
+    // own entity.
+    bool (*cine_camera_focus_on)(void *host,
+                                 AckeeEntity camera,
+                                 AckeeStr target,
+                                 float offset,
+                                 float lag);
+    // Starts recording a take: at the end of every fixed tick, the transforms of the entities at
+    // the `count` paths `targets` (0: every named top-level entity) and the camera the frame is
+    // drawn from, the world as it is now its first key. False while a take records (gameplay's
+    // or `--record-take`'s) and for a path that is not UTF-8. Refused in a parallel tick.
+    bool (*take_record_start)(void *host, const AckeeStr *targets, size_t count);
+    // Stops the take and writes it as a sequence (a property track for each part of a transform
+    // that moved, a cut wherever the camera changed) to `path` under the save directory, which
+    // must be relative, without `..`, and end in `.sequence.ron`. False with no take recording
+    // (the CLI's included) and for such a path, which leaves it recording; a file that cannot be
+    // written also leaves it recording. Refused in a parallel tick.
+    bool (*take_record_stop)(void *host, AckeeStr path);
+    // Reads the UTF-8 text asset at `path` (`length` bytes; relative to the asset directory,
+    // from a mounted pack or the disk) into `out`, up to `capacity` bytes and with no
+    // terminator (null `out` asks only the length). Returns the text's whole length in bytes;
+    // `ACKEE_ASSET_MISSING` (`SIZE_MAX`) for a file that is not there, a path that is absolute
+    // or goes up (`..`), and a file that is not UTF-8. Refused in a parallel tick.
+    size_t (*asset_read_text)(void *host,
+                              const char *path,
+                              size_t length,
+                              char *out,
+                              size_t capacity);
+    // A number that changes whenever the asset at `path` changes (the editor's designer saves
+    // it; it is written again): 1 the first time it is asked of, one more each time it is found
+    // changed since it was last asked of. 0 for a file that is not there and the paths
+    // `asset_read_text` refuses. A packed file does not change. Refused in a parallel tick (0).
+    uint64_t (*asset_generation)(void *host, const char *path, size_t length);
+    // Opens the `*.ui.ron` layout at `path` as the engine's own: read as `asset_read_text`
+    // reads, kept with its values, theme, animations and widget state. Returns its handle (1 and
+    // up), 0 when the file does not read or is not a layout (the reason is logged). The layout
+    // reloads in place when its file changes (`asset_generation`), the next time it is drawn.
+    // Refused in a parallel tick.
+    uint32_t (*ui_layout_open)(void *host, const char *path, size_t length);
+    // Closes the layout `ui`, taking it off the stack of screens if it is on it (its input
+    // context made inactive). False for a handle not open. Refused in a parallel tick.
+    bool (*ui_layout_close)(void *host, uint32_t ui);
+    // Sets the value `name` the layout `ui` reads to a number. False for a handle not open and
+    // an empty name. Refused in a parallel tick.
+    bool (*ui_layout_set_number)(void *host, uint32_t ui, AckeeStr name, double value);
+    // Sets the value `name` the layout `ui` reads to text. As `ui_layout_set_number`.
+    bool (*ui_layout_set_text)(void *host, uint32_t ui, AckeeStr name, AckeeStr value);
+    // Sets the value `name` the layout `ui` reads to a bool. As `ui_layout_set_number`.
+    bool (*ui_layout_set_bool)(void *host, uint32_t ui, AckeeStr name, bool value);
+    // The value `name` of the layout `ui` as a number (what its widgets wrote, or what was
+    // set): a bool is 1 or 0, text and a value not set are 0. NaN for a handle not open.
+    // Refused in a parallel tick (NaN).
+    double (*ui_layout_get_number)(void *host, uint32_t ui, AckeeStr name);
+    // The value `name` of the layout `ui` as text (a text field's), written to `out` up to
+    // `capacity` bytes; returns its whole length. 0 for a value that is not text, a handle not
+    // open and in a parallel tick.
+    size_t (*ui_layout_get_text)(void *host, uint32_t ui, AckeeStr name, char *out, size_t capacity);
+    // Draws the layout `ui` with its theme `theme` from now on (the base styles for an empty
+    // name or one the layout has not got). False for a handle not open. Refused in a parallel
+    // tick.
+    bool (*ui_layout_set_theme)(void *host, uint32_t ui, AckeeStr theme);
+    // Starts the layout `ui`'s animation `animation` (82c). False for a handle not open and an
+    // animation it has not got. Refused in a parallel tick.
+    bool (*ui_layout_play)(void *host, uint32_t ui, AckeeStr animation);
+    // Tweens the layout `ui` to its state `state` by its transition (82c). False for a handle
+    // not open and a state it has not got. Refused in a parallel tick.
+    bool (*ui_layout_go_to)(void *host, uint32_t ui, AckeeStr state);
+    // Draws the layout `ui` this frame as a module's `Ui::draw` does, with the engine's input,
+    // on the caller's canvas: first its file is reloaded if it changed and its animations move
+    // on by the frame's time (once a frame, as a module's `ui.update(dt)`), then it is laid out
+    // on the screen and drawn with the widget kit. Returns whether the player asked to go back
+    // (Escape, the pad's east button). False for a handle not open. Refused in a parallel tick.
+    bool (*ui_layout_draw)(void *host, uint32_t ui);
+    // Whether the node with the id `id` was used in the layout `ui`'s last draw: a button
+    // pressed, a widget changed. False for a handle not open. Refused in a parallel tick.
+    bool (*ui_layout_fired)(void *host, uint32_t ui, AckeeStr id);
+    // Opens the layout `ui` as the screen `name` on top of the engine's stack of screens (82d),
+    // making its layout's input context active. False for a handle not open, one already on the
+    // stack and an empty name. Refused in a parallel tick.
+    bool (*ui_screen_push)(void *host, uint32_t ui, AckeeStr name);
+    // Closes the top screen (its layout stays open), making its input context inactive. False
+    // with no screen. Refused in a parallel tick.
+    bool (*ui_screen_pop)(void *host);
+    // The top screen's name, written to `out` up to `capacity` bytes; returns its whole length,
+    // 0 with no screen and in a parallel tick.
+    size_t (*ui_screen_top)(void *host, char *out, size_t capacity);
+    // Draws every screen of the stack, bottom first, as a module's `Screens::draw` does: only
+    // the top one gets the input, a modal top screen dims those under it, and each is reloaded
+    // and moved on as `ui_layout_draw` does. Back closes the top screen unless its layout says
+    // `back: false`; returns whether it did. False with no screen. Refused in a parallel tick.
+    bool (*ui_screens_draw)(void *host);
+    // The technology the window's low latency mode would run on: [`ACKEE_LATENCY_TECH_NONE`]
+    // (0) where it has none, [`ACKEE_LATENCY_TECH_NVIDIA_REFLEX`] (1). 0 without a renderer.
+    // Refused in a parallel tick.
+    uint32_t (*low_latency_technology)(void *host);
+    // Why there is none, written to `out` up to `capacity` bytes with no terminator (null `out`
+    // asks only the length); returns its whole length, 0 where a technology is available.
+    // Refused in a parallel tick.
+    size_t (*low_latency_reason)(void *host, char *out, size_t capacity);
+    // Asks for a mode: [`ACKEE_LOW_LATENCY_OFF`] (0), [`ACKEE_LOW_LATENCY_ON`] (1),
+    // [`ACKEE_LOW_LATENCY_BOOST`] (2). Kept on any machine with a renderer and acted on where a
+    // technology is available. False for a mode that is not one, and without a renderer.
+    // Refused in a parallel tick.
+    bool (*low_latency_set)(void *host, uint32_t mode);
+    // The mode asked for (`ACKEE_LOW_LATENCY_*`); 0 without a renderer. Refused in a parallel
+    // tick.
+    uint32_t (*low_latency_get)(void *host);
+    // The latest latency figures into `out` (a versioned struct: set `struct_size`). False,
+    // with `out` zeroed but for its size, before the first frame was presented and without a
+    // renderer. Refused in a parallel tick, which leaves `out` as it was.
+    bool (*latency_report)(void *host, AckeeLatencyReport *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

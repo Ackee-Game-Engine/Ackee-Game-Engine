@@ -111,6 +111,29 @@ impl FeatureWeights {
     }
 }
 
+/// A frame a search weighed (Phase 80c): what the debugger's overlay draws, cheapest first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Candidate {
+    pub frame: usize,
+    /// An index into [`MotionDatabase::clips`], and the time in that clip.
+    pub clip: u32,
+    pub time: f32,
+    /// The whole squared distance from the query.
+    pub cost: f32,
+    /// The cost split by channel, in [`CHANNELS`] order: what made the frame cheap or dear.
+    pub channels: [f32; 6],
+}
+
+/// The feature groups' names, in the order [`Candidate::channels`] and the weights give them.
+pub const CHANNELS: [&str; 6] = [
+    "foot_position",
+    "foot_velocity",
+    "hip_position",
+    "hip_velocity",
+    "trajectory_position",
+    "trajectory_direction",
+];
+
 /// A frame of the database: which clip, and when in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameRef {
@@ -593,6 +616,91 @@ impl MotionDatabase {
             }
         }
         best
+    }
+
+    /// [`MotionDatabase::search`] among the frames of the clips `allowed` lets through (a
+    /// chooser's tags, a mirror left out): the same exact answer, the lowest index among
+    /// equals, over those frames only.
+    pub fn search_where(
+        &self,
+        query: &[f32; FEATURES],
+        allowed: impl Fn(usize) -> bool,
+    ) -> Option<(usize, f32)> {
+        let mut best: Option<(usize, f32)> = None;
+        for bounds in &self.bounds {
+            if let Some((_, b)) = best {
+                let mut floor = 0.0f32;
+                for ((&q, &lo), &hi) in query.iter().zip(&bounds.min).zip(&bounds.max) {
+                    let x = if q < lo {
+                        lo - q
+                    } else if q > hi {
+                        q - hi
+                    } else {
+                        0.0
+                    };
+                    floor += x * x;
+                }
+                if floor >= b {
+                    continue;
+                }
+            }
+            for frame in bounds.start..bounds.end {
+                if !allowed(self.frames[frame].clip as usize) {
+                    continue;
+                }
+                let cost = self.cost(query, frame);
+                if best.is_none_or(|(_, b)| cost < b) {
+                    best = Some((frame, cost));
+                }
+            }
+        }
+        best
+    }
+
+    /// The `count` cheapest frames for `query` among the clips `allowed` lets through, each
+    /// with its cost split by channel, cheapest first (lower index among equals). What the
+    /// viewport's overlay and the animation debugger show; a full pass over the frames, so
+    /// it is for looking at, not for every tick.
+    pub fn candidates(
+        &self,
+        query: &[f32; FEATURES],
+        count: usize,
+        allowed: impl Fn(usize) -> bool,
+    ) -> Vec<Candidate> {
+        let mut out: Vec<Candidate> = Vec::with_capacity(count + 1);
+        if count == 0 {
+            return out;
+        }
+        for frame in self.bounds.iter().flat_map(|b| b.start..b.end) {
+            let (at, features) = (self.frames[frame], &self.features[frame]);
+            if !allowed(at.clip as usize) {
+                continue;
+            }
+            let mut channels = [0.0f32; 6];
+            for (channel, &(a, b)) in channels.iter_mut().zip(GROUPS.iter()) {
+                for d in a..b {
+                    let x = query[d] - features[d];
+                    *channel += x * x;
+                }
+            }
+            let cost = self.cost(query, frame);
+            if out.len() == count && out.last().is_some_and(|c| cost >= c.cost) {
+                continue;
+            }
+            let at_index = out.partition_point(|c| c.cost <= cost);
+            out.insert(
+                at_index,
+                Candidate {
+                    frame,
+                    clip: at.clip,
+                    time: at.time,
+                    cost,
+                    channels,
+                },
+            );
+            out.truncate(count);
+        }
+        out
     }
 
     /// The database as bytes: little-endian, versioned, everything but the boxes.

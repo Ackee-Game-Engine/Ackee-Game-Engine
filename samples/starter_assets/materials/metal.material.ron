@@ -1,0 +1,8 @@
+// Red-painted steel worn to the metal: the barrels.
+// The starter pack (Phase 91d), CC0; the maps are made by tools/blender_art/starter/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/metal_albedo.png"),
+    metallic: 0.6,
+    roughness: 0.45,
+)

@@ -102,7 +102,8 @@ pub fn play(world: &mut World, root: &Path, asset: &str, quantize: Quantize, fad
         world.insert_resource(MusicTracks::default());
     }
     let tracks = world.resource_mut::<MusicTracks>().expect("inserted above");
-    if !tracks.0.contains_key(asset) {
+    let first_time = !tracks.0.contains_key(asset);
+    if first_time {
         let loaded = ackee_vfs::read_to_string(root.join(asset))
             .map_err(|e| e.to_string())
             .and_then(|text| MusicDesc::parse(&text));
@@ -117,6 +118,18 @@ pub fn play(world: &mut World, root: &Path, asset: &str, quantize: Quantize, fad
         }
     }
     let track = tracks.0[asset].track(asset, root);
+    // A stem that streams is primed when its track is first loaded (Phase 83b): its first
+    // half second read ahead, so the audio thread starts it without waiting on the disk.
+    #[cfg(not(target_arch = "wasm32"))]
+    if first_time && let Some(audio) = world.resource::<Audio>() {
+        for (path, _) in &track.stems {
+            if audio.will_stream(path)
+                && let Err(error) = ackee_audio::prime_stream(path)
+            {
+                ackee_core::log::warn!(%error, path = %path.display(), "cannot prime a stream");
+            }
+        }
+    }
     // The report's synth renders follow the music from the record (Phase 64).
     crate::synths::note_music(world, Some(track.tempo), quantize, fade);
     if let Some(audio) = world.resource_mut::<Audio>() {

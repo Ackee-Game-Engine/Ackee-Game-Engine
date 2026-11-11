@@ -127,6 +127,14 @@ impl PoseBuffer {
         self.push(tick, pose, teleport);
     }
 
+    /// Moves every pose by `-delta`: the world was rebased (Phase 55c), and the poses to come
+    /// are in its new coordinates, so the ones held go with them and nothing jumps.
+    pub fn shift(&mut self, delta: Vec3) {
+        for sample in &mut self.samples {
+            sample.pose.translation -= delta;
+        }
+    }
+
     /// Whether a teleport arrived since the last call (which clears it).
     pub fn take_teleport(&mut self) -> bool {
         std::mem::take(&mut self.teleported)

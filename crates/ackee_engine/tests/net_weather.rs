@@ -462,3 +462,235 @@ fn the_state_a_running_server_sends_is_the_state_a_client_applies() {
     // The tick is this machine's own clock, so it is not taken from the message.
     assert_eq!(mine.tick(), 0);
 }
+
+// ----- Phase 53b: the weather over the world ------------------------------------------------
+
+/// The storm scene with a weather map over it: a climate, a cold volume over the hill to the
+/// east, a storm cell placed in the scene and a forecast that spawns one storm by the clock
+/// and draws more from its seeded slots. The server is twenty seconds into it when the client
+/// joins, so both kinds of storm are already out and drifting, and the forecast has moved on.
+const MAP_LEVEL: &str = r#"(
+    environment: (
+        seed: 21,
+        weather: Some((
+            time_of_day: 21.0,
+            day_length: 600.0,
+            advance_time: true,
+            latitude: 48.0,
+            date: 300,
+            cloud_cover: 0.4,
+            precipitation: (kind: Auto, intensity: 0.3),
+            wind: (direction: 270.0, speed: 6.0, gustiness: 0.2),
+            temperature: 9.0,
+            climate: Some((diurnal_range: 4.0, lapse_rate: 6.5, humidity: 0.5)),
+            forecast: Some("days.forecast.ron"),
+        )),
+    ),
+    entities: [
+        (id: Some(1), name: Some("Sun"), directional_light: Some((sun: true))),
+        (name: Some("Hill"), transform: (translation: (400.0, 0.0, 0.0)),
+         weather_volume: Some((
+             shape: Sphere(radius: 300.0),
+             falloff: 80.0,
+             priority: 1,
+             weather: (temperature: Some(-6.0), kind: Some(Auto)),
+         ))),
+        (name: Some("Squall"), transform: (translation: (-500.0, 0.0, 120.0)),
+         storm_cell: Some((radius: 250.0, precipitation: 1.0, lightning_rate: 0.0, wind: 6.0,
+                           grow: 4.0, hold: 120.0, decay: 10.0, drift: 1.5, chill: 3.0))),
+    ],
+)"#;
+
+/// Five seconds in the clock spawns a storm to the west; every quarter of a game hour (ten
+/// seconds at this day's length) a seeded draw picks the weather and, more often than not, a
+/// storm upwind.
+const FORECAST: &str = r#"(
+    entries: [(hour: 21.1, preset: "storm", transition: Some(30.0))],
+    storms: [(hour: 21.05, at: (-900.0, -200.0),
+              cell: (radius: 300.0, precipitation: 0.9, wind: 4.0, grow: 3.0, hold: 200.0,
+                     decay: 20.0, drift: 1.0))],
+    random: Some((every_hours: 0.25, presets: [("clear", 1.0), ("storm", 1.0)],
+                  storm_chance: 0.75, storm_distance: 1200.0, transition: 20.0,
+                  storm: (radius: 200.0, precipitation: 0.8, hold: 200.0, drift: 1.2))),
+)"#;
+
+/// How far apart a storm may be on the two machines, in metres, and how far apart in age, in
+/// seconds: the client walks the server's storms on by its estimate of the trip, and the
+/// estimate is all the error there is.
+const STORM_TOLERANCE: f32 = 1.0;
+const AGE_TOLERANCE: f32 = 0.1;
+
+fn map(game: &Simulation) -> &ackee_engine::weather_map::WeatherMap {
+    game.world()
+        .resource::<ackee_engine::weather_map::WeatherMap>()
+        .expect("a weather map")
+}
+
+/// The two machines' storms, volumes and forecast agree: the same storms by id, each within
+/// tolerance of the other's place and age; the same volumes; the forecast at the same entry,
+/// storm, cycle and slot, its clock within the weather's; and the field the same at points
+/// across the map.
+fn assert_maps_agree(server: &Simulation, client: &Simulation, when: &str) {
+    let (theirs, ours) = (map(server), map(client));
+    let ids = |m: &ackee_engine::weather_map::WeatherMap| {
+        m.storms.iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(theirs), ids(ours), "{when}: the same storms");
+    for (a, b) in theirs.storms.iter().zip(&ours.storms) {
+        let apart = ((a.position[0] - b.position[0]).powi(2)
+            + (a.position[1] - b.position[1]).powi(2))
+        .sqrt();
+        assert!(
+            apart <= STORM_TOLERANCE,
+            "{when}: storm {} is {apart} m apart",
+            a.id
+        );
+        assert!(
+            (a.age - b.age).abs() <= AGE_TOLERANCE,
+            "{when}: storm {} is {} s apart in age",
+            a.id,
+            (a.age - b.age).abs()
+        );
+        assert_eq!(a.desc, b.desc, "{when}: storm {} is the same storm", a.id);
+    }
+    assert_eq!(
+        theirs.volumes.len(),
+        ours.volumes.len(),
+        "{when}: the volumes"
+    );
+    for (a, b) in theirs.volumes.iter().zip(&ours.volumes) {
+        assert_eq!((&a.desc, a.center), (&b.desc, b.center), "{when}: a volume");
+    }
+    let (a, b) = (
+        theirs.forecast.as_ref().expect("the server's forecast"),
+        ours.forecast.as_ref().expect("the client's forecast"),
+    );
+    assert_eq!(
+        (a.entries_done, a.storms_done, a.cycle, a.slot),
+        (b.entries_done, b.storms_done, b.cycle, b.slot),
+        "{when}: the forecast stands at the same place"
+    );
+    assert!(
+        (a.hours - b.hours).abs() <= f64::from(CLOCK_TOLERANCE),
+        "{when}: the forecast's clocks are {} hours apart",
+        (a.hours - b.hours).abs()
+    );
+    for x in [-900.0f32, -400.0, 0.0, 400.0, 900.0] {
+        for z in [-300.0f32, 0.0, 300.0] {
+            let point = ackee_engine::prelude::Vec3::new(x, 20.0, z);
+            let theirs = ackee_engine::weather_map::weather_at(server.world(), point).unwrap();
+            let ours = ackee_engine::weather_map::weather_at(client.world(), point).unwrap();
+            for (i, (s, c)) in theirs.values().iter().zip(ours.values()).enumerate() {
+                // Degrees, metres a second and per-minute rates as a fraction of a range, as
+                // the global fields are held above.
+                let (difference, scale) = match i {
+                    5 => (((c - s + 180.0).rem_euclid(360.0) - 180.0).abs(), 360.0),
+                    3 | 6 => ((c - s).abs(), 40.0),
+                    8 => ((c - s).abs(), 60.0),
+                    _ => ((c - s).abs(), 1.0),
+                };
+                assert!(
+                    difference / scale <= UNIT_TOLERANCE,
+                    "{when}: the field at ({x}, {z}) differs in value {i}: {s} against {c}"
+                );
+            }
+        }
+    }
+}
+
+/// Phase 53b: a client joining a loopback session twenty seconds into a storm over a weather
+/// map is under the server's storm cells, inside its volumes and at its forecast's place as
+/// soon as the first weather message lands, and stays there through the next twenty seconds,
+/// while the server's forecast spawns storms and draws its slots. The client's own copy of the
+/// forecast keeps time but spawns nothing: every storm it has is the server's, by id.
+#[test]
+fn a_client_joining_mid_storm_converges_on_the_storm_cells_volumes_and_forecast() {
+    let dir = assets("map", MAP_LEVEL);
+    std::fs::write(dir.join("days.forecast.ron"), FORECAST).unwrap();
+    let hub = LoopbackHub::with_seed(21);
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    step(&mut [&mut server], 1_200);
+    assert!(
+        map(&server).storms.len() >= 2,
+        "the scene's storm and the forecast's are out: {:?}",
+        map(&server).storms
+    );
+    start_client(client.world_mut(), hub.client_with_conditions(CONDITIONS)).unwrap();
+    let messages = |client: &Simulation| {
+        client
+            .world()
+            .resource::<ClientSession>()
+            .unwrap()
+            .stats
+            .weather_messages
+    };
+    // Up to the first message.
+    let mut frames = 0;
+    while messages(&client) == 0 {
+        step(&mut [&mut server, &mut client], 1);
+        frames += 1;
+        assert!(frames < 600, "the welcome brought the weather");
+    }
+    assert_maps_agree(&server, &client, "on the first message");
+
+    // Twenty seconds more, over the beat, through the forecast's next draws.
+    let slot_before = map(&server).forecast.as_ref().unwrap().slot;
+    let storms_seen: std::collections::BTreeSet<u64> =
+        map(&server).storms.iter().map(|s| s.id).collect();
+    let mut new_storms = std::collections::BTreeSet::new();
+    let mut checked = 0;
+    let mut last = messages(&client);
+    let mut steady = (None, 0);
+    for frame in 0..1_200 {
+        step(&mut [&mut server, &mut client], 1);
+        new_storms.extend(
+            map(&server)
+                .storms
+                .iter()
+                .map(|s| s.id)
+                .filter(|id| !storms_seen.contains(id)),
+        );
+        // On every frame a message landed: between messages the client is on its own
+        // arithmetic, which holds for the storms and the forecast's clock but not for a storm
+        // the server spawned a tick ago, so the check is made where the message carries it.
+        // A storm spawned on the server after the message left is the one thing that may
+        // still be missing; the frames where that happens are skipped rather than asserted.
+        let progress = map(&server)
+            .forecast
+            .as_ref()
+            .map(|f| (f.entries_done, f.storms_done, f.slot));
+        if progress != steady.0 {
+            steady = (progress, frame);
+        }
+        let now = messages(&client);
+        if now != last {
+            last = now;
+            // Twenty frames is more than the 150 ms trip and a resend after a loss.
+            let settled = frame >= steady.1 + 20;
+            if settled && map(&server).storms.len() == map(&client).storms.len() {
+                assert_maps_agree(&server, &client, &format!("frame {frame}"));
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        checked >= 15,
+        "the maps were compared on {checked} messages"
+    );
+    assert_ne!(
+        map(&server).forecast.as_ref().unwrap().slot,
+        slot_before,
+        "the forecast drew a new slot while the client watched"
+    );
+    assert!(
+        !new_storms.is_empty(),
+        "the server spawned a storm while the client was in the game"
+    );
+}

@@ -152,15 +152,17 @@ simulate_frames = 600
 package = true
 
 [[sample]]
-# The photorealistic villa. At frame 420 -- seven seconds in -- the camera is part way through
-# the focus pull, the robot is still on the terrace and the shafts are across it, which is the
-# frame where the sky, the fog, the soft shadows and the material extensions are all doing
-# something at once. The engine simulates 900 so the whole pull and the walk indoors, through
-# the volume that takes two stops off the exposure, are in the report.
+# The photorealistic villa: Palladio's La Rotonda, modelled in Blender (Phase 71). At frame 420
+# -- seven seconds in -- the camera is at the foot of the south steps part way through the
+# focus pull from the table to the portico, the visitor is crossing the portico towards the
+# door and the low sun is raking the front through the fog, which is the frame where the sky,
+# the fog, the soft shadows and the material extensions are all doing something at once. The
+# engine simulates 1200 so the camera's climb up the steps and through the door, the volume that
+# takes two stops off the exposure, and the visitor's walk into the hall are in the report.
 name = "villa"
 frames = 420
 replay = "villa_assets/replays/tour.ron"
-simulate_frames = 900
+simulate_frames = 1200
 package = true
 
 [[sample]]
@@ -292,6 +294,15 @@ replay = "hound_assets/replays/chase.ron"
 simulate_frames = 1500
 
 [[sample]]
+name = "sentry"
+# Phase 87a: the sentry is a state graph in the graph project and the same machine written by
+# hand in the Rust and C++ ones (its twins); the three report the same numbers.
+frames = 600
+replay = "sentry_assets/replays/patrol.ron"
+simulate_frames = 900
+graph = true
+
+[[sample]]
 name = "buggy"
 # Phase 46: the vehicle is the engine's, solved in the physics step; the modules hand it the
 # player's input and draw its wheels.
@@ -322,3 +333,67 @@ frames = 300
 replay = "harbour_assets/replays/swim.ron"
 simulate_frames = 480
 package = true
+
+# Phase 74's material graphs: a dissolve (a masked graph, an instance and an instance of an
+# instance with a static switch off, burnt away by a global parameter gameplay sets, its shadow
+# with it), and panning water (a graph's normals panned by the game's time). At frame 70 the
+# dissolve is part way through and the ripples have moved.
+[[sample]]
+name = "dissolve"
+frames = 70
+
+[[sample]]
+name = "panning_water"
+frames = 150
+
+# Phase 91a: the four starter templates `ackee new --template` makes projects from. A template is
+# its sample, so these rows hold every new project's starting code to the same bytes in C++, Rust
+# and graphs (and packaged). The levels share samples/starter_assets, the CC0 starter pack.
+[[sample]]
+# The first-person shooter. At frame 420 the player has turned to the right-hand target with
+# two shot down behind it and is firing, the muzzle sparks on the board.
+name = "starter_fps"
+frames = 420
+replay = "starter_assets/fps/replays/play.ron"
+simulate_frames = 600
+graph = true
+package = true
+
+[[sample]]
+# The third-person action game. At frame 300 the hero has cut down the first enemy and is
+# dodging out of the second's reach, the follow camera behind it.
+name = "starter_third_person"
+frames = 300
+replay = "starter_assets/third_person/replays/play.ron"
+simulate_frames = 600
+graph = true
+package = true
+
+[[sample]]
+# The top-down arena. At frame 480 the first wave is down and the second is coming in at the
+# gates, the ranger turning its aim round the compass.
+name = "starter_top_down"
+frames = 480
+replay = "starter_assets/top_down/replays/play.ron"
+simulate_frames = 900
+graph = true
+package = true
+
+[[sample]]
+# The co-op survival game, alone. At frame 900 it is five seconds into the first night: the
+# fire has had its three logs and the shades are coming out of the wood towards it.
+name = "starter_survival"
+frames = 900
+replay = "starter_assets/survival/replays/play.ron"
+simulate_frames = 1200
+graph = true
+package = true
+
+# Phase 76's effect graphs: a camp fire whose flames, smoke and embers are module stacks in one
+# effect (fire_smoke_assets/effects/fire.fx.ron). The smoke is swirled by a CPU module run through
+# the graph VM on the fixed step, so the report's particle hashes ("Fire", "Fire/smoke",
+# "Fire/embers") are the same in both languages; the flames light the stones through the
+# clustered lights, and a Stoker throws embers on the beat. At frame 90 the third shower is up.
+[[sample]]
+name = "fire_smoke"
+frames = 90

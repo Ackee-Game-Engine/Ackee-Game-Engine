@@ -5,6 +5,19 @@
 # Getting started
 
 - [Installing and building](getting-started.md)
+- [Your first game](first-game/index.md)
+  - [The first-person shooter](first-game/fps.md)
+  - [The third-person action game](first-game/third-person.md)
+  - [The top-down arena](first-game/top-down.md)
+  - [Co-op survival](first-game/survival.md)
+  - [Gameplay](first-game/gameplay.md)
+  - [Level design](first-game/level-design.md)
+  - [Animation](first-game/animation.md)
+  - [UI](first-game/ui.md)
+  - [Audio](first-game/audio.md)
+  - [Procedural](first-game/procedural.md)
+  - [Materials](first-game/materials.md)
+  - [Effects](first-game/effects.md)
 - [Your first component](first-component.md)
 - [The samples](samples.md)
 
@@ -20,7 +33,9 @@
 - [Tints, fades and ghosts](appearance.md)
 - [Graphics presets](scalability.md)
 - [Texture streaming](texture-streaming.md)
+- [Textures and meshes for small cards](small-cards.md)
 - [Upscaling and frame generation](upscaling.md)
+- [NVIDIA Reflex (low latency)](low-latency.md)
 - [GPU-driven rendering](gpu-driven.md)
 - [Virtual geometry](virtual-geometry.md)
 - [2D games and sprites](sprites.md)
@@ -36,13 +51,16 @@
 - [Animation graphs](animation-graphs.md)
 - [Sequences and montages](sequences.md)
 - [Streaming worlds](streaming.md)
+- [Long views](far-field.md)
 - [Rigs and IK](rigs-and-ik.md)
 - [Full-body IK and rig nodes](full-body-ik.md)
+- [The Animator's Desk](animators-desk.md)
 - [Faces and capture](faces-and-capture.md)
 - [Hair and cloth](hair-and-cloth.md)
 - [The character creator](character-creator.md)
 - [Terrain](terrain.md)
 - [Procedural terrain](terrain-generation.md)
+- [Point graphs](point-graphs.md)
 - [Water](water.md)
 - [Navigation](navigation.md)
 - [Weather and time of day](weather.md)
@@ -60,9 +78,12 @@
 # Tools
 
 - [The editor](editor.md)
+- [Level design](level-design.md)
 - [Importing assets](importing.md)
 - [Hot reload](hot-reload.md)
+- [Shaders](shaders.md)
 - [Profiling](profiling.md)
+- [The console](console.md)
 - [Editor extensions](editor-extensions.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
@@ -72,6 +93,7 @@
 - [Vehicles](vehicles.md)
 - [Logs, crash reports and telemetry](crash-reports.md)
 - [AI assistants](assistants.md)
+- [Pipeline scripting and source control](pipeline.md)
 
 # Reference
 

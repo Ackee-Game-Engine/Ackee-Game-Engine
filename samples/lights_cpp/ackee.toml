@@ -5,5 +5,11 @@ language = "cpp"
 [game]
 scene = "../lights_assets/level.ron"
 
+# The market's textures stay uncompressed in a package (Phase 71), so the packaged game renders
+# exactly like the loose files and `ackee parity` can compare the two: block compression moves
+# a textured pixel by a few levels.
+[cook]
+compress_textures = false
+
 [window]
 title = "Ackee Night Market (C++)"

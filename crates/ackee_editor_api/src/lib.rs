@@ -22,12 +22,21 @@
 //! a person uses.
 //!
 //! In Rust, [`editor_extension!`] writes the entry point and [`Ui`] and [`Host`] wrap the table.
+//!
+//! The table grows at its end, its `size` saying how far, while [`ACKEE_EDITOR_API_VERSION`]
+//! stays 1: an extension built against a smaller table keeps working in a newer editor, and one
+//! built against a larger table loads in an older editor and finds the entries it lacks empty
+//! ([`Host::run_action`] answers that the editor is too old). Phase 84c added
+//! [`AckeeEditorApi::run_action`].
 #![expect(
     unsafe_code,
     reason = "a C ABI: raw pointers cross the library boundary"
 )]
 
 use std::ffi::{CStr, CString, c_char};
+
+/// The JSON [`Host::run_action`] takes and gives, for extensions to build it with.
+pub use serde_json;
 
 /// The ABI's version: an extension built for another is refused.
 pub const ACKEE_EDITOR_API_VERSION: u32 = 1;
@@ -105,7 +114,31 @@ pub struct AckeeEditorApi {
         extern "C" fn(host: *mut AckeeEditorHost, from: *const f32, to: *const f32, rgba: u32),
     /// A line in the editor's console.
     pub log: extern "C" fn(host: *mut AckeeEditorHost, text: *const c_char),
+
+    // ----- Phase 84c: the table's `size` grew; null in an older editor's. -----
+    /// Runs one of the editor's actions with the MCP tool of the same name's arguments, as a
+    /// JSON object (null or empty for none): `batch.rename`, `batch.resize`, `batch.reimport`,
+    /// `vcs.status`, `vcs.locks`, `vcs.lock`, `vcs.unlock`, `vcs.checkout`,
+    /// `history.begin_group` or `history.end_group`. Writes the
+    /// JSON result, or `{"error": why}`, into `out` (terminated) and returns its length; when
+    /// `out_len` is too small, writes nothing and returns minus the size needed, terminator
+    /// included, and a call with a null `action` then writes that result again without running
+    /// anything.
+    pub run_action: Option<
+        extern "C" fn(
+            host: *mut AckeeEditorHost,
+            action: *const c_char,
+            args_json: *const c_char,
+            out: *mut c_char,
+            out_len: u32,
+        ) -> i32,
+    >,
 }
+
+/// The size of the table's first version (Phase 47e), before [`AckeeEditorApi::run_action`]: an
+/// editor's table is at least this big.
+pub const ACKEE_EDITOR_API_FIRST_SIZE: u32 =
+    std::mem::offset_of!(AckeeEditorApi, run_action) as u32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -162,20 +195,31 @@ pub type AckeeEditorExtensionInit =
 
 static API: std::sync::OnceLock<AckeeEditorApi> = std::sync::OnceLock::new();
 
-/// Keeps the editor's table for [`Ui`] and [`Host`]; [`editor_extension!`] calls it.
+/// Keeps the editor's table for [`Ui`] and [`Host`]; [`editor_extension!`] calls it. False for
+/// another version and for a table smaller than the first version's.
 ///
 /// # Safety
-/// `api` is the table the editor passed to the entry point.
+/// `api` is the table the editor passed to the entry point: null, or `size` readable bytes
+/// that begin with its `version` and `size`.
 pub unsafe fn set_api(api: *const AckeeEditorApi) -> bool {
-    // SAFETY: the editor's table, valid for the call; copied out.
-    let Some(table) = (unsafe { api.as_ref() }) else {
-        return false;
+    // SAFETY: the editor's table, valid for the call. Its version and size are read first;
+    // then as much of it as its size says (an older editor's is shorter) is copied over a
+    // zeroed table, whose entries past the first version's are nullable, so the ones an older
+    // editor lacks stay null. The first version's entries are all inside the copy.
+    let table = unsafe {
+        let Some(&[version, size]) = api.cast::<[u32; 2]>().as_ref() else {
+            return false;
+        };
+        if version != ACKEE_EDITOR_API_VERSION || size < ACKEE_EDITOR_API_FIRST_SIZE {
+            return false;
+        }
+        let mut table = std::mem::MaybeUninit::<AckeeEditorApi>::zeroed();
+        let length = (size as usize).min(size_of::<AckeeEditorApi>());
+        std::ptr::copy_nonoverlapping(api.cast::<u8>(), table.as_mut_ptr().cast::<u8>(), length);
+        table.assume_init()
     };
-    if table.version != ACKEE_EDITOR_API_VERSION {
-        return false;
-    }
     // A reload is a fresh copy of the library, with its own static.
-    let _ = API.set(*table);
+    let _ = API.set(table);
     true
 }
 
@@ -294,6 +338,51 @@ impl Host {
 
     pub fn log(&mut self, s: &str) {
         (api().log)(self.0, text(s).as_ptr());
+    }
+
+    /// Runs one of the editor's actions (Phase 84c) with the MCP tool of the same name's
+    /// arguments: `batch.rename`, `batch.resize`, `batch.reimport`, `vcs.status`,
+    /// `vcs.locks`, `vcs.lock`, `vcs.unlock`, `vcs.checkout`, `history.begin_group`,
+    /// `history.end_group`. The result as the tool gives
+    /// it, or why it was refused (also when the editor is older than the call).
+    pub fn run_action(
+        &mut self,
+        action: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let Some(run) = api().run_action else {
+            return Err("this editor is older than `run_action` (Phase 84c)".into());
+        };
+        let (action, args) = (text(action), text(&args.to_string()));
+        let mut buffer = vec![0u8; 1024];
+        let mut length = run(
+            self.0,
+            action.as_ptr(),
+            args.as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+        );
+        if length < 0 {
+            // The result did not fit: read it again, without running the action twice.
+            buffer = vec![0u8; length.unsigned_abs() as usize];
+            length = run(
+                self.0,
+                std::ptr::null(),
+                std::ptr::null(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+            );
+        }
+        let result = usize::try_from(length)
+            .ok()
+            .and_then(|length| buffer.get(..length))
+            .ok_or("the editor's answer did not fit")?;
+        let value: serde_json::Value = serde_json::from_slice(result)
+            .map_err(|error| format!("the editor's answer is not JSON: {error}"))?;
+        match value.get("error").and_then(serde_json::Value::as_str) {
+            Some(why) => Err(why.to_owned()),
+            None => Ok(value),
+        }
     }
 }
 

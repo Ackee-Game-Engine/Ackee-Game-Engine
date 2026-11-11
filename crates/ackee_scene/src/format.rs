@@ -264,6 +264,12 @@ pub struct EnvironmentDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub post_effects: Vec<String>,
+    /// The match's rules (Phase 87d): a `*.rules.ron` relative to the asset directory, started
+    /// with the scene unless a match is already running (one carried over a scene change goes
+    /// on). Left out, there is no match.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
     /// Seed for gameplay random numbers and particles, so runs repeat exactly.
     pub seed: u32,
 }
@@ -1015,6 +1021,25 @@ pub struct WeatherDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_events: Option<crate::weather_map::SkyEventsDesc>,
+    /// Mud tracks, snow on meshes, drifts and deep snow (Phase 53f). Without it the surface
+    /// state is the one every scene before it had.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<crate::weather_map::SurfaceFeaturesDesc>,
+    /// The deep snow's trenches and berms as a save caught them (Phase 53f).
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_snow_save: Option<crate::weather_map::DeepSnowSaveDesc>,
+    /// Who presses tracks into snow, mud and puddles (Phase 54a), as a gameplay tag query's
+    /// text: `"!Trait.Weightless"` leaves ghosts' feet off the snow, `"Trait.Heavy"` lets only
+    /// the heavy leave a mark. Empty (the default), every character and resting body, as
+    /// before.
+    #[reflect(skip)]
+    #[serde(
+        with = "ackee_gameplay::tags::query_text",
+        skip_serializing_if = "ackee_gameplay::tags::TagQuery::is_empty"
+    )]
+    pub tracks: ackee_gameplay::tags::TagQuery,
 }
 
 impl Default for WeatherDesc {
@@ -1047,6 +1072,9 @@ impl Default for WeatherDesc {
             forecast: None,
             seasons: None,
             sky_events: None,
+            surfaces: None,
+            deep_snow_save: None,
+            tracks: Default::default(),
         }
     }
 }
@@ -1095,6 +1123,7 @@ impl Default for EnvironmentDesc {
             physics_2d: None,
             ambient_2d: None,
             post_effects: Vec::new(),
+            rules: None,
             seed: 1,
         }
     }
@@ -1233,6 +1262,12 @@ pub struct EntityDesc {
     pub camera_2d: Option<Camera2dDesc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub particles: Option<ParticlesDesc>,
+    /// An effect (Phase 76): a `*.fx.ron` of emitters built from module stacks, or a
+    /// `*.particles.ron` read as the one-emitter effect it converts to. Its first emitter is
+    /// this entity's, seeded as `particles` would be; the others are children named
+    /// `<entity>/<emitter>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
     /// A ribbon left behind where the entity has been: a sword's swing, a car's lights
     /// (Phase 41e).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1330,6 +1365,23 @@ pub struct EntityDesc {
     /// Interactions the entity offers agents and the player (Phase 54e).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smart_object: Option<ackee_gameplay::smart_objects::SmartObjectDesc>,
+    /// The state graph the entity runs (Phase 87a, see [`crate::ai::StateMachineDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_machine: Option<crate::ai::StateMachineDesc>,
+    /// The `*.ability.ron` files the entity is granted from the start (Phase 87b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<String>>,
+    /// A gameplay camera rig (Phase 87c, see [`crate::gameplay::CameraRigDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_rig: Option<crate::gameplay::CameraRigDesc>,
+    /// A cinematic camera rig: a rail, a crane, look-at, focus and a handheld shake (Phase
+    /// 81b, see [`ackee_gameplay::cine::CineRigDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cine_camera: Option<ackee_gameplay::cine::CineRigDesc>,
+    /// A pawn a player possesses as the scene starts (Phase 87d, see
+    /// [`crate::gameplay::PawnDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pawn: Option<crate::gameplay::PawnDesc>,
     /// A cell of an interior, for room and portal culling (see [`RoomDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomDesc>,
@@ -1368,6 +1420,41 @@ pub struct EntityDesc {
     /// [`crate::render_extras::ImpostorDesc`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub impostor: Option<crate::render_extras::ImpostorDesc>,
+    /// A blockout shape the editor builds the mesh and collider from (Phase 78a, see
+    /// [`crate::level_design::BlockoutDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blockout: Option<crate::level_design::BlockoutDesc>,
+    /// A spline the editor bends a mesh along and places instances on (Phase 78b, see
+    /// [`crate::level_design::SplineDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spline: Option<crate::level_design::SplineDesc>,
+    /// Vertex colour painted on this instance of its model (Phase 78c, see
+    /// [`crate::level_design::VertexPaintDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertex_paint: Option<crate::level_design::VertexPaintDesc>,
+    /// A point graph run inside a box (Phase 79, see [`ProceduralDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub procedural: Option<ProceduralDesc>,
+    /// The scene's streaming grid, HLOD, data layers and bookmarks (Phase 77, see
+    /// [`crate::far_field::WorldPartitionDesc`]): on one entity of the persistent scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_partition: Option<crate::far_field::WorldPartitionDesc>,
+    /// The grid layer a top-level entity streams in (Phase 77c): it is kept in the world only
+    /// while its cell is in range. None stays in the persistent scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_layer: Option<String>,
+    /// The data layer the entity belongs to (Phase 77d): it is in the world only while that
+    /// layer is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_layer: Option<String>,
+    /// Instanced foliage painted onto surfaces, from a file (Phase 77f, see
+    /// [`crate::foliage_paint::PaintedFoliageDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub painted_foliage: Option<crate::foliage_paint::PaintedFoliageDesc>,
+    /// A box the editor fills with painted foliage (Phase 77f, see
+    /// [`crate::foliage_paint::FoliageVolumeDesc`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foliage_volume: Option<crate::foliage_paint::FoliageVolumeDesc>,
     /// Gameplay (script) components.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDesc>,
@@ -1599,6 +1686,12 @@ pub struct ModelSettings {
     /// gameplay that looks them up by name. An import owns this list as it owns `colliders`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sockets: Vec<ModelSocket>,
+    /// Smaller vertices (Phase 75e): the cook puts the model's normals and tangents onto
+    /// octahedral 16-bit grids, its texture coordinates into half floats and its skin weights
+    /// into 16 bits (`ackee_asset::compact_vertex`), the precision of the 28-byte vertex.
+    /// Off, the model cooks byte for byte as it always has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_vertices: bool,
 }
 
 /// One collider a model brings with it ([`ModelSettings::colliders`]).
@@ -1681,6 +1774,58 @@ pub struct ImportSettings {
     /// after any levels written by hand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lods: Option<AutoLods>,
+    /// Maps baked from a high-poly mesh onto the model's UVs as it is imported (Phase 57h),
+    /// written beside it with a material that uses them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_maps: Option<MeshMapImport>,
+}
+
+/// Maps an import bakes from a high-poly mesh onto the imported model's first UV set (Phase
+/// 57h): rays from a cage round the model -- its surface pushed out by `ray_distance`, or a
+/// cage mesh -- back into the high-poly mesh.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeshMapImport {
+    /// The high-poly model whose detail is baked, written as `source` is: relative to the
+    /// model's directory where that reaches it inside the project, absolute otherwise. Read
+    /// with the import's scale and up axis.
+    pub high_poly: String,
+    /// A cage: the imported model moved out round the high-poly one, with the same vertices
+    /// and triangles. Without one, rays start `ray_distance` out along the normals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cage: Option<String>,
+    /// The maps' size in texels, a side.
+    pub size: u32,
+    /// How far out the cage is, in metres, when there is no cage mesh.
+    pub ray_distance: f32,
+    /// Rays a texel for ambient occlusion, and how far one may go before it counts as open.
+    pub ao_rays: u32,
+    pub ao_distance: f32,
+    /// Which maps are written: the tangent-space normal, ambient occlusion, thickness,
+    /// curvature and position.
+    pub normal: bool,
+    pub ambient_occlusion: bool,
+    pub thickness: bool,
+    pub curvature: bool,
+    pub position: bool,
+}
+
+impl Default for MeshMapImport {
+    fn default() -> Self {
+        Self {
+            high_poly: String::new(),
+            cage: None,
+            size: 1024,
+            ray_distance: 0.05,
+            ao_rays: 32,
+            ao_distance: 0.5,
+            normal: true,
+            ambient_occlusion: true,
+            thickness: false,
+            curvature: false,
+            position: false,
+        }
+    }
 }
 
 impl Default for ImportSettings {
@@ -1696,6 +1841,7 @@ impl Default for ImportSettings {
             materials: BTreeMap::new(),
             collider: ColliderImport::Convention,
             lods: None,
+            mesh_maps: None,
         }
     }
 }
@@ -1747,6 +1893,10 @@ pub enum ColliderImport {
     Convex,
     /// The model's own triangles, for static level geometry.
     Mesh,
+    /// The model cut into convex pieces (Phase 75f, V-HACD): up to sixteen hulls written
+    /// beside it as `<model>_UCX0.glb` onwards, the way Unreal's `UCX_` meshes are. A concave
+    /// prop that a dynamic body must be, or one too detailed to collide with as triangles.
+    Decompose,
 }
 
 /// Levels of detail an import generates.
@@ -2077,6 +2227,33 @@ pub struct MaterialDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(asset, label = "Wrinkle map")]
     pub wrinkle_map: Option<String>,
+    /// A material graph (`*.matgraph.ron`, Phase 74) or another material file
+    /// (`*.material.ron`) this material is an instance of. With a parent, the template and
+    /// its maps and factors above are not read: the graph says what the surface is, and
+    /// `parameters` override its parameters -- and the parent's overrides, through any depth
+    /// of parents. The flags above (`double_sided`, `cast_shadows`, `weather`, `porosity`,
+    /// `sway`, `view_model`, `toon`) still apply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(asset, label = "Parent material")]
+    pub parent: Option<String>,
+    /// Values for the graph's parameters, by name: a scalar, a vector, a texture file or a
+    /// static switch. Only read where `parent` is set.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[reflect(skip)]
+    pub parameters: BTreeMap<String, GraphParameter>,
+}
+
+/// A material instance's value for one of its graph's parameters (Phase 74c).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GraphParameter {
+    /// A scalar parameter's value.
+    Scalar(f32),
+    /// A vector parameter's (a colour is linear RGBA).
+    Vector([f32; 4]),
+    /// A texture parameter's file, relative to the asset root.
+    Texture(String),
+    /// A static switch, which picks a branch when the material is cooked.
+    Switch(bool),
 }
 
 /// How many wrinkle maps one skin material blends: the rows of a single wrinkle texture.
@@ -2591,6 +2768,8 @@ impl Default for MaterialDesc {
             region_map: None,
             micro_map: None,
             wrinkle_map: None,
+            parent: None,
+            parameters: BTreeMap::new(),
         }
     }
 }
@@ -2614,6 +2793,19 @@ pub struct CameraDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[reflect(skip)]
     pub physical: Option<PhysicalCameraDesc>,
+    /// The pipeline this camera draws with while it is active (ADR 0069), over the project's
+    /// `[render] pipeline` and under the `render_pipeline` graphics setting. Written only when
+    /// set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[reflect(skip)]
+    pub pipeline: Option<CameraPipeline>,
+}
+
+/// The pipeline a camera names (`CameraDesc::pipeline`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CameraPipeline {
+    Forward,
+    Deferred,
 }
 
 impl Default for CameraDesc {
@@ -2624,6 +2816,7 @@ impl Default for CameraDesc {
             far: 500.0,
             clear_color: [0.02, 0.025, 0.04, 1.0],
             physical: None,
+            pipeline: None,
         }
     }
 }
@@ -3471,6 +3664,79 @@ impl Default for StreamingVolumeDesc {
     }
 }
 
+/// A point graph (Phase 79, `ackee_pcg`) run inside a box: procedural content beyond terrain.
+///
+/// In the editor the graph's output is written into the scene as this entity's children, one
+/// per placed prefab or mesh, each named with the key of the point it stands on
+/// (`Tree#00ab...`); a child moved or deleted by hand is remembered in `edits` when the volume
+/// is regenerated, so hand edits survive regeneration. Children without a key are the
+/// author's own and are kept as they are. With `runtime`, nothing is stored: the game
+/// generates the cells around its streaming sources, `budget` cells a frame, the same on every
+/// machine for a seed (and so on a server and its clients).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct ProceduralDesc {
+    /// The `*.pcg.ron` graph, relative to the asset directory.
+    pub graph: String,
+    /// The run's seed (the graph's own when `None`).
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Half-extents in metres around the entity (its rotation and scale are not applied).
+    pub half_extents: [f32; 3],
+    /// The editor regenerates whenever the graph or this section changes.
+    pub live: bool,
+    /// Generated by the game around streaming sources instead of stored in the scene.
+    pub runtime: bool,
+    /// Cells a frame the game generates at most (runtime only).
+    #[reflect(range(1.0, 64.0), step = 1.0)]
+    pub budget: u32,
+    /// Metres around a streaming source within which cells are generated (runtime only).
+    #[reflect(range(0.0, 4000.0), step = 1.0)]
+    pub radius: f32,
+    /// Hand edits to the generated output, by the key of the point each names.
+    #[reflect(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<ProceduralEdit>,
+}
+
+impl Default for ProceduralDesc {
+    fn default() -> Self {
+        Self {
+            graph: String::new(),
+            seed: None,
+            half_extents: [32.0, 16.0, 32.0],
+            live: true,
+            runtime: false,
+            budget: 2,
+            radius: 128.0,
+            edits: Vec::new(),
+        }
+    }
+}
+
+/// A hand edit to one generated instance (Phase 79c): it was deleted, or moved to a transform
+/// relative to the volume's entity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProceduralEdit {
+    Removed(u64),
+    Moved {
+        key: u64,
+        translation: [f32; 3],
+        /// Euler angles in degrees, as a transform's.
+        rotation: [f32; 3],
+        scale: [f32; 3],
+    },
+}
+
+impl ProceduralEdit {
+    pub fn key(&self) -> u64 {
+        match self {
+            Self::Removed(key) | Self::Moved { key, .. } => *key,
+        }
+    }
+}
+
 /// Keeps terrain collidable around the entity: tiles within `collider_radius` meters get
 /// colliders. Cameras, character controllers and dynamic bodies are sources without one.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
@@ -3687,6 +3953,11 @@ pub struct SpriteDesc {
     #[reflect(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nine_slice: Option<[f32; 4]>,
+    /// A normal map in the texture's layout (green up), relative to the asset directory,
+    /// which 2D lights shade the sprite by per pixel (Phase 58c).
+    #[reflect(asset)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal_map: Option<String>,
 }
 
 impl Default for SpriteDesc {
@@ -3704,6 +3975,7 @@ impl Default for SpriteDesc {
             animations: Vec::new(),
             play: None,
             nine_slice: None,
+            normal_map: None,
         }
     }
 }
@@ -4312,6 +4584,11 @@ pub struct PropertyTrack {
     pub field: String,
     /// In time order (sorted when the clip is played).
     pub keys: Vec<PropertyKey>,
+    /// Where a sub-sequence put the track (Phase 81a): the parent's seconds it writes between,
+    /// set only when [`SequenceDesc::flatten`] brings a sub-sequence's tracks in. Never in a
+    /// file.
+    #[serde(skip)]
+    pub window: Option<[f32; 2]>,
 }
 
 /// A field's value at a time, and how it eases to the next key.
@@ -4423,7 +4700,109 @@ pub struct SequenceDesc {
     /// `caption_show` shows them, so a cutscene's lines are captioned with its sounds.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub captions: Vec<CaptionKey>,
+    /// Numbers keyed with curves and their tangents (Phase 81a), as a take's controls and a
+    /// clip's float curves are: a field, or one number of a vector, a colour or a rotation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<CurveTrack>,
+    /// Shots (Phase 81a): named stretches of the timeline, each from a camera. A shot cuts to
+    /// its camera at its start; a movie render names it in a burn-in and can render it alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<ShotDesc>,
+    /// Other sequences played inside this one (Phase 81a), each a stretch of the other's
+    /// timeline placed on this one's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subsequences: Vec<SubSequenceKey>,
+    /// Fades to and from a colour over the whole frame (Phase 81a).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fades: Vec<FadeKey>,
+    /// Takes (Phase 80d's `*.take.ron`) posing characters (Phase 81a).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<TakeKey>,
 }
+
+/// A number keyed with a curve (Phase 81a): the field `component.field` of the entity at
+/// `target`, or one number of it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CurveTrack {
+    /// The entity, by path from the scene's top.
+    pub target: String,
+    pub component: String,
+    pub field: String,
+    /// Which number of a vector or a colour the curve keys (0 to 3: x, y, z, w or red, green,
+    /// blue, alpha), or of a rotation (0 to 2: its angles about X, Y and Z in degrees, applied
+    /// in that order). `None` keys a number field whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    /// Seconds from the sequence's start.
+    pub curve: ackee_curve::Curve,
+    /// Where a sub-sequence put the track (see [`PropertyTrack::window`]). Never in a file.
+    #[serde(skip)]
+    pub window: Option<[f32; 2]>,
+}
+
+/// A shot (Phase 81a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShotDesc {
+    pub name: String,
+    pub start: f32,
+    pub end: f32,
+    /// The camera entity, by path.
+    pub camera: String,
+}
+
+/// A stretch of another sequence played inside this one (Phase 81a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubSequenceKey {
+    /// When it starts on this sequence's timeline.
+    pub time: f32,
+    /// The `*.sequence.ron` file, relative to the asset directory.
+    pub sequence: String,
+    /// Where in the other sequence it starts, seconds.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub start: f32,
+    /// How much of it plays, seconds; 0 plays it to its end.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+}
+
+/// A fade over the whole frame (Phase 81a): from wherever the fade is at `time` to `to` over
+/// `seconds`, 0 clear and 1 all colour.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FadeKey {
+    pub time: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub seconds: f32,
+    pub to: f32,
+    /// Linear RGB; black when left out.
+    #[serde(default, skip_serializing_if = "is_black")]
+    pub color: [f32; 3],
+}
+
+fn is_black(color: &[f32; 3]) -> bool {
+    *color == [0.0; 3]
+}
+
+/// A take posing a character from `time` (Phase 81a): every joint the take keys, over what the
+/// character's animator does, for the take's length or `length`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TakeKey {
+    pub time: f32,
+    /// The character, by path.
+    pub target: String,
+    /// The `*.take.ron` file, relative to the asset directory.
+    pub take: String,
+    /// Seconds; 0 for the take's own length.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub length: f32,
+    /// The parent's second a sub-sequence's stretch ends at, past which the take stops
+    /// posing (set by [`SequenceDesc::flatten`]). Never in a file.
+    #[serde(skip)]
+    pub until: Option<f32>,
+}
+
+/// How deep sub-sequences may nest in one another.
+pub const SUBSEQUENCE_DEPTH: usize = 8;
 
 /// A caption a sequence shows (Phase 59e).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4452,8 +4831,167 @@ impl SequenceDesc {
             .chain(self.audio.iter().map(|k| k.time))
             .chain(self.particles.iter().map(|k| k.time))
             .chain(self.events.iter().map(|k| k.time))
-            .chain(self.captions.iter().map(|k| k.time));
+            .chain(self.captions.iter().map(|k| k.time))
+            .chain(
+                self.curves
+                    .iter()
+                    .flat_map(|t| t.curve.keys.iter().map(|k| k.time)),
+            )
+            .chain(self.shots.iter().map(|s| s.end.max(s.start)))
+            .chain(self.subsequences.iter().map(|k| k.time + k.length.max(0.0)))
+            .chain(self.fades.iter().map(|k| k.time + k.seconds.max(0.0)))
+            .chain(self.takes.iter().map(|k| k.time + k.length.max(0.0)));
         keys.fold(0.0, f32::max)
+    }
+
+    /// The sequence with its sub-sequences played into it and its shots made camera cuts:
+    /// what plays. `load` reads a sequence file by the path a [`SubSequenceKey`] names.
+    ///
+    /// A sub-sequence's keys move to where it starts on this timeline and only those inside
+    /// the stretch it plays are kept; its property and curve tracks write only inside that
+    /// stretch ([`PropertyTrack::window`]); its shots are this sequence's shots too. Its own
+    /// sub-sequences are flattened first, at most [`SUBSEQUENCE_DEPTH`] deep, and a sequence
+    /// inside itself is an error. Keys of this sequence come before a sub-sequence's on the
+    /// same tick, sub-sequences in the order they are listed.
+    pub fn flatten(
+        &self,
+        load: &mut dyn FnMut(&str) -> Result<SequenceDesc, String>,
+    ) -> Result<SequenceDesc, String> {
+        self.flatten_inside(load, &mut Vec::new())
+    }
+
+    fn flatten_inside(
+        &self,
+        load: &mut dyn FnMut(&str) -> Result<SequenceDesc, String>,
+        stack: &mut Vec<String>,
+    ) -> Result<SequenceDesc, String> {
+        let mut out = self.clone();
+        out.subsequences.clear();
+        // A shot cuts to its camera at its start, after the cuts the camera track keys there.
+        let mut shots: Vec<&ShotDesc> = self.shots.iter().collect();
+        shots.sort_by(|a, b| a.start.total_cmp(&b.start));
+        out.camera.extend(shots.into_iter().map(|shot| CameraCut {
+            time: shot.start,
+            camera: shot.camera.clone(),
+            blend: 0.0,
+        }));
+        for key in &self.subsequences {
+            if stack.contains(&key.sequence) {
+                return Err(format!("`{}` plays inside itself", key.sequence));
+            }
+            if stack.len() >= SUBSEQUENCE_DEPTH {
+                return Err(format!(
+                    "sub-sequences nest more than {SUBSEQUENCE_DEPTH} deep at `{}`",
+                    key.sequence
+                ));
+            }
+            stack.push(key.sequence.clone());
+            let child = load(&key.sequence)?.flatten_inside(load, stack)?;
+            stack.pop();
+            let from = key.start.max(0.0);
+            let length = match key.length > 0.0 {
+                true => key.length,
+                false => (child.duration() - from).max(0.0),
+            };
+            let (until, shift) = (from + length, key.time - from);
+            let window = [key.time, key.time + length];
+            let inside = |t: f32| t >= from && t <= until;
+            let narrow = |own: Option<[f32; 2]>| match own {
+                Some([a, b]) => Some([(a + shift).max(window[0]), (b + shift).min(window[1])]),
+                None => Some(window),
+            };
+            for track in child.properties {
+                let mut track = track;
+                for k in &mut track.keys {
+                    k.time += shift;
+                }
+                track.window = narrow(track.window);
+                out.properties.push(track);
+            }
+            for track in child.curves {
+                let mut track = track;
+                for k in &mut track.curve.keys {
+                    k.time += shift;
+                }
+                track.window = narrow(track.window);
+                out.curves.push(track);
+            }
+            macro_rules! moments {
+                ($list:ident) => {
+                    out.$list
+                        .extend(
+                            child
+                                .$list
+                                .into_iter()
+                                .filter(|k| inside(k.time))
+                                .map(|mut k| {
+                                    k.time += shift;
+                                    k
+                                }),
+                        );
+                };
+            }
+            moments!(camera);
+            moments!(animation);
+            moments!(audio);
+            moments!(particles);
+            moments!(events);
+            moments!(captions);
+            moments!(fades);
+            out.takes.extend(
+                child
+                    .takes
+                    .into_iter()
+                    .filter(|k| inside(k.time))
+                    .map(|mut k| {
+                        k.time += shift;
+                        // A take runs no further than the stretch it is in.
+                        k.until = Some(k.until.map_or(window[1], |u| (u + shift).min(window[1])));
+                        k
+                    }),
+            );
+            out.shots
+                .extend(child.shots.into_iter().filter_map(|mut shot| {
+                    let start = (shot.start + shift).max(window[0]);
+                    let end = (shot.end + shift).min(window[1]);
+                    (end > start).then(|| {
+                        shot.start = start;
+                        shot.end = end;
+                        shot
+                    })
+                }));
+        }
+        Ok(out)
+    }
+
+    /// How far the frame is faded at `time`, 0 to 1, and to what colour: each fade key moves
+    /// from where the last left the fade to its `to` over its seconds.
+    pub fn fade_at(&self, time: f32) -> (f32, [f32; 3]) {
+        let mut keys: Vec<&FadeKey> = self.fades.iter().collect();
+        keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let (mut level, mut color) = (0.0f32, [0.0f32; 3]);
+        for key in keys {
+            if key.time > time {
+                break;
+            }
+            let f = match key.seconds > 0.0 {
+                true => ((time - key.time) / key.seconds).clamp(0.0, 1.0),
+                false => 1.0,
+            };
+            // The colour is the key's from its start: fading from black to white goes through
+            // white at the level the black had reached.
+            color = key.color;
+            level += (key.to.clamp(0.0, 1.0) - level) * f;
+        }
+        (level, color)
+    }
+
+    /// The shot at `time`: the last one started by then and not yet ended.
+    pub fn shot_at(&self, time: f32) -> Option<&ShotDesc> {
+        self.shots
+            .iter()
+            .filter(|s| s.start <= time && time < s.end)
+            .max_by(|a, b| a.start.total_cmp(&b.start))
     }
 
     /// Reads a sequence file.
@@ -5931,6 +6469,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         sprite,
         camera_2d,
         particles,
+        effect,
         trail,
         property_animation,
         animator,
@@ -5959,6 +6498,11 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         tags,
         attributes,
         smart_object,
+        state_machine,
+        abilities,
+        camera_rig,
+        cine_camera,
+        pawn,
         room,
         portal,
         tilemap,
@@ -5970,7 +6514,16 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         soft_body,
         lens_flare,
         vat_crowd,
-        impostor
+        impostor,
+        blockout,
+        spline,
+        vertex_paint,
+        procedural,
+        world_partition,
+        grid_layer,
+        data_layer,
+        painted_foliage,
+        foliage_volume
     );
     for component in &instance.components {
         match merged
@@ -7427,6 +7980,11 @@ mod tests {
             tags: Some(vec!["Status.Burning".into()]),
             attributes: Some(Default::default()),
             smart_object: Some(Default::default()),
+            state_machine: Some(Default::default()),
+            abilities: Some(vec!["abilities/dash.ability.ron".into()]),
+            camera_rig: Some(Default::default()),
+            cine_camera: Some(Default::default()),
+            pawn: Some(Default::default()),
             room: Some(RoomDesc::default()),
             portal: Some(PortalDesc::default()),
             tilemap: Some(ackee_2d::tilemap::Tilemap::new("tiles.tileset.ron")),
@@ -7439,6 +7997,15 @@ mod tests {
             lens_flare: Some(Default::default()),
             vat_crowd: Some(Default::default()),
             impostor: Some(Default::default()),
+            blockout: Some(Default::default()),
+            spline: Some(Default::default()),
+            vertex_paint: Some(Default::default()),
+            procedural: Some(Default::default()),
+            world_partition: Some(Default::default()),
+            grid_layer: Some("main".into()),
+            data_layer: Some("night".into()),
+            painted_foliage: Some(Default::default()),
+            foliage_volume: Some(Default::default()),
             ..Default::default()
         };
         let merged = merge_prefab(template, &instance);

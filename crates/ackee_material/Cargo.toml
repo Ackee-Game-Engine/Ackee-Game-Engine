@@ -1,0 +1,25 @@
+[package]
+name = "ackee_material"
+description = "Material graphs (Phase 74): `*.matgraph.ron` compiled to the WGSL that fills the renderer's surface inputs, material instances and layers, the Downlevel tier's checks, and a CPU evaluator the GPU is tested against."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ackee_ecs.workspace = true
+ackee_graph.workspace = true
+ackee_scene.workspace = true
+naga.workspace = true
+ron.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+bytemuck.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

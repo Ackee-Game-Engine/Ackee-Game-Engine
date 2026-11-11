@@ -56,6 +56,14 @@ pub struct FoliageLayerDesc {
     pub wind_frequency: f32,
     /// Drawn as an impostor in the distance; `None` for meshes all the way out.
     pub impostor: Option<FoliageImpostor>,
+    /// Drawn as virtual geometry instead (Phase 86d, ADR 0122): every instance out to
+    /// `cull_distance` is this cluster DAG with the first level's material, its cut chosen per
+    /// instance on the GPU, and the level meshes and the impostor are not drawn. It sways by
+    /// its material's `sway`, as a virtual model does, not by `wind_strength`. Measured faster
+    /// than the levels and the impostor for a wood of palms on the RTX 4070 (`docs/perf.md`).
+    /// Where the device cannot draw virtual geometry the layer is drawn by its levels as if
+    /// this were `None`.
+    pub virtual_geometry: Option<Handle<crate::VirtualMesh>>,
 }
 
 /// A layer's impostor (Phase 51g): drawn instead of its meshes from `distance` out to the
@@ -110,6 +118,8 @@ struct WindUniform {
     fade: [f32; 4],
     /// The camera the frame is drawn from.
     camera: [f32; 4],
+    /// The wind volume's window (Phase 53d): xyz its corner, w its spacing, zero for none.
+    volume: [f32; 4],
 }
 
 #[repr(C)]
@@ -313,7 +323,12 @@ pub(crate) struct FoliageFrame {
 
 /// The renderer's foliage pipelines and layouts.
 pub(crate) struct FoliageGpu {
+    /// Whether a layer with `virtual_geometry` is the traversal's (the device draws virtual
+    /// geometry) rather than its levels' (Phase 86d).
+    pub virtual_layers: bool,
     wind_layout: wgpu::BindGroupLayout,
+    /// The wind volume every layer's group binds on the Full tier, and its window this frame.
+    wind_volume: (wgpu::TextureView, [f32; 4]),
     cull_layout: Option<wgpu::BindGroupLayout>,
     cull_pipeline: Option<FoliageCull>,
     pipelines: Option<FoliagePipelines>,
@@ -398,18 +413,32 @@ impl FoliageGpu {
 
     /// `compute` when the tier has compute shaders and storage buffers.
     pub fn new(device: &wgpu::Device, compute: bool) -> Self {
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        // The Full tier's grass and trees sway in the wind where each stands (Phase 53d).
+        let volume = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        // On both tiers, so a layer's group outlives a switch of tier: the Downlevel tier's
+        // shaders never read it, and its window there is always zero.
         let wind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ackee foliage wind layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
+            entries: &[uniform, volume],
         });
         let cull_layout = compute.then(|| {
             let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -444,11 +473,19 @@ impl FoliageGpu {
             })
         });
         Self {
+            virtual_layers: false,
             wind_layout,
+            wind_volume: (crate::wind_volume::still_air(device), [0.0; 4]),
             cull_layout,
             cull_pipeline: None,
             pipelines: None,
         }
+    }
+
+    /// The wind volume's view and this frame's window (Phase 53d).
+    pub fn set_wind_volume(&mut self, view: &wgpu::TextureView, window: [f32; 4]) {
+        let window = if self.compute() { window } else { [0.0; 4] };
+        self.wind_volume = (view.clone(), window);
     }
 
     pub fn compute(&self) -> bool {
@@ -703,13 +740,18 @@ impl FoliageGpu {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                let uniform = wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wind.as_entire_binding(),
+                };
+                let volume = wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.wind_volume.0),
+                };
                 let wind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee foliage wind"),
                     layout: &self.wind_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wind.as_entire_binding(),
-                    }],
+                    entries: &[uniform, volume],
                 });
                 let mut gpu = LayerGpu {
                     wind,
@@ -887,7 +929,8 @@ impl FoliageGpu {
                 .enumerate()
             {
                 let lods = layer_desc.lods.len().min(MAX_FOLIAGE_LODS);
-                if lods == 0 {
+                // A layer drawn as virtual geometry is the traversal's (`virtual_instances`).
+                if lods == 0 || (layer_desc.virtual_geometry.is_some() && self.virtual_layers) {
                     continue;
                 }
                 let direction = wind.direction.normalize_or(Vec3::X);
@@ -921,10 +964,12 @@ impl FoliageGpu {
                             time.0,
                             time.1,
                         ],
-                        direction: [direction.x, direction.y, direction.z, 0.0],
+                        // w: the frame's wind speed, what a local wind is a share of.
+                        direction: [direction.x, direction.y, direction.z, wind.speed],
                         fade: impostor
                             .map_or([0.0; 4], |(_, _, start, end)| [start, end, 0.0, 0.0]),
                         camera: camera.extend(1.0).to_array(),
+                        volume: self.wind_volume.1,
                     }),
                 );
                 let thinned = scalability.foliage_density < 1.0;
@@ -1523,6 +1568,50 @@ pub(crate) fn set_patch(
     );
 }
 
+impl GpuFoliage {
+    /// The instances of the set's layers drawn as virtual geometry (Phase 86d) within their
+    /// reach of `camera`: each a model matrix, the cluster DAG and the material it draws with.
+    /// `reach` turns a layer's cull distance into the frame's, and `keeps` thins the instances
+    /// as the foliage cull does, so a virtual layer obeys the scalability settings a mesh layer
+    /// does. In patch-key order, so the frame's instance list does not depend on a hash map.
+    pub(crate) fn virtual_instances(
+        &self,
+        camera: Vec3,
+        reach: impl Fn(f32) -> f32,
+        keeps: impl Fn([f32; 3]) -> bool,
+    ) -> Vec<(Mat4, Handle<crate::VirtualMesh>, Handle<Material>)> {
+        let mut out = Vec::new();
+        let mut keys: Vec<u64> = self.patches.keys().copied().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let patch = &self.patches[&key];
+            let Some(layer) = self.desc.layers.get(patch.layer) else {
+                continue;
+            };
+            let (Some(asset), Some(lod)) = (layer.virtual_geometry, layer.lods.first()) else {
+                continue;
+            };
+            let reach = reach(layer.cull_distance);
+            if patch.center.distance(camera) - patch.radius > reach {
+                continue;
+            }
+            for instance in &patch.instances {
+                let position = Vec3::from_slice(&instance.placement[..3]);
+                if position.distance(camera) > reach || !keeps(position.to_array()) {
+                    continue;
+                }
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(instance.placement[3]),
+                    Quat::from_array(instance.rotation),
+                    position,
+                );
+                out.push((model, asset, lod.material));
+            }
+        }
+        out
+    }
+}
+
 pub(crate) fn remove_patch(foliage: &mut GpuFoliage, key: u64) -> bool {
     foliage.patches.remove(&key).is_some()
 }
@@ -1540,7 +1629,7 @@ mod tests {
     #[test]
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<InstanceGpu>(), 32);
-        assert_eq!(size_of::<WindUniform>(), 64);
+        assert_eq!(size_of::<WindUniform>(), 80);
         assert_eq!(size_of::<CullUniform>(), 6 * 16 + 4 * 16);
     }
 

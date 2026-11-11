@@ -212,6 +212,74 @@ the `.blend` is saved. Turn it on with **Live link** in the editor's preferences
 talk only through the protocol in [Live link protocol](reference/live-link.md); see the add-on's
 README for installing it.
 
+## Asset identity and redirects
+
+Every asset has an **id**: 128 bits, written as 32 hex digits ([ADR 0105](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0105-asset-identity-and-the-registry.md)).
+Until it is written down an asset's id is derived from its path, so a project that never asked
+for ids has stable ones for as long as its files stay put. An id is written down when it has to
+outlive the path -- before a rename or a move, when an asset is tagged or given a licence, and
+by `ackee assets assign-ids` -- in one of two places:
+
+- a RON asset keeps it in a **header**, leading comment lines starting `//@` that every RON
+  reader skips:
+
+  ```ron
+  //@ (
+  //@     id: "4c0f2b1e9d...",
+  //@     tags: ["floor"],
+  //@     refs: {"textures/brick.png": "8e1d..."},
+  //@ )
+  (base_color_texture: Some("textures/brick.png"))
+  ```
+
+- any other file keeps it in a side-car, `<file>.meta.ron` (`brick.png.meta.ron`), with the
+  same fields as plain RON.
+
+`refs` records the id of each asset the file names, so a reference outlives a move that left
+its path behind. The cook strips headers and leaves `.meta.ron` files out, so ids, tags and
+licences never reach a pack: `ackee assets assign-ids` changes no cooked byte. The editor's
+saves keep a file's header; a script that rewrites RON files should keep the leading `//@`
+lines too, or the file falls back to its derived id.
+
+**Renaming and moving.** The content browser's **Rename**, the MCP tool `assets.move` and
+`ackee assets move --asset A --to B` move the asset with its side-cars (`.meta.ron`,
+`.texture.ron`, `.model.ron`, ...), rewrite every reference to it -- quoted paths in RON, TOML
+and JSON files, a glTF's relative `uri`s, the `refs` tables and, in the editor, the open scene
+in memory -- write its id down, and leave a **redirect** at the old path,
+`<old>.redirect.ron`: `(to: "textures/floors/brick.png", id: "...")`. A folder moves file by
+file. In the editor it is all one undo step. A redirect answers what the rename could not
+reach: gameplay code that names a path as a string, files outside the asset directory, a file
+that arrives later from another branch. The cook fails a reference that still names a
+redirected path, with the file, the line and the new path; `ackee assets fix-redirects` (or
+**Fix Redirects** in the content browser) rewrites every remaining reference -- the project's
+Rust and C++ too, from the command line -- and removes the redirects. A packaged game never
+follows a redirect: what it loads is what the cook packed.
+
+A reference whose recorded id is found nowhere fails the cook naming the file and the line:
+
+```text
+materials/stone.material.ron:8: names `textures/brick.png` (asset 4c0f2b1e), which is not in
+the asset directory, and no asset has its id -- restore the asset, or point the reference at
+another one
+```
+
+`ackee assets` is the asset database from the command line:
+
+| Action | What it does |
+|---|---|
+| `find [--text w] [--type T] [--tag T] [--licence L] [--folder F]` | Search the registry |
+| `references --asset A` / `dependents --asset A [--all]` | What it uses / what uses it |
+| `size --asset A` | The size map: cooked bytes and video memory under an asset or a level |
+| `unused` | Assets nothing reaches |
+| `validate` | The reference checks and the `[assets]` rules |
+| `move --asset A --to B` | Rename or move, with redirects |
+| `fix-redirects` | Rewrite references to redirected paths and remove the redirects |
+| `assign-ids` | Write every id down |
+
+Each takes `--json`. The registry's index is kept in `<project>/.ackee/assets/registry.ron`
+and refreshed incrementally: only files whose size or modification time changed are read
+again.
+
 ## Licences
 
 Every asset a project ships should be credited in a `LICENSES.md` above it, and the import

@@ -152,6 +152,7 @@ fn everything(renderer: &mut Renderer) -> World {
             wind_strength: 0.0,
             wind_frequency: 1.0,
             impostor: None,
+            virtual_geometry: None,
         }],
     });
     let tufts: Vec<FoliageInstanceDesc> = (0..400)

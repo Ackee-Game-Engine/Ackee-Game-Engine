@@ -63,12 +63,14 @@ const COLOR: TextureUsage = TextureUsage {
     normal: false,
     data: false,
     sprite: false,
+    mask: false,
 };
 const NORMAL: TextureUsage = TextureUsage {
     color: false,
     normal: true,
     data: false,
     sprite: false,
+    mask: false,
 };
 
 /// A cook on the GPU, or `None` with a message where the block encoders do not build on this
@@ -286,4 +288,124 @@ fn an_uncompressed_cook_on_the_gpu_is_the_cpus() {
     let gpu =
         CookedTexture::cook_source_gpu(&mut jobs, &source, COLOR, &processing, false).unwrap();
     assert!(cpu == gpu, "the same bytes");
+}
+
+/// A mip level streamed to the GPU in bands -- of one destination row, of a few, of odd
+/// heights whose last source row is never read -- is the CPU's level to the byte.
+#[test]
+fn mips_streamed_in_bands_are_the_cpus() {
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
+    };
+    for (width, height) in [(37, 11), (64, 64), (5, 1), (1, 9), (130, 67)] {
+        let image = ImageData {
+            width,
+            height,
+            rgba8: (0..width * height * 4)
+                .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+                .collect(),
+        };
+        for space in [ColorSpace::Srgb, ColorSpace::Linear] {
+            let cpu = image.downsample(space);
+            for band_bytes in [1, u64::from(width) * 4 * 6, 1 << 20] {
+                let gpu = ackee_asset::gpu_tools::downsample_with_jobs(
+                    &mut jobs, &image, space, band_bytes,
+                )
+                .unwrap();
+                assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
+                assert!(
+                    cpu.rgba8 == gpu.rgba8,
+                    "{width} × {height} {space:?} in bands of {band_bytes} bytes"
+                );
+            }
+        }
+    }
+}
+
+/// The import dialog's texture previews (Phase 57b) are the mips' box filter down to the size
+/// asked for, the same bytes on the GPU, and `preview_on` holds them to the CPU's with
+/// `--verify`.
+#[test]
+fn texture_previews_on_the_gpu_are_the_cpus() {
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
+    };
+    let image = ImageData {
+        width: 1000,
+        height: 300,
+        rgba8: (0..1000u32 * 300 * 4)
+            .map(|i| (i.wrapping_mul(40_503) >> 7) as u8)
+            .collect(),
+    };
+    for max in [256, 100, 1, 4096] {
+        let cpu = ackee_asset::gpu_tools::preview(&image, ColorSpace::Srgb, max);
+        assert!(cpu.width <= max && cpu.height <= max);
+        let gpu =
+            ackee_asset::gpu_tools::preview_with_jobs(&mut jobs, &image, ColorSpace::Srgb, max)
+                .unwrap();
+        assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height), "{max}");
+        assert!(cpu.rgba8 == gpu.rgba8, "a preview of at most {max}");
+    }
+    let (preview, ran) = ackee_asset::gpu_tools::preview_on(
+        &image,
+        ColorSpace::Srgb,
+        256,
+        ackee_gpu_jobs::ToolDevice::Gpu,
+        true,
+    )
+    .unwrap();
+    assert!(ran.on_gpu());
+    assert_eq!((preview.width, preview.height), (250, 75));
+}
+
+/// A large texture's preview, on the CPU and the GPU: what the import dialog waits for after
+/// decoding. 8K here; `--ignored` adds 16K (two gigabytes of memory).
+#[test]
+fn a_large_texture_preview_is_measured() {
+    measure_preview(8192);
+}
+
+#[test]
+#[ignore = "a 16K texture's preview: two gigabytes of memory, run by hand"]
+fn a_16k_texture_preview_is_measured() {
+    measure_preview(16384);
+}
+
+fn measure_preview(side: u32) {
+    let Some(mut jobs) = GpuJobs::for_tests() else {
+        return;
+    };
+    let image = ImageData {
+        width: side,
+        height: side,
+        rgba8: (0..side * side)
+            .flat_map(|i| {
+                let v = i.wrapping_mul(2_654_435_761);
+                [v as u8, (v >> 8) as u8, (v >> 16) as u8, 255]
+            })
+            .collect(),
+    };
+    ackee_asset::gpu_tools::preview_with_jobs(
+        &mut jobs,
+        &ImageData {
+            width: 4,
+            height: 4,
+            rgba8: vec![0; 64],
+        },
+        ColorSpace::Srgb,
+        2,
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let cpu = ackee_asset::gpu_tools::preview(&image, ColorSpace::Srgb, 256);
+    let cpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = std::time::Instant::now();
+    let gpu = ackee_asset::gpu_tools::preview_with_jobs(&mut jobs, &image, ColorSpace::Srgb, 256)
+        .unwrap();
+    let gpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "a {side}² texture's 256-texel preview on {}: CPU {cpu_ms:.0} ms, GPU {gpu_ms:.0} ms",
+        jobs.adapter_name()
+    );
+    assert!(cpu.rgba8 == gpu.rgba8);
 }

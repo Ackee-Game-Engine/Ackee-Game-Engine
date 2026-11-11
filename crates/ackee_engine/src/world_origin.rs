@@ -12,7 +12,14 @@
 //! teleport. Nothing in the world moves relative to anything else.
 //!
 //! A scene opts in with `environment.floating_origin`; without it the world never moves, and
-//! nothing here runs. Networked play keeps the origin where it is (see the ADR).
+//! nothing here runs.
+//!
+//! **Networked play (Phase 55c).** The server decides: it keeps its world near its players
+//! (the middle of what each client sees from, and a listen server's own camera), rebases as a
+//! standalone game does, and from then on its snapshots say where its origin is. A client
+//! never rebases on its own; it follows the server's origin when a snapshot names a new one,
+//! through the same [`shift_world`], which moves the session's records, predictions and
+//! interpolation with everything else (`netplay::shift_origin`).
 //!
 //! [ADR 0092]: ../../docs/adr/0092-a-floating-origin.md
 
@@ -72,18 +79,23 @@ fn focus(world: &World) -> Option<Vec3> {
 }
 
 /// Moves the world back under the camera when it has strayed past the threshold. A system,
-/// first thing in the frame; it does nothing for a scene without a floating origin and in
-/// networked play.
+/// first thing in the frame; it does nothing for a scene without a floating origin, and on a
+/// client, which follows its server's origin instead. A server keeps the world near its
+/// players (Phase 55c).
 pub fn update_world_origin(world: &mut World) {
     let Some(settings) = world.resource::<WorldOrigin>().and_then(|o| o.settings) else {
         return;
     };
-    // Networked play keeps the origin where it is: the server and every client would have
-    // to move together (ADR 0092).
     if !may_move(world) {
         return;
     }
-    let Some(focus) = focus(world) else {
+    let camera = focus(world);
+    let focus = if world.resource::<crate::netplay::ServerSession>().is_some() {
+        crate::netplay::server_focus(world, camera)
+    } else {
+        camera
+    };
+    let Some(focus) = focus else {
         return;
     };
     let delta = rebase_for(focus, &settings);
@@ -92,14 +104,15 @@ pub fn update_world_origin(world: &mut World) {
     }
 }
 
-/// Whether the origin may move now: not in networked play (see the ADR).
+/// Whether this machine may move the origin: not a client, which follows its server's
+/// (Phase 55c; before it, networked play kept the origin still).
 fn may_move(world: &World) -> bool {
-    world.resource::<crate::netplay::ServerSession>().is_none()
-        && world.resource::<crate::netplay::ClientSession>().is_none()
+    world.resource::<crate::netplay::ClientSession>().is_none()
 }
 
 /// Moves the world so its origin is at `target` (absolute metres, rounded to whole 4 m): what
-/// gameplay asks for before a teleport across a large world. False in networked play.
+/// gameplay asks for before a teleport across a large world. False on a client, whose world
+/// follows the server's.
 pub fn rebase_to(world: &mut World, target: [f64; 3]) -> bool {
     if !may_move(world) || !target.iter().all(|v| v.is_finite()) {
         return false;
@@ -179,6 +192,8 @@ pub fn shift_world(world: &mut World, delta: Vec3) {
         *to -= delta;
     }
     crate::terrain_foliage::regrow_everywhere(world);
+    // A session's records, predictions and interpolation (Phase 55c).
+    crate::netplay::shift_origin(world, delta);
     if let Some(origin) = world.resource_mut::<WorldOrigin>() {
         origin.offset[0] += f64::from(delta.x);
         origin.offset[1] += f64::from(delta.y);

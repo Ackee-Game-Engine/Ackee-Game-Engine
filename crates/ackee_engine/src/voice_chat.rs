@@ -624,9 +624,10 @@ pub struct Microphone {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Microphone {
-    /// Whether to open the microphone: not when `ACKEE_NO_MICROPHONE` is set.
+    /// Whether to open the microphone: `a.microphone`, which `ACKEE_NO_MICROPHONE` being set
+    /// turns off (Phase 85b).
     fn wanted() -> bool {
-        std::env::var_os("ACKEE_NO_MICROPHONE").is_none()
+        ackee_core::cvar::flag("a.microphone")
     }
 
     /// The default input device, if there is one.
@@ -705,8 +706,14 @@ impl Resampler {
     }
 }
 
+/// Without the audio devices (Phase 88a) there is no microphone.
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "audio-devices")))]
+fn open_input(_queue: Arc<Mutex<VecDeque<f32>>>) -> Option<()> {
+    None
+}
+
 /// Opens the default input device into `queue`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "audio-devices"))]
 fn open_input(queue: Arc<Mutex<VecDeque<f32>>>) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_input_device()?;

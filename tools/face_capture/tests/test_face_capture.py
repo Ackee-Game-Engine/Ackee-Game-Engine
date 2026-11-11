@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. Proprietary; see /LICENSE at the repository root.
+# Copyright (c) 2026 Ackee Engine. Ackee Engine License; see /LICENSE at the repository root.
 """Unit tests for the arithmetic and the file the face capture tool writes.
 
 These run under the system Python, with neither MediaPipe nor OpenCV installed:

@@ -136,6 +136,7 @@ fn grass(renderer: &mut Renderer) -> Handle<GpuFoliage> {
             wind_strength: 0.5,
             wind_frequency: 1.0,
             impostor: None,
+            virtual_geometry: None,
         }],
     })
 }
@@ -393,6 +394,85 @@ fn a_swaying_quad_moves_with_the_wind_and_a_plain_one_does_not() {
             (still_east - still_west).abs() < 0.5,
             "a material without `sway` moved {:.2} columns on {tier:?}",
             still_east - still_west
+        );
+    }
+}
+
+/// A wind volume that blows everywhere at `wind`, for the tests below.
+fn volume_blowing(wind: Vec3, version: u64) -> (Vec3, Vec<[f32; 4]>, u64) {
+    let [nx, ny, nz] = ackee_render::WIND_VOLUME_CELLS;
+    let spacing = ackee_render::WIND_VOLUME_SPACING;
+    let origin = Vec3::new(
+        -spacing * (nx / 2) as f32,
+        -spacing * 2.0,
+        -spacing * (nz / 2) as f32,
+    );
+    let texels = vec![[wind.x, wind.y, wind.z, 0.0]; (nx * ny * nz) as usize];
+    (origin, texels, version)
+}
+
+/// Phase 53d: on the Full tier, grass reads the wind volume where it stands, so a volume
+/// blowing west leans a blade west under a frame wind that blows east; taking the volume away
+/// gives the frame back exactly; and the Downlevel tier keeps the frame's one wind whatever
+/// the volume says.
+#[test]
+fn grass_leans_in_the_wind_volume_where_it_stands() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    let foliage = grass(&mut renderer);
+    renderer.set_foliage_patch(
+        foliage,
+        0,
+        0,
+        &[FoliageInstanceDesc {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: 1.0,
+        }],
+    );
+    let mut world = scene(Vec3::new(0.0, 2.0, 0.0), 9.0);
+    world.spawn_bundle((Transform::default(), FoliageRenderer { foliage }));
+    let east = wind_along(Vec3::X, 0.25);
+    for &tier in tiers(&renderer) {
+        renderer.set_tier(tier).unwrap();
+        let draw = |renderer: &mut Renderer, name: &str| {
+            renderer.set_wind(east);
+            renderer.set_foliage_wind(foliage, east.seconds);
+            renderer.render_world(&world).unwrap();
+            let image = renderer.read_pixels().unwrap();
+            save(&image, &format!("wind_volume_{name}_{tier:?}.png"));
+            image
+        };
+        renderer.set_wind_volume(None);
+        let plain = draw(&mut renderer, "none");
+        let (origin, texels, version) = volume_blowing(Vec3::new(-east.speed, 0.0, 0.0), 1);
+        renderer.set_wind_volume(Some(ackee_render::WindVolumeFrame {
+            origin,
+            texels: &texels,
+            version,
+        }));
+        let blown = draw(&mut renderer, "west");
+        let (plain_x, _) = centroid_x(&plain, green);
+        let (blown_x, count) = centroid_x(&blown, green);
+        assert!(count > 200, "{count} blade pixels on {tier:?}");
+        if tier == Tier::Full {
+            assert!(
+                blown_x < plain_x - 2.0,
+                "the volume's west wind leans the blade west of the frame's east lean: \
+                 {blown_x:.1} against {plain_x:.1}"
+            );
+        } else {
+            assert_eq!(
+                plain.rgba8, blown.rgba8,
+                "the Downlevel tier keeps the frame's one wind"
+            );
+        }
+        renderer.set_wind_volume(None);
+        assert_eq!(
+            draw(&mut renderer, "after").rgba8,
+            plain.rgba8,
+            "no volume is the frame there was before, on {tier:?}"
         );
     }
 }

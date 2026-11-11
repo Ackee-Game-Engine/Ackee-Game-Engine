@@ -1,0 +1,7 @@
+// Input map shared by sentry_rust, sentry_cpp and sentry_graph.
+(
+    actions: {
+        // Alerts the sentry from whatever it is doing.
+        "Ping": [Key(KeyP), PadButton(South)],
+    },
+)

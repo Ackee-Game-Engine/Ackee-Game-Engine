@@ -223,6 +223,8 @@ pub struct MusicClock {
     playing: AtomicBool,
     bpm: AtomicU64,
     beat: AtomicU64,
+    /// The heard track's beats a bar (Phase 83e: sounds started on the next bar).
+    beats_per_bar: AtomicU64,
 }
 
 impl MusicClock {
@@ -234,6 +236,21 @@ impl MusicClock {
                 f64::from_bits(self.beat.load(Ordering::Relaxed)),
             )
         })
+    }
+
+    /// [`MusicClock::now`] with the heard track's beats a bar.
+    pub fn now_with_bar(&self) -> Option<(f64, f64, u32)> {
+        let (bpm, beats) = self.now()?;
+        let per_bar = self.beats_per_bar.load(Ordering::Relaxed) as u32;
+        Some((bpm, beats, per_bar.max(1)))
+    }
+
+    /// Puts the clock somewhere, as the music's sound would, for tests of what reads it.
+    #[cfg(test)]
+    pub(crate) fn set_for_test(&self, bpm: f64, beats: f64, beats_per_bar: u32) {
+        self.beats_per_bar
+            .store(u64::from(beats_per_bar), Ordering::Relaxed);
+        self.set(Some((bpm, beats)));
     }
 
     fn set(&self, heard: Option<(f64, f64)>) {
@@ -565,6 +582,11 @@ impl Sound for MusicSound {
         let now = self.position;
         // Where the heard track is, for synth clocks.
         let heard = self.tracks.iter().rev().find(|t| t.origin <= now);
+        if let Some(track) = heard {
+            self.clock
+                .beats_per_bar
+                .store(u64::from(track.tempo.beats_per_bar), Ordering::Relaxed);
+        }
         self.clock.set(heard.map(|track| {
             let beats = (now - track.origin) as f64 / track.tempo.samples_per_beat(self.rate);
             (track.tempo.bpm, beats)

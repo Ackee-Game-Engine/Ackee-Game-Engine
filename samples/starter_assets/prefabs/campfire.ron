@@ -1,0 +1,13 @@
+// A campfire: a ring of stones, logs, glowing coals, flames and a warm light that reaches about
+// fourteen metres. Its origin is on the ground at its middle. The starter pack (Phase 91d), CC0.
+(
+    name: Some("Campfire"),
+    point_light: Some((color: (1.0, 0.6, 0.25), intensity: 40.0, range: 14.0)),
+    children: [
+        (mesh: Some(Gltf("models/campfire_stones.glb")), material: Some((asset: Some("materials/rock.material.ron")))),
+        (mesh: Some(Gltf("models/campfire_logs.glb")), material: Some((asset: Some("materials/bark.material.ron")))),
+        (transform: (translation: (0.0, 0.05, 0.0), scale: (0.9, 0.12, 0.9)), mesh: Some(Sphere),
+         material: Some((asset: Some("materials/embers.material.ron")))),
+        (prefab: Some("effects/fire.ron"), transform: (translation: (0.0, 0.4, 0.0))),
+    ],
+)

@@ -713,6 +713,7 @@ pub fn scatter_card(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState,
                         runtime: false,
                         sampler: Sampler::Surface,
                         impostor: None,
+                        tags: Default::default(),
                     });
                     panel.scatter_layer = edited.layers.len() - 1;
                     changed = true;
@@ -766,6 +767,17 @@ pub fn scatter_card(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState,
                         changed |= ui
                             .checkbox(&mut layer.runtime, "grown by the game")
                             .changed();
+                        ui.end_row();
+                        ui.label("tags").on_hover_text(
+                            "Only where the tags of the areas a point falls in match, \
+                             as in Ground.Wet, !Area.Village",
+                        );
+                        let mut text = layer.tags.to_string();
+                        if ui.text_edit_singleline(&mut text).changed() {
+                            layer.tags =
+                                ackee_engine::gameplay::rules::tags::TagQuery::parse(&text);
+                            changed = true;
+                        }
                         ui.end_row();
                         ui.label("sampler");
                         let current = match &layer.sampler {
@@ -839,8 +851,9 @@ pub fn scatter_card(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState,
             }
             ui.label(
                 RichText::new(format!(
-                    "{} placed objects kept clear of",
-                    edited.obstacles.len()
+                    "{} placed objects kept clear of, {} tagged areas",
+                    edited.obstacles.len(),
+                    edited.areas.len()
                 ))
                 .size(11.0)
                 .color(theme::TEXT_TERTIARY),
@@ -848,7 +861,10 @@ pub fn scatter_card(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState,
             ui.horizontal(|ui| {
                 keep_clear = ui
                     .button("Keep clear of the scene")
-                    .on_hover_text("Take every collider on the terrain as an obstacle")
+                    .on_hover_text(
+                        "Take every collider on the terrain as an obstacle, and every tagged \
+                         trigger as an area",
+                    )
                     .clicked();
                 undo = ui.button("Undo").clicked();
                 apply = ui.add_enabled(dirty, egui::Button::new("Apply")).clicked();
@@ -859,10 +875,13 @@ pub fn scatter_card(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState,
         },
     );
     if keep_clear {
-        let result = editor.terrain_obstacles(entity);
-        if let Some(found) = state.report(result) {
+        let result = editor
+            .terrain_obstacles(entity)
+            .and_then(|found| Ok((found, editor.terrain_tag_areas(entity)?)));
+        if let Some((found, areas)) = state.report(result) {
             let mut edited = next.take().unwrap_or_else(|| scatter.clone());
             edited.obstacles = found;
+            edited.areas = areas;
             next = Some(edited);
         }
     }

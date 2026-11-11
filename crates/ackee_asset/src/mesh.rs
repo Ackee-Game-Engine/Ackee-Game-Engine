@@ -363,6 +363,20 @@ impl ImageData {
             image::ExtendedColorType::Rgba8,
         )
     }
+
+    /// The image as the bytes of a PNG file, the same bytes every time.
+    pub fn encode_png(&self) -> image::ImageResult<Vec<u8>> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut out,
+            &self.rgba8,
+            self.width,
+            self.height,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
+        Ok(out.into_inner())
+    }
 }
 
 /// A texture a material samples.

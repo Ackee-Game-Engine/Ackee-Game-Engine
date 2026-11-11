@@ -63,14 +63,8 @@ pub fn allow_mega_geometry(allowed: bool) {
     expect(dead_code, reason = "read only by the Windows Vulkan device path")
 )]
 pub(crate) fn asked_for() -> bool {
-    match std::env::var("ACKEE_MEGA_GEOMETRY")
-        .map(|value| value.to_ascii_lowercase())
-        .as_deref()
-    {
-        Ok("off" | "0" | "false") => false,
-        Ok("on" | "1" | "true") => true,
-        _ => ALLOWED.load(Ordering::Relaxed),
-    }
+    // `r.mega_geometry`, or its old name `ACKEE_MEGA_GEOMETRY` (Phase 85b).
+    ackee_core::cvar::switch("r.mega_geometry").or(ALLOWED.load(Ordering::Relaxed))
 }
 
 /// `VK_NV_cluster_acceleration_structure`'s limits

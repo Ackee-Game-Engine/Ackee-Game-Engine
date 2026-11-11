@@ -169,11 +169,14 @@ impl GpuImpostor {
     }
 }
 
-/// A bake the frame half has to draw: the impostor and the meshes it is of.
+/// A bake the frame half has to draw: the impostor and the meshes it is of. An atlas baked
+/// elsewhere (a tool job, Phase 57f) has its top level written already and no parts: only
+/// its mips are made.
 #[derive(Debug, Clone)]
 pub(crate) struct ImpostorBake {
     pub impostor: Handle<GpuImpostor>,
     pub parts: Vec<(Handle<GpuMesh>, Handle<Material>)>,
+    pub uploaded: bool,
 }
 
 /// What the draw pipelines are built from, kept until the first frame that draws an impostor.
@@ -312,6 +315,10 @@ struct BatchUniform {
     direction: [f32; 4],
     fade: [f32; 4],
     camera: [f32; 4],
+    /// The foliage layer's wind volume window (Phase 53d): zero, no volume, since a mesh's or
+    /// a crowd's impostor does not sway. The layer layout is the foliage's, so the uniform is
+    /// its size.
+    volume: [f32; 4],
 }
 
 /// The renderer's impostor layouts and sampler (both halves make bind groups against them), and
@@ -327,6 +334,9 @@ pub(crate) struct ImpostorGpu {
     /// The frame's impostors of meshes and crowds ([`ImpostorBatch`]): each batch's camera and
     /// fade, as a foliage layer's uniform is, and one instance buffer for all of them.
     batch_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The wind volume a batch's layer group binds (the foliage layer layout's second entry,
+    /// Phase 53d): still air, since a mesh's or a crowd's impostor does not sway.
+    still_air: Option<wgpu::TextureView>,
     batch_instances: Option<wgpu::Buffer>,
 }
 
@@ -426,6 +436,7 @@ impl ImpostorGpu {
             pipelines: None,
             bake_pipelines: None,
             batch_uniforms: Vec::new(),
+            still_air: None,
             batch_instances: None,
         }
     }
@@ -500,7 +511,8 @@ impl ImpostorGpu {
                 format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_SRC,
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             })
         };
@@ -787,6 +799,42 @@ impl ImpostorGpu {
         }
     }
 
+    /// Writes an atlas baked elsewhere (Phase 57f's tool job) into an impostor's top level:
+    /// colour and coverage (premultiplied sRGB) and normal and depth, `atlas_size²` texels of
+    /// four bytes each. Its mips are made by the next frame's bake, as a drawn bake's are.
+    pub fn write_atlas(
+        queue: &wgpu::Queue,
+        impostor: &GpuImpostor,
+        albedo: &[u8],
+        normal_depth: &[u8],
+    ) {
+        let size = impostor.settings.atlas_size();
+        for (texture, bytes) in [
+            (&impostor.albedo, albedo),
+            (&impostor.normal_depth, normal_depth),
+        ] {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * size),
+                    rows_per_image: Some(size),
+                },
+                wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
     /// Builds the draw pipelines if they are not yet, ahead of a frame that draws impostors.
     pub fn ensure_pipelines(&mut self, device: &wgpu::Device) {
         if self.pipelines.is_none()
@@ -886,7 +934,8 @@ impl ImpostorGpu {
             let (albedo_view, normal_view) =
                 (level(&impostor.albedo, 0), level(&impostor.normal_depth, 0));
             let depth_view = depth.create_view(&Default::default());
-            {
+            // An atlas baked elsewhere has its top level already: only its mips are drawn.
+            if !bake.uploaded {
                 let clear = |view| {
                     Some(wgpu::RenderPassColorAttachment {
                         view,
@@ -1053,13 +1102,22 @@ impl ImpostorGpu {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                let still_air = self
+                    .still_air
+                    .get_or_insert_with(|| crate::wind_volume::still_air(device));
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("ackee impostor batch"),
                     layout: &layer_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(still_air),
+                        },
+                    ],
                 });
                 self.batch_uniforms.push((buffer, group));
             }
@@ -1071,6 +1129,7 @@ impl ImpostorGpu {
                     direction: [1.0, 0.0, 0.0, 0.0],
                     fade: [start, end.max(start + 1e-3), 0.0, 0.0],
                     camera: camera.extend(1.0).to_array(),
+                    volume: [0.0; 4],
                 }),
             );
             frame.draws.push(BatchDraw {
@@ -1301,8 +1360,9 @@ mod tests {
     fn gpu_structs_match_the_shaders() {
         assert_eq!(size_of::<ImpostorUniform>(), 32);
         assert_eq!(size_of::<ImpostorInstance>() as u64, INSTANCE_SIZE);
-        // A foliage layer's uniform, which the shaders read at group 2.
-        assert_eq!(size_of::<BatchUniform>(), 64);
+        // A foliage layer's uniform, which the shaders read at group 2: 80 bytes since Phase
+        // 53d's wind volume joined it.
+        assert_eq!(size_of::<BatchUniform>(), 80);
         assert!(size_of::<BakeView>() as u64 <= BAKE_STRIDE);
     }
 

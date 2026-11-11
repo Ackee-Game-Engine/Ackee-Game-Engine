@@ -307,6 +307,7 @@ fn apply_overrides(
             "box" => ColliderImport::Box,
             "convex" => ColliderImport::Convex,
             "mesh" => ColliderImport::Mesh,
+            "decompose" => ColliderImport::Decompose,
             _ => ColliderImport::Convention,
         };
     }
@@ -718,14 +719,82 @@ fn texture_report(session: &Session, info: &TextureInfo) -> Value {
         "height": info.height,
         "format": info.format,
         "fileBytes": info.file_bytes,
-        "usage": match (usage.normal, usage.data) {
-            (true, _) => "normal",
-            (_, true) => "data",
+        "usage": match (usage.normal, usage.data, usage.mask) {
+            (true, _, _) => "normal",
+            (_, true, _) => "data",
+            (_, _, true) => "mask",
             _ => "color",
         },
         "costs": { "tiers": tiers_json(&info.tiers) },
         "warnings": info.warnings,
     })
+}
+
+/// `assets.texture_levels` (Phase 75f): a texture cooked as the cook would, level by level.
+pub(super) fn texture_levels(session: &Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    use ackee_editor_core::asset_inspector as inspector;
+    let texture = match target(session, args.text("path")?)? {
+        Target::Texture(texture) => texture,
+        Target::Model(_) => return Err(ToolError::new("`path` is a model, not a texture")),
+    };
+    let side = match args.opt_int("max_size")? {
+        None => 1024,
+        Some(side) if (4..=16384).contains(&side) => side as u32,
+        Some(side) => {
+            return Err(ToolError::new(format!(
+                "`max_size` is {side}; it is a side in texels, 4 to 16384"
+            )));
+        }
+    };
+    let settings = match inspector::read_texture_settings(&texture) {
+        Some(Ok(settings)) => settings,
+        Some(Err(error)) => return Err(ToolError::new(error)),
+        None => Default::default(),
+    };
+    let usage = inspector::usage_by_name(&texture);
+    let cooked = failed(inspector::cooked_levels(&texture, &settings, usage, side))?;
+    let plain = failed(inspector::cooked_levels(
+        &texture,
+        &ackee_engine::scene::texture_settings::TextureSettings {
+            compression: ackee_engine::scene::texture_settings::TextureCompression::None,
+            ..settings.clone()
+        },
+        usage,
+        side,
+    ))?;
+    let psnr = match cooked.encoding.is_block_compressed() && !cooked.encoding.is_float() {
+        true => {
+            let decoded = ackee_engine::asset::CookedTexture {
+                width: plain.width,
+                height: plain.height,
+                encoding: plain.encoding,
+                levels: plain.levels.clone(),
+            };
+            Some(cooked.level_psnr(&decoded, 0)).filter(|p| p.is_finite())
+        }
+        false => None,
+    };
+    let levels: Vec<Value> = inspector::level_infos(&cooked)
+        .iter()
+        .map(|level| {
+            json!({
+                "level": level.level,
+                "width": level.width,
+                "height": level.height,
+                "bytes": level.bytes,
+            })
+        })
+        .collect();
+    let total: usize = cooked.levels.iter().map(Vec::len).sum();
+    Ok(ToolOutput::json(json!({
+        "path": session.asset_name(&texture),
+        "encoding": cooked.encoding.label(),
+        "width": cooked.width,
+        "height": cooked.height,
+        "bytes": total,
+        "levels": levels,
+        "psnr": psnr,
+    })))
 }
 
 pub(super) fn presets(session: &Session, args: &Args) -> Result<ToolOutput, ToolError> {

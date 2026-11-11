@@ -18,6 +18,8 @@ use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc
 use ackee_scene::{EngineComponent, EngineComponents};
 use ackee_terrain::{StreamingSource, Terrain};
 
+use crate::cine_cameras::CineCamera;
+
 /// The registry with every reflected engine component.
 pub fn engine_components() -> EngineComponents {
     let mut registry = EngineComponents::with_scene_components();
@@ -49,7 +51,58 @@ pub fn engine_components() -> EngineComponents {
     registry.register(visibility());
     registry.register(appearance());
     registry.register(mirrored::<Portal, PortalFields>("Portal"));
+    registry.register(mirrored::<CineCamera, CineCameraFields>("CineCamera"));
     registry
+}
+
+/// A cinematic camera's keyable numbers (Phase 81b): what a sequence's tracks move a dolly,
+/// a crane, a focus pull and a handheld shake by.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct CineCameraFields {
+    /// Where along its rail, 0 to 1.
+    #[reflect(label = "Rail position", range(0.0, 1.0))]
+    rail_position: f32,
+    /// Degrees the crane's arm is turned.
+    #[reflect(label = "Crane yaw")]
+    crane_yaw: f32,
+    /// Degrees the crane's arm is raised.
+    #[reflect(label = "Crane lift", range(-90.0, 90.0))]
+    crane_lift: f32,
+    /// The crane's arm, metres.
+    #[reflect(label = "Crane arm", step = 0.1)]
+    crane_arm: f32,
+    /// Metres added to the focus target's distance.
+    #[reflect(label = "Focus offset", step = 0.05)]
+    focus_offset: f32,
+    /// How much of the handheld shake shows.
+    #[reflect(label = "Shake", range(0.0, 4.0))]
+    shake_scale: f32,
+}
+
+impl Mirror<CineCamera> for CineCameraFields {
+    fn read(c: &CineCamera) -> Self {
+        let k = c.controls;
+        Self {
+            rail_position: k.rail_position,
+            crane_yaw: k.crane_yaw,
+            crane_lift: k.crane_lift,
+            crane_arm: k.crane_arm,
+            focus_offset: k.focus_offset,
+            shake_scale: k.shake_scale,
+        }
+    }
+}
+
+impl WritableMirror<CineCamera> for CineCameraFields {
+    fn write(self, c: &mut CineCamera) {
+        let k = &mut c.controls;
+        k.rail_position = self.rail_position.clamp(0.0, 1.0);
+        k.crane_yaw = self.crane_yaw;
+        k.crane_lift = self.crane_lift;
+        k.crane_arm = self.crane_arm.max(0.0);
+        k.focus_offset = self.focus_offset;
+        k.shake_scale = self.shake_scale.max(0.0);
+    }
 }
 
 /// A portal between rooms (ADR 0064): gameplay opens and shuts a door or a window with `open`,

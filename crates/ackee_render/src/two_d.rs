@@ -1,6 +1,11 @@
 //! 2D drawing (Phase 58): tilemaps in chunks, culled to the view and drawn through the
-//! sprite batches on both tiers, and 2D lights that light sprites and tiles per vertex with
-//! shadows cast by occluder outlines.
+//! sprite batches on both tiers; 2D skeletons' meshes ([`SpriteMesh`]) in the same batches;
+//! and 2D lights that light sprites and tiles per pixel, through a mask of each light's
+//! visibility polygon with a soft edge, and by their normal maps (Phase 58c).
+//!
+//! A scene without 2D lights draws its sprites as it always has: the same vertices, the same
+//! pipeline. One with them ([`Ambient2d`]) draws them with the lit pipeline (see
+//! `overlay.rs`).
 
 pub use ackee_2d::light::Segment;
 use ackee_core::handle::Handle;
@@ -46,6 +51,8 @@ impl TileChunkRender {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TileLayerRender {
     pub texture: Option<Handle<GpuTexture>>,
+    /// The tile set's normal sheet, for 2D lights (Phase 58c).
+    pub normal_map: Option<Handle<GpuTexture>>,
     /// Sprite layer: higher draws on top.
     pub layer: i32,
     pub color: [f32; 4],
@@ -118,6 +125,7 @@ pub fn visible_tiles(
             flip_x: false,
             flip_y: false,
             uv_rect: [0.0; 4],
+            normal_map: layer.normal_map,
         };
         out.extend(chunk.quads.iter().map(|quad| {
             let centre = Vec3::new(
@@ -148,15 +156,26 @@ pub struct Light2d {
     pub intensity: f32,
     pub radius: f32,
     pub shadows: bool,
+    /// World units above the plane, which normal-mapped sprites are shaded from.
+    pub height: f32,
+    /// World units the shadows' edges soften over at the light's radius (none at the light).
+    pub softness: f32,
+    /// World units the light reaches into the occluders it falls on, so the faces of walls
+    /// toward it are lit.
+    pub penetration: f32,
 }
 
 impl Default for Light2d {
     fn default() -> Self {
+        let desc = ackee_2d::light::Light2dDesc::default();
         Self {
-            color: [1.0; 3],
-            intensity: 1.0,
-            radius: 5.0,
-            shadows: true,
+            color: desc.color,
+            intensity: desc.intensity,
+            radius: desc.radius,
+            shadows: desc.shadows,
+            height: desc.height,
+            softness: desc.softness,
+            penetration: desc.penetration,
         }
     }
 }
@@ -236,6 +255,11 @@ pub struct Tilemap2d {
     /// Chunks marked by [`Tilemap2d::touch`] since the drawing was last brought up to date:
     /// the layer's index and the chunk.
     touched: BTreeSet<(usize, (i32, i32))>,
+    /// The sheet's region of `texture`: the whole of it, or its region of an atlas page the
+    /// cook packed it onto (Phase 58d).
+    pub region: [f32; 4],
+    /// The tile set's normal sheet (Phase 58c).
+    pub normal_map: Option<Handle<GpuTexture>>,
 }
 
 impl Component for Tilemap2d {}
@@ -255,7 +279,18 @@ impl Tilemap2d {
             shown: Vec::new(),
             dirty: true,
             touched: BTreeSet::new(),
+            region: [0.0, 0.0, 1.0, 1.0],
+            normal_map: None,
         }
+    }
+
+    /// A tile's region of the texture as shown at `seconds`: its region of the sheet, in the
+    /// sheet's region of the texture.
+    pub fn tile_uv(&self, tile: u16, seconds: f64) -> [f32; 4] {
+        ackee_2d::atlas::map_uv(
+            self.region,
+            self.set.uv_rect(self.set.shown(tile, seconds), self.sheet),
+        )
     }
 
     /// Marks the cells from `from` to `to` (corners, inclusive) of layer `layer` (an index
@@ -298,6 +333,7 @@ impl Tilemap2d {
                 .iter()
                 .map(|layer| TileLayerRender {
                     texture: self.texture,
+                    normal_map: self.normal_map,
                     layer: layer.layer,
                     color: [1.0; 4],
                     chunks: layer
@@ -316,9 +352,7 @@ impl Tilemap2d {
                                     TileQuad {
                                         min: [x as f32 * cw, -(y + 1) as f32 * ch],
                                         size: [cw, ch],
-                                        uv_rect: self
-                                            .set
-                                            .uv_rect(self.set.shown(tile, seconds), self.sheet),
+                                        uv_rect: self.tile_uv(tile, seconds),
                                     }
                                 })
                                 .collect();
@@ -350,6 +384,7 @@ impl Tilemap2d {
         let layers = self.map.layers.len();
         let fresh = cache.set.as_ref() != Some(&self.set)
             || cache.sheet != self.sheet
+            || cache.region != self.region
             || cache.cell_size != self.map.cell_size
             || cache.layers.len() != layers
             || render.layers.len() != layers
@@ -366,13 +401,12 @@ impl Tilemap2d {
             let count = self.set.count as u16;
             cache.set = Some(self.set.clone());
             cache.sheet = self.sheet;
+            cache.region = self.region;
             cache.cell_size = self.map.cell_size;
             cache.animates = (0..count)
                 .map(|t| self.set.info(t).is_some_and(|i| i.animation.is_some()))
                 .collect();
-            cache.regions = (0..count)
-                .map(|t| self.set.uv_rect(self.set.shown(t, seconds), self.sheet))
-                .collect();
+            cache.regions = (0..count).map(|t| self.tile_uv(t, seconds)).collect();
             cache.layers = vec![Vec::new(); layers];
             render.layers = vec![TileLayerRender::default(); layers];
         } else if turned {
@@ -381,7 +415,7 @@ impl Tilemap2d {
                 if info.animation.is_some()
                     && let Some(region) = cache.regions.get_mut(usize::from(tile))
                 {
-                    *region = self.set.uv_rect(self.set.shown(tile, seconds), self.sheet);
+                    *region = self.tile_uv(tile, seconds);
                 }
             }
             for (drawn, cached) in render.layers.iter_mut().zip(&cache.layers) {
@@ -415,6 +449,7 @@ impl Tilemap2d {
             .enumerate()
         {
             drawn.texture = self.texture;
+            drawn.normal_map = self.normal_map;
             drawn.layer = layer.layer;
             drawn.color = [1.0; 4];
             if fresh || self.dirty {
@@ -436,7 +471,7 @@ impl Tilemap2d {
     fn region(&self, regions: &[[f32; 4]], tile: u16, seconds: f64) -> [f32; 4] {
         match regions.get(usize::from(tile)) {
             Some(&region) => region,
-            None => self.set.uv_rect(self.set.shown(tile, seconds), self.sheet),
+            None => self.tile_uv(tile, seconds),
         }
     }
 
@@ -485,6 +520,7 @@ pub struct TilemapDrawCache {
     /// What every quad depends on besides its cell.
     set: Option<TileSet>,
     sheet: [u32; 2],
+    region: [f32; 4],
     cell_size: [f32; 2],
 }
 
@@ -651,9 +687,33 @@ pub struct Skeleton2d {
     pub slots: Vec<Entity>,
     /// World units a source pixel.
     pub scale: f32,
+    /// The clip's events its last step passed (Phase 58d), in order: what gameplay hears of
+    /// footsteps and sounds.
+    pub fired: Vec<ackee_2d::skeleton::ClipEvent>,
 }
 
 impl Component for Skeleton2d {}
+
+/// Triangles of a texture, drawn with the sprites (in their sorted, texture-batched list): a
+/// 2D skeleton's mesh slot (Phase 58d), its vertices in its entity's space.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpriteMesh {
+    /// `None` draws the triangles in `color`.
+    pub texture: Option<Handle<GpuTexture>>,
+    pub normal_map: Option<Handle<GpuTexture>>,
+    /// Linear RGBA tint.
+    pub color: [f32; 4],
+    /// Sprite layer: higher draws on top.
+    pub layer: i32,
+    /// Each vertex in the plane of the entity.
+    pub positions: Vec<[f32; 2]>,
+    /// Each vertex's texture coordinates (v down).
+    pub uvs: Vec<[f32; 2]>,
+    /// Three vertex indices a triangle.
+    pub indices: Vec<u32>,
+}
+
+impl Component for SpriteMesh {}
 
 impl Skeleton2d {
     /// Plays `clip` from its start; false when the skeleton has no such clip.
@@ -681,15 +741,29 @@ pub fn affine_transform(m: Affine, scale: f32) -> Transform {
     }
 }
 
+/// Poses a skeleton's slots at its clip's time, its IK applied: an image slot's sprite by
+/// its transform, a mesh slot's triangles by their vertices, bent by the clip's deform frames.
 pub fn pose_skeleton(world: &mut World, state: &Skeleton2d) {
     let clip = state.clip.as_deref().and_then(|c| state.skeleton.clip(c));
-    let world_pose = state
-        .skeleton
-        .world_pose(&state.skeleton.local_pose(clip, state.seconds));
+    let world_pose = state.skeleton.pose(clip, state.seconds);
     for (slot, matrix) in state.skeleton.slot_transforms(&world_pose) {
-        if let Some(&child) = state.slots.get(slot)
-            && let Some(transform) = world.get_mut::<Transform>(child)
-        {
+        let Some(&child) = state.slots.get(slot) else {
+            continue;
+        };
+        if state.skeleton.slots[slot].mesh.is_some() {
+            let deform = state.skeleton.deform(clip, state.seconds, slot);
+            if let Some(vertices) =
+                state
+                    .skeleton
+                    .mesh_vertices(slot, &world_pose, deform.as_deref())
+                && let Some(mesh) = world.get_mut::<SpriteMesh>(child)
+            {
+                mesh.positions = vertices
+                    .into_iter()
+                    .map(|[x, y]| [x * state.scale, y * state.scale])
+                    .collect();
+            }
+        } else if let Some(transform) = world.get_mut::<Transform>(child) {
             *transform = affine_transform(matrix, state.scale);
         }
     }

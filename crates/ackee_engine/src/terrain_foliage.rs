@@ -65,6 +65,22 @@ type Handle = ackee_core::Handle<Material>;
 
 impl Component for TerrainFoliage {}
 
+impl TerrainFoliage {
+    /// The render layer of tree layer `index`, where it loaded (painted foliage's types are
+    /// tree layers, Phase 77f).
+    /// Impostors baked for its layers.
+    pub fn impostor_count(&self) -> usize {
+        self.impostors.len()
+    }
+
+    pub(crate) fn render_layer(&self, index: usize) -> Option<usize> {
+        self.render_layers
+            .get(self.grass.len() + index)
+            .copied()
+            .flatten()
+    }
+}
+
 /// Loads the foliage layers a manifest names (relative to `asset_root`). Layers that don't
 /// load are logged and left out.
 pub fn load_foliage_layers(manifest: &TerrainManifest, asset_root: &Path) -> TerrainFoliage {
@@ -101,6 +117,7 @@ pub(crate) fn create_foliage_renderer(
     world: &mut World,
     entity: Entity,
     foliage: &mut TerrainFoliage,
+    asset_root: &std::path::Path,
     mut load_lod: impl FnMut(&mut World, &str) -> Option<(ackee_core::Handle<GpuMesh>, Handle)>,
 ) {
     if ackee_render::is_headless(world) {
@@ -142,29 +159,72 @@ pub(crate) fn create_foliage_renderer(
             foliage.render_layers.push(None);
             continue;
         }
-        // An impostor of the last level of detail, baked by the renderer with its next frame.
+        // An impostor of the last level of detail: through the tool jobs where the world asks
+        // for that (Phase 77a, held to the CPU's rays as 57f's are), else baked by the renderer
+        // with its next frame.
+        let baking = world
+            .resource::<crate::impostors::ImpostorBaking>()
+            .copied()
+            .zip(
+                world
+                    .resource::<crate::game::GameAssets>()
+                    .map(|a| a.root.clone()),
+            )
+            .zip(
+                layer
+                    .lods
+                    .get(lods.len().saturating_sub(1))
+                    .map(|l| l.mesh.clone()),
+            );
         let impostor = match (layer.impostor, lods.last()) {
-            (Some(settings), Some(last)) => world.resource_mut::<Renderer>().map(|renderer| {
-                let roughness = renderer
-                    .material_desc(last.material)
+            (Some(settings), Some(last)) => {
+                let roughness = world
+                    .resource::<Renderer>()
+                    .and_then(|renderer| renderer.material_desc(last.material))
                     .map_or(0.85, |desc| desc.roughness);
-                let handle = renderer.bake_impostor(
-                    &[(last.mesh, last.material)],
-                    ImpostorSettings {
-                        frames: settings.frames,
-                        resolution: settings.resolution,
-                        hemisphere: true,
-                        roughness,
-                    },
-                );
-                foliage.impostors.push(handle);
-                FoliageImpostor {
-                    impostor: handle,
-                    distance: settings.distance,
-                    fade: settings.fade,
-                }
-            }),
+                let wanted = ImpostorSettings {
+                    frames: settings.frames,
+                    resolution: settings.resolution,
+                    hemisphere: true,
+                    roughness,
+                };
+                let jobbed = baking.and_then(|((jobs, root), mesh)| {
+                    crate::impostors::bake_model_on(
+                        world,
+                        &root.join(&mesh),
+                        wanted,
+                        jobs.device,
+                        jobs.verify,
+                    )
+                    .map_err(|error| {
+                        ackee_core::log::warn!(%error, %mesh, "a foliage impostor could not be baked through the tool jobs; the renderer bakes it");
+                    })
+                    .ok()
+                });
+                let handle = jobbed.or_else(|| {
+                    world.resource_mut::<Renderer>().map(|renderer| {
+                        renderer.bake_impostor(&[(last.mesh, last.material)], wanted)
+                    })
+                });
+                handle.map(|handle| {
+                    foliage.impostors.push(handle);
+                    FoliageImpostor {
+                        impostor: handle,
+                        distance: settings.distance,
+                        fade: settings.fade,
+                    }
+                })
+            }
             _ => None,
+        };
+        // Its first level as a cluster DAG, where the layer asks to be drawn as one and the
+        // device can (Phase 86d).
+        let virtual_geometry = match layer.virtual_geometry {
+            true => layer
+                .lods
+                .first()
+                .and_then(|lod| crate::game::virtual_model(world, asset_root, &lod.mesh)),
+            false => None,
         };
         foliage.render_layers.push(Some(desc.layers.len()));
         desc.layers.push(FoliageLayerDesc {
@@ -174,6 +234,7 @@ pub(crate) fn create_foliage_renderer(
             wind_strength: layer.wind.strength,
             wind_frequency: layer.wind.frequency,
             impostor,
+            virtual_geometry,
         });
     }
     let Some(renderer) = world.resource_mut::<Renderer>() else {
@@ -244,7 +305,21 @@ pub fn feed_wind(world: &mut World, seconds: f32) {
     });
 }
 
-/// Gives the renderer what is falling: rain, snow, or nothing at all.
+/// The renderer's field for what the weather says is falling.
+pub fn render_kind(kind: crate::weather::PrecipitationKind) -> ackee_render::PrecipitationKind {
+    use crate::weather::PrecipitationKind as Falling;
+    use ackee_render::PrecipitationKind as Field;
+    match kind {
+        Falling::Rain | Falling::Auto => Field::Rain,
+        Falling::Snow => Field::Snow,
+        Falling::Sleet => Field::Sleet,
+        Falling::Hail => Field::Hail,
+        Falling::Dust => Field::Dust,
+        Falling::Ash => Field::Ash,
+    }
+}
+
+/// Gives the renderer what is falling: rain, snow, sleet, hail, dust, ash, or nothing at all.
 ///
 /// The weather owns it -- there is no setting for precipitation on a scene or an environment --
 /// so a world with no [`Weather`](crate::weather::Weather) in it, or one whose precipitation
@@ -262,13 +337,9 @@ pub fn feed_precipitation(world: &mut World) {
             (intensity > 0.0).then(|| ackee_render::PrecipitationFrame {
                 // What falls where the camera is (Phase 53): the region's kind at the region's
                 // temperature, so walking up into a cold volume turns the rain to snow around
-                // the player. Sleet and hail draw as rain, dust and ash too, for now.
-                kind: match weather.falling_kind() {
-                    crate::weather::PrecipitationKind::Snow => {
-                        ackee_render::PrecipitationKind::Snow
-                    }
-                    _ => ackee_render::PrecipitationKind::Rain,
-                },
+                // the player. Each kind is its own field (53c): sleet, hail, dust and ash have
+                // their own particles, and hail bounces.
+                kind: render_kind(weather.falling_kind()),
                 intensity,
                 // The same vector the grass leans in and the smoke drifts on, gust and all: rain
                 // that fell straight down through a gale would look like a mistake.
@@ -446,6 +517,8 @@ pub fn feed_surface_state(world: &mut World, camera: Vec3) {
             resolution: feed.image.resolution,
             rgba: &feed.image.rgba,
             exposure: &feed.exposure,
+            detail: &feed.image.detail,
+            deep: &feed.image.deep,
             version: feed.version,
         }));
     });
@@ -500,6 +573,8 @@ pub fn update_terrain_foliage_with_views(world: &mut World, views: &[Vec3]) {
         .resource::<ackee_core::time::Time>()
         .map_or(0.0, |time| time.elapsed_secs());
     feed_wind(world, seconds);
+    // The wind round the camera as a 3D texture, on the Full tier (Phase 53d).
+    crate::wind_volume::feed_wind_volume(world);
     feed_precipitation(world);
     let mut view_positions: Vec<Vec3> = views.to_vec();
     view_positions.extend(

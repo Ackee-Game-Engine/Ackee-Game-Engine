@@ -1,6 +1,8 @@
 //! ABI 1.4: engine-allocated strings and arrays, calling component functions, events, and
 //! reflected field access.
 
+use crate::values::property_of;
+use ackee_abi_core::Values;
 use std::ffi::{c_char, c_void};
 
 use ackee_reflect::raw::{self, RawArray, RawString};
@@ -364,50 +366,39 @@ unsafe fn call_by_name(
     (ACKEE_OK, false)
 }
 
-pub(crate) unsafe extern "C" fn event_emit(
-    host: *mut c_void,
+pub(crate) fn event_emit(
+    state: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    event: AckeeStr,
-    args: *const AckeeValue,
-    arg_count: u32,
+    event: &str,
+    args: Values<'_>,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string and arguments.
-    let (Some(event), args) = (unsafe { str_arg(event) }, unsafe {
-        abi_args(args, arg_count)
-    }) else {
+    let Some(script_host) = state.script_host() else {
         return ACKEE_ERROR;
     };
-    with_host(host, ACKEE_ERROR, |state, world| {
-        // SAFETY: the host outlives every callback it runs.
-        let Some(script_host) = (unsafe { state.script_host.as_ref() }) else {
-            return ACKEE_ERROR;
-        };
-        let entity = from_abi_entity(entity);
-        let Some((component, desc)) = script_host.find_event(world, entity, event) else {
-            ackee_core::log::warn!(target: "script", event, "event_emit: no component on the entity declares this event");
-            return ACKEE_ERROR;
-        };
-        let values: Option<Vec<PropertyValue>> = args
-            .iter()
-            .zip(&desc.params)
-            // SAFETY: argument strings are valid for the call (module contract).
-            .map(|(arg, param)| unsafe { from_abi_value(arg, &param.ty) })
-            .collect();
-        let Some(values) = values.filter(|v| v.len() == args.len()) else {
-            return ACKEE_ERROR;
-        };
-        if let Err(error) = desc.check_args(&values) {
-            ackee_core::log::warn!(target: "script", %error, "event_emit: bad arguments");
-            return ACKEE_ERROR;
-        }
-        state.events.push(ScriptEvent {
-            entity,
-            component,
-            name: event.to_owned(),
-            args: values,
-        });
-        ACKEE_OK
-    })
+    let entity = from_abi_entity(entity);
+    let Some((component, desc)) = script_host.find_event(world, entity, event) else {
+        ackee_core::log::warn!(target: "script", event, "event_emit: no component on the entity declares this event");
+        return ACKEE_ERROR;
+    };
+    let values: Option<Vec<PropertyValue>> = (0..args.len())
+        .zip(&desc.params)
+        .map(|(i, param)| args.get(i).and_then(|arg| property_of(arg, &param.ty)))
+        .collect();
+    let Some(values) = values.filter(|v| v.len() == args.len()) else {
+        return ACKEE_ERROR;
+    };
+    if let Err(error) = desc.check_args(&values) {
+        ackee_core::log::warn!(target: "script", %error, "event_emit: bad arguments");
+        return ACKEE_ERROR;
+    }
+    state.events.push(ScriptEvent {
+        entity,
+        component,
+        name: event.to_owned(),
+        args: values,
+    });
+    ACKEE_OK
 }
 
 pub(crate) unsafe extern "C" fn component_get_field(

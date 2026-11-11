@@ -123,16 +123,21 @@ pub(super) fn send_if_changed(world: &World, session: &mut ServerSession) {
         send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
         session.stats.scene_messages += 1;
     }
+    session.record_reliable(Channel::ReliableOrdered, &bytes);
     session.scenes.sent = Some(list);
+}
+
+/// The list a client that has just been welcomed is sent, where there is one.
+pub(super) fn joined_message(world: &World) -> Option<Vec<u8>> {
+    let list = current(world);
+    (!list.is_empty()).then(|| encode(&list))
 }
 
 /// Server: the list to clients that have just been welcomed, where there is one.
 pub(super) fn send_to_joined(world: &World, session: &mut ServerSession, joined: &[PeerId]) {
-    let list = current(world);
-    if list.is_empty() {
+    let Some(bytes) = joined_message(world) else {
         return;
-    }
-    let bytes = encode(&list);
+    };
     for &peer in joined {
         send(&mut session.session, peer, Channel::ReliableOrdered, &bytes);
         session.stats.scene_messages += 1;

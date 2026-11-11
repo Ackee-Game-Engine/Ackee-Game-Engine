@@ -19,12 +19,16 @@
 //! hdr = "off"       # or "auto", to present to an HDR display
 //! frame_generation = false   # true presents a generated frame between rendered ones
 //! pipelined_rendering = true # draw on a render thread (the windowed player only)
+//! low_latency = "off"  # or "on" or "boost": NVIDIA Reflex where the GPU has it
 //! backend = "auto"  # or "vulkan" or "dx12": the GPU backend the window renders with
 //! mode = "windowed" # or "borderless_window", "borderless_fullscreen" or "fullscreen"
 //! monitor = 1       # the monitor it opens on, from 0; leave it out for the platform's choice
 //! # Hold a GPU frame budget by moving the render scale (the windowed player only); `true`
 //! # takes the defaults shown, and `false` or leaving it out keeps the scale fixed.
 //! dynamic_resolution = { budget_ms = 16.6, min = 0.5, max = 1.0 }
+//!
+//! [render]
+//! pipeline = "forward"   # or "deferred" (ADR 0069): the Full tier's deferred opaque path
 //!
 //! # Graph modules, loaded after the project's module in this order.
 //! [[graphs]]
@@ -35,6 +39,8 @@
 pub mod launcher;
 pub mod layers;
 pub mod parity;
+pub mod starter;
+pub mod texture_groups;
 
 use std::path::{Path, PathBuf};
 
@@ -68,6 +74,9 @@ pub struct Manifest {
     pub game: Option<GameSection>,
     #[serde(default)]
     pub window: WindowSection,
+    /// `[render]`: which pipeline draws the opaque scene (Phase 72, ADR 0069).
+    #[serde(default)]
+    pub render: RenderSection,
     #[serde(default)]
     pub engine: EngineSection,
     #[serde(default)]
@@ -106,9 +115,116 @@ pub struct Manifest {
     /// `[platform]`: the stores the game is on (Phase 44b).
     #[serde(default)]
     pub platform: PlatformSection,
+    /// `[steam]`: SteamPipe's build scripts (Phase 69d).
+    #[serde(default)]
+    pub steam: SteamSection,
     /// `[editor]`: the editor extensions the project loads (Phase 47e).
     #[serde(default)]
     pub editor: EditorSection,
+    /// `[assets]`: the asset database's validation rules (Phase 73e).
+    #[serde(default)]
+    pub assets: AssetsSection,
+    /// `[cvars]`: console variables and their profiles (Phase 85b).
+    #[serde(default)]
+    pub cvars: CvarsSection,
+    /// `[source_control]`: what the editor shows status from and checks files out through
+    /// (Phase 84b).
+    #[serde(default)]
+    pub source_control: SourceControlSection,
+    /// `[texture_groups]`: groups of textures with sizes, biases and streaming priorities per
+    /// graphics preset (Phase 75c).
+    #[serde(default)]
+    pub texture_groups: texture_groups::TextureGroupsSection,
+}
+
+/// `[source_control]` in `ackee.toml` (Phase 84b).
+///
+/// The editor finds Git or Perforce by itself (`provider = "auto"`) and only reads status
+/// from it. Locking or opening a file for edit before the editor writes it is a team's
+/// choice, so `checkout_on_edit` is off unless the project turns it on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SourceControlSection {
+    /// `auto`, `git`, `perforce` or `none`.
+    pub provider: String,
+    /// Lock a Git LFS `lockable` file, or `p4 edit` a Perforce one, before the editor writes it.
+    pub checkout_on_edit: bool,
+    /// The `git` program, when it is not the one on the path.
+    pub git: String,
+    /// The `p4` program, when it is not the one on the path.
+    pub p4: String,
+}
+
+impl Default for SourceControlSection {
+    fn default() -> Self {
+        Self {
+            provider: "auto".into(),
+            checkout_on_edit: false,
+            git: "git".into(),
+            p4: "p4".into(),
+        }
+    }
+}
+
+/// `[assets]` in `ackee.toml` (Phase 73e): the rules the asset database checks every asset
+/// against, in the cook and when the editor saves or sees a file change.
+///
+/// ```toml
+/// [assets]
+/// validation_errors = false   # true fails the cook on a broken rule instead of warning
+/// texture_max_size = 8192     # the largest side of any texture, in texels; 0 for no limit
+/// lod_triangles = 100000      # a model with more triangles and no levels of detail is
+///                             # reported; 0 never
+/// require_licence = true      # an asset from outside the project (a Library download)
+///                             # must say its licence
+///
+/// [assets.texture_groups]     # largest sizes by folder, the longest folder deciding; the
+/// "ui" = 2048                 # runtime groups are `[texture_groups]` (Phase 75c)
+///
+/// [assets.naming]
+/// lowercase = true
+/// no_spaces = true
+///
+/// [assets.naming.patterns]    # file-name patterns by asset type; `*` matches anything
+/// texture = "t_*"
+/// material = "m_*"
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AssetsSection {
+    pub validation_errors: bool,
+    pub texture_max_size: u32,
+    pub texture_groups: std::collections::BTreeMap<String, u32>,
+    pub lod_triangles: u64,
+    pub require_licence: bool,
+    pub naming: NamingSection,
+}
+
+impl Default for AssetsSection {
+    fn default() -> Self {
+        Self {
+            validation_errors: false,
+            texture_max_size: 8192,
+            texture_groups: Default::default(),
+            lod_triangles: 100_000,
+            require_licence: true,
+            naming: NamingSection::default(),
+        }
+    }
+}
+
+/// `[assets.naming]`: how asset files are named.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NamingSection {
+    /// File names in lower case.
+    pub lowercase: bool,
+    /// File names without spaces.
+    pub no_spaces: bool,
+    /// A pattern per asset type (`texture`, `material`, `model`, `scene`, `prefab`, `sound`,
+    /// ...: the content browser's type in lower case, spaces as underscores), matched against
+    /// the file's name; `*` matches anything.
+    pub patterns: std::collections::BTreeMap<String, String>,
 }
 
 /// `[editor]` in `ackee.toml` (Phase 47e): editor-only libraries, never packaged.
@@ -254,6 +370,17 @@ pub struct CookSection {
     /// The smallest texture that streams, on its larger side (256 by default; a texture of
     /// 128 or under is all tail).
     pub stream_min_size: u32,
+    /// Keep what each asset cooked to in a derived-data cache keyed by everything the cook
+    /// read for it, and cook only what changed (Phase 73d). On by default.
+    pub incremental: bool,
+    /// A cache directory shared with other machines -- a network drive -- read when the
+    /// project's own cache misses and written after a cook. Relative to the project.
+    pub shared_cache: Option<String>,
+    /// Give every material texture whose settings say `compression: Auto` (or that has none)
+    /// the smallest format that holds it (Phase 75a): BC4 for a map read from red alone, BC1
+    /// for an opaque colour or data map that BC1 holds within 35 dB, and BC7 or BC5 for the
+    /// rest. Off by default, so a project's cooked textures stay what they were until it asks.
+    pub small_textures: bool,
 }
 
 impl Default for CookSection {
@@ -264,6 +391,9 @@ impl Default for CookSection {
             compress_animations: false,
             stream_textures: true,
             stream_min_size: 256,
+            incremental: true,
+            shared_cache: None,
+            small_textures: false,
         }
     }
 }
@@ -446,6 +576,25 @@ pub struct CrashSection {
     /// GlitchTip. Reports are sent there on the next start, and only with the player's
     /// consent; without a DSN they stay on the player's disk.
     pub dsn: Option<String>,
+    /// Where `ackee package --upload-symbols` sends debug symbols (Phase 69d): the service's
+    /// address (`https://sentry.io`, a self-hosted Sentry's or GlitchTip's), with the
+    /// organization and project slugs. The auth token comes from `SENTRY_AUTH_TOKEN`, never a
+    /// file.
+    pub symbols_url: Option<String>,
+    pub symbols_org: Option<String>,
+    pub symbols_project: Option<String>,
+}
+
+/// `[steam]`: how `ackee package --steam` writes SteamPipe's build scripts (Phase 69d). The app
+/// id is `[platform] steam_app_id`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SteamSection {
+    /// The depot the game's files go into; Steam's first depot of an app is the app id plus one,
+    /// which is the default.
+    pub depot_id: Option<u32>,
+    /// The beta branch a build is set live on; none leaves it for the partner site.
+    pub branch: Option<String>,
 }
 
 /// `[telemetry]`: where a game's opt-in telemetry goes (Phase 29d, ADR 0074).
@@ -457,11 +606,17 @@ pub struct TelemetrySection {
     pub endpoint: Option<String>,
 }
 
-/// `[ui]`: the in-game UI (Phase 31b).
+/// `[ui]`: the in-game UI (Phase 31b), and fonts by locale (Phase 70b).
 ///
 /// ```toml
 /// [ui]
 /// fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+///
+/// [ui.locale_fonts]
+/// ja = ["fonts/NotoSansJP-Regular.otf"]
+/// "zh-Hans" = ["fonts/NotoSansSC-Regular.otf"]
+/// "zh-Hant" = ["fonts/NotoSansTC-Regular.otf"]
+/// ko = ["fonts/NotoSansKR-Regular.otf"]
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -471,11 +626,16 @@ pub struct UiSection {
     /// the fonts installed on the machine.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<String>,
+    /// Fonts by locale or language (Phase 70b), tried before `fonts` while the game runs in
+    /// that locale: Han characters drawn the Japanese, Chinese or Korean way. `zh-Hant` serves
+    /// Taiwan, Hong Kong and Macau, `zh-Hans` the other Chinese locales.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub locale_fonts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl UiSection {
     pub fn is_empty(&self) -> bool {
-        self.fonts.is_empty()
+        self.fonts.is_empty() && self.locale_fonts.is_empty()
     }
 }
 
@@ -485,6 +645,8 @@ impl UiSection {
 /// [debug]
 /// lines = false          # gameplay's debug lines dropped (they are drawn by default)
 /// overlay_key = "F10"    # the performance overlay's key, or "none"
+/// console_key = "Backquote"  # the drop-down console's key, or "none" (Phase 85c)
+/// development = false    # a packaged test build: the console and development cvars work
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -498,6 +660,13 @@ pub struct DebugSection {
     /// `--profile-port` (Phase 47d). Off, a packaged game refuses the connection: the switch
     /// is for a test build, not the one players get. A run from `ackee run` always may.
     pub profile_stream: bool,
+    /// The key that opens the drop-down console in a development build (Phase 85c): a key
+    /// code's name, or `none`.
+    pub console_key: String,
+    /// Whether a packaged build is a test build (Phase 85b): its console opens and it takes
+    /// development console variables. Off, a packaged game is a shipping build and refuses
+    /// them. A run from `ackee run` is always a development build.
+    pub development: bool,
 }
 
 impl Default for DebugSection {
@@ -506,8 +675,99 @@ impl Default for DebugSection {
             lines: true,
             overlay_key: "F10".to_owned(),
             profile_stream: false,
+            console_key: "Backquote".to_owned(),
+            development: false,
         }
     }
+}
+
+/// `[cvars]` (Phase 85b, ADR 0106): console variables set by the project, and named profiles
+/// of them.
+///
+/// ```toml
+/// [cvars]
+/// profile = "low"            # the profile applied unless `--cvar-profile` names another
+/// r.ray_tracing = "off"      # applied always; a dotted name is the variable's name
+///
+/// [cvars.profiles.low]
+/// r.voxel_settle = "off"
+/// a.max_voices = 32
+/// ```
+///
+/// Values are a variable's text, a number or a flag. The profile's values are applied over the
+/// section's own; the environment, the command line and the console all beat both.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CvarsSection {
+    /// The profile applied unless the command line names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Named sets of values.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub profiles: std::collections::BTreeMap<String, toml::Table>,
+    /// Values applied whichever profile is chosen.
+    #[serde(flatten)]
+    pub values: toml::Table,
+}
+
+impl CvarsSection {
+    pub fn is_empty(&self) -> bool {
+        self.profile.is_none() && self.profiles.is_empty() && self.values.is_empty()
+    }
+
+    /// The `(name, value)` pairs to apply: the section's own, then `profile`'s (or the
+    /// section's `profile` when `None`) over them. An unknown profile is an error.
+    pub fn assignments(&self, profile: Option<&str>) -> Result<Vec<(String, String)>, String> {
+        let mut values = std::collections::BTreeMap::new();
+        flatten("", &self.values, &mut values)?;
+        if let Some(name) = profile.or(self.profile.as_deref()) {
+            let table = self.profiles.get(name).ok_or_else(|| {
+                format!(
+                    "[cvars] has no profile `{name}` (it has {})",
+                    if self.profiles.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        self.profiles.keys().cloned().collect::<Vec<_>>().join(", ")
+                    }
+                )
+            })?;
+            flatten("", table, &mut values)?;
+        }
+        Ok(values.into_iter().collect())
+    }
+}
+
+/// `r.ray_tracing = "off"` and `"r.ray_tracing" = "off"` both name `r.ray_tracing`.
+fn flatten(
+    prefix: &str,
+    table: &toml::Table,
+    out: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (key, value) in table {
+        let name = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let text = match value {
+            toml::Value::Table(inner) => {
+                flatten(&name, inner, out)?;
+                continue;
+            }
+            toml::Value::String(text) => text.clone(),
+            toml::Value::Integer(n) => n.to_string(),
+            toml::Value::Float(x) => x.to_string(),
+            toml::Value::Boolean(b) => b.to_string(),
+            other => {
+                return Err(format!(
+                    "[cvars] `{name}` is {}, not text, a number or a flag",
+                    other.type_str()
+                ));
+            }
+        };
+        out.insert(name, text);
+    }
+    Ok(())
 }
 
 impl DebugSection {
@@ -660,6 +920,143 @@ pub struct AudioSection {
     /// `[[audio.impact]]`: a sound container per pair of physics materials (Phase 40f).
     #[serde(rename = "impact", skip_serializing_if = "Vec::is_empty")]
     pub impacts: Vec<AudioImpactSection>,
+    /// `[audio.cook]`: WAV and FLAC sources encoded to Ogg Vorbis at cook, their loudness
+    /// measured (Phase 83b). Left out, sounds ship as authored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook: Option<AudioCookSection>,
+    /// `[[audio.attenuation]]`: attenuation curves sounds name (Phase 83c).
+    #[serde(rename = "attenuation", skip_serializing_if = "Vec::is_empty")]
+    pub attenuations: Vec<AudioAttenuationSection>,
+    /// How much the air darkens far sounds: 0 or left out for none, 1 for the physical amount
+    /// (Phase 83c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_absorption: Option<f32>,
+    /// Binaural sound for headphones unless the player's settings say otherwise (Phase 83c).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hrtf: Option<bool>,
+    /// `[[audio.convolution]]`: a bus heard through a room's impulse response (Phase 83c).
+    #[serde(rename = "convolution", skip_serializing_if = "Vec::is_empty")]
+    pub convolutions: Vec<AudioConvolutionSection>,
+    /// `[[audio.control]]`: control buses driven by LFOs and envelopes (Phase 83e).
+    #[serde(rename = "control", skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<AudioControlSection>,
+    /// `[audio.middleware]`: FMOD or Wwise, loaded at run time (Phase 83d).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub middleware: Option<AudioMiddlewareSection>,
+}
+
+/// `[audio.cook]` (Phase 83b).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioCookSection {
+    /// `vorbis`, or `none` to ship sounds as authored.
+    pub encode: String,
+    /// Vorbis's `-q`, -1 to 10.
+    pub quality: f32,
+    /// Bring every encoded sound to this integrated loudness (LUFS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_lufs: Option<f32>,
+    /// The sample peak normalising may reach, dBFS.
+    pub ceiling_db: f32,
+}
+
+impl Default for AudioCookSection {
+    fn default() -> Self {
+        Self {
+            encode: "vorbis".into(),
+            quality: 5.0,
+            target_lufs: None,
+            ceiling_db: -1.0,
+        }
+    }
+}
+
+/// One `[[audio.attenuation]]`: `points` are `[fraction of the way from minimum to maximum
+/// distance, gain]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioAttenuationSection {
+    pub name: String,
+    pub points: Vec<[f32; 2]>,
+}
+
+/// One `[[audio.convolution]]`: a bus's room, from a sound file under the asset root or
+/// generated `seconds` long, mixed in by `mix`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioConvolutionSection {
+    pub bus: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f32>,
+    #[serde(default = "convolution_mix")]
+    pub mix: f32,
+}
+
+fn convolution_mix() -> f32 {
+    0.3
+}
+
+/// One `[[audio.control]]`: `source` is `lfo`, `envelope` or `value`; the fields each takes;
+/// and `[[audio.control.route]]`s, each a `target` (`<bus>.volume`, `<bus>.low_pass`,
+/// `<bus>.high_pass`) the value moves from `from` (at 0) to `to` (at 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioControlSection {
+    pub name: String,
+    pub source: String,
+    pub shape: String,
+    pub rate: f32,
+    pub depth: f32,
+    pub offset: f32,
+    pub phase: f32,
+    pub seed: u64,
+    pub attack: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+    pub initial: f32,
+    #[serde(rename = "route", skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<AudioRouteSection>,
+}
+
+impl Default for AudioControlSection {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            source: "lfo".into(),
+            shape: "sine".into(),
+            rate: 1.0,
+            depth: 0.5,
+            offset: 0.5,
+            phase: 0.0,
+            seed: 0,
+            attack: 0.1,
+            decay: 0.1,
+            sustain: 1.0,
+            release: 0.5,
+            initial: 0.0,
+            routes: Vec::new(),
+        }
+    }
+}
+
+/// One `[[audio.control.route]]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioRouteSection {
+    pub target: String,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// `[audio.middleware]` (Phase 83d): `backend` is `fmod` or `wwise`; banks are found under
+/// `banks` (relative to the asset root) and `load` lists those loaded at start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioMiddlewareSection {
+    pub backend: String,
+    #[serde(default)]
+    pub banks: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub load: Vec<String>,
 }
 
 /// One `[[audio.impact]]`: what two physics materials sound like hitting each other.
@@ -838,6 +1235,52 @@ impl AudioSection {
             && self.occlusion.is_none()
             && self.doppler.is_none()
             && self.impacts.is_empty()
+            && self.attenuations.is_empty()
+            && self.air_absorption.is_none()
+            && self.hrtf.is_none()
+            && self.convolutions.is_empty()
+            && self.controls.is_empty()
+            && self.middleware.is_none()
+    }
+}
+
+/// `[render]`: how the renderer draws, beside the window it draws into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RenderSection {
+    /// Which pipeline draws the opaque scene: `forward`, the default, or `deferred` (ADR 0069),
+    /// which the Full tier draws and the Downlevel one draws as forward. A camera or the
+    /// `render_pipeline` graphics setting chooses over it, and `ACKEE_RENDER_PIPELINE` over it
+    /// for one run.
+    pub pipeline: RenderPipelineSetting,
+}
+
+impl RenderSection {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[render] pipeline`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderPipelineSetting {
+    #[default]
+    Forward,
+    Deferred,
+}
+
+impl RenderPipelineSetting {
+    /// The name the file and the player's `--render-pipeline` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Deferred => "deferred",
+        }
+    }
+
+    pub fn is_forward(&self) -> bool {
+        *self == Self::Forward
     }
 }
 
@@ -870,6 +1313,12 @@ pub struct WindowSection {
     /// waiting for the draw. Only the windowed player does; headless runs, replays' reports,
     /// screenshots, parity and the editor are unchanged by it. On by default.
     pub pipelined_rendering: bool,
+    /// The GPU driver's low latency mode in the windowed player: `off` (the default), `on` or
+    /// `boost`. NVIDIA Reflex where the GPU and its driver have it, on Vulkan and D3D12;
+    /// nothing, and no error, everywhere else. A game's own options change it while it runs
+    /// (`low_latency` by name).
+    #[serde(default)]
+    pub low_latency: LowLatencySetting,
     /// The GPU backend the windowed player renders with (Phase 28c): `auto` (the default: the
     /// backend measured as the better one on Windows, and wgpu's choice elsewhere), `vulkan`
     /// or `dx12` (`d3d12` too). A player's choice in the game's options overrides it from the
@@ -899,10 +1348,38 @@ impl Default for WindowSection {
             frame_generation: false,
             dynamic_resolution: DynamicResolutionSetting::default(),
             pipelined_rendering: true,
+            low_latency: LowLatencySetting::Off,
             backend: GraphicsBackend::Auto,
             mode: WindowModeSetting::Windowed,
             monitor: None,
         }
+    }
+}
+
+/// `[window] low_latency`: what the windowed player asks of the GPU driver's low latency
+/// mode (NVIDIA Reflex).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LowLatencySetting {
+    #[default]
+    Off,
+    On,
+    /// On, with the GPU's clocks kept up while it waits for the CPU.
+    Boost,
+}
+
+impl LowLatencySetting {
+    /// The name the file and the player's `--low-latency` take.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Boost => "boost",
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
     }
 }
 
@@ -1226,6 +1703,7 @@ impl Manifest {
             ));
         }
         manifest.net.validate()?;
+        texture_groups::validate(&manifest.texture_groups)?;
         if manifest.project.language == Language::Graph {
             if manifest.graphs.is_empty() {
                 return Err("a graph project lists its graph modules under [[graphs]]".into());
@@ -1316,6 +1794,10 @@ pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String
     if !window.pipelined_rendering || table.contains_key("pipelined_rendering") {
         table["pipelined_rendering"] = value(window.pipelined_rendering);
     }
+    // The low latency mode, where it is not off or was already written.
+    if !window.low_latency.is_off() || table.contains_key("low_latency") {
+        table["low_latency"] = value(window.low_latency.name());
+    }
     // Likewise dynamic resolution, which is also left as written while it says the same.
     let dynamic = window.dynamic_resolution;
     let unchanged = table.contains_key("dynamic_resolution")
@@ -1374,6 +1856,65 @@ pub fn relative_to(path: &Path, base: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[cvars]` (Phase 85b): dotted names quoted or not, a profile over the section's own
+    /// values, and an unknown profile named.
+    #[test]
+    fn cvars_and_their_profiles_read_from_the_manifest() {
+        let manifest = Manifest::parse(
+            "[project]
+name = \"x\"
+language = \"rust\"
+[cvars]
+profile = \"high\"
+r.ray_tracing = \"off\"
+             \"a.master_volume\" = 0.5
+trace.record = true
+             [cvars.profiles.high]
+r.ray_tracing = \"on\"
+[cvars.profiles.low]
+a.max_voices = 16
+",
+        )
+        .unwrap();
+        let pairs = |profile| manifest.cvars.assignments(profile).unwrap();
+        assert_eq!(
+            pairs(None),
+            [
+                ("a.master_volume".to_owned(), "0.5".to_owned()),
+                ("r.ray_tracing".to_owned(), "on".to_owned()),
+                ("trace.record".to_owned(), "true".to_owned()),
+            ],
+            "the section's own profile over its values"
+        );
+        assert!(pairs(Some("low")).contains(&("a.max_voices".to_owned(), "16".to_owned())));
+        assert!(pairs(Some("low")).contains(&("r.ray_tracing".to_owned(), "off".to_owned())));
+        let error = manifest.cvars.assignments(Some("ultra")).unwrap_err();
+        assert!(error.contains("high, low"), "{error}");
+        assert!(
+            Manifest::parse(
+                "[project]
+name = \"x\"
+language = \"rust\"
+"
+            )
+            .unwrap()
+            .cvars
+            .is_empty()
+        );
+        let debug = Manifest::parse(
+            "[project]
+name = \"x\"
+language = \"rust\"
+[debug]
+development = true
+",
+        )
+        .unwrap()
+        .debug;
+        assert!(debug.development);
+        assert_eq!(debug.console_key, "Backquote");
+    }
 
     #[test]
     fn the_tool_device_is_auto_unless_a_project_says() {
@@ -1509,6 +2050,14 @@ compressor = { ratio = 3 }
         );
         assert!(!set.debug.lines);
         assert_eq!(set.debug.overlay_key, "Backquote");
+        // Fonts by locale (Phase 70b).
+        let by_locale = Manifest::parse(
+            "[project]\nname = \"x\"\nlanguage = \"rust\"\n\n[ui.locale_fonts]\nja = [\"fonts/JP.otf\"]\n\"zh-Hant\" = [\"fonts/TC.otf\"]\n",
+        )
+        .unwrap();
+        assert_eq!(by_locale.ui.locale_fonts["ja"], ["fonts/JP.otf"]);
+        assert_eq!(by_locale.ui.locale_fonts["zh-Hant"], ["fonts/TC.otf"]);
+        assert!(!by_locale.ui.is_empty());
         assert!(
             Manifest::parse(
                 "[project]\nname = \"x\"\nlanguage = \"rust\"\n[debug]\nline = false\n"
@@ -1632,6 +2181,43 @@ compressor = { ratio = 3 }
         let saved = update_settings(&saved, &manifest).unwrap();
         assert!(saved.contains("frame_generation = false"), "{saved}");
         assert_eq!(Manifest::parse(&saved).unwrap(), manifest);
+    }
+
+    /// `[window] low_latency`: off in files that never mention it, read where it is written,
+    /// and written back only where it is not off or was already there.
+    #[test]
+    fn low_latency_parses_and_round_trips() {
+        let base = "[project]\nname = \"g\"\nlanguage = \"rust\"\n[window]\nwidth = 800\n";
+        let manifest = Manifest::parse(base).unwrap();
+        assert_eq!(manifest.window.low_latency, LowLatencySetting::Off);
+        let saved = update_settings(base, &manifest).unwrap();
+        assert!(!saved.contains("low_latency"), "{saved}");
+
+        for (text, setting) in [
+            ("off", LowLatencySetting::Off),
+            ("on", LowLatencySetting::On),
+            ("boost", LowLatencySetting::Boost),
+        ] {
+            let source = format!("{base}low_latency = \"{text}\"\n");
+            let read = Manifest::parse(&source).unwrap();
+            assert_eq!(read.window.low_latency, setting);
+            assert_eq!(setting.name(), text);
+            let saved = update_settings(&source, &read).unwrap();
+            assert!(
+                saved.contains(&format!("low_latency = \"{text}\"")),
+                "{saved}"
+            );
+        }
+        assert!(Manifest::parse(&format!("{base}low_latency = \"ultra\"\n")).is_err());
+
+        let mut boost = manifest.clone();
+        boost.window.low_latency = LowLatencySetting::Boost;
+        let saved = update_settings(base, &boost).unwrap();
+        assert!(saved.contains("low_latency = \"boost\""), "{saved}");
+        assert_eq!(Manifest::parse(&saved).unwrap(), boost);
+        // Turned off again, the line stays and says so.
+        let saved = update_settings(&saved, &manifest).unwrap();
+        assert!(saved.contains("low_latency = \"off\""), "{saved}");
     }
 
     /// `[window] pipelined_rendering` (Phase 23): on in files that never mention it, read where

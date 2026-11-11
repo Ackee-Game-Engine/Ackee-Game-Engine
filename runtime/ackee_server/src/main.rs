@@ -4,6 +4,9 @@
 //! ackee_server --module game.dll --scene level.ron [--input input.ron] [--pack game.ackpak]
 //!              [--graph name=dir]... [--project ackee.toml] [--listen 0.0.0.0:7777] [--frames N]
 //!              [--report report.json] [--save-dir dir] [--threads N] [--quiet]
+//!              [--token-key FILE]... [--audience HEX] | [--insecure]
+//!              [--status addr:port] [--fleet agones|none] [--drain-seconds N]
+//!              [--record replay.acknrep [--record-window SECONDS]]
 //!
 //! ackee_server [--config server.toml]   (a packaged server; with no arguments it reads
 //!                                        `server.toml` next to its executable)
@@ -13,6 +16,25 @@
 //! real-time loop at the project's `[net] tick_rate`, one fixed step per frame. It runs until
 //! it is stopped, or for `--frames` frames. Once a minute (and when clients come and go) it
 //! prints who is connected.
+//!
+//! **Who may join (Phase 69c).** Only clients with a connect token signed by a backend with a
+//! key given by `--token-key` (`ackee token new-key` makes one, `ackee token issue` signs a
+//! token), naming this server's audience (`--audience`, or the random one it prints) or none.
+//! `--insecure` lets anyone in, for development on a LAN, and says so in the log.
+//!
+//! **Running in a fleet (Phase 88b).** `--status` serves `/healthz`, `/readyz`, `/status`
+//! (players and tick time as JSON) and `/metrics` on a port of its own ([`status`]);
+//! `--fleet agones` tells Agones' sidecar when the server is ready, healthy, how many players
+//! it has, and when it goes ([`fleet`]). `SIGTERM`, `SIGINT` and Ctrl+C stop it cleanly: it
+//! drains (no longer ready; up to `--drain-seconds` for its players to leave), then stops as
+//! it does after `--frames`, writing its report and recording.
+//!
+//! **Recording (Phase 88d).** `--record` writes the session as a spectator would have received
+//! it, for replays; `--record-window` keeps only the last so many seconds (a killcam's).
+
+mod fleet;
+mod status;
+mod stop_signal;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -26,8 +48,14 @@ use ackee_engine::prelude::*;
 use ackee_engine::vfs;
 use ackee_project::launcher::{LauncherConfig, SERVER_LAUNCHER_FILE};
 
+use fleet::{Fleet, FleetKind, FleetNews};
+use status::{ServerState, ServerStatus, StatusEndpoint};
+
 const USAGE: &str = "usage: ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron] [--pack game.ackpak] \
                      [--project ackee.toml] [--listen addr:port] [--frames N] [--report r.json] [--save-dir dir] [--threads N] [--quiet]
+                     [--token-key FILE]... [--audience HEX] | [--insecure] [--cvar name=value]...
+                     [--status addr:port] [--fleet agones|none] [--drain-seconds N]
+                     [--record replay.acknrep [--record-window SECONDS]]
        ackee_server [--config server.toml]   (packaged server; default: server.toml next to the server)";
 
 /// How often the status line is printed while nothing changes.
@@ -61,6 +89,31 @@ struct Args {
     threads: Option<usize>,
     physics_layers: ackee_project::PhysicsLayersSection,
     net: Option<ackee_project::NetSection>,
+    /// `--token-key`: backends' keys whose connect tokens the server takes (Phase 69c).
+    token_keys: Vec<PathBuf>,
+    /// `--audience`: what the server is called in tokens.
+    audience: Option<u64>,
+    /// `--insecure`: anyone may join.
+    insecure: bool,
+    /// `--cvar name=value`, in order (Phase 85b).
+    cvars: Vec<String>,
+    /// The project's `[cvars]`, from `--project` or `server.toml`.
+    cvars_section: Option<ackee_project::CvarsSection>,
+    /// `server.toml`'s `[debug]`: a packaged server is a shipping build unless it says
+    /// `development = true`.
+    shipped_debug: Option<ackee_project::DebugSection>,
+    /// `--status`: where the status endpoint listens (Phase 88b).
+    status: Option<SocketAddr>,
+    /// `--fleet`: the fleet manager to tell how the server is (Phase 88b).
+    fleet: Option<FleetKind>,
+    /// `--drain-seconds`: how long a server asked to stop waits for its players to leave.
+    drain_seconds: Option<f64>,
+    /// `--record`: where the session's recording goes (Phase 88d).
+    record: Option<PathBuf>,
+    /// `--record-window`: keep only the last so many seconds.
+    record_window: Option<f64>,
+    /// The packaged game's build id, from `server.toml`.
+    build_id: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -102,6 +155,48 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--quiet" => args.quiet = true,
+            "--token-key" => args.token_keys.push(value("--token-key")?.into()),
+            "--audience" => {
+                let text = value("--audience")?;
+                args.audience = Some(
+                    u64::from_str_radix(text.trim_start_matches("0x"), 16)
+                        .ok()
+                        .filter(|&n| n != 0)
+                        .ok_or_else(|| {
+                            format!(
+                                "--audience expects a non-zero hexadecimal number, got `{text}`"
+                            )
+                        })?,
+                );
+            }
+            "--insecure" => args.insecure = true,
+            "--cvar" => args.cvars.push(value("--cvar")?),
+            "--status" => {
+                let text = value("--status")?;
+                args.status = Some(text.parse().map_err(|_| {
+                    format!("--status expects an address like 127.0.0.1:7778, got `{text}`")
+                })?);
+            }
+            "--fleet" => args.fleet = Some(FleetKind::parse(&value("--fleet")?)?),
+            "--drain-seconds" => {
+                args.drain_seconds = Some(
+                    value("--drain-seconds")?
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|s| s.is_finite() && *s >= 0.0)
+                        .ok_or("--drain-seconds needs a number of seconds")?,
+                );
+            }
+            "--record" => args.record = Some(value("--record")?.into()),
+            "--record-window" => {
+                args.record_window = Some(
+                    value("--record-window")?
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|s| s.is_finite() && *s > 0.0)
+                        .ok_or("--record-window needs a number of seconds")?,
+                );
+            }
             "--project" => {
                 let path = value("--project")?;
                 let text = std::fs::read_to_string(&path)
@@ -110,6 +205,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("invalid `{path}`: {e}"))?;
                 args.physics_layers = manifest.physics.layers;
                 args.net = Some(manifest.net);
+                args.cvars_section = Some(manifest.cvars);
                 if args.threads.is_none() {
                     args.threads = manifest.engine.threads;
                 }
@@ -119,6 +215,22 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(args)
+}
+
+/// The console variables (Phase 85b): a packaged server is a shipping build unless its
+/// `[debug]` says otherwise; then the project's `[cvars]` and `--cvar`.
+fn apply_cvars(args: &Args) -> Result<(), String> {
+    use ackee_engine::core::cvar;
+    cvar::set_shipping(args.shipped_debug.as_ref().is_some_and(|d| !d.development));
+    if let Some(section) = &args.cvars_section {
+        let pairs = section.assignments(None)?;
+        for error in
+            cvar::global_mut().apply_profile(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+        {
+            eprintln!("warning: [cvars]: {error}");
+        }
+    }
+    cvar::apply_command_line(args.cvars.iter().map(String::as_str))
 }
 
 /// `--config`, or `server.toml` beside the server when no modules or scene are given.
@@ -141,7 +253,12 @@ fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
     let base = path.parent().unwrap_or(Path::new("."));
     args.game_name = Some(config.game.name.clone());
     args.packaged = true;
+    args.shipped_debug = Some(config.debug.clone());
+    if args.cvars_section.is_none() {
+        args.cvars_section = Some(config.cvars.clone());
+    }
     args.crash_dsn.clone_from(&config.game.crash_dsn);
+    args.build_id.clone_from(&config.game.build_id);
     if args.modules.is_empty() && args.graphs.is_empty() {
         args.modules = config.game.modules.iter().map(|m| base.join(m)).collect();
         args.graphs = config
@@ -176,15 +293,29 @@ fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
         args.physics_layers = config.physics.layers.clone();
     }
     args.net.get_or_insert(config.net.clone());
-    if args.listen.is_none()
-        && let Some(server) = &config.server
-    {
-        args.listen = Some(
-            server
-                .listen
-                .parse()
-                .map_err(|_| format!("invalid `server.listen` in `{}`", path.display()))?,
-        );
+    if let Some(server) = &config.server {
+        if args.listen.is_none() {
+            args.listen = Some(
+                server
+                    .listen
+                    .parse()
+                    .map_err(|_| format!("invalid `server.listen` in `{}`", path.display()))?,
+            );
+        }
+        if args.status.is_none()
+            && let Some(status) = &server.status
+        {
+            args.status = Some(
+                status
+                    .parse()
+                    .map_err(|_| format!("invalid `server.status` in `{}`", path.display()))?,
+            );
+        }
+        if args.fleet.is_none()
+            && let Some(fleet) = &server.fleet
+        {
+            args.fleet = Some(FleetKind::parse(fleet)?);
+        }
     }
     if args.save_dir.is_none() {
         args.save_dir = Some(base.join("saves"));
@@ -242,6 +373,7 @@ fn run() -> Result<(), String> {
     if let Some(path) = config_path(&args) {
         apply_config(&mut args, &path)?;
     }
+    apply_cvars(&args)?;
     start_reporting(&args);
     ackee_engine::core::profile::name_thread("main");
     if let Some(threads) = args.threads {
@@ -310,21 +442,82 @@ fn run() -> Result<(), String> {
         net: net.clone(),
     });
     let mut simulation = app.into_simulation().map_err(|e| e.to_string())?;
+    simulation.world_mut().insert_resource(security(&args)?);
     let address = host_udp(simulation.world_mut(), listen, NetRole::DedicatedServer)?;
     println!(
         "listening on {address} ({} ticks a second, up to {} clients)",
         net.tick_rate, net.max_clients
     );
+    match ackee_engine::netplay::server_audience(simulation.world()) {
+        Some(audience) => println!("connect tokens only; audience {audience:016x}"),
+        None => println!("insecure: anyone who can reach the port may join"),
+    }
+    if let Some(path) = &args.record {
+        let window = args
+            .record_window
+            .map(|secs| (secs * f64::from(net.tick_rate)).ceil() as u64);
+        ackee_engine::netplay::start_recording(
+            simulation.world_mut(),
+            ackee_engine::netplay::RecordSettings {
+                window,
+                ..Default::default()
+            },
+            &scene.to_string_lossy(),
+        )?;
+        println!("recording to {}", path.display());
+    }
+
+    // How the server is, for the status endpoint and the fleet manager (Phase 88b).
+    let game_name = args
+        .game_name
+        .clone()
+        .unwrap_or_else(|| "ackee game".into());
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(ServerStatus::new(
+        &game_name,
+        net.max_clients,
+        net.tick_rate,
+    )));
+    {
+        let mut status = shared.lock().unwrap_or_else(|e| e.into_inner());
+        status.build.clone_from(&args.build_id);
+        status.address = Some(address);
+        status.state = ServerState::Ready;
+    }
+    let endpoint = args
+        .status
+        .map(|bind| StatusEndpoint::start(bind, shared.clone()))
+        .transpose()?;
+    if let Some(endpoint) = &endpoint {
+        println!("status on http://{}/status", endpoint.address());
+    }
+    let fleet = Fleet::start(args.fleet.as_ref().unwrap_or(&FleetKind::None));
+    fleet.ready();
+    stop_signal::install();
 
     let started = Instant::now();
     let mut next = started;
     let mut last_status = started;
     let mut clients: Vec<PeerId> = Vec::new();
     let mut frame = 0u64;
+    let mut draining_since: Option<Instant> = None;
+    let drain = Duration::from_secs_f64(args.drain_seconds.unwrap_or(0.0));
     while args.frames.is_none_or(|frames| frame < frames) {
+        let tick_started = Instant::now();
         simulation.step().map_err(|e| e.to_string())?;
+        let took = tick_started.elapsed();
         frame += 1;
         if simulation.world().resource::<AppExit>().is_some() {
+            break;
+        }
+        // Asked to stop: no longer ready, and gone once the players are or the drain is over.
+        if stop_signal::asked() && draining_since.is_none() {
+            println!("asked to stop; draining");
+            draining_since = Some(Instant::now());
+            shared.lock().unwrap_or_else(|e| e.into_inner()).state = ServerState::Draining;
+        }
+        if let Some(since) = draining_since
+            && (clients.is_empty() || since.elapsed() >= drain)
+        {
             break;
         }
 
@@ -334,6 +527,27 @@ fn run() -> Result<(), String> {
             .map(|session| session.session.clients())
             .unwrap_or_default();
         let changed = now_clients != clients;
+        {
+            let mut status = shared.lock().unwrap_or_else(|e| e.into_inner());
+            status.record_tick(took);
+            status.players = now_clients.len();
+            status.tick = simulation
+                .world()
+                .resource::<ServerSession>()
+                .map_or(0, |session| session.session.tick());
+            status.uptime_secs = started.elapsed().as_secs_f64();
+            for news in fleet.news() {
+                match news {
+                    FleetNews::Allocated if status.state == ServerState::Ready => {
+                        status.state = ServerState::Allocated;
+                    }
+                    FleetNews::Allocated => {}
+                }
+            }
+        }
+        if changed {
+            fleet.players(now_clients.len());
+        }
         if !args.quiet {
             for peer in now_clients.iter().filter(|p| !clients.contains(p)) {
                 println!("client {} joined", peer.0);
@@ -368,6 +582,19 @@ fn run() -> Result<(), String> {
     }
 
     let world = simulation.world_mut();
+    if let Some(path) = &args.record
+        && let Some(recording) = ackee_engine::netplay::stop_recording(world)
+    {
+        std::fs::write(path, recording.encode())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        println!(
+            "wrote recording {} (ticks {} to {}, {} keyframes)",
+            path.display(),
+            recording.first_tick().unwrap_or(0),
+            recording.last_tick().unwrap_or(0),
+            recording.keyframe_ticks().len()
+        );
+    }
     stop(world);
     if let Some(path) = &args.report {
         std::fs::write(path, GameReport::capture(world).to_json())
@@ -375,13 +602,46 @@ fn run() -> Result<(), String> {
         println!("wrote report {}", path.display());
     }
     simulation.finish();
+    drop(endpoint);
+    fleet.shutdown();
     println!("stopped after {frame} frames");
     Ok(())
+}
+
+/// Whom the server lets in, from `--insecure`, `--token-key` and `--audience` (Phase 69c).
+fn security(args: &Args) -> Result<ackee_engine::netplay::NetSecurity, String> {
+    use ackee_engine::netplay::NetSecurity;
+    if args.insecure {
+        if !args.token_keys.is_empty() || args.audience.is_some() {
+            return Err(
+                "an --insecure server takes no tokens: leave out --token-key and --audience".into(),
+            );
+        }
+        return Ok(NetSecurity::Insecure);
+    }
+    Ok(NetSecurity::Tokens {
+        keys: args
+            .token_keys
+            .iter()
+            .map(|path| ackee_engine::net::TokenKey::read_file(path))
+            .collect::<Result<_, _>>()?,
+        audience: args.audience,
+    })
 }
 
 fn main() -> ExitCode {
     // The crash monitor is this executable started again (Phase 29b).
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A container's health check (Phase 88b): asks a running server's status endpoint.
+    if args.first().map(String::as_str) == Some("--probe") {
+        return match status::probe(args.get(1).map_or("127.0.0.1:7778", String::as_str)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("unhealthy: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some(ackee_engine::report::MONITOR_FLAG) {
         return match ackee_engine::report::run_monitor(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,

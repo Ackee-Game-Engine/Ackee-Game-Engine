@@ -1389,6 +1389,9 @@ fn encoding_code(encoding: TextureEncoding) -> u8 {
         // cooked before them has none of them and still reads.
         TextureEncoding::Bc6h => 3,
         TextureEncoding::Rgba16f => 4,
+        // Phase 75a, the same way.
+        TextureEncoding::Bc1 => 5,
+        TextureEncoding::Bc4 => 6,
     }
 }
 
@@ -1554,6 +1557,8 @@ impl<'a> Reader<'a> {
             2 => TextureEncoding::Bc5,
             3 => TextureEncoding::Bc6h,
             4 => TextureEncoding::Rgba16f,
+            5 => TextureEncoding::Bc1,
+            6 => TextureEncoding::Bc4,
             other => return Err(format!("unknown texture encoding {other}")),
         })
     }

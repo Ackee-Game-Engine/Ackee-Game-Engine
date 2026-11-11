@@ -1,0 +1,8 @@
+// A steel drum, 1.2 metres tall, standing where it is put. The starter pack (Phase 91d), CC0.
+(
+    name: Some("Barrel"),
+    rigid_body: Some((kind: Fixed)),
+    tags: Some(["Solid"]),
+    collider: Some((shape: Cylinder(half_height: 0.6, radius: 0.4))),
+    children: [(mesh: Some(Gltf("models/barrel.glb")), material: Some((asset: Some("materials/metal.material.ron"))))],
+)

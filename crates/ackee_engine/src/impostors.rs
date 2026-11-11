@@ -13,6 +13,14 @@
 //! ([`ImpostorLibrary`]): a thousand scattered rocks of one prefab are one bake and one draw.
 //! The last of them to go gives it back ([`release`]). A run without a renderer bakes nothing
 //! and draws nothing, so headless reports are what they were.
+//!
+//! **Through the tool jobs (Phase 57f).** With an [`ImpostorBaking`] resource, a model's
+//! impostor is baked by `ackee_bake::impostor` -- rays on the CPU, the reference, or on the
+//! GPU's tool jobs, held to it -- from the model file ([`ImpostorModel`]) and handed to the
+//! renderer as an atlas ([`bake_model_on`]). Without one, the renderer draws the bake as it
+//! always has, and the two agree to within a texel along the silhouette
+//! (`ackee_render`'s `a_job_baked_atlas_is_the_drawn_one`). An entity with levels of detail
+//! is baked from its last level, which only the renderer has, so it is the renderer's.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -28,6 +36,57 @@ use ackee_scene::render_extras::ImpostorDesc;
 pub struct PendingImpostor(pub ImpostorDesc);
 
 impl Component for PendingImpostor {}
+
+/// The model file an entity with an `impostor` section draws, for a bake through the tool
+/// jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpostorModel(pub std::path::PathBuf);
+
+impl Component for ImpostorModel {}
+
+/// Bake impostors through the tool jobs (Phase 57f) rather than the renderer's own pass: on
+/// `device` (`auto` keeps the CPU, the reference; `gpu` traces on the GPU's tool jobs), with
+/// `verify` holding the GPU's atlas to the CPU's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImpostorBaking {
+    pub device: ackee_gpu_jobs::ToolDevice,
+    pub verify: bool,
+}
+
+/// A model's impostor baked through the tool jobs from its file (its primitives placed and
+/// its materials' base colour, base colour texture and cutoff) and given to the renderer as an
+/// atlas, its mips made with the next frame.
+pub fn bake_model_on(
+    world: &mut World,
+    model: &std::path::Path,
+    settings: ImpostorSettings,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<Handle<GpuImpostor>, String> {
+    let source = crate::game::with_model(
+        world,
+        model,
+        ackee_bake::impostor::ImpostorSource::from_model,
+    )
+    .ok_or_else(|| format!("cannot read `{}`", model.display()))?;
+    let layout = ackee_bake::impostor::ImpostorLayout {
+        frames: settings.frames,
+        resolution: settings.resolution,
+        hemisphere: settings.hemisphere,
+    };
+    let (atlas, _) = ackee_bake::impostor::bake_impostor_on(&source, layout, device, verify)?;
+    let renderer = world
+        .resource_mut::<Renderer>()
+        .ok_or("baking an impostor needs a renderer")?;
+    renderer
+        .impostor_from_atlas(
+            settings,
+            (atlas.center, atlas.radius),
+            &atlas.albedo,
+            &atlas.normal_depth,
+        )
+        .map_err(|e| e.to_string())
+}
 
 /// What makes two impostors the same bake: the meshes and materials, and the settings.
 type Key = (Vec<u64>, [u32; 4]);
@@ -91,18 +150,24 @@ pub fn bake_pending(world: &mut World) {
     if world.resource::<Renderer>().is_none() {
         return;
     }
-    let mut pending: Vec<(Entity, ImpostorDesc, Vec<_>)> = world
+    let mut pending: Vec<(Entity, ImpostorDesc, Vec<_>, Option<std::path::PathBuf>)> = world
         .query_ref::<(
             Entity,
             &PendingImpostor,
             &MeshRenderer,
             Option<&MeshParts>,
             Option<&MeshLods>,
+            Option<&ImpostorModel>,
         )>()
-        .map(|(entity, pending, renderer, parts, lods)| {
-            (entity, pending.0, parts_of(renderer, parts, lods))
+        .map(|(entity, pending, renderer, parts, lods, model)| {
+            // Levels of detail are the renderer's: the model file is only the first.
+            let model = model
+                .filter(|_| lods.is_none_or(|lods| lods.levels.len() <= 1))
+                .map(|model| model.0.clone());
+            (entity, pending.0, parts_of(renderer, parts, lods), model)
         })
         .collect();
+    let jobs = world.resource::<ImpostorBaking>().copied();
     if pending.is_empty() {
         return;
     }
@@ -110,7 +175,7 @@ pub fn bake_pending(world: &mut World) {
     let mut library = world
         .remove_resource::<ImpostorLibrary>()
         .unwrap_or_default();
-    for (entity, desc, parts) in pending {
+    for (entity, desc, parts, model) in pending {
         world.remove::<PendingImpostor>(entity);
         let settings = ImpostorSettings {
             frames: desc.frames.clamp(2, 32),
@@ -143,13 +208,34 @@ pub fn bake_pending(world: &mut World) {
                     .first()
                     .and_then(|(_, material)| renderer.material_desc(*material))
                     .map_or(0.85, |desc| desc.roughness);
-                let handle = renderer.bake_impostor(
-                    &parts,
-                    ImpostorSettings {
-                        roughness,
-                        ..settings
-                    },
-                );
+                let settings = ImpostorSettings {
+                    roughness,
+                    ..settings
+                };
+                // Through the tool jobs where asked for and the model file is known; the
+                // renderer's own pass otherwise, or where the job cannot run.
+                let baked = match (jobs, &model) {
+                    (Some(jobs), Some(model)) => {
+                        match bake_model_on(world, model, settings, jobs.device, jobs.verify) {
+                            Ok(handle) => Some(handle),
+                            Err(error) => {
+                                ackee_core::log::warn!(
+                                    %error,
+                                    "an impostor is drawn by the renderer instead"
+                                );
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                let Some(renderer) = world.resource_mut::<Renderer>() else {
+                    break;
+                };
+                let handle = match baked {
+                    Some(handle) => handle,
+                    None => renderer.bake_impostor(&parts, settings),
+                };
                 library.baked.insert(key.clone(), (handle, 1));
                 handle
             }

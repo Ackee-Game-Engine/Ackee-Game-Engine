@@ -7,6 +7,7 @@
 //! editor's import pipeline, their settings side-cars read and changed, reports and presets,
 //! and the free asset libraries behind the `network` permission.
 
+pub mod database;
 mod importing;
 
 use std::path::Path;
@@ -266,6 +267,33 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: false,
     },
     ToolDesc {
+        name: "assets.texture_levels",
+        title: "Texture levels",
+        summary: "Cooks a texture as the cook would and lists its block format and mip levels.",
+        details: "The texture viewer's figures (Phase 75f): the texture with its settings file \
+                  applied and block-compressed as `ackee cook` stores it, what each mip level \
+                  is and takes, and how close the top level comes to the uncompressed picture. \
+                  A texture larger than `max_size` (1024 when not given) is cooked from the \
+                  level that fits, so a 16K map answers in seconds.",
+        permission: Permission::Read,
+        params: &[
+            Param::required("path", ParamType::Path, "The texture, under the asset root"),
+            Param::optional(
+                "max_size",
+                ParamType::Int {
+                    min: Some(4),
+                    max: Some(16384),
+                },
+                "The largest side to cook from, 4 to 16384; 1024 by default",
+            ),
+        ],
+        result: "the encoding, the texture's size, its total bytes, each level's size and \
+                 bytes, and the top level's PSNR in dB against the uncompressed cook (`null` \
+                 when they are the same).",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
         name: "assets.presets",
         title: "Import presets",
         summary: "Lists the import presets: the engine's, one per tool, and the project's own.",
@@ -426,7 +454,7 @@ const SETTINGS: &[Param] = &[
     ),
     Param::optional(
         "collider",
-        ParamType::Enum(&["none", "convention", "box", "convex", "mesh"]),
+        ParamType::Enum(&["none", "convention", "box", "convex", "mesh", "decompose"]),
         "What becomes the model's collider when it is placed",
     ),
     Param::optional(
@@ -495,6 +523,7 @@ impl ToolSet for AssetTools {
             "assets.settings_set" => importing::settings_set(&mut self.session.borrow_mut(), args),
             "assets.report" => importing::report(&self.session.borrow(), args),
             "assets.presets" => importing::presets(&self.session.borrow(), args),
+            "assets.texture_levels" => importing::texture_levels(&self.session.borrow(), args),
             "assets.library_search" => {
                 importing::library_search(&mut self.session.borrow_mut(), args)
             }
@@ -708,6 +737,9 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Particles => ron::from_str::<ackee_engine::scene::format::ParticlesDesc>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid particles: {e}"))),
+        AssetKind::Effect => ackee_engine::fx::EffectDesc::parse(text)
+            .map(drop)
+            .or_else(|e| refuse(format!("invalid effect: {e}"))),
         AssetKind::Sequence => ron::from_str::<ackee_engine::scene::format::SequenceDesc>(text)
             .map(drop)
             .or_else(|e| refuse(format!("invalid sequence: {e}"))),
@@ -726,11 +758,12 @@ fn check(kind: AssetKind, text: &str, path: &Path) -> Result<(), ToolError> {
         AssetKind::Terrain => ackee_engine::terrain::TerrainManifest::parse(text, path)
             .map(drop)
             .or_else(|e| refuse(e.to_string())),
-        AssetKind::Graph | AssetKind::AnimationGraph | AssetKind::SynthGraph => {
-            ackee_engine::graph::GraphAsset::parse(text, path)
-                .map(drop)
-                .or_else(|e| refuse(e.to_string()))
-        }
+        AssetKind::Graph
+        | AssetKind::AnimationGraph
+        | AssetKind::SynthGraph
+        | AssetKind::MaterialGraph => ackee_engine::graph::GraphAsset::parse(text, path)
+            .map(drop)
+            .or_else(|e| refuse(e.to_string())),
         AssetKind::Rig => ackee_engine::anim::RigAsset::parse(text, path)
             .map(drop)
             .or_else(refuse),

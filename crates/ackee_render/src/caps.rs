@@ -97,6 +97,11 @@ pub struct RenderCaps {
     /// feature, and limits at least as high as wgpu's recommended minimums.
     /// `ACKEE_MESH_SHADERS=off` clears it.
     pub mesh_shaders: bool,
+    /// Shaders can `atomicMax` a 64-bit word in a storage buffer (`SHADER_INT64` and
+    /// `SHADER_INT64_ATOMIC_MIN_MAX`), which virtual geometry's compute rasterizer writes a
+    /// pixel's depth and id with in one pass rather than two (Phase 86e). Needs
+    /// [`RenderCaps::gpu_driven`].
+    pub wide_atomics: bool,
     /// NVIDIA DLSS can run here: asked for when the renderer was made ([`crate::allow_dlss`]
     /// or `ACKEE_DLSS=on`; off otherwise), the Full tier, an NVIDIA adapter on the Vulkan or D3D12
     /// backend, a loadable `ackee_ngx` shim of interface 1 or later, and on Vulkan a device
@@ -164,6 +169,11 @@ impl RenderCaps {
     pub const MESH_SHADER_FEATURES: wgpu::Features =
         wgpu::Features::EXPERIMENTAL_MESH_SHADER.union(wgpu::Features::PRIMITIVE_INDEX);
 
+    /// What an adapter must have for [`RenderCaps::wide_atomics`]: 64-bit integers in shaders,
+    /// and `atomicMin` and `atomicMax` on them in storage buffers.
+    pub const WIDE_ATOMIC_FEATURES: wgpu::Features =
+        wgpu::Features::SHADER_INT64.union(wgpu::Features::SHADER_INT64_ATOMIC_MIN_MAX);
+
     /// What an adapter must have for [`RenderCaps::bindless_materials`]: an array of textures
     /// in a binding, indexed by a value that differs between the lanes of a wave, with holes
     /// where a material has no map of that kind.
@@ -174,34 +184,34 @@ impl RenderCaps {
     /// Whether `ACKEE_RAY_TRACING` asks for the fallbacks. Anything but `off`, `0` or `false`
     /// leaves ray tracing to the adapter.
     pub fn ray_tracing_forced_off() -> bool {
-        forced_off("ACKEE_RAY_TRACING")
+        forced_off("r.ray_tracing")
     }
 
     /// Whether `ACKEE_MESH_SHADERS` asks for the compute culling path on a GPU that has mesh
     /// shaders. The two paths draw the same frame, which is how the tests compare them on one
     /// machine.
     pub fn mesh_shaders_forced_off() -> bool {
-        forced_off("ACKEE_MESH_SHADERS")
+        forced_off("r.mesh_shaders")
     }
 
     /// Whether `ACKEE_GPU_DRIVEN` asks for the vertex path on a GPU that can drive itself.
     /// The meshlet path draws the same frame as the vertex one, and this is how a frame that
     /// looks wrong is narrowed down to which of the two drew it.
     pub fn gpu_driven_forced_off() -> bool {
-        forced_off("ACKEE_GPU_DRIVEN")
+        forced_off("r.gpu_driven")
     }
 
     /// Whether `ACKEE_DLSS` asks for the portable FSR on a machine that could run DLSS. It also
     /// keeps the renderer's instance and device exactly as a machine without DLSS makes them,
     /// whatever [`crate::allow_dlss`] asked for.
     pub fn dlss_forced_off() -> bool {
-        forced_off("ACKEE_DLSS")
+        forced_off("r.dlss")
     }
 
     /// Whether `ACKEE_RAY_RECONSTRUCTION` asks for Super Resolution and the engine's own
     /// reflection denoiser on a machine that could run Ray Reconstruction.
     pub fn ray_reconstruction_forced_off() -> bool {
-        forced_off("ACKEE_RAY_RECONSTRUCTION")
+        forced_off("r.ray_reconstruction")
     }
 
     /// Why DLSS Ray Reconstruction cannot run with `caps` (a renderer's, already narrowed to
@@ -474,7 +484,7 @@ impl RenderCaps {
 
     /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER` and `ACKEE_RAY_TRACING`.
     pub fn detect(adapter: &wgpu::Adapter) -> Self {
-        let requested = std::env::var("ACKEE_RENDER_TIER").ok();
+        let requested = ackee_core::cvar::text_given("r.render_tier");
         let float_targets = adapter
             .get_texture_format_features(wgpu::TextureFormat::R32Float)
             .allowed_usages
@@ -494,6 +504,7 @@ impl RenderCaps {
             mesh_shaders: detected.mesh_shaders
                 && !Self::gpu_driven_forced_off()
                 && !Self::mesh_shaders_forced_off(),
+            wide_atomics: detected.wide_atomics && !Self::gpu_driven_forced_off(),
             // The adapter's part; the renderer narrows it by the device's extensions.
             // Only where DLSS was asked for is the shim loaded to answer.
             dlss: detected.tier == Tier::Full
@@ -575,6 +586,11 @@ impl RenderCaps {
                 && indirect_draws
                 && features.contains(Self::MESH_SHADER_FEATURES)
                 && Self::mesh_shader_limits(limits),
+            wide_atomics: full
+                && compute_shaders
+                && storage_buffers
+                && indirect_draws
+                && features.contains(Self::WIDE_ATOMIC_FEATURES),
             // The parts say nothing of the vendor or the shim, which [`RenderCaps::detect`]
             // asks the adapter about.
             dlss: false,
@@ -599,10 +615,9 @@ pub(crate) fn why(error: &ackee_upscale::UpscaleError) -> String {
 
 /// Whether an environment variable asks for a capability's fallback. Anything but `off`, `0`
 /// or `false` leaves the answer to the adapter.
+/// Whether console variable `name` (Phase 85b; its old `ACKEE_*` name still works) is `off`.
 fn forced_off(name: &str) -> bool {
-    std::env::var(name)
-        .ok()
-        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+    ackee_core::cvar::forced_off(name)
 }
 
 #[cfg(test)]

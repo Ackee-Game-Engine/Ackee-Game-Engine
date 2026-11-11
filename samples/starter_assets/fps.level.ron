@@ -1,0 +1,113 @@
+// The first-person shooter template's level (Phase 91a): a firing range. `ackee new --template
+// fps` copies it into a new project as assets/fps.level.ron; samples/starter_fps_rust, _cpp and
+// _graph run it as it is here. Asset paths are relative to this directory: the starter pack's
+// models, textures, materials, sounds and effects are shared by the four templates, and what is
+// the shooter's own is under fps/.
+//
+// The colliders are the level; the meshes are only what they look like, so swapping a model
+// changes nothing the gameplay or a replay sees.
+(
+    globals: {
+        "score": 0.0, "shots": 0.0, "hits": 0.0, "reloads": 0.0, "targets_down": 0.0,
+        "ammo": 12.0, "reloading": 0.0, "time_left": 90.0, "round_over": 0.0,
+    },
+    environment: (
+        fog: (density: 0.006, albedo: (0.62, 0.7, 0.8)),
+        seed: 91,
+    ),
+    entities: [
+        // ----- Light ----------------------------------------------------------------------------
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-48.0, 35.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.86), intensity: 1.15, ambient: (0.2, 0.22, 0.27))),
+        ),
+
+        // ----- The round: its clock and the heads-up display -------------------------------------
+        (
+            name: Some("Game"),
+            components: [(type: "Range", properties: { "round_seconds": 90.0 })],
+        ),
+
+        // ----- Ground and walls -------------------------------------------------------------------
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 15.0)),
+            material: Some((asset: Some("materials/concrete.material.ron"))),
+            transform: (scale: (32.0, 1.0, 32.0)),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 0.5, 16.0)))),
+        ),
+        (
+            name: Some("WallNorth"),
+            transform: (translation: (0.0, 1.5, -16.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.5, 0.5)))),
+            children: [(transform: (scale: (32.0, 3.0, 1.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+        (
+            name: Some("WallSouth"),
+            transform: (translation: (0.0, 1.5, 16.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (16.0, 1.5, 0.5)))),
+            children: [(transform: (scale: (32.0, 3.0, 1.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+        (
+            name: Some("WallEast"),
+            transform: (translation: (16.0, 1.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.5, 16.0)))),
+            children: [(transform: (scale: (1.0, 3.0, 32.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+        (
+            name: Some("WallWest"),
+            transform: (translation: (-16.0, 1.5, 0.0)),
+            rigid_body: Some((kind: Fixed)),
+            collider: Some((shape: Cuboid(half_extents: (0.5, 1.5, 16.0)))),
+            children: [(transform: (scale: (1.0, 3.0, 32.0)), mesh: Some(Cube),
+                        material: Some((asset: Some("materials/brick.material.ron"))))],
+        ),
+
+        // ----- Cover: crates and barrels to step round ---------------------------------------------
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateA"), transform: (translation: (-4.0, 0.5, 4.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateB"), transform: (translation: (-4.0, 0.5, 5.0), rotation: (0.0, 12.0, 0.0))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateC"), transform: (translation: (-4.0, 1.5, 4.5))),
+        (prefab: Some("prefabs/crate.ron"), name: Some("CrateD"), transform: (translation: (5.0, 0.5, 1.0), rotation: (0.0, -20.0, 0.0))),
+        (prefab: Some("prefabs/barrel.ron"), name: Some("BarrelA"), transform: (translation: (3.0, 0.6, 6.0))),
+        (prefab: Some("prefabs/barrel.ron"), name: Some("BarrelB"), transform: (translation: (7.5, 0.6, -3.0))),
+        (prefab: Some("prefabs/barrel.ron"), name: Some("BarrelC"), transform: (translation: (-8.0, 0.6, -2.0))),
+
+        // ----- The player: a capsule with the camera at its eye -----------------------------------
+        (
+            name: Some("Player"),
+            transform: (translation: (0.0, 1.0, 11.0)),
+            collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+            character_controller: Some((step_height: 0.35, max_slope_degrees: 50.0, snap_to_ground: 0.3)),
+            components: [(type: "Player")],
+            children: [
+                (
+                    name: Some("Camera"),
+                    transform: (translation: (0.0, 0.7, 0.0)),
+                    camera: Some((fov_degrees: 75.0, near: 0.05, clear_color: (0.55, 0.66, 0.8, 1.0))),
+                ),
+            ],
+        ),
+
+        // ----- Targets: three shots drop one; it stands up again three seconds later. The two at the
+        // back sway from side to side.
+        (prefab: Some("fps/target.ron"), name: Some("Target1"), transform: (translation: (-6.0, 1.0, -8.0))),
+        (prefab: Some("fps/target.ron"), name: Some("Target2"), transform: (translation: (0.0, 1.0, -10.0))),
+        (prefab: Some("fps/target.ron"), name: Some("Target3"), transform: (translation: (6.0, 1.0, -8.0))),
+        (prefab: Some("fps/target.ron"), name: Some("Target4"), transform: (translation: (-9.0, 1.0, -13.0)),
+         components: [(type: "Target", properties: { "sway": 2.0, "sway_speed": 0.8, "points": 25 })]),
+        (prefab: Some("fps/target.ron"), name: Some("Target5"), transform: (translation: (9.0, 1.0, -13.0)),
+         components: [(type: "Target", properties: { "sway": 2.0, "sway_speed": 0.9, "points": 25 })]),
+    ],
+)

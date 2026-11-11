@@ -22,6 +22,13 @@
 //!
 //! Layer textures are named relative to the asset directory, like material textures. Fields
 //! left at their defaults are not written.
+//!
+//! **Larger tiles (Phase 55b).** `tile_cells: 1024` stores the terrain in tiles of 1024 cells
+//! a side (512 and 2048 too; 256, today's, is left unwritten). The file's `tiles`, `sparse` and
+//! `hashes` count those stored tiles; once parsed the manifest counts the 256-cell *pages* they
+//! are cut into, which is what everything that streams, draws, collides and edits sees, so a
+//! large-tile terrain behaves exactly as the terrain of 256-cell tiles it is. Every page of a
+//! stored tile carries its file's hash.
 
 use std::path::{Path, PathBuf};
 
@@ -29,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::TerrainError;
 use crate::foliage::GrassLayer;
-use crate::tile::MAX_LAYERS;
+use crate::tile::{CELL_RESOLUTION, MAX_LAYERS, TILE_CELL_SIZES};
 
 /// The manifest format version this build reads and writes.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -38,7 +45,8 @@ pub const MAX_TILES: u32 = 64;
 /// Tiles along each side of a sparse terrain (Phase 55b), at most: one of 4096 × 4096 tiles of
 /// 250 m is a world a thousand kilometres across.
 pub const MAX_SPARSE_TILES: u32 = 4096;
-/// Tiles a sparse terrain lists, at most.
+/// Tiles a sparse terrain lists, at most (counted in 256-cell pages: a terrain of 1024-cell
+/// tiles lists at most 4096 of them).
 pub const MAX_PRESENT_TILES: usize = 1 << 16;
 /// The manifest file suffix.
 pub const MANIFEST_SUFFIX: &str = ".terrain.ron";
@@ -50,8 +58,13 @@ pub const TILE_EXTENSION: &str = "tile";
 #[serde(deny_unknown_fields)]
 pub struct TerrainManifest {
     pub version: u32,
-    /// Tiles along X and along Z.
+    /// Tiles along X and along Z: in the file, stored tiles; parsed, 256-cell pages (see the
+    /// module docs).
     pub tiles: (u32, u32),
+    /// Cells along each side of a stored tile (Phase 55b): one of 256 (the default),
+    /// 512, 1024 and 2048.
+    #[serde(default = "page_cells")]
+    pub tile_cells: u32,
     /// The tiles that are there, row by row (`z`, then `x`), for a terrain too large to have
     /// them all (Phase 55b): a sparse region table, as Godot's Terrain3D has. Empty for a
     /// terrain whose every tile is present, which is every terrain before it.
@@ -142,6 +155,10 @@ fn default_macro_variation() -> f32 {
     0.25
 }
 
+fn page_cells() -> u32 {
+    CELL_RESOLUTION
+}
+
 impl TerrainLayer {
     /// A white, untextured layer.
     pub fn new(name: impl Into<String>) -> Self {
@@ -220,6 +237,7 @@ impl TerrainManifest {
         Self {
             version: MANIFEST_VERSION,
             tiles,
+            tile_cells: page_cells(),
             sparse: Vec::new(),
             height_blend: default_height_blend(),
             macro_variation: default_macro_variation(),
@@ -259,13 +277,132 @@ impl TerrainManifest {
             });
         }
         let manifest: Self = ron::from_str(text).map_err(parse_error)?;
-        manifest
-            .validate()
-            .map_err(|message| TerrainError::Invalid {
-                path: path.into(),
-                message,
-            })?;
+        let invalid = |message| TerrainError::Invalid {
+            path: path.into(),
+            message,
+        };
+        if !TILE_CELL_SIZES.contains(&manifest.tile_cells) {
+            return Err(invalid(format!(
+                "tile_cells is one of {TILE_CELL_SIZES:?}, not {}",
+                manifest.tile_cells
+            )));
+        }
+        let manifest = manifest.into_pages().map_err(invalid)?;
+        manifest.validate().map_err(invalid)?;
         Ok(manifest)
+    }
+
+    /// Pages of 256 cells along each side of a stored tile: 1, 2, 4 or 8.
+    pub fn pages_per_tile(&self) -> u32 {
+        (self.tile_cells / CELL_RESOLUTION).max(1)
+    }
+
+    /// The manifest of stored tiles of `cells` cells (Phase 55b), its pages as they are: the
+    /// grid must be whole stored tiles, and a sparse one list every page of each.
+    pub fn with_tile_cells(mut self, cells: u32) -> Self {
+        assert!(
+            TILE_CELL_SIZES.contains(&cells),
+            "{cells} is not a tile size"
+        );
+        self.tile_cells = cells;
+        self
+    }
+
+    /// The stored tile a page is in, and where in it: `((x, z), (column, row))` in pages.
+    pub fn stored_tile_of(&self, x: u32, z: u32) -> ((u32, u32), (u32, u32)) {
+        let k = self.pages_per_tile();
+        ((x / k, z / k), (x % k, z % k))
+    }
+
+    /// The stored tiles along X and Z: the file's grid.
+    pub fn stored_tiles(&self) -> (u32, u32) {
+        let k = self.pages_per_tile();
+        (self.tiles.0.div_ceil(k), self.tiles.1.div_ceil(k))
+    }
+
+    /// Every stored tile that is there, row by row: the tile files.
+    pub fn stored_coords(&self) -> Vec<(u32, u32)> {
+        let k = self.pages_per_tile();
+        if k == 1 {
+            return self.tile_coords().collect();
+        }
+        let mut stored: Vec<(u32, u32)> = self.tile_coords().map(|(x, z)| (x / k, z / k)).collect();
+        stored.sort_unstable_by_key(|&(x, z)| (z, x));
+        stored.dedup();
+        stored
+    }
+
+    /// The pages of stored tile `(x, z)`, row by row.
+    pub fn pages_of(&self, x: u32, z: u32) -> Vec<(u32, u32)> {
+        let k = self.pages_per_tile();
+        (0..k)
+            .flat_map(|pz| (0..k).map(move |px| (x * k + px, z * k + pz)))
+            .collect()
+    }
+
+    /// The content hash recorded for stored tile `(x, z)`'s file.
+    pub fn stored_hash(&self, x: u32, z: u32) -> Option<u64> {
+        let k = self.pages_per_tile();
+        self.try_tile_index(x * k, z * k).map(|i| self.hashes[i])
+    }
+
+    /// The file's stored tiles cut into pages: the grid, the sparse list and the hashes (each
+    /// page its file's). Nothing changes for 256-cell tiles.
+    fn into_pages(mut self) -> Result<Self, String> {
+        let k = self.pages_per_tile();
+        if k == 1 {
+            return Ok(self);
+        }
+        let stored = self.tiles;
+        let (sx, sz) = stored;
+        let limit = if self.is_sparse() {
+            MAX_SPARSE_TILES
+        } else {
+            MAX_TILES
+        };
+        if !(1..=limit).contains(&sx) || !(1..=limit).contains(&sz) {
+            return Err(format!(
+                "a terrain has 1 to {limit} stored tiles along each side, not {sx} × {sz}"
+            ));
+        }
+        let count = if self.is_sparse() {
+            self.sparse.len()
+        } else {
+            (sx * sz) as usize
+        };
+        if self.hashes.len() != count {
+            return Err(format!(
+                "{} tile hashes are listed, but {count} stored tiles need {count}",
+                self.hashes.len()
+            ));
+        }
+        if count * (k * k) as usize > MAX_PRESENT_TILES && self.is_sparse() {
+            return Err(format!(
+                "a sparse terrain holds at most {MAX_PRESENT_TILES} pages of 256 cells, not {}",
+                count * (k * k) as usize
+            ));
+        }
+        self.tiles = (sx * k, sz * k);
+        if self.is_sparse() {
+            let mut pages: Vec<((u32, u32), u64)> = Vec::with_capacity(count * (k * k) as usize);
+            for (&(x, z), &hash) in self.sparse.iter().zip(&self.hashes) {
+                for pz in 0..k {
+                    for px in 0..k {
+                        pages.push(((x * k + px, z * k + pz), hash));
+                    }
+                }
+            }
+            pages.sort_unstable_by_key(|&((x, z), _)| (z, x));
+            self.sparse = pages.iter().map(|&(tile, _)| tile).collect();
+            self.hashes = pages.into_iter().map(|(_, hash)| hash).collect();
+        } else {
+            let hashes = std::mem::take(&mut self.hashes);
+            self.hashes = (0..sz * k)
+                .flat_map(|z| (0..sx * k).map(move |x| (x, z)))
+                .map(|(x, z)| hashes[((z / k) * sx + x / k) as usize])
+                .collect();
+        }
+        Ok(self)
     }
 
     /// A manifest for a sparse grid with only `present` tiles (row by row), hashes zero.
@@ -293,7 +430,30 @@ impl TerrainManifest {
 
     /// Checks the grid size, the layers and the hash count.
     pub fn validate(&self) -> Result<(), String> {
-        let (x, z) = self.tiles;
+        if !TILE_CELL_SIZES.contains(&self.tile_cells) {
+            return Err(format!(
+                "tile_cells is one of {TILE_CELL_SIZES:?}, not {}",
+                self.tile_cells
+            ));
+        }
+        let k = self.pages_per_tile();
+        if k > 1 {
+            // The limits are on the files; the pages are whole stored tiles.
+            if !self.tiles.0.is_multiple_of(k) || !self.tiles.1.is_multiple_of(k) {
+                return Err(format!(
+                    "a terrain of {}-cell tiles has whole tiles of {k} × {k} pages, not {} × {} pages",
+                    self.tile_cells, self.tiles.0, self.tiles.1
+                ));
+            }
+            let stored = self.stored_coords();
+            if self.is_sparse() && stored.len() * (k * k) as usize != self.sparse.len() {
+                return Err(format!(
+                    "a sparse terrain of {}-cell tiles lists every page of each tile",
+                    self.tile_cells
+                ));
+            }
+        }
+        let (x, z) = self.stored_tiles();
         if self.is_sparse() {
             if !(1..=MAX_SPARSE_TILES).contains(&x) || !(1..=MAX_SPARSE_TILES).contains(&z) {
                 return Err(format!(
@@ -314,9 +474,14 @@ impl TerrainManifest {
                     ));
                 }
             }
-            if let Some((tx, tz)) = self.sparse.iter().find(|(tx, tz)| *tx >= x || *tz >= z) {
+            if let Some((tx, tz)) = self
+                .sparse
+                .iter()
+                .find(|(tx, tz)| *tx >= self.tiles.0 || *tz >= self.tiles.1)
+            {
                 return Err(format!(
-                    "the sparse tile ({tx}, {tz}) is outside the {x} × {z} grid"
+                    "the sparse tile ({tx}, {tz}) is outside the {} × {} grid",
+                    self.tiles.0, self.tiles.1
                 ));
             }
         } else if !(1..=MAX_TILES).contains(&x) || !(1..=MAX_TILES).contains(&z) {
@@ -400,7 +565,7 @@ impl TerrainManifest {
             let tiles = if self.is_sparse() {
                 format!("the {expected} sparse tiles")
             } else {
-                format!("{x} × {z} tiles")
+                format!("{} × {} tiles", self.tiles.0, self.tiles.1)
             };
             return Err(format!(
                 "{} tile hashes are listed, but {tiles} need {expected}",
@@ -466,16 +631,29 @@ impl TerrainManifest {
     /// The manifest text in its canonical layout: one layer and one hash per line, `\n` line
     /// ends. Saving the same terrain twice gives the same bytes.
     pub fn to_ron(&self) -> String {
+        let k = self.pages_per_tile();
+        // The file counts stored tiles: each one's first page stands for it.
+        let stored = self.stored_coords();
+        let (sparse, hashes): (Vec<(u32, u32)>, Vec<u64>) = if k == 1 {
+            (self.sparse.clone(), self.hashes.clone())
+        } else {
+            let hashes = stored
+                .iter()
+                .map(|&(x, z)| self.stored_hash(x, z).unwrap_or(0))
+                .collect();
+            (if self.is_sparse() { stored } else { Vec::new() }, hashes)
+        };
         let mut out = String::new();
         out.push_str("(\n");
         out.push_str(&format!("    version: {},\n", self.version));
-        out.push_str(&format!(
-            "    tiles: ({}, {}),\n",
-            self.tiles.0, self.tiles.1
-        ));
-        if self.is_sparse() {
+        let (tiles_x, tiles_z) = self.stored_tiles();
+        out.push_str(&format!("    tiles: ({tiles_x}, {tiles_z}),\n"));
+        if k > 1 {
+            out.push_str(&format!("    tile_cells: {},\n", self.tile_cells));
+        }
+        if !sparse.is_empty() {
             out.push_str("    sparse: [\n");
-            for row in self.sparse.chunks(8) {
+            for row in sparse.chunks(8) {
                 let pairs: Vec<String> = row.iter().map(|(x, z)| format!("({x}, {z})")).collect();
                 out.push_str(&format!("        {},\n", pairs.join(", ")));
             }
@@ -551,7 +729,7 @@ impl TerrainManifest {
             out.push_str("    ],\n");
         }
         out.push_str("    hashes: [\n");
-        for hash in &self.hashes {
+        for hash in &hashes {
             out.push_str(&format!("        \"{hash:016x}\",\n"));
         }
         out.push_str("    ],\n");
@@ -662,6 +840,81 @@ mod tests {
         // A dense terrain past 64 tiles is told how to be larger.
         let dense = TerrainManifest::new((65, 1), vec![TerrainLayer::new("ground")]);
         assert!(dense.validate().unwrap_err().contains("sparse"));
+    }
+
+    /// Phase 55b: a manifest of 512-cell tiles is written in stored tiles and read in pages.
+    #[test]
+    fn a_large_tile_manifest_is_written_in_tiles_and_read_in_pages() {
+        let mut manifest =
+            TerrainManifest::new((4, 2), vec![TerrainLayer::new("ground")]).with_tile_cells(512);
+        manifest.validate().unwrap();
+        assert_eq!(manifest.pages_per_tile(), 2);
+        assert_eq!(manifest.stored_tiles(), (2, 1));
+        assert_eq!(manifest.stored_coords(), [(0, 0), (1, 0)]);
+        assert_eq!(manifest.stored_tile_of(3, 1), ((1, 0), (1, 1)));
+        assert_eq!(manifest.pages_of(1, 0), [(2, 0), (3, 0), (2, 1), (3, 1)]);
+        // Each page carries its file's hash.
+        for (x, z) in manifest.tile_coords() {
+            let index = manifest.tile_index(x, z);
+            manifest.hashes[index] = if x < 2 { 0xaaaa } else { 0xbbbb };
+        }
+        let text = manifest.to_ron();
+        assert!(
+            text.contains("    tiles: (2, 1),\n    tile_cells: 512,\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "hashes: [\n        \"000000000000aaaa\",\n        \"000000000000bbbb\",\n    ],"
+            ),
+            "{text}"
+        );
+        let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
+        assert_eq!(back, manifest);
+        assert_eq!(back.to_ron(), text);
+        assert_eq!(back.stored_hash(1, 0), Some(0xbbbb));
+
+        // Sparse: each listed tile is all its pages.
+        let mut sparse = TerrainManifest::sparse(
+            (8192, 8192),
+            vec![(4096, 4096), (4097, 4096), (4096, 4097), (4097, 4097)],
+            vec![TerrainLayer::new("ground")],
+        )
+        .with_tile_cells(512);
+        sparse.hashes = vec![7; 4];
+        sparse.validate().unwrap();
+        let text = sparse.to_ron();
+        assert!(text.contains("tiles: (4096, 4096),"), "{text}");
+        assert!(
+            text.contains("sparse: [\n        (2048, 2048),\n    ],"),
+            "{text}"
+        );
+        let back = TerrainManifest::parse(&text, Path::new("t.terrain.ron")).unwrap();
+        assert_eq!(back, sparse);
+        assert!(back.has_tile(4097, 4097) && !back.has_tile(4098, 4096));
+
+        // A grid that is not whole tiles, a size that is not one, a sparse list missing a page.
+        let path = Path::new("bad.terrain.ron");
+        assert!(
+            TerrainManifest::new((3, 2), vec![TerrainLayer::new("a")])
+                .with_tile_cells(512)
+                .validate()
+                .unwrap_err()
+                .contains("whole tiles")
+        );
+        let error = TerrainManifest::parse(
+            "(version: 1, tiles: (1, 1), tile_cells: 300, layers: [(name: \"a\")], hashes: [\"0000000000000000\"])",
+            path,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("not 300"), "{error}");
+        let mut holed = sparse.clone();
+        holed.sparse.remove(1);
+        holed.hashes.remove(1);
+        assert!(holed.validate().unwrap_err().contains("every page"));
+        // Today's manifests say nothing new.
+        assert!(!self::manifest().to_ron().contains("tile_cells"));
     }
 
     #[test]

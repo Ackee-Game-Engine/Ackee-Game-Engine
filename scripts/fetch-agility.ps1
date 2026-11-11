@@ -16,8 +16,13 @@ Software License Terms for Microsoft DirectX" the package names: files on its di
 may ship inside an application with significant primary functionality of its own, on end-user
 terms at least as protective, with Microsoft indemnified and its notices kept (see the roadmap's
 "Before a public release"). This copies the licence text out of the package beside the runtime
-as AGILITY-LICENSE.txt, and `ackee package` carries both. The debug layer, D3D12SDKLayers.dll,
-is for developers' machines and is not copied.
+as AGILITY-LICENSE.txt, and `ackee package` carries both.
+
+The debug layer, d3d12SDKLayers.dll, is for developers' machines and is copied only with
+-DebugLayer. A debug build asks D3D12 to validate, and this runtime validates with the debug
+layer of its own SDK, beside it, and no other: without the file a debug build on this runtime
+runs D3D12 unvalidated, whatever Windows' "Graphics Tools" holds (the renderer's log says so).
+`ackee package` never carries it, and it is not on the package's distributable list.
 
 Run it by hand when building an Ackee release or setting up a machine, not as part of a build:
 nothing here is vendored into the repository, and no build step reaches the network. It
@@ -37,8 +42,14 @@ A `.nupkg` already on disk, instead of downloading one from nuget.org.
 .PARAMETER Arch
 x64 (default) or arm64.
 
+.PARAMETER DebugLayer
+Also copy the SDK's debug layer, d3d12SDKLayers.dll, beside the runtime, so that debug builds
+validate on it. For a developer's machine and for CI; never for a directory a release is built
+from.
+
 .EXAMPLE
 pwsh scripts/fetch-agility.ps1
+pwsh scripts/fetch-agility.ps1 -DebugLayer
 pwsh scripts/fetch-agility.ps1 -Destination target/release
 pwsh scripts/fetch-agility.ps1 -Package C:\Downloads\microsoft.direct3d.d3d12.1.619.6.nupkg
 #>
@@ -48,7 +59,8 @@ param(
     [string] $Version = '1.619.6',
     [string] $Package = '',
     [ValidateSet('x64', 'arm64')]
-    [string] $Arch = 'x64'
+    [string] $Arch = 'x64',
+    [switch] $DebugLayer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -102,6 +114,20 @@ if (-not (Test-Path $target)) {
 
 Copy-Item $runtime (Join-Path $target 'D3D12Core.dll') -Force
 "copied D3D12Core.dll ($Version, $Arch) -> $target"
+
+# The debug layer has to be the same package's: one left from another version stops every
+# device from opening under validation, and the renderer then runs D3D12 without it.
+$layerTarget = Join-Path $target 'd3d12SDKLayers.dll'
+if ($DebugLayer) {
+    $layer = Join-Path $extracted "build\native\bin\$Arch\d3d12SDKLayers.dll"
+    if (-not (Test-Path $layer)) {
+        throw "the package has no build\native\bin\$Arch\d3d12SDKLayers.dll"
+    }
+    Copy-Item $layer $layerTarget -Force
+    "copied d3d12SDKLayers.dll ($Version, $Arch) -> $target (developers' machines only; never packaged)"
+} elseif (Test-Path $layerTarget) {
+    Write-Warning "$layerTarget is from an earlier run and may not match this runtime: run again with -DebugLayer to replace it, or delete it"
+}
 
 $notice = Join-Path $target 'AGILITY-LICENSE.txt'
 $header = @"

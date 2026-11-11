@@ -378,3 +378,70 @@ fn a_wall_spawned_mid_run_is_not_seen_through() {
         Some(Sense::Sight)
     );
 }
+
+/// Phase 87f: the touch and team senses. A guard standing on the intruder (a crate it fell
+/// onto) feels it; its teammate, blind but near, knows of it from the guard, as a weaker sense;
+/// a teammate too far away does not; and a touch gameplay reports is felt too.
+#[test]
+fn touch_is_felt_and_the_team_is_told() {
+    let guard = |name: &str, x: f32, y: f32, body: &str| {
+        format!(
+            r#"(name: Some("{name}"), transform: (translation: ({x}, {y}, 0.0)), {body}
+                collider: Some((shape: Capsule(half_height: 0.5, radius: 0.4))),
+                perception: Some((sight: None, damage: false, touch: true, team_sense: Some((radius: 6.0)), memory: 0.5)),
+                perceivable: Some((team: "guards", height: 1.6))),"#
+        )
+    };
+    let entities = format!(
+        "{}{}{}{}",
+        r#"(name: Some("Intruder"), transform: (translation: (0.0, 0.25, 0.0)),
+            collider: Some((shape: Cuboid(half_extents: (1.0, 0.25, 1.0)))),
+            perceivable: Some((team: "player", height: 0.25))),"#,
+        guard(
+            "Toucher",
+            0.0,
+            1.5,
+            "rigid_body: Some((kind: Dynamic, lock_rotations: true)),"
+        ),
+        guard("Mate", 4.0, 1.0, ""),
+        guard("Far", 30.0, 1.0, ""),
+    );
+    let run_once = |name: &str| {
+        let mut sim = run(&assets(name, &entities));
+        for _ in 0..30 {
+            sim.step().unwrap();
+        }
+        let world = sim.world();
+        let intruder = named(world, "Intruder");
+        let senses = (
+            perceives_entity(world, named(world, "Toucher"), intruder),
+            perceives_entity(world, named(world, "Mate"), intruder),
+            perceives_entity(world, named(world, "Far"), intruder),
+        );
+        // A reported touch on the far guard.
+        let far = named(sim.world(), "Far");
+        ackee_engine::perception::report_touch(sim.world_mut(), far, intruder);
+        sim.step().unwrap();
+        let reported = perceives_entity(sim.world(), far, intruder);
+        // What the ABI answers (1.51 numbers the two senses).
+        use ackee_script_host::AgentApi;
+        let world = sim.world();
+        let abi = [named(world, "Toucher"), named(world, "Mate"), far]
+            .map(|e| ackee_engine::agent_api::EngineAgents.perception_sense(world, e, intruder));
+        assert_eq!(
+            abi,
+            [
+                ackee_script_host::ffi::ACKEE_SENSE_TOUCH,
+                ackee_script_host::ffi::ACKEE_SENSE_TEAM,
+                ackee_script_host::ffi::ACKEE_SENSE_TOUCH
+            ]
+        );
+        (senses, reported)
+    };
+    let (senses, reported) = run_once("senses_a");
+    assert_eq!(senses.0, Some(Sense::Touch), "standing on it");
+    assert_eq!(senses.1, Some(Sense::Team), "told by the toucher");
+    assert_eq!(senses.2, None, "too far to be told");
+    assert_eq!(reported, Some(Sense::Touch));
+    assert_eq!((senses, reported), run_once("senses_b"));
+}

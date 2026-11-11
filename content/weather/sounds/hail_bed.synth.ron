@@ -1,0 +1,54 @@
+// The hail bed (Phase 53c): stones clattering on hard ground, made with the engine's own synth
+// and rendered to `hail_bed.wav` by `cargo run -p ackee_engine --example make_weather_sounds`.
+// Made for the repository; CC0 like the rest of `content/weather`.
+//
+// Hail is a clatter, not a wash: two clocks at rates that never line up (15 and 21.2 strikes a
+// second) each fire a three-hundredths-of-a-second click of high-passed white noise, and a
+// step sequencer gives every click its own loudness, so no two seconds sound alike. Under
+// them, the rain a hailstorm always brings, quieter than rain's own bed.
+(
+    version: 1,
+    kind: Synth,
+    event_graphs: [
+        (
+            name: "Synth",
+            nodes: [
+                (id: 1, key: "synth.Clock", pos: (0.0, 0.0), pins: {"Bpm": 900.0}),
+                (id: 2, key: "synth.Curve", pos: (220.0, 0.0), settings: {"points": [(0.0, 0.0), (0.001, 1.0), (0.03, 0.0)]}),
+                (id: 3, key: "synth.Sequencer", pos: (220.0, 120.0), settings: {"steps": [1.0, 0.35, 0.7, 0.2, 0.9, 0.5, 0.15, 0.8, 0.4, 1.0, 0.25, 0.6, 0.3]}),
+                (id: 4, key: "synth.Multiply", pos: (460.0, 60.0)),
+                (id: 5, key: "synth.Clock", pos: (0.0, 300.0), pins: {"Bpm": 1272.0}),
+                (id: 6, key: "synth.Curve", pos: (220.0, 300.0), settings: {"points": [(0.0, 0.0), (0.001, 1.0), (0.022, 0.0)]}),
+                (id: 7, key: "synth.Sequencer", pos: (220.0, 420.0), settings: {"steps": [0.5, 0.9, 0.1, 0.7, 0.3, 0.6, 1.0, 0.2, 0.45, 0.8, 0.05]}),
+                (id: 8, key: "synth.Multiply", pos: (460.0, 360.0)),
+                (id: 9, key: "synth.Add", pos: (680.0, 200.0)),
+                (id: 10, key: "synth.Noise", pos: (460.0, 520.0), settings: {"color": "White"}),
+                (id: 11, key: "synth.Multiply", pos: (900.0, 300.0)),
+                (id: 12, key: "synth.Filter", pos: (1120.0, 300.0), pins: {"Cutoff": 2600.0}, settings: {"mode": "HighPass"}),
+                (id: 13, key: "synth.Noise", pos: (900.0, 520.0), settings: {"color": "Pink"}),
+                (id: 14, key: "synth.Filter", pos: (1120.0, 520.0), pins: {"Cutoff": 2500.0}, settings: {"mode": "LowPass"}),
+                (id: 15, key: "synth.Mixer", pos: (1340.0, 400.0), pins: {"Gain1": 1.4, "Gain2": 0.3}),
+                (id: 16, key: "synth.Output", pos: (1560.0, 400.0), pins: {"Gain": 0.7}),
+            ],
+            links: [
+                (from: (1, "Trigger"), to: (2, "Trigger")),
+                (from: (1, "Trigger"), to: (3, "Clock")),
+                (from: (2, "Out"), to: (4, "A")),
+                (from: (3, "Value"), to: (4, "B")),
+                (from: (5, "Trigger"), to: (6, "Trigger")),
+                (from: (5, "Trigger"), to: (7, "Clock")),
+                (from: (6, "Out"), to: (8, "A")),
+                (from: (7, "Value"), to: (8, "B")),
+                (from: (4, "Out"), to: (9, "A")),
+                (from: (8, "Out"), to: (9, "B")),
+                (from: (9, "Out"), to: (11, "A")),
+                (from: (10, "Out"), to: (11, "B")),
+                (from: (11, "Out"), to: (12, "In")),
+                (from: (13, "Out"), to: (14, "In")),
+                (from: (12, "Out"), to: (15, "In1")),
+                (from: (14, "Out"), to: (15, "In2")),
+                (from: (15, "Out"), to: (16, "In")),
+            ],
+        ),
+    ],
+)

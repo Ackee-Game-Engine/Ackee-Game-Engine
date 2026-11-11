@@ -1,0 +1,18 @@
+[package]
+name = "sentry_rust"
+description = "Phase 87a sample: a sentry's states (idle, patrol, alert, rest, utility between patrol and rest) written by hand in Rust, the twin of a state graph."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so `ackee package --static` can link the module into a player.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

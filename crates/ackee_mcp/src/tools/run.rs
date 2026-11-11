@@ -283,6 +283,44 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: true,
     },
     ToolDesc {
+        name: "render.pipeline",
+        title: "Render pipeline",
+        summary: "Reads, or sets, the pipeline that draws the opaque scene: forward or deferred.",
+        details: "ADR 0069. `pipeline` sets the `render_pipeline` graphics setting, which goes over \
+                  the active camera's and the project's choice; `default` hands it back. Deferred \
+                  draws on the Full tier only, and a frame that cannot take it draws forward and \
+                  says why. Only a session with a renderer has one.",
+        permission: Permission::Live,
+        params: &[Param::optional(
+            "pipeline",
+            ParamType::Enum(&["forward", "deferred", "default"]),
+            "The pipeline to ask for, or `default` for the camera's and the project's",
+        )],
+        result: "the setting, the project's choice, what the last frame drew and why a deferred \
+                 frame fell back, whether deferred is available, and the materials a deferred \
+                 frame draws forward with the reason for each.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "render.debug_view",
+        title: "Render debug view",
+        summary: "Reads, or sets, what the viewport shows in place of the lit frame.",
+        details: "The renderer's debug views by name (`Normals`, `Overdraw`, `Light clusters`, ...) \
+                  in either pipeline, and the deferred pipeline's G-buffer views \
+                  (`gbuffer_base_color`, `gbuffer_shading_normal`, ...; ADR 0069), which show in a \
+                  frame drawn deferred. `none` shows the lit frame.",
+        permission: Permission::Live,
+        params: &[Param::optional(
+            "view",
+            ParamType::Text,
+            "A debug view's label, a G-buffer view's name, or `none`",
+        )],
+        result: "the debug view and the G-buffer view in force, and every name either takes.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
         name: "logs.read",
         title: "Read the log",
         summary: "The engine's most recent log lines, as the editor's console shows them.",
@@ -368,6 +406,10 @@ impl ToolSet for RunTools {
                 return Ok(ToolOutput::json(json!({ "dropped": dropped })));
             }
             "render.stats" => return render_stats(&self.session.borrow()),
+            "render.pipeline" => return render_pipeline(&mut self.session.borrow_mut(), args),
+            "render.debug_view" => {
+                return render_debug_view(&mut self.session.borrow_mut(), args);
+            }
             "input.write_recording" => return write_recording(&self.session.borrow(), args),
             _ => {}
         }
@@ -732,7 +774,7 @@ impl Plan<'_> {
 
 // ----- Running a child -------------------------------------------------------------------------
 
-fn ackee_command() -> Result<Command, ToolError> {
+pub(crate) fn ackee_command() -> Result<Command, ToolError> {
     let ackee = ackee_executable().ok_or_else(|| {
         ToolError::new("the `ackee` tool is not beside this server, so nothing can be run")
     })?;
@@ -740,7 +782,10 @@ fn ackee_command() -> Result<Command, ToolError> {
 }
 
 /// Runs a command to the end, streaming its output as progress.
-fn stream(command: Command, ctx: &CallCtx<'_>) -> Result<(bool, Vec<String>), ToolError> {
+pub(crate) fn stream(
+    command: Command,
+    ctx: &CallCtx<'_>,
+) -> Result<(bool, Vec<String>), ToolError> {
     let mut job = BuildJob::spawn(command)
         .map_err(|error| ToolError::new(format!("cannot start it: {error}")))?;
     let mut lines = Vec::new();
@@ -937,6 +982,23 @@ fn render_stats(session: &Session) -> Result<ToolOutput, ToolError> {
         "morphRecords": stats.morph_records,
         "posedBytes": stats.posed_bytes,
         "textureBytes": renderer.texture_bytes(),
+        // Which pipeline drew the opaque scene (ADR 0069), and what the deferred one drew.
+        "pipeline": stats.deferred.pipeline().name(),
+        "deferred": {
+            "asked": stats.deferred.asked,
+            "drawn": stats.deferred.drawn,
+            "fallback": stats.deferred.fallback.map(|why| why.reason()),
+            "gbufferDraws": stats.deferred.gbuffer_draws,
+            "forwardLitDraws": stats.deferred.forward_lit_draws,
+            "forwardLitMaterials": stats.deferred.forward_lit_materials,
+            "gbufferBytes": match stats.deferred.drawn {
+                true => {
+                    let (width, height) = renderer.render_size();
+                    ackee_engine::render::deferred::gbuffer_bytes(width, height)
+                }
+                false => 0,
+            },
+        },
         "textureStreaming": {
             "active": streaming.active,
             "budgetBytes": streaming.budget_bytes,
@@ -948,6 +1010,72 @@ fn render_stats(session: &Session) -> Result<ToolOutput, ToolError> {
             "evictions": streaming.evictions,
             "settled": streaming.settled,
         },
+    })))
+}
+
+const NO_RENDERER: &str = "this session has no renderer, so nothing has been drawn; `ackee edit \
+                           --mcp` has one, and `game.screenshot` runs the game instead";
+
+/// `render.pipeline`: the deferred pipeline's choice and what came of it (ADR 0069).
+fn render_pipeline(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    use ackee_engine::render::{RenderPipeline, Renderer};
+    let asked = args.opt_text("pipeline").map_err(ToolError::from)?;
+    let Some(renderer) = session.editor_mut().world_mut().resource_mut::<Renderer>() else {
+        return Err(ToolError::new(NO_RENDERER));
+    };
+    match asked {
+        Some("default") => renderer.set_render_pipeline(None),
+        Some(name) => renderer.set_render_pipeline(RenderPipeline::named(name)),
+        None => {}
+    }
+    let stats = renderer.stats().deferred;
+    let materials: Vec<_> = renderer
+        .non_deferrable_materials()
+        .into_iter()
+        .map(|(handle, why)| json!({ "slot": handle.index(), "reason": why }))
+        .collect();
+    Ok(ToolOutput::json(json!({
+        "setting": renderer.render_pipeline_setting().map(RenderPipeline::name),
+        "project": renderer.project_pipeline().map(RenderPipeline::name),
+        "active": renderer.render_pipeline_active().name(),
+        "fallback": stats.fallback.map(|why| why.reason()),
+        "deferredAvailable": renderer.deferred_available(),
+        "forwardInDeferred": materials,
+    })))
+}
+
+/// `render.debug_view`: the renderer's debug views and the G-buffer's, by name.
+fn render_debug_view(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    use ackee_engine::render::{DebugView, GBufferView, Renderer};
+    let asked = args.opt_text("view").map_err(ToolError::from)?;
+    let Some(renderer) = session.editor_mut().world_mut().resource_mut::<Renderer>() else {
+        return Err(ToolError::new(NO_RENDERER));
+    };
+    if let Some(name) = asked {
+        if name == "none" {
+            renderer.set_debug_view(DebugView::None);
+            renderer.set_gbuffer_view(GBufferView::None);
+        } else if let Some(view) = GBufferView::named(name) {
+            renderer.set_debug_view(DebugView::None);
+            renderer.set_gbuffer_view(view);
+        } else if let Some(view) = DebugView::ALL
+            .into_iter()
+            .find(|view| view.label().eq_ignore_ascii_case(name))
+        {
+            renderer.set_gbuffer_view(GBufferView::None);
+            renderer.set_debug_view(view);
+        } else {
+            return Err(ToolError::new(format!(
+                "`{name}` is not a debug view; see `debugViews` and `gbufferViews` in a call \
+                 without one"
+            )));
+        }
+    }
+    Ok(ToolOutput::json(json!({
+        "debugView": renderer.debug_view().label(),
+        "gbufferView": renderer.gbuffer_view().name(),
+        "debugViews": DebugView::ALL.iter().map(|view| view.label()).collect::<Vec<_>>(),
+        "gbufferViews": GBufferView::ALL.iter().map(|view| view.name()).collect::<Vec<_>>(),
     })))
 }
 

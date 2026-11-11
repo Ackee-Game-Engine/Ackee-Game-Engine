@@ -13,12 +13,12 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Ragdoll playground | `samples/ragdoll_playground_rust` | `samples/ragdoll_playground_cpp` | Powered ragdolls with hit reactions, knockdowns and get-ups, a rope bridge of revolute joints, a motorised prismatic elevator, a CCD bullet gallery, layer-masked bone raycasts, a breakable wall, a soft crate, a crowd drawn from vertex animation textures, a lens flare and a game post effect |
 | Graph interop | `samples/graph_interop_rust` | `samples/graph_interop_cpp` | A native component used by visual scripts: graphs calling its function and handling its events, native code calling a graph function, a graph function library, graph modules in a project and a package |
 | Net arena | `samples/net_arena_rust` | `samples/net_arena_cpp` | Networked play for up to 16 players: players spawned per client, predicted movement, lag-compensated hitscan, a replicated score, RepNotify pickups, interpolated physics crates, ragdoll deaths by multicast, collision layers |
-| Island (terrain) | `samples/terrain_rust` | `samples/terrain_cpp` | A 2 × 2 km streamed heightfield island: CDLOD terrain with four splat layers, height field collisions, grass and painted palms, footsteps chosen by the ground underfoot, boulders rolling down the hill |
+| Island (terrain) | `samples/terrain_rust` | `samples/terrain_cpp` | A 2 × 2 km streamed heightfield island: CDLOD terrain with four splat layers, height field collisions, grass, bushes and painted palms with impostors, footsteps chosen by the ground underfoot, boulders rolling down the hill, and Blender art: rocks, cliffs, a jetty and a lighthouse |
 | Cornell box (GI) | `samples/gi_rust` | `samples/gi_cpp` | Indirect light that follows the scene: a red and green room whose walls bleed their colour, daylight through a door gameplay opens, a sun that swings across the sky, screen-space reflections on a polished floor and a reflection probe for what the screen can't show |
 | Showroom (reflections) | `samples/showroom_rust` | `samples/showroom_cpp` | Hardware ray-traced reflections: two mirrors facing each other, a chrome sphere showing the whole hall, a walking robot reflected in the pose it is in, puddles that fill and drain, and the same scene falling back to the screen-space trace on a GPU without ray queries |
 | Warehouse (GPU-driven) | `samples/warehouse_rust` | `samples/warehouse_cpp` | 20,000 crates, drums and pipe bundles on 1,000 racks, culled and drawn one meshlet at a time by the GPU: per-meshlet frustum, cone and two-phase occlusion culling down a long aisle, mesh shaders where the GPU has them, conveyors carrying crates, a forklift on a replay and a fly-through camera |
 | Gallery (virtual geometry) | `samples/gallery_rust` | `samples/gallery_cpp` | Sixteen statues of a quarter of a million triangles each, streamed a page at a time and drawn at whatever detail the frame can resolve: a cluster DAG cut on the GPU, a visibility buffer shaded once a pixel, statues turning on their pedestals and a spot light sweeping the hall |
-| Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | A terrace at golden hour under a computed sky: volumetric shafts through a colonnade, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect panel and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
+| Villa (photoreal) | `samples/villa_rust` | `samples/villa_cpp` | Palladio's La Rotonda at golden hour under a computed sky, modelled in Blender: volumetric shafts through an Ionic portico, soft and contact shadows from a four-degree sun, the glTF material extensions one prop at a time, a rect light in the oculus and an IES downlight indoors, a render volume that takes two stops off on the way in, and a physical camera pulling focus |
 | Character studio | `samples/character_rust` | `samples/character_cpp` | A skinned figure under portrait lighting: a procedural body and face with baked base colour, normal, roughness and occlusion maps, alpha-cut hair, image-based lighting from a studio HDR, three shadowing spot lights, ambient occlusion and TAA, and a turntable camera |
 | Portrait (digital humans) | `samples/portrait_rust` | `samples/portrait_cpp` | A character built in the creator and baked into the repository: a synthesised facial performance, a look-at that keeps her head and eyes on the lens, a wardrobe of material variants, a stroll onto a sloped lawn with foot IK and footstep notifies, strand hair simulated on the CPU, a cloth-painted dress and a ragdoll knockdown that ends in a get-up |
 | Seasons (weather and time of day) | `samples/seasons_rust` | `samples/seasons_cpp` | A day on an island at sixty times: a scripted forecast of clear, rain, storm, clearing and snow through the `*.weather.ron` presets, a sun and a moon turned by the clock, keyframed light probes blended across the day, volumetric rain and snow, wet ground and settling snow, a wind field with a lee behind the hut that the hair and the skirt drop in, seeded bolts with thunder delayed by distance, looping ambience beds driven by the state, and footsteps chosen by what is underfoot |
@@ -30,8 +30,32 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Harbour (water) | `samples/harbour_rust` | `samples/harbour_cpp` | A harbour of boxes and water: an ocean inside and beyond a breakwater whose waves follow the weather, a river running down its channel into it, two boats moored on rope, a dinghy to push, a sailor who walks off the quay and swims, and a storm the harbour master calls in that raises the sea |
 | Platformer (2D) | `samples/platformer_rust` | `samples/platformer_cpp` | A level of tiles painted by rule, a skeletal hero who runs and jumps as a 2D character and takes coins by emptying their tiles, a crate and 2D lights (see [2D](two-d.md)) |
 | Reach (graph probe) | `samples/reach_rust` | `samples/reach_cpp` | A probe that spawns and parents a child, pushes a crate and reads a ray's hit, the crate's velocity and position and its children into globals; `samples/reach_graph` does the same in a graph, and the three reports must agree (see [Visual scripting](visual-scripting.md)) |
+| Fire and smoke (effects) | `samples/fire_smoke_rust` | `samples/fire_smoke_cpp` | A camp fire that is one effect of module stacks: flames whose particles light the stones round them through the clustered lights, smoke a CPU module swirls through the graph VM on the fixed step, and embers with a GPU module, with a stoker throwing a shower on the beat (see [Particles](particles.md)) |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
+
+## The starter templates
+
+Four small games that [`ackee new --template`](first-game/index.md) makes projects from, each in
+C++, Rust and graphs: `samples/starter_<template>_cpp`, `_rust` and `_graph`, sharing their
+levels in `samples/starter_assets`. CI holds the three languages of each to the same report and
+the same picture, packaged too (`samples/parity.toml`).
+
+| Template | Shows |
+|---|---|
+| [`fps`](first-game/fps.md) | Mouse look, a character controller, hitscan rays, health as an attribute and damage as an effect, a magazine and a reload, a round clock, a HUD |
+| [`third_person`](first-game/third-person.md) | A `Follow` camera rig, a dodge paid for in stamina, a sword's sphere query, enemies that chase and bite, the mannequin's clips |
+| [`top_down`](first-game/top-down.md) | An `Orbit` camera rig, twin-stick aiming, projectiles moved by gameplay and found by their sensors, waves at the gates |
+| [`survival`](first-game/survival.md) | Local co-op with a second pad joining, a day and night, a fuel attribute burning down through a periodic effect, trees to chop, shades that drain the fire |
+
+### The starter pack
+
+`samples/starter_assets` is also the engine's CC0 **starter pack**, which the templates are
+dressed in and the editor's Library tab lists ([The starter pack](editor.md#the-starter-pack)):
+twelve models made in Blender from code (among them a mannequin rigged with Idle, Walk, Run,
+Attack and Hit clips), sixteen textures, fourteen sounds, sixteen materials, five particle
+effects and eight prefabs, about 1.9 MB in all, catalogued in `pack.ron`. Its `LICENSES.md` says
+how each was made; the scripts are in `tools/blender_art/starter`.
 
 ## Demo
 
@@ -63,8 +87,15 @@ Arrows or WASD to fly, Space to fire, R to restart after game over. Asteroids co
 longer you survive.
 
 Components: `Ship`, `Asteroid`, `Laser`, `Spawner`, `Hud`.
-Assets: `samples/blaster_assets` (textures and sounds are generated by
-`cargo run -p ackee_engine --example make_blaster_assets`).
+Assets: `samples/blaster_assets`. Since Phase 71 the sprites are modelled and lit in Blender and
+rendered orthographically into sprite sheets by `tools/blender_art/blaster` (its README makes them
+again; the committed sheets are the reference): the ship with three frames of thrust, three
+asteroids with eight frames of tumble each (`Asteroid` picks a row from where it spawned), a
+pulsing bolt, a fireball behind the explosion's sparks, the sparks' smoke flipbook and a nebula of
+glowing gas and dust. The ship and the asteroids name normal maps for Phase 58c's 2D lights, and
+a pickup's sheet waits for the game to have pickups. It is still a 2D game, and the recorded
+session replays to the report it always did. The sounds are generated by
+`cargo run -p ackee_engine --example make_blaster_assets`; `LICENSES.md` lists every file.
 
 ## Night market
 
@@ -76,7 +107,12 @@ target/debug/ackee run samples/lights_rust
 
 A market street at night, seen from a slowly circling camera. 480 paper lanterns hang on strings
 over the aisle, each a point light whose `Flicker` component varies its intensity like a flame,
-and every stall has a spot light with a shadow over its counter. The moonlit sky
+and every stall has a spot light with a shadow over its counter. Since Phase 71 it is built from
+Blender art (`tools/blender_art/market`): timber stalls under striped canvas awnings, with crates,
+produce, a charcoal grill and a signboard painted for the sample; ribbed paper lanterns whose paper
+glows in their colour, hung from strings tied to cables along the rows of stalls, with festoon
+bulbs; enamelled stall lamps; and a square of granite setts. `samples/lights_assets/LICENSES.md`
+lists every file. The moonlit sky
 (`sky/night.hdr`) lights the scene through image-based lighting, and a light probe volume
 (`lighting/market.probes`) adds the light bouncing between the stalls and the ground.
 
@@ -167,10 +203,28 @@ underfoot and the height of the ground below it, both read with the terrain quer
 grass, or rock for the gravelly dirt of the upper slopes — and `IslandCamera` keeps itself above
 `terrain_height_at` so a hill never comes between it and the walker.
 
+**The far field (Phase 77).** `samples/terrain_assets/far_field.ron` is a second scene, a
+4 × 4 km world of 256 m cells built from the island's art by
+`cargo run -p ackee_engine --example make_far_field`: ground squares, cliffs, rocks with
+impostors, boulders, lighthouses whose lamps are on a `night` data layer, and 10,240 palms and
+bushes painted as instanced foliage. Its ground and props stream in a `main` grid layer within
+640 m and its boulders in a `detail` layer within 192 m, and everything farther is drawn as HLOD
+(see [Long views](far-field.md)). It has no gameplay of its own: open it in the editor's World
+panel, or fly over it with `cargo run --release -p ackee_engine --example far_field_bench`.
+
+Since Phase 71 the island is dressed with Blender art (`tools/blender_art/island`): the four
+splat layers wear procedural materials (rippled coral sand, coastal turf, gravelly earth and
+lichened volcanic rock, each with normal and roughness maps), the palms are Blender palms with two
+coarser levels and an octahedral impostor past 160 m, sea-grape bushes are scattered from the
+grass's density map, and sculpted rocks, cliffs on the cap's steep slopes, driftwood, a timber
+jetty and a lighthouse with its keeper's ruined cottage stand on the ground. The walk, the long
+walk inland and the boulders' slope are kept clear, so the gameplay is what it was.
+
 Components: `Walker`, `IslandCamera`, `Boulder`, `IslandHud`.
-Assets: `samples/terrain_assets` (the terrain, its textures, the foliage meshes and the
-footsteps are generated by `cargo run --release -p ackee_engine --example make_terrain_assets`;
-`--survey` also prints a map of the island).
+Assets: `samples/terrain_assets` (the terrain, its foliage layers and the footsteps are generated
+by `cargo run --release -p ackee_engine --example make_terrain_assets`, and `--survey` also
+prints a map of the island; the art and the scene's dressing by the scripts in
+`tools/blender_art/island`; `LICENSES.md` lists every file).
 
 `replays/walk.ron` is the walk up the beach that `ackee parity` and the tests replay, and
 `replays/inland.ron` walks north across the meadows to the rock cap. Frame times for the island
@@ -219,6 +273,21 @@ none, the player starts again at the gate. Components: `Player`, `Hound`. Assets
 `samples/hound_assets` (boxes and primitives only). `replays/chase.ron` is what `ackee parity`
 and the tests replay; the report has the hound's place, whether it hunts or is curious, the
 bites and the player's health.
+
+## Sentry
+
+```bash
+target/debug/ackee run samples/sentry_graph
+```
+
+P (or the pad's south button) pings the sentry. The sentry is a **state graph**
+(`sentry_assets/ai/sentry.states.ron`, [State graphs](behaviour.md#state-graphs)) in
+`sentry_graph`, and the same machine written by hand in `sentry_rust` and `sentry_cpp`, its twins:
+it idles for half a second, patrols (a step every quarter second costs stamina), rests when
+resting scores better by the utility's margin (it gives stamina back), and a ping alerts it from
+any state; alert, it rests if tired or patrols again after a second. Component (Rust, C++):
+`Sentry`. Assets: `samples/sentry_assets`. `replays/patrol.ron` is what `ackee parity` and the
+tests replay, and the three report the same state, changes, stamina, patrols, alerts and rests.
 
 ## Buggy
 
@@ -490,18 +559,21 @@ target/debug/ackee run samples/villa_rust
 
 ![The villa](images/villa.png)
 
-Nothing to press. The villa drives itself — the camera dollies along the terrace and pulls focus from the colonnade to the robot, the robot walks in and out through the doorway, the ceiling fan turns — and all three are functions of the elapsed time, so every run is the same run. It is a sample to look at rather than to play, which is the point: everything in the frame is the renderer doing its work, and none of it is scripted.
+Andrea Palladio's Villa Almerico Capra, "La Rotonda", as he printed it in *I quattro libri* (1570) and as Scamozzi finished its dome: a square block on a podium, a six-columned Ionic portico on each face reached by a full-width flight of steps, and a round hall thirty Vicentine feet across rising through the house to a frescoed dome with an oculus. Every model was made in Blender by the scripts in `tools/blender_art/villa` and brought in through `ackee import` (Phase 71); [`samples/villa_assets/reference/README.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/villa_assets/reference/README.md) says what it follows and where from.
 
-What to look for, roughly in the order the phase built it:
+Nothing to press. The villa drives itself — the camera pulls focus from the table at the foot of the south steps to the portico, then climbs the steps on a curve, passes between the middle columns and goes in through the door; a visitor walks ahead of it into the hall; the armillary sphere on the table turns — and all of it is a function of the elapsed time, so every run is the same run. It is a sample to look at rather than to play, which is the point: everything in the frame is the renderer doing its work, and none of it is scripted.
 
-- **The sky is computed.** There is no HDR image anywhere in the sample. `sky_atmosphere` puts the sun four degrees above the horizon, and the orange light, the reddening of the sun itself, the haze down the terrace and the blue in the shadows all come out of the same tables. Raise the sun in the editor and every one of them follows.
-- **The shafts are worked out, not placed.** The colonnade stands between the sun and the terrace, and the fog volume is what notices: the gaps between the columns are where the light reaches the air, so the shafts are wherever the columns are not.
-- **The shadows are soft at the far end.** A sun this low throws shadows the length of the floor, and the penumbra widens with the distance to what casts it. The contact march is what keeps the legs of the furniture from floating.
-- **One prop per material extension:** a clearcoat car panel with two highlights, a chrome ball, green glass that tints both the wall behind it and the floor under it, a sheen sofa that lights up at its grazing edges, a wax candle that light goes into and comes out of, and an iridescent bowl.
-- **Indoors is two stops down.** A rect panel over the sofa and an IES downlight by the door light the room, and a render volume across the doorway drops the exposure and thins the fog. Watch the robot walk through it: nothing switches, because the volume blends over the metre and a half either side of the threshold.
-- **The focus pull.** The camera is physical — a 35 mm lens at f/2 on a full frame — and `Photographer` calls `set_camera_focus` every tick with a number that moves.
+What to look for, roughly in the order Phase 19 built it:
 
-Everything in it is a primitive with a material on it, except the robot, and the robot is the one `samples/demo_assets` generates. There is nothing to download: [`samples/villa_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/villa_assets/LICENSES.md) says where every file came from.
+- **The sky is computed.** There is no HDR image anywhere in the sample. `sky_atmosphere` puts the sun four degrees above the horizon in the east, and the orange light, the reddening of the sun itself, the haze over the terrace and the blue in the shadows all come out of the same tables. Raise the sun in the editor and every one of them follows.
+- **The shafts are worked out, not placed.** The south portico stands across the low sun and the terrace is in fog, so the light reaches the air between the columns and the shafts are wherever the columns are not.
+- **The shadows are soft at the far end.** A sun this low throws the columns' shadows the length of the portico and the steps, and the penumbra widens with the distance to what casts it. The contact march keeps the table's feet and the props on it from floating.
+- **One prop per material extension:** a red lacquered cabinet under a clear coat in the passage, a chrome armillary sphere, a green glass decanter that tints the table under it, a velvet settee that lights up at its grazing edges, wax candles on a brass candelabrum that light goes into and comes out of, and an iridescent bowl.
+- **Indoors is two stops down.** A rect light in the oculus and an IES downlight just inside the door light the passage and the hall, and a render volume from the door inward drops the exposure and thins the fog. Watch the camera go through the doorway: nothing switches, because the volume blends over the metre and a half either side of the threshold.
+- **The focus pull.** The camera is physical — a 28 mm lens at f/2 on a full frame — and `Photographer` calls `set_camera_focus` every tick with a number that moves.
+- **Levels of detail, made by the import.** The thirty-two Ionic columns, the twenty statues in three poses and the props have two generated levels each, and the visitor, baked in the character creator, has the two the bake makes.
+
+Nothing was downloaded and nothing is a photograph: the textures are painted by a Python script, the frescoes are painted for the sample rather than copied, and [`samples/villa_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/villa_assets/LICENSES.md) says where every file came from. `tools/blender_art/villa/README.md` makes all of it again.
 
 It is also the sample to render offline, since it is a shot rather than a game:
 
@@ -732,6 +804,28 @@ byte, so what is committed is what the pipeline makes.
 
 Components: `Orbit`, `Turntable`.
 Assets: `samples/import_gallery_assets`.
+
+## Fire and smoke
+
+```bash
+target/debug/ackee run samples/fire_smoke_rust
+```
+
+Nothing to press. A camp fire burns at dusk between three stones. It is one entity naming one
+effect, `effects/fire.fx.ron`, of three emitters built from module stacks (Phase 76):
+
+- **flames**, rising additive billboards whose size follows a smooth curve and whose colour runs
+  through a gradient; a `Light` module makes six of them point lights through the clustered
+  lights, so the stones flicker with the fire;
+- **smoke**, lit puffs that `modules/drift.graph.ron`, a CPU module, swirls each fixed step
+  through the graph VM: where the smoke goes is the same in Rust and C++ and is hashed in the
+  report;
+- **embers**, sparks streaked by their velocity, with `modules/embers.matgraph.ron`, a GPU
+  module the material compiler turns into a kernel when the effect loads (the effects debugger
+  shows its size; drawing GPU modules in the renderer's particle pass is still to come).
+
+A `Stoker` throws 24 embers at the start of every second. The report carries the particle hashes
+of `Fire`, `Fire/smoke` and `Fire/embers`; `samples/parity.toml` runs it in both languages.
 
 ## Breachline
 

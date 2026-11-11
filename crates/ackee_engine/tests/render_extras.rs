@@ -674,3 +674,69 @@ fn gameplay_sets_a_crowds_bands_and_an_entitys_impostor() {
         "a dead entity"
     );
 }
+
+/// Phase 57f: with `ImpostorBaking`, a model's impostor is baked through the tool jobs from
+/// its file (on the CPU here, the reference) and given to the renderer as an atlas: the atlas
+/// the renderer holds is the job's to the byte, shared as a drawn bake is, and it draws.
+#[test]
+fn a_models_impostor_bakes_through_the_tool_jobs() {
+    let Some(renderer) = headless_renderer() else {
+        return;
+    };
+    let dir = assets_in("a_models_impostor_bakes_through_the_tool_jobs");
+    // A static, textured model (a skinned one draws through its animator, not here).
+    std::fs::copy(
+        support::root().join("samples/demo_assets/models/cube.gltf"),
+        dir.join("models/cube.gltf"),
+    )
+    .unwrap();
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+    world.insert_resource(ackee_engine::impostors::ImpostorBaking {
+        device: ackee_gpu_jobs::ToolDevice::Cpu,
+        verify: false,
+    });
+    spawn_own(
+        &mut world,
+        &dir,
+        r#"(
+            name: Some("Near"),
+            transform: (translation: (0.0, 0.0, -5.0)),
+            mesh: Some(Gltf("models/cube.gltf")),
+            impostor: Some((distance: 20.0, fade: 4.0, frames: 4, resolution: 32)),
+        ),
+        (
+            name: Some("Far"),
+            transform: (translation: (2.0, 0.0, -60.0)),
+            mesh: Some(Gltf("models/cube.gltf")),
+            impostor: Some((distance: 20.0, fade: 4.0, frames: 4, resolution: 32)),
+        ),"#,
+    );
+    ackee_engine::impostors::bake_pending(&mut world);
+    let near = support::named(&world, "Near");
+    let far = support::named(&world, "Far");
+    let impostor = |e| {
+        world
+            .get::<ackee_engine::render::MeshImpostor>(e)
+            .copied()
+            .expect("an impostor")
+    };
+    assert_eq!(impostor(near).impostor, impostor(far).impostor);
+    let model = ackee_engine::asset::load_gltf(dir.join("models/cube.gltf")).unwrap();
+    let job = ackee_bake::impostor::bake_impostor(
+        &ackee_bake::impostor::ImpostorSource::from_model(&model),
+        ackee_bake::impostor::ImpostorLayout {
+            frames: 4,
+            resolution: 32,
+            hemisphere: true,
+        },
+    );
+    assert!(job.covered() > 0);
+    let handle = impostor(far).impostor;
+    let mut renderer = world.remove_resource::<Renderer>().unwrap();
+    renderer.render_world(&world).unwrap();
+    renderer.render_world(&world).unwrap();
+    let [albedo, normal_depth] = renderer.read_impostor_atlas(handle).unwrap();
+    assert!(albedo.rgba8 == job.albedo && normal_depth.rgba8 == job.normal_depth);
+    assert_eq!(renderer.stats().impostor_instances, 1);
+}

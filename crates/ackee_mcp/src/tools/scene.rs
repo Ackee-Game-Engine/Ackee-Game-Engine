@@ -70,6 +70,7 @@ pub const SECTIONS: &[&str] = &[
     "sprite",
     "camera_2d",
     "particles",
+    "effect",
     "trail",
     "property_animation",
     "animator",
@@ -98,6 +99,11 @@ pub const SECTIONS: &[&str] = &[
     "tags",
     "attributes",
     "smart_object",
+    "state_machine",
+    "abilities",
+    "camera_rig",
+    "cine_camera",
+    "pawn",
     "room",
     "portal",
     "tilemap",
@@ -110,6 +116,15 @@ pub const SECTIONS: &[&str] = &[
     "lens_flare",
     "vat_crowd",
     "impostor",
+    "blockout",
+    "spline",
+    "vertex_paint",
+    "procedural",
+    "world_partition",
+    "grid_layer",
+    "data_layer",
+    "painted_foliage",
+    "foliage_volume",
 ];
 
 pub const TOOLS: &[ToolDesc] = &[
@@ -1641,6 +1656,7 @@ fn environment_fields() -> Vec<String> {
         physics_2d: Some(Default::default()),
         ambient_2d: Some([0.2; 3]),
         post_effects: vec!["probe.post.ron".into()],
+        rules: Some("probe.rules.ron".into()),
         seed: 1,
     };
     serde_json::to_value(&probe)

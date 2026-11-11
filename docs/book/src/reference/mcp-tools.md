@@ -172,6 +172,21 @@ Permission: `read`
 
 Returns: the import report (primitives, materials, morphs, animations, textures, licence and warnings) and the costs: cooked bytes, texture bytes on the Full and Downlevel tiers and each level of detail's triangles; for a texture its size, format and cost on each tier.
 
+### `assets.texture_levels`
+
+Cooks a texture as the cook would and lists its block format and mip levels.
+
+The texture viewer's figures (Phase 75f): the texture with its settings file applied and block-compressed as `ackee cook` stores it, what each mip level is and takes, and how close the top level comes to the uncompressed picture. A texture larger than `max_size` (1024 when not given) is cooked from the level that fits, so a 16K map answers in seconds.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The texture, under the asset root |
+| `max_size` | int | optional | The largest side to cook from, 4 to 16384; 1024 by default |
+
+Returns: the encoding, the texture's size, its total bytes, each level's size and bytes, and the top level's PSNR in dB against the uncompressed cook (`null` when they are the same).
+
 ### `assets.presets`
 
 Lists the import presets: the engine's, one per tool, and the project's own.
@@ -222,6 +237,145 @@ Permission: `network`, with `edit`. Streams progress and can be cancelled
 | `set_sky` | bool | optional | Make an HDRI the open scene's sky |
 
 Returns: the asset and the resolution downloaded, and what the import did: the file a scene uses (the model, the material or the sky), every file written, the credit, the `LICENSES.md` written, any entity placed, whether the sky changed and the undo step's label.
+
+### `assets.find`
+
+Searches the asset registry by words, type, tag, licence and folder.
+
+The registry indexes every file under the asset root: its id, type, tags, licence, size and what it refers to. Every word must be in the path; any of the types matches (`Texture`, `Material`, `Model`, `Scene`, ... as `assets.list` labels them); every tag must be present; any of the licences matches, and `none` matches an asset without one.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `text` | string | optional | Words that must be in the path |
+| `types` | array<string> | optional | Asset types |
+| `tags` | array<string> | optional | Tags, all needed |
+| `licences` | array<string> | optional | SPDX licences, or `none` |
+| `folder` | path | optional | Only under this folder |
+| `offset` | int | optional | Skip this many |
+| `limit` | int | optional | Return at most this many |
+
+Returns: each asset's path, id (and whether it is written down), type, tags, licence, bytes on disk and its references, with the total and the offset to go on from.
+
+### `assets.references`
+
+Lists the assets an asset refers to: hard ones it loads with, soft ones it loads on demand.
+
+With `depth` above 1, what those refer to as well, as a tree; each asset appears once, where it is first met.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `depth` | int | optional | How many steps to follow (1 when left out) |
+
+Returns: the asset and a tree of what it uses: each node's path, type, whether the reference is hard, and its own references down to the depth.
+
+### `assets.dependents`
+
+Lists the assets that refer to an asset, so you can see what a change to it reaches.
+
+With `depth` above 1, what refers to those as well, up to the scenes. `all` gives the whole set at once, flat, instead of a tree.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `depth` | int | optional | How many steps to follow (1 when left out) |
+| `all` | bool | optional | Everything that reaches it, flat |
+
+Returns: the asset and a tree (or with `all`, a list) of what refers to it, each with its type and whether the reference is hard.
+
+### `assets.size`
+
+What an asset or a level costs: cooked bytes and video memory, with everything it brings in.
+
+Measured by the last cook where there was one, estimated from the sources otherwise (`measured` says which). Each asset is counted once, under the first asset that needs it, and children come largest first.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `depth` | int | optional | How deep the tree goes (3 when left out); the totals always cover all of it |
+
+Returns: a tree of nodes, each with its path, type, own and total cooked bytes and video memory, whether they were measured, and its children.
+
+### `assets.unused`
+
+Lists the assets nothing reaches.
+
+Reached means from a scene, the project's [game] files, an input map or recording, a graph, a document, the project's strings and tags, a path the project's code names, or a redirect.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: the unused assets' paths.
+
+### `assets.validate`
+
+Runs the reference checks and the project's [assets] rules.
+
+References that cannot be followed (a missing id, a moved asset, a redirected path) are errors that fail the cook; texture sizes, levels of detail, licences and naming are warnings unless `[assets] validation_errors` is set. Every finding names the asset, the line where it has one, and the fix.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | optional | Only this asset; every asset when left out |
+
+Returns: each finding's asset, line, rule, message, fix and whether it is an error.
+
+### `assets.move`
+
+Moves or renames an asset or a folder as one undo step, rewriting every reference and leaving a redirect.
+
+Side-cars (`.meta.ron`, `.texture.ron`, `.model.ron`) go with the asset; every file that refers to it is rewritten, a glTF's relative paths and the open scene in memory included; the asset's id is written down where it was only derived; and `<old>.redirect.ron` is left at the old path for references the rename could not reach, until `assets.fix_redirects`. The open scene itself cannot be moved.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The asset, under the asset root, as other assets write it |
+| `to` | path | required | The new path under the asset root |
+
+Returns: where it went, the files rewritten, the redirects left and the open scene's entities changed.
+
+### `assets.fix_redirects`
+
+Rewrites every reference to a redirected path and removes the redirects, as one undo step.
+
+Covers the asset directory; `ackee assets fix-redirects` covers the project's code too.
+
+Permission: `edit`
+
+Takes no arguments.
+
+Returns: how many redirects were removed.
+
+### `assets.edit_many`
+
+Sets one property on many assets as one undo step: a tag, a licence, or a texture or model setting.
+
+`add_tag` and `remove_tag` and `licence` work on any asset (written into its header or `.meta.ron`); `texture_setting` sets a field of each texture's `.texture.ron` (`max_size` = {"full": 2048}, `compression` = "Bc7"); `model_setting` a field of each model's `.model.ron` (`virtual` = true). Give exactly one.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<string> | required | The assets, under the asset root |
+| `add_tag` | string | optional | A tag to add |
+| `remove_tag` | string | optional | A tag to remove |
+| `licence` | string | optional | An SPDX licence; an empty string removes it |
+| `texture_setting` | string | optional | A texture settings field |
+| `model_setting` | string | optional | A model settings field |
+| `value` | any | optional | The setting's value, as JSON |
+
+Returns: how many files changed and the undo step's label.
 
 ## `scene`
 
@@ -480,7 +634,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `entity` | int | required | The entity's scene id |
-| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor | required | Which section of the description |
+| `section` | name \| mesh \| material \| camera \| directional_light \| point_light \| spot_light \| rect_light \| disc_light \| light_probes \| reflection_probe \| render_volume \| sky_atmosphere \| fog_volume \| decal \| terrain \| streaming_source \| rigid_body \| collider \| joint \| character_controller \| sprite \| camera_2d \| particles \| effect \| trail \| property_animation \| animator \| character \| socket \| hair \| cloth \| ragdoll \| replicated \| wind_zone \| nav_link \| nav_area \| reverb_zone \| streaming_volume \| blackboard \| behaviour \| perception \| perceivable \| vehicle \| water_body \| buoyancy \| swimmer \| weather_volume \| storm_cell \| wind_motor \| tags \| attributes \| smart_object \| state_machine \| abilities \| camera_rig \| cine_camera \| pawn \| room \| portal \| tilemap \| physics_2d \| light_2d \| skeleton_2d \| world_canvas \| destructible \| soft_body \| lens_flare \| vat_crowd \| impostor \| blockout \| spline \| vertex_paint \| procedural \| world_partition \| grid_layer \| data_layer \| painted_foliage \| foliage_volume | required | Which section of the description |
 | `value` | any | optional | The section's new value, as `scene.entity` shows it; `null` removes it |
 | `merge` | bool | optional | Merge an object into the section rather than replace it |
 
@@ -882,7 +1036,7 @@ Returns: the stack and the tiles rebuilt.
 
 Scatters trees, rocks and props over a terrain by rule.
 
-The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell (or along a spline, or in a box), kept where each layer's slope, height, biome and splat conditions hold and clear of the scatter's `obstacles`. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity; with `keep_clear`, the scene's colliders on the terrain become its obstacles.
+The `*.scatter.ron` becomes a layer of the stack: Poisson-disk points per cell (or along a spline, or in a box), kept where each layer's slope, height, biome, splat and tag conditions hold (a layer's `tags` filter by the scatter's tagged `areas`) and clear of the scatter's `obstacles`. Trees are written into the tiles (and block the navmesh); with `place_props`, props are added to the scene under one group entity; with `keep_clear`, the scene's colliders on the terrain become its obstacles and its tagged triggers its areas.
 
 Permission: `edit`. Streams progress and can be cancelled
 
@@ -892,9 +1046,151 @@ Permission: `edit`. Streams progress and can be cancelled
 | `scatter` | path | required | The scatter file, under the asset root |
 | `text` | string | optional | The scatter's RON, to write first |
 | `place_props` | bool | optional | Add the props to the scene |
-| `keep_clear` | bool | optional | Write the scene's colliders on the terrain into the scatter's `obstacles` first |
+| `keep_clear` | bool | optional | Write the scene's colliders on the terrain into the scatter's `obstacles`, and its tagged triggers into its `areas`, first |
 
 Returns: the stack, the tiles rebuilt, the number of trees and props, and the group entity's scene id when props were placed.
+
+## `pcg`
+
+### `pcg.nodes`
+
+Lists every node a point graph can use, with its default settings.
+
+A node's settings are written as a `*.pcg.ron` writes them, e.g. `Surface(radius: 4.0)`; `pcg.add_node` and `pcg.set_node` take them so.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: one entry per node kind: its name, what it does, its default settings, how many inputs it reads and whether the GPU runs it.
+
+### `pcg.create`
+
+Writes a new point graph file, empty or with a starter scatter in it.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | Where to write it, under the asset directory (`pcg/forest.pcg.ron`) |
+| `starter` | bool | optional | Start with a ground scatter that spawns rocks (true by default) |
+| `seed` | int | optional | The graph's own seed |
+| `cell` | number | optional | Metres along a side of a cell (64 by default) |
+
+Returns: the graph as `pcg.describe` gives it.
+
+### `pcg.describe`
+
+Reads a point graph: its nodes, their settings and what each reads.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph, under the asset directory |
+
+Returns: the seed, the cell size, the output node and each node's id, kind, settings, inputs and whether the GPU runs it, in an order where each comes after what it reads.
+
+### `pcg.add_node`
+
+Adds a node to a point graph and writes the graph.
+
+The graph is checked before it is written: an input that is not a node, too many or too few inputs, or a cycle is refused and the file is unchanged.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `op` | string | required | Its settings as a graph file writes them: `Thin`, `Prune(radius: 2.0)` |
+| `id` | string | optional | Its id (one is made from its kind when not given) |
+| `inputs` | array<string> | optional | The ids of the nodes it reads, in order |
+
+Returns: the new node's id and the graph as `pcg.describe` gives it.
+
+### `pcg.set_node`
+
+Changes a node's settings or what it reads, and writes the graph.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `id` | string | required | The node's id |
+| `op` | string | optional | Its new settings |
+| `inputs` | array<string> | optional | The ids of the nodes it reads, in order |
+| `output` | bool | optional | Make it the graph's output (what a subgraph gives back) |
+
+Returns: the graph as `pcg.describe` gives it.
+
+### `pcg.remove_node`
+
+Removes a node and every wire to it, and writes the graph.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `id` | string | required | The node's id |
+
+Returns: the graph as `pcg.describe` gives it.
+
+### `pcg.run`
+
+Runs a point graph over an area and says what it places.
+
+Over level ground at `ground` metres. The output's hash is the same on every machine for a graph and seed; `verify` runs it on the GPU and the CPU and fails on any byte of difference.
+
+Permission: `read`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The graph |
+| `area` | array<number> | required | World metres as [min x, min z, max x, max z] |
+| `seed` | int | optional | The run's seed (the graph's own by default) |
+| `ground` | number | optional | The ground's height in metres |
+| `device` | auto \| cpu \| gpu | optional | Where the point-wise nodes run |
+| `verify` | bool | optional | Run on both and compare |
+| `sample` | int | optional | How many instances to return (10 by default) |
+
+Returns: the cells, the instances placed of each prefab and mesh, the output's hash, where it ran, the time, and the first `sample` instances.
+
+### `pcg.add_volume`
+
+Adds an entity that runs a point graph inside its box.
+
+A stored volume's output is written as its children by `pcg.regenerate`; a `runtime` one is generated by the game around its streaming sources.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | required | The graph, under the asset directory |
+| `name` | string | optional | The entity's name |
+| `position` | array<number> | optional | Its centre, as [x, y, z] |
+| `half_extents` | array<number> | optional | Its box's half extents, as [x, y, z] |
+| `seed` | int | optional | Its own seed |
+| `runtime` | bool | optional | Generated by the game at run time |
+| `live` | bool | optional | Regenerated by the editor whenever it changes (true by default) |
+
+Returns: the new entity's scene id.
+
+### `pcg.regenerate`
+
+Runs a volume's graph again and writes its output as its children.
+
+Children moved or deleted by hand since the last generation are remembered in the volume's `edits` and stay so; children without a key are kept.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The volume's scene id |
+| `forget_edits` | bool | optional | Drop the hand edits first, putting back what the graph makes |
+
+Returns: the cells, the instances written, the hand edits kept, the edits whose point the graph no longer makes, the time and the output's hash.
 
 ## `water`
 
@@ -963,7 +1259,7 @@ Returns: rows of samples (north first) and the volumes and storms.
 
 Places a box or sphere in which the weather is different: colder, wetter, windier.
 
-Each given value overrides the weather inside; leave one out and the weather outside holds there. `kind` is what falls (`auto` follows the temperature). One undo step.
+Each given value overrides the weather inside; leave one out and the weather outside holds there. `kind` is what falls (`auto` follows the temperature). `affects` is a gameplay tag query (`Faction.Undead, !Status.Sheltered`): only entities whose tags match feel it, and a place (the map, the ground) has no tags. One undo step.
 
 Permission: `edit`
 
@@ -983,6 +1279,7 @@ Permission: `edit`
 | `wind_speed` | number | optional | Metres a second |
 | `wind_direction` | number | optional | Degrees from north it blows to |
 | `fog_density` | number | optional | The fog it adds |
+| `affects` | string | optional | Who feels it, as a tag query; everyone when left out |
 
 Returns: the entity's scene id.
 
@@ -1350,7 +1647,7 @@ Permission: `edit`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `path` | path | required | Where to write it |
-| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour | optional | What it holds; a component by default |
+| `kind` | component \| function_library \| macro_library \| types \| animation \| behaviour \| state_machine \| material | optional | What it holds; a component by default |
 
 Returns: the graph as `graph.describe` reports it.
 
@@ -2000,6 +2297,78 @@ Permission: `edit`
 
 Returns: the path written.
 
+## `material`
+
+### `material.add_node`
+
+Places a node in a material graph (`*.matgraph.ron`).
+
+The key is a material node's, with or without its `material.` prefix: `TextureSample`, `Noise`, `Panner`, `Fresnel`, `ScalarParameter`... `graph.catalog` on a material graph lists them all.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `key` | string | required | The node, such as `Noise` |
+| `pos` | array<number> | optional | Where on the canvas, as [x, y] |
+| `settings` | any | optional | Settings the node starts with, such as a parameter's `name` and `default` |
+
+Returns: the new node's id.
+
+### `material.connect`
+
+Wires an output of one material node to an input of another, in either order.
+
+Any width wires to any: a scalar is widened and a vector keeps its leading components. An input holds one wire, so wiring replaces its.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `section` | string | optional | `event:<name>`, `function:<name>` or `macro:<name>`; the first event graph when left out |
+| `a` | object | required | One pin |
+| `b` | object | required | The other |
+
+Returns: the wire that was made.
+
+### `material.compile`
+
+Compiles a material graph to WGSL for both tiers, as the cook does.
+
+Static switches take their defaults unless `switches` sets them. The answer says, per tier, whether it compiled (and why not: the Downlevel tier's texture budget, a node only the Full tier has), its domain, its parameters and textures, and the naga instruction estimate.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `switches` | any | optional | Static switches by name, as {"name": true} |
+| `wgsl` | bool | optional | Include the generated WGSL (the Full tier's) |
+
+Returns: per tier, `ok`, the error or the domain, parameters, textures and instructions.
+
+### `material.preview`
+
+Draws the material, or one node's value, on a sphere, cube or plane, and saves the picture.
+
+Drawn by the CPU reference evaluator under a fixed light, as the editor's preview is: a node's value shows as grey (a scalar) or colour (a vector). The picture is written to `out` (a PNG under the project) when given.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | optional | The graph to work on; the open one when left out |
+| `mesh` | sphere \| cube \| plane | optional | What to draw it on; a sphere when left out |
+| `node` | int | optional | Show this node's value instead |
+| `pin` | string | optional | Its output; the first when left out |
+| `time` | number | optional | The game's time, in seconds |
+| `size` | int | optional | The picture's side, in pixels (64) |
+| `out` | path | optional | A PNG to write the picture to |
+
+Returns: the picture's size, how much of it the mesh covers and the mask cut, its mean colour, and the file written.
+
 ## `character`
 
 ### `character.import_report`
@@ -2415,6 +2784,36 @@ Permission: `build`. Streams progress and can be cancelled
 
 Returns: whether it succeeded and what it printed.
 
+## `render`
+
+### `render.pipeline`
+
+Reads, or sets, the pipeline that draws the opaque scene: forward or deferred.
+
+ADR 0069. `pipeline` sets the `render_pipeline` graphics setting, which goes over the active camera's and the project's choice; `default` hands it back. Deferred draws on the Full tier only, and a frame that cannot take it draws forward and says why. Only a session with a renderer has one.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `pipeline` | forward \| deferred \| default | optional | The pipeline to ask for, or `default` for the camera's and the project's |
+
+Returns: the setting, the project's choice, what the last frame drew and why a deferred frame fell back, whether deferred is available, and the materials a deferred frame draws forward with the reason for each.
+
+### `render.debug_view`
+
+Reads, or sets, what the viewport shows in place of the lit frame.
+
+The renderer's debug views by name (`Normals`, `Overdraw`, `Light clusters`, ...) in either pipeline, and the deferred pipeline's G-buffer views (`gbuffer_base_color`, `gbuffer_shading_normal`, ...; ADR 0069), which show in a frame drawn deferred. `none` shows the lit frame.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `view` | string | optional | A debug view's label, a G-buffer view's name, or `none` |
+
+Returns: the debug view and the G-buffer view in force, and every name either takes.
+
 ## `logs`
 
 ### `logs.read`
@@ -2439,6 +2838,52 @@ Permission: `read`
 Takes no arguments.
 
 Returns: how many lines were dropped.
+
+## `console`
+
+### `console.cvars`
+
+The console variables whose names start with a prefix, with values and help.
+
+Every engine setting that can be changed while running (`r.` rendering, `a.` audio, `net.` networking, `trace.`, `console.`, `core.`, `platform.`, `tools.`): its value now and where the value came from (default, profile, environment, command line or console), its kind and range, its default, whether it is a development or a shipping variable, whether it is a cheat, and the old `ACKEE_*` environment variables it stands for.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `prefix` | string | optional | Only names starting with this, e.g. `r.` |
+
+Returns: cvars: [{name, value, source, kind, range, default, scope, cheat, environment, help, refused}], and whether this is a shipping build.
+
+### `console.set`
+
+Sets a console variable from the console's source, or resets it.
+
+The value is checked against the variable's kind and range; a shipping build refuses development variables. With `reset`, the console's value is forgotten and the next source down applies again (the command line, the environment, a profile or the default). Some variables are read only when something starts (a device, a session); their help says so.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The variable, e.g. r.ray_tracing |
+| `value` | string | optional | Its new value as text |
+| `reset` | bool | optional | Forget the console's value instead |
+
+Returns: the variable's value and source afterwards.
+
+### `console.run`
+
+Runs lines in the session's console and returns what each printed.
+
+A line is a variable's name (shows it), a name and a value (sets it), or a command: `help`, `find`, `reset`, `stat`, `exec`, `echo`, `history` and the engine's `trace.start`, `trace.stop`, `trace.save` and `trace.hitch`. Cheats are refused in a networked session whose host does not allow them.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `lines` | array<string> | required | The lines, run in order |
+
+Returns: lines: [{input, output, ok}], and the stats now shown.
 
 ## `editor`
 
@@ -2788,4 +3233,677 @@ Permission: `live`
 | `component` | string | required | The graph component's type |
 
 Returns: one entry per node the instance ran, oldest first.
+
+## `audio`
+
+### `audio.why_silent`
+
+Every reason a sound is not heard: culled, virtual, ducked, occluded, bus muted, out of range, filtered, too quiet.
+
+Names a sound by its handle (`12` or `#12`) or by part of its file's path (the loudest match is taken), in the game being played. The reasons come from the record the game report is made from, strongest first, each with a `code` to match on: `not_playing`, `one_shot` (started, then not followed), `no_device`, `virtual` (past its container's limit), `culled` (past the voice cap), `out_of_range`, `occluded`, `ducked`, `bus_muted`, `volume_zero`, `filtered`, `too_quiet`. `frame` asks about a past frame: the timeline records while the editor's Audio panel or the overlay's audio page is open, or from the first `audio.*` call.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sound` | string | required | A handle's number, or part of the file's path |
+| `frame` | int | optional | A past frame the debugger's timeline holds; the frame being played when left out |
+
+Returns: `heard`, `reasons` (each `code` and `message`), the `voice` it found (handle, kind, file, bus, real, heard_db, distance, occlusion, low_pass) and the `frame`.
+
+### `audio.mix`
+
+Voices real and virtual with their cost, buses with meters, snapshots and occlusion rays.
+
+What the audio debugger shows, from the game being played: each voice's heard level and cost to the audio thread, each bus's volume, ducking and meter (a device's only), the snapshots' weights and the rays from the listener. `frame` scrubs back over the timeline.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `frame` | int | optional | A past frame the debugger's timeline holds; the frame being played when left out |
+
+Returns: `frame`, `voices`, `buses`, `snapshots`, `rays`, `real`, `virtual`, `cost_ms_per_second` and `timeline` (its first and last frames).
+
+## `history`
+
+### `history.begin_group`
+
+Starts joining edits into one undo step, until `history.end_group`.
+
+Every edit made after this, by any tool, goes into the group: scene, asset and batch edits alike. A script calls it first and `history.end_group` last, so a person takes the whole script back with one undo. The step before is sealed, so the script's first edit never merges into a person's. One group is open at a time.
+
+Permission: `edit`
+
+Takes no arguments.
+
+Returns: that a group is open.
+
+### `history.end_group`
+
+Joins every undo step made since `history.begin_group` into one.
+
+Steps undone inside the group are not in it; one step is only renamed. Ending a group that was never begun is refused.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `label` | string | optional | The undo step's name ("Script" when left out) |
+
+Returns: how many steps were joined and the undo step's label.
+
+## `batch`
+
+### `batch.rename`
+
+Renames many assets by a rule, as one undo step, references and redirects included.
+
+Only the name changes: the folder stays, and so does everything from the first `.` on (`gold.material.ron` keeps `.material.ron`). The rule runs find and replace, then case, then prefix and suffix, then a number in path order. Each asset moves as `assets.move` moves it: every reference is rewritten and a redirect left. A rule that would give two assets one name, a name another file has, or a name with `/\:*?"<>|.` is refused before anything moves.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Assets by path, under the asset root |
+| `text` | string | optional | Or a search: words that must be in the path |
+| `types` | array<string> | optional | Asset types, any of them |
+| `tags` | array<string> | optional | Tags, all needed |
+| `folder` | path | optional | Only under this folder |
+| `find` | string | optional | Text to find in each name |
+| `replace` | string | optional | What replaces it (nothing when left out) |
+| `case` | lower \| upper \| snake | optional | Change the name's case |
+| `prefix` | string | optional | Put before each name |
+| `suffix` | string | optional | Put after each name |
+| `number_from` | int | optional | Number the assets in path order from this |
+| `number_digits` | int | optional | Pad the number to this many digits (2 when left out) |
+| `number_separator` | string | optional | Between the name and its number (`_` when left out) |
+| `dry_run` | bool | optional | Say what would change and change nothing |
+
+Returns: changes: [{path, to}], failed: [{path, to: why}], skipped (names the rule leaves alone), and the undo step's label.
+
+### `batch.resize`
+
+Sets the largest cooked size of many textures, as one undo step.
+
+Writes each texture's `max_size` in its `<texture>.texture.ron`; the source image is never changed, so taking the setting away gives the full size back. `scale` takes a fraction of each source's largest side, rounded down to a power of two. Assets that are not textures are skipped.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Assets by path, under the asset root |
+| `text` | string | optional | Or a search: words that must be in the path |
+| `types` | array<string> | optional | Asset types, any of them |
+| `tags` | array<string> | optional | Tags, all needed |
+| `folder` | path | optional | Only under this folder |
+| `max_size` | int | optional | The largest side in pixels |
+| `scale` | number | optional | Or a fraction of the source's largest side (0 to 1) |
+| `downlevel` | int | optional | The largest side on Downlevel cards |
+| `dry_run` | bool | optional | Say what would change and change nothing |
+
+Returns: changes: [{path, to: the new size}], failed, skipped, and the undo step's label.
+
+### `batch.reimport`
+
+Imports many models again from their recorded sources, as one undo step.
+
+Each model keeps its path, so every entity drawing it stays where it is. Assets that are not imported models are skipped; a model that fails is reported with why and the rest go on.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Assets by path, under the asset root |
+| `text` | string | optional | Or a search: words that must be in the path |
+| `types` | array<string> | optional | Asset types, any of them |
+| `tags` | array<string> | optional | Tags, all needed |
+| `folder` | path | optional | Only under this folder |
+| `dry_run` | bool | optional | Say what would change and change nothing |
+
+Returns: changes: [{path, to: its source}], failed, skipped, and the undo step's label.
+
+## `vcs`
+
+### `vcs.status`
+
+What Git or Perforce says about the project's files: changed, new, locked.
+
+Lists every file under the paths that is not unchanged (modified, added, deleted, renamed, untracked, conflicted, opened for edit, out of date), every one that takes a lock (Git LFS `lockable`, Perforce `+l`) and every file named directly. Locks are the ones the workspace knows of without the server: Git LFS's cache of this workspace's own, Perforce's fstat. The provider is `[source_control]` in ackee.toml (`auto` finds `.git` or a P4CONFIG file).
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Files or folders under the asset root (the whole asset root when left out) |
+| `offset` | int | optional | Skip this many |
+| `limit` | int | optional | Return at most this many |
+
+Returns: the provider (`git` or `perforce`), the workspace root, whether files are checked out on edit, and files: [{path, state, lockable, lock: {owner, mine}}] with paths relative to the asset root.
+
+### `vcs.locks`
+
+Every lock the server holds under the paths, and whose it is.
+
+Git LFS asks its server (`git lfs locks --verify`); Perforce reads fstat's `ourLock` and `otherLock`.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | optional | Files or folders under the asset root (the whole asset root when left out) |
+
+Returns: locks: [{path, owner, mine, id}].
+
+### `vcs.lock`
+
+Locks files so no one else on the team changes them.
+
+Git LFS: `git lfs lock`. Perforce: the file is opened for edit if it is not yet, then `p4 lock`. A file someone else holds is refused, naming them.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | required | Files under the asset root |
+
+Returns: the locks taken: [{path, owner, mine, id}].
+
+### `vcs.unlock`
+
+Gives locks back, so others on the team can change the files.
+
+`force` takes someone else's lock away (Git LFS `--force`, Perforce `unlock -f`, which needs an admin).
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | required | Files under the asset root |
+| `force` | bool | optional | Break someone else's lock |
+
+Returns: the files unlocked.
+
+### `vcs.checkout`
+
+Readies files for a change: locks a lockable Git LFS file, opens a Perforce file for edit.
+
+What the editor does before it writes a file when `[source_control] checkout_on_edit` is on. A Git file that takes no lock needs nothing; a new Perforce file is marked for add. A file someone else holds is refused, naming them.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `paths` | array<path> | required | Files under the asset root |
+
+Returns: what was done, one line a file that needed something.
+
+## `animation`
+
+### `animation.clips`
+
+Each clip of a character with its length, events, sync markers, notify windows and float curves.
+
+Reads the `*.character.ron` and the models it plays (its own and its `animations` libraries). Notify windows fire `<name>:begin`, `<name>:tick` and `<name>:end` events in a game; curves are read from the graph's last tick. `clip` narrows the answer to one clip.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.character.ron`, relative to the asset root |
+| `clip` | string | optional | Only this clip |
+
+Returns: `clips`: each `name`, `duration`, `events` and `markers` (time and name), `windows` (begin, end and name) and `curves` (name and keys); and the character's `chain_map`, `motion_databases` and `layers`.
+
+### `animation.chain_map`
+
+A chain map between two models' skeletons, found from their shapes: roots, legs, spines, necks and tails paired for retargeting.
+
+What the Animation panel's Retarget view proposes. Any skeleton, quadrupeds included; legs get IK goals. Nothing is written: save the returned text as a `*.chainmap.ron` and name it in the character's `chain_map` for its foreign clip libraries to be retargeted by it.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `source` | path | required | The model whose clips are retargeted, relative to the asset root |
+| `target` | path | required | The model that plays them |
+
+Returns: `map` (the chain map as `*.chainmap.ron` text), `chains` (each name, source and target ends, IK), and `problems` (empty when both skeletons can play it).
+
+### `animation.debug`
+
+Each character's graph state, blend weights, notifies and motion-matching choices on a tick of the game being played.
+
+The debugger records every animation graph once a fixed tick while the editor's Animation panel records or after the first call of this tool, keeping the last minute. `tick` scrubs back to a tick it holds; `name` narrows the answer to one character.
+
+Permission: `live`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `tick` | int | optional | A tick the debugger holds; the latest when left out |
+| `name` | string | optional | Only the character of this name |
+
+Returns: `tick`, `timeline` (the first and last ticks held) and `characters`: each `name`, `graph`, `machines` (state, time in it, weights), `clips` (what plays each, time, weight), `matches` (clip, searched, switched, the cheapest `candidates` with their costs by channel), `events`, `curves` and `parameters`.
+
+## `ui`
+
+### `ui.layouts`
+
+Every *.ui.ron under the asset directory, with its node count and problems.
+
+Layouts are the files the editor's UI designer edits and both SDKs draw (`ackee::layout`, `ackee/layout.hpp`).
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: layouts: [{path, nodes, problems}]; a file that does not read has its error instead.
+
+### `ui.layout`
+
+A layout's nodes as a tree, each with where it is laid out on a screen.
+
+Each node has its `id`, `kind` (its name and fields, as the file has them), `slot`, `style` and bindings, and `rect` (x, y, width, height in UI units) laid out for a `width` by `height` pixel window at `ui_scale` (1280 by 720 at 1 when left out) with the layout's preview values: what the game draws there. A node hidden by its values has no `rect`; one its parent repeats has the first copy's.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `width` | int | optional | Window width in pixels |
+| `height` | int | optional | Window height in pixels |
+| `ui_scale` | number | optional | The UI scale, 0.5 to 2 |
+
+Returns: `root` (the tree), `screen` (its size in UI units), `styles`, `themes`, `animations`, `states` and `problems`.
+
+### `ui.create`
+
+Writes a new *.ui.ron from a template: empty, menu or hud.
+
+`menu` is a centred panel with a title and Play, Options and Quit buttons in a column; `hud` a score in a safe zone; `empty` an overlay over the screen. An existing file is left alone.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `template` | empty \| menu \| hud | optional | What to start from (empty when left out) |
+
+Returns: the new layout's `path` and its nodes' ids.
+
+### `ui.add_node`
+
+A widget, text, image or container added under a parent node.
+
+`kind` is a kind's name (Overlay, HStack, VStack, Grid, Scroll, SafeZone, SizeBox, Spacer, Rect, Panel, Text, Image, Button, Toggle, Slider, Cycle, List, Tabs, TextField) with placeholder contents, which `node` (the node's fields as the file has them, e.g. `{"kind": {"Button": {"label": "Play"}}, "slot": {"size": [0, 48]}}`) then replaces field by field. The parent is a node's id, the root when left out; `index` is the place among its children, the end when left out. The id is made unique when it is taken.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `kind` | string | required | The kind's name, e.g. Button |
+| `id` | string | optional | The new node's id |
+| `parent` | string | optional | The parent's id; the root when left out |
+| `index` | int | optional | Its place among the parent's children |
+| `node` | any | optional | Fields to set, as the file has them |
+
+Returns: the node's `id`, its `path` and the layout's node count.
+
+### `ui.set_node`
+
+Sets a node's fields: its kind, slot, style, bindings, padding or id.
+
+`node` holds the fields to change, as the file has them; `slot` is merged field by field (`{"slot": {"pos": [10, 20]}}` keeps its anchors), everything else is replaced. Children are left as they are.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `id` | string | required | The node's id |
+| `node` | any | required | The fields to set |
+
+Returns: the node as it now is.
+
+### `ui.move_node`
+
+Moves a node, with its children, under another parent or to another place.
+
+`parent` is the new parent's id (the root when left out) and `index` its place there (the end when left out). A node cannot go inside itself.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `id` | string | required | The node's id |
+| `parent` | string | optional | The new parent's id |
+| `index` | int | optional | Its place among the children |
+
+Returns: the node's new `path`.
+
+### `ui.remove_node`
+
+Takes a node and its children out of a layout.
+
+Animations and states that move the node are refused afterwards as problems, so they have to go first.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `id` | string | required | The node's id |
+
+Returns: how many nodes were removed and how many the layout has.
+
+### `ui.set_style`
+
+Writes a named style, or a theme's override of it, or removes one.
+
+`style` holds the fields (`size`, `color` and `fill` as four numbers, `align` Left, Center or Right, `radius`); null removes the style. With `theme` the style is that theme's override, made with the theme if it is not there.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | The layout under the asset directory, e.g. ui/menu.ui.ron |
+| `name` | string | required | The style's name |
+| `theme` | string | optional | A theme to set it in |
+| `style` | any | optional | The style's fields; null removes it |
+
+Returns: the style as the base and the theme now have it.
+
+## `world`
+
+### `world.cells`
+
+The scene's streaming cells: what each holds, its triangles and its memory.
+
+Reads the scene's `world_partition` section and puts every top-level entity that names a `grid_layer` into the cell of that layer its position falls in, as the cook's partition does. Triangles and memory are those of the meshes at their finest (vertex and index bytes). The World panel's minimap shows the same numbers.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `layer` | string | optional | Only this grid layer's cells |
+
+Returns: `cell_size`, `layers` [{name, range}], `cells` [{layer, x, z, entities, triangles, memory}] in key order, and the totals.
+
+### `world.build`
+
+Writes the scene's cells, index and HLOD beside it, as the cook does.
+
+The scene must be saved first: the partition is of the file. Writes `<scene>.cells/<layer>/<x>_<z>.ron` for each cell, the HLOD of each cell of the HLOD layer (a merged, simplified proxy with a baked swatch texture and the impostor layer) and `index.ron`, leaving unchanged files alone. A game run from the source tree then streams the cells from the disk.
+
+Permission: `edit`. Streams progress and can be cancelled
+
+Takes no arguments.
+
+Returns: `cells`, `with_hlod`, and the HLOD's triangles and impostor instances in all.
+
+### `world.region`
+
+Keeps the scene view to a rectangle of cells, or shows every cell again.
+
+The streamed entities in cells outside `from`..`to` (inclusive, every layer) are hidden in the scene view, as the outliner hides them; leaving both out shows them all. The document does not change.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `from` | array<int> | optional | The least cell, as [x, z] |
+| `to` | array<int> | optional | The greatest cell, as [x, z] |
+
+Returns: `hidden`: how many streamed entities are hidden now.
+
+### `world.bookmark`
+
+Adds a bookmark where the camera is, removes one, or moves the camera to one.
+
+Bookmarks are kept in the scene's `world_partition` section, so they travel with the scene: a name, the camera's focus and its yaw and pitch in degrees. Adding a name that exists moves it.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The bookmark |
+| `action` | string | required | `add`, `remove` or `go` |
+
+Returns: `bookmarks`: every bookmark's name afterwards, and `done`.
+
+### `world.set_data_layer`
+
+Switches a data layer on or off: in the running game, or as the scene starts.
+
+While playing, the layer's entities come into the running game or leave it now, as the game's own `data_layer_set` would, and a networked server's clients follow on the same tick. While editing, it sets whether the layer is on when the scene starts (one undo step).
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `name` | string | required | The layer |
+| `on` | bool | required | On or off |
+
+Returns: `switched`: false for a layer the scene does not declare.
+
+## `foliage`
+
+### `foliage.paint`
+
+Paints a painted foliage file's types onto the surfaces around a point.
+
+Candidates come from a lattice fixed in the world (one per lattice cell and type, the cell sized by the type's density), seeded by the cell and `seed`, so painting a spot twice adds nothing. Each is dropped straight down onto whatever surface is below it -- terrain or any mesh -- and kept where the type's slope, height and spacing rules allow. Instances are rows of the file, not entities. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `file` | string | required | The painted foliage file (`*.painted.ron`), relative to the asset directory |
+| `at` | array<number> | required | The dab's centre, as [x, y, z] |
+| `radius` | number | optional | Metres (8 by default) |
+| `strength` | number | optional | 0 to 1, the share of each type's density placed (1 by default) |
+| `seed` | int | optional | The lattice's seed (0 by default) |
+| `types` | array<string> | optional | The types by name; every type when left out |
+
+Returns: `placed`, and the file's instance count by type afterwards.
+
+### `foliage.erase`
+
+Erases a painted foliage file's instances within a radius of a point.
+
+Measured on the ground plane; only the named types when `types` is given. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `file` | string | required | The painted foliage file (`*.painted.ron`), relative to the asset directory |
+| `at` | array<number> | required | The dab's centre, as [x, y, z] |
+| `radius` | number | optional | Metres (8 by default) |
+| `strength` | number | optional | 0 to 1, the share of each type's density placed (1 by default) |
+| `seed` | int | optional | The lattice's seed (0 by default) |
+| `types` | array<string> | optional | The types by name; every type when left out |
+
+Returns: `removed`, and the file's instance count by type afterwards.
+
+### `foliage.fill_volume`
+
+Scatters an entity's foliage volume afresh over every surface in its box.
+
+What the volume placed before goes; its types (all of the file's when it names none) are placed over the box with its seed and density multiplier, by the brush's rules. The same volume fills to the same instances. One undo step.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `entity` | int | required | The volume entity's scene id |
+
+Returns: `placed`, and the file's instance count by type afterwards.
+
+## `cinematics`
+
+### `cinematics.sequence`
+
+A `*.sequence.ron` as the Sequencer shows it: its length, shots, camera cuts, curve tracks, sub-sequences, fades, takes and captions.
+
+Its length is what plays, with its sub-sequences played into it. With `time`, also the shot, camera and fade at that time, as a movie render's burn-in names them.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.sequence.ron`, relative to the asset root |
+| `time` | number | optional | Seconds into the sequence |
+
+Returns: `duration`, `shots` (name, start, end, camera), `cuts`, `curves` (target, component, field, channel, keys), `properties`, `subsequences`, `fades`, `takes`, `captions` (time, seconds, speaker, text); with `time`, `at` (shot, camera, fade).
+
+### `cinematics.edit`
+
+Adds, moves or removes a shot, camera cut, sub-sequence, fade, take, caption or curve key of a sequence, as one undo step.
+
+`add` takes the kind's fields: a shot `name`, `time` (start), `seconds` (length) and `camera`; a cut `time`, `camera` and `seconds` (blend); a sub-sequence `time` and `file`; a fade `time`, `seconds` and `to`; a take `time`, `target` and `file`; a caption `time`, `seconds`, `text` and `speaker`; a curve key `index` (the curve track), `time` and `value`. `move` and `remove` name an entry by `kind` and `index` (as `cinematics.sequence` lists them); `move` takes the new `time`.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.sequence.ron`, relative to the asset root |
+| `action` | add \| move \| remove | required | What to do |
+| `kind` | shot \| cut \| subsequence \| fade \| take \| caption \| curve_key | required | What it is done to |
+| `index` | int | optional | The entry, for move and remove |
+| `time` | number | optional | Seconds |
+| `seconds` | number | optional | A length, a blend or a fade |
+| `name` | string | optional | A shot's name |
+| `camera` | string | optional | A camera entity's path |
+| `target` | string | optional | A take's character, by path |
+| `file` | string | optional | A sub-sequence's or a take's file |
+| `text` | string | optional | A caption's line or string key |
+| `speaker` | string | optional | Who speaks a caption |
+| `to` | number | optional | A fade's level, 0 clear to 1 |
+| `value` | number | optional | A curve key's value |
+
+Returns: `moment`: the kind and index of what was added or moved, and the sequence as `cinematics.sequence` reads it.
+
+### `cinematics.render`
+
+`ackee render --sequence`: the movie render, with EXR frames, passes and burn-ins, into a folder of the project.
+
+Each frame is accumulated from `samples` jittered sub-frames (anti-aliasing and motion blur). `exr` writes OpenEXR frames (`half` or `float`) with the scene's linear light, the finished frame and the `passes` asked for (depth, normals, motion, id); `burn_in` draws the title, shot, lens, frame and timecode into the PNGs; `shot` renders one shot. Two renders of the same sequence are the same bytes.
+
+Permission: `run`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `sequence` | path | required | The `*.sequence.ron`, relative to the asset root |
+| `out` | path | required | The folder for the frames, relative to the project |
+| `frames` | int | optional | Frames; the sequence's length |
+| `samples` | int | optional | Sub-frames a frame (default 1) |
+| `size` | string | optional | `WxH` (default 1920x1080) |
+| `fps` | number | optional | Frames a second (default 60) |
+| `exr` | half \| float | optional | EXR precision |
+| `passes` | string | optional | `depth,normals,motion,id` or `all`, with `exr` |
+| `burn_in` | bool | optional | Burn-ins on the PNGs |
+| `shot` | string | optional | Only this shot |
+
+Returns: `ok`, `files` (how many of each kind were written) and `output` (the last lines, with the frame time in ms and fps).
+
+### `cinematics.record_take`
+
+Runs the game without a window (from a replay, which makes it exact) and records where things went into a `*.sequence.ron` that plays it back.
+
+Every tick, the take recorder keeps the targets' transforms (every named top-level entity, or `targets`) and the active camera; the sequence keys each transform that moved on every tick and cuts where the camera changed, and plays back exactly where nothing else moves those entities.
+
+Permission: `run`. Streams progress and can be cancelled
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `out` | path | required | The `*.sequence.ron` to write, relative to the asset root |
+| `replay` | path | optional | An input recording to replay |
+| `frames` | int | optional | Frames to run (default 600) |
+| `targets` | array<string> | optional | The entities to record, by path |
+
+Returns: `ok`, `ticks`, `tracks` (each target and field) and `cuts`.
+
+## `effects`
+
+### `effects.read`
+
+A `*.fx.ron` (or a `*.particles.ron`, read as the effect it converts to) as the effect editor shows it: each emitter's spawn, update and render stacks, module by module, with the stacks' problems and what the effect can reach.
+
+Each module is given by `name` and `text`, its value as the file writes it (`Rate(30.0)`, `Gravity((0.0, -9.8, 0.0))`). `summary` counts the emitters, modules, CPU and GPU modules and grids, and the most particles and lights the effect can have alive.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.fx.ron` or `*.particles.ron`, relative to the asset root |
+
+Returns: `emitters` (name, spawn, update, render: each a list of name and text), `problems`, `budget` and `summary`.
+
+### `effects.edit`
+
+Adds, removes, moves or replaces a module of an emitter's stack, or adds or removes an emitter, as one undo step. A file that does not exist yet is made.
+
+`add_module` takes `emitter`, `module` (its text, as `effects.read` gives it), and optionally `stage` (a CPU module's: spawn or update; every other module has its own) and `index`. `remove_module`, `move_module` and `set_module` name a module by `emitter`, `stage` and `index`; `move_module` takes `to`, `set_module` the new `module`. `add_emitter` takes `emitter` (its name) and starts it from the default emitter's core modules; `remove_emitter` takes `emitter`.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.fx.ron`, relative to the asset root |
+| `action` | add_module \| remove_module \| move_module \| set_module \| add_emitter \| remove_emitter | required | What to do |
+| `emitter` | string | required | The emitter, by name |
+| `stage` | spawn \| update \| render | optional | The stack |
+| `index` | int | optional | The module's place in its stack |
+| `to` | int | optional | Where a moved module goes |
+| `module` | string | optional | A module's text: `Rate(30.0)` |
+
+Returns: `at` (stage and index of the module added, moved or set) and the effect as `effects.read` reads it.
+
+### `effects.convert`
+
+Writes a `*.particles.ron` as a `*.fx.ron` beside it, one emitter of module stacks that lowers back to the same description, so it runs and renders exactly as before.
+
+The particles file is left as it is; anything naming it keeps working. The result says whether the conversion lowers back bit for bit (it always should).
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.particles.ron`, relative to the asset root |
+
+Returns: `effect` (the new file, relative to the asset root), `identical` and the effect as `effects.read` reads it.
+
+### `effects.preview`
+
+Runs an effect on its own to `time` seconds, exactly as playing it does, and gives the effects debugger's numbers: each emitter's live particles, capacity, CPU cost and GPU module size, and the budget warnings.
+
+The run is seeded and stepped at 1/60 s with its CPU modules on the fixed step, so the same time always gives the same numbers. `tier` picks the lowering (`downlevel` keeps a grid emitter's reduced CPU particles). CPU times are this machine's, given in ms with the fps they would allow.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `path` | path | required | The `*.fx.ron` or `*.particles.ron`, relative to the asset root |
+| `time` | number | optional | Seconds after the start (default 1) |
+| `tier` | full \| downlevel | optional | The tier it is lowered for (default full) |
+
+Returns: `time`, `timeline`, `emitters` (name, live, capacity, cpu_ms, fps, gpu_instructions, lights), `warnings`, `errors` (modules that did not compile) and `bounds` (min and max of the live particles).
+
+### `effects.compile_module`
+
+Compiles a custom module as an effect would: a function of a `*.graph.ron` for the CPU (through the graph VM), or a `*.matgraph.ron` of Function Inputs and Outputs for the GPU (through the material compiler, validated by naga).
+
+A GPU module gives its outputs, its kernel's naga instruction estimate and the kernel's WGSL line count; a module that reads what a particle does not have (a texture, the frame) is refused with the reason.
+
+Permission: `read`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `graph` | path | required | The module, relative to the asset root |
+| `function` | string | optional | A CPU module's function (default `Update`) |
+
+Returns: `kind` (cpu or gpu), `ok`, and for a GPU module `outputs`, `instructions` and `kernel_lines`; `error` when it does not compile.
 

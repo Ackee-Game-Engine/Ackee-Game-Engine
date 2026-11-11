@@ -306,3 +306,263 @@ impl Editor {
         )
     }
 }
+
+// ----- Prefabs from the level (Phase 78e) --------------------------------------------------
+
+/// The prefab a prefab file is based on, if it names one (a variant's base).
+fn base_of(root: &Path, relative: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(relative)).ok()?;
+    ron::from_str::<EntityDesc>(&text).ok()?.prefab
+}
+
+/// A prefab's chain from itself to the prefab nothing is based on, at most 32 long.
+fn chain_of(root: &Path, relative: &str) -> Vec<String> {
+    let mut chain = vec![relative.to_owned()];
+    while chain.len() < 32
+        && let Some(base) = base_of(root, chain.last().expect("not empty"))
+    {
+        if chain.contains(&base) {
+            break;
+        }
+        chain.push(base);
+    }
+    chain
+}
+
+impl Editor {
+    /// Turns the selection into a new prefab at `path` and puts one instance of it in its
+    /// place. One entity becomes the prefab's root as it is; several are first grouped under
+    /// a new entity at the middle of the bottom of their bounds (as **Group** does), and the
+    /// group becomes the root. One undo step.
+    pub fn replace_selection_with_new_prefab(&mut self, path: &Path) -> Result<Entity, String> {
+        self.require_editing()?;
+        let selected: Vec<Entity> = self
+            .selected()
+            .into_iter()
+            .filter(|&e| self.path_of(e).is_some())
+            .collect();
+        let topmost = self.topmost_paths(&selected)?;
+        let steps_before = self.history.undo_steps().count();
+        let root = match topmost.len() {
+            0 => return Err("select the entities to make a prefab of".into()),
+            1 => self.entity_at_path(&topmost[0]).ok_or("no such entity")?,
+            _ => self.group_selection()?.ok_or("nothing could be grouped")?,
+        };
+        let id = self.saved_scene_id(root);
+        if let Err(error) = self.make_prefab(root, path, true, false) {
+            let made = self.history.undo_steps().count() - steps_before;
+            for _ in 0..made {
+                let _ = self.undo();
+            }
+            return Err(error);
+        }
+        let made = self.history.undo_steps().count() - steps_before;
+        self.history.combine_last(made, "Replace with New Prefab");
+        self.history.seal();
+        let instance = id
+            .and_then(|id| self.entity_with_scene_id(id))
+            .ok_or("the instance was not found")?;
+        self.select(Some(instance));
+        Ok(instance)
+    }
+
+    /// Replaces each selected entity (with its children) by an instance of `prefab`, where
+    /// it stood and with its id, so references to it hold. One undo step.
+    pub fn replace_selection_with_prefab(&mut self, prefab: &Path) -> Result<Vec<Entity>, String> {
+        self.require_editing()?;
+        let root = self.asset_root().to_path_buf();
+        let relative = ackee_project::relative_to(prefab, &root)
+            .ok_or_else(|| format!("`{}` is outside the asset directory", prefab.display()))?;
+        let template = crate::prefab::resolve(
+            &EntityDesc {
+                prefab: Some(relative.clone()),
+                ..Default::default()
+            },
+            &root,
+        )
+        .map_err(|e| e.to_string())?;
+        let selected = self.selected();
+        let paths = self.topmost_paths(&selected)?;
+        if paths.is_empty() {
+            return Err("select the entities to replace".into());
+        }
+        let mut steps = Vec::new();
+        for path in &paths {
+            let before = history::entity_at(self.document(), path)
+                .ok_or("no such entity")?
+                .clone();
+            if before.prefab.as_deref() == Some(relative.as_str()) {
+                continue;
+            }
+            let after = EntityDesc {
+                id: before.id,
+                name: template.name.as_deref().map(|n| self.unique_name(n)),
+                prefab: Some(relative.clone()),
+                transform: before.transform,
+                ..Default::default()
+            };
+            self.apply_step(
+                &mut steps,
+                Edit::Entity {
+                    path: path.clone(),
+                    before,
+                    after,
+                },
+            )?;
+        }
+        self.commit(steps, "Replace with Prefab");
+        let replaced: Vec<Entity> = paths
+            .iter()
+            .filter_map(|p| self.entity_at_path(p))
+            .collect();
+        self.set_selection(replaced.clone());
+        Ok(replaced)
+    }
+
+    /// Writes an instance's overrides into a new variant at `path` (a prefab based on the
+    /// one the instance names, holding what the instance changed) and makes the instance an
+    /// instance of the variant with nothing left to override. One undo step: a variant is
+    /// edited in the scene view, then kept.
+    pub fn save_as_variant(&mut self, entity: Entity, path: &Path) -> Result<(), String> {
+        let root = self.asset_root().to_path_buf();
+        let relative = ackee_project::relative_to(path, &root)
+            .ok_or_else(|| format!("`{}` is outside the asset directory", path.display()))?;
+        if path.extension().is_none_or(|ext| ext != "ron") {
+            return Err(format!("`{relative}` is not a `.ron` file"));
+        }
+        if path.exists() {
+            return Err(format!("`{relative}` exists; choose another path"));
+        }
+        let doc_path = self.authored_path(entity)?;
+        let authored = history::entity_at(self.document(), &doc_path)
+            .ok_or("no such entity")?
+            .clone();
+        let Some(base) = authored.prefab.clone() else {
+            return Err("the entity is not a prefab instance".into());
+        };
+        if chain_of(&root, &base).contains(&relative) {
+            return Err("a variant of itself would be a cycle".into());
+        }
+        // The variant holds the overrides; the instance keeps its id, name and placement.
+        let mut variant = crate::prefab::prefab_from(&authored);
+        variant.name = None;
+        let instance = EntityDesc {
+            id: authored.id,
+            name: authored.name.clone(),
+            prefab: Some(relative.clone()),
+            transform: authored.transform,
+            ..Default::default()
+        };
+        self.perform(
+            Edit::Batch(vec![
+                Edit::File {
+                    path: PathBuf::from(&relative),
+                    before: None,
+                    after: Some(crate::prefab::to_ron(&variant)?),
+                },
+                Edit::Entity {
+                    path: doc_path,
+                    before: authored,
+                    after: instance,
+                },
+            ]),
+            "Save as Variant",
+            None,
+        )
+    }
+
+    /// The prefabs in the asset directory of an instance's family: every prefab whose chain
+    /// of bases ends at the same prefab as the chain of the one the instance names, that one
+    /// included. Sorted by path; what **Switch Variant** offers.
+    pub fn prefab_variants(&self, entity: Entity) -> Vec<String> {
+        let root = self.asset_root().to_path_buf();
+        let Some(named) = self.instance(entity).and_then(|d| d.prefab.clone()) else {
+            return Vec::new();
+        };
+        let Some(family) = chain_of(&root, &named).last().cloned() else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !name.ends_with(".ron") {
+                    continue;
+                }
+                let Some(relative) = ackee_project::relative_to(&path, &root) else {
+                    continue;
+                };
+                if relative == family
+                    || (base_of(&root, &relative).is_some()
+                        && chain_of(&root, &relative).last() == Some(&family))
+                {
+                    found.push(relative);
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Makes an instance one of another prefab of its family (see
+    /// [`Self::prefab_variants`]), keeping its place and its own overrides.
+    pub fn switch_variant(&mut self, entity: Entity, variant: &str) -> Result<(), String> {
+        if !self.prefab_variants(entity).iter().any(|v| v == variant) {
+            return Err(format!(
+                "`{variant}` is not in the family of the instance's prefab"
+            ));
+        }
+        let path = self.authored_path(entity)?;
+        let before = history::entity_at(self.document(), &path)
+            .ok_or("no such entity")?
+            .clone();
+        let after = EntityDesc {
+            prefab: Some(variant.to_owned()),
+            ..before.clone()
+        };
+        self.perform(
+            Edit::Entity {
+                path,
+                before,
+                after,
+            },
+            "Switch Variant",
+            None,
+        )
+    }
+
+    /// Writes every override an instance makes into the prefab (or variant) it names, so
+    /// what was edited in the scene view becomes the prefab's. One undo step.
+    pub fn apply_all_overrides(&mut self, entity: Entity) -> Result<usize, String> {
+        let items = self.prefab_overrides(entity)?;
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let steps_before = self.history.undo_steps().count();
+        for item in &items {
+            if let Err(error) = self.apply_override(entity, item) {
+                let made = self.history.undo_steps().count() - steps_before;
+                for _ in 0..made {
+                    let _ = self.undo();
+                }
+                return Err(error);
+            }
+        }
+        let made = self.history.undo_steps().count() - steps_before;
+        self.history.combine_last(made, "Apply All to Prefab");
+        self.history.seal();
+        Ok(items.len())
+    }
+}

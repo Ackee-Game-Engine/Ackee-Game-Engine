@@ -56,6 +56,8 @@ enum RunningTask {
     },
     /// Gameplay code finishes it.
     External { name: String, result: Option<bool> },
+    /// An activation of one of the agent's abilities (Phase 87b).
+    Ability { id: u64 },
 }
 
 /// One tick the running branch changed on.
@@ -171,8 +173,8 @@ pub fn compile_behaviour(
 }
 
 /// A graph host for a world without a script host: the tree's functions can do arithmetic
-/// and nothing else.
-struct Bare;
+/// and nothing else. A state graph's are run the same way (Phase 87a).
+pub(crate) struct Bare;
 
 impl Host for Bare {
     fn call_native(&mut self, name: &str, _: &[Value]) -> Result<Option<Value>, String> {
@@ -323,6 +325,26 @@ impl TreeHost for AgentHost<'_> {
         crate::blackboard::blackboard_is_set(self.world, self.entity, key)
     }
 
+    fn tags_match(
+        &mut self,
+        of: &ackee_graph::behaviour::TagSubject,
+        query: &ackee_gameplay::tags::TagQuery,
+    ) -> bool {
+        use ackee_graph::behaviour::TagSubject;
+        use ackee_scene::ai::BlackboardValue;
+        let subject = match of {
+            TagSubject::Agent => self.entity,
+            TagSubject::Key(key) => {
+                match crate::blackboard::blackboard_get(self.world, self.entity, key) {
+                    Some(BlackboardValue::Entity(bits)) if bits != 0 => Entity::from_bits(bits),
+                    _ => return false,
+                }
+            }
+        };
+        self.world.is_alive(subject)
+            && query.matches(&ackee_scene::gameplay::tags_of(self.world, subject))
+    }
+
     fn start(&mut self, node: NodeId, task: &Task) -> Status {
         match task {
             Task::Function(function) => match self.call(function, &[]) {
@@ -368,6 +390,19 @@ impl TreeHost for AgentHost<'_> {
                 );
                 Status::Running
             }
+            Task::Ability(path) => {
+                match crate::abilities::activate_ability(self.world, self.entity, path, false) {
+                    Ok(id) => {
+                        self.tasks.insert(node, RunningTask::Ability { id });
+                        // An ability whose tasks all finish at once has ended already.
+                        self.poll(node, task)
+                    }
+                    Err(error) => {
+                        self.report(node, format!("`{path}` did not activate: {error}"));
+                        Status::Failed
+                    }
+                }
+            }
             // The runner counts waits itself.
             Task::Wait(_) => Status::Running,
         }
@@ -405,11 +440,33 @@ impl TreeHost for AgentHost<'_> {
                 Status::finished(ok)
             }
             Some(RunningTask::External { result: None, .. }) => Status::Running,
+            Some(RunningTask::Ability { id }) => {
+                let abilities = self
+                    .world
+                    .get::<crate::abilities::GameplayAbilities>(self.entity);
+                let running = abilities.is_some_and(|a| a.0.active().iter().any(|x| x.id == id));
+                if running {
+                    return Status::Running;
+                }
+                let completed = abilities.and_then(|a| a.0.finished(id)).unwrap_or(false);
+                self.tasks.remove(&node);
+                Status::finished(completed)
+            }
             None => Status::Failed,
         }
     }
 
     fn abort(&mut self, node: NodeId, _: &Task) {
+        if let Some(RunningTask::Ability { id }) = self.tasks.get(&node).cloned() {
+            self.tasks.remove(&node);
+            if let Some(abilities) = self
+                .world
+                .get_mut::<crate::abilities::GameplayAbilities>(self.entity)
+            {
+                abilities.0.cancel_id(id);
+            }
+            return;
+        }
         if let Some(RunningTask::Latent {
             function,
             handle,
@@ -433,6 +490,12 @@ impl TreeHost for AgentHost<'_> {
 
     fn completed(&mut self, node: NodeId, function: &str, succeeded: bool) {
         if let Err(error) = self.call(function, &[Value::Bool(succeeded)]) {
+            self.report(node, error);
+        }
+    }
+
+    fn service(&mut self, node: NodeId, function: &str) {
+        if let Err(error) = self.call(function, &[]) {
             self.report(node, error);
         }
     }

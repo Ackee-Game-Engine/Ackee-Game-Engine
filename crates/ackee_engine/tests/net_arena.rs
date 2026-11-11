@@ -6,7 +6,8 @@
 //! server, and a client that leaves takes its player with it. A C++ server takes Rust clients.
 //! Phase 61: a client cut off rejoins its seat, a listen server's host quits and a client takes
 //! over (through the platform services' relay too), with what gameplay hears of it and the
-//! players' voice mutes kept.
+//! players' voice mutes kept. Phase 69c: a lobby's host over a store that checks tickets lets in
+//! only the players the store vouches for, and a game of them carries on when the host quits.
 
 mod support;
 
@@ -18,6 +19,7 @@ use std::time::Duration;
 use ackee_engine::Simulation;
 use ackee_engine::connection_api::EngineConnection;
 use ackee_engine::game::{GameAssets, GamePlugin};
+use ackee_engine::net::{Credential, Refusal};
 use ackee_engine::net::{
     LoopbackHub, LoopbackRelay, LoopbackRelayHub, NetConfig, NetId, NetRole, NetworkConditions,
     Owner, PeerId, Relay, RelayClient, RelayServer, Replicated, ReplicationRegistry, Transport,
@@ -40,6 +42,7 @@ use ackee_engine::script_host::ffi::{
     ACKEE_CONNECTION_LOST, ACKEE_CONNECTION_REJOINED,
 };
 use ackee_engine::voice_chat::VoiceChat;
+use ackee_platform_services::{AuthTickets, RecordingTickets, recording_ticket};
 use ackee_project::Project;
 
 const PLAYER: &str = "net_arena.Player";
@@ -967,6 +970,10 @@ struct LobbyStore {
     id: u64,
     relay: Mutex<Option<LoopbackRelay>>,
     lobby: Arc<Mutex<StandInLobby>>,
+    /// Phase 69c: the player this store's auth ticket says it is (its own id, or another's for
+    /// a forger), and that the store checks other players' tickets; `None` gives and checks
+    /// none, as before.
+    tickets: Option<u64>,
 }
 
 impl LobbyStore {
@@ -976,6 +983,7 @@ impl LobbyStore {
             id: relay.self_id(),
             relay: Mutex::new(Some(relay)),
             lobby: lobby.clone(),
+            tickets: None,
         }
     }
 }
@@ -1053,6 +1061,16 @@ impl PlatformServices for LobbyStore {
         let relay = self.relay.lock().unwrap().take()?;
         Some(Box::new(StandInRelay(relay)))
     }
+    /// A ticket in the claimed player's name, made from this store's own id: a forger's names
+    /// someone else and fails the check.
+    fn auth_ticket(&mut self) -> Option<(u64, Vec<u8>)> {
+        let claimed = self.tickets?;
+        Some((claimed, recording_ticket(self.id)))
+    }
+    fn ticket_checker(&self) -> Option<Box<dyn AuthTickets>> {
+        self.tickets
+            .map(|_| Box::new(RecordingTickets::default()) as Box<dyn AuthTickets>)
+    }
 }
 
 /// A game of the sample on a stand-in store, with the `[net]` settings `net` makes.
@@ -1063,8 +1081,36 @@ fn lobby_game(
     lobby: &Arc<Mutex<StandInLobby>>,
     net: impl FnOnce(&mut NetConfig),
 ) -> (Simulation, u64) {
+    ticketed_lobby_game(module, save, hub, lobby, net, Tickets::None)
+}
+
+/// Whose auth tickets a stand-in store gives (Phase 69c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tickets {
+    /// None, and it checks none.
+    None,
+    /// Its own player's.
+    Own,
+    /// Another player's: a forger.
+    Forged,
+}
+
+/// As [`lobby_game`], on a store that gives and checks auth tickets as `tickets` says.
+fn ticketed_lobby_game(
+    module: &Path,
+    save: &str,
+    hub: &LoopbackRelayHub,
+    lobby: &Arc<Mutex<StandInLobby>>,
+    net: impl FnOnce(&mut NetConfig),
+    tickets: Tickets,
+) -> (Simulation, u64) {
     let mut game = game(module, save);
-    let store = LobbyStore::new(hub, lobby);
+    let mut store = LobbyStore::new(hub, lobby);
+    store.tickets = match tickets {
+        Tickets::None => None,
+        Tickets::Own => Some(store.id),
+        Tickets::Forged => Some(store.id + 1_000),
+    };
     let id = store.id;
     platform_services::install(game.world_mut(), Box::new(store), None);
     net(game.world_mut().resource_mut::<NetConfig>().unwrap());
@@ -1143,6 +1189,89 @@ fn relay_sessions_follow_the_net_settings() {
 /// (the loopback stand-in), its clients joined with `host_migration` on. The host quits: A,
 /// the lowest id, hosts on its own relay id, B finds it there through the old host's plan
 /// and takes its seat back, and the lobby, now A's, is told where the host is.
+/// Phase 69c: a lobby's host on a store that checks tickets takes only connect tokens, which it
+/// signs for the tickets the store vouches for: an honest player joins with one (its ticket
+/// swapped for the host's token), a player whose ticket names someone else is refused, and so is
+/// one whose store gives no ticket at all. The game the honest player joined plays.
+#[test]
+fn a_lobby_host_lets_in_only_the_players_the_store_vouches_for() {
+    let module = support::rust_module("net_arena_rust");
+    let hub = LoopbackRelayHub::with_seed(41);
+    let lobby: Arc<Mutex<StandInLobby>> = Default::default();
+    let game = |who: &str, tickets: Tickets| {
+        ticketed_lobby_game(
+            &module,
+            &format!("vouched_{who}"),
+            &hub,
+            &lobby,
+            |_| {},
+            tickets,
+        )
+    };
+    let (mut host, host_id) = game("host", Tickets::Own);
+    let (mut honest, _) = game("honest", Tickets::Own);
+    let (mut forger, _) = game("forger", Tickets::Forged);
+    let (mut bare, _) = game("bare", Tickets::None);
+    lobby.lock().unwrap().owner = host_id;
+    platform_services::host_over_relay(host.world_mut()).unwrap();
+    assert!(
+        host.world()
+            .resource::<ServerSession>()
+            .unwrap()
+            .session
+            .admission()
+            .is_secure(),
+        "a store that checks tickets makes a host that takes tokens"
+    );
+    for game in [&mut honest, &mut forger, &mut bare] {
+        platform_services::join_over_relay(game.world_mut()).unwrap();
+    }
+    step(&mut [&mut host, &mut honest, &mut forger, &mut bare], 120);
+    let client = |game: &Simulation| {
+        let session = game.world().resource::<ClientSession>().unwrap();
+        (
+            session.session.state().clone(),
+            session.session.credential().clone(),
+        )
+    };
+    let (state, credential) = client(&honest);
+    assert!(
+        matches!(state, ackee_engine::net::ClientState::Joined { .. }),
+        "{state:?}"
+    );
+    assert!(
+        matches!(credential, Credential::Token(_)),
+        "the ticket became the host's token"
+    );
+    let refused = |game: &Simulation| match client(game).0 {
+        ackee_engine::net::ClientState::Ended(ackee_engine::net::LeaveReason::Refused(r)) => {
+            Some(r)
+        }
+        _ => None,
+    };
+    assert_eq!(refused(&forger), Some(Refusal::Ticket));
+    assert_eq!(refused(&bare), Some(Refusal::Unauthenticated));
+    // Two players on the host: its own, and the honest client's.
+    let me = honest
+        .world()
+        .resource::<ClientSession>()
+        .unwrap()
+        .session
+        .client_id()
+        .unwrap();
+    let owners: Vec<Owner> = players(host.world()).into_iter().map(|(_, o)| o).collect();
+    assert_eq!(owners.len(), 2, "{owners:?}");
+    assert!(owners.contains(&Owner::Server) && owners.contains(&Owner::Client(me)));
+    let on_host = player_of(host.world(), me.0);
+    let from = position(host.world(), on_host);
+    key(&mut honest, KeyCode::KeyA, true);
+    step(&mut [&mut host, &mut honest], 60);
+    assert!(
+        (position(host.world(), on_host) - from).length() > 1.0,
+        "it plays"
+    );
+}
+
 #[test]
 fn a_lobby_game_carries_on_over_the_relay_when_its_host_quits() {
     the_host_quits_a_lobby_game("lobby", 41, NewOwner::Successor);
@@ -1165,14 +1294,33 @@ enum NewOwner {
 }
 
 fn the_host_quits_a_lobby_game(name: &str, seed: u64, new_owner: NewOwner) {
+    the_host_quits_a_ticketed_lobby_game(name, seed, new_owner, Tickets::None);
+}
+
+/// Phase 69c: the same game with every player's ticket checked and every join on a token. The
+/// successor takes tokens too, and B takes its seat back with its rejoin token.
+#[test]
+fn a_secure_lobby_game_carries_on_when_its_host_quits() {
+    the_host_quits_a_ticketed_lobby_game("secure_lobby", 43, NewOwner::Successor, Tickets::Own);
+}
+
+fn the_host_quits_a_ticketed_lobby_game(
+    name: &str,
+    seed: u64,
+    new_owner: NewOwner,
+    tickets: Tickets,
+) {
     let module = support::rust_module("net_arena_rust");
     let hub = LoopbackRelayHub::with_seed(seed);
     let lobby: Arc<Mutex<StandInLobby>> = Default::default();
     let migrating = |net: &mut NetConfig| net.host_migration = true;
     let save = |who: &str| format!("{name}_{who}");
-    let (mut host, host_id) = lobby_game(&module, &save("host"), &hub, &lobby, migrating);
-    let (mut a, a_relay) = lobby_game(&module, &save("a"), &hub, &lobby, migrating);
-    let (mut b, b_relay) = lobby_game(&module, &save("b"), &hub, &lobby, migrating);
+    let (mut host, host_id) =
+        ticketed_lobby_game(&module, &save("host"), &hub, &lobby, migrating, tickets);
+    let (mut a, a_relay) =
+        ticketed_lobby_game(&module, &save("a"), &hub, &lobby, migrating, tickets);
+    let (mut b, b_relay) =
+        ticketed_lobby_game(&module, &save("b"), &hub, &lobby, migrating, tickets);
     lobby.lock().unwrap().owner = host_id;
     platform_services::host_over_relay(host.world_mut()).unwrap();
     platform_services::join_over_relay(a.world_mut()).unwrap();
@@ -1215,6 +1363,11 @@ fn the_host_quits_a_lobby_game(name: &str, seed: u64, new_owner: NewOwner) {
     );
     let session = a.world().resource::<ServerSession>().unwrap();
     assert!(session.session.away_clients().is_empty(), "B took its seat");
+    assert_eq!(
+        session.session.admission().is_secure(),
+        tickets != Tickets::None,
+        "the successor takes tokens as the host did"
+    );
     let session = b.world().resource::<ClientSession>().unwrap();
     assert_eq!(session.reconnect.as_ref().unwrap().rejoins, 1);
     assert_eq!(session.migration.as_ref().unwrap().successor, Some(a_id));

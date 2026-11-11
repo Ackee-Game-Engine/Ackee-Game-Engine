@@ -6,6 +6,7 @@
 mod actions;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
+pub mod clipboard;
 pub mod contexts;
 pub mod display;
 mod gamepad;
@@ -22,18 +23,21 @@ pub use actions::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
+pub use clipboard::Clipboard;
 pub use contexts::{
     AxisModifier, ContextAction, ContextAxis, ContextDesc, ContextVector, InputOverrides, Trigger,
     first_pressed_binding, override_file_name, override_key,
 };
-pub use display::{DisplayInfo, DisplayMode, MonitorInfo, PendingWindowMode, WindowMode};
+pub use display::{
+    DisplayInfo, DisplayMode, LowLatency, MonitorInfo, PendingWindowMode, WindowMode,
+};
 pub use gamepad::{
     AxisDirection, HapticPulse, InputDevice, MAX_PADS, PadAxis, PadButton, PadCapabilities,
     PadFamily, PadMotion, PadSettings, PadState, PadStick, PlatformActions, Rumble, TriggerEffect,
     radial_deadzone, trigger_deadzone,
 };
 pub use players::{LocalPlayer, LocalPlayers, MAX_LOCAL_PLAYERS, PlayerDevice, PlayerEvent};
-pub use text_input::{KeyboardLayout, TextCapture};
+pub use text_input::{Composition, KeyboardLayout, TextCapture};
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
 pub use winit::keyboard::KeyCode;
@@ -71,6 +75,11 @@ pub struct WindowConfig {
     /// it takes effect in the window alone, and headless runs, captures and the editor draw
     /// on the thread that simulates.
     pub pipelined_rendering: bool,
+    /// The GPU driver's low latency mode (`[window] low_latency`): NVIDIA Reflex where the
+    /// machine has it. Off by default; where the window starts, which a game changes with
+    /// `low_latency` by name. It takes effect in the window alone, and not in a run on a fixed
+    /// time step (a replay).
+    pub low_latency: LowLatency,
     /// How the window covers the screen (`[window] mode`): windowed by default. In the
     /// windowed modes `width` and `height` are its size; borderless fullscreen takes its
     /// monitor's, and exclusive fullscreen starts at the desktop's display mode.
@@ -78,6 +87,10 @@ pub struct WindowConfig {
     /// The monitor it opens on, as a place in the platform's list (`[window] monitor`); `None`
     /// is wherever the platform puts a new window. A monitor that is not there is `None`.
     pub monitor: Option<u32>,
+    /// `[render] pipeline` (ADR 0069): `forward` or `deferred`, the project's choice, which a
+    /// camera and the `render_pipeline` graphics setting go over. `None` is forward. Every
+    /// renderer an app makes takes it, headless and windowed alike.
+    pub render_pipeline: Option<String>,
 }
 
 /// The window's dynamic resolution: the GPU time a frame may take and the render scales
@@ -115,8 +128,10 @@ impl Default for WindowConfig {
             frame_generation: false,
             dynamic_resolution: None,
             pipelined_rendering: true,
+            low_latency: LowLatency::Off,
             mode: WindowMode::Windowed,
             monitor: None,
+            render_pipeline: None,
         }
     }
 }
@@ -147,6 +162,9 @@ pub struct Input {
     pads: gamepad::Pads,
     /// Text typed this frame, from key presses and the IME, without control characters.
     text: String,
+    /// What the IME is composing and has not committed (Phase 70d): held from frame to frame
+    /// until the IME changes it, commits it or is turned off.
+    composition: Option<Composition>,
 }
 
 impl Input {
@@ -255,6 +273,17 @@ impl Input {
         &self.text
     }
 
+    /// What the IME is composing and has not committed, with its caret (Phase 70d): what a
+    /// text field draws in place. `None` while nothing is being composed.
+    pub fn composition(&self) -> Option<&Composition> {
+        self.composition.as_ref()
+    }
+
+    /// Sets what the IME is composing (the window, a replay or a test); empty text is none.
+    pub fn set_composition(&mut self, composition: Option<Composition>) {
+        self.composition = composition.filter(|c| !c.text.is_empty());
+    }
+
     /// Adds typed text (the window, a replay or a test), leaving out control characters.
     pub fn add_text(&mut self, text: &str) {
         let before = self.text.len();
@@ -315,9 +344,19 @@ impl Input {
                     self.add_text(text);
                 }
             }
-            // What an IME composed, once the player commits it. Composition itself waits for a
-            // game that draws it.
-            WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.add_text(text),
+            // What an IME composed, once the player commits it; while it composes, what it has
+            // so far and its caret, for a text field to draw in place (Phase 70d).
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                self.set_composition(None);
+                self.add_text(text);
+            }
+            WindowEvent::Ime(winit::event::Ime::Preedit(text, cursor)) => {
+                self.set_composition(Some(Composition {
+                    text: text.clone(),
+                    cursor: *cursor,
+                }));
+            }
+            WindowEvent::Ime(winit::event::Ime::Disabled) => self.set_composition(None),
             WindowEvent::MouseInput { state, button, .. } => {
                 self.set_mouse_button(*button, *state == ElementState::Pressed);
             }
@@ -376,6 +415,16 @@ impl Input {
         self.scroll_delta = Vec2::ZERO;
         self.text.clear();
         self.end_pad_frame();
+    }
+
+    /// Takes the keyboard from everything that reads input after the caller this frame: the
+    /// keys held, pressed and released, and the text typed (the engine's console while it is
+    /// open, Phase 85c). A key still held reads as up until it is pressed again.
+    pub fn take_keyboard(&mut self) {
+        self.keys_down.clear();
+        self.keys_pressed.clear();
+        self.keys_released.clear();
+        self.text.clear();
     }
 }
 

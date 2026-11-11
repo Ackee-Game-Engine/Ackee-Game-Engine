@@ -1,7 +1,7 @@
 //! The `ackee` command-line tool.
 //!
 //! ```text
-//! ackee new <name> [--lang cpp|rust] [--dir <parent>]
+//! ackee new <name> [--lang cpp|rust|graph] [--template <name>] [--dir <parent>]
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--simulate]
 //!           [--screenshot out.png [--headless-size WxH]
@@ -13,14 +13,22 @@
 //! ackee facecap <capture.csv> [--rate N] [--out file.facecap.ron]
 //! ackee lipsync <audio.wav> [--rhubarb path] [--cues file.tsv] [--blend 0.06]
 //!               [--out file.facecap.ron]
-//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
+//! ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu] [--reflections [--verify]]
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
+//!               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+//! ackee package [project-dir] --server --target linux [--server-exe path]
+//!               [--server-module lib.so] [--out dir] [--build-id ID]
+//! ackee token new-key <file>
+//! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
 //! ackee parity [name...] [--samples dir] [--out dir]
-//! ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
+//! ackee perf [project-dir] (--replay r.ron | --sequence s.ron) [--baseline b.json]
+//! ackee trace info|export|compare <file.ackt>...
+//! ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
 //! ```
 
+mod assets;
 mod builder;
 mod face;
 mod icon;
@@ -30,7 +38,12 @@ mod nav;
 mod package;
 mod parity;
 mod paths;
+mod pcg;
+mod perf;
+mod server_package;
+mod shaders;
 mod static_player;
+mod steampipe;
 mod strings;
 mod templates;
 mod terrain;
@@ -41,14 +54,18 @@ use std::process::ExitCode;
 
 use ackee_engine::import_report::ImportReport;
 use ackee_engine::scene::character::{CHARACTER_SUFFIX, CharacterAsset};
+use ackee_project::starter::Template;
 use ackee_project::{Language, Project};
 
 const USAGE: &str = "\
 ackee — Ackee Engine command-line tool
 
 USAGE:
-    ackee new <name> [--lang cpp|rust] [--dir <parent-dir>]
-        Create a gameplay module project (default language: cpp).
+    ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
+              [--template fps|third_person|top_down|survival]
+        Create a gameplay module project (default language: cpp). --template starts from
+        one of the starter games, with the starter pack in its assets; `ackee new
+        --templates` lists them.
     ackee build [project-dir]
         Build the project's module. Rust projects must use edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate]
@@ -57,6 +74,9 @@ USAGE:
               [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
               [--replay input.ron] [--record input.ron] [--report report.json]
               [--profile trace.json] [--listen addr:port | --connect host:port]
+              [--anim-trace run.animtrace]                   (the animation debugger's record)
+              [--record-take take.sequence.ron [--take-targets A,B/C]]
+                                                             (gameplay recorded into a sequence)
         Build, then run the project's scene (or demo cube) in the player. While it
         runs, `ackee build` in another terminal hot-reloads the change. --simulate runs
         it without a window or a GPU, which is what an automated run wants. --listen hosts
@@ -74,7 +94,8 @@ USAGE:
         Blender's Ackee add-on (written to <project>/.ackee/livelink.json) for this
         session, as the Live link preference does for every session.
     ackee render [project-dir] --out <dir> [--replay input.ron | --sequence s.sequence.ron]
-                 [--frames N] [--size WxH] [--samples N]
+                 [--frames N] [--size WxH] [--samples N] [--fps N] [--shot NAME]
+                 [--exr half|float] [--passes depth,normals,motion,id] [--burn-in]
         Render a replay or a sequence offline, one PNG a frame, as fast or as slowly as it
         takes (a sequence's frames default to its length at 60 a second): no
         window, no frame budget, and none of the temporal filtering a game leans on.
@@ -82,12 +103,20 @@ USAGE:
         both the anti-aliasing and the motion blur -- a shutter open for the whole frame
         is several steps of it averaged together. One sample is the frame the player
         would have shown. Default: 1920x1080, 60 frames, 1 sample, into --out.
+        A movie render (Phase 81c): --exr writes an OpenEXR a frame beside each PNG
+        (the scene's linear light, the finished frame, and the --passes: depth in
+        metres, world normals, motion in pixels and object ids, named in
+        object_ids.json); --burn-in draws the title, shot, lens, frame and timecode
+        into the PNGs; --fps sets the frame rate; --shot renders one shot of the
+        sequence. The same sequence renders to the same bytes every time.
         Nothing here reads a clock, so two runs write the same files.
     ackee import <model.glb | character.character.ron> [--json]
     ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--scale S]
                  [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
-    ackee import --reimport <model>
-    ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
+                 [--preset P] [--asset-root <dir>]
+    ackee import --reimport <model> [--asset-root <dir>]
+    ackee import --batch <dir> --into <dir> [--preset P] [--asset-root <dir>] [--overwrite]
+                 [--json]
         With --into, bring a model in from another tool: read the source, write the plain
         glTF the engine loads into <dir> (a glTF with nothing to decode and settings that
         change nothing is copied with its buffers and images), and record the source and
@@ -95,7 +124,10 @@ USAGE:
         records. Both print the model's report. --preset starts from a named import preset
         (maya_fbx, max_fbx, blender_fbx, blender_gltf, houdini, zbrush, substance_gltf,
         substance_unreal, marmoset, cmu_bvh, or the project's own in import_presets/), and the
-        other flags apply on top. --batch imports every model under <dir> into --into,
+        other flags apply on top. A project's presets are looked for beside its ackee.toml
+        and in the asset root, which is also what the settings' paths (levels of detail,
+        collision meshes) are relative to: the startup scene's folder inside a project, and
+        --into outside one, unless --asset-root names the folder the game's assets start from. --batch imports every model under <dir> into --into,
         keeping its folders, for a build machine: a file that fails does not stop the
         rest, and the command exits non-zero if any did.
         Without --into:
@@ -121,7 +153,7 @@ USAGE:
         then on PATH, and an error says where to get it. --cues converts a TSV somebody
         else produced and needs no executable. --blend is the cross-fade into each shape
         in seconds. The duration comes from the WAV header, or the last cue without one.
-    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu | --reflections]
+    ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu] [--reflections [--verify]]
         Bake the light probe volumes of the startup scene (or --scene, relative to the
         project): trace the scene's light at every probe and write each volume's file.
         --cpu (the default) traces on the CPU, the same bytes on every machine; --gpu
@@ -130,27 +162,69 @@ USAGE:
         CPU's. Prints the time taken and the probes baked a second.
         --reflections captures the scene's reflection probes that name a `captured` file
         instead: the scene drawn from each probe's centre into a cube on the GPU, which
-        the Downlevel tier lights a camera inside the probe's box from.
-    ackee nav bake [project-dir] [--scene level.ron]
+        the Downlevel tier lights a camera inside the probe's box from. Each cube is
+        prefiltered on the CPU (the default, whose bytes are written), or with --gpu on the
+        GPU's tool jobs within a stated tolerance; --verify does both and holds them.
+    ackee nav bake [project-dir] [--scene level.ron] [--gpu|--cpu] [--verify]
         Bake the navigation of the startup scene (or --scene, relative to the project) for
         every agent type its environment.navigation names, and write <scene>.nav beside it:
-        the file the player loads while the scene still matches it.
+        the file the player loads while the scene still matches it. --gpu rasterizes and
+        filters the tiles on the GPU, the same bytes as the CPU (the default); --verify
+        bakes on both and fails on any byte of difference. Prints the bake's time.
     ackee nav info [project-dir] [--scene level.ron]
         What <scene>.nav holds (agent types, polygons, tiles, links) and whether it is still
         current for the scene as it is now.
     ackee terrain generate|build|import|export|scatter ...
         Procedural terrain (see `ackee terrain` for each action).
+    ackee pcg nodes|check|run ...
+        Point graphs: procedural content beyond terrain (see `ackee pcg` for each action).
     ackee strings extract [project-dir]
         Gather the string keys the project's code, graphs and scenes ask for (text_get) and
         add the ones its default locale lacks to strings/<locale>.ron, each with its key
         as its text, for translators.
-    ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify]
+    ackee strings export --locale <tag> [--format po|xliff] [--out <file>] [project-dir]
+        Write a locale's strings for translators as gettext PO (the default) or XLIFF 2.0:
+        every key of the default locale, its text as the source and the locale's where it
+        has one. Default output: <project>/translations/<locale>.po (or .xlf)
+    ackee strings import --file <file.po|file.xlf> [project-dir]
+        Read a translator's PO or XLIFF file into strings/<locale>.ron, the locale its
+        header names: each translation in it replaces the table's.
+    ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify] [--full]
+               [--small-textures]
         Cook the game's assets (everything in the startup scene's directory) into a
         content pack. Default output: <project>/dist/<name>.ackpak
+        --small-textures is [cook] small_textures for this cook: BC4 and BC1 wherever
+        they hold the texture.
+        The cook is incremental: what each asset cooked to is kept in a derived-data cache
+        (target/ackee-cook-cache/ddc, and [cook] shared_cache behind it) under a key of
+        everything it read, so only what changed is cooked again; --full cooks everything.
+        References that cannot be followed fail it with the file and line, and the
+        [assets] rules warn.
+    ackee assets find|references|dependents|size|unused|validate|move|fix-redirects|
+                 assign-ids [project-dir] ...
+        The asset database: search the registry, what an asset uses and what uses it, the
+        size map, unused assets, the validation rules, moving assets with redirects, fixing
+        redirects and writing ids down (see `ackee assets`).
         --gpu and --cpu choose where texture work runs over ackee.toml's [tools] device;
         --verify runs the GPU and the CPU both, fails where they differ past a task's
         tolerance, and packs the CPU's result.
     ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
+                  [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+        --steam writes SteamPipe's app and depot build scripts beside the package (needs
+        [platform] steam_app_id; [steam] depot_id and branch); every package's game.toml is
+        stamped with a build id crash reports carry. --upload-symbols sends the build's PDBs to
+        [crash] symbols_url (symbols_org, symbols_project) with SENTRY_AUTH_TOKEN.
+    ackee package [project-dir] --server --target linux [--server-exe path]
+                  [--server-module lib.so] [--out dir] [--build-id ID]
+        The dedicated server alone for Linux (Phase 88b): the server, the module, the pack,
+        server.toml with a status endpoint, a Dockerfile, a systemd unit and an Agones fleet.
+        The server and a Rust or C++ module come built for x86_64-unknown-linux-gnu (on Linux
+        or in WSL); a graph game packages from anywhere. Default output:
+        <project>/dist/<name>_server_linux/
+    ackee token new-key <file>
+    ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
+        Connect tokens (Phase 69c): a backend's key a server takes with --token-key, and a token
+        signed with it for a player to join with --token.
                   [--gpu | --cpu] [--verify]
         Build the module in release mode, cook the assets and assemble a runnable game:
         the player (renamed after the project), the module, the pack and game.toml.
@@ -167,17 +241,39 @@ USAGE:
         in C++): each loads its scene headless in a process of its own, plays it (with its
         input recording, if it names one) and reports. One line a test; a failure names
         its frame and message, with the test's log.
+    ackee perf [project-dir] (--replay input.ron | --sequence s.sequence.ron) [--frames N]
+               [--warmup N] [--size WxH] [--out report.json] [--cvar name=value]...
+               [--baseline base.json [--threshold PERCENT] [--floor-ms MS]] [--json]
+    ackee perf --compare base.json run.json [--threshold PERCENT] [--floor-ms MS] [--json]
+        Play a replay or a fly-through headless (1920x1080, 600 frames after 60 warm-up
+        unless told) and write frame-time percentiles as ms and fps (mean, median, 95th,
+        99th, worst) with every CPU scope's and GPU pass's time a frame, as JSON. With a
+        baseline, anything slower by more than the threshold (10% and 0.1 ms unless told)
+        is a regression, listed, and the exit status is 3.
+    ackee trace info <file.ackt> [--top N]
+    ackee trace export <file.ackt> [--out file.json]
+    ackee trace compare <a.ackt> <b.ackt> [--top N]
+        Read a trace (`--trace`, the console's trace.save, a hitch capture): describe it,
+        write it as Chrome trace JSON for chrome://tracing or Perfetto, or list how every
+        scope and GPU pass changed from one to the other.
+    ackee shaders check [shader...] [--dir <shader-dir>] [--features A,B,...]
+        Compile every engine shader (or the named ones) at every feature set the renderer
+        builds it with, or at the features given, and validate it with naga. A mistake is
+        reported at its file, line and column, in the module that holds it. --dir checks a
+        shader directory (default: ACKEE_SHADER_DIR or the checkout's, else the built-in
+        shaders). The exit status is non-zero when anything fails.
     ackee parity [sample...] [--samples samples] [--out target/parity]
         Run every sample in <samples>/parity.toml (or the named ones) in C++ and Rust
         with the same input and check that screenshots and reports are identical, for
         dynamic and (where the table says so) packaged builds.
-    ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
-              [--module built-module]...
+    ackee mcp [--stdio] [project-dir] [--scene level.ron]
+              [--allow read,edit,code,build,run,live,network] [--module built-module]...
         Serve the Model Context Protocol on stdin and stdout, so an assistant (Claude
         Code, Claude Desktop, Cursor) can work on the project: read and edit scenes and
         assets, write gameplay, build it, run replays and read logs. --allow replaces the
         permissions the server is given (the default is everything but `live`
-        and `network`).
+        and `network`). --stdio says so explicitly, as batch scripts and the Python
+        package (tools/python) start it.
     ackee mcp --attach [project-dir]
         The same, but against the editor already open on the project (`ackee edit --mcp`):
         this passes stdin and stdout to it, so the assistant drives the window someone is
@@ -212,11 +308,17 @@ fn run(args: &[String]) -> Result<(), String> {
         "bake" => cmd_bake(rest),
         "nav" => cmd_nav(rest),
         "terrain" => cmd_terrain(rest),
+        "pcg" => cmd_pcg(rest),
         "cook" => cmd_cook(rest),
+        "assets" => assets::cmd_assets(rest),
         "strings" => cmd_strings(rest),
         "package" => cmd_package(rest),
+        "token" => cmd_token(rest),
         "parity" => cmd_parity(rest),
+        "perf" => perf::cmd_perf(rest),
+        "trace" => perf::cmd_trace(rest),
         "test" => cmd_test(rest),
+        "shaders" => shaders::cmd_shaders(rest),
         "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
@@ -259,6 +361,20 @@ fn cmd_terrain(args: &[String]) -> Result<(), String> {
         ],
     )?;
     terrain::cmd_terrain(action, &parsed.positional, &parsed.options)
+}
+
+/// `ackee pcg <action> ...`.
+fn cmd_pcg(args: &[String]) -> Result<(), String> {
+    let Some((action, rest)) = args.split_first() else {
+        println!("{}", pcg::USAGE);
+        return Ok(());
+    };
+    let parsed = parse(
+        rest,
+        &["--gpu", "--cpu", "--verify"],
+        &["--area", "--seed", "--ground", "--out"],
+    )?;
+    pcg::cmd_pcg(action, &parsed.positional, &parsed.options)
 }
 
 /// Splits `args` into positional values and `--flag value` / `--switch` options.
@@ -311,7 +427,11 @@ impl Parsed {
 }
 
 fn cmd_new(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--lang", "--dir"])?;
+    let parsed = parse(args, &["--templates"], &["--lang", "--dir", "--template"])?;
+    if parsed.has("--templates") {
+        print_templates();
+        return Ok(());
+    }
     let [name] = parsed.positional.as_slice() else {
         return Err(format!("`ackee new` needs a project name\n\n{USAGE}"));
     };
@@ -329,6 +449,36 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         .value("--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    if let Some(template) = parsed.value("--template") {
+        let template = Template::parse(template).ok_or_else(|| {
+            format!(
+                "unknown template `{template}` (expected {})",
+                Template::ALL.map(|t| format!("`{}`", t.name())).join(", ")
+            )
+        })?;
+        let created = ackee_project::starter::create(
+            &parent,
+            name,
+            language,
+            template,
+            &paths::engine_root()?,
+        )?;
+        let dir = created.dir;
+        println!(
+            "created {} {} project `{name}` in {} ({} files)",
+            template.title().to_lowercase(),
+            language.display_name(),
+            dir.display(),
+            created.files.len()
+        );
+        write_launch_configurations(&Project::load(&dir)?);
+        println!("next:  ackee run {}", dir.display());
+        println!(
+            "       then follow \"Your first game\" in the book (docs/book/src/{})",
+            template.book_page()
+        );
+        return Ok(());
+    }
     let dir = templates::create(&parent, name, language, &paths::engine_root()?)?;
     println!(
         "created {} project `{name}` in {}",
@@ -338,6 +488,15 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     write_launch_configurations(&Project::load(&dir)?);
     println!("next:  ackee run {}", dir.display());
     Ok(())
+}
+
+/// `ackee new --templates`: the starter templates, each with what it is.
+fn print_templates() {
+    for template in Template::ALL {
+        println!("{:<14}{}", template.name(), template.title());
+        println!("{:<14}{}", "", template.description());
+    }
+    println!("\nEach comes in C++ (--lang cpp), Rust (--lang rust) and graphs (--lang graph).");
 }
 
 /// Writes the project's debugger launch configurations where it has none (Phase 47f). A
@@ -380,6 +539,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--server",
             "--release",
             "--simulate",
+            "--insecure",
         ],
         &[
             "--frames",
@@ -392,6 +552,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--profile",
             "--listen",
             "--connect",
+            "--token",
+            "--token-key",
+            "--audience",
+            "--anim-trace",
+            "--record-take",
+            "--take-targets",
         ],
     )?;
     if parsed.has("--server") && parsed.value("--connect").is_some() {
@@ -440,6 +606,13 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if !window.pipelined_rendering {
         command.arg("--no-pipelined-rendering");
     }
+    if !window.low_latency.is_off() {
+        command.args(["--low-latency", window.low_latency.name()]);
+    }
+    // `[render] pipeline` (ADR 0069), where the project asks for deferred.
+    if !project.manifest.render.pipeline.is_forward() {
+        command.args(["--render-pipeline", project.manifest.render.pipeline.name()]);
+    }
     let dynamic = window.dynamic_resolution;
     if dynamic.enabled {
         command.args([
@@ -478,10 +651,20 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     // Always: the player takes more than layers and [net] from it ([audio], [ui], [debug],
     // [engine]), and a project with none of the old reasons would run without them.
     command.arg("--project").arg(project.manifest_path());
-    for option in ["--listen", "--connect"] {
+    // Who may join and what a client brings (Phase 69c).
+    for option in [
+        "--listen",
+        "--connect",
+        "--token",
+        "--token-key",
+        "--audience",
+    ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
+    }
+    if parsed.has("--insecure") {
+        command.arg("--insecure");
     }
     if let Some(game) = &project.manifest.game {
         command.arg("--scene").arg(project.dir.join(&game.scene));
@@ -514,6 +697,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         "--record",
         "--report",
         "--profile",
+        "--anim-trace",
+        "--record-take",
+        "--take-targets",
     ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
@@ -580,10 +766,19 @@ fn run_server(
     if let Some(input) = &game.input {
         command.arg("--input").arg(project.dir.join(input));
     }
-    for option in ["--listen", "--frames", "--report"] {
+    for option in [
+        "--listen",
+        "--frames",
+        "--report",
+        "--token-key",
+        "--audience",
+    ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);
         }
+    }
+    if parsed.has("--insecure") {
+        command.arg("--insecure");
     }
     for option in [
         "--screenshot",
@@ -607,8 +802,17 @@ fn run_server(
 }
 
 fn cmd_mcp(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--attach"], &["--scene", "--allow", "--module"])?;
+    // `--stdio` says what the plain command already does (serve on stdin and stdout), so a
+    // batch script's command line reads as what it is (Phase 84a).
+    let parsed = parse(
+        args,
+        &["--attach", "--stdio"],
+        &["--scene", "--allow", "--module"],
+    )?;
     let dir = parsed.project_dir()?;
+    if parsed.has("--attach") && parsed.has("--stdio") {
+        return Err("--attach relays to a running editor; --stdio serves headless".into());
+    }
     if parsed.has("--attach") {
         for option in ["--scene", "--allow", "--module"] {
             if parsed.value(option).is_some() {
@@ -640,7 +844,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
 fn cmd_render(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
-        &["--release"],
+        &["--release", "--burn-in"],
         &[
             "--out",
             "--replay",
@@ -648,11 +852,35 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "--frames",
             "--size",
             "--samples",
+            "--exr",
+            "--passes",
+            "--fps",
+            "--shot",
         ],
     )?;
     if parsed.value("--replay").is_some() && parsed.value("--sequence").is_some() {
         return Err("ackee render takes a replay or a sequence, not both".to_owned());
     }
+    if parsed.value("--shot").is_some() && parsed.value("--sequence").is_none() {
+        return Err("--shot names a shot of a --sequence".to_owned());
+    }
+    // The movie render's options (Phase 81c), checked before anything is built.
+    if let Some(exr) = parsed.value("--exr")
+        && ackee_engine::movie::ExrPrecision::named(exr).is_none()
+    {
+        return Err(format!("--exr is half or float, not `{exr}`"));
+    }
+    if let Some(passes) = parsed.value("--passes") {
+        ackee_engine::movie::parse_passes(passes)?;
+    }
+    let fps: f32 = match parsed.value("--fps") {
+        Some(value) => value
+            .parse()
+            .ok()
+            .filter(|fps: &f32| fps.is_finite() && *fps > 0.0)
+            .ok_or_else(|| format!("--fps wants a rate, not `{value}`"))?,
+        None => 60.0,
+    };
     let out = parsed
         .value("--out")
         .ok_or("ackee render needs --out <dir> to write the frames into")?;
@@ -691,8 +919,11 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         "--headless-size",
         parsed.value("--size").unwrap_or("1920x1080"),
     ]);
-    // A sequence plays to its end unless --frames says otherwise: its length at 60 a second,
-    // and the frame that shows its last key.
+    // A sequence plays to its end unless --frames says otherwise: its length at the rate (60
+    // a second unless --fps says), and the frame that shows its last key. A shot is its own
+    // stretch: the frames before it are drawn and not kept.
+    let mut first_frame = 0u64;
+    let mut title = project.manifest.project.name.clone();
     let sequence_frames = match (parsed.value("--sequence"), &project.manifest.game) {
         (Some(path), Some(game)) => {
             let assets = project
@@ -702,7 +933,36 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_else(|| project.dir.clone());
             let desc = ackee_engine::scene::format::SequenceDesc::load(&assets.join(path))?;
-            Some(((desc.duration() * 60.0).ceil() as u32 + 1).to_string())
+            let desc = desc.flatten(&mut |p| {
+                ackee_engine::scene::format::SequenceDesc::load(&assets.join(p))
+            })?;
+            title = std::path::Path::new(path)
+                .file_name()
+                .map(|n| {
+                    n.to_string_lossy()
+                        .trim_end_matches(".sequence.ron")
+                        .to_owned()
+                })
+                .unwrap_or(title);
+            match parsed.value("--shot") {
+                Some(name) => {
+                    let shot = desc.shots.iter().find(|s| s.name == name).ok_or_else(|| {
+                        let names: Vec<&str> = desc.shots.iter().map(|s| s.name.as_str()).collect();
+                        format!("no shot `{name}`; the sequence has: {}", names.join(", "))
+                    })?;
+                    // Frame `i` shows the sequence at `(i + 1) / fps`: the shot is the frames
+                    // from the one reaching its start up to the one before its end.
+                    let at = |t: f32| (f64::from(t) * f64::from(fps) - 1e-3).ceil().max(0.0) as u64;
+                    first_frame = at(shot.start).saturating_sub(1);
+                    title = format!("{title} {name}");
+                    Some(
+                        (at(shot.end).saturating_sub(1))
+                            .max(first_frame + 1)
+                            .to_string(),
+                    )
+                }
+                None => Some(((desc.duration() * fps).ceil() as u32 + 1).to_string()),
+            }
         }
         (Some(_), None) => return Err("a sequence needs a project with a [game] scene".into()),
         _ => None,
@@ -722,6 +982,21 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     }
     if let Some(sequence) = parsed.value("--sequence") {
         command.args(["--sequence", sequence]);
+    }
+    if let Some(exr) = parsed.value("--exr") {
+        command.args(["--capture-exr", exr]);
+    }
+    if let Some(passes) = parsed.value("--passes") {
+        command.args(["--capture-passes", passes]);
+    }
+    if parsed.has("--burn-in") {
+        command.args(["--capture-burn-in", &title]);
+    }
+    if parsed.value("--fps").is_some() {
+        command.args(["--capture-fps", &fps.to_string()]);
+    }
+    if first_frame > 0 {
+        command.args(["--capture-from", &first_frame.to_string()]);
     }
     let status = command
         .status()
@@ -751,7 +1026,14 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
             "--reimport",
             "--batch",
         ],
-        &["--into", "--name", "--scale", "--up", "--preset"],
+        &[
+            "--into",
+            "--name",
+            "--scale",
+            "--up",
+            "--preset",
+            "--asset-root",
+        ],
     )?;
     let [file] = parsed.positional.as_slice() else {
         return Err(format!(
@@ -783,17 +1065,26 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
 }
 
 /// The settings `ackee import` imports with: the `--preset` named, or the defaults, with the
-/// flags given on top. Presets are looked up in the project that `into` belongs to, then among
-/// the engine's own.
+/// flags given on top. Presets are looked up in the project that `into` belongs to, in the
+/// asset root (`--asset-root`, or `into` itself), then among the engine's own.
+///
+/// The asset root is asked for rather than guessed because a sample's asset folder is shared
+/// by two projects and inside neither: the villa's models go into `samples/villa_assets/models`
+/// and its presets live in `samples/villa_assets/import_presets`, where both projects' scenes
+/// can see them.
 fn import_settings(parsed: &Parsed, into: &Path) -> Result<ackee_import::ImportSettings, String> {
     use ackee_import::{ImportSettings, TangentImport, UpAxis};
+    let asset_root = parsed
+        .value("--asset-root")
+        .map_or_else(|| into.to_owned(), PathBuf::from);
     let mut settings = match parsed.value("--preset") {
         None => ImportSettings::default(),
         Some(key) => {
             let project = project_root(&into.join("x"));
-            let found = ackee_import::presets::find(key, project.as_deref(), Some(into))
+            let found = ackee_import::presets::find(key, project.as_deref(), Some(&asset_root))
                 .ok_or_else(|| {
-                    let (all, _) = ackee_import::presets::list(project.as_deref(), Some(into));
+                    let (all, _) =
+                        ackee_import::presets::list(project.as_deref(), Some(&asset_root));
                     let keys: Vec<String> = all.into_iter().map(|p| p.key).collect();
                     format!("no import preset `{key}`; there are: {}", keys.join(", "))
                 })?;
@@ -855,6 +1146,7 @@ fn cmd_import_batch(parsed: &Parsed, dir: &Path) -> Result<(), String> {
         let relative = source.strip_prefix(dir).unwrap_or(source);
         let target = into.join(relative.parent().unwrap_or(Path::new("")));
         let mut request = ackee_import::ImportRequest::new(source, target);
+        request.asset_root = parsed.value("--asset-root").map(PathBuf::from);
         request.settings = settings.clone();
         request.overwrite = parsed.has("--overwrite");
         let result = match ackee_import::import(&request) {
@@ -896,11 +1188,13 @@ fn cmd_import_batch(parsed: &Parsed, dir: &Path) -> Result<(), String> {
 /// `ackee import --into` and `--reimport`: bring a model in from another tool.
 fn cmd_import_into(parsed: &Parsed, file: &Path) -> Result<(), String> {
     use ackee_import::ImportRequest;
+    let asset_root = parsed.value("--asset-root").map(PathBuf::from);
     let imported = if parsed.has("--reimport") {
-        ackee_import::reimport(file).map_err(|e| e.to_string())?
+        ackee_import::reimport_with_root(file, asset_root).map_err(|e| e.to_string())?
     } else {
         let into = PathBuf::from(parsed.value("--into").expect("checked by the caller"));
         let mut request = ImportRequest::new(file, &into);
+        request.asset_root = asset_root;
         request.settings = import_settings(parsed, &into)?;
         request.name = parsed.value("--name").map(str::to_owned);
         request.overwrite = parsed.has("--overwrite");
@@ -973,16 +1267,23 @@ fn asset_root_for(file: &Path, root: Option<&Path>) -> PathBuf {
 }
 
 fn cmd_bake(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--cpu", "--gpu", "--reflections"], &["--scene"])?;
-    let flags = ["--cpu", "--gpu", "--reflections"]
-        .iter()
-        .filter(|flag| parsed.has(flag))
-        .count();
-    if flags > 1 {
-        return Err("`ackee bake` takes one of --cpu, --gpu and --reflections".to_owned());
+    let parsed = parse(
+        args,
+        &["--cpu", "--gpu", "--reflections", "--verify"],
+        &["--scene"],
+    )?;
+    if parsed.has("--cpu") && parsed.has("--gpu") {
+        return Err("`ackee bake` takes one of --cpu and --gpu".to_owned());
     }
     if parsed.has("--reflections") {
         return bake_reflections(&parsed);
+    }
+    if parsed.has("--verify") {
+        return Err(
+            "--verify is for --reflections: a light bake on the GPU is held to the \
+                    CPU by `cargo test -p ackee_bake`"
+                .to_owned(),
+        );
     }
     let device = match parsed.has("--gpu") {
         true => ackee_bake::BakeDevice::Gpu,
@@ -1063,8 +1364,19 @@ fn bake_reflections(parsed: &Parsed) -> Result<(), String> {
             })?
         }
     };
+    // The cubes are drawn by the renderer either way; --gpu prefilters them on the GPU's tool
+    // jobs (Phase 57f) and --verify holds that to the CPU's.
+    let device = match (parsed.has("--gpu"), parsed.has("--cpu")) {
+        (true, _) => ackee_gpu_jobs::ToolDevice::Gpu,
+        (_, true) => ackee_gpu_jobs::ToolDevice::Cpu,
+        _ => ackee_gpu_jobs::ToolDevice::Auto,
+    };
     let started = std::time::Instant::now();
-    let captured = ackee_engine::reflection_capture::capture_scene_file(&scene)?;
+    let captured = ackee_engine::reflection_capture::capture_scene_file_on(
+        &scene,
+        device,
+        parsed.has("--verify"),
+    )?;
     if captured.is_empty() {
         return Err(format!(
             "`{}` has no reflection probes that name a `captured` file",
@@ -1094,7 +1406,15 @@ fn cmd_nav(args: &[String]) -> Result<(), String> {
 {USAGE}"
         ));
     };
-    let parsed = parse(rest, &[], &["--scene"])?;
+    let parsed = parse(rest, &["--gpu", "--cpu", "--verify"], &["--scene"])?;
+    if parsed.has("--gpu") && parsed.has("--cpu") {
+        return Err("--gpu and --cpu ask for different devices; pass one".into());
+    }
+    let device = match (parsed.has("--gpu"), parsed.has("--cpu")) {
+        (true, _) => ackee_gpu_jobs::ToolDevice::Gpu,
+        (_, true) => ackee_gpu_jobs::ToolDevice::Cpu,
+        _ => ackee_gpu_jobs::ToolDevice::Auto,
+    };
     let dir = parsed.project_dir()?;
     let scene = match parsed.value("--scene") {
         Some(scene) => dir.join(scene),
@@ -1108,7 +1428,7 @@ fn cmd_nav(args: &[String]) -> Result<(), String> {
             })?
         }
     };
-    nav::cmd_nav(scene, action)
+    nav::cmd_nav(scene, action, device, parsed.has("--verify"))
 }
 
 /// `--gpu`, `--cpu` and `--verify` over the project's `[tools]` (Phase 57).
@@ -1131,11 +1451,44 @@ fn apply_tool_flags(parsed: &Parsed, project: &mut Project) -> Result<(), String
 fn cmd_strings(args: &[String]) -> Result<(), String> {
     let (action, rest) = args
         .split_first()
-        .ok_or("usage: ackee strings extract [project-dir]")?;
-    if action != "extract" {
-        return Err(format!(
-            "`ackee strings {action}` is not a command; try `ackee strings extract`"
-        ));
+        .ok_or("usage: ackee strings extract|export|import [project-dir]")?;
+    match action.as_str() {
+        "extract" => {}
+        "export" => {
+            let parsed = parse(rest, &[], &["--locale", "--format", "--out"])?;
+            let project = Project::load(&parsed.project_dir()?)?;
+            let locale = parsed
+                .value("--locale")
+                .ok_or("usage: ackee strings export --locale <tag> [--format po|xliff]")?;
+            let format = strings::Exchange::parse(parsed.value("--format").unwrap_or("po"))?;
+            let out = parsed.value("--out").map(PathBuf::from);
+            let (path, untranslated) = strings::export(&project, locale, format, out)?;
+            println!(
+                "wrote {} ({untranslated} key{} to translate)",
+                path.display(),
+                if untranslated == 1 { "" } else { "s" }
+            );
+            return Ok(());
+        }
+        "import" => {
+            let parsed = parse(rest, &[], &["--file"])?;
+            let project = Project::load(&parsed.project_dir()?)?;
+            let file = parsed
+                .value("--file")
+                .ok_or("usage: ackee strings import --file <translations.po|.xlf>")?;
+            let (path, count) = strings::import(&project, Path::new(file))?;
+            println!(
+                "{count} translation{} into {}",
+                if count == 1 { "" } else { "s" },
+                path.display()
+            );
+            return Ok(());
+        }
+        _ => {
+            return Err(format!(
+                "`ackee strings {action}` is not a command; try extract, export or import"
+            ));
+        }
     }
     let parsed = parse(rest, &[], &[])?;
     let project = Project::load(&parsed.project_dir()?)?;
@@ -1153,15 +1506,42 @@ fn cmd_strings(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_cook(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--gpu", "--cpu", "--verify"], &["--out"])?;
+    let parsed = parse(
+        args,
+        &["--gpu", "--cpu", "--verify", "--full", "--small-textures"],
+        &["--out"],
+    )?;
     let mut project = Project::load(&parsed.project_dir()?)?;
     apply_tool_flags(&parsed, &mut project)?;
+    if parsed.has("--full") {
+        project.manifest.cook.incremental = false;
+    }
+    // `[cook] small_textures` for this cook (Phase 75a): BC4 and BC1 where they hold.
+    if parsed.has("--small-textures") {
+        project.manifest.cook.small_textures = true;
+    }
     let out = match parsed.value("--out") {
         Some(out) => PathBuf::from(out),
         None => package::default_dist(&project).join(package::pack_file_name(&project)),
     };
+    let started = std::time::Instant::now();
     let report = package::cook(&project, &out)?;
     println!("cooked {}", package::summary(&report, &out));
+    let seconds = started.elapsed().as_secs_f64();
+    if project.manifest.cook.incremental {
+        let cache = report.cache;
+        println!(
+            "cache: {} cooked, {} from the cache{} in {seconds:.2} s",
+            cache.misses,
+            cache.hits,
+            match cache.shared_hits {
+                0 => String::new(),
+                n => format!(" ({n} from the shared cache)"),
+            }
+        );
+    } else {
+        println!("cooked everything in {seconds:.2} s");
+    }
     for warning in &report.warnings {
         println!("warning: {warning}");
     }
@@ -1172,10 +1552,31 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
         &[
-            "--static", "--server", "--chunk", "--gpu", "--cpu", "--verify",
+            "--static",
+            "--server",
+            "--chunk",
+            "--gpu",
+            "--cpu",
+            "--verify",
+            "--steam",
+            "--steam-preview",
+            "--upload-symbols",
         ],
-        &["--out", "--patch"],
+        &[
+            "--out",
+            "--patch",
+            "--build-id",
+            "--target",
+            "--server-exe",
+            "--server-module",
+        ],
     )?;
+    if let Some(target) = parsed.value("--target") {
+        return package_for_target(&parsed, target);
+    }
+    if parsed.has("--steam-preview") && !parsed.has("--steam") {
+        return Err("--steam-preview is for --steam".into());
+    }
     if parsed.has("--static") && parsed.has("--server") {
         return Err(
             "--server ships the module as a library for the server to load; it can't be combined with --static"
@@ -1198,12 +1599,26 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         }
         package::Player::Stock(player)
     };
+    if parsed.has("--steam") && project.manifest.platform.steam_app_id.is_none() {
+        return Err(
+            "--steam needs the game's Steam app id: `[platform] steam_app_id` in ackee.toml".into(),
+        );
+    }
+    // The symbol service is checked before the build, so a missing token fails in a second.
+    let symbol_server = parsed
+        .has("--upload-symbols")
+        .then(|| symbol_server(&project))
+        .transpose()?;
+    let build_id = parsed
+        .value("--build-id")
+        .map_or_else(|| steampipe::new_build_id(&project), str::to_owned);
     let layering = package::Layering {
         chunk: parsed.has("--chunk"),
         patch: parsed.value("--patch").map(PathBuf::from),
+        build_id: Some(build_id.clone()),
     };
     let packaged = package::package_layered(&project, &player, &out, &layering)?;
-    println!("packaged {}", packaged.dir.display());
+    println!("packaged {} (build {build_id})", packaged.dir.display());
     println!("  {}", package::summary(&packaged.report, &packaged.pack));
     for chunk in &packaged.chunks {
         println!("  chunk {}", chunk.display());
@@ -1280,6 +1695,54 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());
     }
+    // SteamPipe's scripts (Phase 69d), written after everything that goes into the depot.
+    if parsed.has("--steam") {
+        let scripts = steampipe::write_scripts(
+            &project,
+            &packaged.dir,
+            &build_id,
+            parsed.has("--steam-preview"),
+        )?;
+        println!(
+            "steam:   {} (app {}, depot {}{}{})",
+            scripts.app_script.display(),
+            scripts.app_id,
+            scripts.depot_id,
+            scripts
+                .branch
+                .as_deref()
+                .map_or_else(String::new, |b| format!(", set live on `{b}`")),
+            if parsed.has("--steam-preview") {
+                ", preview: nothing is uploaded"
+            } else {
+                ""
+            }
+        );
+        println!(
+            "  depot {} in {}",
+            scripts.depot_script.display(),
+            scripts.dir.display()
+        );
+        println!(
+            "  upload: steamcmd +login <builder account> +run_app_build \"{}\" +quit",
+            scripts.app_script.display()
+        );
+    }
+    if let Some(server) = &symbol_server {
+        let Some(dir) = &packaged.symbols else {
+            return Err(
+                "--upload-symbols: this build left no PDBs to upload (a release build with debug info keeps them)"
+                    .into(),
+            );
+        };
+        let pdbs: Vec<PathBuf> = ackee_engine::report::symbols::pdbs_in(dir)?
+            .into_keys()
+            .collect();
+        let uploaded = ackee_engine::report::symbols::upload(server, &pdbs)?;
+        for (file, id) in &uploaded.files {
+            println!("  symbols {} ({id}) uploaded", file.display());
+        }
+    }
     if cfg!(debug_assertions) && matches!(player, package::Player::Stock(_)) {
         println!(
             "note: this is a debug build of the player; for shipping, build it with \
@@ -1287,6 +1750,169 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// `ackee package --server --target linux` (Phase 88b): the dedicated server alone, for Linux
+/// hosts and containers.
+fn package_for_target(parsed: &Parsed, target: &str) -> Result<(), String> {
+    if target != "linux" {
+        return Err(format!(
+            "--target takes `linux` (the host's own packages need no --target), got `{target}`"
+        ));
+    }
+    if !parsed.has("--server") {
+        return Err("--target linux packages the dedicated server: add --server".into());
+    }
+    for flag in [
+        "--static",
+        "--steam",
+        "--chunk",
+        "--patch",
+        "--upload-symbols",
+    ] {
+        if parsed.has(flag) || parsed.value(flag).is_some() {
+            return Err(format!(
+                "{flag} is for a game's own package, not --target linux"
+            ));
+        }
+    }
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(parsed, &mut project)?;
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => server_package::default_out(&project),
+    };
+    let build_id = parsed
+        .value("--build-id")
+        .map_or_else(|| steampipe::new_build_id(&project), str::to_owned);
+    let built = server_package::package_linux_server(
+        &project,
+        &out,
+        &server_package::LinuxInputs {
+            server: parsed.value("--server-exe").map(PathBuf::from),
+            module: parsed.value("--server-module").map(PathBuf::from),
+            build_id: Some(build_id.clone()),
+        },
+    )?;
+    println!(
+        "packaged the Linux server {} (build {build_id})",
+        built.dir.display()
+    );
+    println!("  server  {}", built.executable.display());
+    if let Some(module) = &built.module {
+        println!("  module  {}", module.display());
+    }
+    println!("  content {}", built.pack.display());
+    println!(
+        "  image   {}: docker build -t {}-server:{build_id} {}",
+        built.dockerfile.display(),
+        project.manifest.project.name,
+        built.dir.display()
+    );
+    println!("  systemd {}", built.unit.display());
+    println!("  agones  {}", built.fleet.display());
+    if built.needs_alsa {
+        println!(
+            "note: this server links ALSA (built with audio devices), so its image installs \
+             libasound2; a server built with `--no-default-features` needs none"
+        );
+    }
+    Ok(())
+}
+
+/// Where `--upload-symbols` sends a build's PDBs: the project's `[crash] symbols_url`,
+/// `symbols_org` and `symbols_project`, with the token in `SENTRY_AUTH_TOKEN` (never a file).
+fn symbol_server(project: &Project) -> Result<ackee_engine::report::symbols::SymbolServer, String> {
+    let crash = &project.manifest.crash;
+    let (Some(url), Some(org), Some(name)) = (
+        crash.symbols_url.clone(),
+        crash.symbols_org.clone(),
+        crash.symbols_project.clone(),
+    ) else {
+        return Err(
+            "--upload-symbols needs `[crash] symbols_url`, `symbols_org` and `symbols_project` in ackee.toml"
+                .into(),
+        );
+    };
+    let token = std::env::var("SENTRY_AUTH_TOKEN")
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+        .ok_or("--upload-symbols needs the service's auth token in SENTRY_AUTH_TOKEN")?;
+    Ok(ackee_engine::report::symbols::SymbolServer {
+        url,
+        org,
+        project: name,
+        token,
+    })
+}
+
+/// `ackee token` (Phase 69c): a backend's connect-token key, and tokens signed with it.
+fn cmd_token(args: &[String]) -> Result<(), String> {
+    use ackee_engine::net::TokenKey;
+    match args.first().map(String::as_str) {
+        Some("new-key") => {
+            let path = args
+                .get(1)
+                .ok_or("usage: ackee token new-key <file>")?;
+            let path = Path::new(path);
+            if path.exists() {
+                return Err(format!(
+                    "`{}` is there already; a key is never written over",
+                    path.display()
+                ));
+            }
+            let key = TokenKey::generate();
+            key.write_file(path)?;
+            println!("wrote {} (key id {:08x})", path.display(), key.id());
+            Ok(())
+        }
+        Some("issue") => {
+            let mut key = None;
+            let mut subject = None;
+            let mut audience = 0u64;
+            let mut lifetime = 60u64;
+            let mut it = args[1..].iter();
+            while let Some(arg) = it.next() {
+                let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
+                match arg.as_str() {
+                    "--key" => key = Some(TokenKey::read_file(Path::new(value()?))?),
+                    "--subject" => {
+                        subject = Some(
+                            value()?
+                                .parse::<u64>()
+                                .map_err(|_| "--subject needs a number")?,
+                        );
+                    }
+                    "--audience" => {
+                        let text = value()?;
+                        audience = u64::from_str_radix(text.trim_start_matches("0x"), 16)
+                            .map_err(|_| format!("--audience expects hexadecimal, got `{text}`"))?;
+                    }
+                    "--lifetime" => {
+                        lifetime = value()?
+                            .parse()
+                            .map_err(|_| "--lifetime needs seconds")?;
+                    }
+                    other => return Err(format!("unknown argument `{other}`")),
+                }
+            }
+            let key = key.ok_or("ackee token issue needs --key <file>")?;
+            let subject = subject.ok_or("ackee token issue needs --subject N")?;
+            let lifetime = std::time::Duration::from_secs(lifetime);
+            if lifetime > ackee_engine::net::auth::MAX_LIFETIME {
+                return Err("--lifetime is at most a day; servers refuse longer tokens".into());
+            }
+            let token = key.issue(
+                audience,
+                subject,
+                ackee_engine::net::auth::unix_seconds(),
+                lifetime,
+            );
+            println!("{}", token.to_text());
+            Ok(())
+        }
+        _ => Err("usage: ackee token new-key <file> | ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]".into()),
+    }
 }
 
 /// `ackee test`: the project's own tests (Phase 44d).
@@ -1370,11 +1996,25 @@ fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> 
 }
 
 fn cmd_parity(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &[], &["--samples", "--out"])?;
+    let parsed = parse(args, &[], &["--samples", "--out", "--pipeline"])?;
+    // `--pipeline deferred` (or `ACKEE_RENDER_PIPELINE`) runs every sample in that pipeline
+    // (ADR 0069); its frames are compared C++ against Rust like forward's.
+    let pipeline = parsed
+        .value("--pipeline")
+        .map(str::to_owned)
+        .or_else(|| std::env::var(ackee_engine::render::deferred::PIPELINE_ENV).ok());
+    if let Some(name) = &pipeline
+        && ackee_engine::render::RenderPipeline::named(name).is_none()
+    {
+        return Err(format!(
+            "--pipeline is `forward` or `deferred`, not `{name}`"
+        ));
+    }
     let options = parity::Options {
         samples: PathBuf::from(parsed.value("--samples").unwrap_or("samples")),
         out: PathBuf::from(parsed.value("--out").unwrap_or("target/parity")),
         only: parsed.positional.clone(),
+        pipeline,
     };
     for line in parity::run(&options)? {
         println!("{line}");

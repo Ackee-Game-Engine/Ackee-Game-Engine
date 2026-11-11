@@ -91,14 +91,12 @@ pub fn started() -> bool {
 }
 
 fn resolve_thread_count() -> usize {
-    if let Ok(text) = std::env::var("ACKEE_THREADS") {
-        match text.trim().parse::<usize>() {
-            Ok(n) if n >= 1 => return n,
-            _ => crate::log::warn!(
-                value = %text,
-                "ACKEE_THREADS is not a thread count of at least 1; ignoring it"
-            ),
-        }
+    // `core.threads`, or its old name `ACKEE_THREADS` (Phase 85b); 0 leaves it to the
+    // project and the CPU.
+    if let Ok(threads) = usize::try_from(crate::cvar::int("core.threads"))
+        && threads >= 1
+    {
+        return threads;
     }
     match REQUESTED.load(Ordering::Relaxed) {
         0 => std::thread::available_parallelism()

@@ -14,7 +14,7 @@ use crate::{Input, KeyCode, MouseButton};
 
 /// The height gameplay's UI units are measured against (`ackee_scene::ui::UI_HEIGHT`, which
 /// this crate is below and cannot name). A recorded cursor is kept in the same units.
-const UI_HEIGHT: f32 = 720.0;
+pub(crate) const UI_HEIGHT: f32 = 720.0;
 
 /// A physical input an action can be bound to.
 ///
@@ -369,6 +369,14 @@ pub struct TextEvent {
     pub text: String,
 }
 
+/// What the IME was composing from a frame on (format 6, Phase 70d): what `Input::composition`
+/// reads, `None` once it committed or stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositionEvent {
+    pub frame: u64,
+    pub composition: Option<crate::Composition>,
+}
+
 /// What a platform's controller layer said of an action on a pad at a frame (format 5, Phase
 /// 60b): Steam Input's actions, recorded so a replay presses what it pressed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -386,11 +394,12 @@ pub enum PlatformValue {
     Analog([f32; 2]),
 }
 
-/// The newest recording format; 2 added pads, 3 typed text and 4 the player's bindings. A
-/// file names its version only from 2 on, and only when it has what that version added in it
-/// (2 for pads, 3 for text, 4 for bindings), so that a recording without any is written exactly
-/// as version 1 wrote it, one with pads and no text exactly as version 2 did, and so on.
-pub const INPUT_RECORDING_VERSION: u32 = 5;
+/// The newest recording format; 2 added pads, 3 typed text, 4 the player's bindings, 5 a
+/// platform's actions and 6 the IME's composition. A file names its version only from 2 on,
+/// and only when it has what that version added in it (2 for pads, 3 for text, 4 for
+/// bindings, and so on), so that a recording without any is written exactly as version 1 wrote
+/// it, one with pads and no text exactly as version 2 did, and so on.
+pub const INPUT_RECORDING_VERSION: u32 = 6;
 
 /// What a recording file holds: the fields of [`InputRecording`] that are saved.
 #[derive(Default, Serialize, Deserialize)]
@@ -410,6 +419,8 @@ struct RecordingFile {
     bindings: Option<crate::contexts::InputOverrides>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     platform: Vec<PlatformEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    composition: Vec<CompositionEvent>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -419,7 +430,9 @@ fn is_zero(value: &u32) -> bool {
 impl From<InputRecording> for RecordingFile {
     fn from(recording: InputRecording) -> Self {
         Self {
-            version: if !recording.platform.is_empty() {
+            version: if !recording.composition.is_empty() {
+                6
+            } else if !recording.platform.is_empty() {
                 5
             } else if recording.bindings.is_some() {
                 4
@@ -436,6 +449,7 @@ impl From<InputRecording> for RecordingFile {
             text: recording.text,
             bindings: recording.bindings,
             platform: recording.platform,
+            composition: recording.composition,
         }
     }
 }
@@ -458,6 +472,7 @@ impl TryFrom<RecordingFile> for InputRecording {
             text: file.text,
             bindings: file.bindings,
             platform: file.platform,
+            composition: file.composition,
             ..Default::default()
         })
     }
@@ -484,6 +499,13 @@ pub struct InputRecording {
     /// What a platform's controller layer said of actions (format 5): left out of a file, there
     /// was none.
     pub platform: Vec<PlatformEvent>,
+    /// What the IME composed, each time it changed (format 6): left out of a file, there was
+    /// no composing.
+    pub composition: Vec<CompositionEvent>,
+    /// What was last recorded of the IME's composition. Like `last_cursor`, not part of what
+    /// the recording says.
+    #[doc(hidden)]
+    pub last_composition: Option<crate::Composition>,
     /// Where the cursor was when it was last recorded, so that only its moves are. Public so
     /// that a recording can still be written as a literal with `..Default::default()`; it is
     /// not part of what a recording says, and is neither saved nor compared.
@@ -519,6 +541,7 @@ impl PartialEq for InputRecording {
             && self.text == other.text
             && self.bindings == other.bindings
             && self.platform == other.platform
+            && self.composition == other.composition
     }
 }
 
@@ -534,6 +557,7 @@ impl InputRecording {
         recording.pads.sort_by_key(|e| e.frame);
         recording.text.sort_by_key(|e| e.frame);
         recording.platform.sort_by_key(|e| e.frame);
+        recording.composition.sort_by_key(|e| e.frame);
         Ok(recording)
     }
 
@@ -591,6 +615,13 @@ impl InputRecording {
         let start = self.text.partition_point(|e| e.frame < frame);
         for event in self.text[start..].iter().take_while(|e| e.frame == frame) {
             input.add_text(&event.text);
+        }
+        let start = self.composition.partition_point(|e| e.frame < frame);
+        for event in self.composition[start..]
+            .iter()
+            .take_while(|e| e.frame == frame)
+        {
+            input.set_composition(event.composition.clone());
         }
         let start = self.platform.partition_point(|e| e.frame < frame);
         for event in self.platform[start..]
@@ -671,6 +702,13 @@ impl InputRecording {
             self.text.push(TextEvent {
                 frame,
                 text: input.text().to_owned(),
+            });
+        }
+        if input.composition() != self.last_composition.as_ref() {
+            self.last_composition = input.composition().cloned();
+            self.composition.push(CompositionEvent {
+                frame,
+                composition: self.last_composition.clone(),
             });
         }
     }
@@ -1221,14 +1259,72 @@ mod tests {
         );
         assert!(ron::from_str::<InputRecording>("(version: 1, events: [])").is_ok());
         // A format from a newer engine is refused rather than half read.
-        let newer = ron::from_str::<InputRecording>("(version: 6, events: [])");
-        assert!(newer.unwrap_err().to_string().contains("version 6"));
+        let newer = ron::from_str::<InputRecording>("(version: 7, events: [])");
+        assert!(newer.unwrap_err().to_string().contains("version 7"));
         // Version 2 files, with pads, still load.
         let pads: InputRecording = ron::from_str(
             "(version: 2, events: [], pads: [(frame: 1, pad: 0, input: Connected(family: Xbox, rumble: true))])",
         )
         .unwrap();
         assert_eq!(pads.pads.len(), 1);
+    }
+
+    #[test]
+    fn composition_records_and_replays() {
+        use crate::Composition;
+        // A player composes 日本 in an IME over three frames and commits it on the fourth.
+        let frames: [(Option<Composition>, &str); 5] = [
+            (None, ""),
+            (
+                Some(Composition {
+                    text: "\u{306B}".into(),
+                    cursor: Some((3, 3)),
+                }),
+                "",
+            ),
+            (
+                Some(Composition {
+                    text: "\u{65E5}\u{672C}".into(),
+                    cursor: Some((0, 6)),
+                }),
+                "",
+            ),
+            (
+                Some(Composition {
+                    text: "\u{65E5}\u{672C}".into(),
+                    cursor: Some((0, 6)),
+                }),
+                "",
+            ),
+            (None, "\u{65E5}\u{672C}"),
+        ];
+        let mut input = Input::default();
+        let mut recording = InputRecording::default();
+        let mut seen = Vec::new();
+        for (frame, (composition, text)) in frames.iter().enumerate() {
+            input.set_composition(composition.clone());
+            input.add_text(text);
+            recording.record(frame as u64, &input);
+            seen.push((input.composition().cloned(), input.text().to_owned()));
+            input.end_frame();
+        }
+        // Only the changes are written: three of them.
+        assert_eq!(recording.composition.len(), 3);
+        let saved = ron::ser::to_string(&recording).unwrap();
+        assert!(saved.contains("version:6"), "{saved}");
+        let loaded: InputRecording = ron::from_str(&saved).unwrap();
+        assert_eq!(loaded, recording);
+        // Replayed, every frame composes and commits what the player's did.
+        let mut replayed = Input::default();
+        for (frame, expected) in seen.iter().enumerate() {
+            loaded.apply(frame as u64, &mut replayed);
+            assert_eq!(
+                (replayed.composition().cloned(), replayed.text().to_owned()),
+                *expected,
+                "frame {frame}"
+            );
+            replayed.end_frame();
+        }
     }
 
     #[test]

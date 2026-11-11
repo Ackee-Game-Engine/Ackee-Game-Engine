@@ -1,0 +1,25 @@
+[project]
+name = "starter_survival_graph"
+language = "graph"
+
+#: The co-op survival template (Phase 91a): `ackee new <name> --template survival --lang graph`
+#: makes a project from this one, with ../starter_assets copied into its assets/.
+#: The graphs behave exactly like the Rust and C++ versions; they are written by
+#: tools/starter/generate_graphs.py.
+[game]
+scene = "../starter_assets/survival.level.ron"
+input = "../starter_assets/survival.input.ron"
+
+[window]
+title = "Starter Campfire (Graph)"
+
+[[graphs]]
+name = "starter_survival_graph"
+dir = "graphs"
+
+#: Packaged, the sample has to draw the frame it draws from loose files, byte for byte (`ackee
+#: parity`), and block compression is lossy, so it keeps its textures uncompressed. Lines that
+#: end in a `#:` note are the sample's own: a project made from the template leaves them behind
+#: and compresses its textures, as every new project does.
+[cook]                    #: the sample's
+compress_textures = false #: the sample's

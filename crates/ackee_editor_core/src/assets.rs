@@ -16,6 +16,8 @@ pub enum AssetKind {
     Material,
     /// An emitter's settings (`*.particles.ron`): what a sub-emitter names (Phase 41).
     Particles,
+    /// An effect (`*.fx.ron`, Phase 76): emitters of module stacks.
+    Effect,
     /// A cutscene or a scripted moment (`*.sequence.ron`, Phase 42).
     Sequence,
     PhysicsMaterial,
@@ -34,6 +36,9 @@ pub enum AssetKind {
     AnimationGraph,
     /// A synth graph (`*.synth.ron`, Phase 64): a sound made of signal nodes.
     SynthGraph,
+    /// A material graph (`*.matgraph.ron`, Phase 74): a surface, decal, light function, fog
+    /// density, post-process effect, UI draw or material function made of value nodes.
+    MaterialGraph,
     /// A `*.rig.ron`: the chains inverse kinematics and look-at work on.
     Rig,
     /// A `*.retarget.ron`: which joint plays which humanoid role.
@@ -60,6 +65,7 @@ impl AssetKind {
             Self::ModelSettings => "Model settings",
             Self::Material => "Material",
             Self::Particles => "Particles",
+            Self::Effect => "Effect",
             Self::Sequence => "Sequence",
             Self::PhysicsMaterial => "Physics material",
             Self::Character => "Character",
@@ -73,6 +79,7 @@ impl AssetKind {
             Self::Graph => "Graph",
             Self::AnimationGraph => "Animation graph",
             Self::SynthGraph => "Synth graph",
+            Self::MaterialGraph => "Material graph",
             Self::Rig => "Rig",
             Self::Retarget => "Retarget profile",
             Self::FaceCapture => "Facial performance",
@@ -139,6 +146,13 @@ pub fn classify(path: &Path) -> AssetKind {
         }
         "ron" if path.to_string_lossy().ends_with(".material.ron") => AssetKind::Material,
         "ron" if path.to_string_lossy().ends_with(".particles.ron") => AssetKind::Particles,
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::fx::EFFECT_EXTENSION) =>
+        {
+            AssetKind::Effect
+        }
         "ron" if path.to_string_lossy().ends_with(".sequence.ron") => AssetKind::Sequence,
         "ron" if path.to_string_lossy().ends_with(".physmat.ron") => AssetKind::PhysicsMaterial,
         "ron" if path.to_string_lossy().ends_with(".ragdoll.ron") => AssetKind::Ragdoll,
@@ -159,6 +173,13 @@ pub fn classify(path: &Path) -> AssetKind {
                 .ends_with(ackee_engine::graph::SYNTH_GRAPH_EXTENSION) =>
         {
             AssetKind::SynthGraph
+        }
+        "ron"
+            if path
+                .to_string_lossy()
+                .ends_with(ackee_engine::graph::MATERIAL_GRAPH_EXTENSION) =>
+        {
+            AssetKind::MaterialGraph
         }
         "ron"
             if path
@@ -267,7 +288,10 @@ pub fn list_directory(dir: &Path) -> std::io::Result<Vec<AssetEntry>> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            // Hidden files, and the asset database's own (Phase 73a): an asset's `.meta.ron`
+            // side-car and the redirects renames leave, which the asset itself and the
+            // Problems panel stand for.
+            if name.starts_with('.') || ackee_engine::assetdb::meta::is_bookkeeping(&name) {
                 return None;
             }
             let path = entry.path();

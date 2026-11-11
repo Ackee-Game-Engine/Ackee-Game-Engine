@@ -722,8 +722,8 @@ impl VoxelClipmap {
             // On, unless `ACKEE_VOXEL_ROWS=0` or `ACKEE_VOXEL_SETTLE=0` asks for the clipmap as
             // it was before either (every surface every frame, a thread per triangle), which
             // voxelizes the same and is there to measure what they save (`docs/perf.md`).
-            row_threads: std::env::var("ACKEE_VOXEL_ROWS").map_or(true, |v| v != "0"),
-            settles: std::env::var("ACKEE_VOXEL_SETTLE").map_or(true, |v| v != "0"),
+            row_threads: !ackee_core::cvar::forced_off("r.voxel_rows"),
+            settles: !ackee_core::cvar::forced_off("r.voxel_settle"),
             recorded: AtomicBool::new(true),
             albedo,
             radiance,

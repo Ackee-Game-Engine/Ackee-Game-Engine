@@ -376,3 +376,109 @@ fn a_query_answers_the_same_in_rust_and_cpp() {
         }
     }
 }
+
+/// A query of a generator alone, with nothing to score: its points in generation order.
+fn points_of(
+    world: &World,
+    scout: Entity,
+    generator: ackee_engine::env_query::Generator,
+) -> Vec<Vec3> {
+    let desc = QueryDesc {
+        generator,
+        nav_agent: String::new(),
+        tests: Vec::new(),
+    };
+    run_query(world, scout, &desc)
+        .iter()
+        .map(|item| item.position)
+        .collect()
+}
+
+/// Phase 87f: the donut, cone, line and path generators, each in its order and the same every
+/// run.
+#[test]
+fn donut_cone_line_and_path_generators_make_their_points_in_order() {
+    use ackee_engine::env_query::{Generator, QueryContext};
+    let make = |name: &str| {
+        let sim = run(&assets(name));
+        let scout = named(sim.world(), "Scout");
+        let threat = named(sim.world(), "Threat");
+        let mut sim = sim;
+        blackboard_set(
+            sim.world_mut(),
+            scout,
+            "threat",
+            BlackboardValue::Entity(threat.to_bits()),
+        );
+        let world = sim.world();
+        let donut = points_of(
+            world,
+            scout,
+            Generator::Donut {
+                around: QueryContext::Agent,
+                inner: 2.0,
+                outer: 4.0,
+                rings: 3,
+                count: 8,
+            },
+        );
+        let cone = points_of(
+            world,
+            scout,
+            Generator::Cone {
+                around: QueryContext::Agent,
+                angle: 90.0,
+                range: 6.0,
+                rows: 3,
+                count: 5,
+            },
+        );
+        let line = points_of(
+            world,
+            scout,
+            Generator::Line {
+                from: QueryContext::Agent,
+                to: QueryContext::Key("threat".into()),
+                spacing: 2.5,
+            },
+        );
+        let path = points_of(
+            world,
+            scout,
+            Generator::Path {
+                from: QueryContext::Agent,
+                to: QueryContext::Key("threat".into()),
+                spacing: 1.0,
+            },
+        );
+        (donut, cone, line, path)
+    };
+    let (donut, cone, line, path) = make("generators_a");
+    let centre = Vec3::new(0.0, 1.0, 0.0);
+    assert_eq!(donut.len(), 24);
+    for (i, p) in donut.iter().enumerate() {
+        let ring = 2.0 + (i / 8) as f32;
+        assert!(((*p - centre).length() - ring).abs() < 1e-4, "{i}: {p}");
+    }
+    assert_eq!(cone.len(), 15);
+    // Every point in front (the scout faces -Z), within 45 degrees of it, rows outwards.
+    for (i, p) in cone.iter().enumerate() {
+        let d = *p - centre;
+        let row = 2.0 * (i / 5 + 1) as f32;
+        assert!((d.length() - row).abs() < 1e-4, "{i}: {p}");
+        assert!(Vec3::NEG_Z.dot(d / d.length()) >= std::f32::consts::FRAC_1_SQRT_2 - 1e-4);
+    }
+    assert!(cone[0].x < cone[4].x, "left to right");
+    assert_eq!(
+        line,
+        [0.0, 2.5, 5.0, 7.5, 10.0]
+            .map(|x| Vec3::new(x, 1.0, 0.0))
+            .to_vec(),
+        "both ends and every 2.5 m between"
+    );
+    assert!(path.len() >= 10, "the path round the wall: {}", path.len());
+    for pair in path.windows(2) {
+        assert!((pair[1] - pair[0]).length() <= 1.0 + 1e-3);
+    }
+    assert_eq!((donut, cone, line, path), make("generators_b"));
+}

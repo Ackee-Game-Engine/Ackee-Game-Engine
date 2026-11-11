@@ -7,19 +7,24 @@
 //! settings, and the graph editor for visual scripts (with the graph debugger). Run it with
 //! `ackee edit <project>`.
 
+mod animation;
 mod app;
 mod asset;
+mod asset_db;
+mod audio;
 mod character;
 mod console;
 mod content;
 mod curve_widget;
 mod debugger;
+mod effects;
 mod extension_ui;
 mod frame_debugger;
 mod gameplay;
 mod gpu;
 mod graph;
 mod graph_find;
+mod help;
 mod hierarchy;
 mod history;
 pub mod icons;
@@ -27,27 +32,35 @@ mod import;
 mod inspector;
 mod keymap;
 mod level;
+mod level_design;
 mod library;
 mod material;
 mod model;
 mod network;
 mod palette;
 mod particles;
+mod pipeline;
 mod place;
 mod prefs;
 mod problems;
+mod procedural;
 mod profiler;
 mod sequencer;
 mod settings;
 mod sky;
+mod source_control;
 mod terrain;
 pub mod theme;
 mod thumbnails;
+mod tiles;
+mod timeline;
+mod ui_designer;
 mod viewport;
 mod water;
 mod weather_map;
 pub mod widgets;
 mod window;
+mod world_panel;
 
 use std::time::Duration;
 

@@ -456,6 +456,11 @@ inline constexpr detail::FlagModifier save_game{ACKEE_FIELD_SAVE_GAME};
 inline constexpr detail::FlagModifier transient{ACKEE_FIELD_TRANSIENT};
 inline constexpr detail::FlagModifier read_only{ACKEE_FIELD_EDIT_READ_ONLY};
 inline constexpr detail::FlagModifier hidden{ACKEE_FIELD_HIDDEN};
+/// With `replicated`, which clients a field goes to (ABI 1.51, Phase 88c): every client but the
+/// owner (who gets it once, when it learns of the entity), the owner alone, or each client once.
+inline constexpr detail::FlagModifier skip_owner{ACKEE_FIELD_REP_SKIP_OWNER};
+inline constexpr detail::FlagModifier owner_only{ACKEE_FIELD_REP_OWNER_ONLY};
+inline constexpr detail::FlagModifier initial_only{ACKEE_FIELD_REP_INITIAL_ONLY};
 [[nodiscard]] constexpr detail::RangeModifier range(double min, double max) noexcept { return {min, max}; }
 [[nodiscard]] constexpr detail::StepModifier step(double step) noexcept { return {step}; }
 [[nodiscard]] constexpr detail::QuantizeModifier quantize(double min, double max, std::uint32_t bits) noexcept {

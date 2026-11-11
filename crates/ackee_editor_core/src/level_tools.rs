@@ -861,11 +861,12 @@ impl Editor {
     /// the steps of one drag have the same shape and merge by `merge_key`.
     pub(crate) fn perform_batch(
         &mut self,
-        mut edits: Vec<Edit>,
+        edits: Vec<Edit>,
         label: &str,
         merge_key: Option<String>,
     ) -> Result<(), String> {
         self.require_editing()?;
+        let mut edits: Vec<Edit> = edits.into_iter().map(Edit::keeping_headers).collect();
         if edits.iter().all(Edit::is_noop) {
             return Ok(());
         }

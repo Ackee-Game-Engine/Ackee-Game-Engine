@@ -12,6 +12,12 @@ publish = false
 ackee_2d.workspace = true
 ackee_asset.workspace = true
 ackee_geometry.workspace = true
+# WESL shader modules (Phase 92, `src/shader/modules.rs`).
+wesl.workspace = true
+wgsl-parse.workspace = true
+# naga's own WGSL front end and validator, already in the build under wgpu: `ShaderSources::check`
+# validates what a shader compiled to and reports naga's errors at the module's line.
+naga.workspace = true
 ackee_vfs.workspace = true
 ackee_core.workspace = true
 ackee_ecs.workspace = true
@@ -26,6 +32,11 @@ fontdue = "0.9"
 # (MIT) and the Unicode Bidirectional Algorithm (MIT or Apache-2.0).
 rustybuzz = { version = "0.20", default-features = false, features = ["std"] }
 unicode-bidi = "0.3"
+# Line breaking for the in-game UI (Phase 70a): the Unicode Line Breaking Algorithm (UAX #14,
+# Apache-2.0), and ICU4X's segmenter (Unicode-3.0) for the runs UAX #14 leaves to a dictionary
+# (Thai, Lao, Khmer, Myanmar). Pinned to the ICU4X 2.3 line the rest of the build uses.
+unicode-linebreak = "0.1.5"
+icu_segmenter = { version = "~2.3.0", default-features = false, features = ["compiled_data"] }
 pollster.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
@@ -49,6 +60,8 @@ windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Grap
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Dxgi_Common"] }
 
 [dev-dependencies]
+# Phase 57f: an impostor baked as a tool job is held to the one the renderer draws.
+ackee_bake.workspace = true
 # The hair tests compare the compute simulation against the CPU one. The renderer itself does
 # not depend on `ackee_anim`: the deterministic path is the engine's, and the engine is what
 # hands guide positions in and hashes them into a report.
@@ -56,8 +69,20 @@ ackee_anim.workspace = true
 glam.workspace = true
 # The HLSL back end too, so `tests/shaders.rs` can check what naga hands DXC for the mesh
 # shaders on D3D12 without a GPU (or Windows) to hand; and the SPIR-V one, so it can check that
-# a device made with opacity micromaps is given ray-query modules of its own.
-naga = { workspace = true, features = ["hlsl-out", "spv-out"] }
+# a device made with opacity micromaps is given ray-query modules of its own. And naga's IR
+# written back as WGSL, which `tests/wesl.rs` compares two builds of a shader by.
+naga = { workspace = true, features = ["hlsl-out", "spv-out", "wgsl-out"] }
+# `tests/gpu_breadcrumbs.rs` reads the crash report a lost device leaves (Phase 85e).
+serde_json.workspace = true
+# `tests/graph_materials.rs` compiles material graphs to draw (Phase 74). The renderer itself
+# takes a graph's generated WGSL and never compiles one.
+ackee_material.workspace = true
+
+# `build.rs` compiles the built-in WESL shaders with the run-time compiler itself
+# (`src/shader/modules.rs`), so the same `wesl` as the renderer's (ADR 0124).
+[build-dependencies]
+wesl.workspace = true
+wgsl-parse.workspace = true
 
 [lints]
 workspace = true

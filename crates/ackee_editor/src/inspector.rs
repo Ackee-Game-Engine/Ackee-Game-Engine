@@ -516,6 +516,42 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     !inherited(|t| t.smart_object.is_some()),
                     |ui, object| crate::gameplay::smart_object_ui(ui, object, &root),
                 );
+                // Phase 87: a state graph, abilities, a camera rig and a pawn.
+                optional(
+                    ui,
+                    "State Machine",
+                    &mut desc.state_machine,
+                    !inherited(|t| t.state_machine.is_some()),
+                    crate::gameplay::state_machine_ui,
+                );
+                optional(
+                    ui,
+                    "Abilities",
+                    &mut desc.abilities,
+                    !inherited(|t| t.abilities.is_some()),
+                    crate::gameplay::abilities_ui,
+                );
+                optional(
+                    ui,
+                    "Camera Rig",
+                    &mut desc.camera_rig,
+                    !inherited(|t| t.camera_rig.is_some()),
+                    crate::gameplay::camera_rig_ui,
+                );
+                optional(
+                    ui,
+                    "Cinematic Camera",
+                    &mut desc.cine_camera,
+                    !inherited(|t| t.cine_camera.is_some()),
+                    crate::gameplay::cine_camera_ui,
+                );
+                optional(
+                    ui,
+                    "Pawn",
+                    &mut desc.pawn,
+                    !inherited(|t| t.pawn.is_some()),
+                    crate::gameplay::pawn_ui,
+                );
                 let request = &mut fracture_request;
                 optional(
                     ui,
@@ -544,6 +580,27 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                     &mut desc.impostor,
                     !inherited(|t| t.impostor.is_some()),
                     impostor_ui,
+                );
+                optional(
+                    ui,
+                    "Blockout",
+                    &mut desc.blockout,
+                    !inherited(|t| t.blockout.is_some()),
+                    crate::level_design::blockout_ui,
+                );
+                optional(
+                    ui,
+                    "Spline",
+                    &mut desc.spline,
+                    !inherited(|t| t.spline.is_some()),
+                    |ui, section| crate::level_design::spline_ui(ui, section, &root),
+                );
+                optional(
+                    ui,
+                    "Vertex Paint",
+                    &mut desc.vertex_paint,
+                    !inherited(|t| t.vertex_paint.is_some()),
+                    crate::level_design::vertex_paint_ui,
                 );
                 let request = &mut vat_request;
                 optional(
@@ -791,6 +848,7 @@ fn component_icon(title: &str) -> (Icon, Color32) {
         "Wind Zone" | "Wind Motor" => (Icon::Wind, theme::BLUE),
         "Weather Volume" | "Storm Cell" => (Icon::Wind, Color32::from_rgb(0xAA, 0x8C, 0xFF)),
         "Reverb Zone" => (Icon::Sound, Color32::from_rgb(0x78, 0xC8, 0xB4)),
+        "Blockout" | "Spline" | "Vertex Paint" => (Icon::Cube, theme::ACCENT),
         _ => (Icon::Box, theme::TEXT_SECONDARY),
     }
 }
@@ -3258,7 +3316,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 46] = [
+        let engine: [(&str, bool, AddComponent); 53] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3356,6 +3414,24 @@ fn add_component_menu(
             ("Smart Object", desc.smart_object.is_some(), |d| {
                 d.smart_object = Some(Default::default())
             }),
+            ("State Machine", desc.state_machine.is_some(), |d| {
+                d.state_machine = Some(ackee_engine::scene::ai::StateMachineDesc {
+                    running: true,
+                    ..Default::default()
+                })
+            }),
+            ("Abilities", desc.abilities.is_some(), |d| {
+                d.abilities = Some(Vec::new())
+            }),
+            ("Camera Rig", desc.camera_rig.is_some(), |d| {
+                d.camera_rig = Some(Default::default())
+            }),
+            ("Cinematic Camera", desc.cine_camera.is_some(), |d| {
+                d.cine_camera = Some(Default::default())
+            }),
+            ("Pawn", desc.pawn.is_some(), |d| {
+                d.pawn = Some(Default::default())
+            }),
             ("Destructible", desc.destructible.is_some(), |d| {
                 d.destructible = Some(Default::default())
             }),
@@ -3367,6 +3443,21 @@ fn add_component_menu(
             }),
             ("Crowd", desc.vat_crowd.is_some(), |d| {
                 d.vat_crowd = Some(Default::default())
+            }),
+            ("Blockout", desc.blockout.is_some(), |d| {
+                d.blockout = Some(Default::default())
+            }),
+            ("Spline", desc.spline.is_some(), |d| {
+                d.spline = Some(ackee_engine::scene::level_design::SplineDesc {
+                    points: vec![
+                        Default::default(),
+                        ackee_engine::scene::level_design::SplinePointDesc {
+                            position: [0.0, 0.0, -5.0],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                })
             }),
             ("Impostor", desc.impostor.is_some(), |d| {
                 d.impostor = Some(Default::default())

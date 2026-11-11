@@ -7,11 +7,18 @@ project takes an optional project directory (default: the current directory).
 
 ```text
 ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
+                 [--template fps|third_person|top_down|survival]
+ackee new --templates
 ```
 
 Creates a project with one `Rotator` component. The default language is C++; `graph` makes a
 project with no module library, whose `Rotator` is a graph under `graphs/`. Names may use
 letters, digits and `_`.
+
+With `--template` (Phase 91a), the project is one of the four starter games instead — a
+first-person shooter, a third-person action game, a top-down arena or a co-op survival game —
+in the language asked for, with the starter pack and the template's level in `assets/`.
+`--templates` lists them. [Your first game](../first-game/index.md) walks through one.
 
 ## `ackee build`
 
@@ -30,8 +37,10 @@ its graph modules are compiled to report their errors instead.
 ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
           [--release] [--headless-size WxH] [--frame-times WARMUP]
           [--replay input.ron] [--record input.ron] [--report report.json] [--profile trace.json]
-          [--listen addr:port | --connect host:port]
+          [--listen addr:port [--token-key FILE] [--audience HEX] [--insecure]
+           | --connect host:port [--token TOKEN]]
 ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
+          [--token-key FILE] [--audience HEX] [--insecure]
 ```
 
 Builds, then plays the project's startup scene (or the demo cube, for projects without a
@@ -51,6 +60,10 @@ scene).
 | `--no-hot-reload` | Don't watch the module and assets |
 | `--listen addr:port` | Host the game: a listen server with a local player ([Networking](../networking.md#running-a-networked-game)) |
 | `--connect host:port` | Join a server |
+| `--token TOKEN` | With `--connect`: the connect token to join with (from the game's backend or the host); without one, Steam's auth ticket where Steam runs ([Networking](../networking.md#who-may-join)) |
+| `--token-key FILE` | With `--listen` or `--server`: also take tokens a backend signed with this key (`ackee token new-key`) |
+| `--audience HEX` | With `--listen` or `--server`: the server's name in tokens (random otherwise; printed at start) |
+| `--insecure` | With `--listen` or `--server`: let anyone who can reach the port join, for development on a LAN; the log says so |
 | `--server` | Run the scene in the dedicated server instead of the player: no window, on the project's `[net]` port unless `--listen` says otherwise |
 
 ## `ackee edit`
@@ -106,9 +119,9 @@ the command still succeeds:
 
 ```text
 ackee import <model.fbx|.obj|.bvh|.gltf|.glb> --into <dir> [--name N] [--preset P] [--scale S]
-             [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--json]
-ackee import --reimport <model> [--json]
-ackee import --batch <dir> --into <dir> [--preset P] [--overwrite] [--json]
+             [--up y|z] [--merge] [--regenerate-tangents] [--overwrite] [--asset-root <dir>] [--json]
+ackee import --reimport <model> [--asset-root <dir>] [--json]
+ackee import --batch <dir> --into <dir> [--preset P] [--asset-root <dir>] [--overwrite] [--json]
 ```
 
 With `--into`, the command reads a model another tool wrote — FBX, OBJ, a BVH motion-capture
@@ -121,6 +134,7 @@ the settings in `<model>.model.ron`, and prints the model's report. See
 |---|---|
 | `--name N` | The model's file name without its extension (default: the source's) |
 | `--preset P` | Start from an import preset: the engine's (`maya_fbx`, `max_fbx`, `blender_fbx`, `blender_gltf`, `houdini`, `zbrush`, `substance_gltf`, `substance_unreal`, `marmoset`, `cmu_bvh`) or the project's own in `import_presets/`. The other options apply on top. |
+| `--asset-root <dir>` | The folder the game's assets start from: its `import_presets/` is searched beside the project's, and the paths the settings write (levels of detail, collision meshes) are relative to it, as a scene's are. Inside a project it is found from the startup scene; outside one it is `--into` itself, which is wrong for a folder below the assets' root -- `samples/villa_assets/models` takes `--asset-root samples/villa_assets`, or its levels would be named as if they sat beside the scene. Give it to `--reimport` too. |
 | `--scale S` | A multiplier on the file's own units |
 | `--up y\|z` | Which way is up in a file that says the wrong thing, or nothing |
 | `--merge` | Merge rigid primitives that share a material |
@@ -232,15 +246,52 @@ Each output frame is accumulated from `--samples` sub-frames, each a real step o
 ## `ackee cook`
 
 ```text
-ackee cook [project-dir] [--out game.ackpak]
+ackee cook [project-dir] [--out game.ackpak] [--gpu | --cpu] [--verify] [--full]
+           [--small-textures]
 ```
 
 Cooks the asset directory into a content pack. Default output: `<project>/dist/<name>.ackpak`.
+The cook is incremental: each asset's cooked entries are kept in a derived-data cache under a
+key of everything the cook read for it, and only what changed is cooked again; it prints the
+hits and misses and the time taken. `--full` cooks everything. References that cannot be
+followed fail the cook with the file and line, and the `[assets]` rules warn. See
+[the incremental cook](../packaging.md#the-incremental-cook). `--small-textures` is
+`[cook] small_textures` for one cook: BC4 and BC1 wherever they hold the texture
+([Textures and meshes for small cards](../small-cards.md)).
+
+## `ackee assets`
+
+```text
+ackee assets find|references|dependents|size|unused|validate|move|fix-redirects|assign-ids
+             [project-dir] [--asset A] [--to B] [--text words] [--type T] [--tag T]
+             [--licence L] [--folder F] [--all] [--depth N] [--json]
+```
+
+The asset database (Phase 73): search the registry, what an asset uses and what uses it, the
+size map, unused assets, the reference checks and `[assets]` rules (exits non-zero on an
+error), moving an asset with redirects, fixing redirects (the project's code too) and writing
+every id down. See [Asset identity and redirects](../importing.md#asset-identity-and-redirects).
+
+## `ackee strings`
+
+```text
+ackee strings extract [project-dir]
+ackee strings export --locale <tag> [--format po|xliff] [--out <file>] [project-dir]
+ackee strings import --file <file.po|file.xlf> [project-dir]
+```
+
+`extract` adds the string keys the project's code, graphs and scenes ask for to the default
+locale's table. `export` writes a locale's strings for translators as gettext PO (the default)
+or XLIFF 2.0, every key of the default locale with its text as the source and the locale's as
+the target where it has one (default output `<project>/translations/<locale>.po` or `.xlf`);
+`import` reads a translated file back into `strings/<locale>.ron`. See
+[Strings, captions and accessibility](../accessibility.md#translators-po-and-xliff).
 
 ## `ackee package`
 
 ```text
-ackee package [project-dir] [--out dir] [--static | --server]
+ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
+              [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
@@ -251,6 +302,39 @@ With `--server` the folder also gets the dedicated server, `<name>_server`, and 
 `server.toml`; it can't be combined with `--static`, because the server loads the module as a
 library. Projects with `[physics] deterministic = true` need a player built with the
 `deterministic` feature. See [Cooking and packaging](../packaging.md).
+
+Every package's `game.toml` is stamped with a build id (`<name>-<time>`, or `--build-id`), which
+crash reports carry. `--steam` writes SteamPipe's app and depot build scripts into
+`dist/<name>_steampipe/` for a game with `[platform] steam_app_id` (`--steam-preview` makes a
+preview build, which uploads nothing; see [Shipping to Steam](../packaging.md#shipping-to-steam)).
+`--upload-symbols` sends the build's PDBs to the project's Sentry or GlitchTip (`[crash]
+symbols_url`, `symbols_org`, `symbols_project`, with the token in `SENTRY_AUTH_TOKEN`).
+
+## `ackee token`
+
+```text
+ackee token new-key <file>
+ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
+```
+
+Connect tokens ([Networking](../networking.md#who-may-join)). `new-key` writes a new secret key
+(never over an existing file), which a backend signs tokens with and servers take with
+`--token-key`. `issue` signs a token for player `N` to join the server named `--audience` (0, the
+default, for any server holding the key), good for `--lifetime` seconds (60 by default, a day at
+most), and prints it (`ackt1_...`) for `--token`.
+
+## `ackee shaders`
+
+```text
+ackee shaders check [shader...] [--dir <shader-dir>] [--features A,B,...]
+```
+
+Compiles every engine shader (or the named ones, `forward` or `forward.wgsl`) at every feature
+set the renderer builds it with, or at the features given, and validates the result with naga
+([Shaders](../shaders.md)). Each failing build prints one line, `file:line:column: message
+(shader [features])`, at the module that holds the mistake. `--dir` checks a shader directory;
+without it the development directory is checked (`ACKEE_SHADER_DIR`, or the checkout's own),
+else the built-in shaders. The exit status is non-zero when any build fails.
 
 ## `ackee parity`
 
@@ -272,6 +356,7 @@ builds.
 | `ACKEE_LOG` | What the engine, the player, the editor and `ackee mcp` log, in `tracing`'s filter syntax: `debug`, or `warn,ackee_render=debug` for one crate in detail (default: `info`). `RUST_LOG` is read when `ACKEE_LOG` is not set; a filter that does not parse is reported and ignored |
 | `ACKEE_STEAM_DIR` | Where `ackee package` takes the Steam shim (`ackee_steam.dll`, `libackee_steam.so`) from for a game with a Steam app id (default: beside `ackee`) |
 | `STEAMWORKS_SDK` | Valve's Steamworks SDK (the folder with `public/steam/steam_api.h`): `cargo build -p ackee_steam` builds the shim against it, and `ackee package` takes Valve's library from its `redistributable_bin` when it is not beside the shim |
+| `SENTRY_AUTH_TOKEN` | The token `ackee package --upload-symbols` uploads debug symbols with; never written anywhere |
 | `ACKEE_PLAYER` | The player `ackee run` and `ackee package` use (default: `ackee_player` next to `ackee`) |
 | `ACKEE_SERVER` | The dedicated server `ackee run --server` and `ackee package --server` use (default: `ackee_server` next to `ackee`) |
 | `ACKEE_THREADS` | Engine worker threads, overriding `[engine] threads` in `ackee.toml` (default: available parallelism minus one). `ACKEE_THREADS=1` runs the engine single-threaded, which is what parity and determinism compare against |
@@ -294,7 +379,8 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
-             [--listen addr:port | --connect host:port]
+             [--listen addr:port [--token-key FILE]... [--audience HEX] [--insecure]
+              | --connect host:port [--token TOKEN]] [--build-id ID]
              [--crash-test panic|native|stack-overflow] [--crash-dsn DSN]
              [--telemetry-endpoint URL] [--game-asks-consent]
              [--locale TAG | -language STEAM_NAME]
@@ -356,6 +442,12 @@ run. Only a window generates frames; a `--screenshot` or `--simulate` run keeps 
 never generates one ([Frame generation](../upscaling.md#frame-generation)). With `--frames N` a
 windowed run prints how many images it presented, how many were generated and at what rates.
 
+`--low-latency off|on|boost` overrides `[window] low_latency` for one run: the GPU driver's low
+latency mode, which is NVIDIA Reflex on an NVIDIA GPU with Vulkan or Direct3D 12 and nothing
+anywhere else ([NVIDIA Reflex](../low-latency.md)). Only a window has it, and a run on a fixed
+time step (a replay) holds it off. With `--frames N` a windowed run prints its latency when it
+ends: the engine's own measure, and the driver's report where there is one.
+
 `--capture dir` writes every frame as a PNG while the game runs, accumulating `--capture-samples` sub-frames into each one; it is `ackee render`'s loop in the player, for capturing a replay at the window's own size.
 
 ## `ackee mcp`
@@ -365,9 +457,12 @@ Serves the Model Context Protocol, so an assistant can work on the project. See
 [MCP tools](mcp-tools.md) for everything it offers.
 
 ```text
-ackee mcp [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
 ackee mcp --attach [project-dir]
 ```
+
+`--stdio` says what the plain command does; batch scripts and the Python package
+(`ackee.headless`, see [Pipeline scripting](../pipeline.md)) start the server with it.
 
 The protocol goes over stdin and stdout; the server's own logs go to stderr. `--scene` opens
 a scene other than the project's startup one. `--allow` replaces `[mcp] allow` from
@@ -386,6 +481,7 @@ where to find it, and the token to use, to `<project>/.ackee/mcp.json`.
 ```text
 ackee_server --module <path>... [--graph name=dir]... --scene level.ron [--input input.ron]
              [--pack game.ackpak] [--project ackee.toml] [--listen addr:port] [--frames N]
+             [--token-key FILE]... [--audience HEX] | [--insecure]
              [--report r.json] [--save-dir dir] [--quiet]
 ackee_server [--config server.toml]
 ```
@@ -395,4 +491,8 @@ It listens on `--listen` (default: every interface, on the `[net]` port), steps 
 minute; `--quiet` turns both off). It runs until it's stopped, or for `--frames` frames; then it
 disconnects its clients and writes `--report`. Started without a module or scene, it reads
 `server.toml` next to itself.
+
+It admits only clients with a connect token signed by a key given with `--token-key` (Phase
+69c), for its audience (`--audience`, or the random one it prints) or for any; `--insecure` lets
+anyone in and says so ([Networking](../networking.md#who-may-join)).
 

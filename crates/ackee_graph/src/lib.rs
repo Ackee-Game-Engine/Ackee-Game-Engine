@@ -32,6 +32,15 @@
 //! [`behaviour::TreeNode`] of composites, decorators and tasks over the asset's functions,
 //! run by a [`behaviour::TreeRunner`] once a fixed step.
 //!
+//! Phase 87a adds state graphs ([`GraphKind::StateMachine`], `*.states.ron`): a
+//! [`state_graph::StateGraph`] of states, transitions on events, conditions and timers, and
+//! utility scoring over the asset's functions, run by a [`state_graph::StateRunner`] once a
+//! fixed step on the same VM and debugger as behaviour trees.
+//!
+//! Phase 74 adds material graphs ([`GraphKind::Material`], `*.matgraph.ron`): value nodes
+//! from [`material_nodes`] wired output to input, compiled to WGSL by `ackee_material` and
+//! never to bytecode.
+//!
 //! The crate has no UI and no `unsafe`, and builds for the web.
 
 #![forbid(unsafe_code)]
@@ -42,6 +51,7 @@ pub mod compile;
 pub mod diagnostic;
 pub mod fuzzing;
 pub mod registry;
+pub mod state_graph;
 pub mod types;
 pub mod vm;
 
@@ -51,8 +61,9 @@ pub use ackee_scene::format::PropertyLiteral;
 pub use asset::{
     ANIMATION_GRAPH_EXTENSION, Comment, EnumDecl, EventDecl, EventGraph, FieldDecl, Function,
     FunctionFlag, GRAPH_EXTENSION, GRAPH_VERSION, GraphAsset, GraphBody, GraphError, GraphKind,
-    Link, Local, Macro, Node, NodeId, Param, PinRef, QuantizationDesc, SYNTH_GRAPH_EXTENSION,
-    State, StateMachine, StructDecl, Transition, TransitionBlend, Variable, VariableFlag,
+    Link, Local, MATERIAL_GRAPH_EXTENSION, Macro, Node, NodeId, Param, PinRef, QuantizationDesc,
+    SYNTH_GRAPH_EXTENSION, State, StateMachine, StructDecl, Transition, TransitionBlend, Variable,
+    VariableFlag,
 };
 pub use compile::{CompileOutput, CompiledGraph, compile};
 pub use diagnostic::{Diagnostic, Location, Section, Severity};
@@ -62,6 +73,10 @@ pub use registry::{
     NativeNode, NetQuery, NodeDef, NodeKind, NodeOp, NodeRegistry, Part, PinDef, PinDir, PinKind,
     ResolveError, RpcKind, SettingKind, SynthNode, SynthSetting, SynthSettingKind, Wildcard,
     animation_nodes, custom_events, latent_cancel_name, latent_poll_name, synth_node, synth_nodes,
+};
+pub use registry::{
+    MaterialDomain, MaterialNode, MaterialPin, MaterialSetting, MaterialSettingKind, material_node,
+    material_nodes, material_pins,
 };
 pub use types::{POSE, PinType, TypeError, TypeExpr, is_identifier};
 pub use vm::{Host, Instance, Program, RuntimeError, Value};

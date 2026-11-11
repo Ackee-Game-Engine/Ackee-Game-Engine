@@ -1,0 +1,65 @@
+// A dissolve (Phase 74): a material graph shared by samples/dissolve_rust and dissolve_cpp.
+//
+// Noise over the world position, against the global material parameter `dissolve` (0 whole, 1
+// gone), which gameplay sets each frame: what is below it is cut out (masked), and a band just
+// above it glows. The glow's colour, the noise's scale and the body's colour are parameters an
+// instance overrides (materials/*.material.ron); the `Checker` switch picks a checker pattern or
+// a flat colour when the material is cooked.
+(
+    version: 1,
+    kind: Material,
+    event_graphs: [
+        (
+            name: "Material",
+            nodes: [
+                (id: 1, key: "material.Surface", pos: (1400.0, 0.0), settings: {"alpha_cutoff": 0.5, "blend": "Masked", "two_sided": true}),
+                (id: 2, key: "material.ScalarParameter", pos: (0.0, 300.0), settings: {"default": 3.0, "name": "NoiseScale"}),
+                (id: 3, key: "material.Noise", pos: (220.0, 300.0), settings: {"octaves": 3.0}),
+                (id: 4, key: "material.GlobalParameter", pos: (220.0, 460.0), settings: {"name": "dissolve"}),
+                (id: 5, key: "material.Subtract", pos: (460.0, 360.0)),
+                (id: 6, key: "material.Add", pos: (700.0, 360.0), pins: {"B": 0.5}),
+                (id: 7, key: "material.SmoothStep", pos: (700.0, 520.0), pins: {"Max": 0.0, "Min": 0.07}),
+                (id: 8, key: "material.VectorParameter", pos: (700.0, 680.0), settings: {"default": [6.0, 1.6, 0.25, 1.0], "name": "Glow"}),
+                (id: 9, key: "material.Multiply", pos: (940.0, 600.0)),
+                (id: 10, key: "material.VectorParameter", pos: (220.0, -200.0), settings: {"default": [0.18, 0.3, 0.75, 1.0], "name": "Color"}),
+                (id: 11, key: "material.TexCoord", pos: (0.0, -40.0)),
+                (id: 12, key: "material.Multiply", pos: (220.0, -40.0), pins: {"B": 4.0}),
+                (id: 13, key: "material.Floor", pos: (460.0, -40.0)),
+                (id: 14, key: "material.Split", pos: (700.0, -40.0)),
+                (id: 15, key: "material.Add", pos: (940.0, -40.0)),
+                (id: 16, key: "material.Multiply", pos: (940.0, 120.0), pins: {"B": 0.5}),
+                (id: 17, key: "material.Frac", pos: (1180.0, 120.0)),
+                (id: 18, key: "material.Lerp", pos: (1180.0, -160.0), pins: {"Alpha": 0.0}),
+                (id: 19, key: "material.Multiply", pos: (940.0, -220.0), pins: {"B": 0.55}),
+                (id: 20, key: "material.StaticSwitch", pos: (1180.0, -320.0), settings: {"default": true, "name": "Checker"}),
+                (id: 21, key: "material.Scalar", pos: (940.0, 260.0), settings: {"value": 0.35}),
+            ],
+            links: [
+                (from: (2, "Out"), to: (3, "Scale")),
+                (from: (3, "Out"), to: (5, "A")),
+                (from: (4, "X"), to: (5, "B")),
+                (from: (5, "Out"), to: (6, "A")),
+                (from: (6, "Out"), to: (1, "OpacityMask")),
+                (from: (5, "Out"), to: (7, "X")),
+                (from: (8, "RGB"), to: (9, "A")),
+                (from: (7, "Out"), to: (9, "B")),
+                (from: (9, "Out"), to: (1, "Emissive")),
+                (from: (11, "UV"), to: (12, "A")),
+                (from: (12, "Out"), to: (13, "X")),
+                (from: (13, "Out"), to: (14, "In")),
+                (from: (14, "R"), to: (15, "A")),
+                (from: (14, "G"), to: (15, "B")),
+                (from: (15, "Out"), to: (16, "A")),
+                (from: (16, "Out"), to: (17, "X")),
+                (from: (10, "RGB"), to: (18, "A")),
+                (from: (10, "RGB"), to: (19, "A")),
+                (from: (19, "Out"), to: (18, "B")),
+                (from: (17, "Out"), to: (18, "Alpha")),
+                (from: (18, "Out"), to: (20, "True")),
+                (from: (10, "RGB"), to: (20, "False")),
+                (from: (20, "Out"), to: (1, "BaseColor")),
+                (from: (21, "Out"), to: (1, "Roughness")),
+            ],
+        ),
+    ],
+)

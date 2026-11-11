@@ -50,6 +50,13 @@ without it runs on the system runtime and loses nothing it had. Its licence asks
 does (an application with functionality of its own, terms that protect Microsoft as much,
 Microsoft indemnified, notices kept); the roadmap's "Before a public release" lists them.
 
+If you work on the engine or run your game from a debug build on this runtime, give it its
+debug layer too: `scripts/fetch-agility.ps1 -DebugLayer` puts the SDK's `d3d12SDKLayers.dll`
+beside `D3D12Core.dll`. A debug build asks D3D12 to check how it is being used, and the Agility
+SDK's runtime does that only with the debug layer of its own SDK, whatever Windows' "Graphics
+Tools" holds. Without the file the game still runs, D3D12 checks nothing, and the log says so
+with the command to run. The file stays on your machine: `ackee package` leaves it behind.
+
 The same goes for NVIDIA DLSS: when the DLSS shim and `nvngx_dlss.dll` are beside the Ackee you
 package with, the game gets them, NVIDIA's Ray Reconstruction and Frame Generation libraries if
 they are there too, and `DLSS-LICENSE.txt`, and `ackee package` names what it carried. Without
@@ -92,6 +99,13 @@ Run the server on a machine players can reach (it listens on the project's `[net
 players join it with `blaster_rust --connect host:7777`. The server loads the same module
 and pack, so one folder serves both. `--server` can't be combined with `--static`: the server
 loads the module as a library.
+
+For Linux hosts and containers, `ackee package --server --target linux` writes the server alone
+to `dist/<name>_server_linux/`: the Linux server and module, the pack, a `server.toml` with a
+status endpoint, a `Dockerfile`, a systemd unit and an Agones fleet (Phase 88b; see
+[Networking](networking.md#dedicated-servers-in-production)). The server (`--server-exe`) and a
+Rust or C++ module (`--server-module`) are built for `x86_64-unknown-linux-gnu` on Linux or in
+WSL first; a graph game packages from any machine.
 
 For shipping, use release builds of the tools, so the player itself is optimized:
 
@@ -199,8 +213,10 @@ Cooking reads everything in the asset directory (the startup scene's directory) 
 - **Characters** take their side-cars with them: `*.shapes.ron`, `*.lods.ron` and `*.cloth.ron`
   are parsed, and a `*.ackhair` groom is copied byte for byte once its magic, version and length
   have been checked against its own header. Every file a `*.character.ron` names must exist.
-- **`saves/`**, hidden files, `*.creator.ron` character recipes and unknown file types are left
-  out; the cook output lists them with the reason.
+- **`saves/`**, hidden files, `*.creator.ron` character recipes, the asset database's
+  `*.meta.ron` side-cars and `*.redirect.ron` redirects, and unknown file types are left out;
+  the cook output lists them with the reason. A RON file's `//@` header (its asset id, tags and
+  reference ids) is stripped before it is packed, so it never changes a cooked byte.
 
 Block compression is lossy: packaged frames differ slightly from the loose files. To ship
 uncompressed textures, which render exactly like the loose files, set this in `ackee.toml`:
@@ -227,6 +243,64 @@ packaged run against a loose-file run byte for byte; see
 [project files](reference/project-files.md#cook).
 
 Cooking is deterministic: the same assets always produce the same pack.
+
+### The incremental cook
+
+The cook keeps what each asset cooked to in a **derived-data cache** (Phase 73d) and cooks only
+what changed. An entry's key is SHA-256 over everything the cook read for that asset: its bytes
+(without its `//@` header), the `[cook]` settings, the facts the cook derives from the scene for
+it (how its materials use a texture, whether it is virtual geometry or has a convex hull), the
+bytes of everything it reaches through references -- hard and soft, its side-cars, a terrain's
+tiles -- the cook's own build, and for GPU work the device (`cpu` for `[tools] device = "auto"`
+and `"cpu"`, whose GPU paths give the CPU's bytes; the adapter for `"gpu"`). A hit is exactly the
+bytes the cook would have written, so a second cook of an unchanged project cooks nothing and
+writes a byte-identical pack, and changing one texture cooks that texture and the assets that
+reach it -- its materials, the prefabs and scenes that use them -- and nothing else. Errors are
+never cached.
+
+```toml
+[cook]
+incremental = true             # the default
+shared_cache = "//build/ddc"   # optional: a directory shared with other machines
+```
+
+The cache is `target/ackee-cook-cache/ddc` in the project. A **shared cache** (a network drive,
+relative to the project or absolute) is read when the project's own misses and written after a
+cook, so a team's machines and its build machine cook each change once. `ackee cook` prints the
+hits and misses and the time taken; `--full` cooks everything.
+
+### Asset checks
+
+Before anything is cooked the asset database checks every reference (Phase 73a) and runs the
+rules `[assets]` sets (Phase 73e). References that cannot be followed -- a recorded id that is
+nowhere, an asset that moved, a path a rename left a redirect at -- fail the cook with the file
+and the line. The rules are warnings, or errors with `validation_errors = true`:
+
+```toml
+[assets]
+validation_errors = false
+texture_max_size = 8192     # the largest side of any texture; 0 for no limit
+lod_triangles = 100000      # a model with more triangles and no levels of detail is reported
+require_licence = true      # an asset that came from outside (a Library download) needs one
+
+[assets.texture_groups]     # limits by folder until Phase 75c's texture groups
+"ui" = 2048
+
+[assets.naming]
+lowercase = true
+no_spaces = true
+
+[assets.naming.patterns]    # by asset type, `*` for anything
+texture = "t_*"
+material = "*.material.ron"
+```
+
+Each finding names the asset and the fix (`ui/Big Icon.png: is 4096x4096, over the ui group's
+limit of 2048 -- export it at 2048 or less, or give ui/Big Icon.png.texture.ron max_size: (full:
+Some(2048))`). A texture whose `.texture.ron` already limits it is held to the limited size; a
+model marked virtual needs no levels of detail. The editor runs the same checks when a file is
+saved or changes on disk and lists them in the Problems panel; `ackee assets validate` runs them
+from the command line.
 
 ## How a packaged game loads
 
@@ -305,3 +379,34 @@ data     file contents
 
 Every read checks the hash, so a damaged pack is reported instead of loading garbage. The
 format is implemented in the `ackee_vfs` crate.
+
+
+## Shipping to Steam
+
+`ackee package --steam` writes SteamPipe's build scripts beside the package (Phase 69d), for a
+game with `[platform] steam_app_id`:
+
+```toml
+[platform]
+steam_app_id = 2460010
+
+[steam]
+depot_id = 2460011      # default: the app id plus one, Steam's first depot
+branch = "beta"         # set live on this beta branch; left out, set it live on the partner site
+```
+
+```text
+dist/<game>/                    the package: the depot's content
+dist/<game>_steampipe/
+  app_build_2460010.vdf         the app, the build's description ("<game> <build id>"), the branch
+  depot_build_2460011.vdf       every file of the package, without *.pdb or a steam_appid.txt
+  output/                       SteamPipe's cache and logs, outside the content
+```
+
+Then `steamcmd +login <builder account> +run_app_build <dist>/<game>_steampipe/app_build_<app>.vdf
++quit` uploads it; `ackee` never signs in or uploads to Steam. `--steam-preview` writes a
+preview build, which steamcmd checks without uploading. SteamPipe will not set the default
+branch live from a script, so `branch = "default"` is refused. With `--upload-symbols` the same
+command sends the build's PDBs to the crash service ([Logs, crash reports and
+telemetry](crash-reports.md#debug-symbols)), and the build id stamped into `game.toml` ties the
+Steam build, its crash reports and its symbols together.

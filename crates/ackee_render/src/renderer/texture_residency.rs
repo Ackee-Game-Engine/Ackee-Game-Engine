@@ -114,6 +114,9 @@ pub(super) struct TextureStreaming {
     frame: u64,
     /// Whether textures may stream at all ([`Renderer::set_texture_streaming_allowed`]).
     allowed: bool,
+    /// The texture group the upload in progress is in (Phase 75c), set only for the length of
+    /// [`Renderer::upload_texture_data_in_group`].
+    pub(super) group: Option<crate::TextureGroupLimits>,
 }
 
 impl std::fmt::Debug for TextureStreaming {
@@ -134,6 +137,7 @@ impl TextureStreaming {
             ring,
             frame: 0,
             allowed: true,
+            group: None,
         }
     }
 
@@ -172,10 +176,19 @@ fn streamed_format(
             false => wgpu::TextureFormat::Bc7RgbaUnorm,
         },
         TextureEncoding::Bc5 if compressed => wgpu::TextureFormat::Bc5RgUnorm,
+        TextureEncoding::Bc1 if compressed => match srgb {
+            true => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+            false => wgpu::TextureFormat::Bc1RgbaUnorm,
+        },
+        TextureEncoding::Bc4 if compressed => wgpu::TextureFormat::Bc4RUnorm,
         TextureEncoding::Bc6h if compressed => wgpu::TextureFormat::Bc6hRgbUfloat,
         TextureEncoding::Rgba16f => wgpu::TextureFormat::Rgba16Float,
         TextureEncoding::Rgba8 => rgba8_format(color_space),
-        TextureEncoding::Bc7 | TextureEncoding::Bc5 | TextureEncoding::Bc6h => return None,
+        TextureEncoding::Bc7
+        | TextureEncoding::Bc5
+        | TextureEncoding::Bc6h
+        | TextureEncoding::Bc1
+        | TextureEncoding::Bc4 => return None,
     })
 }
 
@@ -340,7 +353,7 @@ impl Renderer {
         let tail = source.streamed();
         // What the device and `texture_quality` allow of it, as a whole texture would drop
         // its top levels: the finest level it may ever have.
-        let limit = self.material_texture_limit();
+        let limit = self.material_texture_limit_for(width, height);
         let floor = levels_over_limit(width, height, levels, limit);
         let (fw, fh) = mip_size(width, height, floor);
         if floor > tail || !fits_texture_limit(fw, fh, limit) {
@@ -356,6 +369,11 @@ impl Renderer {
             level_bytes,
             tail: tail as u32,
             floor: floor as u32,
+            weight: self
+                .assets
+                .streaming
+                .group
+                .map_or(16, |group| group.stream_weight()),
         };
         let slot = self
             .assets

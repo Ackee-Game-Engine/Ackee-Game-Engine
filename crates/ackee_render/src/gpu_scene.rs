@@ -272,6 +272,9 @@ pub struct RenderStats {
     /// vertex pipeline, small ones through the compute rasterizer.
     pub vg_clusters_hardware: u32,
     pub vg_clusters_software: u32,
+    /// Clusters of cut-out and two-sided materials, which are drawn a material at a time with
+    /// the material bound (Phase 86a).
+    pub vg_clusters_material: u32,
     /// Whether the frame drew virtual geometry's clusters through mesh shaders rather than as
     /// indirect draws through a vertex shader ([`crate::VirtualRasterPath`]); and whether a task
     /// stage launched them. Both false for a frame without virtual geometry.
@@ -344,6 +347,8 @@ pub struct RenderStats {
     /// What the ray scene's opacity micromaps came to this frame: masked meshes traced through
     /// one, micromaps and BLAS built, and the bytes they hold (Phase 28h).
     pub opacity_micromaps: crate::opacity_micromap::MicromapStats,
+    /// Which pipeline drew the opaque scene, and what the deferred one drew (ADR 0069).
+    pub deferred: crate::deferred::DeferredStats,
 }
 
 /// Where per-object data lives on the GPU.

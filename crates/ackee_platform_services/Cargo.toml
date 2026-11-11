@@ -9,7 +9,10 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+ackee_core.workspace = true
 libloading.workspace = true
+# Capture transcripts (Phase 69a) are JSON Lines.
+serde_json.workspace = true
 
 [lints]
 workspace = true

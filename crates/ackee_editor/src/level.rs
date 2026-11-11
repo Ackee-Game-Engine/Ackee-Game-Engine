@@ -82,6 +82,76 @@ impl SnapSettings {
     pub const SCALE_STEPS: [f32; 6] = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0];
 }
 
+/// Snap sizes kept under a name (Phase 78d): the built-in ones and those saved from the
+/// toolbar, which the preferences keep.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SnapPreset {
+    pub name: String,
+    pub snap: SnapSettings,
+}
+
+/// The presets every project has: a blockout grid, architecture, props, and fine work.
+pub fn builtin_snap_presets() -> Vec<SnapPreset> {
+    let preset = |name: &str, translate, rotate, scale| SnapPreset {
+        name: name.to_owned(),
+        snap: SnapSettings {
+            translate,
+            rotate,
+            scale,
+        },
+    };
+    vec![
+        preset("Blockout (1 m, 15°)", 1.0, 15.0, 0.25),
+        preset("Architecture (0.25 m, 90°)", 0.25, 90.0, 0.25),
+        preset("Props (0.1 m, 5°)", 0.1, 5.0, 0.1),
+        preset("Fine (0.01 m, 1°)", 0.01, 1.0, 0.01),
+    ]
+}
+
+/// The toolbar's preset menu: picking one sets every snap size (and turns snapping on);
+/// "Save Current" keeps the sizes now in use under a name.
+pub fn snap_presets(ui: &mut egui::Ui, state: &mut UiState) {
+    ui.menu_button("Presets", |ui| {
+        let mut all = builtin_snap_presets();
+        all.extend(state.prefs.snap_presets.iter().cloned());
+        for preset in &all {
+            if ui
+                .radio(state.snap == preset.snap, preset.name.as_str())
+                .clicked()
+            {
+                state.snap = preset.snap;
+                state.snapping = true;
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut state.level_design.preset_name)
+                    .hint_text("name")
+                    .desired_width(100.0),
+            );
+            let name = state.level_design.preset_name.trim().to_owned();
+            if ui
+                .add_enabled(!name.is_empty(), egui::Button::new("Save Current"))
+                .clicked()
+            {
+                state.prefs.snap_presets.retain(|p| p.name != name);
+                state.prefs.snap_presets.push(SnapPreset {
+                    name,
+                    snap: state.snap,
+                });
+                state.level_design.preset_name.clear();
+            }
+        });
+        if !state.prefs.snap_presets.is_empty() && ui.button("Forget Saved Presets").clicked() {
+            state.prefs.snap_presets.clear();
+        }
+    })
+    .response
+    .on_hover_text("Snap presets: every snap size at once");
+}
+
 /// A metre or scale step as the controls show it: "0.25", "1", "10".
 fn step_label(step: f32) -> String {
     let text = format!("{step:.2}");
@@ -286,6 +356,7 @@ pub fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) 
             state.pivot_here = None;
         }
     });
+    level_design_menu(ui, editor, state);
     ui.separator();
     if item(ui, selected, "Hide Selected", &key(Command::HideSelection)) {
         editor.hide_selection();
@@ -377,4 +448,48 @@ pub fn snap_to_floor(editor: &mut Editor, state: &mut UiState) {
         Ok(_) => {}
         Err(error) => state.error(error),
     }
+}
+
+/// The Level Design panel's commands that act on the selection (Phase 78), for the context
+/// menus.
+fn level_design_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    let editing = editor.is_editing();
+    let primary = editor.selection();
+    let blockout = primary.is_some_and(|e| editor.blockout(e).is_some());
+    ui.menu_button("Level Design", |ui| {
+        if item(ui, editing && blockout, "Cut Doorway", "")
+            && let Some(entity) = primary
+        {
+            let result = editor.cut_doorway(entity);
+            state.report(result);
+        }
+        if item(
+            ui,
+            editing && blockout && editor.selected().len() > 1,
+            "Subtract from Last Selected",
+            "",
+        ) {
+            let result = editor.subtract_selection();
+            state.report(result);
+        }
+        if item(
+            ui,
+            editing && primary.is_some(),
+            "Make Prefab from Selection",
+            "",
+        ) && let Some(entity) = primary
+        {
+            let path = editor.prefab_path_for(entity);
+            let result = editor.replace_selection_with_new_prefab(&path);
+            if state.report(result).is_some() {
+                state.notify(format!("Made `{}`", path.display()));
+            }
+        }
+        if item(ui, editing && primary.is_some(), "Apply All to Prefab", "")
+            && let Some(entity) = primary
+        {
+            let result = editor.apply_all_overrides(entity);
+            state.report(result);
+        }
+    });
 }

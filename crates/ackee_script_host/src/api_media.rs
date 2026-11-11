@@ -1,7 +1,7 @@
 //! ABI 1.2 engine functions: mouse, random numbers, in-game UI, particles, skeletal and
 //! sprite animation, and profiling.
 
-use std::ffi::{c_char, c_void};
+use ackee_abi_core::OptOut;
 
 use ackee_ecs::World;
 use ackee_platform::{Input, MouseButton};
@@ -13,8 +13,7 @@ use ackee_script_api::*;
 
 use ackee_render::text::{UiFonts, measure};
 
-use crate::api::{HostState, with_host, with_host_parallel_safe};
-use crate::api_gameplay::text;
+use crate::api::HostState;
 use crate::from_abi_entity;
 
 fn button(raw: u32) -> Option<MouseButton> {
@@ -54,126 +53,97 @@ pub(crate) fn draw(state: &HostState, world: &mut World, f: impl FnOnce(&mut UiC
     f(canvas(world));
 }
 
-/// # Safety
-/// `color` must be null or point to a readable `AckeeColor`.
-pub(crate) unsafe fn color(color: *const AckeeColor) -> [f32; 4] {
-    // SAFETY: caller contract.
-    unsafe { color.as_ref() }.map_or([1.0; 4], |c| [c.r, c.g, c.b, c.a])
+/// A tint a module passed: null is white.
+pub(crate) fn tint(color: Option<AckeeColor>) -> [f32; 4] {
+    color.map_or([1.0; 4], |c| [c.r, c.g, c.b, c.a])
 }
 
-/// # Safety
-/// `rect` must be null or point to a readable `AckeeRect`.
-pub(crate) unsafe fn rect(rect: *const AckeeRect) -> Option<[f32; 4]> {
-    // SAFETY: caller contract.
-    unsafe { rect.as_ref() }.map(|r| [r.x, r.y, r.width, r.height])
+/// A rectangle a module passed, as `[x, y, width, height]`.
+pub(crate) fn rect_of(r: AckeeRect) -> [f32; 4] {
+    [r.x, r.y, r.width, r.height]
 }
 
-pub(crate) unsafe extern "C" fn mouse_position(host: *mut c_void, out: *mut AckeeVec2) -> bool {
-    with_host(host, false, |_, world| {
-        let Some(input) = world.resource::<Input>() else {
-            return false;
-        };
-        let (Some(cursor), Some(window)) = (input.cursor_position(), input.window_size()) else {
-            return false;
-        };
-        if cursor.x < 0.0 || cursor.y < 0.0 || cursor.x > window.x || cursor.y > window.y {
-            return false;
-        }
-        // In the UI units the canvas draws in, the player's UI scale included (Phase 59e).
-        let scale = world.resource::<UiCanvas>().map_or(1.0, UiCanvas::scale);
-        let units = cursor * (ackee_scene::ui::UI_HEIGHT / (window.y.max(1.0) * scale));
-        if !out.is_null() {
-            // SAFETY: the module passes a writable `AckeeVec2`.
-            unsafe {
-                *out = AckeeVec2 {
-                    x: units.x,
-                    y: units.y,
-                }
-            };
-        }
-        true
-    })
-}
-
-pub(crate) unsafe extern "C" fn mouse_down(host: *mut c_void, raw: u32) -> bool {
-    with_host(host, false, |_, world| {
-        button(raw).is_some_and(|b| world.resource::<Input>().is_some_and(|i| i.mouse_down(b)))
-    })
-}
-
-pub(crate) unsafe extern "C" fn mouse_pressed(host: *mut c_void, raw: u32) -> bool {
-    with_host(host, false, |_, world| {
-        button(raw).is_some_and(|b| {
-            world
-                .resource::<Input>()
-                .is_some_and(|i| i.mouse_pressed(b))
-        })
-    })
-}
-
-pub(crate) unsafe extern "C" fn random(host: *mut c_void) -> f64 {
-    with_host(host, 0.0, |_, world| {
-        if world.resource::<GameRandom>().is_none() {
-            world.insert_resource(GameRandom(Rng::new(1)));
-        }
-        world
-            .resource_mut::<GameRandom>()
-            .expect("inserted above")
-            .0
-            .next_f64()
-    })
-}
-
-pub(crate) unsafe extern "C" fn ui_screen_size(host: *mut c_void, out: *mut AckeeVec2) {
-    let size = with_host(host, UiCanvas::default().screen_size(), |_, world| {
-        world
-            .resource::<UiCanvas>()
-            .map_or_else(|| UiCanvas::default().screen_size(), UiCanvas::screen_size)
-    });
-    if !out.is_null() {
-        // SAFETY: the module passes a writable `AckeeVec2`.
-        unsafe {
-            *out = AckeeVec2 {
-                x: size[0],
-                y: size[1],
-            }
-        };
-    }
-}
-
-pub(crate) unsafe extern "C" fn ui_rect(
-    host: *mut c_void,
-    area: *const AckeeRect,
-    tint: *const AckeeColor,
-) {
-    // SAFETY: the module passes null or readable values.
-    let (Some(area), tint) = (unsafe { rect(area) }, unsafe { color(tint) }) else {
-        return;
+pub(crate) fn mouse_position(
+    _: &mut HostState,
+    world: &mut World,
+    out: OptOut<'_, AckeeVec2>,
+) -> bool {
+    let Some(input) = world.resource::<Input>() else {
+        return false;
     };
-    with_host(host, (), |state, world| {
-        draw(state, world, |c| c.rect(area, tint))
+    let (Some(cursor), Some(window)) = (input.cursor_position(), input.window_size()) else {
+        return false;
+    };
+    if cursor.x < 0.0 || cursor.y < 0.0 || cursor.x > window.x || cursor.y > window.y {
+        return false;
+    }
+    // In the UI units the canvas draws in, the player's UI scale included (Phase 59e).
+    let scale = world.resource::<UiCanvas>().map_or(1.0, UiCanvas::scale);
+    let units = cursor * (ackee_scene::ui::UI_HEIGHT / (window.y.max(1.0) * scale));
+    out.set(AckeeVec2 {
+        x: units.x,
+        y: units.y,
     });
+    true
+}
+
+pub(crate) fn mouse_down(_: &mut HostState, world: &mut World, raw: u32) -> bool {
+    button(raw).is_some_and(|b| world.resource::<Input>().is_some_and(|i| i.mouse_down(b)))
+}
+
+pub(crate) fn mouse_pressed(_: &mut HostState, world: &mut World, raw: u32) -> bool {
+    button(raw).is_some_and(|b| {
+        world
+            .resource::<Input>()
+            .is_some_and(|i| i.mouse_pressed(b))
+    })
+}
+
+pub(crate) fn random(_: &mut HostState, world: &mut World) -> f64 {
+    if world.resource::<GameRandom>().is_none() {
+        world.insert_resource(GameRandom(Rng::new(1)));
+    }
+    world
+        .resource_mut::<GameRandom>()
+        .expect("inserted above")
+        .0
+        .next_f64()
+}
+
+pub(crate) fn ui_screen_size(_: &mut HostState, world: &mut World, out: OptOut<'_, AckeeVec2>) {
+    let size = world
+        .resource::<UiCanvas>()
+        .map_or_else(|| UiCanvas::default().screen_size(), UiCanvas::screen_size);
+    out.set(AckeeVec2 {
+        x: size[0],
+        y: size[1],
+    });
+}
+
+pub(crate) fn ui_rect(
+    state: &mut HostState,
+    world: &mut World,
+    area: AckeeRect,
+    tint_: Option<AckeeColor>,
+) {
+    let (area, tint) = (rect_of(area), tint(tint_));
+    draw(state, world, |c| c.rect(area, tint));
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe extern "C" fn ui_text(
-    host: *mut c_void,
+pub(crate) fn ui_text(
+    state: &mut HostState,
+    world: &mut World,
     x: f32,
     y: f32,
     size: f32,
-    tint: *const AckeeColor,
+    tint_: Option<AckeeColor>,
     align: u32,
-    value: *const c_char,
-    length: usize,
+    value: &str,
 ) {
-    // SAFETY: the module passes a valid string and null or a readable color.
-    let (Some(value), tint) = (unsafe { text(value, length) }, unsafe { color(tint) }) else {
-        return;
-    };
-    with_host(host, (), |state, world| {
-        draw(state, world, |c| {
-            c.text([x, y], size, tint, TextAlign::from_raw(align), value)
-        });
+    let tint = tint(tint_);
+    draw(state, world, |c| {
+        c.text([x, y], size, tint, TextAlign::from_raw(align), value)
     });
 }
 
@@ -187,162 +157,128 @@ fn fonts(world: &mut World) -> &mut UiFonts {
     world.resource_mut::<UiFonts>().expect("inserted above")
 }
 
-pub(crate) unsafe extern "C" fn ui_font(
-    host: *mut c_void,
-    path: *const c_char,
-    length: usize,
-) -> u32 {
-    // SAFETY: the module passes a valid string.
-    let Some(path) = (unsafe { text(path, length) }) else {
-        return ACKEE_FONT_DEFAULT;
-    };
-    with_host(host, ACKEE_FONT_DEFAULT, |_, world| {
-        match fonts(world).load(path) {
-            Ok(id) => id,
-            Err(error) => {
-                ackee_core::log::warn!(target: "script", %error, "the default font is used instead");
-                ACKEE_FONT_DEFAULT
-            }
+pub(crate) fn ui_font(_: &mut HostState, world: &mut World, path: &str) -> u32 {
+    match fonts(world).load(path) {
+        Ok(id) => id,
+        Err(error) => {
+            ackee_core::log::warn!(target: "script", %error, "the default font is used instead");
+            ACKEE_FONT_DEFAULT
         }
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe extern "C" fn ui_text_box(
-    host: *mut c_void,
+pub(crate) fn ui_text_box(
+    state: &mut HostState,
+    world: &mut World,
     font: u32,
     x: f32,
     y: f32,
     size: f32,
     max_width: f32,
-    tint: *const AckeeColor,
+    tint_: Option<AckeeColor>,
     align: u32,
-    value: *const c_char,
-    length: usize,
+    value: &str,
 ) {
-    // SAFETY: the module passes a valid string and null or a readable color.
-    let (Some(value), tint) = (unsafe { text(value, length) }, unsafe { color(tint) }) else {
-        return;
-    };
-    with_host(host, (), |state, world| {
-        draw(state, world, |c| {
-            c.text_box(
-                [x, y],
-                size,
-                tint,
-                TextAlign::from_raw(align),
-                font,
-                max_width,
-                value,
-            )
-        });
+    let tint = tint(tint_);
+    draw(state, world, |c| {
+        c.text_box(
+            [x, y],
+            size,
+            tint,
+            TextAlign::from_raw(align),
+            font,
+            max_width,
+            value,
+        )
     });
 }
 
-pub(crate) unsafe extern "C" fn ui_measure_text(
-    host: *mut c_void,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ui_measure_text(
+    _: &mut HostState,
+    world: &mut World,
     font: u32,
     size: f32,
-    value: *const c_char,
-    length: usize,
+    value: Option<&str>,
     max_width: f32,
-    out: *mut AckeeVec2,
+    out: OptOut<'_, AckeeVec2>,
 ) {
-    // SAFETY: the module passes a valid string.
-    let measured = match unsafe { text(value, length) } {
-        Some(value) => with_host_parallel_safe(host, [0.0, 0.0], |_, world| {
-            match world.resource::<UiFonts>() {
-                Some(fonts) => measure(fonts, font, size, value, max_width),
-                None => measure(&UiFonts::default(), font, size, value, max_width),
-            }
-        }),
+    let measured = match value {
+        Some(value) => match world.resource::<UiFonts>() {
+            Some(fonts) => measure(fonts, font, size, value, max_width),
+            None => measure(&UiFonts::default(), font, size, value, max_width),
+        },
         None => [0.0, 0.0],
     };
-    if !out.is_null() {
-        // SAFETY: the module passes a writable `AckeeVec2`.
-        unsafe {
-            *out = AckeeVec2 {
-                x: measured[0],
-                y: measured[1],
-            }
-        };
-    }
-}
-
-pub(crate) unsafe extern "C" fn ui_set_clip(host: *mut c_void, area: *const AckeeRect) {
-    // SAFETY: the module passes null or a readable rectangle.
-    let area = unsafe { rect(area) };
-    with_host(host, (), |state, world| {
-        draw(state, world, |c| c.set_clip(area))
+    out.set(AckeeVec2 {
+        x: measured[0],
+        y: measured[1],
     });
 }
 
-pub(crate) unsafe extern "C" fn ui_image(
-    host: *mut c_void,
-    area: *const AckeeRect,
-    tint: *const AckeeColor,
-    path: *const c_char,
-    length: usize,
-) -> AckeeStatus {
-    // SAFETY: the module passes valid values.
-    let (Some(area), tint, Some(path)) = (unsafe { rect(area) }, unsafe { color(tint) }, unsafe {
-        text(path, length)
-    }) else {
-        return ACKEE_ERROR;
-    };
-    with_host(host, ACKEE_ERROR, |state, world| {
-        draw(state, world, |c| c.image(area, tint, path));
-        ACKEE_OK
-    })
+pub(crate) fn ui_set_clip(state: &mut HostState, world: &mut World, area: Option<AckeeRect>) {
+    let area = area.map(rect_of);
+    draw(state, world, |c| c.set_clip(area));
 }
 
-pub(crate) unsafe extern "C" fn particles_burst(
-    host: *mut c_void,
+pub(crate) fn ui_image(
+    state: &mut HostState,
+    world: &mut World,
+    area: AckeeRect,
+    tint_: Option<AckeeColor>,
+    path: &str,
+) -> AckeeStatus {
+    let (area, tint) = (rect_of(area), tint(tint_));
+    draw(state, world, |c| c.image(area, tint, path));
+    ACKEE_OK
+}
+
+pub(crate) fn particles_burst(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     count: u32,
 ) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let entity = from_abi_entity(entity);
-        if !world.has::<ParticleEmitter>(entity) {
-            return ACKEE_ERROR;
-        }
-        if world.resource::<EngineRequests>().is_none() {
-            world.insert_resource(EngineRequests::default());
-        }
-        world
-            .resource_mut::<EngineRequests>()
-            .expect("inserted above")
-            .particle_bursts
-            .push((entity, count));
-        ACKEE_OK
-    })
+    let entity = from_abi_entity(entity);
+    if !world.has::<ParticleEmitter>(entity) {
+        return ACKEE_ERROR;
+    }
+    if world.resource::<EngineRequests>().is_none() {
+        world.insert_resource(EngineRequests::default());
+    }
+    world
+        .resource_mut::<EngineRequests>()
+        .expect("inserted above")
+        .particle_bursts
+        .push((entity, count));
+    ACKEE_OK
 }
 
 fn with_component<T: ackee_ecs::Component>(
-    host: *mut c_void,
+    world: &mut World,
     entity: AckeeEntity,
     f: impl FnOnce(&mut T) -> bool,
 ) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |_, world| {
-        match world.get_mut::<T>(from_abi_entity(entity)) {
-            Some(component) => {
-                if f(component) {
-                    ACKEE_OK
-                } else {
-                    ACKEE_ERROR
-                }
+    match world.get_mut::<T>(from_abi_entity(entity)) {
+        Some(component) => {
+            if f(component) {
+                ACKEE_OK
+            } else {
+                ACKEE_ERROR
             }
-            None => ACKEE_ERROR,
         }
-    })
+        None => ACKEE_ERROR,
+    }
 }
 
-pub(crate) unsafe extern "C" fn particles_set_emitting(
-    host: *mut c_void,
+pub(crate) fn particles_set_emitting(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     emitting: bool,
 ) -> AckeeStatus {
-    with_component::<ParticleEmitter>(host, entity, |emitter| {
+    with_component::<ParticleEmitter>(world, entity, |emitter| {
         emitter.emitting = emitting;
         if emitting {
             emitter.elapsed = 0.0;
@@ -351,111 +287,94 @@ pub(crate) unsafe extern "C" fn particles_set_emitting(
     })
 }
 
-pub(crate) unsafe extern "C" fn animation_play(
-    host: *mut c_void,
+pub(crate) fn animation_play(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    name: *const c_char,
-    length: usize,
+    name: &str,
     blend_seconds: f32,
     looping: bool,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return ACKEE_ERROR;
-    };
-    with_component::<Animator>(host, entity, |animator| {
+    with_component::<Animator>(world, entity, |animator| {
         animator.play(name, blend_seconds.max(0.0), looping)
     })
 }
 
-pub(crate) unsafe extern "C" fn animation_set_speed(
-    host: *mut c_void,
+pub(crate) fn animation_set_speed(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     speed: f32,
 ) -> AckeeStatus {
-    with_component::<Animator>(host, entity, |animator| {
+    with_component::<Animator>(world, entity, |animator| {
         animator.speed = speed;
         true
     })
 }
 
-pub(crate) unsafe extern "C" fn animation_time(host: *mut c_void, entity: AckeeEntity) -> f32 {
-    with_host(host, -1.0, |_, world| {
-        world
-            .get::<Animator>(from_abi_entity(entity))
-            .map_or(-1.0, Animator::time)
-    })
+pub(crate) fn animation_time(_: &mut HostState, world: &mut World, entity: AckeeEntity) -> f32 {
+    world
+        .get::<Animator>(from_abi_entity(entity))
+        .map_or(-1.0, Animator::time)
 }
 
-pub(crate) unsafe extern "C" fn sprite_play(
-    host: *mut c_void,
+pub(crate) fn sprite_play(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    name: *const c_char,
-    length: usize,
+    name: &str,
 ) -> AckeeStatus {
-    // SAFETY: the module passes a valid string.
-    let Some(name) = (unsafe { text(name, length) }) else {
-        return ACKEE_ERROR;
-    };
-    with_component::<SpriteAnimator>(host, entity, |animator| animator.play(name))
+    with_component::<SpriteAnimator>(world, entity, |animator| animator.play(name))
 }
 
-pub(crate) unsafe extern "C" fn sprite_set_frame(
-    host: *mut c_void,
+pub(crate) fn sprite_set_frame(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     frame: u32,
 ) -> AckeeStatus {
-    with_host(host, ACKEE_ERROR, |_, world| {
-        let entity = from_abi_entity(entity);
-        let Some(animator) = world.get_mut::<SpriteAnimator>(entity) else {
-            return ACKEE_ERROR;
-        };
-        animator.set_frame(frame);
-        let uv = animator.uv_rect();
-        if let Some(sprite) = world.get_mut::<Sprite>(entity) {
-            sprite.uv_rect = uv;
-        }
-        ACKEE_OK
-    })
+    let entity = from_abi_entity(entity);
+    let Some(animator) = world.get_mut::<SpriteAnimator>(entity) else {
+        return ACKEE_ERROR;
+    };
+    animator.set_frame(frame);
+    let uv = animator.uv_rect();
+    if let Some(sprite) = world.get_mut::<Sprite>(entity) {
+        sprite.uv_rect = uv;
+    }
+    ACKEE_OK
 }
 
-pub(crate) unsafe extern "C" fn sprite_set_color(
-    host: *mut c_void,
+pub(crate) fn sprite_set_color(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
-    tint: *const AckeeColor,
+    tint_: Option<AckeeColor>,
 ) -> AckeeStatus {
-    // SAFETY: the module passes null or a readable color.
-    let tint = unsafe { color(tint) };
-    with_component::<Sprite>(host, entity, |sprite| {
+    let tint = tint(tint_);
+    with_component::<Sprite>(world, entity, |sprite| {
         sprite.color = tint;
         true
     })
 }
 
-pub(crate) unsafe extern "C" fn sprite_set_flip(
-    host: *mut c_void,
+pub(crate) fn sprite_set_flip(
+    _: &mut HostState,
+    world: &mut World,
     entity: AckeeEntity,
     flip_x: bool,
     flip_y: bool,
 ) -> AckeeStatus {
-    with_component::<Sprite>(host, entity, |sprite| {
+    with_component::<Sprite>(world, entity, |sprite| {
         sprite.flip_x = flip_x;
         sprite.flip_y = flip_y;
         true
     })
 }
 
-pub(crate) unsafe extern "C" fn profile_begin(
-    host: *mut c_void,
-    name: *const c_char,
-    length: usize,
-) {
-    if host.is_null() {
-        return;
-    }
+pub(crate) fn profile_begin(_: &mut HostState, _: &mut World, name: Option<&str>) {
     // Always push (an inert scope when profiling is off) so `profile_end` stays balanced.
-    // SAFETY: the module passes a valid string.
-    let name = unsafe { text(name, length) }.unwrap_or("?");
+    let name = name.unwrap_or("?");
     if ackee_core::profile::is_enabled() {
         ackee_core::profile::begin(name.to_owned());
     } else {
@@ -463,10 +382,8 @@ pub(crate) unsafe extern "C" fn profile_begin(
     }
 }
 
-pub(crate) unsafe extern "C" fn profile_end(host: *mut c_void) {
-    if !host.is_null() {
-        ackee_core::profile::end();
-    }
+pub(crate) fn profile_end(_: &mut HostState, _: &mut World) {
+    ackee_core::profile::end();
 }
 
 #[cfg(test)]
@@ -477,6 +394,7 @@ mod tests {
     use ackee_scene::Transform;
     use ackee_scene::format::{ParticlesDesc, SpriteAnimationDesc};
     use ackee_scene::ui::UiCommand;
+    use std::ffi::c_void;
 
     /// Runs `f` with a live host pointer for `entity`, as a script callback would.
     fn call(

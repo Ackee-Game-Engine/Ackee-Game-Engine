@@ -1,0 +1,9 @@
+// The dome's painted inside: an eighth of it, eight times.
+// Written by hand for the villa (Phase 71); the maps are made by tools/blender_art/villa/textures.py.
+(
+    base_color: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("textures/fresco_dome_albedo.png"),
+    metallic: 0.0,
+    roughness: 0.9,
+    weather: false,
+)

@@ -45,3 +45,7 @@ steam_api64.dll
 steam_api.dll
 libsteam_api.so
 steam_appid.txt
+
+# World partitions (Phase 77) the World panel, `world.build` and the far field bench write beside
+# their scenes: the cook builds its own from the scene, so they are never sources.
+samples/*/*.cells/

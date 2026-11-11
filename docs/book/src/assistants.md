@@ -185,3 +185,8 @@ hot-reloads the result into the open session, the way the editor's Build button 
   `max_bytes`, or a smaller `size`.
 - **A tool you expected is missing from `tools/list`** — it needs a permission this server
   was not given.
+
+## Scripts
+
+The same tools drive the editor from a Python script, with the same permissions and undo:
+see [Pipeline scripting and source control](pipeline.md).

@@ -185,13 +185,23 @@ impl Editor {
 
     /// Writes each level's file where what it would hold differs from what it holds. The
     /// files written.
+    ///
+    /// A level file's `//@` header (its asset id, tags and reference ids, Phase 73a) is kept:
+    /// the scene is what changed, not the asset's identity.
     pub(crate) fn save_levels(&self, path: &Path) -> Result<Vec<PathBuf>, String> {
         let mut written = Vec::new();
         for (file, scene) in self.level_files(path) {
-            if std::fs::read_to_string(&file).ok().as_deref() == Some(scene.to_ron().as_str()) {
+            let old = std::fs::read_to_string(&file).ok();
+            let body = scene.to_ron();
+            let text = ackee_engine::assetdb::keep_header(old.as_deref(), &body);
+            if old.as_deref() == Some(text.as_str()) {
                 continue;
             }
-            scene.save(&file).map_err(|e| e.to_string())?;
+            if text == body {
+                scene.save(&file).map_err(|e| e.to_string())?;
+            } else {
+                ackee_engine::assetdb::registry::write_atomically(&file, text.as_bytes())?;
+            }
             written.push(file);
         }
         Ok(written)

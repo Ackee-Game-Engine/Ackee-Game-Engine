@@ -8,6 +8,10 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[dependencies]
+# `Host::run_action`'s arguments and results (Phase 84c).
+serde_json.workspace = true
+
 [dev-dependencies]
 # The C header (`sdk/cpp/include/ackee/editor_api.h`) is checked against what it generates, as
 # the gameplay ABI's is (`ackee_script_api`).

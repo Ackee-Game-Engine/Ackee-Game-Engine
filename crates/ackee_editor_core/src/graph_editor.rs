@@ -476,7 +476,21 @@ impl GraphDocument {
         } else {
             return Err("wires go from an output to an input".into());
         };
-        if !pins_connect(&from_pin.kind, &to_pin.kind) {
+        // A material graph's values are one to four floats, and any width wires to any: the
+        // material compiler widens a scalar and keeps a vector's leading components.
+        let material_values = self.asset().is_material()
+            && [&from_pin.kind, &to_pin.kind].iter().all(|kind| {
+                matches!(
+                    kind,
+                    PinKind::Value(
+                        ackee_engine::reflect::TypeDesc::F32
+                            | ackee_engine::reflect::TypeDesc::Vec2
+                            | ackee_engine::reflect::TypeDesc::Vec3
+                            | ackee_engine::reflect::TypeDesc::Vec4
+                    )
+                )
+            });
+        if !material_values && !pins_connect(&from_pin.kind, &to_pin.kind) {
             return Err(format!(
                 "`{}` ({}) can't connect to `{}` ({})",
                 from_pin.name, from_pin.kind, to_pin.name, to_pin.kind
@@ -2087,13 +2101,33 @@ pub(crate) fn check_name(asset: &GraphAsset, name: &str) -> Result<(), String> {
 }
 
 /// What a new graph of a kind starts as: a component or animation graph with its event graph,
-/// a behaviour graph with a tree that waits (which an agent runs as it is), and the rest empty.
+/// a behaviour graph with a tree that waits (which an agent runs as it is), a state graph with
+/// one idle state, and the rest empty.
 pub fn starting_asset(kind: GraphKind) -> GraphAsset {
     let mut asset = GraphAsset::new(kind);
     if matches!(kind, GraphKind::Component | GraphKind::Animation) {
         asset.event_graphs.push(EventGraph {
             name: "EventGraph".into(),
             ..Default::default()
+        });
+    }
+    if kind == GraphKind::Material {
+        // A surface, as a new material starts: its output node, ready to be wired (Phase 74).
+        asset.event_graphs.push(EventGraph {
+            name: "Material".into(),
+            nodes: vec![Node::new(NodeId(1), "material.Surface", [600.0, 0.0])],
+            ..Default::default()
+        });
+    }
+    if kind == GraphKind::StateMachine {
+        use ackee_engine::graph::state_graph::{GraphState, StateGraph};
+        asset.machine = Some(StateGraph {
+            entry: "Idle".into(),
+            states: vec![GraphState {
+                name: "Idle".into(),
+                ..GraphState::default()
+            }],
+            ..StateGraph::default()
         });
     }
     if kind == GraphKind::Behaviour {
@@ -2116,6 +2150,8 @@ pub fn kind_label(kind: GraphKind) -> &'static str {
         GraphKind::Types => "Types",
         GraphKind::Behaviour => "Behaviour Graph",
         GraphKind::Synth => "Synth Graph",
+        GraphKind::Material => "Material Graph",
+        GraphKind::StateMachine => "State Graph",
     }
 }
 

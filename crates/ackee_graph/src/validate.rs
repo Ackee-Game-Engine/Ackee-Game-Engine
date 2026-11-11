@@ -185,6 +185,63 @@ impl GraphAsset {
                     out.push(Diagnostic::error(asset(), problem));
                 }
             }
+            GraphKind::StateMachine => {
+                if !self.variables.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a state graph keeps its state in the entity's blackboard, globals and \
+                         components, not in variables",
+                    ));
+                }
+                if !self.event_graphs.is_empty() {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a state graph runs its machine, not event graphs",
+                    ));
+                }
+                for problem in crate::state_graph::check_machine(self) {
+                    out.push(Diagnostic::error(asset(), problem));
+                }
+            }
+            GraphKind::Material => {
+                if self.event_graphs.len() != 1 {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        format!(
+                            "a material graph has one graph of values, not {}",
+                            self.event_graphs.len()
+                        ),
+                    ));
+                }
+                if !self.variables.is_empty()
+                    || !self.functions.is_empty()
+                    || !self.macros.is_empty()
+                {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a material graph takes its values through parameter nodes, and has no \
+                         variables, functions or macros",
+                    ));
+                }
+                let nodes = || self.event_graphs.iter().flat_map(|g| &g.nodes);
+                let outputs = nodes()
+                    .filter(|n| {
+                        crate::registry::MaterialDomain::of_output(&n.key)
+                            .is_some_and(|d| d != crate::registry::MaterialDomain::Function)
+                    })
+                    .count();
+                let function_outputs = nodes()
+                    .filter(|n| n.key == "material.FunctionOutput")
+                    .count();
+                if outputs > 1 || (outputs == 1 && function_outputs > 0) {
+                    out.push(Diagnostic::error(
+                        asset(),
+                        "a material graph ends in one output node (Surface, Decal, Light \
+                         Function, Fog Density, Post Process or UI), or is a function with \
+                         Function Outputs",
+                    ));
+                }
+            }
             GraphKind::Synth => {
                 if self.event_graphs.len() != 1 {
                     out.push(Diagnostic::error(
@@ -259,6 +316,12 @@ impl GraphAsset {
             out.push(Diagnostic::error(
                 asset(),
                 "only a behaviour graph has a tree",
+            ));
+        }
+        if self.machine.is_some() && self.kind != GraphKind::StateMachine {
+            out.push(Diagnostic::error(
+                asset(),
+                "only a state graph has a machine",
             ));
         }
         if (!self.structs.is_empty() || !self.enums.is_empty()) && self.kind != GraphKind::Types {
@@ -492,6 +555,30 @@ impl GraphAsset {
                 out.push(Diagnostic::error(
                     here(),
                     "quantization needs min < max and 1 to 32 bits",
+                ));
+            }
+            let conditions = [
+                VariableFlag::SkipOwner,
+                VariableFlag::OwnerOnly,
+                VariableFlag::InitialOnly,
+            ];
+            if conditions.iter().any(|flag| variable.has_flag(*flag))
+                && !variable.has_flag(VariableFlag::Replicated)
+            {
+                out.push(Diagnostic::error(
+                    here(),
+                    "skip_owner, owner_only and initial_only are for replicated variables",
+                ));
+            }
+            if conditions
+                .iter()
+                .filter(|flag| variable.has_flag(**flag))
+                .count()
+                > 1
+            {
+                out.push(Diagnostic::warning(
+                    here(),
+                    "one replication condition at a time: owner_only wins, then skip_owner",
                 ));
             }
             if variable.quantization.is_some() && !variable.has_flag(VariableFlag::Replicated) {
@@ -863,6 +950,36 @@ mod tests {
         assert_eq!(
             messages(&macros),
             ["error: asset: a macro library holds only macros"]
+        );
+    }
+
+    /// ABI 1.51: the replication conditions are for replicated variables, one at a time.
+    #[test]
+    fn replication_conditions_need_replicated_and_come_one_at_a_time() {
+        let mut asset = GraphAsset::new(GraphKind::Component);
+        let mut secret = Variable::new("secret", simple(PropertyType::I32));
+        secret.flags = vec![VariableFlag::Replicated, VariableFlag::OwnerOnly];
+        asset.variables.push(secret);
+        let mut alone = Variable::new("alone", simple(PropertyType::I32));
+        alone.flags = vec![VariableFlag::SkipOwner];
+        asset.variables.push(alone);
+        let mut both = Variable::new("both", simple(PropertyType::I32));
+        both.flags = vec![
+            VariableFlag::Replicated,
+            VariableFlag::OwnerOnly,
+            VariableFlag::InitialOnly,
+        ];
+        asset.variables.push(both);
+        assert_eq!(
+            messages(&asset),
+            [
+                "error: variable `alone`: skip_owner, owner_only and initial_only are for replicated variables",
+                "warning: variable `both`: one replication condition at a time: owner_only wins, then skip_owner",
+            ]
+        );
+        assert_eq!(
+            VariableFlag::OwnerOnly.field_flags(),
+            ackee_reflect::FieldFlags::REP_OWNER_ONLY
         );
     }
 

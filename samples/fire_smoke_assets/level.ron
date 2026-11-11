@@ -1,0 +1,57 @@
+// The fire-and-smoke sample (Phase 76), shared by samples/fire_smoke_rust and fire_smoke_cpp.
+//
+// A camp fire at dusk: one entity naming an effect (effects/fire.fx.ron) of three emitters --
+// flames that light the stones round them through the clustered lights, smoke a CPU module
+// swirls on the fixed step, and embers a GPU module colours -- and a `Stoker` that throws a
+// shower of embers on the beat. The report hashes every emitter's particles ("Fire",
+// "Fire/smoke", "Fire/embers"), the same in both languages.
+(
+    environment: (
+        exposure: 1.4,
+        bloom_threshold: 1.0,
+        bloom_intensity: 0.4,
+        seed: 76,
+    ),
+    entities: [
+        (
+            name: Some("Dusk"),
+            transform: (rotation: (-12.0, 140.0, 0.0)),
+            directional_light: Some((color: (0.55, 0.6, 0.85), intensity: 0.15, ambient: (0.02, 0.022, 0.035))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 1.6, 4.6), look_at: Some((0.0, 1.0, 0.0))),
+            camera: Some((fov_degrees: 55.0, far: 60.0, clear_color: (0.02, 0.022, 0.04, 1.0))),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.1, 0.0), scale: (16.0, 0.2, 16.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.16, 0.14, 0.12, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("StoneA"),
+            transform: (translation: (0.7, 0.12, 0.1), scale: (0.35, 0.25, 0.3)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.45, 0.43, 0.4, 1.0), roughness: 0.8)),
+        ),
+        (
+            name: Some("StoneB"),
+            transform: (translation: (-0.6, 0.12, 0.35), scale: (0.3, 0.22, 0.35)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.45, 0.43, 0.4, 1.0), roughness: 0.8)),
+        ),
+        (
+            name: Some("StoneC"),
+            transform: (translation: (-0.2, 0.12, -0.65), scale: (0.4, 0.24, 0.3)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.45, 0.43, 0.4, 1.0), roughness: 0.8)),
+        ),
+        (
+            name: Some("Fire"),
+            transform: (translation: (0.0, 0.1, 0.0)),
+            effect: Some("effects/fire.fx.ron"),
+            components: [(type: "Stoker", properties: {"interval": 1.0, "count": 24})],
+        ),
+    ],
+)

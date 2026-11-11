@@ -115,7 +115,8 @@ pub fn parse_graphics_settings(text: &str) -> Result<Vec<(String, f32)>, String>
 pub(crate) fn startup_graphics() -> &'static [(String, f32)] {
     static SETTINGS: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
     SETTINGS.get_or_init(|| {
-        let Ok(text) = std::env::var(GRAPHICS_ENV) else {
+        // `r.graphics` (Phase 85b), whose old name is `GRAPHICS_ENV`.
+        let Some(text) = ackee_core::cvar::text_given("r.graphics") else {
             return Vec::new();
         };
         match parse_graphics_settings(&text) {

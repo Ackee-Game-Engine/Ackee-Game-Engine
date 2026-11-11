@@ -781,3 +781,117 @@ fn predicted_effects_are_settled_by_the_servers_state() {
     );
     assert_eq!(attribute(server.world(), on_server, "health"), Some(90.0));
 }
+
+const ABILITY_LEVEL: &str = r#"(entities: [
+    (id: Some(1), name: Some("Floor"), transform: (translation: (0.0, -0.5, 0.0)), collider: Some((shape: Cuboid(half_extents: (20.0, 0.5, 20.0))))),
+    (id: Some(2), name: Some("Target"), transform: (translation: (2.0, 0.0, 0.0)), replicated: Some((interpolate: false)),
+     attributes: Some({"stamina": (base: 100.0, min: 0.0, max: 100.0)}),
+     abilities: Some(["abilities/dash.ability.ron"])),
+])"#;
+
+/// Phase 87b: an ability a client predicts activating on an entity the server simulates is
+/// settled by the server's state, as predicted effects are. One the server never activates is
+/// rolled back: no activation, its cost and cooldown undone, its serial given back. One the
+/// server activates too is kept, and the server's announcement of it does not play its cue a
+/// second time. Nothing in gameplay settles anything.
+#[test]
+fn a_predicted_ability_the_server_rejects_is_rolled_back_over_the_loopback() {
+    use ackee_engine::abilities::{ability_active, activate_ability, cues_of};
+    use ackee_engine::gameplay::{GameplayAbilities, attribute, has_tag};
+    let dir = std::env::temp_dir().join(format!("ackee_netplay_{}_abilities", std::process::id()));
+    std::fs::create_dir_all(dir.join("effects")).unwrap();
+    std::fs::create_dir_all(dir.join("abilities")).unwrap();
+    std::fs::write(dir.join("level.ron"), ABILITY_LEVEL).unwrap();
+    std::fs::write(
+        dir.join("abilities/dash.ability.ron"),
+        r#"(cost: Some("effects/cost.effect.ron"), cooldown: Some("effects/cooldown.effect.ron"),
+            tasks: [Wait(0.25)], cues: [(cue: "Cue.Dash.Start")])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("effects/cost.effect.ron"),
+        r#"(duration: Instant, modifiers: [(attribute: "stamina", value: -30.0)])"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("effects/cooldown.effect.ron"),
+        r#"(duration: Timed(30.0), tags: ["Cooldown.Dash"])"#,
+    )
+    .unwrap();
+    const DASH: &str = "abilities/dash.ability.ron";
+    let hub = LoopbackHub::new();
+    let mut server = game(&dir);
+    let mut client = game(&dir);
+    start_server(
+        server.world_mut(),
+        hub.server().unwrap(),
+        NetRole::DedicatedServer,
+    )
+    .unwrap();
+    start_client(client.world_mut(), hub.client()).unwrap();
+    for _ in 0..10 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let predictions = |client: &Simulation| {
+        let target = find(client.world(), "Target");
+        client
+            .world()
+            .get::<GameplayAbilities>(target)
+            .unwrap()
+            .0
+            .predictions()
+            .len()
+    };
+
+    // Predicted, and never activated by the server: rolled back.
+    let target = find(client.world(), "Target");
+    assert_eq!(
+        activate_ability(client.world_mut(), target, DASH, true),
+        Ok(1)
+    );
+    assert_eq!(attribute(client.world(), target, "stamina"), Some(70.0));
+    assert!(has_tag(client.world(), target, "Cooldown.Dash"));
+    assert_eq!(predictions(&client), 1, "made at the client's tick");
+    for _ in 0..20 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    let target = find(client.world(), "Target");
+    assert_eq!(predictions(&client), 0, "answered by the server's state");
+    assert!(!ability_active(client.world(), target, DASH));
+    assert_eq!(attribute(client.world(), target, "stamina"), Some(100.0));
+    assert!(!has_tag(client.world(), target, "Cooldown.Dash"));
+    let counts = client
+        .world()
+        .get::<GameplayAbilities>(target)
+        .unwrap()
+        .0
+        .activation_counts();
+    assert_eq!(counts, [(DASH.to_owned(), 0)], "its serial given back");
+
+    // Predicted, and activated by the server too: kept, its cue played once.
+    let cues_before = cues_of(client.world(), target).len();
+    assert_eq!(
+        activate_ability(client.world_mut(), target, DASH, true),
+        Ok(2)
+    );
+    let on_server = find(server.world(), "Target");
+    assert!(activate_ability(server.world_mut(), on_server, DASH, false).is_ok());
+    for _ in 0..20 {
+        step_all(&mut [&mut server, &mut client]);
+    }
+    assert_eq!(predictions(&client), 0);
+    let counts = client
+        .world()
+        .get::<GameplayAbilities>(target)
+        .unwrap()
+        .0
+        .activation_counts();
+    assert_eq!(counts, [(DASH.to_owned(), 1)]);
+    let starts = cues_of(client.world(), target)[cues_before..]
+        .iter()
+        .filter(|c| c.key.cue == "Cue.Dash.Start")
+        .count();
+    assert_eq!(starts, 1, "the predicted cue and the server's are one");
+    assert_eq!(attribute(client.world(), target, "stamina"), Some(70.0));
+    assert_eq!(attribute(server.world(), on_server, "stamina"), Some(70.0));
+}

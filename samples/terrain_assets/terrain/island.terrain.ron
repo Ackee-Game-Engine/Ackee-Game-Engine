@@ -2,13 +2,14 @@
     version: 1,
     tiles: (8, 8),
     layers: [
-        (name: "sand", albedo: (1.0, 0.98, 0.92), size: 6.0, albedo_texture: Some("textures/sand.png")),
-        (name: "grass", albedo: (0.92, 1.0, 0.9), size: 5.0, albedo_texture: Some("textures/grass.png")),
-        (name: "dirt", albedo: (1.0, 0.95, 0.88), albedo_texture: Some("textures/dirt.png")),
-        (name: "rock", albedo: (0.95, 0.96, 1.0), roughness: 0.85, size: 8.0, albedo_texture: Some("textures/rock.png")),
+        (name: "sand", albedo: (1.0, 0.98, 0.92), size: 6.0, albedo_texture: Some("textures/ground_sand.png"), normal_texture: Some("textures/ground_sand_normal.png"), orm_texture: Some("textures/ground_sand_orm.png")),
+        (name: "grass", albedo: (0.92, 1.0, 0.9), size: 5.0, albedo_texture: Some("textures/ground_grass.png"), normal_texture: Some("textures/ground_grass_normal.png"), orm_texture: Some("textures/ground_grass_orm.png")),
+        (name: "dirt", albedo: (1.0, 0.95, 0.88), albedo_texture: Some("textures/ground_dirt.png"), normal_texture: Some("textures/ground_dirt_normal.png"), orm_texture: Some("textures/ground_dirt_orm.png")),
+        (name: "rock", albedo: (0.95, 0.96, 1.0), size: 8.0, albedo_texture: Some("textures/ground_rock.png"), normal_texture: Some("textures/ground_rock_normal.png"), orm_texture: Some("textures/ground_rock_orm.png")),
     ],
     grass: [
         (foliage: "foliage/grass.foliage.ron", layer: Some("grass")),
+        (foliage: "foliage/bush.foliage.ron", layer: Some("grass")),
     ],
     trees: [
         "foliage/palm.foliage.ron",

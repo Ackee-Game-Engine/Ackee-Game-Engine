@@ -125,6 +125,71 @@ pub struct ClipEvent {
     pub name: String,
 }
 
+/// A window of one of the character's clips (Phase 80a): an attack's hit window, a stretch
+/// that cannot be interrupted. The same shape as `ackee_anim::NotifyState`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyStateDesc {
+    pub name: String,
+    /// Seconds from the clip's start.
+    pub begin: f32,
+    pub end: f32,
+}
+
+/// How a curve key's tangents are found; the same as `ackee_anim::TangentMode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CurveTangent {
+    #[default]
+    Auto,
+    Flat,
+    Linear,
+    Step,
+    Free,
+}
+
+fn is_auto_tangent(mode: &CurveTangent) -> bool {
+    *mode == CurveTangent::Auto
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
+/// A key of a clip's float curve; the same as `ackee_anim::CurveKey`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurveKeyDesc {
+    pub time: f32,
+    pub value: f32,
+    #[serde(default, skip_serializing_if = "is_auto_tangent")]
+    pub mode: CurveTangent,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub in_tangent: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub out_tangent: f32,
+}
+
+/// A float curve keyed on one of the character's clips (Phase 80a).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipCurveDesc {
+    pub name: String,
+    pub keys: Vec<CurveKeyDesc>,
+}
+
+/// A morph target driven by how near a joint is to a pose (Phase 80f); the same as
+/// `ackee_anim::CorrectiveShape`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectiveShapeDesc {
+    pub morph: String,
+    pub joint: String,
+    /// Degrees about X, then Y, then Z, from the joint's rest.
+    pub pose: [f32; 3],
+    /// Degrees from the pose at which the shape is gone.
+    pub radius: f32,
+}
+
 /// The face: which file maps a performance onto this character's shapes, and which joints
 /// are its jaw and eyes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -217,6 +282,33 @@ pub struct CharacterAsset {
     /// of the fifty-two this character cannot make.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shapes: Option<String>,
+    /// Windows in the character's clips, by clip name (Phase 80a). The graph fires each one's
+    /// beginning, every tick inside it and its end, as `<name>:begin`, `:tick` and `:end`
+    /// events beside the clip's own.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub notify_states: BTreeMap<String, Vec<NotifyStateDesc>>,
+    /// Float curves keyed on the character's clips, by clip name (Phase 80a): blended with the
+    /// clips that carry them, and read from the graph's last tick.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub curves: BTreeMap<String, Vec<ClipCurveDesc>>,
+    /// A `*.chainmap.ron` (Phase 80b): the clips of `animations` models whose skeletons
+    /// differ are retargeted by its chains -- any skeleton, a quadruped's included -- instead
+    /// of by humanoid roles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain_map: Option<String>,
+    /// Motion-matching databases and chooser tables (`*.mmdb.ron`, `*.chooser.ron`) the
+    /// graph's Motion Match Database nodes may name (Phase 80c). The mirrored clips the
+    /// databases ask for are made when the character loads.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub motion_databases: Vec<String>,
+    /// Morph targets driven by joints' poses (Phase 80f), written over the graph's weights.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub correctives: Vec<CorrectiveShapeDesc>,
+    /// Linked layers (Phase 80f): named sets of clip substitutions gameplay links at run time
+    /// (a rifle's idle and walk over the unarmed ones), by layer name, each clip to the clip
+    /// that plays instead.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub layers: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl CharacterAsset {
@@ -250,6 +342,31 @@ impl CharacterAsset {
     pub fn validate(&self) -> Result<(), String> {
         if self.model.is_empty() {
             return Err("a character needs a `model`".into());
+        }
+        for (clip, states) in &self.notify_states {
+            for state in states {
+                let window = state.begin.is_finite()
+                    && state.end.is_finite()
+                    && state.begin >= 0.0
+                    && state.end > state.begin;
+                if state.name.is_empty() || !window {
+                    return Err(format!(
+                        "notify state `{}` of `{clip}` from {} to {} s: it needs a name, and an \
+                         end after its beginning",
+                        state.name, state.begin, state.end
+                    ));
+                }
+            }
+        }
+        for (clip, curves) in &self.curves {
+            for curve in curves {
+                if curve.name.is_empty() || curve.keys.iter().any(|k| !k.time.is_finite()) {
+                    return Err(format!(
+                        "curve `{}` of `{clip}`: it needs a name, and keys at times",
+                        curve.name
+                    ));
+                }
+            }
         }
         for (clip, markers) in &self.sync_markers {
             for marker in markers {
@@ -315,6 +432,8 @@ impl CharacterAsset {
         files.extend(self.materials.values().map(String::as_str));
         files.extend(self.face.as_ref().and_then(|face| face.map.as_deref()));
         files.extend(self.shapes.as_deref());
+        files.extend(self.chain_map.as_deref());
+        files.extend(self.motion_databases.iter().map(String::as_str));
         // Not the recipe: it is what the character was made from, which the editor reopens and
         // a shipped game never reads, so requiring it in a pack would make a baked character
         // impossible to ship without its source.
@@ -691,13 +810,47 @@ mod tests {
             root_motion: true,
             recipe: Some("hero.creator.ron".into()),
             shapes: Some("hero.shapes.ron".into()),
+            notify_states: BTreeMap::from([(
+                "Swing".into(),
+                vec![NotifyStateDesc {
+                    name: "Hit".into(),
+                    begin: 0.2,
+                    end: 0.4,
+                }],
+            )]),
+            curves: BTreeMap::from([(
+                "Swing".into(),
+                vec![ClipCurveDesc {
+                    name: "Trail".into(),
+                    keys: vec![CurveKeyDesc {
+                        time: 0.3,
+                        value: 1.0,
+                        mode: CurveTangent::Free,
+                        in_tangent: 0.5,
+                        out_tangent: -0.5,
+                    }],
+                }],
+            )]),
+            chain_map: Some("hero.chainmap.ron".into()),
+            motion_databases: vec!["moves.mmdb.ron".into()],
+            correctives: vec![CorrectiveShapeDesc {
+                morph: "elbowFix".into(),
+                joint: "leftLowerArm".into(),
+                pose: [0.0, 0.0, 120.0],
+                radius: 40.0,
+            }],
+            layers: BTreeMap::from([(
+                "Rifle".into(),
+                BTreeMap::from([("Idle".into(), "RifleIdle".into())]),
+            )]),
         };
         let text = full.to_ron();
         assert_eq!(CharacterAsset::parse(&text, path).unwrap(), full);
         // Model, two levels of detail, ragdoll, clip library, animation graph, rig, retarget,
-        // two grooms and the first one's reserved material, cloth, material, face map and
-        // shapes. The recipe is not a reference: a shipped game never opens it.
-        assert_eq!(full.references().len(), 15);
+        // two grooms and the first one's reserved material, cloth, material, face map,
+        // shapes, the chain map and a motion-matching database. The recipe is not a
+        // reference: a shipped game never opens it.
+        assert_eq!(full.references().len(), 17);
         assert_eq!(full.models().len(), 4);
     }
 

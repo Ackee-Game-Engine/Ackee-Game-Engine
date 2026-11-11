@@ -19,24 +19,28 @@ boundary and logged.
 
 ## Versions
 
-The API version is `major.minor` (currently **1.49**). A module records the version it was built
+The API version is `major.minor` (currently **1.51**). A module records the version it was built
 against:
 
 - the **major** version must match the engine's exactly;
 - the engine's **minor** version must be at least the module's.
 
 Minor versions only ever *append* functions to the end of the table and never change existing
-ones, so modules built against earlier minors keep working with a newer engine. Three test
+ones, so modules built against earlier minors keep working with a newer engine. Test
 modules written by hand against frozen layouts check this: `test_modules/probe_abi_1_1` (the 1.1
 description and the first entries of the table), `test_modules/probe_abi_1_21` (a 1.21
 description with its extension pointer left null, a table it knows to be 1,448 bytes long, and
 the 1.21 consent calls read from where 1.21 put them), `test_modules/probe_abi_1_22` (a 1.22
 description, a table of 1,528 bytes, and `input_key_label` and `debug_line` called where 1.22 put
 them) and `test_modules/probe_abi_1_23` (a 1.23 description, a table of 1,584 bytes, and
-`time_paused`, `time_scale` and `asset_state` called where 1.23 put them). `ackee_script_api`
+`time_paused`, `time_scale` and `asset_state` called where 1.23 put them), and one for every
+minor after it, up to `test_modules/probe_abi_1_50` (a 1.50 description, a table of 3,456
+bytes, and `dlc_owned` called where 1.50 put it; its type also runs with minor 50, so the calls
+whose answers changed in 1.51 give it 1.50's). `ackee_script_api`
 asserts at compile time that 1.22's entries begin where 1.21's table ended
 (`ACKEE_API_1_21_SIZE`), 1.23's where 1.22's ended (`ACKEE_API_1_22_SIZE`), 1.24's where
-1.23's ended (`ACKEE_API_1_23_SIZE`) 1.25's where 1.24's ended (`ACKEE_API_1_24_SIZE`), 1.26's where 1.25's ended (`ACKEE_API_1_25_SIZE`) 1.27's where 1.26's ended (`ACKEE_API_1_26_SIZE`) 1.28's where 1.27's ended (`ACKEE_API_1_27_SIZE`) 1.29's where 1.28's ended (`ACKEE_API_1_28_SIZE`), 1.30's where 1.29's ended (`ACKEE_API_1_29_SIZE`), 1.31's where 1.30's ended (`ACKEE_API_1_30_SIZE`) 1.32's where 1.31's ended (`ACKEE_API_1_31_SIZE`) 1.33's where 1.32's ended (`ACKEE_API_1_32_SIZE`) and 1.34's where 1.33's ended (`ACKEE_API_1_33_SIZE`).
+1.23's ended (`ACKEE_API_1_23_SIZE`) 1.25's where 1.24's ended (`ACKEE_API_1_24_SIZE`), 1.26's where 1.25's ended (`ACKEE_API_1_25_SIZE`) 1.27's where 1.26's ended (`ACKEE_API_1_26_SIZE`) 1.28's where 1.27's ended (`ACKEE_API_1_27_SIZE`) 1.29's where 1.28's ended (`ACKEE_API_1_28_SIZE`), 1.30's where 1.29's ended (`ACKEE_API_1_29_SIZE`), 1.31's where 1.30's ended (`ACKEE_API_1_30_SIZE`) 1.32's where 1.31's ended (`ACKEE_API_1_31_SIZE`) 1.33's where 1.32's ended (`ACKEE_API_1_32_SIZE`) and 1.34's where 1.33's ended (`ACKEE_API_1_33_SIZE`), and so on to 1.51's, which begin where
+1.50's ended (`ACKEE_API_1_50_SIZE`).
 
 Key codes (`ACKEE_KEY_*`) are appended the same way, without a minor of their own: an engine
 that does not know a code reports that key as never down or pressed. Codes 52 to 56 (`Backquote`,
@@ -101,7 +105,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.35 | Water (Phase 52). `water_height_at` gives the surface over a world point, waves included; `water_depth_at` how deep the water is there; `water_flow_at` the water's velocity at the surface (a river's flow and the waves' orbit) -- each false where there is no water. `buoyancy_set` changes a floating body's density and drag; `in_water` says whether an entity is in the water (a swimmer swimming, a floating body touching it, anything else with its origin under the surface). The SDKs add the same names. See [Water](../water.md) |
 | 1.36 | The weather over the world (Phase 53). `weather_at` gives the weather at a world point (`AckeeWeatherSample`: cloud cover and type, precipitation and its kind, temperature, humidity, wind, fog, lightning and visibility) — the global weather with the volumes, the storms and the climate there; `weather_storm_spawn` starts a storm cell (`AckeeStormCell`) and returns its id; `weather_storms` lists them (`AckeeStorm`); `weather_forecast_set` plays a `*.forecast.ron` or stops one; `season_get` gives the season (`AckeeSeason`, `ACKEE_SEASON_*`). `ACKEE_PRECIPITATION_SLEET`, `_HAIL`, `_DUST` and `_ASH` join rain and snow. The SDKs add the same names. See [Weather over the world](../weather-map.md) |
 | 1.37 | Gameplay frameworks (Phase 54). `tag_add`, `tag_remove` and `tag_has` give, take and test gameplay tags (a parent matches the tags under it); `attribute_get`, `attribute_base` and `attribute_set_base` read an attribute's value (base, adds, multiplies or an override, in a fixed order) and base; `effect_apply`, `effect_remove` and `effect_settle` apply a `*.effect.ron` (predicted or not), take it away, and keep or roll back a prediction; `table_get` (`AckeeTableRef`, `AckeeTableCell`, `ACKEE_CELL_*`), `table_text`, `table_rows` and `table_row_key` read `*.table.ron` cells and rows; `smart_object_find` (`AckeeSmartSlot`), `smart_object_claim` and `smart_object_release` find, claim and let go of smart-object slots by tag query; `input_context_push`, `input_context_pop`, `input_vector`, `input_rebind` and `input_rebind_reset` drive input contexts and a player's bindings. The SDKs add the same names. See [Gameplay frameworks](../gameplay-frameworks.md) |
-| 1.38 | A floating origin (Phase 55). `world_origin_get` gives where the world's origin is, absolute metres in `f64`, and how many times it has moved (`AckeeWorldOrigin`); `world_origin_rebase` moves the world at the end of the frame so the origin is at an absolute position (refused in networked play). Positions everywhere else stay `f32`, relative to the origin. The SDKs add the same names. See [Large worlds](../large-worlds.md) |
+| 1.38 | A floating origin (Phase 55). `world_origin_get` gives where the world's origin is, absolute metres in `f64`, and how many times it has moved (`AckeeWorldOrigin`); `world_origin_rebase` moves the world at the end of the frame so the origin is at an absolute position (refused in networked play; since Phase 55c, refused on a client only, whose world follows the server's). Positions everywhere else stay `f32`, relative to the origin. The SDKs add the same names. See [Large worlds](../large-worlds.md) |
 | 1.39 | 2D (Phase 58). `body2d_velocity`, `body2d_set_velocity` and `body2d_impulse` for a 2D body (the turn in `z`); `raycast_2d` in the plane, answering a tilemap's outline with the tilemap's entity; `character2d_move` (`ACKEE_MOVE2D_MOVED`, `ACKEE_MOVE2D_GROUNDED`); `tile_get` (`ACKEE_NO_TILE` for an empty cell), `tile_set` (`ACKEE_NO_TILE` erases and retiles the neighbours) and `tile_paint_terrain`; `skeleton2d_play`; `light2d_set`. The SDKs add the same names; graph nodes under 2D. See [Tilemaps, 2D physics and 2D lights](../two-d.md) |
 | 1.40 | UI and accessibility (Phase 59). `ui_rounded_rect`, `ui_border`, `ui_linear_gradient`, `ui_radial_gradient`, `ui_nine_slice` and `ui_quad` draw more shapes; `ui_rich_text` draws text with colour, bold, size, image and input-icon spans; `text_get` reads a key from the string tables in the run's locale, filled from name and value pairs (`AckeeStr`), its plural form chosen by `count`; `locale_get` names the locale; `caption_show` shows a caption; `ui_world_target` sends the draws that follow to an entity's world canvas (or back to the screen) and `ui_world_hit` says where the mouse points on one. The SDKs add the same names, and a widget kit; graph nodes under UI, Text and Accessibility. See [In-game UI](../ui.md) and [Strings, captions and accessibility](../accessibility.md) |
 | 1.41 | Local players and the pads' extras (Phase 60). `players_set_joining` lets devices join (South or Start on a pad, Enter on the keyboard); `player_count`, `player_info` (`AckeePlayerInfo`: the pad, its family, lost) and `player_events` (`AckeePlayerEvent`, `ACKEE_PLAYER_*`) say who is there; `player_remove`; `player_action_down`, `player_action_pressed`, `player_axis` and `player_vector` read a player's own device through their own map; `player_context_push`, `player_context_pop`, `player_rebind` and `player_rumble`. `pad_capabilities` (`ACKEE_PAD_CAP_*`), `pad_motion` (`AckeePadMotion`), `pad_trigger_effect` (`AckeeTriggerEffect`, `ACKEE_TRIGGER_*`), `pad_haptic` and `steam_deck`; `ACKEE_PAD_FAMILY_STEAM`. The SDKs add the same names; graph nodes under Input. See [Input](../input.md#local-players) |
@@ -114,6 +118,7 @@ Function arguments and results cross the boundary as `AckeeValue`, a tagged unio
 | 1.48 | Crowd agents (Phase 67). `crowd_agent_count` and `crowd_arrived_count` (0 for an entity that is not a walking crowd), `crowd_agent_add` (an agent at a place walking to a goal; its id, or `ACKEE_NO_CROWD_AGENT`), `crowd_agent_remove`, `crowd_agent_set_goal` and `crowd_agent` (`AckeeCrowdAgent`: position, velocity, goal, arrived, band). Places are relative to the crowd's entity, their y ignored on the way in and 0 on the way out; a freed agent id is reused, lowest first. The SDKs add `CrowdAgent`, `has_crowd_agents`, `crowd_agent_count`, `crowd_arrived_count`, `add_crowd_agent`, `remove_crowd_agent`, `set_crowd_agent_goal` and `crowd_agent`; graph nodes under Gameplay\|Crowds. See [Crowds](../crowds.md#from-gameplay) |
 | 1.49 | What the phases since 1.44 left for a call (Phases 40a, 41, 44, 50, 51g, 53, 54, 59, 61, 66a, 67c). `net_set_host_migration` and `net_host_migration` switch host migration for later relay sessions and a running relay client session that can come back (the setting is kept either way). `platform_services_reason` says why the store is off; `save_delete` deletes a slot, its backup and its cloud copy at once. `sky_image_weight` sets how much of the scene's sky image shows under the computed sky; `sky_night_set` the Milky Way's brightness and whether the moon is lit by its phase. `audio_bus_eq_set` and `sound_eq_set` ease one band of a bus's or a sound's equaliser (`ACKEE_EQ_LOW_SHELF`, `_PEAK`, `_HIGH_SHELF`). `weather_lens_drops_set` and `weather_lens_drops_get`. `input_bindings_get` and `input_bindings_set` read and set an action's bindings in a context (`AckeeBinding`, `ACKEE_BINDING_*`, `ACKEE_WHEEL_*`, `ACKEE_AXIS_*`). `ui_accessible` describes a widget to a screen reader (`ACKEE_ROLE_*`: its role, label and focus); `ui_world_canvas_depth_test` sets a world canvas's depth test. `crowd_bands_set` and `crowd_bands_get` (`AckeeCrowdBands`), `impostor_set` (`AckeeImpostor`) and `impostor_clear`, and `particle_count` and `particle_state_hash` (as the game report hashes an emitter). `AckeeComponentExt` gains `requirement_count`, `requirement_size` and `requirements` (`AckeeRequirementInfo`): the components a component requires, read only from a 1.49 module, resolved after each load and ended with the module. The SDKs add the same names with `EqBand`, `InputBinding`, `Wheel`, `AccessRole`, `CrowdBands` and `Impostor`, Rust's `#[require(...)]` and C++'s `ACKEE_REQUIRE`; the widget kits describe every widget; graph nodes for every call, and `requires` in a component graph. See [Required components and observers](../reactivity.md) |
 | 1.50 | DLC (Phase 44f). `dlc_owned` (owned and installed), `store_open` (the store's overlay on a DLC's page, into the cart or not) and `dlc_take_installed` (a DLC bought while the game runs, once; 0 for none). `ACKEE_FAKE_DLC=<id>,<id>` owns those DLC on any backend and opens pages without a store; the DLC asked about and the pages opened are in the game report. The SDKs add `has_dlc`, `dlc_owned`, `open_store` and `take_dlc_installed`; graph nodes under Game / Platform. See [Platform services](../platform-services.md#dlc) |
+| 1.51 | What Phases 68g to 91 left for one step, 143 calls in eighteen areas, each with its own `ACKEE_<AREA>_MINOR` and `has_<area>()` in both SDKs ([ADR 0125](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0125-abi-1-51.md)). **2D:** `skeleton2d_event_count` and `skeleton2d_event` (the events a skeleton's clip passed), `light2d_set_shape`; SDKs `skeleton2d_events`, `set_light_2d_shape` ([2D](../two-d.md)). **Weather:** `weather_deep_snow_resistance`, `weather_deep_snow_depth`, `weather_mud` at a point and `weather_for` (what an entity feels through the volumes its tags match); SDKs `deep_snow_resistance`, `deep_snow_at`, `mud_at`, `weather_for` ([Weather](../weather.md), [Weather over the world](../weather-map.md)). **Far field:** `data_layer_set` (switched at the end of the frame), `data_layer_get`, `grid_cell_state` (`ACKEE_GRID_CELL_*`), `grid_ready_at`, `grid_hold_clock`; SDKs `set_data_layer`, `data_layer`, `grid_cell`, `world_ready_at`, `world_streaming_held` ([Long views](../far-field.md)). **Materials:** `material_entity_parameter_set`, `_get` and `material_entity_parameters_clear`, one entity's graph-material parameters, replicated; SDKs `set_material_parameter_on`, `material_parameter_on`, `clear_material_parameters_on` (C++ `set_material_parameter(entity, ...)`) ([Rendering](../rendering.md#one-entitys-parameters)). **Effects:** `fx_channel_write` (`AckeeChannelEvent`) and `fx_channel_stats`; SDKs `write_channel`, `channel_stats` ([Particles](../particles.md)). **Text:** `input_composition`, `input_ime_area`, `clipboard_get`, `clipboard_set`, `ui_text_styled` (`AckeeTextStyle`), `locale_set`, and the keys `ACKEE_KEY_HOME`, `_END` and `_DELETE`; the widget kits use them ([In-game UI](../ui.md)). **Online:** `leaderboard_request`, `leaderboard_count`, `leaderboard_entry`, `lobby_search` (`AckeeLobbyQuery`), `lobby_search_result`, `lobby_search_data`, `net_refusal`; SDKs `request_scores`, `scores`, `search_lobbies`, `net_refusal` ([Platform services](../platform-services.md)). **Instruments:** `cvar_register` (`AckeeCvarDesc`), `cvar_get_bool`, `_number`, `_text`, `cvar_set`, `cvar_generation`, `console_command_register`, `console_command_next`, `console_print`; SDKs `register_cvar`, `cvar_bool`, `set_cvar`, `register_console_command`, `take_console_command`, `console_print` and the graph event *On Console Command* ([The console](../console.md)). **Servers:** `net_set_groups`, `net_groups`, `net_set_client_groups`, `net_set_dormant`, `net_flush_dormancy`, `net_set_spectator`, `net_record_start`, `net_record_save`, `net_replay_start`, `_seek`, `_set_speed`, `_stop`, `_state` (`AckeeReplayState`), `net_anti_cheat_violation`, and the field flags `ACKEE_FIELD_REP_SKIP_OWNER`, `_OWNER_ONLY`, `_INITIAL_ONLY` ([Networking](../networking.md)). **Game rules:** `state_machine_start`, `_send`, `_state`; `ability_grant`, `_revoke`, `_activate`, `_cancel`, `_active`, `_event`, `_finish_task`, `ability_cue_next`; `camera_view_target`, `camera_shake`, `camera_modifier_add`, `_remove`, `camera_rig_turn`; `rules_join`, `rules_player`, `rules_score`, `rules_killed`, `rules_phase`, `pawn_possess`, `pawn_of`, `persist_set`, `persist_get`; `record_save`, `record_load`; senses `ACKEE_SENSE_TEAM` and `_TOUCH` ([Gameplay frameworks](../gameplay-frameworks.md)). **Mix desk:** `audio_control_set`, `_gate`, `_get`, `sound_play_quantized`, `sound_shape_set` (`AckeeSoundShape`), `audio_curve_find` (`ACKEE_ROLLOFF_LOGARITHMIC`, `ACKEE_ROLLOFF_CURVE_BASE`), `audio_hrtf_set`, `_get`, `audio_middleware_post`, `_stop`, `_parameter` ([Audio](../audio.md)). **Splines:** `spline_sample` (`AckeeSplineFrame`), `spline_length`, `spline_nearest`; SDKs `spline_at`, `spline_length`, `spline_nearest` ([Level design](../level-design.md)). **Animators:** `animation_curve`, `animation_notify_active`, `animation_link_layer`, `_unlink_layer`, `animation_warp_target`, `animation_clear_warp`, `animation_match_state`, `animation_has_clip` ([The Animator's Desk](../animators-desk.md)). **Procedural:** `procedural_cells`, `procedural_request_cells`, `procedural_follow_sources`, `procedural_instances_near`, `procedural_point_key`, `procedural_remove` ([Point graphs](../point-graphs.md)). **Spawning:** `prefab_spawn_with` (a prefab with script fields set before it begins to play); SDKs `spawn_prefab_with` ([The gameplay API](../gameplay-api.md)). **Cinematics:** `sequence_pause`, `sequence_seek`, `sequence_bind`, `sequence_play_shot`, `sequence_fade`, `cine_camera_set`, `cine_camera_get` (`ACKEE_CINE_*`), `cine_camera_look_at`, `cine_camera_focus_on`, `take_record_start`, `take_record_stop` ([Sequences](../sequences.md)). **UI designer:** `asset_read_text`, `asset_generation` (both SDKs' `Ui::load` and `reload_if_changed`), and layouts the engine holds for graphs: `ui_layout_open`, `_close`, `_set_number`, `_set_text`, `_set_bool`, `_get_number`, `_get_text`, `_set_theme`, `_play`, `_go_to`, `_draw`, `_fired`, `ui_screen_push`, `ui_screen_pop`, `ui_screen_top`, `ui_screens_draw` ([In-game UI](../ui.md)). **Low latency** (added 2026-11-09, before 1.51 shipped): `low_latency_technology` (`ACKEE_LATENCY_TECH_*`), `low_latency_reason`, `low_latency_set`, `low_latency_get` (`ACKEE_LOW_LATENCY_*`) and `latency_report` (`AckeeLatencyReport`), the window's low latency mode, which is NVIDIA Reflex where the machine has it; SDKs `low_latency_technology`, `low_latency_reason`, `set_low_latency`, `low_latency`, `latency_report` ([NVIDIA Reflex](../low-latency.md)). Graph nodes for every call but the two asset reads. A module built before 1.51 still hears the senses and rolloffs 1.50 gave it. Not in `AckeeApi`: the editor-extension table gains `run_action` ([Editor extensions](../editor-extensions.md)) |
 
 ### Engine events are polled, not delivered
 
@@ -134,7 +139,9 @@ so every component that polls sees the same events in the same order.
 
 Every module also records the language standard (`__cplusplus`, or the Rust edition) and the
 compiler it was built with; the engine refuses C++ modules older than C++20, and Rust modules
-older than edition 2024 or built by a rustc older than 1.96.
+older than edition 2024 or built by a rustc older than 1.96. The SDK itself needs Rust 1.97.1,
+the engine's minimum since Phase 92 (2026-11); the loader keeps the 1.96 floor so modules
+built before the rise, among them the frozen ABI probes, still load.
 
 ## The header
 
@@ -143,10 +150,50 @@ older than edition 2024 or built by a rustc older than 1.96.
 To add an engine function:
 
 1. Append it to `AckeeApi` in `ackee_script_api` and bump the minor version.
-2. Implement it in `ackee_script_host` and add it to the host table.
+2. Add its row to the host's table, `crates/ackee_script_host/src/abi_table.rs`, and write the
+   safe engine function the row names (see below).
 3. Regenerate the header with `ACKEE_BLESS=1 cargo test -p ackee_script_api --test header`.
 4. Wrap it in both SDKs (`sdk/rust/ackee` and `sdk/cpp/include/ackee`) and the `ackee.cppm`
    module, and cover it in the SDK tests.
+
+### The host's table (Phase 68f)
+
+The host side of every call is one row of `abi_table.rs`, from which `ackee_abi_core::abi_table!`
+generates the `extern "C"` function the module calls. A row names the call, its parameters by
+*kind*, the value it returns when an argument is refused or the host is missing, how it reaches
+the host, and the engine function that does the work:
+
+```text
+entity_name(entity: AckeeEntity, out: TextOut) -> usize = 0; host => crate::api_gameplay::entity_name;
+```
+
+The kind says which C parameters a parameter is and what the engine function gets: `Str` is
+`const char *, size_t` and arrives as `&str` (null with a length, or bad UTF-8, returns the
+default without reaching the host); `TextOut` is `char *, size_t` and arrives as a buffer whose
+`put` copies what fits, with no terminator, and returns the whole length; `In<T>`, `Out<T>`,
+`OptOut<T>`, `SliceOut<T, N>`, `SizedIn<T>` and the rest are listed in `ackee_abi_core`'s
+documentation. The mode is `host` (refused in a parallel tick), `parallel`, `own(entity)`
+(allowed in a parallel tick for the callback's own entity) or `free` (no host). The engine
+function is safe Rust taking the host's state, the world and the decoded arguments, so a new call
+adds no `unsafe` block: CI counts them (`scripts/count_unsafe.py`) and fails a crate whose count
+rises without an entry in `scripts/unsafe-allow.toml` saying why. See
+[ADR 0123](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0123-generated-abi-shims.md).
+
+### Structs since 1.51
+
+Text never goes inside a struct that may grow, nor inside an array of structs: the core can only
+follow the text of a struct of fixed size (`InText<T>`). It goes beside the struct instead, as
+`AckeeStr` arguments (`cvar_register`), as an out-buffer whose lengths the struct carries
+(`ability_cue_next`, `rules_player`), as byte ranges of one text the call carries
+(`record_save`, `record_load`) or as parallel arrays (`prefab_spawn_with`'s `StrPairs` and
+`Values`). A struct that may grow starts with `uint32_t struct_size` and its row reads it as
+`SizedIn<T>` (or writes it as `SizedOut<T>`): the host reads up to the smaller of the caller's
+size and its own and takes the rest as zero, so a module built against an older layout and one
+built against a newer one both work. A call that takes something from a queue
+(`console_command_next`, `ability_cue_next`) takes it only when it fits the caller's buffer, so
+the SDKs' retry with more room never loses a line. The Rust SDK reaches every 1.51 entry
+through one macro (`host_call!`), and the graph nodes call the safe engine function behind the
+row, so the step added no `unsafe` block.
 
 See [ADR 0001](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0001-c-abi-over-cxx.md),
 [ADR 0004](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0004-script-object-model.md),

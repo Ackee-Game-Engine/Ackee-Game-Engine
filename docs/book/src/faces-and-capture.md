@@ -66,7 +66,7 @@ file's frame rate, never from a clock, and every number is written with six deci
 endings, so two captures of one file are byte-identical and a take is reviewable in a diff. A
 camera cannot promise that.
 
-The script itself is the engine's — proprietary, like the rest of the repository. MediaPipe and
+The script itself is the engine's, under the Ackee Engine License like the rest of the repository. MediaPipe and
 OpenCV are Apache-2.0 and are imported at run time on your machine; the repository ships no code
 and no model of theirs, so there is nothing of theirs to redistribute and nothing reaches a
 packaged game. `cargo build` never sees the directory and `ackee cook` never runs it.

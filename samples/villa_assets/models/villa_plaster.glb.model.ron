@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_plaster.glb",
+        source_hash: "fe98308a6a95ae31",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

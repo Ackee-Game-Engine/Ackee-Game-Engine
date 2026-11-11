@@ -5,9 +5,12 @@
 //! A reflection probe that names a `captured` file is captured by `ackee bake --reflections`
 //! (or the editor's Capture Reflections): the scene drawn six times from the probe's centre
 //! with the real renderer ([`ackee_render::Renderer::capture_cube`]), each face in linear light
-//! before tone mapping, then prefiltered on the CPU the way a sky is cooked -- a GGX lobe a mip
-//! and the irradiance as harmonics -- and written as a cooked environment, which `ackee cook`
-//! packs as it is. At run time the Downlevel tier lights a camera inside the probe's box from
+//! before tone mapping, then prefiltered the way a sky is cooked -- a GGX lobe a mip and the
+//! irradiance as harmonics -- and written as a cooked environment, which `ackee cook` packs as
+//! it is. The prefilter is a tool job (Phase 57f, [`prefilter_capture_on`]): the CPU's by
+//! default, Phase 57c's GPU kernels with `--gpu`, and both held to each other with `--verify`.
+//! The drawing itself is the renderer's on either device: there is no CPU renderer to hold it
+//! to, and a captured probe is meant to be the scene as the renderer draws it. At run time the Downlevel tier lights a camera inside the probe's box from
 //! it, in place of the sky's specular cube and harmonics; the Full tier traces its probes as it
 //! always has and leaves the file unread. A scene whose probes name no file is unchanged on
 //! both tiers.
@@ -53,10 +56,104 @@ fn settings() -> EnvironmentSettings {
     }
 }
 
+/// A captured cube prefiltered into an environment on the device asked for (Phase 57f): the
+/// CPU's [`Environment::from_fn`] is the reference and the default; the GPU's prefilter and
+/// SH projection (Phase 57c's) are held to it within [`ackee_asset::gpu_sky`]'s tolerances,
+/// with a captured cube's seam texels counted as [`capture_held_to`] says, so `auto` keeps the
+/// CPU, whose bytes the cooked file holds.
+pub fn prefilter_capture_on(
+    cube: &ackee_asset::environment::CubeMap,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<(Environment, ackee_gpu_jobs::Ran), String> {
+    use ackee_asset::gpu_sky;
+    let compare = |gpu: &Environment, cpu: &Environment| {
+        capture_held_to(&gpu.specular, &cpu.specular)?;
+        let sh = gpu_sky::sh_difference(&gpu.irradiance, &cpu.irradiance);
+        if sh > gpu_sky::SH_TOLERANCE {
+            return Err(format!(
+                "the irradiance differs by {sh:e} of its largest coefficient"
+            ));
+        }
+        Ok(())
+    };
+    let task = ackee_gpu_jobs::Task {
+        name: "reflection capture",
+        equivalence: ackee_gpu_jobs::Equivalence::Within(gpu_sky::SPECULAR_TOLERANCE),
+        compare: &compare,
+    };
+    ackee_gpu_jobs::run(
+        device,
+        verify,
+        &task,
+        |jobs| Environment::from_fns_gpu(jobs, |d| cube.sample(d), |d| cube.sample(d), settings()),
+        || Environment::from_fn(|d| cube.sample(d), settings()),
+    )
+}
+
+/// The share of a captured cube's prefiltered mip whose texels may be past the sky's
+/// tolerance (each still within [`ackee_asset::gpu_sky::SPECULAR_SEAM_TOLERANCE`]), and the
+/// fewest such texels a mip is allowed. A captured cube is a cube map sampled as the prefilter's
+/// source, so its own face edges lie where a GGX sample can read one face on the CPU and the
+/// other on the GPU: a probe captured over a sky had six such texels in a mip of 384 (all within
+/// 0.8% of the brightest), where a sky image's prefilter allows 1% of a mip, three there.
+pub const CAPTURE_SEAM_FRACTION: f64 = 0.03;
+pub const CAPTURE_SEAM_TEXELS: usize = 8;
+
+/// Holds a captured probe's specular cube prefiltered on the GPU to the CPU's: every texel
+/// within [`ackee_asset::gpu_sky::SPECULAR_TOLERANCE`] of the reference's brightest but for at
+/// most [`CAPTURE_SEAM_FRACTION`] of a mip (and at least [`CAPTURE_SEAM_TEXELS`]), each within
+/// [`ackee_asset::gpu_sky::SPECULAR_SEAM_TOLERANCE`]. The seam texels counted, and the worst.
+pub fn capture_held_to(
+    gpu: &[ackee_asset::environment::CubeMap],
+    reference: &[ackee_asset::environment::CubeMap],
+) -> Result<(usize, f64), String> {
+    use ackee_asset::gpu_sky::{SPECULAR_SEAM_TOLERANCE, SPECULAR_TOLERANCE, brightest};
+    if gpu.len() != reference.len() {
+        return Err(format!("{} mips against {}", gpu.len(), reference.len()));
+    }
+    let scale = f64::from(brightest(reference).max(f32::MIN_POSITIVE));
+    let (mut seams, mut worst) = (0, 0.0f64);
+    for (mip, (a, b)) in gpu.iter().zip(reference).enumerate() {
+        if a.size != b.size || a.texels.len() != b.texels.len() {
+            return Err(format!("specular mip {mip}: faces of different sizes"));
+        }
+        let allowed =
+            ((a.texels.len() as f64 * CAPTURE_SEAM_FRACTION) as usize).max(CAPTURE_SEAM_TEXELS);
+        let mut over = 0;
+        for (p, q) in a.texels.iter().zip(&b.texels) {
+            let d = (0..3).fold(0.0f64, |m, c| m.max(f64::from((p[c] - q[c]).abs()))) / scale;
+            if d > SPECULAR_TOLERANCE {
+                over += 1;
+                worst = worst.max(d);
+            }
+        }
+        seams += over;
+        if over > allowed || worst > SPECULAR_SEAM_TOLERANCE {
+            return Err(format!(
+                "specular mip {mip}: {over} texels past {SPECULAR_TOLERANCE:e} of the brightest \
+                 (at most {allowed}), the furthest {worst:e} (at most {SPECULAR_SEAM_TOLERANCE})"
+            ));
+        }
+    }
+    Ok((seams, worst))
+}
+
 /// Captures every reflection probe in `world` that names a file: draws its cube with the
-/// world's renderer, prefilters it, writes it under `asset_root`, and gives it to the renderer
-/// so the frame after uses it. In entity order.
+/// world's renderer, prefilters it on the CPU, writes it under `asset_root`, and gives it to
+/// the renderer so the frame after uses it. In entity order.
 pub fn capture_probes(world: &mut World, asset_root: &Path) -> Result<Vec<Captured>, String> {
+    capture_probes_on(world, asset_root, ackee_gpu_jobs::ToolDevice::Cpu, false)
+}
+
+/// [`capture_probes`] with each cube prefiltered on `device` ([`prefilter_capture_on`]), and
+/// with `verify` held to the CPU's.
+pub fn capture_probes_on(
+    world: &mut World,
+    asset_root: &Path,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<Vec<Captured>, String> {
     let mut probes: Vec<(Entity, Vec3, String)> = world
         .query_ref::<(Entity, &ackee_render::ReflectionProbe, &ReflectionCapture)>()
         .map(|(entity, _, capture)| {
@@ -82,7 +179,13 @@ pub fn capture_probes(world: &mut World, asset_root: &Path) -> Result<Vec<Captur
                 break;
             }
         };
-        let environment = Environment::from_fn(|d| cube.sample(d), settings());
+        let environment = match prefilter_capture_on(&cube, device, verify) {
+            Ok((environment, _)) => environment,
+            Err(error) => {
+                result = Err(format!("the probe at {position}: {error}"));
+                break;
+            }
+        };
         let file = asset_root.join(&path);
         if let Some(parent) = file.parent()
             && let Err(error) = std::fs::create_dir_all(parent)
@@ -114,6 +217,16 @@ pub fn capture_probes(world: &mut World, asset_root: &Path) -> Result<Vec<Captur
 /// own: what `ackee bake --reflections` runs. The scene's paths are relative to its directory.
 /// Needs a GPU.
 pub fn capture_scene_file(scene: &Path) -> Result<Vec<Captured>, String> {
+    capture_scene_file_on(scene, ackee_gpu_jobs::ToolDevice::Cpu, false)
+}
+
+/// [`capture_scene_file`] with the cubes prefiltered on `device` (`ackee bake --reflections
+/// --gpu`), held to the CPU's with `verify`.
+pub fn capture_scene_file_on(
+    scene: &Path,
+    device: ackee_gpu_jobs::ToolDevice,
+    verify: bool,
+) -> Result<Vec<Captured>, String> {
     let text = std::fs::read_to_string(scene)
         .map_err(|e| format!("cannot read `{}`: {e}", scene.display()))?;
     let file = ackee_scene::format::SceneFile::parse(&text, scene).map_err(|e| e.to_string())?;
@@ -136,7 +249,7 @@ pub fn capture_scene_file(scene: &Path) -> Result<Vec<Captured>, String> {
         world.insert_resource(renderer);
         drawn.map_err(|e| e.to_string())?;
     }
-    capture_probes(&mut world, &root)
+    capture_probes_on(&mut world, &root, device, verify)
 }
 
 /// Loads a probe's captured cube, if its file is there, and gives it to the renderer: what a

@@ -2,15 +2,201 @@
 //! outline's points, its waves with a preview of them, and the colours it absorbs and
 //! scatters. Every change rewrites the body's `*.water.ron` as one undo step per drag; the
 //! viewport draws the outline and its points (`ackee_editor_core::water::water_lines`).
+//!
+//! In the viewport the outline's points are handles: press on one and drag it over the water's
+//! level. With the flow brush on (Phase 52b), dragging over the water paints the way the
+//! stroke goes into the body's flow map; Shift erases. Each drag is one undo step.
 
-use ackee_editor_core::Editor;
+use ackee_editor_core::water::FlowBrush;
+use ackee_editor_core::{Editor, PlayState};
+use ackee_engine::core::math::Vec3;
 use ackee_engine::ecs::Entity;
 use ackee_engine::water_core::presets::{PRESETS, preset};
 use ackee_engine::water_core::{Shape, WaterBody, WaveSettings, Waves};
-use egui::{Color32, Ui};
+use egui::{Color32, Rect, Stroke, Ui};
 
 use crate::app::UiState;
 use crate::theme;
+use crate::viewport::{project_segment, to_screen, viewport_ray};
+
+/// What a press over a selected body of water does in the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaterMode {
+    /// Drags the outline's handles.
+    #[default]
+    Handles,
+    /// Paints flow with the brush.
+    PaintFlow,
+}
+
+/// The viewport's water tools.
+#[derive(Debug, Clone, Default)]
+pub struct WaterTool {
+    pub mode: WaterMode,
+    pub brush: FlowBrush,
+    /// The handle being dragged.
+    dragging: Option<usize>,
+    /// Where the stroke's last dab landed, in the world.
+    last: Option<Vec3>,
+}
+
+/// Pixels from a handle the pointer takes it at.
+const HANDLE_REACH: f32 = 9.0;
+
+/// The water tools in the viewport, while a body of water is selected and the scene is being
+/// edited. Returns whether they have the pointer (so picking, the marquee and the gizmo don't).
+pub fn viewport(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    state: &mut UiState,
+    painter: &egui::Painter,
+    rect: Rect,
+    hovered: bool,
+) -> bool {
+    let (down, pressed, alt, shift, pointer) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.primary_pressed(),
+            i.modifiers.alt,
+            i.modifiers.shift,
+            i.pointer.hover_pos(),
+        )
+    });
+    if !down {
+        state.water.dragging = None;
+        state.water.last = None;
+    }
+    if editor.state() != PlayState::Editing || state.navigation.is_some() {
+        return false;
+    }
+    let Some(entity) = editor
+        .selection()
+        .filter(|&entity| editor.water_body(entity).is_some())
+    else {
+        return false;
+    };
+    match state.water.mode {
+        WaterMode::Handles => {
+            let handles = editor.water_handles(entity);
+            let mut over = None;
+            for (i, handle) in handles.iter().enumerate() {
+                let Some(at) = to_screen(&editor.camera, rect, *handle) else {
+                    continue;
+                };
+                let near = pointer.is_some_and(|p| p.distance(at) < HANDLE_REACH);
+                if near && over.is_none() {
+                    over = Some(i);
+                }
+                let lit = near || state.water.dragging == Some(i);
+                painter.circle(
+                    at,
+                    if lit { 6.0 } else { 4.5 },
+                    if lit {
+                        Color32::from_rgb(200, 240, 255)
+                    } else {
+                        Color32::from_rgb(40, 110, 170)
+                    },
+                    Stroke::new(1.5, Color32::from_rgb(200, 240, 255)),
+                );
+            }
+            if pressed && hovered && !alt {
+                state.water.dragging = over;
+            }
+            match (state.water.dragging, pointer) {
+                (Some(index), Some(pos)) if down => {
+                    let ray = viewport_ray(&editor.camera, rect, pos);
+                    let result = editor.drag_water_handle(entity, index, &ray);
+                    state.report(result);
+                    ui.ctx().request_repaint();
+                    true
+                }
+                _ => hovered && over.is_some(),
+            }
+        }
+        WaterMode::PaintFlow => {
+            if !hovered && state.water.last.is_none() {
+                return false;
+            }
+            let Some(pos) = pointer else {
+                return true;
+            };
+            let ray = viewport_ray(&editor.camera, rect, pos);
+            let Some(hit) = editor.water_surface_hit(entity, &ray) else {
+                return true;
+            };
+            let brush = FlowBrush {
+                erase: state.water.brush.erase || shift,
+                ..state.water.brush
+            };
+            // The brush's ring on the water.
+            let colour = if brush.erase {
+                Color32::from_rgb(255, 150, 120)
+            } else {
+                Color32::from_rgb(120, 220, 255)
+            };
+            let ring = |k: u32| {
+                let a = k as f32 / 32.0 * std::f32::consts::TAU;
+                hit + Vec3::new(a.cos(), 0.0, a.sin()) * brush.radius
+            };
+            for k in 0..32 {
+                if let Some((p, q)) = project_segment(&editor.camera, rect, ring(k), ring(k + 1)) {
+                    painter.line_segment([p, q], Stroke::new(1.5, colour));
+                }
+            }
+            if down && !alt {
+                match state.water.last {
+                    // A dab every quarter of the brush along the stroke, the way it went.
+                    Some(from) if from.distance(hit) >= brush.radius * 0.25 => {
+                        let result = editor.paint_water_flow(entity, from, hit, &brush);
+                        state.report(result);
+                        state.water.last = Some(hit);
+                    }
+                    Some(from) if brush.erase => {
+                        let result = editor.paint_water_flow(entity, from, hit, &brush);
+                        state.report(result);
+                    }
+                    Some(_) => {}
+                    None => state.water.last = Some(hit),
+                }
+                ui.ctx().request_repaint();
+            }
+            true
+        }
+    }
+}
+
+/// The inspector's viewport-tool row: handles or the flow brush, and the brush's settings.
+fn tools_ui(ui: &mut Ui, state: &mut UiState) {
+    let tool = &mut state.water;
+    ui.horizontal(|ui| {
+        ui.label("Viewport");
+        ui.selectable_value(&mut tool.mode, WaterMode::Handles, "Drag handles")
+            .on_hover_text("Press on a point of the outline in the viewport and drag it");
+        ui.selectable_value(&mut tool.mode, WaterMode::PaintFlow, "Paint flow")
+            .on_hover_text(
+                "Drag over the water to paint the way it flows; Shift (or Erase) wipes it back",
+            );
+    });
+    if tool.mode == WaterMode::PaintFlow {
+        egui::Grid::new("water flow brush")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Radius (m)");
+                ui.add(egui::Slider::new(&mut tool.brush.radius, 0.5..=50.0).logarithmic(true));
+                ui.end_row();
+                ui.label("Flow (m/s)");
+                ui.add(egui::Slider::new(&mut tool.brush.speed, 0.0..=8.0));
+                ui.end_row();
+                ui.label("Strength");
+                ui.add(egui::Slider::new(&mut tool.brush.strength, 0.05..=1.0));
+                ui.end_row();
+                ui.label("Erase");
+                ui.checkbox(&mut tool.brush.erase, "");
+                ui.end_row();
+            });
+    }
+}
 
 /// The merge key a drag's changes share, so they make one undo step.
 const MERGE: &str = "water inspector";
@@ -235,6 +421,18 @@ pub fn water_ui(
             }
             ui.end_row();
         });
+    tools_ui(ui, state);
+    if let Some((cells, cell)) = edited.flow_map.as_ref().map(|m| (m.cells.len(), m.cell)) {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Painted flow: {cells} cells of {cell} m"))
+                    .color(theme::TEXT_SECONDARY),
+            );
+            if ui.small_button("Clear").clicked() {
+                edited.flow_map = None;
+            }
+        });
+    }
     egui::CollapsingHeader::new("Outline")
         .default_open(false)
         .show(ui, |ui| points_ui(ui, &mut edited.shape));

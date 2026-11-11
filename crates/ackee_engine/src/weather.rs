@@ -346,6 +346,8 @@ pub struct WeatherState {
     /// [`crate::weather_map::WeatherMap`] (Phase 53): the movers, never a grid.
     pub storms: Vec<crate::weather_map::StormCell>,
     pub humidity: f32,
+    /// How far the sender's forecast has got, if it is playing one (Phase 53b).
+    pub forecast: Option<crate::weather_map::ForecastProgress>,
 }
 
 /// A preset in force, and how far into taking effect it is.
@@ -423,6 +425,9 @@ pub struct Weather {
     seasons: Option<ackee_scene::weather_map::SeasonsDesc>,
     /// The sky's events and the storm's variety (Phase 53g).
     sky_events: Option<ackee_scene::weather_map::SkyEventsDesc>,
+    surfaces: Option<ackee_scene::weather_map::SurfaceFeaturesDesc>,
+    /// Who presses tracks into the ground (Phase 54a): see [`Weather::tracks`].
+    tracks: ackee_scene::gameplay::rules::tags::TagQuery,
 }
 
 impl Default for Weather {
@@ -480,6 +485,8 @@ impl Weather {
             forecast: desc.forecast.clone(),
             seasons: desc.seasons.clone(),
             sky_events: desc.sky_events.clone(),
+            surfaces: desc.surfaces,
+            tracks: desc.tracks.clone(),
         };
         // A save writes down what it caught in flight, so a storm that was still rolling in
         // goes on rolling in rather than arriving on load.
@@ -532,7 +539,17 @@ impl Weather {
             forecast: self.forecast.clone(),
             seasons: self.seasons.clone(),
             sky_events: self.sky_events.clone(),
+            surfaces: self.surfaces,
+            // The grid's, which the save writes in beside this (`game::save_scene`).
+            deep_snow_save: None,
+            tracks: self.tracks.clone(),
         }
+    }
+
+    /// Who presses tracks into snow, mud and puddles (Phase 54a): the weather section's
+    /// `tracks`, a gameplay tag query an entity's tags must match. Empty, everyone.
+    pub fn tracks(&self) -> &ackee_scene::gameplay::rules::tags::TagQuery {
+        &self.tracks
     }
 
     /// The fixed tick the state was last advanced on.
@@ -629,6 +646,11 @@ impl Weather {
     }
 
     /// The sky's events, if the scene asks for them (Phase 53g).
+    /// What the surfaces do beyond wetting and snowing (Phase 53f), if the scene says.
+    pub fn surfaces(&self) -> Option<ackee_scene::weather_map::SurfaceFeaturesDesc> {
+        self.surfaces
+    }
+
     pub fn sky_events(&self) -> Option<&ackee_scene::weather_map::SkyEventsDesc> {
         self.sky_events.as_ref()
     }
@@ -1099,6 +1121,7 @@ impl Weather {
             strikes: self.strikes.clone(),
             storms: Vec::new(),
             humidity: 0.0,
+            forecast: None,
         }
     }
 
@@ -1397,14 +1420,22 @@ pub fn update_weather(view: &mut impl WorldView) {
 /// falling, so a change from rain to snow crossfades the two rather than playing both.
 pub fn ambience_inputs(weather: &Weather) -> crate::audio::AmbienceInputs {
     let intensity = weather.precipitation_intensity().clamp(0.0, 1.0);
-    // What wets plays the rain bed and what settles the snow bed; dust and ash neither.
-    let (wet, settle) = weather.falling_kind().wet_and_settle();
-    let (rain, snow) = (intensity * wet, intensity * settle);
-    crate::audio::AmbienceInputs {
+    // Each kind plays its own bed (Phase 53c): rain the rain's, snow the snow's, and sleet,
+    // hail, dust and ash theirs rather than a share of the rain's and the snow's.
+    let mut inputs = crate::audio::AmbienceInputs {
         wind: (weather.wind_speed() / AMBIENCE_FULL_WIND).clamp(0.0, 1.0),
-        rain,
-        snow,
-    }
+        ..Default::default()
+    };
+    let slot = match weather.falling_kind() {
+        PrecipitationKind::Rain | PrecipitationKind::Auto => &mut inputs.rain,
+        PrecipitationKind::Snow => &mut inputs.snow,
+        PrecipitationKind::Sleet => &mut inputs.sleet,
+        PrecipitationKind::Hail => &mut inputs.hail,
+        PrecipitationKind::Dust => &mut inputs.dust,
+        PrecipitationKind::Ash => &mut inputs.ash,
+    };
+    *slot = intensity;
+    inputs
 }
 
 /// The wind speed, in metres a second, at which the wind's ambience bed is at full volume.
@@ -1718,23 +1749,33 @@ impl ackee_script_host::WeatherApi for EngineWeather {
         world: &World,
         at: [f32; 3],
     ) -> Option<ackee_script_host::WeatherSampleValues> {
-        let sample = crate::weather_map::weather_at(world, Vec3::from_array(at))?;
-        let v = sample.values();
-        Some(ackee_script_host::WeatherSampleValues {
-            values: [
-                v[0],
-                v[1],
-                v[2],
-                v[3],
-                v[4],
-                v[5],
-                v[6],
-                v[7],
-                v[8],
-                sample.visibility(),
-            ],
-            kind: u32::from(sample.falling().index()),
-        })
+        crate::weather_map::weather_at(world, Vec3::from_array(at)).map(|s| sample_values(&s))
+    }
+
+    fn deep_snow_resistance(&self, world: &World, at: [f32; 3]) -> f32 {
+        world
+            .resource::<crate::surface::SurfaceGrid>()
+            .map_or(0.0, |grid| grid.deep_snow_resistance_at(at[0], at[2]))
+    }
+
+    fn deep_snow_depth(&self, world: &World, at: [f32; 3]) -> f32 {
+        world
+            .resource::<crate::surface::SurfaceGrid>()
+            .map_or(0.0, |grid| grid.deep_snow_at(at[0], at[2]))
+    }
+
+    fn mud(&self, world: &World, at: [f32; 3]) -> f32 {
+        world
+            .resource::<crate::surface::SurfaceGrid>()
+            .map_or(0.0, |grid| grid.mud_at(at[0], at[2]))
+    }
+
+    fn weather_for(
+        &self,
+        world: &World,
+        entity: ackee_ecs::Entity,
+    ) -> Option<ackee_script_host::WeatherSampleValues> {
+        crate::weather_map::weather_for(world, entity).map(|s| sample_values(&s))
     }
 
     fn storm_spawn(
@@ -1957,6 +1998,28 @@ pub fn insert_weather(world: &mut World, desc: &WeatherDesc, seed: u32, asset_ro
         && let Err(error) = crate::weather_map::start_forecast(world, asset_root, path)
     {
         ackee_core::log::error!(%error, "cannot load the scene's forecast");
+    }
+}
+
+/// A sample of the weather over the world as the ABI's bridge carries it.
+fn sample_values(
+    sample: &crate::weather_map::WeatherSample,
+) -> ackee_script_host::WeatherSampleValues {
+    let v = sample.values();
+    ackee_script_host::WeatherSampleValues {
+        values: [
+            v[0],
+            v[1],
+            v[2],
+            v[3],
+            v[4],
+            v[5],
+            v[6],
+            v[7],
+            v[8],
+            sample.visibility(),
+        ],
+        kind: u32::from(sample.falling().index()),
     }
 }
 

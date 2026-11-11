@@ -265,19 +265,24 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
         "Draw collider shapes, joints and contacts",
     );
     use ackee_engine::render::DebugView;
-    let shown = match (state.wireframe, state.debug_view) {
-        (true, _) => "Wireframe",
-        (false, DebugView::Albedo) => "Unlit",
-        (false, view) => view.label(),
+    use ackee_engine::render::GBufferView;
+    let shown = match (state.wireframe, state.debug_view, state.gbuffer_view) {
+        (true, ..) => "Wireframe",
+        (false, _, view) if view != GBufferView::None => gbuffer_label(view),
+        (false, DebugView::Albedo, _) => "Unlit",
+        (false, view, _) => view.label(),
     };
     egui::ComboBox::from_id_salt("debug_view")
         .selected_text(shown)
         .show_ui(ui, |ui| {
             let mut pick = |ui: &mut egui::Ui, wireframe: bool, view: DebugView, label: &str| {
-                let on = state.wireframe == wireframe && (wireframe || state.debug_view == view);
+                let on = state.wireframe == wireframe
+                    && state.gbuffer_view == GBufferView::None
+                    && (wireframe || state.debug_view == view);
                 if ui.selectable_label(on, label).clicked() {
                     state.wireframe = wireframe;
                     state.debug_view = view;
+                    state.gbuffer_view = GBufferView::None;
                 }
             };
             pick(ui, false, DebugView::None, "Lit");
@@ -302,6 +307,21 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
                     pick(ui, false, view, view.label());
                 }
             }
+            // The deferred pipeline's own views (ADR 0069), in a view drawn deferred.
+            ui.separator();
+            ui.label(
+                egui::RichText::new("G-buffer (deferred)")
+                    .size(11.0)
+                    .color(theme::TEXT_TERTIARY),
+            );
+            for view in GBufferView::ALL.into_iter().skip(1) {
+                let on = !state.wireframe && state.gbuffer_view == view;
+                if ui.selectable_label(on, gbuffer_label(view)).clicked() {
+                    state.wireframe = false;
+                    state.debug_view = DebugView::None;
+                    state.gbuffer_view = view;
+                }
+            }
         })
         .response
         .on_hover_text(
@@ -309,12 +329,49 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState, strip: Re
              shade each cluster, shadow cascades, overdraw, the voxel clipmap, the dynamic \
              probes, the traced reflections, the meshlets the GPU draws, or what was culled",
         );
+    // The pipeline the scene view draws with (ADR 0069): its own choice over the project's.
+    use ackee_engine::render::RenderPipeline;
+    let pipeline = &mut editor.camera.pipeline;
+    egui::ComboBox::from_id_salt("render_pipeline")
+        .selected_text(match pipeline {
+            None => "Project",
+            Some(RenderPipeline::Forward) => "Forward",
+            Some(RenderPipeline::Deferred) => "Deferred",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(pipeline, None, "Project's pipeline");
+            ui.selectable_value(pipeline, Some(RenderPipeline::Forward), "Forward");
+            ui.selectable_value(pipeline, Some(RenderPipeline::Deferred), "Deferred");
+        })
+        .response
+        .on_hover_text(
+            "The pipeline the scene view draws with: forward, deferred (the Full tier's G-buffer \
+             and compute lighting), or the project's `[render] pipeline`",
+        );
     // Right to left: Game is laid out first so Scene reads first.
     widgets::segmented(
         ui,
         &mut state.view,
         &[(ViewCamera::Game, "Game"), (ViewCamera::Scene, "Scene")],
     );
+}
+
+/// A G-buffer view's name in the menu.
+fn gbuffer_label(view: ackee_engine::render::GBufferView) -> &'static str {
+    use ackee_engine::render::GBufferView;
+    match view {
+        GBufferView::None => "Lit",
+        GBufferView::BaseColor => "Base colour",
+        GBufferView::ShadingNormal => "Shading normal",
+        GBufferView::GeometryNormal => "Geometry normal",
+        GBufferView::Roughness => "Roughness",
+        GBufferView::Metallic => "Metallic",
+        GBufferView::Specular => "Specular",
+        GBufferView::ShadingModel => "Shading model",
+        GBufferView::MaterialSlot => "Material slot",
+        GBufferView::Emissive => "Emissive",
+        GBufferView::Occlusion => "Material occlusion",
+    }
 }
 
 /// The view angle, the Show menu and the Camera menu, on the left of the view's strip.
@@ -385,6 +442,30 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             "See the scene and its UI as a player with a colour-vision deficiency does, by the \
              same filter the game's accessibility settings use",
         );
+        // The language the game plays in (Phase 70f), switched while it runs.
+        let locales = editor
+            .world()
+            .resource::<ackee_engine::strings::Strings>()
+            .map(ackee_engine::strings::Strings::locales)
+            .unwrap_or_else(|| vec![ackee_engine::scene::strings::PSEUDO_LOCALE.to_owned()]);
+        ui.menu_button("Language", |ui| {
+            ui.radio_value(&mut state.language_preview, None, "As the Game Chooses");
+            for locale in locales {
+                let label = if locale == ackee_engine::scene::strings::PSEUDO_LOCALE {
+                    "Pseudo (accented, 40% longer)".to_owned()
+                } else {
+                    locale.clone()
+                };
+                ui.radio_value(&mut state.language_preview, Some(locale), label);
+            }
+        })
+        .response
+        .on_hover_text(
+            "Play in another of the project's languages, switched while the game runs, or in \
+             the pseudo-locale: every string accented, bracketed and 40% longer, so text a \
+             layout cuts short loses its closing bracket and text that never went through a \
+             string table stands out",
+        );
         ui.separator();
         ui.add_enabled_ui(!show.game_view, |ui| {
             ui.checkbox(&mut show.grid, "Grid");
@@ -418,6 +499,10 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 )
                 .on_hover_text("Which agent type's navigation to draw, by its place in the list");
             }
+            ui.checkbox(&mut state.weather_overlay, "Weather Map").on_hover_text(
+                "The weather over the ground: what falls where and how hard, the volumes, the \
+                 storm cells and where each is heading",
+            );
             ui.checkbox(&mut state.rooms_overlay, "Rooms")
                 .on_hover_text(
                     "Rooms and portals: rooms the last frame reached in green, culled ones in grey; portals blue when open, red when shut, cyan where the view went through",
@@ -681,6 +766,9 @@ fn scene_pane(
     if overlays && show.grid {
         draw_grid(&painter, &editor.camera, rect, show.grid_size);
     }
+    if overlays && state.weather_overlay {
+        draw_weather_map(&painter, editor, rect);
+    }
     if overlays {
         draw_day_arc(&painter, editor, state, rect);
         draw_extension_gizmos(&painter, editor, rect);
@@ -696,6 +784,7 @@ fn scene_pane(
             if show.gizmos {
                 draw_light_gizmos(&painter, editor, entity, rect);
                 draw_character_gizmos(&painter, editor, state, entity, rect);
+                draw_animation_overlay(&painter, editor, state, entity, rect);
             }
         }
     }
@@ -719,8 +808,14 @@ fn scene_pane(
     if measuring {
         measure(ui, editor, state, &painter, rect, hovered);
     }
-    let brushing =
-        measuring || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered);
+    let brushing = measuring
+        || crate::terrain::viewport(ui, editor, state, &painter, rect, hovered)
+        || crate::tiles::viewport(ui, editor, state, &painter, rect, hovered)
+        || (overlays && crate::level_design::viewport(ui, editor, state, &painter, rect, hovered))
+        || (overlays && crate::world_panel::viewport(ui, editor, state, &painter, rect, hovered))
+        || (overlays
+            && show.gizmos
+            && crate::water::viewport(ui, editor, state, &painter, rect, hovered));
     let over_gizmo = state.gizmo.is_focused() && editor.selection().is_some();
     let gizmo_used = !brushing && gizmo(ui, editor, state, rect);
 
@@ -1014,7 +1109,7 @@ fn measure(
 }
 
 /// Where a point of the scene is in the view, if it is in front of the camera.
-fn to_screen(camera: &EditorCamera, rect: Rect, point: Vec3) -> Option<Pos2> {
+pub(crate) fn to_screen(camera: &EditorCamera, rect: Rect, point: Vec3) -> Option<Pos2> {
     let uv = camera.project(point, rect.width() / rect.height().max(1.0))?;
     Some(Pos2::new(
         rect.left() + uv.x * rect.width(),
@@ -1700,6 +1795,144 @@ fn draw_extension_gizmos(painter: &egui::Painter, editor: &mut Editor, rect: Rec
 /// The day's arc over the scene: drawn while the Weather card is on screen, and whenever a
 /// light the weather turns is selected, which are the two moments someone is asking where the
 /// sun goes.
+/// The weather map over the ground round the camera's focus (Phase 53h): a square of cells
+/// tinted by what falls there and how hard, a faint grey where it is only cloudy; every
+/// volume's outline and falloff; and each storm cell as a disc, with the track it will drift
+/// along for the rest of its life and its front, the edge it leads with.
+fn draw_weather_map(painter: &egui::Painter, editor: &Editor, rect: Rect) {
+    use ackee_engine::scene::format::PrecipitationKindDesc as Kind;
+    use ackee_engine::scene::weather_map::WeatherVolumeShapeDesc;
+
+    let camera = &editor.camera;
+    let focus = camera.focus;
+    // Wide enough to see a storm coming from a few hundred metres up, never so wide a cell is
+    // a dot.
+    let extent = (camera.distance * 6.0).clamp(240.0, 6000.0);
+    let size = 32;
+    let Some(overlay) = editor.weather_overlay([focus.x, focus.z], extent, size, focus.y) else {
+        return;
+    };
+    let ground = focus.y;
+    for cell in &overlay.cells {
+        let [x, z] = cell.corner;
+        let corners = [
+            Vec3::new(x, ground, z),
+            Vec3::new(x + overlay.cell, ground, z),
+            Vec3::new(x + overlay.cell, ground, z + overlay.cell),
+            Vec3::new(x, ground, z + overlay.cell),
+        ];
+        let points: Option<Vec<Pos2>> = corners
+            .iter()
+            .map(|&c| to_screen(camera, rect, c))
+            .collect();
+        let Some(points) = points else {
+            continue;
+        };
+        let (rgb, alpha) = if cell.precipitation > 0.01 {
+            let rgb = match cell.kind {
+                Kind::Snow => [235, 240, 255],
+                Kind::Sleet => [150, 200, 230],
+                Kind::Hail => [200, 160, 240],
+                Kind::Dust => [210, 160, 90],
+                Kind::Ash => [110, 105, 100],
+                Kind::Rain | Kind::Auto => [60, 120, 230],
+            };
+            (rgb, 30.0 + 110.0 * cell.precipitation.clamp(0.0, 1.0))
+        } else {
+            ([150, 150, 160], 40.0 * cell.cloud_cover.clamp(0.0, 1.0))
+        };
+        if alpha < 2.0 {
+            continue;
+        }
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha as u8),
+            Stroke::NONE,
+        ));
+    }
+    let line = |a: Vec3, b: Vec3, stroke: Stroke| {
+        if let Some((p, q)) = project_segment(camera, rect, a, b) {
+            painter.line_segment([p, q], stroke);
+        }
+    };
+    let ring = |centre: Vec3, radius: f32, stroke: Stroke| {
+        const SEGMENTS: usize = 48;
+        for i in 0..SEGMENTS {
+            let angle = |i: usize| i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            let a = centre + Vec3::new(angle(i).cos(), 0.0, angle(i).sin()) * radius;
+            let b = centre + Vec3::new(angle(i + 1).cos(), 0.0, angle(i + 1).sin()) * radius;
+            line(a, b, stroke);
+        }
+    };
+    let volume = Stroke::new(1.5, Color32::from_rgb(120, 220, 160));
+    let falloff = Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 220, 160, 110));
+    for v in &overlay.volumes {
+        let centre = Vec3::new(v.center.x, ground, v.center.z);
+        match v.shape {
+            WeatherVolumeShapeDesc::Sphere { radius } => {
+                ring(centre, radius, volume);
+                if v.falloff > 0.0 {
+                    ring(centre, radius + v.falloff, falloff);
+                }
+            }
+            WeatherVolumeShapeDesc::Box { half_extents } => {
+                for (grow, stroke) in [(0.0, volume), (v.falloff, falloff)] {
+                    if grow < 0.0 || (grow == 0.0 && stroke == falloff) {
+                        continue;
+                    }
+                    let (hx, hz) = (half_extents[0] + grow, half_extents[2] + grow);
+                    let c = [
+                        centre + Vec3::new(-hx, 0.0, -hz),
+                        centre + Vec3::new(hx, 0.0, -hz),
+                        centre + Vec3::new(hx, 0.0, hz),
+                        centre + Vec3::new(-hx, 0.0, hz),
+                    ];
+                    for i in 0..4 {
+                        line(c[i], c[(i + 1) % 4], stroke);
+                    }
+                }
+            }
+        }
+    }
+    for storm in &overlay.storms {
+        let alpha = (80.0 + 175.0 * storm.strength) as u8;
+        let disc = Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 200, 60, alpha));
+        let centre = Vec3::new(storm.at[0], ground, storm.at[1]);
+        ring(centre, storm.radius, disc);
+        let track = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 200, 60, 140));
+        for pair in storm.track.windows(2) {
+            line(
+                Vec3::new(pair[0][0], ground, pair[0][1]),
+                Vec3::new(pair[1][0], ground, pair[1][1]),
+                track,
+            );
+        }
+        // The front: the arc of its edge it leads with, a third of the way round each side.
+        if let Some(next) = storm.track.get(1) {
+            let heading = Vec3::new(next[0] - storm.at[0], 0.0, next[1] - storm.at[1]);
+            if heading.length() > 1e-3 {
+                let ahead = heading.normalize();
+                let front = Stroke::new(3.0, Color32::from_rgb(255, 120, 40));
+                let side = Vec3::new(-ahead.z, 0.0, ahead.x);
+                const ARC: usize = 16;
+                for i in 0..ARC {
+                    let at = |i: usize| {
+                        let t = (i as f32 / ARC as f32 - 0.5) * std::f32::consts::FRAC_PI_2 * 1.3;
+                        centre + (ahead * t.cos() + side * t.sin()) * storm.radius
+                    };
+                    line(at(i), at(i + 1), front);
+                }
+            }
+        }
+    }
+    overlay_text(
+        painter,
+        rect,
+        "Weather map: blue rain, white snow, pale blue sleet, violet hail, tan dust, grey ash; \
+         storms in amber with their tracks, fronts in orange",
+    );
+}
+
 fn draw_day_arc(painter: &egui::Painter, editor: &Editor, state: &UiState, rect: Rect) {
     /// How long after the weather card was last drawn the arc stays up. Longer than a frame
     /// at any frame rate the editor runs at, short enough to go away when the tab does.
@@ -1849,6 +2082,22 @@ fn handle_drop(
         } else if let Some(payload) = egui::DragAndDrop::take_payload::<AssetPayload>(ctx) {
             let result = editor.instantiate(&payload.0, point);
             state.report(result);
+        }
+    }
+}
+
+/// The Animation panel's lines over a selected character (Phase 80): a motion-matching node's
+/// candidates and a take's onion skins.
+fn draw_animation_overlay(
+    painter: &egui::Painter,
+    editor: &Editor,
+    state: &UiState,
+    entity: ackee_engine::ecs::Entity,
+    rect: Rect,
+) {
+    for line in crate::animation::overlay_lines(editor, state, entity) {
+        if let Some((p, q)) = project_segment(&editor.camera, rect, line.from, line.to) {
+            painter.line_segment([p, q], gizmo_stroke(line.shape));
         }
     }
 }

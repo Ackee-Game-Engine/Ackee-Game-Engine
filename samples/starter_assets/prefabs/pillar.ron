@@ -1,0 +1,11 @@
+// A stone pillar, 4 metres tall and 0.9 across, standing on the ground where it is put (its
+// origin is at its foot). The starter pack (Phase 91d), CC0.
+(
+    name: Some("Pillar"),
+    tags: Some(["Solid"]),
+    // The collider is centred on the foot and reaches as far below the ground as above it.
+    collider: Some((shape: Cuboid(half_extents: (0.45, 4.0, 0.45)))),
+    children: [
+        (mesh: Some(Gltf("models/pillar.glb")), material: Some((asset: Some("materials/rock.material.ron")))),
+    ],
+)

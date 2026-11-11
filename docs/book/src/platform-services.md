@@ -33,7 +33,8 @@ INFO ackee_engine::platform_services: no platform services services=NullServices
 ```
 
 The shim and the engine speak an interface number (3 since DLC,
-[ADR 0103](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0103-dlc.md)):
+[ADR 0103](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0103-dlc.md);
+4 since Phase 69's restart, leaderboard downloads, lobby search and auth tickets):
 a shim built from an older engine is refused, with the reason, rather than called for what it
 lacks, so rebuild `ackee_steam` with the engine.
 
@@ -187,3 +188,115 @@ the client with the lowest id takes over on its own relay id and the others foll
 ([Networking](networking.md) describes both). Steam picks the lobby's new owner itself, and
 need not pick the new host: a client Steam made the owner points the lobby at the new host and
 hands it the lobby, so players who join later find the game.
+
+## Leaderboards, lobby search and who a player is (Phase 69b)
+
+The engine's calls are in `ackee_engine::platform_services`; gameplay has them in both SDKs and
+graphs since ABI 1.51 (*From gameplay*, below).
+
+**Leaderboard rows** come down by range and arrive a moment later, as Steam sends them:
+
+```rust,ignore
+use ackee_engine::platform_services::{self, ScoreRange};
+platform_services::request_scores(world, "Feet Traveled", ScoreRange::Top { first: 1, last: 10 });
+// ...a few frames later:
+if let Some(rows) = platform_services::scores(world, "Feet Traveled") {
+    for row in rows {
+        println!("{}. {} {}", row.rank, row.user, row.score);
+    }
+}
+```
+
+`ScoreRange::AroundPlayer { before, after }` gives the player's row with the rows round it (none
+for a player not on the board), and `ScoreRange::Friends` the player and their friends. A
+download never makes a board, as submitting a score does. Rows are not in the run's record:
+what a store's board holds differs between players and days.
+
+**Lobby search** finds lobbies by their data, as a server browser does, and waits for the
+store's answer as creating a lobby does:
+
+```rust,ignore
+use ackee_engine::platform_services::{self, LobbyComparison, LobbyQuery};
+let query = LobbyQuery { open_slots: Some(1), max_results: Some(20), ..LobbyQuery::default() }
+    .text("mode", LobbyComparison::Equal, "coop")
+    .number("level", LobbyComparison::LessOrEqual, 5);
+for lobby in platform_services::search_lobbies(world, &query).unwrap_or_default() {
+    println!("{} ({}/{}) {:?}", lobby.id, lobby.members, lobby.max_members, lobby.data);
+}
+```
+
+**Auth tickets.** `PlatformServices::auth_ticket` is Steam's session ticket for the player, and
+`ticket_checker` Steam's check of other players' tickets (`BeginAuthSession`). The engine uses
+them for connect tokens ([Networking](networking.md#who-may-join)): a host whose store checks
+tickets takes only players the store vouches for.
+
+**DLC ownership** is `dlc_owned` (Phase 44f, ABI 1.50), above.
+
+**From gameplay (ABI 1.51).** The same in a module, checked by `has_online_extras()`:
+
+```rust,ignore
+use ackee::{LobbyComparison, LobbyQuery, LogLevel, ScoreRange};
+ctx.request_scores("Feet Traveled", ScoreRange::Top { first: 1, last: 10 });
+// ...a few frames later:
+if let Some(rows) = ctx.scores("Feet Traveled") {
+    for row in rows {
+        ctx.log(LogLevel::Info, format!("{}. {} {}", row.rank, row.name, row.score));
+    }
+}
+let query = LobbyQuery { open_slots: 1, max_results: 20, ..LobbyQuery::default() }
+    .text("mode", LobbyComparison::Equal, "coop")
+    .number("level", LobbyComparison::LessOrEqual, 5);
+for lobby in ctx.search_lobbies(&query, &["name"]).unwrap_or_default() {
+    let name = lobby.get("name").unwrap_or("?");
+}
+```
+
+C++ has `request_scores(board, ackee::ScoreRange::top(1, 10))`, `scores(board)` (a
+`std::optional<std::vector<LeaderboardEntry>>`) and `search_lobbies(query, keys)`. A search
+takes at most eight filters (`ACKEE_LOBBY_FILTERS_MAX`) and reads back the data keys it is given.
+Graphs have **Request Scores**, **Score Count**, **Score At**, **Search Lobbies** (one filter)
+and **Lobby Result** under Game|Platform. Steam's search waits for its answer, so a search holds
+the frame it is made in, as the engine's own does.
+
+## Restarting through Steam
+
+A release build of a game with a `steam_app_id`, started with a window and not by Steam,
+calls `SteamAPI_RestartAppIfNecessary` before Steam starts: Steam launches the game again
+through itself (with its overlay, its ownership check and its launch options) and this copy
+quits. A debug build, a headless run, a test, or a game with a `steam_appid.txt` beside it
+carries on, which is why `ackee package` writes no `steam_appid.txt`.
+
+## Proving it on Steam (Phase 69a)
+
+Steam's surface is only proven by two signed-in accounts on two machines on different networks,
+with the game's own app id (or Spacewar, `480`, before it has one). The run is this checklist;
+tick each line on both machines:
+
+1. **Start-up.** The game logs `platform services backend="steam"` with the player's name on
+   each machine. Started from its folder (not from Steam) in a release build, it restarts
+   through Steam.
+2. **Lobby.** Machine A creates a public lobby; B finds it with a lobby search on its data and
+   joins it; A invites B's account through the overlay and B accepts it (`take_lobby_invite`).
+3. **Co-op over Steam Datagram Relay.** A calls `host_over_relay`, B `join_over_relay`; B's log
+   shows its ticket checked and a connect token issued (`connect tokens required ... tickets=true`
+   on A), both players move and shoot, and a player whose ticket fails is refused.
+4. **Achievements and stats.** An achievement unlocked on B shows in B's Steam profile; a stat
+   set and stored reads back after a restart.
+5. **Cloud saves.** A save made on A is there on A's second machine (or after deleting it
+   locally), fetched at start.
+6. **The overlay.** Shift+Tab opens it over the game, which pauses for it (`overlay_active`);
+   the achievements page and a DLC store page open from the game.
+7. **Steam Input.** With a controller on each machine, the game's action sets switch (menu and
+   play), and the prompts show the controller's own glyphs.
+8. **Rejoining.** B's network is cut for ten seconds; B comes back to its seat with its score.
+9. **Host migration** (`[net] host_migration = true`). A quits mid-round; B takes over, the
+   lobby points at B, and a third player who joins later reaches B.
+
+Each machine's session can be captured: wrap the backend in
+`ackee_platform_services::capture::CapturingServices`, and the transcript (JSON Lines: every
+call, its arguments and Steam's answer, the relay's datagrams and the ticket checks) replays in
+CI without Steam through `ReplayServices`, which answers the same calls and says where a run asked
+something else. `crates/ackee_platform_services/tests/data/spacewar_session.jsonl` is one machine's
+session against Spacewar (2026-10-26), with the player's name, Steam id and ticket replaced;
+`the_captured_spacewar_session_replays_byte_for_byte` replays it on every run.
+

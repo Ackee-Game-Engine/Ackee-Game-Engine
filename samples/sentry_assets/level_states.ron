@@ -1,0 +1,35 @@
+// Phase 87a state-graph sample: samples/sentry_graph's scene. The same as level.ron, with the
+// sentry's machine the state graph ai/sentry.states.ron rather than the `Sentry` component
+// samples/sentry_rust and samples/sentry_cpp write by hand. The globals are what the parity
+// run compares.
+(
+    globals: {
+        "state": 0.0, "changes": 0.0, "stamina": 100.0, "x": 0.0,
+        "patrols": 0.0, "alerts": 0.0, "rests": 0.0,
+    },
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-40.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.95, 0.85), intensity: 1.0, ambient: (0.2, 0.2, 0.25))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 6.0, 10.0), look_at: Some((0.0, 0.5, 0.0))),
+            camera: Some((fov_degrees: 50.0, clear_color: (0.3, 0.34, 0.42, 1.0))),
+        ),
+        (
+            name: Some("Floor"),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((base_color: (0.4, 0.42, 0.38, 1.0), roughness: 0.95)),
+            transform: (scale: (20.0, 1.0, 20.0)),
+        ),
+        (
+            name: Some("Sentry"),
+            transform: (translation: (0.0, 0.75, 0.0), scale: (0.8, 1.5, 0.8)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.75, 0.3, 0.2, 1.0), roughness: 0.6)),
+            state_machine: Some((machine: "ai/sentry.states.ron")),
+        ),
+    ],
+)

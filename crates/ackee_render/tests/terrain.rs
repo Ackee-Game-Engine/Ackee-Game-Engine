@@ -933,6 +933,7 @@ fn cooked_layer_textures_render_like_their_images() {
         normal,
         data,
         sprite: false,
+        mask: false,
     };
     let cooked_albedo = cook(&albedo, usage(true, false, false));
     let cooked_normal = cook(&normal, usage(false, true, false));

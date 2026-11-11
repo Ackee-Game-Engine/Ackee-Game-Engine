@@ -1,0 +1,9 @@
+[project]
+name = "fire_smoke_cpp"
+language = "cpp"
+
+[game]
+scene = "../fire_smoke_assets/level.ron"
+
+[window]
+title = "Ackee Fire and Smoke (C++)"

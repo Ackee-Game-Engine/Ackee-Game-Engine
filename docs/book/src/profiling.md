@@ -24,6 +24,88 @@ The player records every frame (up to ten minutes at 60 Hz) and writes a Chrome 
 game exits. GPU passes appear on their own track, next to the CPU scopes of the frame they
 belong to.
 
+## Traces
+
+A trace is everything the profiler sees, together: the CPU scopes on every thread, the GPU
+passes, memory by tag, asset loads and network messages, a frame at a time (Phase 85a). It is
+kept in memory for the last seconds and written in one compact binary format (`.ackt`):
+
+```bash
+ackee_player ... --trace run.ackt            # record the whole run, written at exit
+ackee_player ... --cvar trace.record=true    # keep the last 10 s, save from the console
+ackee_player ... --cvar trace.hitch_ms=33    # save the last 10 s whenever a frame passes 33 ms
+```
+
+In the console, `trace.start [seconds]`, `trace.save [file]`, `trace.stop` and `trace.hitch <ms>`
+do the same while the game runs. `trace.window_secs`, `trace.hitch_ms` and `trace.dir` are the
+console variables behind them ([The console](console.md)).
+
+**Hitch capture.** With a budget set, a frame that takes longer saves what the window holds, on
+a thread of its own, as `traces/hitch-<frame>.ackt`: the seconds that led up to it. A burst of
+slow frames saves once, since the second is in the first one's window.
+
+**The timeline.** Window ▸ **Timeline** in the editor shows a trace: a track a thread (named as
+the threads named themselves: `main`, `render`, `ackee-worker-3`), with nested scopes in rows,
+then the GPU, loads (red where a read failed) and messages (amber sent, green received). The
+wheel zooms about the pointer, dragging pans, a double click shows it all. **Search scopes**
+dims everything but the scopes whose names match and **Next** frames each in turn. **Open B**
+loads a second trace and lists every scope's and pass's time a frame in both, the largest
+change first. **Record** and **Capture** trace the editor itself.
+
+From the command line:
+
+```bash
+ackee trace info run.ackt            # frames, frame times as ms and fps, the longest scopes
+ackee trace compare a.ackt b.ackt    # every scope's change, the largest first
+ackee trace export run.ackt          # Chrome trace JSON, for chrome://tracing or Perfetto
+```
+
+**What it costs.** The profiler's scopes cost what they always have (about 85 ns each on the
+reference machine); keeping the trace adds a copy of each finished frame (about 8 µs for the
+demo's 132 scopes a frame, 0.05% of a 60 fps frame) and an atomic load per file read or network
+message while it is off. A trace takes about 1.2 KB a frame on disk. The measurements are in
+the engine's `docs/perf.md`.
+Tracing only reads: it changes no frame and no report.
+
+## Performance runs
+
+`ackee perf` plays a replay or a fly-through headless at 1920×1080 and writes what it measured
+(Phase 85d):
+
+```bash
+ackee perf samples/villa --sequence flythrough.sequence.ron --out perf/villa.json
+ackee perf samples/villa --sequence flythrough.sequence.ron --baseline perf/villa-base.json --threshold 5
+ackee perf --compare perf/villa-base.json perf/villa.json --json
+```
+
+The report holds the frame-time percentiles in milliseconds and in frames a second (mean,
+median, 95th, 99th and worst, past 60 warm-up frames), and every CPU scope's and GPU pass's
+mean time a frame. Each frame waits for the GPU, so the times are the whole frame's. With a
+baseline, anything slower by more than the threshold (10% unless told) and by at least
+`--floor-ms` (0.1 ms) is a regression: they are listed and the command exits with status 3, so a
+lab runner needs only the exit status and the JSON. `--cvar` passes console variables to the run
+(`--cvar r.ray_tracing=off` to measure the fallbacks).
+
+## GPU crash breadcrumbs
+
+When the GPU device is lost — a driver reset, a page fault, a hang — the crash report (see
+[Logs, crash reports and telemetry](crash-reports.md)) can say what the GPU was doing (Phase 85e).
+With `r.gpu_breadcrumbs` on, on DirectX 12:
+
+```toml
+# ackee.toml
+[cvars]
+r.gpu_breadcrumbs = true
+```
+
+the renderer turns on D3D12's DRED before it makes the device, and the report's
+`gpu_breadcrumbs` lists the command lists the GPU had not finished, how far it got through each
+(the operations around the last one completed), the pass markers recorded in them, and the
+allocation a page fault hit. DRED costs a little on every command list, so it is off by default.
+
+NVIDIA Nsight Aftermath is not used: its library is NVIDIA's and is never shipped with the
+engine. The report only says whether `GFSDK_Aftermath_Lib.x64.dll` was beside the executable.
+
 ## Memory
 
 The Profiler's **Memory** section shows where memory goes, as the game runs:

@@ -122,3 +122,44 @@ connection bridge: the setting is kept in `NetConfig` for the relay sessions joi
 on, and a running relay client session that can come back (joined with a rejoin grace) switches
 too; the call answers whether a running session took it. `net_host_migration()` reads the
 setting.
+
+## Amendment: connect tokens (Phase 69c, 2026-10-26)
+
+The engine's UDP path admitted anyone who reached the port. A server reachable from a network
+now admits only clients with a **connect token** (`ackee_net::auth`).
+
+- **Format.** Version, signing key's id, audience (the server; 0 for any server a backend's key
+  admits to), subject, issue and expiry times, a 16-byte nonce, and HMAC-SHA-256 of all that
+  under the key after a domain string: 85 bytes, `ackt1_` and hexadecimal as text. Checked for
+  the key, the signature (in constant time), the audience, the times (a minute's leeway, a day
+  at most) and the nonce, which is spent: a token admits one connection. HMAC rather than a
+  signature scheme because a server and the backend that issues for it share a secret, as
+  netcode.io's servers and matchmakers do, and `hmac-sha256` was already in the tree; the
+  version byte leaves room for a public-key format.
+- **The handshake (session protocol 8, shared with Phase 55c's far snapshots; 9 since Phase 88, ADR 0109, with the hello unchanged).** A hello ends with a credential: none, a token, or a
+  store's auth ticket with the id it claims. A server with `Admission::Tokens(TokenGate)` checks
+  a token at once; a ticket goes to the gate's `TicketCheck` (Steam's `BeginAuthSession` through
+  the platform services), the peer waits up to ten seconds, and once the store vouches for it
+  the host signs a token for that player (a minute's life) and sends it (`wire::ISSUED`); the
+  client says hello again with it. Refusals: `Unauthenticated`, `Token(why)`, `Ticket`. A hello
+  of another protocol is still told its version (read before the credential). A client back for
+  its own seat, or an adopted one after a migration, is admitted by its rejoin token: only an
+  admitted client was given one.
+- **Who checks.** `host_udp` (`ackee_server`, the player's `--listen`) takes tokens unless the
+  world's `NetSecurity` is `Insecure` (`--insecure`), which the log says at every start;
+  `--token-key` adds backends' keys and `--audience` names the server. A lobby's host over the
+  store's relay takes tokens where the store checks tickets (Steam), and stays open where it
+  cannot, since its relay reaches only the lobby. A successor takes tokens when the client
+  needed a credential to join. `start_server` over in-process transports stays open.
+- **Tested.** Unauthenticated, forged, altered, misdirected, expired and spent tokens and an
+  unvouched ticket refused at the handshake (`ackee_net`'s `auth` tests); over UDP, a client
+  with nothing and one with another server's token refused while a backend's and a host's own
+  are admitted, and an insecure server taking anyone; the dedicated server as a process refusing
+  a stranger and admitting a token; a lobby host over a ticket-checking store admitting the
+  honest player and refusing a forged ticket and none; the lobby game's host migration with every
+  join on a token; and the net arena's match ending in the same replicated state, value for
+  value, with and without tokens. The fuzz target `token` covers the decoder and the check.
+- **Not done.** The UDP payload is not encrypted on this path (the transport runs netcode's
+  insecure mode; its own encrypted connect tokens would need the backend to issue netcode
+  tokens as well). A packaged server's `server.toml` names no key yet; `--token-key` is given on
+  its command line.

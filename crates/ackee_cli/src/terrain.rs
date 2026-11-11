@@ -8,7 +8,9 @@ use ackee_engine::terragen::build::{Hashes, build_tiles, dimensions_from_stack};
 use ackee_engine::terragen::gpu::preview;
 use ackee_engine::terragen::graph::Graph;
 use ackee_engine::terragen::heightmap::{Heightmap, Region, export_field, export_splat};
-use ackee_engine::terragen::scatter::{ObstacleDesc, Scatter, obstacles_from_scene};
+use ackee_engine::terragen::scatter::{
+    ObstacleDesc, Scatter, TagArea, areas_from_scene, obstacles_from_scene,
+};
 use ackee_engine::terragen::spline::{Frame, RiverSettings, graph_rivers};
 use ackee_engine::terragen::{generate, stamp_images};
 use ackee_engine::terrain::{TerrainAsset, TerrainLayer, TerrainManifest};
@@ -30,10 +32,12 @@ pub const USAGE: &str = "\
     ackee terrain scatter <name.terrain.ron> <rules.scatter.ron> [--world-size M --height M]
                           [--props out.json] [--obstacles <scene.ron>]
         Scatter trees into the terrain's tiles; props are listed (or written to --props).
-        With --obstacles, the scene's colliders are kept clear of too.
+        With --obstacles, the scene's colliders are kept clear of too, and its tagged
+        trigger volumes are areas the layers' `tags` filter by.
     ackee terrain obstacles <scene.ron> <rules.scatter.ron> --terrain <name.terrain.ron>
-        Write the scene's colliders on the terrain into the scatter file's `obstacles`, so
-        every rebuild of the stack (the editor's, the cook's) keeps clear of them.
+        Write the scene's colliders on the terrain into the scatter file's `obstacles`, and
+        its tagged trigger volumes into its `areas`, so every rebuild of the stack (the
+        editor's, the cook's) keeps clear of them and filters by them.
     ackee terrain rivers <graph.terraingen.ron> --out <dir> [--threshold F] [--width M]
                          [--depth M] [--min-length M] [--water]
         Trace the graph's river network (the water its flow nodes route over the whole
@@ -69,8 +73,12 @@ fn read_graph(path: &Path) -> Result<Graph, String> {
 }
 
 /// A scene's colliders on a terrain (its manifest's path, which the scene names relative to
-/// the scene's asset directory), as obstacles in the terrain's own metres.
-fn scene_obstacles(scene: &Path, manifest: &Path) -> Result<Vec<ObstacleDesc>, String> {
+/// the scene's asset directory), as obstacles in the terrain's own metres, and its tagged
+/// trigger volumes as areas (Phase 54a).
+fn scene_obstacles(
+    scene: &Path,
+    manifest: &Path,
+) -> Result<(Vec<ObstacleDesc>, Vec<TagArea>), String> {
     let file = ackee_engine::scene::format::SceneFile::load(scene)
         .map_err(|e| format!("`{}`: {e}", scene.display()))?;
     let terrain = TerrainManifest::load(manifest).map_err(|e| e.to_string())?;
@@ -94,7 +102,10 @@ fn scene_obstacles(scene: &Path, manifest: &Path) -> Result<Vec<ObstacleDesc>, S
     let world_size =
         found.ok_or_else(|| format!("`{}` places no terrain `{name}`", scene.display()))?;
     let depth = world_size * terrain.tiles.1 as f32 / terrain.tiles.0 as f32;
-    Ok(obstacles_from_scene(&file.entities, &name, depth))
+    Ok((
+        obstacles_from_scene(&file.entities, &name, depth),
+        areas_from_scene(&file.entities, &name, depth),
+    ))
 }
 
 /// The terrain's size and height range: given, or its stack's generator graph's.
@@ -280,12 +291,16 @@ pub fn cmd_terrain(
             let manifest = path(0, "a terrain")?;
             let rules = path(1, "a scatter file")?;
             let (size, height) = dimensions(&manifest, options)?;
-            let scatter = Scatter::load(&rules)?;
+            let mut scatter = Scatter::load(&rules)?;
             let obstacles: Vec<(f32, f32, f32)> = match value(options, "--obstacles") {
-                Some(scene) => scene_obstacles(Path::new(scene), &manifest)?
-                    .into_iter()
-                    .map(|o| (o.at[0], o.at[1], o.radius))
-                    .collect(),
+                Some(scene) => {
+                    let (found, areas) = scene_obstacles(Path::new(scene), &manifest)?;
+                    scatter.areas.extend(areas);
+                    found
+                        .into_iter()
+                        .map(|o| (o.at[0], o.at[1], o.radius))
+                        .collect()
+                }
                 None => Vec::new(),
             };
             let mut asset = TerrainAsset::load(&manifest).map_err(|e| e.to_string())?;
@@ -338,17 +353,19 @@ pub fn cmd_terrain(
             let manifest = value(options, "--terrain")
                 .map(PathBuf::from)
                 .ok_or_else(|| format!("ackee terrain obstacles needs --terrain\n\n{USAGE}"))?;
-            let found = scene_obstacles(&scene, &manifest)?;
+            let (found, areas) = scene_obstacles(&scene, &manifest)?;
             let text = std::fs::read_to_string(&rules)
                 .map_err(|e| format!("cannot read `{}`: {e}", rules.display()))?;
             let mut scatter =
                 Scatter::parse(&text).map_err(|e| format!("`{}`: {e}", rules.display()))?;
             scatter.obstacles = found;
+            scatter.areas = areas;
             std::fs::write(&rules, scatter.to_ron())
                 .map_err(|e| format!("cannot write `{}`: {e}", rules.display()))?;
             println!(
-                "wrote {} obstacles into `{}`",
+                "wrote {} obstacles and {} tagged areas into `{}`",
                 scatter.obstacles.len(),
+                scatter.areas.len(),
                 rules.display()
             );
             Ok(())

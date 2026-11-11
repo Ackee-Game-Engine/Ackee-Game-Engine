@@ -75,6 +75,7 @@ fn every_committed_model_is_what_its_source_imports_to() {
             settings: settings.clone(),
             overwrite: false,
             asset_root: Some(root.clone()),
+            tool_device: ackee_gpu_jobs::ToolDevice::Auto,
         })
         .unwrap_or_else(|e| panic!("{name}: {e}"));
 
@@ -111,10 +112,8 @@ fn the_committed_material_is_what_the_tile_maps_make() {
     let written = ackee_import::texture_set::write_material(
         &sets[0],
         &MaterialRequest {
-            into: root.join("textures"),
-            name: None,
             asset_root: Some(root.clone()),
-            overwrite: false,
+            ..MaterialRequest::new(root.join("textures"))
         },
     )
     .unwrap();

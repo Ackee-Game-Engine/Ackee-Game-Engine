@@ -506,3 +506,94 @@ fn a_scenes_reflection_probe_is_captured_into_its_file() {
     let down = environment.irradiance(Vec3::NEG_Y);
     assert!(up.x > down.x * 2.0, "{up} {down}");
 }
+
+/// Phase 57f: a captured probe's prefilter runs as a tool job. On the GPU (Phase 57c's GGX
+/// prefilter and SH projection) it is held to the CPU's within the sky's tolerances, so
+/// `--gpu --verify` captures a scene to the same file bytes as the CPU, and `auto` keeps the
+/// CPU. Prints both prefilters' times.
+#[test]
+fn a_captured_probe_prefilters_on_the_gpu_within_tolerance() {
+    use ackee_engine::asset::environment::CubeMap;
+    use ackee_engine::reflection_capture::{CAPTURE_SIZE, prefilter_capture_on};
+    use ackee_gpu_jobs::ToolDevice;
+    let Some(jobs) = ackee_gpu_jobs::GpuJobs::for_tests() else {
+        return;
+    };
+    if jobs.compiles_with_fxc() {
+        eprintln!("skipped: the prefilter's kernels need DXC on Direct3D 12");
+        return;
+    }
+    drop(jobs);
+    // A room: a bright window on +X, a warm floor, dim walls.
+    let cube = CubeMap::from_fn(CAPTURE_SIZE, |d| {
+        if d.x > 0.8 && d.y.abs() < 0.3 {
+            Vec3::new(40.0, 38.0, 35.0)
+        } else if d.y < -0.5 {
+            Vec3::new(0.6, 0.4, 0.25)
+        } else {
+            Vec3::splat(0.08 + 0.05 * d.z)
+        }
+    });
+    // Built once before timing.
+    prefilter_capture_on(&CubeMap::from_fn(4, |_| Vec3::ONE), ToolDevice::Gpu, false).unwrap();
+    let started = std::time::Instant::now();
+    let (cpu, ran) = prefilter_capture_on(&cube, ToolDevice::Cpu, false).unwrap();
+    let cpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert!(!ran.on_gpu());
+    let started = std::time::Instant::now();
+    let (gpu, ran) = prefilter_capture_on(&cube, ToolDevice::Gpu, false).unwrap();
+    let gpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert!(ran.on_gpu());
+    let (seams, worst) =
+        ackee_engine::reflection_capture::capture_held_to(&gpu.specular, &cpu.specular).unwrap();
+    let sh = ackee_engine::asset::gpu_sky::sh_difference(&gpu.irradiance, &cpu.irradiance);
+    eprintln!(
+        "a captured probe's prefilter ({CAPTURE_SIZE} a face): CPU {cpu_ms:.0} ms, GPU \
+         {gpu_ms:.0} ms; {seams} seam texels, the furthest {worst:e} of the brightest; SH \
+         within {sh:e}"
+    );
+    let (verified, ran) = prefilter_capture_on(&cube, ToolDevice::Gpu, true).unwrap();
+    assert!(ran.on_gpu());
+    assert_eq!(verified, cpu, "verify returns the CPU's");
+    let (_, ran) = prefilter_capture_on(&cube, ToolDevice::Auto, false).unwrap();
+    assert!(!ran.on_gpu(), "auto keeps the CPU");
+
+    // A whole capture with --gpu --verify writes the CPU's bytes.
+    let dir = scratch("capture-gpu");
+    write_skies(&dir);
+    let scene = r#"(
+    environment: (skybox: Some("skies/day.hdr")),
+    entities: [
+        (name: Some("Camera"), camera: Some(())),
+        (
+            name: Some("Probe"),
+            transform: (translation: (0.0, 2.0, 0.0)),
+            reflection_probe: Some((size: (8.0, 4.0, 8.0), captured: Some("reflections/hall.reflection"))),
+        ),
+    ],
+)"#;
+    std::fs::write(dir.join("level.ron"), scene).unwrap();
+    let file = dir.join("reflections/hall.reflection");
+    let mut written = Vec::new();
+    for (device, verify) in [(ToolDevice::Cpu, false), (ToolDevice::Gpu, true)] {
+        match ackee_engine::reflection_capture::capture_scene_file_on(
+            &dir.join("level.ron"),
+            device,
+            verify,
+        ) {
+            Ok(_) => written.push(std::fs::read(&file).unwrap()),
+            Err(error)
+                if error.contains("needs a GPU")
+                    && std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("skipping: {error}");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    assert!(
+        written[0] == written[1],
+        "--gpu --verify wrote the CPU's bytes"
+    );
+}

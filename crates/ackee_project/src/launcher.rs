@@ -18,9 +18,13 @@
 //! hdr = "off"
 //! frame_generation = true   # only while on
 //! pipelined_rendering = false   # only while off
+//! low_latency = "on"        # only where not "off"
 //! backend = "dx12"          # only where not "auto"
 //! mode = "borderless_fullscreen"   # only where not "windowed"
 //! monitor = 1               # only where the project names one
+//!
+//! [render]                 # only where the project says deferred
+//! pipeline = "deferred"
 //!
 //! [window.dynamic_resolution]   # only while on, or off with numbers of its own
 //! budget_ms = 16.6
@@ -52,6 +56,9 @@ pub struct LauncherConfig {
     pub game: LauncherGame,
     #[serde(default)]
     pub window: LauncherWindow,
+    /// The project's `[render]` (ADR 0069); left out while it is the default.
+    #[serde(default, skip_serializing_if = "crate::RenderSection::is_default")]
+    pub render: crate::RenderSection,
     #[serde(default, skip_serializing_if = "LauncherPhysics::is_empty")]
     pub physics: LauncherPhysics,
     /// The project's `[net]` settings; left out when they are the defaults.
@@ -69,6 +76,12 @@ pub struct LauncherConfig {
     /// The project's `[platform]` (Phase 44b); left out without a store.
     #[serde(default, skip_serializing_if = "crate::PlatformSection::is_default")]
     pub platform: crate::PlatformSection,
+    /// The project's `[cvars]` (Phase 85b); left out without any.
+    #[serde(default, skip_serializing_if = "crate::CvarsSection::is_empty")]
+    pub cvars: crate::CvarsSection,
+    /// The project's `[texture_groups]` (Phase 75c); left out without any.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub texture_groups: crate::texture_groups::TextureGroupsSection,
 }
 
 fn is_default_net(net: &crate::NetSection) -> bool {
@@ -80,6 +93,12 @@ fn is_default_net(net: &crate::NetSection) -> bool {
 pub struct LauncherServer {
     /// The local address and port to listen on, such as `0.0.0.0:7777`.
     pub listen: String,
+    /// Where its status endpoint listens (Phase 88b), such as `0.0.0.0:7778`; none serves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The fleet manager it reports to (Phase 88b): `agones`, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<String>,
 }
 
 /// The project's `[physics]` settings the player needs.
@@ -126,6 +145,10 @@ pub struct LauncherGame {
     /// The project's `[crash] dsn`: where crash reports are sent, with the player's consent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_dsn: Option<String>,
+    /// The build id `ackee package` stamped into this package (Phase 69d), which crash reports
+    /// carry and a Steam build's description names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
     /// The project's `[telemetry] endpoint`: where opt-in telemetry is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_endpoint: Option<String>,
@@ -179,6 +202,10 @@ pub struct LauncherWindow {
         skip_serializing_if = "crate::launcher::is_on"
     )]
     pub pipelined_rendering: bool,
+    /// The GPU driver's low latency mode (`[window] low_latency`: NVIDIA Reflex); left out of
+    /// the file while `off`.
+    #[serde(default, skip_serializing_if = "crate::LowLatencySetting::is_off")]
+    pub low_latency: crate::LowLatencySetting,
     /// The GPU backend the window renders with (`[window] backend`, Phase 28c); left out of the
     /// file while `auto`.
     #[serde(default, skip_serializing_if = "crate::GraphicsBackend::is_auto")]
@@ -205,6 +232,7 @@ impl Default for LauncherWindow {
             frame_generation: false,
             dynamic_resolution: crate::DynamicResolutionSetting::default(),
             pipelined_rendering: true,
+            low_latency: crate::LowLatencySetting::Off,
             backend: crate::GraphicsBackend::Auto,
             mode: crate::WindowModeSetting::Windowed,
             monitor: None,
@@ -331,6 +359,7 @@ mod tests {
                 input: None,
                 dlss_project_id: None,
                 crash_dsn: None,
+                build_id: Some("blaster-20261026T120000".into()),
                 telemetry_endpoint: None,
                 game_asks_consent: false,
                 save_version: 3,
@@ -345,8 +374,11 @@ mod tests {
             net: crate::NetSection::default(),
             ui: crate::UiSection::default(),
             debug: crate::DebugSection::default(),
+            render: crate::RenderSection::default(),
             server: None,
             platform: Default::default(),
+            cvars: Default::default(),
+            texture_groups: Default::default(),
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));
@@ -359,6 +391,33 @@ mod tests {
             "empty sections are left out: {text}"
         );
         assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
+        assert!(!text.contains("[cvars]"), "no cvars, no section");
+
+        // The project's console variables and profiles travel with the game (Phase 85b).
+        let mut tuned = config.clone();
+        tuned.cvars = crate::Manifest::parse(
+            "[project]
+name = \"blaster\"
+language = \"rust\"
+[cvars]
+profile = \"low\"
+r.ray_tracing = \"off\"
+             [cvars.profiles.low]
+\"a.max_voices\" = 32
+",
+        )
+        .unwrap()
+        .cvars;
+        let text = tuned.to_toml();
+        let back = LauncherConfig::parse(&text).unwrap();
+        assert_eq!(back, tuned, "{text}");
+        assert_eq!(
+            back.cvars.assignments(None).unwrap(),
+            [
+                ("a.max_voices".to_owned(), "32".to_owned()),
+                ("r.ray_tracing".to_owned(), "off".to_owned())
+            ]
+        );
 
         // A packaged game with its debug lines switched off and fallback fonts says so.
         let mut shipped = config.clone();
@@ -398,6 +457,8 @@ mod tests {
         server.net.snapshot_rate = 15;
         server.server = Some(LauncherServer {
             listen: "0.0.0.0:7777".into(),
+            status: Some("0.0.0.0:7778".into()),
+            fleet: None,
         });
         let text = server.to_toml();
         assert!(

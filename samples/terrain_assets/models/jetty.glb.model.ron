@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/jetty.glb",
+        source_hash: "2046e2304a52af17",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

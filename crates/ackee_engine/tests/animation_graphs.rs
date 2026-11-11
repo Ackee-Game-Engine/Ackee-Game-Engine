@@ -1004,3 +1004,191 @@ fn motion_matching_follows_the_entity_gameplay_moves() {
     let hips = animator.joint_index("hips").unwrap();
     assert!(animator.final_pose()[hips].translation.z.abs() < 1e-3);
 }
+
+// ----- ABI 1.51: warping to a target, and the motion-matching choice -------------------------
+
+/// A marching hero (root motion on), its scene and its world.
+fn marcher(test: &str) -> (World, Entity) {
+    let dir = scratch(test);
+    write_human(&dir, |skeleton| vec![travelling(skeleton, "March", 2.0)]);
+    write(&dir, "hero.animgraph.ron", ONE_CLIP);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"), root_motion: true)",
+    );
+    let world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    (world, hero)
+}
+
+#[test]
+fn root_motion_warped_to_a_target_lands_on_it_when_its_time_runs_out() {
+    use ackee_engine::animation_graph::{clear_warp, set_warp_target};
+    let run = |test: &str| {
+        let (mut world, hero) = marcher(test);
+        let start = world.get::<Transform>(hero).unwrap().translation;
+        // A march goes 2 m a second ahead (-Z); the target is 1 m to the side and 3 m ahead,
+        // to be reached in 0.75 s: turned and stretched onto it.
+        let target = start + Vec3::new(1.0, 0.0, -3.0);
+        assert!(set_warp_target(&mut world, hero, "Vault", target, 0.75));
+        // Refused: an empty name, a target not finite, no time.
+        assert!(!set_warp_target(&mut world, hero, "", target, 1.0));
+        assert!(!set_warp_target(&mut world, hero, "Ledge", Vec3::NAN, 1.0));
+        assert!(!set_warp_target(&mut world, hero, "Ledge", target, 0.0));
+        let mut path = Vec::new();
+        for _ in 0..45 {
+            step(&mut world);
+            path.push(world.get::<Transform>(hero).unwrap().translation);
+        }
+        let landed = *path.last().unwrap();
+        assert!(landed.distance(target) < 1e-3, "{landed} {target}");
+        assert!(
+            world
+                .get::<AnimationGraph>(hero)
+                .unwrap()
+                .warps()
+                .is_empty(),
+            "the warp ends when it arrives"
+        );
+        // From there the march is the clips' own again: 2 m a second straight ahead.
+        for _ in 0..30 {
+            step(&mut world);
+        }
+        let after = world.get::<Transform>(hero).unwrap().translation;
+        assert!(
+            (after - landed - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-3,
+            "{after}"
+        );
+        // The facing is the clips' (they do not turn), whatever the warp did.
+        assert_eq!(
+            world.get::<Transform>(hero).unwrap().rotation,
+            Quat::IDENTITY
+        );
+        // Clearing: a name not set is refused; a cleared warp moves nothing.
+        assert!(!clear_warp(&mut world, hero, "Vault"));
+        assert!(set_warp_target(&mut world, hero, "Vault", after, 2.0));
+        assert!(clear_warp(&mut world, hero, "Vault"));
+        step(&mut world);
+        let cleared = world.get::<Transform>(hero).unwrap().translation;
+        assert!((cleared - after - Vec3::new(0.0, 0.0, -2.0 * STEP)).length() < 1e-4);
+        path
+    };
+    // The same on every run, to the bit.
+    assert_eq!(run("warp_a"), run("warp_b"));
+
+    // A character whose root motion is off is not warped.
+    let (mut world, hero) = marcher("warp_off");
+    world.get_mut::<AnimationGraph>(hero).unwrap().root_motion = false;
+    assert!(!set_warp_target(&mut world, hero, "Vault", Vec3::ZERO, 1.0));
+}
+
+#[test]
+fn two_warps_run_one_after_another_and_one_set_again_moves_its_target() {
+    use ackee_engine::animation_graph::set_warp_target;
+    let (mut world, hero) = marcher("warp_two");
+    let start = world.get::<Transform>(hero).unwrap().translation;
+    let first = start + Vec3::new(0.0, 0.0, -0.5);
+    let second = first + Vec3::new(-0.5, 0.0, -1.5);
+    assert!(set_warp_target(
+        &mut world,
+        hero,
+        "Step",
+        start + Vec3::new(0.0, 0.0, -9.0),
+        0.5
+    ));
+    assert!(set_warp_target(&mut world, hero, "Land", second, 0.5));
+    // Set again, the first moves its target and keeps its place.
+    assert!(set_warp_target(&mut world, hero, "Step", first, 0.5));
+    let names: Vec<String> = world
+        .get::<AnimationGraph>(hero)
+        .unwrap()
+        .warps()
+        .iter()
+        .map(|w| w.name.clone())
+        .collect();
+    assert_eq!(names, ["Step", "Land"]);
+    for _ in 0..30 {
+        step(&mut world);
+    }
+    let at = world.get::<Transform>(hero).unwrap().translation;
+    assert!(at.distance(first) < 1e-3, "{at}");
+    for _ in 0..30 {
+        step(&mut world);
+    }
+    let at = world.get::<Transform>(hero).unwrap().translation;
+    assert!(at.distance(second) < 1e-3, "{at}");
+}
+
+#[test]
+fn the_script_bridge_warps_and_reads_the_motion_matching_choice() {
+    use ackee_script_host::CharacterApi;
+    let bridge = ackee_engine::character_api::EngineCharacters;
+    let (mut world, hero) = marcher("warp_bridge");
+    let start = world.get::<Transform>(hero).unwrap().translation;
+    let target = (start + Vec3::new(0.0, 0.0, -1.0)).to_array();
+    assert!(bridge.set_warp_target(&mut world, hero, "Vault", target, 0.25));
+    for _ in 0..15 {
+        step(&mut world);
+    }
+    let at = world.get::<Transform>(hero).unwrap().translation;
+    assert!(at.distance(Vec3::from_array(target)) < 1e-3, "{at}");
+    assert!(
+        !bridge.clear_warp(&mut world, hero, "Vault"),
+        "it ended when it arrived"
+    );
+    // A graph with no motion-matching node has no choice to tell.
+    assert!(bridge.motion_match_state(&mut world, hero).is_none());
+    step(&mut world);
+    assert!(bridge.motion_match_state(&mut world, hero).is_none());
+
+    // A motion-matching graph: the first ask starts the record, the next tick answers.
+    let dir = scratch("match_bridge");
+    write_human(&dir, |skeleton| {
+        vec![
+            travelling(skeleton, "March", 2.0),
+            held(skeleton, "Stand", "leftUpperArm", 40.0),
+            held(skeleton, "Start", "leftUpperArm", 20.0),
+        ]
+    });
+    write(&dir, "hero.animgraph.ron", MATCHING);
+    write(
+        &dir,
+        "hero.character.ron",
+        "(model: \"models/human.glb\", animation_graph: Some(\"hero.animgraph.ron\"))",
+    );
+    let mut world = world_with(&dir, SCENE);
+    let hero = named(&world, "Hero");
+    step(&mut world);
+    assert!(
+        bridge.motion_match_state(&mut world, hero).is_none(),
+        "nothing was recorded yet"
+    );
+    step(&mut world);
+    let first = bridge
+        .motion_match_state(&mut world, hero)
+        .expect("a choice");
+    assert!(
+        ["March", "Stand", "Start"].contains(&first.clip.as_str()),
+        "{first:?}"
+    );
+    for _ in 0..20 {
+        step(&mut world);
+    }
+    let still = bridge
+        .motion_match_state(&mut world, hero)
+        .expect("a choice");
+    assert_eq!(still.clip, "Stand", "standing still, it stands: {still:?}");
+    assert!(still.time >= 0.0 && still.cost >= 0.0);
+    // The choice is the record's: a searching tick has a cost, and the same run repeats it.
+    let mut searched = false;
+    for _ in 0..30 {
+        step(&mut world);
+        let choice = bridge.motion_match_state(&mut world, hero).unwrap();
+        searched |= choice.searched;
+        if !choice.searched {
+            assert_eq!(choice.cost, 0.0);
+        }
+    }
+    assert!(searched, "it searched now and then");
+}

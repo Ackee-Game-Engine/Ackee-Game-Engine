@@ -24,7 +24,9 @@ pub use ackee_scene::format::{
 };
 use glam::Mat4;
 
+pub mod baked_maps;
 pub mod bvh;
+pub mod channel_pack;
 mod colliders;
 pub mod conventions;
 mod fbx;
@@ -274,6 +276,10 @@ pub struct ImportRequest {
     /// Found from the nearest `ackee.toml` when `None`, and the model's own folder outside a
     /// project or outside that scene's folder.
     pub asset_root: Option<PathBuf>,
+    /// Where the settings' mesh maps are baked (Phase 57h): `auto` keeps the CPU, the
+    /// reference; the GPU's maps are held to it within a tolerance and come about twenty times
+    /// faster.
+    pub tool_device: ackee_gpu_jobs::ToolDevice,
 }
 
 impl ImportRequest {
@@ -285,6 +291,7 @@ impl ImportRequest {
             settings: ImportSettings::default(),
             overwrite: false,
             asset_root: None,
+            tool_device: ackee_gpu_jobs::ToolDevice::Auto,
         }
     }
 }
@@ -385,6 +392,37 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
         }
     }
 
+    // Maps baked from a high-poly mesh (Phase 57h), before anything is written, so a bake
+    // that cannot run leaves the disk as it was. An earlier import's maps may be replaced.
+    let baked = match settings.mesh_maps.clone() {
+        Some(maps) => {
+            let had_maps = model_settings
+                .import
+                .as_ref()
+                .is_some_and(|import| import.mesh_maps.is_some());
+            let baked = baked_maps::bake(
+                &source.model,
+                &maps,
+                &settings,
+                &model_path,
+                &request.into,
+                &stem,
+                &asset_root,
+                request.tool_device,
+            )?;
+            if !request.overwrite && !had_maps {
+                for (path, bytes) in &baked.files {
+                    if path.exists() && std::fs::read(path).ok().as_deref() != Some(bytes) {
+                        return Err(ImportError::Exists { path: path.clone() });
+                    }
+                }
+            }
+            settings.mesh_maps = Some(baked.recorded.clone());
+            Some(baked)
+        }
+        None => None,
+    };
+
     settings.source = source_reference(&model_path, source_path);
     settings.source_hash = hash_source(source_path, &bytes);
 
@@ -407,6 +445,13 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
         remember(&mut replaced, path);
         write(path, bytes)?;
         written.push(path.clone());
+    }
+    if let Some(baked) = &baked {
+        for (path, bytes) in &baked.files {
+            remember(&mut replaced, path);
+            write(path, bytes)?;
+            written.push(path.clone());
+        }
     }
     // Files an earlier import wrote that this one did not, such as a level the source no
     // longer has.
@@ -491,6 +536,9 @@ pub fn import(request: &ImportRequest) -> Result<Imported, ImportError> {
 
     let mut warnings = source.warnings;
     warnings.extend(extras.warnings);
+    if let Some(baked) = baked {
+        warnings.extend(baked.notes);
+    }
     model_settings.import = Some(settings);
     remember(&mut replaced, &settings_path);
     write(&settings_path, model_settings.to_ron().as_bytes())?;
@@ -532,13 +580,7 @@ fn beside_the_model(source: &mut SourceModel, settings: &ImportSettings, stem: &
     };
     let mut levels = std::mem::take(&mut source.lods);
     if let Some(auto) = settings.lods.filter(|auto| auto.count > 0) {
-        if skinned {
-            extras.warnings.push(
-                "the model is skinned, and the simplifier keeps no skin weights, so no levels \
-                 of detail are generated"
-                    .into(),
-            );
-        } else if !levels.is_empty() {
+        if !levels.is_empty() {
             extras.warnings.push(
                 "the source carries its own levels of detail (`_LOD1` onwards), so none are \
                  generated"
@@ -649,6 +691,16 @@ fn asset_reference(asset_root: &Path, file: &Path) -> String {
 /// Imports a model again from the source its settings file names, with the settings it
 /// records, over the files the first import wrote.
 pub fn reimport(model: &Path) -> Result<Imported, ImportError> {
+    reimport_with_root(model, None)
+}
+
+/// [`reimport`], with the asset root the settings' paths are relative to named rather than
+/// found: what a model in a folder shared by several projects, inside none of them, needs (a
+/// sample's `samples/<name>_assets/models`).
+pub fn reimport_with_root(
+    model: &Path,
+    asset_root: Option<PathBuf>,
+) -> Result<Imported, ImportError> {
     let (settings, source) = recorded_source(model)?;
     let into = model.parent().unwrap_or(Path::new(".")).to_owned();
     let name = model.file_stem().map(|s| s.to_string_lossy().into_owned());
@@ -658,7 +710,8 @@ pub fn reimport(model: &Path) -> Result<Imported, ImportError> {
         name,
         settings,
         overwrite: true,
-        asset_root: None,
+        asset_root,
+        tool_device: ackee_gpu_jobs::ToolDevice::Auto,
     })
 }
 

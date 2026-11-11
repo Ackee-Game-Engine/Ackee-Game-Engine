@@ -1,0 +1,55 @@
+// The shooter's heads-up display as a layout (Phase 82), for the UI lesson of "Your first game"
+// (docs/book/src/first-game/ui.md): the same crosshair, score, clock, ammunition and banners the
+// `Range` component draws by hand, made to be opened and changed in the editor's UI Designer.
+// The template does not use it until you switch `Range` over to it.
+(
+    styles: {
+        "score": (size: Some(34.0), color: Some((1.0, 0.85, 0.3, 1.0))),
+        "clock": (size: Some(40.0), align: Some(Center)),
+        "ammo": (size: Some(40.0), align: Some(Right)),
+        "note": (size: Some(28.0), color: Some((1.0, 0.85, 0.3, 1.0)), align: Some(Center)),
+        "banner": (size: Some(64.0), align: Some(Center)),
+        "hint": (size: Some(22.0), color: Some((1.0, 1.0, 1.0, 0.75))),
+        "panel": (fill: Some((0.0, 0.0, 0.0, 0.45))),
+        "shade": (fill: Some((0.0, 0.0, 0.0, 0.6))),
+        "cross": (fill: Some((1.0, 1.0, 1.0, 0.9))),
+    },
+    preview: {
+        "score": Number(55.0),
+        "time": Number(83.0),
+        "ammo": Number(9.0),
+        "reloading": Bool(false),
+        "over": Bool(false),
+    },
+    root: (
+        kind: Overlay,
+        slot: (anchor: (0.0, 0.0, 1.0, 1.0)),
+        children: [
+            (id: "cross_h", kind: Rect, style: "cross",
+             slot: (anchor: (0.5, 0.5, 0.5, 0.5), pivot: (0.5, 0.5), size: (20.0, 2.0))),
+            (id: "cross_v", kind: Rect, style: "cross",
+             slot: (anchor: (0.5, 0.5, 0.5, 0.5), pivot: (0.5, 0.5), size: (2.0, 20.0))),
+            (
+                id: "score_panel",
+                kind: Rect,
+                style: "panel",
+                slot: (pos: (20.0, 20.0), size: (240.0, 56.0)),
+                children: [(id: "score", kind: Text(text: "SCORE {score}"), style: "score", slot: (pos: (16.0, 10.0)))],
+            ),
+            (id: "time", kind: Text(text: "{time}"), style: "clock", slot: (anchor: (0.5, 0.0, 0.5, 0.0), pos: (0.0, 24.0))),
+            (id: "ammo", kind: Text(text: "AMMO {ammo}"), style: "ammo", slot: (anchor: (1.0, 1.0, 1.0, 1.0), pos: (-36.0, -80.0))),
+            (id: "reloading", kind: Text(text: "RELOADING"), style: "note", visible: "reloading",
+             slot: (anchor: (0.5, 0.5, 0.5, 0.5), pos: (0.0, 40.0))),
+            (
+                id: "over",
+                kind: Rect,
+                style: "shade",
+                visible: "over",
+                slot: (anchor: (0.5, 0.5, 0.5, 0.5), pivot: (0.5, 0.5), pos: (0.0, -50.0), size: (520.0, 120.0)),
+                children: [(kind: Text(text: "ROUND OVER"), style: "banner", slot: (anchor: (0.5, 0.0, 0.5, 0.0), pos: (0.0, 14.0)))],
+            ),
+            (id: "hint", kind: Text(text: "WASD move   mouse or arrows look   click or Ctrl fire   R reload   Space jump"),
+             style: "hint", slot: (anchor: (0.0, 1.0, 0.0, 1.0), pos: (24.0, -44.0))),
+        ],
+    ),
+)

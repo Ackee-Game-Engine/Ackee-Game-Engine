@@ -25,6 +25,19 @@ use crate::frame_pacing::FramePacer;
 
 type RendererFuture = Pin<Box<dyn Future<Output = Result<Renderer, RenderError>>>>;
 
+/// Hands the project's `[render] pipeline` (carried by the window's config) to a renderer
+/// (ADR 0069). `ACKEE_RENDER_PIPELINE` goes over it, which `set_project_pipeline` sees to.
+pub(crate) fn apply_render_pipeline(
+    renderer: &mut Renderer,
+    window: &ackee_platform::WindowConfig,
+) {
+    let pipeline = window
+        .render_pipeline
+        .as_deref()
+        .and_then(ackee_render::RenderPipeline::named);
+    renderer.set_project_pipeline(pipeline);
+}
+
 /// Hands a window's `[window] dynamic_resolution` to its renderer: on with the budget and
 /// bounds where it is set, off otherwise. The renderer acts on it only where it presents
 /// and is not held ([`Renderer::hold_dynamic_resolution`]).
@@ -73,6 +86,39 @@ fn refresh_rate(window: &Window) -> f32 {
         .map_or(0.0, |millihertz| millihertz as f32 / 1000.0)
 }
 
+/// How a windowed run's window is put on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Showing {
+    /// Shown and given the keyboard, as a game's window is.
+    Shown,
+    /// Shown without taking the keyboard from whatever has it (`ACKEE_WINDOW=background`): for
+    /// a measurement on a desk someone is working at.
+    Background,
+    /// Never shown ([`App::hide_window`], or `ACKEE_WINDOW=hidden`): for a test that needs a
+    /// window's swapchain and nobody looking at it.
+    Hidden,
+}
+
+impl Showing {
+    /// What `ACKEE_WINDOW` asks for, a test's own wish to hide going over it.
+    fn of(app_hides: bool, variable: Option<&str>) -> Self {
+        match (app_hides, variable) {
+            (true, _) | (_, Some("hidden")) => Self::Hidden,
+            (_, Some("background")) => Self::Background,
+            _ => Self::Shown,
+        }
+    }
+}
+
+/// The renderer's mode for a window's `[window] low_latency`.
+fn low_latency_mode(setting: ackee_platform::LowLatency) -> ackee_render::LowLatencyMode {
+    match setting {
+        ackee_platform::LowLatency::Off => ackee_render::LowLatencyMode::Off,
+        ackee_platform::LowLatency::On => ackee_render::LowLatencyMode::On,
+        ackee_platform::LowLatency::Boost => ackee_render::LowLatencyMode::Boost,
+    }
+}
+
 /// Captures the mouse for the window, or releases it (ABI 1.12). Locked is the better mode where
 /// the platform has it; Windows only confines, which raw motion makes just as good.
 fn grab_mouse(window: &Window, captured: bool) {
@@ -101,6 +147,8 @@ struct Runner {
     pads: GamepadBackend,
     /// The window's mode and the monitors (ABI 1.20).
     displays: Displays,
+    /// Whether the window is kept off the screen ([`Showing::Hidden`]).
+    hidden: bool,
     /// The UI's text and captions for a screen reader (Phase 59e).
     #[cfg(not(target_arch = "wasm32"))]
     screen_reader: Option<crate::screen_reader::ScreenReader>,
@@ -116,6 +164,7 @@ pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
         shown_status: String::new(),
         pads: GamepadBackend::new(),
         displays: Displays::default(),
+        hidden: false,
         #[cfg(not(target_arch = "wasm32"))]
         screen_reader: None,
     };
@@ -195,6 +244,13 @@ impl Runner {
         // was given to the surface when it was made.
         renderer.set_frame_rate_limit(self.app.window.frame_rate_limit);
         renderer.set_display_refresh_rate(refresh_rate(&window));
+        // The driver's low latency mode starts where `[window] low_latency` says (ADR 0126),
+        // and is left alone altogether in a run that must reproduce itself, as dynamic
+        // resolution is: a replay's frames are paced by nothing but the replay.
+        let low_latency = renderer.low_latency();
+        low_latency.set_mode(low_latency_mode(self.app.window.low_latency));
+        low_latency.hold(self.app.fixed_delta.is_some());
+        apply_render_pipeline(&mut renderer, &self.app.window);
         // The render thread (Phase 23): each frame is drawn while the next is simulated.
         if let Err(e) = renderer.set_pipelined(self.app.window.pipelined_rendering) {
             return self.fail(event_loop, e.into());
@@ -205,6 +261,158 @@ impl Runner {
         window.request_redraw();
         self.window = Some(window);
     }
+
+    /// One frame of the game in its window: what a redraw of the window runs, and what a
+    /// window that is not on the screen, which is sent no redraws, has run for it
+    /// ([`Showing::Hidden`]).
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        let replaying = replaying(&self.app.world);
+        // Pads are read at the start of the frame, as the window's own events arrive
+        // before it. A replay plays its own recorded pads; the ones on the desk are
+        // not read into it.
+        // While Steam Input has the controllers, gilrs would see them again (Phase 60b).
+        let platform_pads = self
+            .app
+            .world
+            .resource::<crate::local_players::PlatformControllers>()
+            .is_some_and(crate::local_players::PlatformControllers::active);
+        // The frame begins here for the low latency mode (ADR 0126): straight after
+        // the wait that ended the last redraw, and before the pads are read. The
+        // window's own events arrived just before this.
+        let low_latency = self
+            .app
+            .world
+            .resource::<Renderer>()
+            .map(|renderer| Arc::clone(renderer.low_latency()));
+        let latency_frame = low_latency
+            .as_ref()
+            .map_or(0, |low_latency| low_latency.begin_frame());
+        if let Some(input) = self.app.world.resource_mut::<Input>() {
+            self.pads.poll(input, !replaying && !platform_pads);
+        }
+        if let Some(low_latency) = &low_latency {
+            use ackee_render::LatencyMarker;
+            low_latency.mark(LatencyMarker::InputSample, latency_frame);
+            // A click is what a latency analyzer watches for: the driver's overlay
+            // flashes its indicator in the frame the click is read.
+            let clicked = self
+                .app
+                .world
+                .resource::<Input>()
+                .is_some_and(|input| input.mouse_pressed(ackee_platform::MouseButton::Left));
+            if clicked {
+                low_latency.mark(LatencyMarker::TriggerFlash, latency_frame);
+            }
+        }
+        if let Err(e) = self.app.frame() {
+            return self.fail(event_loop, e);
+        }
+        // What the frame shows as text, for a screen reader if one is listening.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(reader) = &mut self.screen_reader {
+            reader.frame(&mut self.app.world, &self.app.window.title);
+        }
+        // The rumble gameplay asked for this frame.
+        if let Some(input) = self.app.world.resource_mut::<Input>() {
+            self.pads.play_rumble(input);
+        }
+        if let (Some(window), Some(status)) = (
+            &self.window,
+            self.app.world.resource::<crate::game::StatusText>(),
+        ) && status.0 != self.shown_status
+        {
+            self.shown_status.clone_from(&status.0);
+            let title = if status.0.is_empty() {
+                self.app.window.title.clone()
+            } else {
+                format!("{} - {}", self.app.window.title, status.0)
+            };
+            window.set_title(&title);
+        }
+        // A size gameplay asked for this frame (ABI 1.11). The window answers with its
+        // own resize event, which is what actually reconfigures the surface, so a
+        // request that the platform trims or refuses still leaves everything agreeing.
+        if let Some((width, height)) = self
+            .app
+            .world
+            .resource_mut::<ackee_scene::PendingResolution>()
+            .and_then(|pending| pending.0.take())
+            && let Some(window) = &self.window
+        {
+            let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        }
+        // A window mode gameplay asked for this frame (ABI 1.20). Like a size, the
+        // surface follows the window's own resize event.
+        if let Some(request) = Displays::take_request(&mut self.app.world)
+            && let Some(window) = self.window.clone()
+        {
+            self.displays
+                .apply(event_loop, &window, &self.app.window, request);
+            self.recapture(&window);
+            self.displays.publish(&window, &mut self.app.world);
+        }
+        // Capture or release the mouse (ABI 1.12). Locked is the better mode where the
+        // platform has it; Windows only confines, which raw motion makes just as good.
+        if let Some(captured) = self
+            .app
+            .world
+            .resource_mut::<ackee_scene::PendingMouseCapture>()
+            .and_then(|pending| pending.0.take())
+            && let Some(window) = &self.window
+        {
+            self.displays.captured = captured;
+            grab_mouse(window, captured);
+        }
+        // The IME on while a text field has it, off otherwise (ABI 1.22).
+        if let Some(on) = self
+            .app
+            .world
+            .resource_mut::<ackee_platform::TextCapture>()
+            .and_then(ackee_platform::TextCapture::take_change)
+            && let Some(window) = &self.window
+        {
+            window.set_ime_allowed(on);
+        }
+        // The IME's candidate window beside the focused field's caret (Phase 70d), in
+        // the window's pixels at the player's UI scale.
+        if let Some(area) = self
+            .app
+            .world
+            .resource_mut::<ackee_platform::TextCapture>()
+            .and_then(ackee_platform::TextCapture::take_area_change)
+            && let Some(window) = &self.window
+        {
+            let scale = self
+                .app
+                .world
+                .resource::<ackee_scene::ui::UiCanvas>()
+                .map_or(1.0, ackee_scene::ui::UiCanvas::scale);
+            let height = window.inner_size().height as f32;
+            let [x, y, w, h] = ackee_platform::text_input::ui_to_window(area, height, scale);
+            window.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(x, y),
+                winit::dpi::PhysicalSize::new(w, h),
+            );
+        }
+        let limit_reached = self
+            .app
+            .frame_limit
+            .is_some_and(|limit| self.app.frame_count() >= limit);
+        if limit_reached
+            || self.app.world.resource::<AppExit>().is_some()
+            || self
+                .app
+                .world
+                .resource::<ackee_scene::QuitRequested>()
+                .is_some()
+        {
+            event_loop.exit();
+            return;
+        }
+        // The frame rate limit, last of all: after the present and before the next
+        // frame reads its input (`frame_pacing.rs`).
+        self.app.limit_frame_rate();
+    }
 }
 
 impl ApplicationHandler for Runner {
@@ -213,10 +421,16 @@ impl ApplicationHandler for Runner {
             return;
         }
         let config = &self.app.window;
+        let showing = Showing::of(
+            self.app.hidden_window,
+            std::env::var("ACKEE_WINDOW").ok().as_deref(),
+        );
         let attributes = Window::default_attributes()
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_resizable(config.resizable)
+            // A window shown in the background leaves the keyboard where it is.
+            .with_active(showing == Showing::Shown)
             // Shown once the screen reader's adapter is on it, as AccessKit asks.
             .with_visible(false);
         // The mode and monitor `[window]` asks for (ABI 1.20).
@@ -229,7 +443,10 @@ impl ApplicationHandler for Runner {
         {
             self.screen_reader = Some(crate::screen_reader::ScreenReader::new(event_loop, &window));
         }
-        window.set_visible(true);
+        self.hidden = showing == Showing::Hidden;
+        if !self.hidden {
+            window.set_visible(true);
+        }
         self.displays.opened(&window);
         self.displays.publish(&window, &mut self.app.world);
 
@@ -250,6 +467,11 @@ impl ApplicationHandler for Runner {
             }
         }
         window.set_ime_allowed(false);
+        // Gameplay's copies and pastes reach the system's clipboard (ABI 1.51); without a
+        // window they stay in the engine's own.
+        self.app
+            .world
+            .insert_resource(ackee_platform::Clipboard::system());
         let size = window.inner_size();
         let vsync = self.app.window.vsync;
         let hdr = self.app.window.hdr;
@@ -362,115 +584,24 @@ impl ApplicationHandler for Runner {
                     self.displays.publish(&window, &mut self.app.world);
                 }
             }
-            WindowEvent::RedrawRequested => {
-                // Pads are read at the start of the frame, as the window's own events arrive
-                // before it. A replay plays its own recorded pads; the ones on the desk are
-                // not read into it.
-                // While Steam Input has the controllers, gilrs would see them again (Phase 60b).
-                let platform_pads = self
-                    .app
-                    .world
-                    .resource::<crate::local_players::PlatformControllers>()
-                    .is_some_and(crate::local_players::PlatformControllers::active);
-                if let Some(input) = self.app.world.resource_mut::<Input>() {
-                    self.pads.poll(input, !replaying && !platform_pads);
-                }
-                if let Err(e) = self.app.frame() {
-                    return self.fail(event_loop, e);
-                }
-                // What the frame shows as text, for a screen reader if one is listening.
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(reader) = &mut self.screen_reader {
-                    reader.frame(&mut self.app.world, &self.app.window.title);
-                }
-                // The rumble gameplay asked for this frame.
-                if let Some(input) = self.app.world.resource_mut::<Input>() {
-                    self.pads.play_rumble(input);
-                }
-                if let (Some(window), Some(status)) = (
-                    &self.window,
-                    self.app.world.resource::<crate::game::StatusText>(),
-                ) && status.0 != self.shown_status
-                {
-                    self.shown_status.clone_from(&status.0);
-                    let title = if status.0.is_empty() {
-                        self.app.window.title.clone()
-                    } else {
-                        format!("{} - {}", self.app.window.title, status.0)
-                    };
-                    window.set_title(&title);
-                }
-                // A size gameplay asked for this frame (ABI 1.11). The window answers with its
-                // own resize event, which is what actually reconfigures the surface, so a
-                // request that the platform trims or refuses still leaves everything agreeing.
-                if let Some((width, height)) = self
-                    .app
-                    .world
-                    .resource_mut::<ackee_scene::PendingResolution>()
-                    .and_then(|pending| pending.0.take())
-                    && let Some(window) = &self.window
-                {
-                    let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
-                }
-                // A window mode gameplay asked for this frame (ABI 1.20). Like a size, the
-                // surface follows the window's own resize event.
-                if let Some(request) = Displays::take_request(&mut self.app.world)
-                    && let Some(window) = self.window.clone()
-                {
-                    self.displays
-                        .apply(event_loop, &window, &self.app.window, request);
-                    self.recapture(&window);
-                    self.displays.publish(&window, &mut self.app.world);
-                }
-                // Capture or release the mouse (ABI 1.12). Locked is the better mode where the
-                // platform has it; Windows only confines, which raw motion makes just as good.
-                if let Some(captured) = self
-                    .app
-                    .world
-                    .resource_mut::<ackee_scene::PendingMouseCapture>()
-                    .and_then(|pending| pending.0.take())
-                    && let Some(window) = &self.window
-                {
-                    self.displays.captured = captured;
-                    grab_mouse(window, captured);
-                }
-                // The IME on while a text field has it, off otherwise (ABI 1.22).
-                if let Some(on) = self
-                    .app
-                    .world
-                    .resource_mut::<ackee_platform::TextCapture>()
-                    .and_then(ackee_platform::TextCapture::take_change)
-                    && let Some(window) = &self.window
-                {
-                    window.set_ime_allowed(on);
-                }
-                let limit_reached = self
-                    .app
-                    .frame_limit
-                    .is_some_and(|limit| self.app.frame_count() >= limit);
-                if limit_reached
-                    || self.app.world.resource::<AppExit>().is_some()
-                    || self
-                        .app
-                        .world
-                        .resource::<ackee_scene::QuitRequested>()
-                        .is_some()
-                {
-                    event_loop.exit();
-                    return;
-                }
-                // The frame rate limit, last of all: after the present and before the next
-                // frame reads its input (`frame_pacing.rs`).
-                self.app.limit_frame_rate();
-            }
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_renderer(event_loop);
-        if let Some(window) = &self.window {
-            window.request_redraw();
+        match (&self.window, self.hidden) {
+            (Some(window), false) => window.request_redraw(),
+            // A window that is not on the screen is sent no redraws, so its frames are run
+            // from here, one a turn of the loop, until the loop is told to stop: a loop that
+            // is stopping still takes this turn, and a redraw would not have come in it.
+            (Some(_), true) if !event_loop.exiting() => {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                self.redraw(event_loop);
+            }
+            (Some(_), true) => {}
+            (None, _) => {}
         }
     }
 }
@@ -478,6 +609,18 @@ impl ApplicationHandler for Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window is shown and focused unless a test hides it or `ACKEE_WINDOW` says otherwise.
+    #[test]
+    fn a_window_is_shown_unless_asked_otherwise() {
+        assert_eq!(Showing::of(false, None), Showing::Shown);
+        assert_eq!(Showing::of(false, Some("")), Showing::Shown);
+        assert_eq!(Showing::of(false, Some("shown")), Showing::Shown);
+        assert_eq!(Showing::of(false, Some("background")), Showing::Background);
+        assert_eq!(Showing::of(false, Some("hidden")), Showing::Hidden);
+        assert_eq!(Showing::of(true, None), Showing::Hidden);
+        assert_eq!(Showing::of(true, Some("background")), Showing::Hidden);
+    }
 
     /// A replay's keys are the recording's: the window losing focus to another window (a test
     /// running beside it) must not let go of the keys the recording holds down, and nothing the

@@ -1,4 +1,4 @@
-// The robot, walking in from the terrace and back out again, turning at each end. Same
+// The visitor, walking in from the portico to the hall and back out again, turning at each end. Same
 // behaviour as Stroll in samples/villa_rust/src/lib.rs, step for step: the walk advances first
 // and is clamped afterwards, which is what puts the two languages on the same frame.
 #include <ackee/ackee.hpp>
@@ -18,12 +18,15 @@ public:
     ACKEE_PROPERTY(float, heading) = -1.0f;
     // Where it is along Z. Kept here rather than read back from the transform.
     ACKEE_PROPERTY(float, at) = 5.5f;
+    // Radians added to the heading: a model whose forward is +Z, as a glTF character's is,
+    // says pi here.
+    ACKEE_PROPERTY(float, turn) = 0.0f;
     ACKEE_PROPERTY(bool, started) = false;
 
     void on_tick(float dt) override {
-        ackee::Transform robot = get_transform();
+        ackee::Transform walker = get_transform();
         if (!started.get()) {
-            at = robot.translation.z;
+            at = walker.translation.z;
             started = true;
         }
         at = at.get() + heading.get() * speed.get() * dt;
@@ -36,12 +39,11 @@ public:
             at = high;
             heading = -1.0f;
         }
-        // The robot's forward is -Z, so heading towards -Z is no turn and the other way is half
-        // of one.
+        // Heading towards -Z is no turn and the other way is half of one, plus the model's own.
         const float facing = heading.get() < 0.0f ? 0.0f : std::numbers::pi_v<float>;
-        robot.translation.z = at.get();
-        robot.rotation = ackee::Quat::from_rotation_y(facing);
-        set_transform(robot);
+        walker.translation.z = at.get();
+        walker.rotation = ackee::Quat::from_rotation_y(facing + turn.get());
+        set_transform(walker);
     }
 };
 ACKEE_REGISTER(Stroll);

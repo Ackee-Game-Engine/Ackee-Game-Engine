@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 ackee_anim.workspace = true
 ackee_asset.workspace = true
+# The mesh-map baker, for each level of detail's own normal map (Phase 57h).
+ackee_bake.workspace = true
 ackee_ragdoll.workspace = true
 ackee_scene.workspace = true
 # MakeHuman's `.target.gz` morph library.

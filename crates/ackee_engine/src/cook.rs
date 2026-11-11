@@ -30,6 +30,7 @@
 //!   neighbouring tiles share their edges. Tiles (`.tile`) are checked and stored. The
 //!   foliage files the manifest names must exist.
 //! - Foliage layers (`*.foliage.ron`) are parsed, and the meshes they name must exist.
+//! - Water bodies (`*.water.ron`) are parsed with the flow painted over them.
 //! - Every terrain the startup scene places gets its **sky-exposure map** baked (`<terrain>.expo`,
 //!   `ACKEXPO`): sky visibility and a puddle mask per metre of ground, traced with
 //!   `ackee_bake`'s BVH against the scene's static meshes and the terrain itself. The map goes
@@ -50,6 +51,11 @@
 //!   pack with everything else the character names.
 //! - Character meshes are quantized and animation keys reduced as `[cook]` says
 //!   ([`CookOptions::quantize_meshes`] and [`CookOptions::compress_animations`]).
+//! - Sprite atlases (`*.atlas.ron`, Phase 58d) are packed: the images of a folder, or the
+//!   images a scene's sprites, tilemaps and 2D skeletons draw, go onto pages
+//!   (`<atlas>.<n>.png`) with padding and extruded edges, and [`ackee_2d::atlas::INDEX_NAME`]
+//!   says where each went. The packed images themselves are left out of the pack (unless a
+//!   material samples one), and the engine draws a sprite that names one from its page.
 //! - `saves/`, hidden files, `*.creator.ron` recipes, the files models were imported from
 //!   (the `import.source` a `<model>.model.ron` names) and unknown file types are left out.
 //!
@@ -118,6 +124,24 @@ pub struct CookOptions {
     /// Runs the GPU paths and the CPU's both, fails the cook where they differ past a task's
     /// tolerance, and packs the CPU's result.
     pub verify_gpu: bool,
+    /// The incremental cook's derived-data cache (Phase 73d, ADR 0105): each file's pack
+    /// entries kept under a key made of everything the cook reads for it -- its bytes, its
+    /// settings, its dependencies' bytes, the cook's own build and, for GPU work, the device --
+    /// so a file whose key is unchanged is not cooked again. `None` cooks every file.
+    pub derived_data: Option<ackee_assetdb::DerivedDataCache>,
+    /// The asset registry's index (Phase 73b): refreshed before the cook, and written after it
+    /// with what each asset cooked to. `None` builds the registry in memory.
+    pub registry_index: Option<PathBuf>,
+    /// The `[assets]` rules (Phase 73e), checked before anything is cooked: broken ones are
+    /// warnings, or errors with `validation_errors`.
+    pub validation: ackee_project::AssetsSection,
+    /// `[audio.cook]` (Phase 83b): WAV and FLAC sources encoded to Ogg Vorbis at this quality,
+    /// their loudness measured and written into the file and the report. `None` (the default)
+    /// packs sounds as authored.
+    pub audio_encode: Option<ackee_audio::encode::EncodeSettings>,
+    /// `[cook] small_textures` (Phase 75a): material textures left to `Auto` are cooked as
+    /// `Small` -- BC4, BC1 or what `Auto` gives -- instead. Off by default.
+    pub small_textures: bool,
 }
 
 impl Default for CookOptions {
@@ -136,7 +160,79 @@ impl Default for CookOptions {
             stream_min_size: ackee_asset::DEFAULT_STREAM_MIN_SIZE,
             tool_device: ackee_gpu_jobs::ToolDevice::Auto,
             verify_gpu: false,
+            derived_data: None,
+            registry_index: None,
+            validation: ackee_project::AssetsSection::default(),
+            audio_encode: None,
+            small_textures: false,
         }
+    }
+}
+
+/// Bumped whenever what the cook writes for the same inputs changes in a way the build's own
+/// identity would not show -- which, since `tool_version` hashes the running executable, is
+/// only a change of the cache's own entry format. Anything a cook step reads must be a
+/// dependency the registry finds (a quoted path, a side-car) or go into `CookContext::key`.
+pub const COOK_CACHE_VERSION: u32 = 1;
+
+/// The cook's identity for the cache: SHA-256 of the running executable, so any rebuild of the
+/// engine misses every entry and no entry made by other code is ever read. Machines running the
+/// same build share entries through a shared cache directory.
+///
+/// Hashing an 80 MB executable is most of what a cook that changed nothing costs, so the hash is
+/// remembered in the cache directory under the executable's path, size and modification time,
+/// and read back while those are unchanged.
+fn tool_version(cache: Option<&Path>) -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        let Some(exe) = std::env::current_exe().ok() else {
+            return format!("ackee {}", env!("CARGO_PKG_VERSION"));
+        };
+        let stamp = std::fs::metadata(&exe).ok().map(|m| {
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}|{}|{modified}", exe.display(), m.len())
+        });
+        let remembered = cache.map(|cache| cache.join("tool-version.txt"));
+        if let (Some(file), Some(stamp)) = (&remembered, &stamp)
+            && let Ok(text) = std::fs::read_to_string(file)
+            && let Some((at, hash)) = text.trim().rsplit_once('\n')
+            && at == stamp
+            && hash.len() == 64
+        {
+            return hash.to_owned();
+        }
+        match std::fs::read(&exe) {
+            Ok(bytes) => {
+                let hash = ackee_assetdb::content_hash(&bytes);
+                if let (Some(file), Some(stamp)) = (&remembered, &stamp) {
+                    let _ = ackee_assetdb::registry::write_atomically(
+                        file,
+                        format!("{stamp}\n{hash}\n").as_bytes(),
+                    );
+                }
+                hash
+            }
+            Err(_) => format!("ackee {}", env!("CARGO_PKG_VERSION")),
+        }
+    })
+}
+
+/// The device the GPU tool jobs run on, as the cache keys it: the CPU for `auto` and `cpu`,
+/// whose GPU paths give the CPU's bytes (Phase 57), and the adapter for `gpu`.
+fn device_key(device: ackee_gpu_jobs::ToolDevice) -> String {
+    match device {
+        ackee_gpu_jobs::ToolDevice::Auto | ackee_gpu_jobs::ToolDevice::Cpu => "cpu".into(),
+        ackee_gpu_jobs::ToolDevice::Gpu => match ackee_gpu_jobs::GpuJobs::shared() {
+            Ok(jobs) => format!(
+                "gpu:{}",
+                jobs.lock().map(|j| j.adapter_name()).unwrap_or_default()
+            ),
+            Err(_) => "gpu:none".into(),
+        },
     }
 }
 
@@ -146,6 +242,10 @@ pub enum CookKind {
     Strings,
     /// A tile set (`*.tileset.ron`, Phase 58a), checked and stored as it is.
     TileSet,
+    /// A sprite atlas (`*.atlas.ron`, Phase 58d), and the index of where its sprites went.
+    SpriteAtlas,
+    /// One page of a sprite atlas (`<atlas>.<n>.png`), packed by the cook.
+    AtlasPage,
     /// A fracture asset (`*.fracture.ron`, Phase 62a), stored with the geometry collection its
     /// mesh breaks into (`<asset>.collection`).
     Fracture,
@@ -215,10 +315,86 @@ pub enum CookKind {
 }
 
 impl CookKind {
+    /// Every kind, in declaration order: how the derived-data cache writes a kind and reads it
+    /// back.
+    pub const ALL: [Self; 47] = [
+        Self::Strings,
+        Self::TileSet,
+        Self::SpriteAtlas,
+        Self::AtlasPage,
+        Self::Fracture,
+        Self::Vat,
+        Self::Flare,
+        Self::PostEffect,
+        Self::Synth,
+        Self::Model,
+        Self::ConvexHull,
+        Self::VirtualGeometry,
+        Self::VirtualProxy,
+        Self::VirtualGeometryPage,
+        Self::ModelSettings,
+        Self::Texture,
+        Self::TextureSettings,
+        Self::TextureLevel,
+        Self::Environment,
+        Self::LightProbes,
+        Self::Sound,
+        Self::Scene,
+        Self::Prefab,
+        Self::Material,
+        Self::PhysicsMaterial,
+        Self::Character,
+        Self::Ragdoll,
+        Self::AnimationGraph,
+        Self::Rig,
+        Self::Retarget,
+        Self::FaceCapture,
+        Self::FaceMap,
+        Self::Groom,
+        Self::CharacterSidecar,
+        Self::Foliage,
+        Self::Terrain,
+        Self::TerrainTile,
+        Self::SkyExposure,
+        Self::Navigation,
+        Self::OpacityMicromap,
+        Self::Lut,
+        Self::InputMap,
+        Self::Font,
+        Self::Tags,
+        Self::Effect,
+        Self::DataTable,
+        Self::Data,
+    ];
+
+    /// Whether entries of this kind are uploaded to the GPU when they load, which is what the
+    /// registry counts as an asset's video memory.
+    pub fn in_video_memory(self) -> bool {
+        matches!(
+            self,
+            Self::Model
+                | Self::VirtualGeometry
+                | Self::VirtualProxy
+                | Self::VirtualGeometryPage
+                | Self::Texture
+                | Self::TextureLevel
+                | Self::Environment
+                | Self::LightProbes
+                | Self::TerrainTile
+                | Self::SkyExposure
+                | Self::OpacityMicromap
+                | Self::Lut
+                | Self::AtlasPage
+                | Self::Vat
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Strings => "strings",
             Self::TileSet => "tile set",
+            Self::SpriteAtlas => "sprite atlas",
+            Self::AtlasPage => "atlas page",
             Self::Fracture => "fracture",
             Self::Vat => "vertex animation",
             Self::Flare => "lens flare",
@@ -291,8 +467,50 @@ pub struct CookReport {
     /// Files left out, relative to the root, with the reason.
     pub skipped: Vec<(String, &'static str)>,
     /// What the cook found worth saying that doesn't stop it: keys a locale's strings lack
-    /// (Phase 59d).
+    /// (Phase 59d), and the `[assets]` rules an asset breaks (Phase 73e).
     pub warnings: Vec<String>,
+    /// How the derived-data cache did (Phase 73d): sources whose entries came from it, and
+    /// sources cooked. All zero without a cache.
+    pub cache: ackee_assetdb::CacheCounts,
+    /// The sources that came from the cache, by pack name.
+    pub cached: Vec<String>,
+    /// Everything the reference checks and the `[assets]` rules found (Phase 73a, 73e).
+    pub problems: Vec<ackee_assetdb::Problem>,
+    /// Each sound the cook encoded, with what it measured (Phase 83b), in pack order.
+    pub loudness: Vec<SoundLoudness>,
+}
+
+/// A cooked sound's loudness (Phase 83b), read back from its comment header, so a sound that
+/// came from the derived-data cache is listed as one cooked now is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundLoudness {
+    pub name: String,
+    /// Integrated loudness (EBU R128), LUFS; `None` for silence or under 400 ms.
+    pub lufs: Option<f64>,
+    /// Sample peak, dBFS.
+    pub peak_db: Option<f64>,
+    /// The gain the cook gave it to reach `[audio.cook] target_lufs`, dB.
+    pub gain_db: f64,
+}
+
+impl SoundLoudness {
+    /// What a cooked sound's comment header says, or `None` for a sound the cook did not
+    /// encode.
+    pub fn read(name: &str, data: &[u8]) -> Option<Self> {
+        if !data.starts_with(b"OggS") {
+            return None;
+        }
+        let tag = |t: &str| ackee_audio::encode::vorbis_comment(data, t);
+        let lufs = tag("ACKEE_LUFS")?;
+        Some(Self {
+            name: name.to_owned(),
+            lufs: lufs.parse().ok(),
+            peak_db: tag("ACKEE_PEAK_DB").and_then(|p| p.parse().ok()),
+            gain_db: tag("ACKEE_GAIN_DB")
+                .and_then(|g| g.parse().ok())
+                .unwrap_or(0.0),
+        })
+    }
 }
 
 impl CookReport {
@@ -392,12 +610,82 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
 
     let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
 
+    // The registry (Phase 73b): every asset's id, dependencies and hash, from the index when
+    // there is one. References that cannot be followed fail the cook here, naming the file and
+    // the line (73a); the `[assets]` rules warn, or fail with `validation_errors` (73e).
+    let mut registry = ackee_assetdb::Registry::open(root, options.registry_index.as_deref())?;
+    report.problems = ackee_assetdb::validate::check_references(&registry);
+    report.problems.extend(ackee_assetdb::validate::validate(
+        &registry,
+        &options.validation,
+    ));
+    let errors: Vec<String> = report
+        .problems
+        .iter()
+        .filter(|p| p.error)
+        .map(ackee_assetdb::Problem::to_text)
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!(
+            "{} {} the cook:\n  {}",
+            errors.len(),
+            if errors.len() == 1 {
+                "asset problem stops"
+            } else {
+                "asset problems stop"
+            },
+            errors.join("\n  ")
+        ));
+    }
+    report.warnings.extend(
+        report
+            .problems
+            .iter()
+            .filter(|p| !p.error)
+            .map(ackee_assetdb::Problem::to_text),
+    );
+
     let entities = referenced_entities(options, &names);
     let usages = texture_usages(&entities, &names, root);
+    let atlases = sprite_atlases(root, &names, &entities)?;
+    // UDIM sets materials name (Phase 75d): cooked below as one atlas each, so their tiles are
+    // not cooked on their own.
+    let udims: Vec<(String, TextureUsage)> = {
+        let mut sets: Vec<_> = usages
+            .iter()
+            .filter(|(name, _)| ackee_asset::udim::is_udim(name))
+            .map(|(name, usage)| (name.clone(), *usage))
+            .collect();
+        sets.sort_by(|a, b| a.0.cmp(&b.0));
+        sets
+    };
+    let udim_tiles: HashSet<String> = udims
+        .iter()
+        .flat_map(|(pattern, _)| {
+            (ackee_asset::udim::FIRST_TILE..=ackee_asset::udim::LAST_TILE).map(move |tile| {
+                ackee_asset::udim::tile_path(Path::new(pattern), tile)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        })
+        .collect();
+    files.retain(|(name, _)| !udim_tiles.contains(name));
+    // A packed image is drawn from its page; one a material samples is cooked as well.
+    files.retain(|(name, _)| {
+        let sampled = usages.get(name).is_some_and(|usage| usage.is_material());
+        let packed = atlases.index.sprites.contains_key(name) && !sampled;
+        if packed {
+            report
+                .skipped
+                .push((name.clone(), "packed into a sprite atlas"));
+        }
+        !packed
+    });
     let hulls = hull_models(&entities, root);
     let geometry = virtual_models(&entities, &names, root)?;
     let exposure = sky_exposure_maps(options, &names)?;
     let navigation = navigation_maps(options, &names)?;
+    let partitions = far_field_partitions(options, &names)?;
     let context = CookContext {
         options,
         root,
@@ -407,22 +695,64 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
         geometry: &geometry,
         exposure: &exposure,
         navigation: &navigation,
+        partitions: &partitions,
+        atlases: &atlases,
         scene_name: &scene_name,
         input_name: &input_name,
+        registry: &registry,
+        derived_data: options.derived_data.as_ref(),
+        settings: options
+            .derived_data
+            .as_ref()
+            .map(|_| settings_key(options))
+            .unwrap_or_default(),
     };
 
     // Files are cooked on the worker pool — decoding a glTF and block-compressing its textures
     // is the slowest thing the engine does outside a frame — and their results are written into
     // the pack in the order `files` gives, not the order the workers finished. The pack is
-    // therefore byte-identical however many threads cooked it.
+    // therefore byte-identical however many threads cooked it. With a derived-data cache, a
+    // file whose key is there is read back instead: exactly the entries a cook would write.
     let cooked = ackee_core::tasks::par_map(files, |(name, path)| {
-        cook_one(&context, &name, &path).map_err(|e| (name, e))
+        let key = context.key(&name);
+        if let Some(key) = &key
+            && let Some((entries, shared)) = context.cached(key)
+        {
+            return Ok((name, entries, Some(shared)));
+        }
+        let entries = cook_one(&context, &name, &path).map_err(|e| (name.clone(), e))?;
+        if let (Some(key), Some(cache)) = (&key, context.derived_data) {
+            cache.put(key, &encode_entries(&entries));
+        }
+        Ok((name, entries, None))
     });
 
     let mut pack = PackWriter::new();
-    for entries in cooked {
-        let entries = entries.map_err(|(_, e)| e)?;
+    let mut measured: Vec<(String, u64, u64)> = Vec::new();
+    for result in cooked {
+        let (source, entries, cached) = result.map_err(|(_, e)| e)?;
+        if context.derived_data.is_some() {
+            match cached {
+                Some(shared) => {
+                    report.cache.hits += 1;
+                    report.cache.shared_hits += usize::from(shared);
+                    report.cached.push(source.clone());
+                }
+                None => report.cache.misses += 1,
+            }
+        }
+        let bytes = entries.iter().map(|e| e.data.len() as u64).sum();
+        let video = entries
+            .iter()
+            .map(|e| video_memory_of(&registry, &source, e))
+            .sum();
+        measured.push((source, bytes, video));
         for entry in entries {
+            if entry.kind == CookKind::Sound
+                && let Some(loudness) = SoundLoudness::read(&entry.name, &entry.data)
+            {
+                report.loudness.push(loudness);
+            }
             report.files.push(CookedFile {
                 name: entry.name.clone(),
                 kind: entry.kind,
@@ -437,8 +767,218 @@ pub fn cook(options: &CookOptions) -> Result<(PackWriter, CookReport), String> {
                 .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
         }
     }
+    if !atlases.index.sprites.is_empty() {
+        let data = atlases.index.to_ron().into_bytes();
+        report.files.push(CookedFile {
+            name: ackee_2d::atlas::INDEX_NAME.to_owned(),
+            kind: CookKind::SpriteAtlas,
+            source_size: 0,
+            cooked_size: data.len() as u64,
+            meshlets: 0,
+            meshlet_triangles: 0,
+            clusters: 0,
+            dag_levels: 0,
+        });
+        pack.add(ackee_2d::atlas::INDEX_NAME, data, true)
+            .map_err(|e| format!("cannot add `{}`: {e}", ackee_2d::atlas::INDEX_NAME))?;
+    }
+    for (pattern, usage) in &udims {
+        for entry in cook_udim(options, root, pattern, *usage)? {
+            report.files.push(CookedFile {
+                name: entry.name.clone(),
+                kind: entry.kind,
+                source_size: entry.source_size,
+                cooked_size: entry.data.len() as u64,
+                meshlets: 0,
+                meshlet_triangles: 0,
+                clusters: 0,
+                dag_levels: 0,
+            });
+            pack.add(&entry.name, entry.data, entry.compress)
+                .map_err(|e| format!("cannot add `{}`: {e}", entry.name))?;
+        }
+    }
     report.warnings.extend(untranslated(root));
+    // What each asset cooked to, for the size map (73c), kept in the index for the editor.
+    for (source, bytes, video) in measured {
+        registry.record_cook(&source, bytes, video);
+    }
+    if let Some(index) = &options.registry_index {
+        // An index that cannot be written costs the next cook a full scan, nothing more.
+        if let Err(error) = registry.save(index) {
+            report
+                .warnings
+                .push(format!("the asset registry was not saved: {error}"));
+        }
+    }
     Ok((pack, report))
+}
+
+/// Whether the model `name`'s settings file asks for smaller vertices (Phase 75e).
+fn compact_vertices(root: &Path, name: &str) -> Result<bool, String> {
+    let path = root.join(format!(
+        "{name}{}",
+        ackee_scene::format::MODEL_SETTINGS_SUFFIX
+    ));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(ModelSettings::parse(&text, &path)
+            .map_err(|e| e.to_string())?
+            .compact_vertices),
+        Err(_) => Ok(false),
+    }
+}
+
+/// A UDIM set's atlas and layout (Phase 75d): its tiles packed as [`ackee_asset::udim::pack`]
+/// lays them out, cooked as one material texture under the pattern's own name with the
+/// pattern's settings file applied, and the layout beside it, which the engine reads to make
+/// the material's texture transform.
+fn cook_udim(
+    options: &CookOptions,
+    root: &Path,
+    pattern: &str,
+    usage: TextureUsage,
+) -> Result<Vec<CookedEntry>, String> {
+    use ackee_asset::udim;
+    let pattern_path = root.join(pattern);
+    let tiles = udim::find_tiles(&pattern_path, Path::is_file);
+    if tiles.is_empty() {
+        return Err(format!(
+            "`{pattern}` is a UDIM set, but no tile of it (`{}` onwards) is in the asset \
+             directory",
+            udim::tile_path(Path::new(pattern), udim::FIRST_TILE).display()
+        ));
+    }
+    let mut source_size = 0;
+    let mut images = Vec::new();
+    for tile in tiles {
+        let path = udim::tile_path(&pattern_path, tile);
+        let bytes = std::fs::read(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
+        source_size += bytes.len() as u64;
+        let image = ackee_asset::SourceImage::decode(&path, &bytes)
+            .map_err(|e| format!("`{}`: {e}", path.display()))?;
+        images.push((tile, image));
+    }
+    let (atlas, layout) = udim::pack(&images).map_err(|e| format!("`{pattern}`: {e}"))?;
+    let settings = TextureSettings::load_for(&pattern_path).map_err(|e| e.to_string())?;
+    let texture = CookedTexture::cook_source(
+        &atlas,
+        usage,
+        &crate::texture_settings::processing(&settings),
+        options.compress_textures,
+    );
+    let layout_name = udim::layout_name(pattern);
+    Ok(vec![
+        CookedEntry {
+            name: pattern.to_owned(),
+            kind: CookKind::Texture,
+            source_size,
+            data: ackee_asset::cooked::encode_texture(&texture),
+            compress: true,
+            meshlets: (0, 0),
+            clusters: (0, 0),
+        },
+        CookedEntry {
+            name: layout_name,
+            kind: CookKind::Data,
+            source_size: 0,
+            data: layout.to_text().into_bytes(),
+            compress: false,
+            meshlets: (0, 0),
+            clusters: (0, 0),
+        },
+    ])
+}
+
+/// The cook settings every file's cache key starts with: the cook's build, the cache format,
+/// the options that change what a file cooks to, and the device the GPU jobs run on.
+fn settings_key(options: &CookOptions) -> Vec<u8> {
+    let mut key = ackee_assetdb::KeyBuilder::new();
+    key.text(tool_version(
+        options
+            .derived_data
+            .as_ref()
+            .map(|cache| cache.local.as_path()),
+    ))
+    .number(u64::from(COOK_CACHE_VERSION))
+    .flag(options.compress_textures)
+    .flag(options.quantize_meshes)
+    .flag(options.compress_animations)
+    .flag(options.stream_textures)
+    .number(u64::from(options.stream_min_size))
+    .text(&device_key(options.tool_device))
+    .flag(options.verify_gpu);
+    // Only where it is on, so a cache from before Phase 75 still hits.
+    if options.small_textures {
+        key.text("small textures");
+    }
+    if let Some(encode) = &options.audio_encode {
+        key.text(&format!("audio encode {encode:?}"));
+    }
+    key.finish().0.to_vec()
+}
+
+/// One entry's video memory once loaded: what it stores, for the kinds the GPU holds. A sprite
+/// or UI image stored as its PNG is decoded to RGBA8, so it is its texels four times over.
+fn video_memory_of(registry: &ackee_assetdb::Registry, source: &str, entry: &CookedEntry) -> u64 {
+    if !entry.kind.in_video_memory() {
+        return 0;
+    }
+    let encoded_image = entry.kind == CookKind::Texture
+        && (entry.data.starts_with(b"\x89PNG") || entry.data.starts_with(&[0xff, 0xd8]));
+    match registry.get(source).and_then(|r| r.facts.size) {
+        Some((w, h)) if encoded_image => u64::from(w) * u64::from(h) * 4,
+        _ => entry.data.len() as u64,
+    }
+}
+
+/// A file's cooked entries as the derived-data cache stores them.
+fn encode_entries(entries: &[CookedEntry]) -> Vec<u8> {
+    let mut out = ackee_assetdb::ddc::Writer::default();
+    out.number(entries.len() as u64);
+    for entry in entries {
+        out.text(&entry.name);
+        out.number(
+            CookKind::ALL
+                .iter()
+                .position(|k| *k == entry.kind)
+                .expect("every kind is in ALL") as u64,
+        );
+        out.number(entry.source_size);
+        out.number(u64::from(entry.compress));
+        out.number(u64::from(entry.meshlets.0));
+        out.number(u64::from(entry.meshlets.1));
+        out.number(u64::from(entry.clusters.0));
+        out.number(u64::from(entry.clusters.1));
+        out.bytes(&entry.data);
+    }
+    out.0
+}
+
+/// Reads [`encode_entries`]'s bytes; `None` for anything it did not write.
+fn decode_entries(bytes: &[u8]) -> Option<Vec<CookedEntry>> {
+    let mut input = ackee_assetdb::ddc::Reader(bytes);
+    let count = input.number()?;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let name = input.text()?.to_owned();
+        let kind = *CookKind::ALL.get(usize::try_from(input.number()?).ok()?)?;
+        let source_size = input.number()?;
+        let compress = input.number()? != 0;
+        let mut small = || -> Option<u32> { u32::try_from(input.number()?).ok() };
+        let meshlets = (small()?, small()?);
+        let clusters = (small()?, small()?);
+        let data = input.bytes()?.to_vec();
+        entries.push(CookedEntry {
+            name,
+            kind,
+            source_size,
+            data,
+            compress,
+            meshlets,
+            clusters,
+        });
+    }
+    input.is_empty().then_some(entries)
 }
 
 /// What every file's cook needs to see: the options, and what the whole asset set contains.
@@ -455,25 +995,123 @@ struct CookContext<'a> {
     exposure: &'a [(String, Vec<u8>)],
     /// Baked navigation, by the pack name of the scene it belongs to.
     navigation: &'a [(String, Vec<u8>)],
+    /// World partitions (Phase 77): each partitioned scene's cells, index and HLOD files.
+    partitions: &'a [(String, crate::far_field_build::BuiltPartition)],
+    /// Packed sprite atlases.
+    atlases: &'a SpriteAtlases,
     scene_name: &'a Option<String>,
     input_name: &'a Option<String>,
+    /// The asset registry: every file's hash and dependencies, what the cache keys are made of.
+    registry: &'a ackee_assetdb::Registry,
+    derived_data: Option<&'a ackee_assetdb::DerivedDataCache>,
+    /// [`settings_key`], with a cache.
+    settings: Vec<u8>,
 }
 
 impl CookContext<'_> {
     fn check_references(&self, file: &str, references: Vec<impl AsRef<str>>) -> Result<(), String> {
+        // The line, for the message: the first that names the reference.
+        let line = |reference: &str| {
+            std::fs::read_to_string(self.root.join(file))
+                .ok()
+                .and_then(|text| ackee_assetdb::refs::line_of(&text, reference))
+                .map(|line| format!(" (line {line})"))
+                .unwrap_or_default()
+        };
         for reference in references {
             let reference = reference.as_ref();
             let inside = pack_name(self.root, Path::new(reference)).map_err(|_| {
                 format!(
-                    "`{file}` uses `{reference}`, which is outside the asset directory `{}`",
-                    self.root.display()
+                    "`{file}` uses `{reference}`, which is outside the asset directory `{}`{}",
+                    self.root.display(),
+                    line(reference)
                 )
             })?;
-            if !self.names.contains(&inside) {
-                return Err(format!("`{file}` uses `{reference}`, which does not exist"));
+            // A UDIM set (Phase 75d) exists when its first tile row has a tile in it.
+            let udim_set = ackee_asset::udim::is_udim(&inside)
+                && (ackee_asset::udim::FIRST_TILE..=ackee_asset::udim::LAST_TILE).any(|tile| {
+                    let tile = ackee_asset::udim::tile_path(Path::new(&inside), tile);
+                    self.names.contains(&tile.to_string_lossy().into_owned())
+                });
+            if !self.names.contains(&inside) && !udim_set {
+                return Err(format!(
+                    "`{file}` uses `{reference}`, which does not exist{}",
+                    line(reference)
+                ));
             }
         }
         Ok(())
+    }
+
+    /// The derived-data cache's key for a file (Phase 73d): the settings, the file's own bytes
+    /// (without its header), what the cook worked out about it from the scene, and the bytes of
+    /// everything it reads -- its dependency closure, hard and soft, its side-cars, the asset a
+    /// side-car belongs to and a terrain's tiles. `None` without a cache.
+    fn key(&self, name: &str) -> Option<ackee_assetdb::CacheKey> {
+        self.derived_data?;
+        let record = self.registry.get(name)?;
+        let mut key = ackee_assetdb::KeyBuilder::new();
+        key.bytes(&self.settings).text(name).text(&record.hash);
+        key.text(&format!("{:?}", self.usages.get(name)))
+            .flag(self.hulls.contains(name))
+            .flag(self.geometry.contains(name))
+            .flag(self.scene_name.as_deref() == Some(name))
+            .flag(self.input_name.as_deref() == Some(name))
+            .flag(ackee_audio::stream_marker(&self.root.join(name)).is_file());
+        let baked = |list: &[(String, Vec<u8>)]| {
+            list.iter()
+                .find(|(owner, _)| owner == name)
+                .map(|(_, bytes)| ackee_assetdb::content_hash(bytes))
+                .unwrap_or_default()
+        };
+        key.text(&baked(self.exposure))
+            .text(&baked(self.navigation));
+        let pages = self
+            .atlases
+            .pages
+            .iter()
+            .find(|(atlas, _)| atlas == name)
+            .map(|(_, pages)| {
+                pages
+                    .iter()
+                    .map(|(page, data)| format!("{page}={}", ackee_assetdb::content_hash(data)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        key.text(&pages);
+        let mut inputs: std::collections::BTreeSet<String> =
+            self.registry.closure(name, true).into_iter().collect();
+        if let Some(owner) = self.registry.owner(name) {
+            inputs.insert(owner.clone());
+            inputs.extend(self.registry.closure(&owner, true));
+            inputs.remove(name);
+        }
+        if let Some(stem) = name.strip_suffix(ackee_terrain::MANIFEST_SUFFIX) {
+            let tiles = format!("{stem}_tiles/");
+            inputs.extend(
+                self.registry
+                    .assets
+                    .range(tiles.clone()..)
+                    .take_while(|(path, _)| path.starts_with(&tiles))
+                    .map(|(path, _)| path.clone()),
+            );
+        }
+        key.number(inputs.len() as u64);
+        for input in &inputs {
+            let hash = self
+                .registry
+                .get(input)
+                .map_or("missing", |r| r.hash.as_str());
+            key.text(input).text(hash);
+        }
+        Some(key.finish())
+    }
+
+    /// The cached entries for a key, and whether they came from the shared directory.
+    fn cached(&self, key: &ackee_assetdb::CacheKey) -> Option<(Vec<CookedEntry>, bool)> {
+        let (bytes, shared) = self.derived_data?.get(key)?;
+        decode_entries(&bytes).map(|entries| (entries, shared))
     }
 }
 
@@ -499,7 +1137,13 @@ fn cook_one(
 ) -> Result<Vec<CookedEntry>, String> {
     let mut out = Vec::new();
     let mut meshlets = (0, 0);
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{name}`: {e}"))?;
+    let mut bytes = std::fs::read(path).map_err(|e| format!("cannot read `{name}`: {e}"))?;
+    // A RON asset's `//@` header -- its id, tags, licence and reference ids (Phase 73a) -- is
+    // the tools' and never reaches a pack, so a file with one cooks to the bytes it did without.
+    if ackee_assetdb::meta::keeps_header(name) {
+        let header = ackee_assetdb::meta::header_len(&bytes);
+        bytes.drain(..header);
+    }
     let source_size = bytes.len() as u64;
     let extension = Path::new(&name)
         .extension()
@@ -555,6 +1199,13 @@ fn cook_one(
             if context.options.quantize_meshes {
                 ackee_asset::cooked::quantize_character_meshes(&mut model);
             }
+            // A model whose settings ask for smaller vertices (Phase 75e) is given the compact
+            // layout's precision here, once; every other model is left alone.
+            if compact_vertices(context.root, name)? {
+                for primitive in &mut model.primitives {
+                    ackee_asset::compact_vertex::quantize_mesh(&mut primitive.mesh);
+                }
+            }
             // And the keys a clip can be rebuilt from without anyone seeing the difference go,
             // for a project that has asked for that. Before the encode, so the pack holds the
             // reduced clips rather than the originals.
@@ -590,10 +1241,16 @@ fn cook_one(
                     // A texture with no settings file cooks as textures always have: with the
                     // default processing and an eight-bit source, `cook_source` is `cook`.
                     let settings = TextureSettings::load_for(path).map_err(|e| e.to_string())?;
+                    let mut processing = crate::texture_settings::processing(&settings);
+                    if context.options.small_textures
+                        && processing.compression == ackee_asset::TextureCompression::Auto
+                    {
+                        processing.compression = ackee_asset::TextureCompression::Small;
+                    }
                     let (texture, _) = CookedTexture::cook_source_on(
                         &source,
                         usage,
-                        &crate::texture_settings::processing(&settings),
+                        &processing,
                         context.options.compress_textures,
                         context.options.tool_device,
                         context.options.verify_gpu,
@@ -707,6 +1364,15 @@ fn cook_one(
         // A sound marked to stream (`<sound>.stream`, Phase 39b) is stored as it is, so the
         // player reads it from the pack a piece at a time; a compressed entry could only be
         // read whole. The formats that compress themselves gain nothing from LZ4 anyway.
+        // With `[audio.cook]` (Phase 83b) a WAV or FLAC source is encoded to Ogg Vorbis, under
+        // its own name so nothing that names it changes, and stored as it is: Ogg compresses
+        // itself, and a sound that streams is read from the pack a piece at a time.
+        "wav" | "flac" if context.options.audio_encode.is_some() => {
+            let settings = context.options.audio_encode.unwrap_or_default();
+            let encoded = ackee_audio::encode::encode_source(&bytes, &settings)
+                .map_err(|e| format!("cannot encode `{name}`: {e}"))?;
+            (CookKind::Sound, encoded.bytes, false)
+        }
         "wav" => (
             CookKind::Sound,
             bytes,
@@ -941,6 +1607,30 @@ fn cook_one(
             ackee_scene::character::ClothSidecar::parse(text, path).map_err(|e| e.to_string())?;
             (CookKind::CharacterSidecar, bytes, true)
         }
+        "ron" if name.ends_with(ackee_2d::atlas::ATLAS_SUFFIX) => {
+            let text = utf8(name, &bytes)?;
+            ackee_2d::atlas::AtlasDesc::parse(text).map_err(|e| format!("`{name}`: {e}"))?;
+            if let Some((_, pages)) = context
+                .atlases
+                .pages
+                .iter()
+                .find(|(atlas, _)| atlas == name)
+            {
+                // Before the atlas, as the hull goes before its model.
+                for (page, data) in pages {
+                    out.push(CookedEntry {
+                        name: page.clone(),
+                        kind: CookKind::AtlasPage,
+                        source_size: 0,
+                        data: data.clone(),
+                        compress: false,
+                        meshlets: (0, 0),
+                        clusters: (0, 0),
+                    });
+                }
+            }
+            (CookKind::SpriteAtlas, bytes, true)
+        }
         "ron" if name.ends_with(TEXTURE_SETTINGS_SUFFIX) => {
             let text = utf8(name, &bytes)?;
             TextureSettings::parse(text, path).map_err(|e| e.to_string())?;
@@ -968,9 +1658,41 @@ fn cook_one(
                     .into_iter()
                     .chain(material.diffusion_files())
                     .flatten()
+                    // A material instance's parent and its texture parameters (Phase 74).
+                    .chain(material.parent.as_deref())
+                    .chain(
+                        material
+                            .parameters
+                            .values()
+                            .filter_map(|value| match value {
+                                ackee_scene::format::GraphParameter::Texture(file) => {
+                                    Some(file.as_str())
+                                }
+                                _ => None,
+                            }),
+                    )
                     .collect(),
             )?;
             (CookKind::Material, bytes, true)
+        }
+        // A material graph (Phase 74): compiled for both tiers when it is cooked, so a graph
+        // that cannot be drawn fails the cook with its node and reason, not the game at start.
+        "ron" if name.ends_with(ackee_graph::MATERIAL_GRAPH_EXTENSION) => {
+            let depth = Path::new(name).components().count();
+            let root = path
+                .ancestors()
+                .nth(depth)
+                .ok_or_else(|| format!("`{name}`: no asset root above it"))?;
+            let text = utf8(name, &bytes)?;
+            let asset = ackee_graph::GraphAsset::parse(text, path).map_err(|e| e.to_string())?;
+            if !asset.is_material() {
+                return Err(format!("`{name}` is not a material graph"));
+            }
+            crate::material_graphs::compile_graph(&asset, &Default::default(), &|p| {
+                crate::material_graphs::load_graph(root, p)
+            })
+            .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Data, bytes, true)
         }
         "ron" if name.starts_with("prefabs/") => {
             let probe = SceneFile {
@@ -994,11 +1716,36 @@ fn cook_one(
             check_inline_materials(name, &resolved.entities)?;
             (CookKind::Prefab, bytes, true)
         }
+        "ron" if name.ends_with(".water.ron") => {
+            // A body of water (Phase 52) and the flow painted over it (52b), which lives in
+            // the same file: checked as the game will read it, and stored as it is.
+            ackee_water::WaterBody::parse(utf8(name, &bytes)?)
+                .map_err(|e| format!("`{name}`: {e}"))?;
+            (CookKind::Data, bytes, true)
+        }
         _ => {
             utf8(name, &bytes)?;
             (CookKind::Data, bytes, true)
         }
     };
+    // A partitioned scene's cells, index and HLOD (Phase 77), before the scene as its
+    // navigation is; the HLOD's proxies cooked as models are.
+    if let Some((_, built)) = context.partitions.iter().find(|(scene, _)| scene == name) {
+        for (file, bytes) in &built.files {
+            out.push(match file.ends_with(".glb") {
+                true => cook_generated_model(context, file, bytes)?,
+                false => CookedEntry {
+                    name: file.clone(),
+                    kind: CookKind::Data,
+                    source_size: bytes.len() as u64,
+                    data: bytes.clone(),
+                    compress: true,
+                    meshlets: (0, 0),
+                    clusters: (0, 0),
+                },
+            });
+        }
+    }
     if let Some((_, nav)) = context.navigation.iter().find(|(scene, _)| scene == name) {
         // Before the scene, as the hull goes before its model.
         out.push(CookedEntry {
@@ -1419,6 +2166,63 @@ pub fn navigation_name(scene: &str) -> String {
 /// player will compute, and a loose run and a packaged one navigate the same mesh. Baked files
 /// are cached by that hash and, like the sky-exposure maps, also written beside the scene on
 /// disk. A scene that will not spawn is left to its own cook to report.
+/// The world partitions of the scenes that have a `world_partition` section (Phase 77), by the
+/// scene's pack name: built from the source files, never from a partition on the disk.
+fn far_field_partitions(
+    options: &CookOptions,
+    names: &[String],
+) -> Result<Vec<(String, crate::far_field_build::BuiltPartition)>, String> {
+    let root = &options.root;
+    let scenes: Vec<String> = names
+        .iter()
+        .filter(|name| name.ends_with(".ron") && !name.starts_with("prefabs/"))
+        .filter(|name| {
+            std::fs::read_to_string(root.join(name))
+                .is_ok_and(|text| text.contains("world_partition"))
+        })
+        .cloned()
+        .collect();
+    let built = ackee_core::tasks::par_map(scenes, |name| {
+        crate::far_field_build::build_partition(root, &name)
+            .map(|built| built.map(|b| (name.clone(), b)))
+            .map_err(|e| format!("`{name}`'s world partition: {e}"))
+    });
+    let mut out = Vec::new();
+    for result in built {
+        if let Some(entry) = result? {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
+/// A model the cook made itself (an HLOD proxy, Phase 77b): cooked as a model file is, its
+/// textures compressed as the options say.
+fn cook_generated_model(
+    context: &CookContext<'_>,
+    name: &str,
+    bytes: &[u8],
+) -> Result<CookedEntry, String> {
+    let mut model =
+        ackee_asset::load_gltf_slice(name, bytes).map_err(|e| format!("`{name}`: {e}"))?;
+    ackee_asset::cooked::cook_model_textures_on(
+        &mut model,
+        context.options.compress_textures,
+        context.options.tool_device,
+        context.options.verify_gpu,
+    )
+    .map_err(|e| format!("`{name}`: {e}"))?;
+    Ok(CookedEntry {
+        name: name.to_owned(),
+        kind: CookKind::Model,
+        source_size: bytes.len() as u64,
+        data: ackee_asset::cooked::encode_model(&model),
+        compress: true,
+        meshlets: (0, 0),
+        clusters: (0, 0),
+    })
+}
+
 fn navigation_maps(
     options: &CookOptions,
     names: &[String],
@@ -1444,6 +2248,8 @@ fn navigation_maps(
         let desc = scene.environment.navigation.clone()?;
         let mut world = ackee_ecs::World::new();
         world.insert_resource(crate::navigation::DeferNavigation);
+        // Every cell's content, not only what streams in at the start (Phase 77c).
+        world.insert_resource(crate::world_grid::SpawnWhole);
         if let Err(error) = crate::game::spawn_scene(&mut world, &scene, root) {
             ackee_core::log::warn!(%error, scene = %name, "cannot spawn a scene to bake its navigation");
             return None;
@@ -1700,6 +2506,7 @@ fn texture_usages(
         normal,
         data,
         sprite,
+        mask: false,
     };
     let (color, normal, data, sprite) = (
         usage(true, false, false, false),
@@ -1707,6 +2514,11 @@ fn texture_usages(
         usage(false, false, true, false),
         usage(false, false, false, true),
     );
+    // A slot that reads red alone (Phase 75a): `data` to every encoding but `Small`'s.
+    let mask = TextureUsage {
+        mask: true,
+        ..Default::default()
+    };
     // Every material file, whether or not a scene names it (gameplay code may spawn prefabs
     // that do), and the inline materials.
     let mut materials: Vec<MaterialDesc> = names
@@ -1740,8 +2552,10 @@ fn texture_usages(
         add(normal_map, normal);
         add(detail_normal, normal);
         add(metallic_roughness, data);
-        add(occlusion, data);
-        add(height, data);
+        // Skin keeps its cavity in the occlusion map's green.
+        let skin = material.template == ackee_scene::format::MaterialTemplate::Skin;
+        add(occlusion, if skin { data } else { mask });
+        add(height, mask);
         // A face's three slots carry different things per template, and the encoding follows
         // what is in them rather than which slot they are in: skin's region mask is data,
         // the eye's iris in the same slot is a picture of an eye; skin's pores are a normal
@@ -1946,6 +2760,14 @@ fn collect(
         let name = relative_name(root, &path);
         if file_name.starts_with('.') {
             skipped.push((name, "hidden"));
+        } else if file_name.ends_with(ackee_assetdb::meta::META_SUFFIX) {
+            // An asset's id, tags and licence (Phase 73a): the tools' business, never a game's.
+            skipped.push((name, "asset metadata stays on disk"));
+        } else if file_name.ends_with(ackee_assetdb::meta::REDIRECT_SUFFIX) {
+            skipped.push((
+                name,
+                "redirects stay on disk until `ackee assets fix-redirects`",
+            ));
         } else if file_name.ends_with(ackee_scene::character::RECIPE_SUFFIX) {
             // A recipe is what a character was made from, not part of one: the editor reopens
             // it and a shipped game never reads it, so it stays on disk beside the saves.
@@ -1955,6 +2777,10 @@ fn collect(
             // ships beside the pack as a module, an animation graph is one of a character's
             // assets and belongs in it.
             skipped.push((name, "graphs ship as modules beside the pack"));
+        } else if ackee_scene::far_field::is_partition_output(&name) {
+            // A partition the world editor wrote beside its scene (Phase 77): the cook builds
+            // its own from the scene, so the pack always holds the scene's.
+            skipped.push((name, "partitions are built by the cook from their scenes"));
         } else if entry.file_type()?.is_dir() {
             if dir == root && file_name == "saves" {
                 skipped.push((name, "save games stay on disk"));
@@ -2085,6 +2911,186 @@ fn table_assets(table: &ackee_gameplay::tables::DataTable) -> Vec<Cow<'_, str>> 
         .collect()
 }
 
+/// A packed atlas page: its pack name and its PNG bytes.
+type AtlasPage = (String, Vec<u8>);
+
+/// The sprite atlases of an asset set: each atlas file's pages as PNG bytes, by pack name,
+/// and the index of where every packed image went.
+#[derive(Debug, Default)]
+struct SpriteAtlases {
+    /// Each atlas file's pages: (atlas, [(page, PNG bytes)]).
+    pages: Vec<(String, Vec<AtlasPage>)>,
+    index: ackee_2d::atlas::AtlasIndex,
+}
+
+/// Packs every `*.atlas.ron` of the asset set. An image is packed once: the first atlas (by
+/// name) to ask for it has it, and a later one that asks again is an error, since a sprite
+/// can be drawn from one page only. Images drawn other than as sprites stay loose (see
+/// [`loose_images`]).
+fn sprite_atlases(
+    root: &Path,
+    names: &[String],
+    entities: &[EntityDesc],
+) -> Result<SpriteAtlases, String> {
+    use ackee_2d::atlas::{AtlasDesc, AtlasSource, SpriteImage};
+    let mut out = SpriteAtlases::default();
+    let loose = loose_images(root, entities);
+    for atlas in names
+        .iter()
+        .filter(|n| n.ends_with(ackee_2d::atlas::ATLAS_SUFFIX))
+    {
+        let text = std::fs::read_to_string(root.join(atlas))
+            .map_err(|e| format!("cannot read `{atlas}`: {e}"))?;
+        let desc = AtlasDesc::parse(&text).map_err(|e| format!("`{atlas}`: {e}"))?;
+        let mut images: Vec<String> = match &desc.source {
+            AtlasSource::Folder { recursive } => {
+                let folder = atlas.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let prefix = if folder.is_empty() {
+                    String::new()
+                } else {
+                    format!("{folder}/")
+                };
+                names
+                    .iter()
+                    .filter(|n| {
+                        n.to_ascii_lowercase().ends_with(".png")
+                            && n.starts_with(&prefix)
+                            && (*recursive || !n[prefix.len()..].contains('/'))
+                    })
+                    .cloned()
+                    .collect()
+            }
+            AtlasSource::Scene(scene) => scene_sprite_images(root, scene)
+                .map_err(|e| format!("`{atlas}`: {e}"))?
+                .into_iter()
+                .filter(|image| names.contains(image))
+                .collect(),
+        };
+        images.retain(|image| !desc.exclude.contains(image) && !loose.contains(image));
+        images.sort();
+        images.dedup();
+        if let Some(twice) = images.iter().find(|i| out.index.sprites.contains_key(*i)) {
+            return Err(format!(
+                "`{atlas}` packs `{twice}`, which another atlas already packs"
+            ));
+        }
+        let mut sprites = Vec::with_capacity(images.len());
+        for image in &images {
+            let data = ackee_asset::load_image(root.join(image))
+                .map_err(|e| format!("`{atlas}` cannot read `{image}`: {e}"))?;
+            sprites.push(SpriteImage {
+                name: image.clone(),
+                width: data.width,
+                height: data.height,
+                rgba8: data.rgba8,
+            });
+        }
+        if sprites.is_empty() {
+            out.pages.push((atlas.clone(), Vec::new()));
+            continue;
+        }
+        let packed = ackee_2d::atlas::pack(&sprites, desc.settings())
+            .map_err(|e| format!("`{atlas}`: {e}"))?;
+        let mut pages = Vec::with_capacity(packed.pages.len());
+        for (page, ([width, height], rgba8)) in packed.pages.iter().enumerate() {
+            let image = ackee_asset::ImageData {
+                width: *width,
+                height: *height,
+                rgba8: rgba8.clone(),
+            };
+            let bytes = image
+                .encode_png()
+                .map_err(|e| format!("`{atlas}`: page {page}: {e}"))?;
+            pages.push((ackee_2d::atlas::page_name(atlas, page as u32), bytes));
+        }
+        out.index.add(atlas, &packed);
+        out.pages.push((atlas.clone(), pages));
+    }
+    Ok(out)
+}
+
+/// The images an atlas leaves loose, by pack name: particles' and trails' (which do not draw
+/// from atlases), and the images of the sprites and tile sets that have normal maps with the
+/// normal maps (Phase 58c: the two images share one set of UVs).
+fn loose_images(root: &Path, entities: &[EntityDesc]) -> HashSet<String> {
+    let mut images = HashSet::new();
+    let mut add = |path: &Path| {
+        if let Ok(name) = pack_name(root, path) {
+            images.insert(name);
+        }
+    };
+    for entity in entities {
+        entity.visit(&mut |e| {
+            for texture in [
+                e.particles.as_ref().and_then(|p| p.texture.as_ref()),
+                e.trail.as_ref().and_then(|t| t.texture.as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                add(Path::new(texture));
+            }
+            if let Some(sprite) = &e.sprite
+                && let Some(normal) = &sprite.normal_map
+            {
+                add(Path::new(normal));
+                if let Some(texture) = &sprite.texture {
+                    add(Path::new(texture));
+                }
+            }
+            if let Some(map) = &e.tilemap
+                && let Ok(text) = std::fs::read_to_string(root.join(&map.tileset))
+                && let Ok(set) = ackee_2d::tileset::TileSet::parse(&text)
+                && let Some(normal) = &set.normal_sheet
+            {
+                let dir = Path::new(&map.tileset).parent().unwrap_or(Path::new(""));
+                add(&dir.join(&set.sheet));
+                add(&dir.join(normal));
+            }
+        });
+    }
+    images
+}
+
+/// The images a scene draws as sprites, by pack name: its and its prefabs' sprites, its
+/// tilemaps' sheets and its 2D skeletons' slot images.
+fn scene_sprite_images(root: &Path, scene: &str) -> Result<Vec<String>, String> {
+    let path = root.join(scene);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read `{scene}`: {e}"))?;
+    let file = SceneFile::parse(&text, &path)
+        .and_then(|s| s.resolve_prefabs(root))
+        .map_err(|e| format!("`{scene}`: {e}"))?;
+    let mut images = Vec::new();
+    let mut add = |path: &Path| {
+        if let Ok(name) = pack_name(root, path) {
+            images.push(name);
+        }
+    };
+    for entity in &file.entities {
+        entity.visit(&mut |e| {
+            if let Some(texture) = e.sprite.as_ref().and_then(|s| s.texture.as_ref()) {
+                add(Path::new(texture));
+            }
+            if let Some(map) = &e.tilemap
+                && let Ok(text) = std::fs::read_to_string(root.join(&map.tileset))
+                && let Ok(set) = ackee_2d::tileset::TileSet::parse(&text)
+            {
+                let dir = Path::new(&map.tileset).parent().unwrap_or(Path::new(""));
+                add(&dir.join(&set.sheet));
+            }
+            if let Some(skeleton) = &e.skeleton_2d
+                && let Ok(json) = std::fs::read_to_string(root.join(&skeleton.file))
+                && let Ok(parsed) = ackee_2d::skeleton::Skeleton::from_dragonbones(&json)
+            {
+                for image in parsed.slots.iter().filter_map(|s| s.image.as_ref()) {
+                    add(&Path::new(&skeleton.images).join(format!("{image}.png")));
+                }
+            }
+        });
+    }
+    Ok(images)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2198,5 +3204,107 @@ mod tests {
             before,
             "and so are its cooked bytes"
         );
+    }
+
+    /// Every kind is in `ALL`, and cached entries read back as they were written: a kind the
+    /// list lacked would panic the cache's writer, and one read back as another would put
+    /// the wrong kind in the cook report.
+    #[test]
+    fn cached_entries_read_back_with_their_kinds() {
+        for kind in CookKind::ALL {
+            // The match is exhaustive: a new kind fails to compile here until it is listed.
+            let listed = match kind {
+                CookKind::Strings
+                | CookKind::TileSet
+                | CookKind::SpriteAtlas
+                | CookKind::AtlasPage
+                | CookKind::Fracture
+                | CookKind::Vat
+                | CookKind::Flare
+                | CookKind::PostEffect
+                | CookKind::Synth
+                | CookKind::Model
+                | CookKind::ConvexHull
+                | CookKind::VirtualGeometry
+                | CookKind::VirtualProxy
+                | CookKind::VirtualGeometryPage
+                | CookKind::ModelSettings
+                | CookKind::Texture
+                | CookKind::TextureSettings
+                | CookKind::TextureLevel
+                | CookKind::Environment
+                | CookKind::LightProbes
+                | CookKind::Sound
+                | CookKind::Scene
+                | CookKind::Prefab
+                | CookKind::Material
+                | CookKind::PhysicsMaterial
+                | CookKind::Character
+                | CookKind::Ragdoll
+                | CookKind::AnimationGraph
+                | CookKind::Rig
+                | CookKind::Retarget
+                | CookKind::FaceCapture
+                | CookKind::FaceMap
+                | CookKind::Groom
+                | CookKind::CharacterSidecar
+                | CookKind::Foliage
+                | CookKind::Terrain
+                | CookKind::TerrainTile
+                | CookKind::SkyExposure
+                | CookKind::Navigation
+                | CookKind::OpacityMicromap
+                | CookKind::Lut
+                | CookKind::InputMap
+                | CookKind::Font
+                | CookKind::Tags
+                | CookKind::Effect
+                | CookKind::DataTable
+                | CookKind::Data => true,
+            };
+            assert!(listed);
+        }
+        let mut sorted = CookKind::ALL.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), CookKind::ALL.len(), "no kind twice");
+        let entries: Vec<CookedEntry> = CookKind::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, &kind)| CookedEntry {
+                name: format!("entry{index}"),
+                kind,
+                source_size: index as u64 * 3,
+                data: vec![index as u8; index],
+                compress: index % 2 == 0,
+                meshlets: (index as u32, 2),
+                clusters: (3, index as u32),
+            })
+            .collect();
+        let decoded = decode_entries(&encode_entries(&entries)).unwrap();
+        assert_eq!(decoded.len(), entries.len());
+        for (a, b) in decoded.iter().zip(&entries) {
+            assert_eq!(
+                (
+                    &a.name,
+                    a.kind,
+                    a.source_size,
+                    &a.data,
+                    a.compress,
+                    a.meshlets,
+                    a.clusters
+                ),
+                (
+                    &b.name,
+                    b.kind,
+                    b.source_size,
+                    &b.data,
+                    b.compress,
+                    b.meshlets,
+                    b.clusters
+                )
+            );
+        }
+        assert!(decode_entries(&encode_entries(&entries)[..20]).is_none());
     }
 }

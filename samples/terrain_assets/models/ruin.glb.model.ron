@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/island/export/ruin.glb",
+        source_hash: "a3a915733c47c2b3",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

@@ -110,6 +110,8 @@ struct State {
     sink: Option<Sender<FrameRecord>>,
     stored: u64,
     sent: u64,
+    /// How many stored frames the trace recorder has been given (Phase 85a).
+    traced: u64,
 }
 
 /// How many frames a frame is held back before [`set_frame_sink`]'s receiver gets it: the
@@ -147,6 +149,7 @@ fn state() -> MutexGuard<'static, State> {
                 sink: None,
                 stored: 0,
                 sent: 0,
+                traced: 0,
             })
         })
         .lock()
@@ -181,14 +184,17 @@ pub fn begin_frame(index: u64) {
         return;
     }
     let mut state = state();
+    let mut traced = Vec::new();
     if let Some(unfinished) = state.current.take() {
-        finish(&mut state, unfinished);
+        traced = finish(&mut state, unfinished);
     }
     state.current = Some(InProgress {
         index,
         start: Instant::now(),
         scopes: Vec::new(),
     });
+    drop(state);
+    traced.into_iter().for_each(crate::trace::ingest);
 }
 
 /// Finishes the current frame and stores it.
@@ -197,12 +203,16 @@ pub fn end_frame() {
         return;
     }
     let mut state = state();
+    let mut traced = Vec::new();
     if let Some(frame) = state.current.take() {
-        finish(&mut state, frame);
+        traced = finish(&mut state, frame);
     }
+    drop(state);
+    traced.into_iter().for_each(crate::trace::ingest);
 }
 
-fn finish(state: &mut State, frame: InProgress) {
+/// Stores a finished frame, and returns the frames now old enough for the trace recorder.
+fn finish(state: &mut State, frame: InProgress) -> Vec<FrameRecord> {
     let record = FrameRecord {
         index: frame.index,
         start: frame.start.duration_since(epoch()),
@@ -215,6 +225,36 @@ fn finish(state: &mut State, frame: InProgress) {
     state.frames.push_back(record);
     state.stored += 1;
     send_to_sink(state, SINK_LAG);
+    trace_feed(state, SINK_LAG)
+}
+
+/// The stored frames older than `lag` frames the trace recorder has not had, when it records.
+fn trace_feed(state: &mut State, lag: u64) -> Vec<FrameRecord> {
+    let mut frames = Vec::new();
+    if !crate::trace::is_recording() {
+        state.traced = state.stored;
+        return frames;
+    }
+    while state.stored - state.traced > lag {
+        let behind = (state.stored - state.traced) as usize;
+        state.traced += 1;
+        if let Some(position) = state.frames.len().checked_sub(behind) {
+            frames.push(state.frames[position].clone());
+        }
+    }
+    frames
+}
+
+/// Starts the trace recorder's feed at the next frame stored.
+pub(crate) fn restart_trace_feed() {
+    let mut state = state();
+    state.traced = state.stored;
+}
+
+/// Gives the trace recorder the frames still held back, at the end of a run or before a save.
+pub(crate) fn flush_trace_feed() {
+    let frames = trace_feed(&mut state(), 0);
+    frames.into_iter().for_each(crate::trace::ingest);
 }
 
 /// Sends the receiver every stored frame older than `lag` frames that it has not had.
@@ -493,7 +533,7 @@ pub fn write_chrome_trace(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, chrome_trace_json(&frames()))
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

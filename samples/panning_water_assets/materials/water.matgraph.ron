@@ -1,0 +1,60 @@
+// Panning water (Phase 74): a material graph shared by samples/panning_water_rust and _cpp.
+//
+// One tiling normal map sampled twice, at two scales, panned in two directions by the game's
+// time (the fixed-step clock, so a replay pans it the same), the two normals added and
+// normalised; the colour runs from the deep colour head on to the shallow one at grazing angles
+// by a Fresnel term. The tiling, the speeds and both colours are parameters an instance
+// overrides (materials/lagoon.material.ron).
+(
+    version: 1,
+    kind: Material,
+    event_graphs: [
+        (
+            name: "Material",
+            nodes: [
+                (id: 1, key: "material.Surface", pos: (1400.0, 0.0)),
+                (id: 2, key: "material.TexCoord", pos: (0.0, 0.0)),
+                (id: 3, key: "material.ScalarParameter", pos: (0.0, 140.0), settings: {"default": 3.0, "name": "Tiling"}),
+                (id: 4, key: "material.Multiply", pos: (220.0, 40.0)),
+                (id: 5, key: "material.VectorParameter", pos: (220.0, 200.0), settings: {"default": [0.03, 0.012, 0.0, 0.0], "name": "SpeedA"}),
+                (id: 6, key: "material.Panner", pos: (460.0, 40.0)),
+                (id: 7, key: "material.TextureSample", pos: (700.0, 40.0), settings: {"default": "textures/water_normal.png", "srgb": false, "texture": "WaterNormal"}),
+                (id: 8, key: "material.NormalMap", pos: (940.0, 40.0), pins: {"Strength": 0.7}),
+                (id: 9, key: "material.Multiply", pos: (220.0, 360.0), pins: {"B": 0.43}),
+                (id: 10, key: "material.VectorParameter", pos: (220.0, 520.0), settings: {"default": [-0.018, 0.026, 0.0, 0.0], "name": "SpeedB"}),
+                (id: 11, key: "material.Panner", pos: (460.0, 360.0)),
+                (id: 12, key: "material.TextureSample", pos: (700.0, 360.0), settings: {"default": "textures/water_normal.png", "srgb": false, "texture": "WaterNormal"}),
+                (id: 13, key: "material.NormalMap", pos: (940.0, 360.0), pins: {"Strength": 0.5}),
+                (id: 14, key: "material.Add", pos: (1160.0, 200.0)),
+                (id: 15, key: "material.Normalize", pos: (1160.0, 320.0)),
+                (id: 16, key: "material.VectorParameter", pos: (700.0, -260.0), settings: {"default": [0.015, 0.06, 0.09, 1.0], "name": "Deep"}),
+                (id: 17, key: "material.VectorParameter", pos: (700.0, -120.0), settings: {"default": [0.05, 0.2, 0.22, 1.0], "name": "Shallow"}),
+                (id: 18, key: "material.Fresnel", pos: (700.0, -400.0), pins: {"BaseReflect": 0.0, "Exponent": 3.0}),
+                (id: 19, key: "material.Lerp", pos: (1160.0, -200.0)),
+                (id: 20, key: "material.Scalar", pos: (1160.0, 460.0), settings: {"value": 0.06}),
+            ],
+            links: [
+                (from: (2, "UV"), to: (4, "A")),
+                (from: (3, "Out"), to: (4, "B")),
+                (from: (4, "Out"), to: (6, "UV")),
+                (from: (5, "RGBA"), to: (6, "Speed")),
+                (from: (6, "UV"), to: (7, "UV")),
+                (from: (7, "RGBA"), to: (8, "Sample")),
+                (from: (4, "Out"), to: (9, "A")),
+                (from: (9, "Out"), to: (11, "UV")),
+                (from: (10, "RGBA"), to: (11, "Speed")),
+                (from: (11, "UV"), to: (12, "UV")),
+                (from: (12, "RGBA"), to: (13, "Sample")),
+                (from: (8, "Normal"), to: (14, "A")),
+                (from: (13, "Normal"), to: (14, "B")),
+                (from: (14, "Out"), to: (15, "X")),
+                (from: (15, "Out"), to: (1, "Normal")),
+                (from: (16, "RGB"), to: (19, "A")),
+                (from: (17, "RGB"), to: (19, "B")),
+                (from: (18, "Out"), to: (19, "Alpha")),
+                (from: (19, "Out"), to: (1, "BaseColor")),
+                (from: (20, "Out"), to: (1, "Roughness")),
+            ],
+        ),
+    ],
+)

@@ -32,6 +32,8 @@ pub struct App {
     pub(crate) window: WindowConfig,
     pub(crate) frame_limit: Option<u64>,
     pub(crate) fixed_delta: Option<Duration>,
+    /// Whether a windowed run keeps its window off the screen ([`App::hide_window`]).
+    pub(crate) hidden_window: bool,
     /// The windowed runner's pacing: the frame rate limit, and frame generation's real frames.
     /// `None` everywhere else, where nothing is limited or left waiting to be presented.
     pub(crate) pacer: Option<crate::frame_pacing::FramePacer>,
@@ -76,6 +78,7 @@ impl App {
             window: WindowConfig::default(),
             frame_limit: None,
             fixed_delta: None,
+            hidden_window: false,
             pacer: None,
         }
     }
@@ -138,6 +141,15 @@ impl App {
         self
     }
 
+    /// Keeps a windowed run's window off the screen: made, drawn to and presented to, and
+    /// never shown or given the keyboard. For tests that need a window's swapchain on a desk
+    /// someone is working at; `ACKEE_WINDOW=hidden` does the same for any windowed run.
+    #[doc(hidden)]
+    pub fn hide_window(&mut self) -> &mut Self {
+        self.hidden_window = true;
+        self
+    }
+
     /// Advances time by a fixed amount each frame instead of the wall clock.
     pub fn set_fixed_delta(&mut self, delta: Option<Duration>) -> &mut Self {
         self.fixed_delta = delta;
@@ -184,6 +196,7 @@ impl App {
         mut times: Option<&mut Vec<Duration>>,
     ) -> Result<ImageData, EngineError> {
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: an offscreen renderer never generates,
         // never lets a timer choose its render scale, and never waits for a display or a limit.
         renderer.set_frame_generation(self.window.frame_generation);
@@ -250,6 +263,7 @@ impl App {
     ) -> Result<(), EngineError> {
         let samples = samples.max(1);
         let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        crate::runner::apply_render_pipeline(&mut renderer, &self.window);
         // Stored and read back by name, and ignored: a capture never sees a generated frame,
         // and is drawn at the fixed scale whatever dynamic resolution says.
         renderer.set_frame_generation(self.window.frame_generation);
@@ -311,6 +325,149 @@ impl App {
         }
         if let Some(renderer) = self.world.resource_mut::<Renderer>() {
             renderer.set_capture_jitter(None);
+        }
+        self.run_shutdown();
+        Ok(())
+    }
+
+    /// The movie render (Phase 81c): [`run_capture`](App::run_capture)'s accumulation, with
+    /// what `ackee render --sequence` writes beside the PNGs.
+    ///
+    /// Each frame is `options.samples` sub-frames, each a real step of `1 / samples` of the
+    /// frame's (`1 / options.fps` seconds), jittered by a Halton pair; the finished frame is
+    /// their average in linear light. Where an EXR is asked for, the scene's own linear light
+    /// before the post chain is averaged too; the passes asked for (depth, normals, motion,
+    /// object ids) are read on the middle sub-frame, the shutter's centre. Asking for object
+    /// ids draws static meshes on the vertex path, which draws the same frame as the meshlet
+    /// path, because the meshlet path draws no ids.
+    ///
+    /// `on_frame` gets each frame with its [`FrameInfo`](crate::movie::FrameInfo) and its
+    /// object ids, if asked for, already hashed from the entities' paths into `ids`.
+    pub fn run_movie(
+        mut self,
+        width: u32,
+        height: u32,
+        frames: u64,
+        options: &crate::movie::MovieOptions,
+        ids: &mut crate::movie::ObjectIds,
+        mut on_frame: impl FnMut(crate::movie::MovieFrame<'_>) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let samples = options.samples.max(1);
+        let fps = match options.fps.is_finite() && options.fps > 0.0 {
+            true => options.fps,
+            false => 60.0,
+        };
+        let mut renderer = pollster::block_on(Renderer::headless(width, height))?;
+        crate::runner::apply_render_pipeline(&mut renderer, &self.window);
+        renderer.set_frame_generation(self.window.frame_generation);
+        crate::runner::apply_dynamic_resolution(&mut renderer, &self.window);
+        apply_presentation(&mut renderer, &self.window);
+        renderer.set_capture_passes(options.passes);
+        if options.passes.object_ids {
+            // The meshlet path draws no ids; the vertex path draws the same frame.
+            let _ = renderer.set_gpu_driven(false);
+        }
+        let frame_delta = Duration::from_secs_f64(1.0 / f64::from(fps));
+        self.fixed_delta = Some(frame_delta / samples);
+        ackee_render::insert_renderer(&mut self.world, renderer);
+        self.run_startup();
+
+        let texels = (width as usize) * (height as usize) * 4;
+        let mut accumulator = vec![0.0f32; texels];
+        let mut hdr_sum = vec![[0.0f32; 4]; (width as usize) * (height as usize)];
+        let mut finished = ImageData {
+            width,
+            height,
+            rgba8: vec![0; texels],
+        };
+        let middle = samples / 2;
+        for frame in 0..frames {
+            accumulator.fill(0.0);
+            hdr_sum.fill([0.0; 4]);
+            let mut taken = 0.0f32;
+            let mut passes = ackee_render::CapturePasses::default();
+            let mut info = crate::movie::FrameInfo::default();
+            for sample in 0..samples {
+                let jitter = match samples {
+                    1 => None,
+                    _ => Some(ackee_core::math::Vec2::new(
+                        (halton(sample + 1, 2) - 0.5) * 2.0 / width as f32,
+                        (halton(sample + 1, 3) - 0.5) * 2.0 / height as f32,
+                    )),
+                };
+                if let Some(renderer) = self.world.resource_mut::<Renderer>() {
+                    renderer.set_capture_jitter(jitter);
+                }
+                self.frame()?;
+                let renderer = self
+                    .world
+                    .resource::<Renderer>()
+                    .expect("renderer resource exists");
+                let image = renderer.read_pixels()?;
+                for (into, &byte) in accumulator.iter_mut().zip(image.rgba8.iter()) {
+                    *into += srgb_to_linear(byte);
+                }
+                if options.exr.is_some() {
+                    let (w, h, pixels) = renderer.read_hdr_pixels()?;
+                    if (w, h) == (width, height) {
+                        for (sum, pixel) in hdr_sum.iter_mut().zip(&pixels) {
+                            for c in 0..4 {
+                                sum[c] += pixel[c];
+                            }
+                        }
+                    }
+                }
+                if sample == middle || (sample + 1 == samples && sample < middle) {
+                    passes = renderer.read_capture_passes()?;
+                    info = crate::movie::FrameInfo::of(&self.world, frame, fps);
+                }
+                taken += 1.0;
+                if self.should_stop() {
+                    break;
+                }
+            }
+            let mut linear = vec![0.0f32; texels];
+            for ((byte, out), &total) in finished
+                .rgba8
+                .iter_mut()
+                .zip(linear.iter_mut())
+                .zip(accumulator.iter())
+            {
+                *out = total / taken.max(1.0);
+                *byte = linear_to_srgb(*out);
+            }
+            let hdr: Option<Vec<[f32; 4]>> = options.exr.map(|_| {
+                hdr_sum
+                    .iter()
+                    .map(|p| p.map(|c| c / taken.max(1.0)))
+                    .collect()
+            });
+            // The motion was the middle sub-frame's, a `1 / samples` step: a frame's is that
+            // many times as long.
+            if let Some(motion) = passes.motion.as_mut() {
+                for m in motion.iter_mut() {
+                    *m = [m[0] * samples as f32, m[1] * samples as f32];
+                }
+            }
+            let object_ids = passes
+                .object_ids
+                .as_ref()
+                .map(|pixels| ids.assign(&self.world, pixels));
+            on_frame(crate::movie::MovieFrame {
+                info,
+                display: &finished,
+                display_linear: &linear,
+                hdr: hdr.as_deref(),
+                passes,
+                ids: object_ids,
+            })?;
+            if self.should_stop() {
+                break;
+            }
+        }
+        if let Some(renderer) = self.world.resource_mut::<Renderer>() {
+            renderer.set_capture_jitter(None);
+            renderer.set_capture_passes(Default::default());
         }
         self.run_shutdown();
         Ok(())
@@ -388,6 +545,10 @@ impl App {
 
         if self.world.resource::<Renderer>().is_some() {
             ackee_core::profile_scope!("render");
+            // The game's time for material graphs (Phase 74), at the frame it is drawn.
+            crate::material_graphs::feed_material_time(&mut self.world);
+            // And each entity's own material parameters (Phase 74c), as they stand now.
+            crate::entity_materials::update_entity_materials(&mut self.world);
             let _memory = crate::memory_report::RENDER.enter();
             self.world
                 .resource_scope::<Renderer, _>(|world, renderer| renderer.render_world(world))?;

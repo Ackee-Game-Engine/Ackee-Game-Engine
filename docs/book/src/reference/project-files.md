@@ -25,6 +25,8 @@ vsync = true
 close_on_escape = true     # false for a game with a pause menu of its own, which then offers quitting
 frame_generation = false   # present a generated frame between every two rendered ones (the
                            # windowed player only); see the upscaling chapter
+low_latency = "off"        # or "on" or "boost": NVIDIA Reflex in the windowed player, where
+                           # the GPU has it; see the NVIDIA Reflex chapter
 dynamic_resolution = false # or true, or { budget_ms = 16.6, min = 0.5, max = 1.0 }: move the
                            # render scale between min and max (0.25 to 2) to hold budget_ms of
                            # GPU time a frame, in the windowed player outside a replay only;
@@ -98,9 +100,41 @@ to a slightly different pose, so turning this on for every project would fail th
 for every sample that ships. Turn it on when an hour of animation is costing more than the
 half-millimetre is worth, and expect `ackee parity` to disagree with the loose files afterwards.
 
+`incremental` (on by default) keeps what each asset cooked to in a derived-data cache under
+`target/ackee-cook-cache/ddc` and cooks only what changed; `shared_cache` names a directory shared
+with other machines (a network drive), read when the project's own cache misses. See
+[the incremental cook](../packaging.md#the-incremental-cook).
+
 The **asset directory** is the scene's directory. Paths in scenes and prefabs, and the paths
 gameplay code passes to `spawn_prefab`, `play_sound` or `ui_image`, are relative to it. The
 input map must be inside it for the game to be packaged.
+
+### `[assets]`
+
+The asset database's rules (Phase 73e), checked by the cook, `ackee assets validate` and the
+editor's Problems panel. Every key is optional; the defaults are shown.
+
+```toml
+[assets]
+validation_errors = false   # true fails the cook on a broken rule instead of warning
+texture_max_size = 8192     # the largest side of any texture, in texels; 0 for no limit
+lod_triangles = 100000      # more triangles and no levels of detail is reported; 0 never
+require_licence = true      # an asset from outside the project must say its licence
+
+[assets.texture_groups]     # texture limits by folder; the longest folder that holds one decides
+"ui" = 2048
+
+[assets.naming]
+lowercase = false
+no_spaces = false
+
+[assets.naming.patterns]    # file-name patterns by asset type, `*` for anything
+texture = "t_*"
+```
+
+The types are the content browser's in lower case with underscores: `texture`, `material`,
+`model`, `scene`, `prefab`, `sound`, `physics_material`, `animation_graph` and so on. See
+[asset checks](../packaging.md#asset-checks).
 
 ### `[package]` and `[platform]`
 
@@ -113,10 +147,14 @@ files = ["music/**"]
 
 [platform]
 steam_app_id = 480           # Steam, where the shim and Steam are there (480: Valve's test app)
+
+[steam]                      # `ackee package --steam`: SteamPipe's build scripts (Phase 69d)
+depot_id = 481               # default: the app id plus one
+branch = "beta"              # the beta branch a build is set live on; never "default"
 ```
 
 With a `steam_app_id`, `ackee package` also carries the Steam shim and Valve's library when
-this installation has them. See [Packaging](../packaging.md) and
+this installation has them. See [Packaging](../packaging.md#shipping-to-steam) and
 [Platform services](../platform-services.md#shipping-on-steam).
 
 ### `[tools]`
@@ -142,6 +180,21 @@ server never takes hold of a window unless the project says it may. `ackee mcp -
 `ackee edit --mcp --allow`) replaces it for one run. See
 [AI assistants](../assistants.md).
 
+### `[source_control]`
+
+Which source control the editor shows status from and takes locks through (Phase 84b).
+
+```toml
+[source_control]
+provider = "auto"          # "git", "perforce" or "none"; auto finds .git or a P4CONFIG file
+checkout_on_edit = false   # lock (Git LFS) or `p4 edit` a file before the editor writes it
+git = "git"                # the programs, when not the ones on the path
+p4 = "p4"
+```
+
+Checking out on edit is off by default, since a lock reaches the team's server. See
+[Pipeline scripting and source control](../pipeline.md).
+
 ### `[crash]`
 
 Where the game's crash reports go: a Sentry DSN, from sentry.io, a self-hosted Sentry or
@@ -151,6 +204,9 @@ they stay on the player's disk. See [Logs and crash reports](../crash-reports.md
 ```toml
 [crash]
 dsn = "https://<public key>@o123456.ingest.sentry.io/7654321"
+symbols_url = "https://sentry.io"   # where `ackee package --upload-symbols` sends PDBs
+symbols_org = "my-studio"           # (Phase 69d; the token is SENTRY_AUTH_TOKEN, never a file)
+symbols_project = "my-game"
 ```
 
 ### `[telemetry]`
@@ -184,7 +240,17 @@ in order, for characters the font it asked for lacks, before Hack. See
 ```toml
 [ui]
 fonts = ["fonts/NotoSansJP-Regular.otf", "fonts/NotoSansSC-Regular.otf"]
+
+[ui.locale_fonts]
+ja = ["fonts/NotoSansJP-Regular.otf"]
+"zh-Hans" = ["fonts/NotoSansSC-Regular.otf"]
+"zh-Hant" = ["fonts/NotoSansTC-Regular.otf"]
+ko = ["fonts/NotoSansKR-Regular.otf"]
 ```
+
+`locale_fonts` (Phase 70b) names fonts by locale or language, tried before `fonts` while the
+game runs in that locale, so Han characters are drawn the Japanese, Chinese or Korean way.
+`zh-Hant` serves Taiwan, Hong Kong and Macau, `zh-Hans` the other Chinese locales.
 
 ### `[debug]`
 
@@ -237,6 +303,7 @@ width = 1280
 height = 720
 vsync = true
 frame_generation = true               # copied from ackee.toml, only while on
+low_latency = "on"                    # copied from ackee.toml, only where it is not off
 backend = "dx12"                      # copied from ackee.toml, only where it is not auto
 mode = "borderless_fullscreen"        # copied from ackee.toml, only where it is not windowed
 monitor = 1                           # copied from ackee.toml, only where it names one
@@ -307,7 +374,7 @@ project's own import presets, and replace the engine's of the same name.
 ## Rust projects
 
 `Cargo.toml` builds a `cdylib` that depends on the `ackee` SDK crate, with `edition = "2024"`
-or newer (and `rust-version = "1.96"`, the engine's minimum):
+or newer (and `rust-version = "1.97.1"`, the engine's minimum):
 
 ```toml
 [lib]

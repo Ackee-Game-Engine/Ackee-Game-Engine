@@ -258,8 +258,15 @@ pub(super) fn promote(world: &mut World, mut session: ClientSession) {
         }
     }
     world.remove_resource::<ackee_net::LocalClient>();
+    // A client that needed a credential to join takes tokens as the host it succeeds did
+    // (Phase 69c); the others' adopted seats are taken back with their rejoin tokens either way.
+    let admission = match session.credential {
+        ackee_net::Credential::None => ackee_net::Admission::Open,
+        _ => super::security::network_admission(world, "the successor's"),
+    };
     drop(session);
-    if let Err(error) = start_server(world, transport, NetRole::ListenServer) {
+    if let Err(error) = super::start_server_with(world, transport, NetRole::ListenServer, admission)
+    {
         ackee_core::log::error!(%error, "cannot take over as the host");
         return;
     }

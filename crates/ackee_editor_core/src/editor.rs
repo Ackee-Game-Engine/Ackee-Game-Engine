@@ -709,6 +709,8 @@ pub struct Editor {
     /// The stack files open for editing (generator graphs, scatters, rules, splines), by
     /// full path.
     pub(crate) terrain_files: HashMap<PathBuf, crate::terrain_files::OpenTerrainFile>,
+    /// What each procedural volume's last generation made (Phase 79c).
+    pub(crate) procedural: crate::procedural::ProceduralCache,
     /// The brush's decal, while it is shown, and the ring image it paints.
     pub(crate) terrain_brush_decal: Option<Entity>,
     pub(crate) terrain_brush_image: Option<u32>,
@@ -720,6 +722,13 @@ pub struct Editor {
     pub(crate) geometry: crate::geometry::GeometryCache,
     /// The sources imported models came from, watched for changes (see `crate::import`).
     pub(crate) sources: crate::import::SourceWatch,
+    /// The asset database (Phase 73): the registry of the asset directory, refreshed by the
+    /// file watcher, and what the content browser asks of it (see `crate::asset_db`).
+    pub(crate) asset_db: Option<crate::asset_db::AssetDatabase>,
+    /// What the level-design tools have built (Phase 78, see `crate::level_design`).
+    pub(crate) level_design: crate::level_design::LevelDesignState,
+    /// Git or Perforce, and the content browser's status (Phase 84b, `crate::source_control`).
+    pub(crate) source_control: crate::source_control::Workspace,
 }
 
 impl std::fmt::Debug for Editor {
@@ -831,12 +840,16 @@ impl Editor {
             terrain_layer: None,
             terrain_contexts: HashMap::new(),
             terrain_files: HashMap::new(),
+            procedural: Default::default(),
             terrain_brush_decal: None,
             terrain_brush_image: None,
             preview: None,
             view_state: Default::default(),
             geometry: Default::default(),
             sources: Default::default(),
+            asset_db: None,
+            level_design: Default::default(),
+            source_control: Default::default(),
         };
         match scene_path {
             Some(path) => editor.open_scene(&path)?,
@@ -1549,9 +1562,16 @@ impl Editor {
             .ok_or("this scene has no file yet; use Save As")?;
         self.finish_terrain_stroke();
         self.save_terrains()?;
+        let existed = path.exists();
+        self.check_out_for_write(&path)?;
         self.save_levels(&path)?;
+        self.after_write(&path, existed);
         self.saved_state = self.history.state_id();
         ackee_engine::core::log::info!(path = %path.display(), "saved scene");
+        // The asset database's rules run on save (Phase 73e), not only at the next poll.
+        if self.asset_db.is_some() {
+            let _ = self.refresh_asset_db();
+        }
         Ok(path)
     }
 
@@ -1678,6 +1698,14 @@ impl Editor {
     /// Applies an edit to the document and the world. Batches apply edit by edit, and a
     /// failure undoes what the batch already applied.
     pub(crate) fn apply_edit(&mut self, edit: &Edit) -> Result<(), String> {
+        if matches!(
+            edit,
+            Edit::File { .. } | Edit::Rename { .. } | Edit::Import { .. }
+        ) && let Some(db) = &mut self.asset_db
+        {
+            // Files changed: the asset database looks again before its next answer.
+            db.dirty = true;
+        }
         if let Edit::Batch(edits) = edit {
             for (done, part) in edits.iter().enumerate() {
                 if let Err(error) = self.apply_edit(part) {
@@ -1712,8 +1740,17 @@ impl Editor {
         if let Edit::Import { record, present } = edit {
             return self.apply_import(record, *present);
         }
+        if let Edit::Rename { from, to } = edit {
+            self.check_out_for_write(&self.asset_root.join(from))?;
+            let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
+            return ackee_engine::assetdb::ops::move_file(&self.asset_root, &name(from), &name(to));
+        }
         if let Edit::File { path, after, .. } = edit {
             let full = self.asset_root.join(path);
+            let existed = full.exists();
+            if existed {
+                self.check_out_for_write(&full)?;
+            }
             match after {
                 Some(text) => {
                     if let Some(parent) = full.parent() {
@@ -1722,6 +1759,7 @@ impl Editor {
                     }
                     std::fs::write(&full, text)
                         .map_err(|e| format!("cannot write `{}`: {e}", full.display()))?;
+                    self.after_write(&full, existed);
                 }
                 None => {
                     if full.exists() {
@@ -1743,6 +1781,7 @@ impl Editor {
             }
             return Ok(());
         }
+        self.ensure_level_files(edit);
         edit.apply(&mut self.document)?;
         self.apply_to_world(edit);
         self.reindex();
@@ -1793,6 +1832,7 @@ impl Editor {
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
             Edit::File { .. }
             | Edit::Import { .. }
+            | Edit::Rename { .. }
             | Edit::Graph { .. }
             | Edit::Recipe { .. }
             | Edit::TerrainPatch { .. }
@@ -1861,12 +1901,49 @@ impl Editor {
             return;
         }
 
+        // Only the tiles changed (Phase 58a's painter): the live map takes the new cells and
+        // is drawn again through its chunk cache, so a dab redraws the chunks it touched
+        // rather than the entity being spawned again from scratch.
+        if self.retile_in_place(entity, &old, &new) {
+            if let Some(scene_entity) = self.world.get_mut::<SceneEntity>(entity) {
+                scene_entity.source.tilemap.clone_from(&new.tilemap);
+            }
+            let (list, index) = self.node_slot(&tree).expect("a node for every entity");
+            list[index].resolved = new.without_children();
+            return;
+        }
+
         let (parent, index) = self.parent_slot(path);
         despawn_entity(&mut self.world, entity);
         let node = self.spawn_resolved(&new, &authored, parent);
         remap_selection(&old_node, &node, &mut self.selection);
         let (list, _) = self.node_slot(&tree).expect("a node for every entity");
         list[index] = node;
+    }
+
+    /// When `old` and `new` differ only in their tilemap's cells, layers or cell size (not its
+    /// tile set), gives the live [`Tilemap2d`](ackee_engine::two_d::Tilemap2d) the new map and
+    /// draws it again through its chunk cache; false when the entity must be spawned again.
+    fn retile_in_place(&mut self, entity: Entity, old: &EntityDesc, new: &EntityDesc) -> bool {
+        let (Some(before), Some(after)) = (&old.tilemap, &new.tilemap) else {
+            return false;
+        };
+        let mut tiles_only = old.clone();
+        tiles_only.tilemap.clone_from(&new.tilemap);
+        if tiles_only != *new || before.tileset != after.tileset {
+            return false;
+        }
+        let Some(state) = self.world.get_mut::<ackee_engine::two_d::Tilemap2d>(entity) else {
+            return false;
+        };
+        state.map = after.clone();
+        state.dirty = true;
+        // Edit mode shows the tiles' first frames, as the spawn draws them.
+        if let Some(redraw) = ackee_engine::two_d::redraw_tilemap(&mut self.world, entity, 0.0) {
+            self.world
+                .insert_resource(crate::tile_painter::TileRedraw { entity, redraw });
+        }
+        true
     }
 
     /// Writes changed script properties into live objects. Returns false if any could not
@@ -1920,6 +1997,12 @@ impl Editor {
         merge_key: Option<String>,
     ) -> Result<(), String> {
         self.require_editing()?;
+        let edit = edit.keeping_headers();
+        if edit.is_noop() {
+            return Ok(());
+        }
+        // Blockouts, splines and paint build their meshes into the edit (Phase 78).
+        let edit = self.derive_level_design(edit)?;
         if edit.is_noop() {
             return Ok(());
         }
@@ -1930,6 +2013,7 @@ impl Editor {
 
     /// Applies `edit` as one step of a larger change. On failure, undoes the steps so far.
     pub(crate) fn apply_step(&mut self, steps: &mut Vec<Edit>, edit: Edit) -> Result<(), String> {
+        let edit = self.derive_level_design(edit.keeping_headers())?;
         if edit.is_noop() {
             return Ok(());
         }
@@ -1959,6 +2043,7 @@ impl Editor {
     pub fn end_interaction(&mut self) {
         self.finish_terrain_stroke();
         self.history.seal();
+        self.sweep_level_files();
     }
 
     pub fn undo(&mut self) -> Result<(), String> {

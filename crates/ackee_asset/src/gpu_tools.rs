@@ -72,46 +72,159 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     )
 }
 
-/// One mip level on the GPU: the next smaller level of `image`.
+/// The most source bytes one band of a mip level takes to the GPU: a 16K level (a gigabyte)
+/// goes up a sixteenth at a time, rather than needing a buffer the size of the image.
+const MIP_BAND_BYTES: u64 = 64 << 20;
+
+/// One mip level on the GPU: the next smaller level of `image`, in bands of destination rows,
+/// each band uploading only the source rows it reads.
 fn downsample_on(
     jobs: &mut GpuJobs,
     image: &ImageData,
     space: ColorSpace,
 ) -> Result<ImageData, String> {
+    downsample_in_bands(jobs, image, space, MIP_BAND_BYTES)
+}
+
+fn downsample_in_bands(
+    jobs: &mut GpuJobs,
+    image: &ImageData,
+    space: ColorSpace,
+    band_bytes: u64,
+) -> Result<ImageData, String> {
     let (width, height) = ((image.width / 2).max(1), (image.height / 2).max(1));
-    let params: [u32; 8] = [
-        image.width,
-        image.height,
-        width,
-        height,
-        u32::from(space == ColorSpace::Srgb),
-        0,
-        0,
-        0,
-    ];
     let decode: Vec<u32> = crate::texture::srgb_decode_table()
         .iter()
         .map(|&v| u32::from(v))
         .collect();
-    let count = width * height;
-    let mut out = jobs.run_kernel(
-        "mips",
-        &mip_kernel(),
-        count,
-        &[
-            Binding::Uniform(bytemuck::cast_slice(&params)),
-            Binding::Read(&image.rgba8),
-            Binding::Read(bytemuck::cast_slice(&decode)),
-            Binding::Output(u64::from(count) * 4),
-        ],
-    )?;
-    let mut rgba8 = out.remove(0);
-    rgba8.truncate((count * 4) as usize);
+    let row_bytes = u64::from(image.width) * 4;
+    // Destination rows a band: each reads two source rows.
+    let band = ((band_bytes / (2 * row_bytes)).max(1) as u32).min(height);
+    let mut rgba8 = Vec::with_capacity((width * height * 4) as usize);
+    let mut first = 0u32;
+    while first < height {
+        let rows = band.min(height - first);
+        // The source rows the band reads: from `2 · first` to the last one its last row's
+        // pair reaches, clamped to the image as the CPU's filter clamps. The kernel clamps to
+        // the band's last row, which is the image's last wherever a clamp happens.
+        let src_first = 2 * first;
+        let src_end = (2 * (first + rows)).min(image.height).max(src_first + 1);
+        let params: [u32; 8] = [
+            image.width,
+            src_end - src_first,
+            width,
+            rows,
+            u32::from(space == ColorSpace::Srgb),
+            0,
+            0,
+            0,
+        ];
+        let count = width * rows;
+        let source = &image.rgba8[(u64::from(src_first) * row_bytes) as usize
+            ..(u64::from(src_end) * row_bytes) as usize];
+        let mut out = jobs.run_kernel(
+            "mips",
+            &mip_kernel(),
+            count,
+            &[
+                Binding::Uniform(bytemuck::cast_slice(&params)),
+                Binding::Read(source),
+                Binding::Read(bytemuck::cast_slice(&decode)),
+                Binding::Output(u64::from(count) * 4),
+            ],
+        )?;
+        let mut band_texels = out.remove(0);
+        band_texels.truncate((count * 4) as usize);
+        rgba8.extend_from_slice(&band_texels);
+        first += rows;
+    }
     Ok(ImageData {
         width,
         height,
         rgba8,
     })
+}
+
+/// One mip level on the GPU in bands of at most `band_bytes` of source: for the tests, which
+/// show a level streamed in many bands is the same bytes.
+#[doc(hidden)]
+pub fn downsample_with_jobs(
+    jobs: &mut GpuJobs,
+    image: &ImageData,
+    space: ColorSpace,
+    band_bytes: u64,
+) -> Result<ImageData, String> {
+    downsample_in_bands(jobs, image, space, band_bytes)
+}
+
+/// How many box-filter levels down an image goes before neither side is over `max_side`.
+fn preview_levels(mut width: u32, mut height: u32, max_side: u32) -> u32 {
+    let mut levels = 0;
+    while (width > max_side.max(1) || height > max_side.max(1)) && (width > 1 || height > 1) {
+        (width, height) = ((width / 2).max(1), (height / 2).max(1));
+        levels += 1;
+    }
+    levels
+}
+
+/// `image` reduced by the mips' box filter until neither side is over `max_side`: the import
+/// dialog's preview of a texture (Phase 57b), on the CPU.
+pub fn preview(image: &ImageData, space: ColorSpace, max_side: u32) -> ImageData {
+    let mut level = image.clone();
+    for _ in 0..preview_levels(image.width, image.height, max_side) {
+        level = level.downsample(space);
+    }
+    level
+}
+
+/// The same on a GPU the caller holds: each level a mip level on the GPU, streamed in bands.
+pub fn preview_with_jobs(
+    jobs: &mut GpuJobs,
+    image: &ImageData,
+    space: ColorSpace,
+    max_side: u32,
+) -> Result<ImageData, String> {
+    let levels = preview_levels(image.width, image.height, max_side);
+    if levels == 0 {
+        return Ok(image.clone());
+    }
+    let mut level = downsample_on(jobs, image, space)?;
+    for _ in 1..levels {
+        level = downsample_on(jobs, &level, space)?;
+    }
+    Ok(level)
+}
+
+/// [`preview`] on the device asked for: the import dialog's texture previews take the mips'
+/// path (Phase 57b), byte-identical to the CPU's, so `auto` takes the GPU.
+pub fn preview_on(
+    image: &ImageData,
+    space: ColorSpace,
+    max_side: u32,
+    device: ToolDevice,
+    verify: bool,
+) -> Result<(ImageData, Ran), String> {
+    let compare = |a: &ImageData, b: &ImageData| {
+        if (a.width, a.height) != (b.width, b.height) {
+            return Err(format!(
+                "{} × {} against {} × {}",
+                a.width, a.height, b.width, b.height
+            ));
+        }
+        identical(&a.rgba8, &b.rgba8)
+    };
+    let task = Task {
+        name: "texture preview",
+        equivalence: Equivalence::Identical,
+        compare: &compare,
+    };
+    ackee_gpu_jobs::run(
+        device,
+        verify,
+        &task,
+        |jobs| preview_with_jobs(jobs, image, space, max_side),
+        || preview(image, space, max_side),
+    )
 }
 
 /// [`ImageData::mip_chain_with`] on the device asked for (Phase 57b). The box filter's GPU path

@@ -398,8 +398,9 @@ material says is whether the wind moves it at all.
 
 A swaying material stays on the classic vertex path: skinned and morphing meshes do not sway
 (a cloak is already being moved by cloth and a skeleton), and a swaying mesh is not drawn by
-the [GPU-driven path](gpu-driven.md) or as [virtual geometry](virtual-geometry.md). A banner is
-a handful of triangles, so that costs nothing worth measuring. Both tiers sway alike.
+the [GPU-driven path](gpu-driven.md). [Virtual geometry](virtual-geometry.md) sways it exactly
+as the vertex path does. A banner is a handful of triangles, so that costs nothing worth
+measuring. Both tiers sway alike.
 
 ### First-person view models
 
@@ -759,6 +760,128 @@ of the direction it blows (horizontal and unit length), the speed in metres a se
 hard it is gusting, from 0 to 1. It is an ordinary named parameter, so a material or a graph
 reads it the way it reads any other — and a scene that never sets a wind never spends a slot
 on it.
+
+## Material graphs
+
+A material can be a graph instead of a template: a `*.matgraph.ron` built on the same canvas as
+gameplay graphs (Phase 74, [ADR 0117](../../adr/0117-material-graphs.md)). You wire texture
+samples, parameters, maths, noise, panners, Fresnel, functions and layers into one output node.
+The engine lights the result exactly as it lights a template. A graph says what the surface *is*
+at a point; how light falls on it stays the renderer's.
+
+### Making one
+
+**New Graph › Material Graph** in the content browser writes a graph with its `Surface` node.
+`graph.create` with `kind: "material"` does the same over MCP. The output node names the domain:
+
+| Output node | What the graph is |
+|---|---|
+| `Surface` | A mesh's material. Its pins are the surface interface: base colour, metallic, roughness, normal (tangent space), occlusion, emissive, opacity and opacity mask, subsurface colour, clear coat and its roughness, anisotropy, and a world-position offset of at most 1 m. Its settings are `blend` (`Opaque`, `Masked`, `Translucent`), `shading` (`Lit`, `Unlit`), `two_sided` and `alpha_cutoff`. |
+| `PostProcess` | A post effect (63c). A `*.post.ron` names the graph as its `shader`. Scene Color is the picture at the effect's stage. |
+| `Decal`, `LightFunction`, `FogDensity`, `Ui` | These compile and preview. The passes that run them are follow-up work. |
+| `FunctionOutput` | A material function: placed in other graphs as a `Material Function` node. A *layer* is a function whose outputs are named `BaseColor`, `Normal`, `Roughness`, `Metallic`, `Occlusion` and `Emissive`. |
+
+A material file uses a graph by naming it as its `parent`. Its `parameters` override the graph's
+by name:
+
+```ron
+(
+    parent: Some("materials/dissolve.matgraph.ron"),
+    parameters: {
+        "Glow": Vector((9.0, 2.6, 0.45, 1.0)),
+        "NoiseScale": Scalar(6.0),
+        "Moss": Texture("textures/moss.png"),
+        "Checker": Switch(false),
+    },
+)
+```
+
+A parent can be another material file, through any number of files. The nearest file that sets
+a parameter wins. A scene can also name a graph inline: `material: Some((parent:
+Some("x.matgraph.ron")))`. The flags `double_sided`, `cast_shadows`, `weather`, `porosity`,
+`sway`, `view_model` and `toon` still apply. The template's maps and factors do not.
+
+### One entity's parameters
+
+Gameplay can also set a graph material's parameter on one entity, over its material file's value
+(ABI 1.51): the entity draws with a copy of each graph material it wears, the shared material is
+untouched, and the values replicate with the entity.
+
+```rust
+ctx.set_material_parameter_on(crate_entity, "Glow", [9.0, 2.6, 0.45, 1.0]);
+let glow = ctx.material_parameter_on(crate_entity, "Glow"); // Option<[f32; 4]>
+ctx.clear_material_parameters_on(crate_entity); // back to the shared material
+```
+
+```cpp
+const float glow[4] = {9.0f, 2.6f, 0.45f, 1.0f};
+set_material_parameter(crate_entity, "Glow", glow);
+auto value = material_parameter(crate_entity, "Glow"); // std::optional<std::array<float, 4>>
+clear_material_parameters(crate_entity);
+```
+
+A read gives the entity's own value, else the material file's, else the graph's default. Graphs
+have **Set Entity Material Parameter**, **Entity Material Parameter** and **Clear Entity Material
+Parameters** under Rendering|Materials. A name no material has is kept and ignored, so gameplay
+answers the same in a headless run.
+
+### Nodes
+
+- **Inputs:** texture coordinate (set 0 or 1), world position, vertex normal, view direction,
+  camera position, vertex colour, mesh paint's weights, time (the fixed-step clock, so a replay
+  pans the same), screen position, pixel depth, scene colour, depth fade, wetness, and the
+  dynamic GI's irradiance.
+- **Parameters:** scalar, vector, Phase 19's global parameters (set from gameplay by name),
+  and static switches.
+- **Textures:** sample, triplanar, world-aligned, normal map, parallax UV and detail normal.
+- **Maths:** add, subtract, multiply, divide, min, max, power, lerp, clamp, saturate, one
+  minus, abs, floor, frac, sqrt, sin, cos, step, smooth step, if, dot, cross, normalize, length,
+  distance, combine, split and constants.
+- **Effects and functions:** noise (value noise, hashed on integers so the CPU and every GPU
+  agree), panner, Fresnel, material function, layer blend, custom WGSL, and preview value.
+
+A wire takes any width to any. A scalar is widened, and a vector keeps the leading components it
+needs. A static switch picks its branch when the material is cooked, so the branch not taken
+costs nothing.
+
+A **custom WGSL** node is a function body over the inputs you declare (`uv:vec2, t:f32`). naga
+compiles it alone, and it is refused unless it is exactly that one function. It sees its inputs
+and nothing else.
+
+### Both tiers
+
+Every material has the template's ten texture slots on the Full tier and seven on Downlevel. The
+Downlevel tier's sixteen sampled textures a fragment stage are shared with the frame's lights,
+shadows and sky. A texture parameter named after a slot (`base_color`, `normal`, ...) takes
+that slot, and the others fill the free ones. The Downlevel tier refuses a graph that samples
+more than seven textures. It also refuses Scene Color, Depth Fade and Dynamic Irradiance, and says
+why (only the Full tier binds the frame copy, has a depth slot left, and runs the GI's compute
+passes). On Downlevel, parallax and the detail normal pass through, as a template's do.
+
+### Pipelines and cost
+
+A graph's pipelines are built when the scene that uses it loads. These are its forward, depth
+reuse, pre-pass, shadow (masked) and G-buffer pipelines, built on the worker pool. Every
+registration logs the running count and time. More than 256 graphs logs a warning. Instances of
+a graph share its pipelines. Drawing frames builds none.
+
+The graph panel shows each tier's compile result and a naga instruction estimate. Its preview
+draws the material on a sphere, cube or plane, or the selected node's value, using the CPU
+evaluator. `material.compile` and `material.preview` give the same over MCP.
+
+A graph material's draws take the vertex path. The GPU-driven meshlet path keeps its template's
+shading; [virtual geometry](virtual-geometry.md) draws a graph material through its graph.
+
+### Templates are graphs too
+
+`ackee_material::template` writes each template's recipe as a graph:
+
+- map × factor × global parameter;
+- the normal map unpacked and scaled;
+- parallax and the detail normal.
+
+`ACKEE_MATERIALS_AS_GRAPHS=1` draws every template through its graph, and the picture is byte for byte the same. Faces and layered (glTF-extension) materials
+stay templates.
 
 ## Lights and shadows
 
@@ -2262,6 +2385,85 @@ ackee run my_game --replay walk.ron --capture frames/ --capture-samples 4
 PNG sequences only for now. The readback gives the display-referred frame the post chain
 produced, so an EXR of it would be a PNG with more bytes in it; real EXR wants the HDR target
 read back before tonemapping, which is a change to the renderer rather than to this loop.
+
+## The deferred pipeline
+
+The renderer is clustered forward: every opaque surface is lit where it is drawn, in one long
+material shader ([ADR 0017](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0017-clustered-forward-shading.md)).
+On the Full tier a project, a camera or a player can choose a second, **deferred** opaque path
+instead ([ADR 0069](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0069-a-deferred-pipeline-beside-the-forward-one.md)):
+the surfaces are written to a G-buffer over the pre-pass's depth, the decals and the weather are
+applied over it, and one compute pass lights every pixel through the same cluster lists and the
+same lighting functions. Everything around the opaque scene is shared: the pre-pass, the
+shadows, GI, reflections, the sky, what blends, the post chain and the UI.
+
+### Choosing it
+
+The first of these that says wins:
+
+1. the `render_pipeline` graphics setting: `ctx.set_graphics("render_pipeline", 1.0)` for
+   deferred, `0.0` for forward, `f32::NAN` to hand the choice back;
+2. the active camera's `pipeline` (`camera: Some((pipeline: Some(Deferred)))` in a scene, or
+   `Camera::pipeline` in code);
+3. the project's `[render]` section, copied into `game.toml` by `ackee package`:
+
+   ```toml
+   [render]
+   pipeline = "deferred"   # "forward" is the default
+   ```
+
+   `ACKEE_RENDER_PIPELINE=deferred` goes over it for one run, and `ackee parity --pipeline
+   deferred` runs the parity table that way;
+4. forward.
+
+`render_pipeline_active` (read only) is what the last frame drew with, and
+`render_pipeline_available_deferred` is whether this machine can draw deferred at all (the Full
+tier). The editor's scene view has a Forward / Deferred / Project toggle beside its view menu,
+and MCP's `render.pipeline` reads and sets it; `render.stats` names the pipeline and what the
+deferred one drew.
+
+A frame that asks for deferred and cannot take it draws forward, for itself alone, and says why
+in `render.stats` and the Problems panel: the Downlevel tier (which draws forward only), a debug
+view (the debug views draw forward in either pipeline), an orthographic camera, hair or virtual
+geometry in the frame, a morphing draw on the vertex path, or Ray Reconstruction.
+
+### What it draws, and what it draws forward
+
+The G-buffer is 24 bytes a pixel: base colour and the material's occlusion; the shading normal
+(every normal map, detail normal, skin pore and wrinkle) with its roughness; the geometry normal;
+metallic and the dielectric specular; the shading model (Standard, Toon, Skin, Eye, Unlit), the
+material's slot, the snow; three parameters per model (a clearcoat, toon's facet lean and rim
+curvature, skin's specular occlusion, the eye's scatter weight, the translucency); and the
+emissive light. The screen-space and ray-traced reflections run after the decals and the weather
+are applied to it and read its normals, so a puddle's ripples and a decal's dents show in them
+(`ACKEE_DEFERRED_PREPASS_NORMALS=1` gives them the pre-pass's normals instead, for comparing).
+Toon shading survives the trip because the two terms that need screen
+derivatives are worked out in the G-buffer pass, where the derivatives are.
+
+A material the G-buffer cannot carry is drawn by the forward shader after the lighting, over
+the same depth, and is listed in the Problems panel and `render.stats` with the reason:
+anisotropy, transmission and volume, iridescence, a sheen map, and the eye's tearline and
+occlusion shells. Everything that blends draws as it always has. The opaque paths that have no
+G-buffer entry point yet (the terrain, foliage, vertex-animation crowds and impostors) are drawn
+forward inside deferred the same way, so a deferred frame never loses a surface. Everything is
+drawn over the pre-pass's depth, as `depth_reuse` draws a forward frame, so a single-sided surface
+seen from behind is drawn rather than seen through: give such a mesh both faces, or keep forward.
+
+### The G-buffer's debug views
+
+In a frame drawn deferred, the view menu's *G-buffer (deferred)* entries, `Renderer::
+set_gbuffer_view` and MCP's `render.debug_view` show a channel in place of the lit frame: base
+colour, shading normal, geometry normal, roughness, metallic, specular, shading model, material
+slot, emissive and occlusion.
+
+### When to use it
+
+Forward is the default. Deferred is for many lights over dense geometry, where forward runs its
+lighting loop inside a long material shader for every fragment its depth test lets through: on
+the engine's night-city stand-in with 2,000 lights at 1080p its G-buffer, decal and lighting
+passes take a quarter of forward's forward pass, and the villa at 4K is 13% faster. A forward
+frame that reuses the pre-pass's depth (`depth_reuse`) shades each pixel once too, and there the
+two cost the same. The measurements are in `docs/perf.md` (*The deferred pipeline*).
 
 ## GPU tiers
 

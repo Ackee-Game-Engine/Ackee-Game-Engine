@@ -117,6 +117,9 @@ fn every_panel_draws() {
         Tab::History,
         Tab::Debugger,
         Tab::Problems,
+        Tab::Pipeline,
+        Tab::SourceControl,
+        Tab::World,
     ] {
         let Some(image) = render(
             |app| {

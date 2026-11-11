@@ -350,7 +350,8 @@ tonemapped image, which is sharper than the stretch and still spatial.
   a re-implementation of NVIDIA's code rather than a call into it.
 - **Streamline for DLSS.** NVIDIA's recommended route, and it wants to interpose on presentation,
   which wgpu owns, and brings Reflex and another set of libraries with it. NGX directly does
-  everything this phase needs. (Frame generation is the same question, and
+  everything this phase needs (and Reflex itself needs no Streamline either:
+  [ADR 0126](0126-nvidia-reflex.md)). (Frame generation is the same question, and
   [ADR 0048](0048-frame-generation-and-presentation.md) answers it the same way.)
 - **Recording NGX's commands into the caller's encoder.** wgpu 30 forbids it.
 - **DLSS for every renderer that finds the shim.** Simpler, and it made tests draw differently

@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/villa/export/villa_paving.glb",
+        source_hash: "428b342e1f13c220",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

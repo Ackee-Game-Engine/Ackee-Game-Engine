@@ -44,6 +44,7 @@ pub(crate) fn compose(
                 run.game
             },
             version: run.game_version,
+            build: run.build,
         },
         engine: EngineInfo {
             version: crate::ENGINE_VERSION.to_owned(),
@@ -63,6 +64,7 @@ pub(crate) fn compose(
         panic,
         detail: detail.map(|detail| scrub_home(&detail)),
         log_tail: log_tail.iter().map(|line| scrub_home(line)).collect(),
+        gpu_breadcrumbs: run.gpu_breadcrumbs,
     }
 }
 

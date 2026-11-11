@@ -105,7 +105,8 @@ impl Behaviour for Ship {
 }
 
 /// A falling rock. Its speed and drift come from where it spawned, so all randomness
-/// stays in the Spawner.
+/// stays in the Spawner, and so does which of the sprite sheet's three rocks it is (a look
+/// only: the collider is the same).
 #[derive(Component, Debug, Default)]
 pub struct Asteroid {
     #[property]
@@ -122,6 +123,9 @@ impl Behaviour for Asteroid {
             let speed = 2.5 + 3.0 * (x * 0.37).fract();
             let drift = ((x * 1.7).fract() - 0.5) * 3.0;
             self.velocity = Vec3::new(drift, -speed, 0.0);
+            let rock = ["Spin", "SpinB", "SpinC"][((x * 2.3).fract() * 3.0) as usize % 3];
+            let me = ctx.entity();
+            ctx.play_sprite(me, rock);
             self.initialized = true;
         }
         transform.translation += self.velocity * dt;
@@ -214,13 +218,18 @@ impl Behaviour for Spawner {
     }
 }
 
-/// Score, lives, the title and the game over screen.
+/// The HUD's layout (Phase 82), made in the editor's UI designer. Both languages draw it.
+const HUD_LAYOUT: &str = include_str!("../../blaster_assets/ui/hud.ui.ron");
+
+/// Score, lives, the title and the game over screen, from `ui/hud.ui.ron`: this sets the values
+/// the layout binds by name and draws it.
 #[derive(Component, Debug, Default)]
 pub struct Hud {
     #[property]
     time: f32,
     #[property]
     started: bool,
+    ui: Option<ackee::layout::Ui>,
 }
 
 impl Behaviour for Hud {
@@ -231,74 +240,22 @@ impl Behaviour for Hud {
             ctx.play_sound("sounds/start.wav", 0.5);
         }
         self.time += dt;
-        let screen = ctx.ui_screen_size();
         let score = ctx.global("score") as i32;
         let lives = ctx.global("lives") as i32;
+        let game_over = ctx.global("game_over") > 0.5;
 
         let _scope = ctx.profile("hud");
-        ctx.ui_text(
-            Vec2::new(28.0, 20.0),
-            36.0,
-            &format!("SCORE {score:05}"),
-            Color::WHITE,
-            Align::Left,
-        );
-        for i in 0..lives {
-            let x = screen.x - 28.0 - 44.0 * (i + 1) as f32;
-            ctx.ui_image(
-                Rect::new(x, 22.0, 36.0, 36.0),
-                "textures/ship_icon.png",
-                Color::WHITE,
-            );
-        }
-        if self.time < 3.0 {
-            let alpha = (3.0 - self.time).min(1.0);
-            let center = screen.x * 0.5;
-            ctx.ui_text(
-                Vec2::new(center, 250.0),
-                80.0,
-                "ACKEE BLASTER",
-                Color::rgba(1.0, 0.85, 0.3, alpha),
-                Align::Center,
-            );
-            ctx.ui_text(
-                Vec2::new(center, 350.0),
-                26.0,
-                "Arrows or WASD to fly, Space to fire",
-                Color::rgba(0.8, 0.85, 1.0, alpha),
-                Align::Center,
-            );
-        }
-        if ctx.global("game_over") > 0.5 {
-            ctx.ui_rect(
-                Rect::new(0.0, 0.0, screen.x, screen.y),
-                Color::rgba(0.0, 0.0, 0.0, 0.55),
-            );
-            let center = screen.x * 0.5;
-            ctx.ui_text(
-                Vec2::new(center, 250.0),
-                96.0,
-                "GAME OVER",
-                Color::rgb(1.0, 0.35, 0.3),
-                Align::Center,
-            );
-            ctx.ui_text(
-                Vec2::new(center, 380.0),
-                30.0,
-                &format!("Final score {score}"),
-                Color::WHITE,
-                Align::Center,
-            );
-            ctx.ui_text(
-                Vec2::new(center, 430.0),
-                26.0,
-                "Press R to play again",
-                Color::rgb(0.8, 0.85, 1.0),
-                Align::Center,
-            );
-            if ctx.action_pressed("Restart") {
-                ctx.load_game("start");
-            }
+        let ui = self.ui.get_or_insert_with(|| {
+            ackee::layout::Ui::parse(HUD_LAYOUT).expect("the HUD's layout reads")
+        });
+        ui.set("score", score);
+        ui.set("lives", lives);
+        ui.set("title", self.time < 3.0);
+        ui.set("title_alpha", (3.0 - self.time).min(1.0));
+        ui.set("game_over", game_over);
+        ui.show(ctx);
+        if game_over && ctx.action_pressed("Restart") {
+            ctx.load_game("start");
         }
     }
 }

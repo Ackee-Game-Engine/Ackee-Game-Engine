@@ -1,0 +1,9 @@
+(
+    virtual: false,
+    import: Some((
+        source: "../../../tools/blender_art/market/export/stall_awning.glb",
+        source_hash: "2a5ca0437a920fee",
+        preset: Some("blender_gltf"),
+        scale: 1.0,
+    )),
+)

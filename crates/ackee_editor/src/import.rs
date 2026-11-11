@@ -21,6 +21,7 @@ use ackee_editor_core::import::{
     SourceKind, SourcePreview, TangentImport, UpAxis,
 };
 use ackee_engine::core::math::Vec3;
+use ackee_engine::scene::format::MeshMapImport;
 use egui::{Align2, CornerRadius, FontId, RichText, Sense};
 
 use crate::app::UiState;
@@ -43,6 +44,9 @@ pub struct DialogItem {
     previewed: ImportSettings,
     /// Why the last import of this file failed.
     pub error: Option<String>,
+    /// An image's preview as a texture, once its preview has been read (Phase 57b: reduced on
+    /// the tool device).
+    thumbnail: Option<egui::TextureHandle>,
 }
 
 impl std::fmt::Debug for DialogItem {
@@ -66,6 +70,7 @@ impl DialogItem {
             preview,
             previewed,
             error: None,
+            thumbnail: None,
         }
     }
 
@@ -757,6 +762,22 @@ fn details(ui: &mut egui::Ui, dialog: &mut ImportDialog) {
     if let Some(error) = &item.error {
         ui.label(RichText::new(error).color(theme::ERROR));
     }
+    // An image's preview, uploaded once it has been read.
+    if item.thumbnail.is_none()
+        && let Some(Ok(preview)) = item.preview()
+        && let Some(image) = &preview.thumbnail
+    {
+        let picture = egui::ColorImage::from_rgba_unmultiplied(
+            [image.width as usize, image.height as usize],
+            &image.rgba8,
+        );
+        let name = format!("import preview {}", item.item.source.display());
+        item.thumbnail = Some(
+            ui.ctx()
+                .load_texture(name, picture, egui::TextureOptions::LINEAR),
+        );
+    }
+    let thumbnail = item.thumbnail.clone();
     ui.add_space(4.0);
     widgets::card(
         ui,
@@ -776,7 +797,17 @@ fn details(ui: &mut egui::Ui, dialog: &mut ImportDialog) {
             Some(Err(error)) => {
                 ui.label(RichText::new(error).color(theme::ERROR));
             }
-            Some(Ok(preview)) => report(ui, preview),
+            Some(Ok(preview)) => {
+                report(ui, preview);
+                if let Some(texture) = &thumbnail {
+                    let size = texture.size_vec2();
+                    let scale = (ackee_editor_core::import::PREVIEW_SIZE as f32
+                        / size.x.max(size.y).max(1.0))
+                    .min(1.0);
+                    ui.add_space(4.0);
+                    ui.image((texture.id(), size * scale));
+                }
+            }
         },
     );
 
@@ -955,6 +986,7 @@ pub fn settings_form(ui: &mut egui::Ui, settings: &mut ImportSettings) {
                         ColliderImport::Box,
                         ColliderImport::Convex,
                         ColliderImport::Mesh,
+                        ColliderImport::Decompose,
                     ] {
                         ui.selectable_value(
                             &mut settings.collider,
@@ -993,7 +1025,92 @@ pub fn settings_form(ui: &mut egui::Ui, settings: &mut ImportSettings) {
                 }
             });
             ui.end_row();
+
+            ui.label("Bake maps");
+            let mut bake = settings.mesh_maps.is_some();
+            if ui
+                .checkbox(&mut bake, "from a high-poly mesh")
+                .on_hover_text(
+                    "Bake normal, occlusion and other maps from a high-poly model onto this \
+                     one's UVs, written beside it with a material that wears them",
+                )
+                .changed()
+            {
+                settings.mesh_maps = bake.then(MeshMapImport::default);
+            }
+            ui.end_row();
+            if let Some(maps) = &mut settings.mesh_maps {
+                mesh_map_rows(ui, maps);
+            }
         });
+}
+
+/// The rows of a model's mesh-map bake (Phase 57h): the high-poly model, the cage, the size,
+/// how far out the rays start and which maps are written.
+fn mesh_map_rows(ui: &mut egui::Ui, maps: &mut MeshMapImport) {
+    ui.label("High-poly model");
+    ui.add(
+        egui::TextEdit::singleline(&mut maps.high_poly)
+            .hint_text("a model file: absolute, or from the folder it goes into")
+            .desired_width(260.0),
+    );
+    ui.end_row();
+
+    ui.label("Cage");
+    let mut cage = maps.cage.clone().unwrap_or_default();
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut cage)
+                .hint_text("optional: this model moved out round the high-poly one")
+                .desired_width(260.0),
+        )
+        .changed()
+    {
+        maps.cage = (!cage.trim().is_empty()).then_some(cage);
+    }
+    ui.end_row();
+
+    ui.label("Size");
+    egui::ComboBox::from_id_salt(ui.id().with("mesh map size"))
+        .selected_text(format!("{0} × {0}", maps.size))
+        .show_ui(ui, |ui| {
+            for size in [256, 512, 1024, 2048, 4096] {
+                ui.selectable_value(&mut maps.size, size, format!("{size} × {size}"));
+            }
+        });
+    ui.end_row();
+
+    ui.label("Ray distance");
+    ui.add_enabled(
+        maps.cage.is_none(),
+        egui::DragValue::new(&mut maps.ray_distance)
+            .speed(0.001)
+            .range(0.0001..=10.0)
+            .suffix(" m"),
+    )
+    .on_hover_text(
+        "How far out along the normals the rays start, and half how far they look: the cage \
+         a cage mesh replaces",
+    );
+    ui.end_row();
+
+    ui.label("Occlusion rays");
+    ui.add(
+        egui::DragValue::new(&mut maps.ao_rays)
+            .range(1..=256)
+            .suffix(" a texel"),
+    );
+    ui.end_row();
+
+    ui.label("Maps");
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut maps.normal, "Normal");
+        ui.checkbox(&mut maps.ambient_occlusion, "Occlusion");
+        ui.checkbox(&mut maps.thickness, "Thickness");
+        ui.checkbox(&mut maps.curvature, "Curvature");
+        ui.checkbox(&mut maps.position, "Position");
+    });
+    ui.end_row();
 }
 
 pub fn collider_label(collider: ColliderImport) -> &'static str {
@@ -1003,6 +1120,7 @@ pub fn collider_label(collider: ColliderImport) -> &'static str {
         ColliderImport::Box => "Box",
         ColliderImport::Convex => "Convex hull",
         ColliderImport::Mesh => "Triangle mesh",
+        ColliderImport::Decompose => "Convex pieces",
     }
 }
 

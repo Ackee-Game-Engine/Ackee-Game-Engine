@@ -1,0 +1,9 @@
+[project]
+name = "dissolve_rust"
+language = "rust"
+
+[game]
+scene = "../dissolve_assets/level.ron"
+
+[window]
+title = "Ackee Dissolve (Rust)"

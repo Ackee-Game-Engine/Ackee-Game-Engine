@@ -158,8 +158,11 @@ pub const UI_REFERENCE_SIZE: (u32, u32) = (320, 180);
 pub const RTL_TEST_FONT: &[u8] = include_bytes!("../tests/fonts/AckeeRtlTest.ttf");
 
 /// The UI reference cases, each drawn alone on a canvas: every draw of Phase 59a, Hack text,
-/// and right-to-left text shaped and reordered (59d).
-pub const UI_REFERENCE_CASES: [&str; 11] = [
+/// right-to-left text shaped and reordered (59d), and Phase 70's: Devanagari, Bengali and Thai
+/// (wrapped by dictionary), Han characters in each CJK locale's font, and a game's main menu in
+/// Japanese, Simplified Chinese, Korean, Arabic and Hindi (70b and the *Done when*), and
+/// styled text on the coverage atlas and from distance fields (70c).
+pub const UI_REFERENCE_CASES: [&str; 23] = [
     "rounded_rect",
     "border",
     "linear_gradient",
@@ -171,7 +174,117 @@ pub const UI_REFERENCE_CASES: [&str; 11] = [
     "rich_text",
     "rtl_hebrew",
     "rtl_arabic",
+    "devanagari",
+    "bengali",
+    "thai",
+    "han_by_locale",
+    "menu_ja",
+    "menu_zh_hans",
+    "menu_ko",
+    "menu_ar",
+    "menu_hi",
+    "styled_text",
+    "field_text",
+    "field_effects",
 ];
+
+/// The Noto subsets Phase 70's references draw with (`tests/fonts/make_script_subsets.py`,
+/// SIL OFL 1.1), by the locale whose text they draw: read from the source tree when asked for,
+/// so no build carries them.
+pub const SCRIPT_FONTS: [(&str, &str); 8] = [
+    ("ja", "NotoSansJP-subset.otf"),
+    ("zh-Hans", "NotoSansSC-menus-subset.otf"),
+    ("zh-Hant", "NotoSansTC-subset.otf"),
+    ("ko", "NotoSansKR-subset.otf"),
+    ("hi", "NotoSansDevanagari-subset.ttf"),
+    ("bn", "NotoSansBengali-subset.ttf"),
+    ("th", "NotoSansThai-subset.ttf"),
+    ("ar", "NotoSansArabic-subset.ttf"),
+];
+
+/// A line of `tests/text/every_script.txt` by its key (`menu.ja.title`, `sample.thai`): the
+/// text Phase 70's references draw.
+pub fn every_script(key: &str) -> Result<String, String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/text/every_script.txt");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    text.lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            let (name, value) = line.split_once(" = ")?;
+            (name == key).then(|| value.to_owned())
+        })
+        .ok_or_else(|| format!("no `{key}` in {}", path.display()))
+}
+
+/// The UI's fonts with [`SCRIPT_FONTS`] loaded as each locale's fonts (Phase 70b), and the
+/// run in `locale`. Hack stays the font text asks for, so Latin is drawn as it always was.
+pub fn script_fonts(locale: &str) -> Result<crate::text::UiFonts, String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts");
+    let mut fonts = crate::text::UiFonts::default();
+    for (key, file) in SCRIPT_FONTS {
+        let bytes = std::fs::read(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
+        let id = fonts.add(file, crate::text::Face::from_bytes(file, &bytes)?);
+        fonts.set_locale_font_ids(key, &[id]);
+    }
+    fonts.set_locale(locale);
+    Ok(fonts)
+}
+
+/// A main menu in `locale`'s strings (`menu.<locale>.*`): a panel, a title, four buttons and a
+/// hint wrapped to the panel, aligned to the right for a right-to-left language.
+fn draw_menu(canvas: &mut ackee_scene::ui::UiCanvas, locale: &str) -> Result<(), String> {
+    use ackee_scene::ui::TextAlign;
+    let text = |part: &str| every_script(&format!("menu.{locale}.{part}"));
+    let white = [1.0, 1.0, 1.0, 1.0];
+    let rtl = locale == "ar";
+    canvas.rounded_rect([140.0, 20.0, 1000.0, 680.0], 24.0, [0.12, 0.14, 0.18, 1.0]);
+    canvas.text_box(
+        [640.0, 40.0],
+        72.0,
+        white,
+        TextAlign::Center,
+        0,
+        0.0,
+        &text("title")?,
+    );
+    for (i, item) in text("items")?.split('|').enumerate() {
+        let y = 150.0 + i as f32 * 100.0;
+        let lit = i == 0;
+        canvas.rounded_rect(
+            [340.0, y, 600.0, 84.0],
+            12.0,
+            if lit {
+                [0.1, 0.32, 0.42, 1.0]
+            } else {
+                [0.1, 0.13, 0.16, 1.0]
+            },
+        );
+        canvas.text_box(
+            [640.0, y + 14.0],
+            52.0,
+            white,
+            TextAlign::Center,
+            0,
+            0.0,
+            item,
+        );
+    }
+    let (x, align) = if rtl {
+        (1100.0, TextAlign::Right)
+    } else {
+        (180.0, TextAlign::Left)
+    };
+    canvas.text_box(
+        [x, 560.0],
+        44.0,
+        [0.8, 0.85, 0.9, 1.0],
+        align,
+        0,
+        920.0,
+        &text("hint")?,
+    );
+    Ok(())
+}
 
 /// Where the reference images are kept.
 pub fn ui_reference_dir() -> std::path::PathBuf {
@@ -254,6 +367,135 @@ pub fn draw_ui_reference(
             0,
             "Press [color=#f0c040]A[/color] to [size=110]jump[/size]",
         ),
+        "devanagari" | "bengali" | "thai" => {
+            fonts = script_fonts(match case {
+                "devanagari" => "hi",
+                "bengali" => "bn",
+                _ => "th",
+            })?;
+            // Thai wraps where the dictionary finds its words, the others between theirs.
+            let width = if case == "thai" { 900.0 } else { 1160.0 };
+            canvas.text_box(
+                [60.0, 180.0],
+                if case == "thai" { 110.0 } else { 100.0 },
+                white,
+                TextAlign::Left,
+                0,
+                width,
+                &every_script(&format!("sample.{case}"))?,
+            );
+        }
+        "han_by_locale" => {
+            // The same characters in each locale's font: a Japanese, a Simplified Chinese, a
+            // Traditional Chinese and a Korean row (the fonts' ids follow `SCRIPT_FONTS`).
+            let han = every_script("sample.han")?;
+            fonts = script_fonts("ja")?;
+            for (row, (locale, _)) in SCRIPT_FONTS[..4].iter().enumerate() {
+                let face = row as u32 + 1;
+                let y = 20.0 + row as f32 * 170.0;
+                canvas.text([40.0, y + 30.0], 96.0, gold, TextAlign::Left, *locale);
+                canvas.text_box([480.0, y], 150.0, white, TextAlign::Left, face, 0.0, &han);
+            }
+        }
+        "menu_ja" | "menu_zh_hans" | "menu_ko" | "menu_ar" | "menu_hi" => {
+            let locale = match case {
+                "menu_ja" => "ja",
+                "menu_zh_hans" => "zh-Hans",
+                "menu_ko" => "ko",
+                "menu_ar" => "ar",
+                _ => "hi",
+            };
+            fonts = script_fonts(locale)?;
+            draw_menu(&mut canvas, locale)?;
+        }
+        "styled_text" => {
+            // The coverage atlas with a style: spaced letters, a justified paragraph cut to
+            // three lines with an ellipsis, an outline and a hard shadow.
+            use ackee_scene::ui::TextStyle;
+            canvas.styled_text(
+                [60.0, 40.0],
+                72.0,
+                white,
+                TextAlign::Left,
+                0,
+                0.0,
+                "SPACED",
+                TextStyle {
+                    letter_spacing: 24.0,
+                    outline_width: 4.0,
+                    outline_color: [0.1, 0.1, 0.4, 1.0],
+                    shadow_offset: [8.0, 8.0],
+                    shadow_color: [0.0, 0.0, 0.0, 0.8],
+                    ..Default::default()
+                },
+            );
+            canvas.styled_text(
+                [60.0, 200.0],
+                64.0,
+                gold,
+                TextAlign::Left,
+                0,
+                1160.0,
+                "Justified text stretches every line but the last to the width, and \
+                 this one is cut short after three lines with an ellipsis at its end.",
+                TextStyle {
+                    justify: true,
+                    line_height: 1.5,
+                    max_lines: 3,
+                    ellipsis: true,
+                    ..Default::default()
+                },
+            );
+        }
+        "field_text" | "field_effects" => {
+            // Distance fields: small text drawn very large stays sharp; with effects, a thick
+            // outline and a soft shadow.
+            use ackee_scene::ui::TextStyle;
+            let effects = case == "field_effects";
+            let style = TextStyle {
+                distance_field: true,
+                outline_width: if effects { 10.0 } else { 0.0 },
+                outline_color: [0.1, 0.2, 0.6, 1.0],
+                shadow_offset: if effects { [14.0, 14.0] } else { [0.0, 0.0] },
+                shadow_softness: 10.0,
+                shadow_color: if effects {
+                    [0.0, 0.0, 0.0, 0.85]
+                } else {
+                    [0.0; 4]
+                },
+                ..Default::default()
+            };
+            canvas.styled_text(
+                [60.0, 20.0],
+                400.0,
+                white,
+                TextAlign::Left,
+                0,
+                0.0,
+                "Ag",
+                style,
+            );
+            canvas.styled_text(
+                [700.0, 160.0],
+                160.0,
+                gold,
+                TextAlign::Left,
+                0,
+                0.0,
+                "R&W",
+                style,
+            );
+            canvas.styled_text(
+                [60.0, 560.0],
+                48.0,
+                teal,
+                TextAlign::Left,
+                0,
+                0.0,
+                "Small text, sharp too.",
+                style,
+            );
+        }
         "rtl_hebrew" | "rtl_arabic" => {
             let face = crate::text::Face::from_bytes("AckeeRtlTest.ttf", RTL_TEST_FONT)?;
             let font = fonts.add("AckeeRtlTest.ttf", face);
@@ -316,3 +558,270 @@ pub fn ui_images_match(
     }
     Ok(())
 }
+
+// ----- 2D reference images (Phase 58c and 58d) ---------------------------------------------
+
+/// The size the 2D reference images are drawn at.
+pub const TWO_D_REFERENCE_SIZE: (u32, u32) = (320, 180);
+
+/// The 2D cases with reference images, each drawn on both tiers: sprites and a tilemap with
+/// no 2D lights (drawn exactly as before Phase 58c's lights were per pixel), the same lit by
+/// 2D lights with soft shadows, and a normal-mapped sprite and tiles lit from the side.
+pub const TWO_D_REFERENCE_CASES: [&str; 3] = ["unlit", "lit", "normal_mapped"];
+
+/// Where the 2D reference images are kept: `<case>_<tier>.png`.
+pub fn two_d_reference_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference/two_d")
+}
+
+/// A sheet of four 8 × 8 tiles in a row, each a two-colour checker of its own.
+fn two_d_sheet() -> ackee_asset::ImageData {
+    let colours: [([u8; 3], [u8; 3]); 4] = [
+        ([200, 70, 60], [240, 190, 90]),
+        ([60, 150, 80], [150, 220, 120]),
+        ([70, 90, 190], [140, 190, 240]),
+        ([170, 170, 170], [90, 90, 90]),
+    ];
+    let mut rgba8 = Vec::with_capacity(32 * 8 * 4);
+    for y in 0..8u32 {
+        for x in 0..32u32 {
+            let (a, b) = colours[(x / 8) as usize];
+            let c = if (x / 2 + y / 2) % 2 == 0 { a } else { b };
+            rgba8.extend([c[0], c[1], c[2], 255]);
+        }
+    }
+    ackee_asset::ImageData {
+        width: 32,
+        height: 8,
+        rgba8,
+    }
+}
+
+/// A normal map of round bumps, four by four on a 32 × 32 image, in the sheet's layout
+/// (green up, as OpenGL's are).
+pub fn two_d_bumps() -> ackee_asset::ImageData {
+    let mut rgba8 = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            let (cx, cy) = ((x % 8) as f32 + 0.5 - 4.0, (y % 8) as f32 + 0.5 - 4.0);
+            let r2 = (cx * cx + cy * cy) / 16.0;
+            // A hemisphere: x right, y up (the image's rows run down).
+            let (nx, ny) = if r2 < 1.0 {
+                (cx / 4.0, -cy / 4.0)
+            } else {
+                (0.0, 0.0)
+            };
+            let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+            let byte = |v: f32| ((v * 0.5 + 0.5) * 255.0).round() as u8;
+            rgba8.extend([byte(nx), byte(ny), byte(nz), 255]);
+        }
+    }
+    ackee_asset::ImageData {
+        width: 32,
+        height: 32,
+        rgba8,
+    }
+}
+
+/// The sprites and tilemap every 2D case draws: a backdrop, a strip of tiles, and three
+/// sprites (textured, turned, flipped and tinted, and solid), on a camera 9 units tall.
+fn two_d_scene(world: &mut ackee_ecs::World, sheet: ackee_core::Handle<crate::GpuTexture>) {
+    use crate::two_d::{TileChunkRender, TileLayerRender, TileQuad, TilemapRender};
+    use crate::{Camera2d, Sprite};
+    use ackee_scene::Transform;
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, 10.0),
+        Camera2d {
+            height: 9.0,
+            clear_color: [0.02, 0.02, 0.03, 1.0],
+            active: true,
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(0.0, 0.0, -1.0),
+        Sprite {
+            color: [0.5, 0.5, 0.55, 1.0],
+            size: [16.0, 9.0],
+            layer: -10,
+            ..Default::default()
+        },
+    ));
+    let tile = |i: u32| [i as f32 / 4.0, 0.0, (i + 1) as f32 / 4.0, 1.0];
+    let quads: Vec<TileQuad> = (0..16)
+        .flat_map(|x| (0..2).map(move |y| (x, y)))
+        .map(|(x, y)| TileQuad {
+            min: [x as f32 - 8.0, y as f32 - 4.5],
+            size: [1.0, 1.0],
+            uv_rect: tile(((x + y) % 4) as u32),
+        })
+        .collect();
+    world.spawn_bundle((
+        Transform::default(),
+        TilemapRender {
+            layers: vec![TileLayerRender {
+                texture: Some(sheet),
+                normal_map: None,
+                layer: 0,
+                color: [1.0; 4],
+                chunks: vec![TileChunkRender::new(quads)],
+            }],
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(-4.0, 0.5, 0.0),
+        Sprite {
+            texture: Some(sheet),
+            size: [4.0, 1.0],
+            layer: 1,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform {
+            translation: ackee_core::math::Vec3::new(1.0, 1.0, 0.0),
+            rotation: ackee_core::math::Quat::from_rotation_z(0.5),
+            ..Default::default()
+        },
+        Sprite {
+            texture: Some(sheet),
+            color: [1.0, 0.6, 0.6, 0.85],
+            size: [2.0, 2.0],
+            layer: 2,
+            flip_x: true,
+            uv_rect: tile(2),
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_xyz(5.0, -1.0, 0.0),
+        Sprite {
+            color: [0.9, 0.85, 0.3, 1.0],
+            size: [1.5, 3.0],
+            layer: 3,
+            ..Default::default()
+        },
+    ));
+}
+
+/// Draws one 2D reference case on `renderer` (made at [`TWO_D_REFERENCE_SIZE`]) and reads it
+/// back.
+pub fn draw_2d_reference(
+    renderer: &mut crate::Renderer,
+    case: &str,
+) -> Result<ackee_asset::ImageData, String> {
+    renderer.set_post_settings(crate::post::PostSettings {
+        tonemapping: false,
+        bloom_intensity: 0.0,
+        ..Default::default()
+    });
+    use crate::two_d::{Ambient2d, Light2d, Occluder2d, TilemapRender};
+    use ackee_scene::Transform;
+    let mut world = ackee_ecs::World::new();
+    let sheet = renderer.upload_texture(&two_d_sheet());
+    two_d_scene(&mut world, sheet);
+    match case {
+        "unlit" => {}
+        "lit" => {
+            // A warm light left of a wall (a dark sprite and its outline), a cool one right,
+            // and a light without shadows low down.
+            world.insert_resource(Ambient2d([0.12, 0.12, 0.16]));
+            let wall = ([-3.0f32, -0.5f32], [-2.5f32, 1.5f32]);
+            world.spawn_bundle((
+                Transform::from_xyz(-2.75, 0.5, 0.0),
+                crate::Sprite {
+                    color: [0.25, 0.22, 0.2, 1.0],
+                    size: [0.5, 2.0],
+                    layer: 4,
+                    ..Default::default()
+                },
+            ));
+            let (a, b) = wall;
+            world.spawn_bundle((
+                Transform::default(),
+                Occluder2d {
+                    segments: vec![
+                        ([a[0], a[1]], [b[0], a[1]]),
+                        ([b[0], a[1]], [b[0], b[1]]),
+                        ([b[0], b[1]], [a[0], b[1]]),
+                        ([a[0], b[1]], [a[0], a[1]]),
+                    ],
+                },
+            ));
+            let (lx, ly) = TWO_D_LIGHT_AT;
+            world.spawn_bundle((
+                Transform::from_xyz(lx, ly, 0.0),
+                Light2d {
+                    color: [1.0, 0.8, 0.55],
+                    intensity: 1.6,
+                    radius: 7.0,
+                    ..Default::default()
+                },
+            ));
+            world.spawn_bundle((
+                Transform::from_xyz(5.5, 2.0, 0.0),
+                Light2d {
+                    color: [0.4, 0.6, 1.0],
+                    intensity: 1.2,
+                    radius: 4.0,
+                    ..Default::default()
+                },
+            ));
+            world.spawn_bundle((
+                Transform::from_xyz(2.0, -3.5, 0.0),
+                Light2d {
+                    color: [0.6, 1.0, 0.6],
+                    radius: 3.0,
+                    shadows: false,
+                    ..Default::default()
+                },
+            ));
+        }
+        "normal_mapped" => {
+            // A white sprite of round bumps, and the tiles bumped too, lit from the left.
+            let bumps = renderer.upload_texture_with(&two_d_bumps(), crate::TextureOptions::TABLE);
+            world.insert_resource(Ambient2d([0.05, 0.05, 0.06]));
+            world.spawn_bundle((
+                Transform::from_xyz(2.0, 0.5, 0.0),
+                crate::Sprite {
+                    color: [0.9, 0.9, 0.9, 1.0],
+                    size: [4.0, 4.0],
+                    layer: 5,
+                    normal_map: Some(bumps),
+                    ..Default::default()
+                },
+            ));
+            let maps: Vec<ackee_ecs::Entity> = world
+                .query_ref::<(ackee_ecs::Entity, &TilemapRender)>()
+                .map(|(e, _)| e)
+                .collect();
+            for map in maps {
+                if let Some(render) = world.get_mut::<TilemapRender>(map) {
+                    for layer in &mut render.layers {
+                        layer.normal_map = Some(bumps);
+                    }
+                }
+            }
+            world.spawn_bundle((
+                Transform::from_xyz(-3.0, 0.5, 0.0),
+                Light2d {
+                    radius: 10.0,
+                    intensity: 2.0,
+                    height: 1.0,
+                    ..Default::default()
+                },
+            ));
+        }
+        other => return Err(format!("no 2D reference case `{other}`")),
+    }
+    renderer.render_world(&world).map_err(|e| e.to_string())?;
+    renderer.read_pixels().map_err(|e| e.to_string())
+}
+
+/// Where the `lit` case's warm light is, in the world.
+pub const TWO_D_LIGHT_AT: (f32, f32) = (-5.0, 1.0);
+
+/// The warm light's pixel in the `lit` case (20 pixels a unit, the camera 16 × 9 units).
+pub const TWO_D_LIGHT_PIXEL: (u32, u32) = (60, 70);
+
+/// The centre of a bump of the `normal_mapped` case's sprite, in pixels.
+pub const TWO_D_BUMP_PIXEL: (u32, u32) = (190, 70);

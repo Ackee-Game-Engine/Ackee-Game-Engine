@@ -948,3 +948,26 @@ fn events_types_and_split_pins_are_tools() {
     ));
     assert!(message.contains("direction"), "{message}");
 }
+
+/// Phase 87a: a state graph is made with one idle state, which checks and loads; its suffix is
+/// its own.
+#[test]
+fn a_state_graph_is_created_with_an_idle_state() {
+    let (dir, _session, mut harness) = harness("graph_create_states");
+    let result = harness.call(
+        "graph.create",
+        json!({ "path": "ai/guard.states.ron", "kind": "state_machine" }),
+    );
+    assert_eq!(ok(&result)["kind"], "state_machine");
+    let text = std::fs::read_to_string(dir.join("ai/guard.states.ron")).unwrap();
+    let asset =
+        ackee_engine::graph::GraphAsset::parse(&text, std::path::Path::new("guard.states.ron"))
+            .unwrap_or_else(|error| panic!("{error}\n{text}"));
+    assert_eq!(asset.machine.as_ref().unwrap().entry, "Idle");
+    assert!(ackee_engine::graph::state_graph::check_machine(&asset).is_empty());
+    let message = failed(&harness.call(
+        "graph.create",
+        json!({ "path": "ai/guard.graph.ron", "kind": "state_machine" }),
+    ));
+    assert!(message.contains(".states.ron"), "{message}");
+}

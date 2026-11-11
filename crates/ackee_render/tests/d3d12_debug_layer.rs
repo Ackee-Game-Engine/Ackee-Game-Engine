@@ -47,4 +47,12 @@ fn asking_for_validation_never_costs_the_d3d12_adapter() {
         Some(plain.as_str()),
         "a second instance in the same process"
     );
+    // And the engine can say which of the two it was.
+    let validation = ackee_render::backend::d3d12_validation();
+    println!("D3D12 validation on this machine's own runtime: {validation:?}");
+    assert_ne!(
+        validation,
+        ackee_render::backend::D3d12Validation::NotAsked,
+        "validation was asked for, so what came of the debug layer is known"
+    );
 }

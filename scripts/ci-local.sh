@@ -425,6 +425,17 @@ use_dxc() {
     fi
     echo "DXC from '$dxc'; Agility SDK from '${ACKEE_AGILITY_DIR:-the system}'; DXC cache in" \
         "'$ACKEE_DXC_CACHE_DIR'"
+    # The Agility SDK's runtime validates with its own debug layer, beside it, and no other:
+    # without the file these debug builds run D3D12 with nothing checking how it is used
+    # (`ackee_render/tests/d3d12_validation.rs` holds that it comes on where the file is).
+    if [[ -n "${ACKEE_AGILITY_DIR:-}" ]]; then
+        if [[ -f "$(cygpath -u "$ACKEE_AGILITY_DIR")/D3D12/d3d12SDKLayers.dll" ]]; then
+            echo "D3D12 validation: the Agility SDK's debug layer is beside its runtime"
+        else
+            echo "D3D12 validation: OFF, the Agility SDK has no debug layer beside its runtime" \
+                "(scripts/fetch-agility.ps1 -DebugLayer)"
+        fi
+    fi
 }
 
 # Phase 28a: Direct3D 12 tested like Vulkan. The renderer names DXC itself (beside the binary,

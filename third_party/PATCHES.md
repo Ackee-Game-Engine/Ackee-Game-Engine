@@ -254,7 +254,11 @@ moves to, and drops a change only when a release does the same thing. In either 
   not but does with the layer disabled again through `ID3D12Debug4::DisableDebugLayer`, a warning
   and no debug layer; `DeviceFactory::opens_a_device`), `src/dx12/mod.rs`
   (`D3D12Lib::would_create_device`: `D3D12CreateDevice` with a null `ppDevice`, which Microsoft
-  documents as the check that creates nothing).
+  documents as the check that creates nothing). Since 2026-11-11 `enable_debug_layer` also
+  records what came of the layer (`DebugLayerState`: not asked, on, missing, mismatched; a
+  process-wide atomic, read with `dx12::debug_layer_state()`, both re-exported from
+  `src/dx12/mod.rs`), and the warning names the layer that has to match: Windows' for the
+  system runtime, the SDK's own for the Agility SDK's.
 - **Reason:** the debug layer (`d3d12SDKLayers.dll`, Windows' optional feature "Graphics Tools")
   has to match the D3D12 runtime. A Windows update can move the runtime and leave the layer
   (found 2026-11-10: `D3D12Core.dll` 10.0.26100.9818 beside `d3d12SDKLayers.dll` 10.0.26100.1),
@@ -264,15 +268,25 @@ moves to, and drops a change only when a release does the same thing. In either 
   every D3D12 test skips without a word. With this change such a machine runs D3D12 without
   validation and the log says so and names what to update. A machine whose layer matches takes
   one extra device check an instance and is otherwise as upstream; nothing changes where
-  validation is not asked for (release builds).
+  validation is not asked for (release builds). The recorded state is there because running
+  unvalidated is otherwise silent: the Agility SDK's runtime takes its debug layer from its own
+  directory and from nowhere else, so with `D3D12Core.dll` alone in `D3D12\` every debug build
+  on it ran without validation (measured 2026-11-11: `Missing` with the runtime alone, `On`
+  with the same package's `d3d12SDKLayers.dll` beside it, `Mismatched` on the system runtime of
+  the machine above). `ackee_render::backend::d3d12_validation` reads it for the renderer's
+  log and for the tests, and `scripts/fetch-agility.ps1 -DebugLayer` puts the layer there.
 - **Test:** `crates/ackee_render/tests/d3d12_debug_layer.rs`: an instance that asks for
   validation finds the D3D12 adapter an instance that does not ask finds, twice in one process.
   On a machine with a matching layer that holds that the check takes nothing away; on one
-  without, it is the fallback itself.
+  without, it is the fallback itself. `crates/ackee_render/tests/d3d12_validation.rs`: on the
+  Agility SDK with its own debug layer the state is `On` and a device opens; on the runtime
+  alone D3D12 still opens and the remedy names the script.
 - **Rebase notes:** the hook is straight after `debug_controller.EnableDebugLayer()` in
   `enable_debug_layer`, before GPU-based validation is set (which is skipped with the layer).
   Both factory kinds are covered: `Legacy` asks `D3D12CreateDevice`, `Independent` (the Agility
-  SDK) asks its `ID3D12DeviceFactory`. If upstream reports a device-creation failure under the
+  SDK) asks its `ID3D12DeviceFactory`. `note_debug_layer` is called on each way out of the
+  function (the two failures to get the debug interface, the fallback, and once after
+  `EnableDebugLayer`). If upstream reports a device-creation failure under the
   debug layer in a way the engine can act on, or retries without it, use that and drop this.
 - **Drop when:** a wgpu release opens D3D12 without the debug layer where the layer stops every
   device from opening.

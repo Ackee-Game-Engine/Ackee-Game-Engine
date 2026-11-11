@@ -115,6 +115,8 @@ use windows::{
 };
 
 use self::dcomp::DCompLib;
+// Ackee: what came of the debug layer (third_party/PATCHES.md).
+pub use self::device_creation::{debug_layer_state, DebugLayerState};
 // Ackee: the DXC output cache (third_party/PATCHES.md).
 pub use self::dxc_cache::{
     dxc_cache_directory, set_dxc_cache_directory, set_dxc_cache_identity_salt, DxcCacheStats,

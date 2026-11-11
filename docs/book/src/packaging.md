@@ -50,6 +50,13 @@ without it runs on the system runtime and loses nothing it had. Its licence asks
 does (an application with functionality of its own, terms that protect Microsoft as much,
 Microsoft indemnified, notices kept); the roadmap's "Before a public release" lists them.
 
+If you work on the engine or run your game from a debug build on this runtime, give it its
+debug layer too: `scripts/fetch-agility.ps1 -DebugLayer` puts the SDK's `d3d12SDKLayers.dll`
+beside `D3D12Core.dll`. A debug build asks D3D12 to check how it is being used, and the Agility
+SDK's runtime does that only with the debug layer of its own SDK, whatever Windows' "Graphics
+Tools" holds. Without the file the game still runs, D3D12 checks nothing, and the log says so
+with the command to run. The file stays on your machine: `ackee package` leaves it behind.
+
 The same goes for NVIDIA DLSS: when the DLSS shim and `nvngx_dlss.dll` are beside the Ackee you
 package with, the game gets them, NVIDIA's Ray Reconstruction and Frame Generation libraries if
 they are there too, and `DLSS-LICENSE.txt`, and `ackee package` names what it carried. Without

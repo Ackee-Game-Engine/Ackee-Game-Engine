@@ -4192,7 +4192,9 @@ stay open until Phase 89a's legal review confirms the clauses meet each supplier
   and no Microsoft trademark used to suggest endorsement — **the same flow-down and indemnity
   debt as DXC's**, owed by Ackee's `LICENSE` the same way. The debug layer,
   `D3D12SDKLayers.dll`, is for developers' machines and is never packaged (`fetch-agility.ps1`
-  does not copy it and `ackee package` would not carry it). Still to do before a release: read
+  copies it only with `-DebugLayer`, since 2026-11-11, because this runtime validates with no
+  other layer and debug builds on it were running D3D12 unvalidated; `ackee package` does not
+  carry it). Still to do before a release: read
   the package's own licence file in full against the distributable list (the NuGet page was read
   on 2026-09-29; the file inside the package was not, since nothing has been downloaded yet), and
   confirm `D3D12Core.dll` is on that list for x64 and ARM64.

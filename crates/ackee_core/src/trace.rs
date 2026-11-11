@@ -1096,6 +1096,11 @@ mod tests {
         // Names are sent once: the second frame refers to the first frame's strings.
         let once = bytes.windows(7).filter(|w| w == b"physics").count();
         assert_eq!(once, 1, "a name is written once");
+        // The file itself only outside Miri, whose isolation refuses the file system; the
+        // bytes above are what it would hold.
+        if cfg!(miri) {
+            return;
+        }
         let dir = std::env::temp_dir().join("ackee_trace_round_trip");
         let path = dir.join("capture.ackt");
         capture.save(&path).unwrap();

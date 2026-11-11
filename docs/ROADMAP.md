@@ -2327,7 +2327,7 @@ Unreal (Landscape edit layers, spline brushes, Landmass, the PCG framework), Uni
 **Done when:** each item's tests pass; the highlands sample is in `samples/parity.toml` and identical in C++ and Rust, packaged and dynamic; regenerating its terrain from the committed graph gives the same tiles on Windows and Linux.
   *Met on Windows (2026-10-10).* The highlands row is identical in C++ and Rust, packaged and dynamic (51j). The Linux half waits for a Linux run of the pinned-hash test above.
 
-**Not in this phase:** caves and overhangs (heightfields cannot hold them, and a voxel or mesh terrain is its own decision); virtual texturing of the splat layers; terrain larger than 64 × 64 tiles (Phase 55).
+**Not in this phase:** caves and overhangs (heightfields cannot hold them, and a voxel or mesh terrain is its own decision; planned on 2026-11-11 as Phase 113, volumes beside the heightfield); virtual texturing of the splat layers; terrain larger than 64 × 64 tiles (Phase 55).
 
 ## Phase 52: Water. Milestone: "High Water" ← *every milestone built* (2026-10-09; 52b's FFT cascades and painted flow and 52h's viewport handles finished in 68g, 2026-10-26; the harbour measured in budget 2026-10-11; the *Done when* waits on blessing the regression baseline)
 The engine has puddles and wet surfaces (ADR 0046), and nothing else. The island and seasons samples fake their sea with a plane and a transparent material. There are:
@@ -3970,6 +3970,72 @@ This phase reopens one item of *Reviewed against Bevy and not planned* in the fo
 
 **Not in this phase:** a node-based material editor or shader graph (Phase 74); per-material pipelines on the forward paths; WESL generics, `@const` evaluation and shader packages from crates.io (the `generics`, `eval` and `package` features, experimental when this was planned) until the specification settles them; and new ABI calls, since effects and surface functions are assets and their parameters go through 63d's calls.
 
+## Phase 113: Caves and overhangs. Milestone: "Underground" *(planned 2026-11-11 at the owner's request; Phases 93–112 are drafted and not in this roadmap yet, and this phase keeps the draft's number so that notes and records naming it stay right)*
+Ackee's terrain is a heightfield: one height for each point on the map. It cannot hold a cave, an arch or an overhang, and Phase 51 left that as "its own decision". Unreal 5.8's headline experimental feature is a mesh terrain for exactly this.
+
+**The decision** (the phase's design record settles the details): keep the heightfield for open ground, where it is fast and every existing tool works, and add **volumes** where the ground is a true 3D shape.
+
+**Where it sits.** It needs Phase 12's terrain and Phase 51's layers and graphs, both done, and none of the drafted Phases 93–112. 113c's items lean on phases that are built: navigation (27), water (52), long views (77) and splines (78b).
+
+**How it works, step by step:**
+1. **A volume is a box placed on the terrain.** The level designer drags one out where a cave, an arch or a cliff with an overhang should be. Outside every box the terrain is exactly what it is today.
+2. **Inside the box the ground is a 3D field.** Space is divided into small cells, and each cell stores how far it is from the surface (inside or outside the ground) and which material it is. The cells are kept in chunks, and only chunks that differ from the plain ground are stored.
+3. **A new volume starts as a copy of the ground.** Its field is filled in from the heightfield, so the box changes nothing until someone sculpts in it.
+4. **The heightfield steps aside.** Terrain tiles already have a hole mask (Phase 12), and holes already remove a tile's physics cells. The volume's footprint is marked as a hole, and the volume draws that ground instead.
+5. **The field becomes a mesh.** Each chunk is turned into triangles on worker threads, by a method that puts one vertex in each cell the surface crosses. Integer inputs and a fixed order make the result the same on every machine.
+6. **The seam is pinned.** Along the footprint's edge the volume's vertices are placed exactly on the heightfield's vertices, at each level of detail, so there is no crack to see or fall through.
+7. **Levels of detail.** Distant chunks use larger cells. Where two levels meet, a row of transition cells joins them.
+8. **Sculpting edits the field.** Digging subtracts a shape, filling adds one, smoothing blends. Only the chunks touched are meshed again. Undo stores the chunks' old contents.
+9. **Materials reuse the terrain's layers.** A cell's material is one of the terrain's own (rock, soil, grass), projected from three sides so walls and ceilings do not stretch. The ground looks continuous across the seam.
+10. **The mesh is ordinary geometry.** Collision, navigation, lighting, shadows, foliage and water treat it as they treat any mesh, which is why most of 113c is wiring, not invention.
+
+**What it costs, as targets to measure, not results:** a chunk of 32 × 32 × 32 cells is about 64 KiB before compression; meshing one takes a few milliseconds on a worker thread; a world with no volumes pays nothing.
+
+**Why not replace the heightfield** with one mesh terrain, as Unreal 5.8 is trying: every terrain tool Ackee has (the layer stack and terrain graphs, erosion, layer painting, streaming tiles, long views) works on heights, and every terrain sample's frames would change. Volumes add caves at the cost of the caves alone.
+
+- [ ] **113a — Volume terrain.**
+  - Inside a volume the ground is stored as a 3D field in chunks and turned into a mesh.
+  - The mesh joins the heightfield around it without a crack, at every level of detail.
+  - A world with no volumes is exactly today's terrain.
+  - **Tests:**
+    - the seam between a volume and the heightfield is watertight at every pair of detail levels;
+    - the same field gives the same mesh in Rust and C++ (a hash);
+    - every existing terrain sample renders byte-identically.
+
+- [ ] **113b — Sculpting in three dimensions.**
+  - Editor brushes: dig, fill, smooth, flatten to any plane, and a tunnel along a spline (78b's splines).
+  - Materials painted in 3D and projected from three sides, so a cliff face does not stretch.
+  - Phase 51's terrain graphs gain 3D nodes: cave networks, arches, overhanging strata.
+  - **Tests:** a stroke is one undo step; a generated cave system is the same on every machine.
+
+- [ ] **113c — Everything that stands on terrain.**
+  - Physics: a collider per chunk.
+  - Navigation (27): paths through tunnels and under overhangs, rebuilt for the chunks that changed.
+  - Foliage, decals and scattered objects on any surface, ceilings included.
+  - Lighting: the volumes are ordinary geometry to the voxel clipmap (13) and to ray tracing, so a cave is dark without special work.
+  - Water (52) can fill a cave.
+  - Long views (77): distant volumes fall back to simplified meshes.
+  - **Tests:** an agent finds its way through a two-level cave; a ball rolls down a tunnel without falling through a seam.
+
+- [ ] **113d — Digging in a running game.** Optional for a game: a dig or fill at run time. **ABI** (numbered when built): `terrain_dig`, `terrain_fill`, `terrain_volume_sample`.
+  - A dig is an operation (a shape, a place, add or remove), not a mesh. The operation is what is saved and what is sent to other players, and every machine applies it to the same field and gets the same result.
+  - The collider for a changed chunk is ready in the same fixed tick as the dig, so nothing falls through ground that was there a moment ago. A dig is limited in size so that this holds.
+  - Navigation for the changed chunks is rebuilt on workers, and agents re-plan when it lands.
+  - **Tests:**
+    - a dug tunnel is the same on host and client and after a save and load;
+    - a body resting on ground that is dug away falls on the same tick in Rust and C++;
+    - a thousand digs in a row stay within the tick's budget.
+
+- [ ] **113e — Tools.** MCP `terrain.volume` tools, a cave sample in the terrain assets with a parity row, a book page, and the design record (an ADR, numbered when written).
+
+**2D.** Not applicable: 2D worlds are tilemaps (Phase 58), which already hold caves.
+
+**Downlevel.** The same meshes at coarser detail, within a chunk budget. Mobile targets take the same path once they are planned.
+
+**Done when:** the island sample has a sea cave a character can walk into, light fades inside it, an agent paths through it, and the sample's frame time on the RTX 4070 rises by no more than 0.5 ms (so a 60 fps frame of 16.7 ms stays above 58 fps).
+
+**Not in this phase:** a world made entirely of diggable voxels (a game could cover its whole map in volumes, but the engine is tuned for the common case, a heightfield with caves in it); replacing the heightfield with a mesh terrain; and fluid that flows through dug tunnels (52's water bodies are placed, not simulated).
+
 ## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
 
@@ -4127,6 +4193,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 83 | The Mix Desk ([ADR 0108](adr/0108-the-mix-desk.md)) | The audio debugger made from the record; Vorbis encoded at cook in pure Rust with EBU R128 loudness; a generated spherical-head HRTF and FFT rooms, deterministic in any buffer size; middleware through a run-time shim, outside the report; control buses as functions of the tick. |
 | 89 | The Ackee Engine License | Free below US$1,000,000 lifetime gross revenue from Ackee products, 0.5% above it; flow-down terms for redistributed third-party code. |
 | 92 | WESL shaders ([ADR 0124](adr/0124-wesl-shader-modules.md)) | WESL as the shader language through the `wesl` crate, compiled to WGSL at run time with the renderer's defines as features, so nothing after the compiler changes; the engine's shaders moved with byte-identical frames; stable, versioned `ackee::post` and `ackee::surface` packages for game post effects and hand-written surface functions; naga_oil and Slang rejected. |
+| 113 | Volume terrain | The heightfield kept for open ground, with boxes of signed-distance chunks where the ground is a true 3D shape; the volume's footprint is a hole in the tile and its mesh is pinned to the heightfield's vertices at every level of detail; meshing is deterministic; a run-time dig is a saved and replicated operation, not a mesh; replacing the heightfield with a mesh terrain rejected. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
 ## Before a public release: what the engine redistributes

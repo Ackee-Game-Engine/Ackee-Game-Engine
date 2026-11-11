@@ -3,6 +3,11 @@
 //! recording costs a scope.
 //!
 //! The profiler and the recorder are process-wide, so the tests here take turns.
+//!
+//! Not under Miri: every test here either writes its capture to a file, which Miri's isolation
+//! refuses, or holds real frames to wall-clock budgets, which mean nothing in an interpreter.
+//! The recorder's own logic runs under Miri in `ackee_core::trace`'s unit tests.
+#![cfg(not(miri))]
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};

@@ -1,9 +1,18 @@
 //! Phase 53d: the camera-centred wind volume is the wind field on its lattice -- the motors,
 //! the zones and the map's wind -- and reads back between lattice points as the field does;
 //! a field that is one wind everywhere fills it with that wind; and on the Downlevel tier or
-//! with no renderer nothing is built. No GPU.
+//! with no renderer nothing is built. No GPU, but for the last test.
+//!
+//! And a world where nothing has set a wind is given no volume. That one exists because it was
+//! not true: the renderer draws such a world in its default wind (`feed_wind`), the field says
+//! still air, and the lattice of still air stopped the grass and the trees of every scene that
+//! never mentions the weather on the Full tier -- the `highlands` sample's forest among them,
+//! which is how it was found, in a regress frame that differed with no change to the sample.
+//! The last test asks the renderer, and skips (passes with a message) when no GPU adapter is
+//! available, unless `ACKEE_REQUIRE_GPU=1` is set.
 
 use ackee_engine::prelude::*;
+use ackee_engine::render::{RenderError, Tier};
 use ackee_engine::scene::weather_map::{WindMotorDesc, WindMotorKindDesc};
 use ackee_engine::wind::{WindField, WindMotor};
 use ackee_engine::wind_volume::{VOLUME_CELLS, VOLUME_SPACING, WindVolume};
@@ -93,4 +102,87 @@ fn the_refresh_is_the_sample_where_the_map_is_still() {
     let moved = camera + Vec3::new(VOLUME_SPACING, 0.0, 0.0);
     volume.refresh(&field, moved, 0.25, 2);
     assert_eq!(volume, WindVolume::sample(&field, moved, 0.25, 2));
+}
+
+/// Only a wind something set, or a field with zones or motors in it, is a volume's to draw:
+/// the renderer's default wind is not in the field, so a lattice of it would be still air.
+#[test]
+fn a_volume_is_wanted_only_where_a_wind_was_set_or_the_field_varies() {
+    let still = WindField::from_world(&World::new());
+    assert!(still.is_uniform());
+    assert!(
+        !WindVolume::wanted(false, &still),
+        "nothing set a wind: the frame's default wind stands"
+    );
+    // A wind that was set is the scene's own, still air included: a calm day is a wind.
+    assert!(WindVolume::wanted(true, &still));
+    assert!(WindVolume::wanted(
+        true,
+        &WindField::global_only(Vec3::new(4.0, 0.0, 0.0))
+    ));
+    // A motor is a wind the scene asked for, with or without one for the whole world.
+    let mut world = vortex_world();
+    world.remove_resource::<ackee_engine::simulation::Wind>();
+    assert!(WindVolume::wanted(false, &WindField::from_world(&world)));
+}
+
+fn full_tier_renderer() -> Option<Renderer> {
+    match pollster::block_on(Renderer::headless(64, 64)) {
+        Ok(renderer) if renderer.info().tier == Tier::Full => Some(renderer),
+        Ok(_) => {
+            eprintln!("skipping: the wind volume is the Full tier's");
+            None
+        }
+        Err(RenderError::NoAdapter(e)) if std::env::var_os("ACKEE_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU test: no adapter available ({e})");
+            None
+        }
+        Err(e) => panic!("failed to create headless renderer: {e}"),
+    }
+}
+
+/// A scene that never mentions the weather keeps the frame it drew before there was a volume:
+/// the renderer is given none, so its grass sways in the default wind as it always has. Setting
+/// a wind -- still air too -- gives it one, and taking the wind away takes the volume with it.
+#[test]
+fn a_world_where_nothing_set_a_wind_is_given_no_volume() {
+    let Some(renderer) = full_tier_renderer() else {
+        return;
+    };
+    let mut world = World::new();
+    ackee_engine::render::insert_renderer(&mut world, renderer);
+    let fed = |world: &mut World| {
+        ackee_engine::wind_volume::feed_wind_volume(world);
+        let renderer = world.resource::<Renderer>().expect("a renderer");
+        (
+            renderer.has_wind_volume(),
+            world.resource::<WindVolume>().is_some(),
+        )
+    };
+    assert_eq!(
+        fed(&mut world),
+        (false, false),
+        "no wind was set: the frame's default wind is all there is"
+    );
+    // A calm day is a wind the scene asked for, and its still air is the volume's to draw.
+    ackee_engine::simulation::set_wind(&mut world, Vec3::ZERO);
+    assert_eq!(fed(&mut world), (true, true));
+    let volume = world.resource::<WindVolume>().expect("a volume");
+    assert!(volume.texels.iter().all(|t| *t == [0.0; 4]));
+    ackee_engine::simulation::set_wind(&mut world, Vec3::new(6.0, 0.0, -2.0));
+    assert_eq!(fed(&mut world), (true, true));
+    // The wind gone again (a load into a scene without weather): so is the volume.
+    world.remove_resource::<ackee_engine::simulation::Wind>();
+    assert_eq!(fed(&mut world), (false, false));
+    // A motor alone is a field that varies, and is drawn.
+    world.spawn_bundle((
+        Transform::from_xyz(8.0, 0.0, -4.0),
+        WindMotor(WindMotorDesc {
+            kind: WindMotorKindDesc::Vortex { pull: 0.0 },
+            strength: 12.0,
+            radius: 30.0,
+            falloff: 6.0,
+        }),
+    ));
+    assert_eq!(fed(&mut world), (true, true));
 }

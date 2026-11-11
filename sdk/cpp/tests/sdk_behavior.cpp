@@ -2960,8 +2960,15 @@ std::string g_mix_calls;
 bool g_hrtf = false;
 AckeeSoundShape g_shape{};
 std::string_view mix_text(AckeeStr text) { return {text.data, text.length}; }
+// Six decimals in every standard: C++26's std::to_string writes a float the shortest way
+// ("0.5"), where C++20 and C++23 write "0.500000".
+std::string mix_number(float value) {
+    char text[48];
+    std::snprintf(text, sizeof text, "%f", static_cast<double>(value));
+    return text;
+}
 bool fake_audio_control_set(void*, AckeeStr name, float value) {
-    g_mix_calls += "set " + std::string(mix_text(name)) + " " + std::to_string(value) + ";";
+    g_mix_calls += "set " + std::string(mix_text(name)) + " " + mix_number(value) + ";";
     return mix_text(name) == "duck";
 }
 bool fake_audio_control_gate(void*, AckeeStr name, bool on) {

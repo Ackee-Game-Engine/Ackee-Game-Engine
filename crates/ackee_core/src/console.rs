@@ -872,6 +872,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "writes files, which Miri's isolation refuses")]
     fn exec_runs_a_file_and_handlers_receive_arguments() {
         static CALLS: AtomicU32 = AtomicU32::new(0);
         let mut console = console();

@@ -15,6 +15,14 @@
 //! wind everywhere fills the lattice with that wind without sampling it. The Downlevel tier
 //! keeps the uniform wind, per object, as before, and is never given a volume.
 //!
+//! **Not where nothing has set a wind.** A world with no [`Wind`](crate::simulation::Wind) --
+//! no weather, no script, nothing in the scene's environment -- is drawn in the renderer's
+//! default wind rather than in still air ([`feed_wind`](crate::terrain_foliage::feed_wind)),
+//! and the field knows nothing of that default: its lattice would be still air, which grass and
+//! trees read as no sway at all. So such a world is given no volume ([`WindVolume::wanted`])
+//! and every reader keeps the frame's one wind, which is the frame it drew before there was a
+//! volume. Zones and motors still make one: they are winds the scene asked for.
+//!
 //! **Determinism.** Nothing the simulation reads comes from here: the CPU's own users (physics,
 //! gameplay, the CPU cloth and hair the reports hash) sample [`WindField`] directly. This is a
 //! picture of that field for the GPU, as the surface image is of the surface grid.
@@ -60,6 +68,18 @@ impl Default for WindVolume {
 }
 
 impl WindVolume {
+    /// Whether a world is given a volume at all: one where a wind has been set (`wind_set`,
+    /// the [`Wind`](crate::simulation::Wind) resource being there, whatever it says), or whose
+    /// field has zones or motors in it.
+    ///
+    /// A world where nothing has set a wind and nothing varies is not: the renderer draws it
+    /// in [`WindFrame::default`](ackee_render::WindFrame::default), the wind every scene was
+    /// drawn in before there was weather, and a lattice of the field's still air would take
+    /// that sway away from its grass and trees.
+    pub fn wanted(wind_set: bool, field: &WindField) -> bool {
+        wind_set || !field.is_uniform()
+    }
+
     /// The lattice's corner for a camera: whole cells, the camera `BELOW` cells from the bottom
     /// and in the middle across.
     pub fn origin_for(camera: Vec3) -> Vec3 {
@@ -220,7 +240,8 @@ impl WindVolume {
 }
 
 /// Builds the volume round the camera and gives it to the renderer, on the Full tier, once a
-/// fixed tick; on the Downlevel tier, or with no renderer, it takes nothing away.
+/// fixed tick; on the Downlevel tier, or with no renderer, it takes nothing away. A world where
+/// nothing has set a wind is given none, and loses the one it had ([`WindVolume::wanted`]).
 pub fn feed_wind_volume(world: &mut World) {
     let full = world
         .resource::<Renderer>()
@@ -229,6 +250,18 @@ pub fn feed_wind_volume(world: &mut World) {
         return;
     }
     ackee_core::profile_scope!("wind volume");
+    let wind_set = world.resource::<crate::simulation::Wind>().is_some();
+    let wanted = match world.resource::<WindField>() {
+        Some(field) => WindVolume::wanted(wind_set, field),
+        None => WindVolume::wanted(wind_set, &WindField::from_world(world)),
+    };
+    if !wanted {
+        world.remove_resource::<WindVolume>();
+        if let Some(renderer) = world.resource_mut::<Renderer>() {
+            renderer.set_wind_volume(None);
+        }
+        return;
+    }
     let tick = world
         .resource::<ackee_core::FixedTime>()
         .map_or(0, ackee_core::FixedTime::tick);

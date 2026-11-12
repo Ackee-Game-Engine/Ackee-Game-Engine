@@ -36,8 +36,10 @@
 //! is read by [`inspect`], which needs only the `[project]` section of `ackee.toml`, so a
 //! project saved by a newer engine still lists.
 
+pub mod editor_lock;
 pub mod engines;
 pub mod inspect;
+pub mod job;
 pub mod probe;
 pub mod projects;
 pub mod retarget;

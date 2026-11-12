@@ -351,6 +351,17 @@ graphs, where the table says so) with the same input and checks that their scree
 reports are identical, for dynamic and (where the table says so) packaged and statically linked
 builds.
 
+## `ackee launcher`
+
+```text
+ackee launcher [--page projects|new|engines|samples|learn]
+```
+
+Opens the [Ackee Launcher](../launcher.md), the window that lists projects, makes new ones,
+knows the engines on this machine and opens the editor. It is the program `ackee_launcher`
+beside `ackee`, and `ackee launcher` returns as soon as it has started. `--page` opens it on a
+page other than Projects.
+
 ## `ackee projects` and `ackee engines`
 
 ```text
@@ -427,6 +438,7 @@ installs and changes nothing. Each check is ok, a warning or missing:
 | `cc` | Elsewhere: a C and C++ compiler | missing |
 | `cmake` | CMake 3.28 or newer, which builds C++ projects | missing |
 | `player`, `editor` | `ackee_player` and `ackee_editor` beside `ackee`, the same version as it | missing |
+| `launcher` | `ackee_launcher` beside `ackee`, the same version as it | warning |
 | `dxc`, `agility`, `dlss` | On Windows: the optional libraries, each with what a game loses without it | warning |
 | `steam` | The Steam shim and Valve's library | warning |
 | `gpu` | The adapter, backend and driver the engine would draw with; a software renderer is a warning | warning |

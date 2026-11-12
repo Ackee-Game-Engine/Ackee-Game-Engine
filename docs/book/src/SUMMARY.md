@@ -5,6 +5,7 @@
 # Getting started
 
 - [Installing and building](getting-started.md)
+- [The launcher](launcher.md)
 - [Your first game](first-game/index.md)
   - [The first-person shooter](first-game/fps.md)
   - [The third-person action game](first-game/third-person.md)

@@ -8,9 +8,14 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+# No engine crate beyond `ackee_project`: the launcher links no engine, and asks each one about
+# itself through its own `ackee`.
 [dependencies]
 ackee_launcher_core.workspace = true
 ackee_project.workspace = true
+ackee_ui_kit.workspace = true
+egui = "0.36"
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

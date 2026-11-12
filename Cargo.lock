@@ -545,6 +545,9 @@ version = "0.1.0"
 dependencies = [
  "ackee_launcher_core",
  "ackee_project",
+ "ackee_ui_kit",
+ "egui",
+ "tracing-subscriber",
 ]
 
 [[package]]

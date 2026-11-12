@@ -126,7 +126,11 @@ pub enum Purpose {
     /// `ackee samples copy`.
     CopySample { sample: String },
     /// `cargo build` of an engine's programs.
-    BuildEngine { engine: String },
+    BuildEngine {
+        engine: String,
+        /// Where the build puts the programs: the engine is listed there once it succeeds.
+        bin: String,
+    },
     /// A script that fetches an optional library for an engine.
     Fetch { engine: String, what: String },
 }
@@ -203,6 +207,8 @@ enum Update {
     Templates(String, Result<TemplateList, String>),
     Samples(String, Result<SampleList, String>),
     Doctor(String, Result<DoctorReport, String>),
+    /// The engine beside the launcher said where its checkout is: `(root, programs)`.
+    Adopt(PathBuf, PathBuf),
 }
 
 fn engine_answer(id: String, result: Result<EngineInfo, String>) -> Update {
@@ -462,6 +468,25 @@ impl Model {
         shown
     }
 
+    /// On a machine with no engines listed, lists the one whose programs are in `dir`: the
+    /// launcher's own folder, where the engine it was built with is. The engine is asked
+    /// where its checkout is, on a thread; it is on the list when it has answered.
+    pub fn adopt_engine_beside(&mut self, dir: &Path) {
+        let ackee = dir.join(engines::program_name("ackee"));
+        if !self.engines.is_empty() || !ackee.is_file() {
+            return;
+        }
+        let (sender, waker, bin) = (self.sender.clone(), self.waker.clone(), dir.to_path_buf());
+        std::thread::spawn(move || {
+            if let Ok(info) = EngineInfo::ask(&ackee)
+                && let Some(root) = info.engine_root
+                && sender.send(Update::Adopt(PathBuf::from(root), bin)).is_ok()
+            {
+                waker();
+            }
+        });
+    }
+
     // ---- asking engines ----------------------------------------------------------------
 
     /// Asks `engine` a question on a thread of its own; the answer arrives in [`Model::poll`].
@@ -571,6 +596,11 @@ impl Model {
                 Update::Doctor(id, result) => {
                     self.doctor.insert(id, loaded(result));
                 }
+                Update::Adopt(root, bin) => {
+                    if self.engines.is_empty() {
+                        self.add_engine(&root, Some(&bin), "");
+                    }
+                }
             }
         }
         let ended: Vec<(JobId, Purpose, bool)> = self
@@ -625,7 +655,18 @@ impl Model {
                     self.fail(format!("`{sample}` was not copied: see the output"));
                 }
             }
-            Purpose::BuildEngine { engine } => {
+            Purpose::BuildEngine { engine, bin } => {
+                // A debug engine rebuilt as release, or the other way, is listed where it now
+                // is. Only when it built: a build that failed or was stopped leaves the
+                // engine's entry as it was.
+                if success {
+                    let moved = self.registry.update_engines(|list| {
+                        if let Some(entry) = list.engines.iter_mut().find(|e| e.id == engine) {
+                            entry.bin.clone_from(&bin);
+                        }
+                    });
+                    self.attempt(moved);
+                }
                 // Its folders have changed, and so may what it says about itself.
                 self.reload_engines();
                 self.ask_engine(&engine);
@@ -901,6 +942,16 @@ impl Model {
         }
     }
 
+    /// Sets what the launcher does once a project's editor has opened, and keeps it.
+    pub fn set_after_open(&mut self, after_open: ackee_launcher_core::AfterOpen) {
+        let saved = self
+            .registry
+            .update_settings(|settings| settings.after_open = after_open);
+        if self.attempt(saved) {
+            self.settings.after_open = after_open;
+        }
+    }
+
     /// The folder New Project starts in.
     pub fn projects_dir(&self) -> PathBuf {
         self.settings
@@ -989,20 +1040,11 @@ impl Model {
             release,
             target_dir.as_deref(),
         ));
-        // A debug engine rebuilt as release, or the other way, is listed where it now is.
-        if !same_path(&built, &row.entry.bin) {
-            let moved = self.registry.update_engines(|list| {
-                if let Some(engine) = list.engines.iter_mut().find(|engine| engine.id == id) {
-                    engine.bin.clone_from(&built);
-                }
-            });
-            self.attempt(moved);
-            self.reload_engines();
-        }
         self.start(
             &title,
             Purpose::BuildEngine {
                 engine: id.to_owned(),
+                bin: built,
             },
             command,
         )
@@ -1103,6 +1145,14 @@ impl Model {
             },
             command,
         )
+    }
+
+    /// Whether an engine has been asked something and has not answered yet.
+    pub fn is_loading(&self) -> bool {
+        self.engines.iter().any(|row| row.info.is_loading())
+            || self.templates.values().any(Loadable::is_loading)
+            || self.samples.values().any(Loadable::is_loading)
+            || self.doctor.values().any(Loadable::is_loading)
     }
 
     /// Whether any job is still running: the window says so before it closes.

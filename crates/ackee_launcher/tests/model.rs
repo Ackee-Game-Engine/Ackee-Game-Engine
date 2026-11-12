@@ -574,6 +574,27 @@ fn engines_are_asked_listed_and_changed() {
     assert_eq!(row.info, Loadable::NotAsked, "there is nothing to ask yet");
     assert!(!row.is_default);
     assert!(world.model.build_engine("nowhere", false).is_err());
+
+    // 93f's test: a build that does not succeed leaves the engine's entry as it was. This
+    // checkout has no `Cargo.toml`, so cargo fails at once; asked for as release, the entry
+    // would have moved to `target/release` had it built.
+    let before = world.model.engine(&id).unwrap().entry.clone();
+    assert!(before.bin.ends_with("target/debug"), "{}", before.bin);
+    let build = world.model.build_engine(&id, true).unwrap();
+    world.wait_idle();
+    let tracked = world.model.job(build).unwrap();
+    assert_eq!(tracked.job.state(), JobState::Finished { success: false });
+    assert!(
+        tracked.job.text().contains("Cargo.toml"),
+        "cargo's own complaint is kept: {}",
+        tracked.job.text()
+    );
+    assert_eq!(world.model.engine(&id).unwrap().entry, before);
+    assert_eq!(
+        world.model.engine(&id).unwrap().state,
+        EngineState::NotBuilt
+    );
+    assert!(world.model.notice.as_ref().unwrap().error);
     world.model.run_doctor(&id);
     assert!(
         matches!(&world.model.doctor[&id], Loadable::Failed(why) if why.contains("not built")),

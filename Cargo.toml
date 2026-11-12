@@ -49,6 +49,7 @@ members = [
     "crates/ackee_engine",
     "crates/ackee_project",
     "crates/ackee_launcher_core",
+    "crates/ackee_launcher",
     "crates/ackee_editor_core",
     "crates/ackee_editor",
     "crates/ackee_editor_api",

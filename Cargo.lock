@@ -539,6 +539,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_launcher"
+version = "0.1.0"
+dependencies = [
+ "ackee_launcher_core",
+ "ackee_project",
+]
+
+[[package]]
 name = "ackee_launcher_core"
 version = "0.1.0"
 dependencies = [

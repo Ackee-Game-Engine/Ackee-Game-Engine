@@ -393,10 +393,60 @@ Anything started by `cargo test` or `cargo run` inside the engine's checkout kee
 under `target/ackee-user` instead (`.cargo/config.toml` sets `ACKEE_USER_DIR`), so the tests'
 temporary projects never appear in yours.
 
+## `ackee doctor`
+
+```text
+ackee doctor [--json] [--skip <id,id,...>]
+```
+
+Checks this machine for what the engine needs and says how to fix what is missing. It
+installs and changes nothing. Each check is ok, a warning or missing:
+
+| Check (`id`) | What it looks for | When absent |
+|---|---|---|
+| `rust`, `cargo` | Rust at the engine's minimum (1.97.1) or newer | missing |
+| `msvc`, `windows_sdk` | On Windows: Visual Studio or its Build Tools with the C++ tools, and a Windows SDK. Visual Studio older than 17.8 is a warning, since Rust still builds | missing |
+| `cc` | Elsewhere: a C and C++ compiler | missing |
+| `cmake` | CMake 3.28 or newer, which builds C++ projects | missing |
+| `player`, `editor` | `ackee_player` and `ackee_editor` beside `ackee`, the same version as it | missing |
+| `dxc`, `agility`, `dlss` | On Windows: the optional libraries, each with what a game loses without it | warning |
+| `steam` | The Steam shim and Valve's library | warning |
+| `gpu` | The adapter, backend and driver the engine would draw with; a software renderer is a warning | warning |
+| `disk` | Free space where builds go (`CARGO_TARGET_DIR`, or `target` in the checkout); under 60 GB is a warning | warning |
+
+The exit status is non-zero when something needed is missing; warnings do not change it.
+`--skip` leaves checks out by id: `gpu` takes a few seconds on D3D12. `--json` prints the same
+findings for a program to read, each with its `id`, `title`, `status`, `detail` and, where
+there is something to fix, `fix`. `RUSTC`, `CARGO` and `CMAKE` name the tools to check where
+they are not the ones on the `PATH`.
+
+## `ackee samples` and what the engine says about itself
+
+```text
+ackee samples [--json]
+ackee new --templates --json
+ackee --version --json
+```
+
+`ackee samples` lists the samples the engine comes with: each one's name, its title and the
+languages it is in. The three `--json` forms are how the Ackee Launcher asks an engine about
+itself, since it links none:
+
+- `ackee --version --json`: the version, the scripting ABI's major and minor, the commit and
+  the Rust compiler it was built with, the build profile, the checkout it belongs to, and
+  where its player, editor and launcher are (null for one that is not built). Without
+  `--json` it prints `ackee 0.1.0`, as it always has; an engine from before these answers
+  prints that line either way, which is how the launcher knows it is one.
+- `ackee new --templates --json`: the blank project and the starter templates, each with its
+  name, title, description, languages, page in the book and picture.
+- `ackee samples --json`: each sample's name, title, description, picture, and the project
+  folder for each language.
+
 ## Environment variables
 
 | Variable | |
 |---|---|
+| `RUSTC`, `CMAKE` | The Rust compiler and the CMake that `ackee doctor` checks (default: the ones on the `PATH`); `CARGO` likewise |
 | `ACKEE_USER_DIR` | Where the Ackee Launcher's lists of projects and engines are kept (default: your settings folder; see [`ackee projects`](#ackee-projects-and-ackee-engines)) |
 | `ACKEE_FAKE_DLC` | DLC app ids, separated by commas, that a run owns on any platform services backend, with store pages opening without a store: for tests and screenshots of what a buyer sees (see [Platform services](../platform-services.md#dlc)) |
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |

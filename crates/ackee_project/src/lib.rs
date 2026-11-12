@@ -39,6 +39,7 @@
 pub mod game_file;
 pub mod layers;
 pub mod parity;
+pub mod samples;
 pub mod starter;
 pub mod texture_groups;
 pub mod user_dirs;

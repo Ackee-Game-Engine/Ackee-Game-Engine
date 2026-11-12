@@ -175,6 +175,11 @@ static ALLOCATOR: ackee_engine::core::memory::TrackingAllocator =
     ackee_engine::core::memory::TrackingAllocator;
 
 fn main() -> ExitCode {
+    // Asked by `ackee doctor`, which checks that the engine's programs were built together.
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("ackee_editor {}", ackee_project::ENGINE_VERSION);
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

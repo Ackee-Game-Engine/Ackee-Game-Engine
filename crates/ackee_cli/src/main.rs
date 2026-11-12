@@ -29,10 +29,15 @@
 //! ackee projects list [--json] | add <project-dir> | remove <project-dir> | scan <dir>
 //! ackee engines list [--json] | add [checkout-dir] [--bin dir] [--label text] | remove <id>
 //!               | default [id]
+//! ackee samples [--json]
+//! ackee doctor [--json] [--skip id,id]
+//! ackee --version [--json]
 //! ```
 
+mod about;
 mod assets;
 mod builder;
+mod doctor;
 mod face;
 mod icon;
 mod launch;
@@ -291,7 +296,16 @@ USAGE:
                   | remove <id> | default [id]
         The launcher's list of engines: source checkouts, each with the folder its programs
         were built in. `add` without a folder lists the engine this `ackee` is from.
-    ackee --version";
+    ackee samples [--json]
+        The samples this engine comes with, and the languages each is in.
+    ackee doctor [--json] [--skip <id,id,...>]
+        Check this machine for what the engine needs (Rust, the C++ build tools, CMake, the
+        engine's own programs, the optional libraries, the GPU, disk space) and say how to
+        fix what is missing. Nothing is installed. Non-zero when something needed is missing.
+    ackee --version [--json]
+        The engine's version. --json adds the scripting ABI, the commit and compiler it was
+        built with, and where its programs are; `ackee new --templates --json` and `ackee
+        samples --json` answer the same way. The Ackee Launcher reads these.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -335,6 +349,14 @@ fn run(args: &[String]) -> Result<(), String> {
         "mcp" => cmd_mcp(rest),
         "projects" => registry::cmd_projects(rest),
         "engines" => registry::cmd_engines(rest),
+        "samples" => about::cmd_samples(rest),
+        "doctor" => doctor::cmd_doctor(rest),
+        // An engine from before Phase 93 prints the plain line whatever follows, which is how
+        // the launcher knows it is one.
+        "--version" | "-V" if rest.iter().any(|arg| arg == "--json") => {
+            about::print_engine_info();
+            Ok(())
+        }
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -442,9 +464,17 @@ impl Parsed {
 }
 
 fn cmd_new(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--templates"], &["--lang", "--dir", "--template"])?;
+    let parsed = parse(
+        args,
+        &["--templates", "--json"],
+        &["--lang", "--dir", "--template"],
+    )?;
     if parsed.has("--templates") {
-        print_templates();
+        if parsed.has("--json") {
+            about::print_templates_json();
+        } else {
+            print_templates();
+        }
         return Ok(());
     }
     let [name] = parsed.positional.as_slice() else {

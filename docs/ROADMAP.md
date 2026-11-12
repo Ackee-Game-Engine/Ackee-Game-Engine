@@ -4185,7 +4185,7 @@ The program a developer opens first: it lists their projects, makes new ones fro
   - **MCP:** `launcher.projects` and `launcher.engines` return what the two `list --json` commands print.
   - **Left for later items:** nothing reads `launcher.toml` until the launcher exists (93d, 93e), and pinning has no command; the Projects page does it (93d).
 
-- [ ] **93b — Asking an engine about itself, and `ackee doctor`.**
+- [x] **93b — Asking an engine about itself, and `ackee doctor`.**
   - `ackee --version --json`: the version, the ABI's major and minor, the commit, the build profile, the Rust compiler it was built with, and where its player and editor are.
   - `ackee new --templates --json`: each template's name, title, description, languages, book page and preview picture.
   - `ackee samples --json`: each sample's name, title, description, languages and picture. The list the editor builds today by reading `samples/` (91c) moves into `ackee_project`, so the editor and the launcher show the same one.
@@ -4203,6 +4203,14 @@ The program a developer opens first: it lists their projects, makes new ones fro
     - a `PATH` with no CMake, and one with an old Rust, each give the named finding and a non-zero exit;
     - the JSON of each command is held by a schema test;
     - an engine from before this phase, which answers only `ackee 0.1.0`, is read as an older engine and not as an error.
+
+  *As built (2026-11-11).*
+  - **One set of types for both sides.** `ackee_launcher_core::probe` has the answers (`EngineInfo`, `TemplateList`, `SampleList`, `DoctorReport`). `ackee` prints them by serializing those types and the launcher reads them back, so the two cannot drift inside one engine. Between engines every field but an answer's first has a default.
+  - **`ackee --version --json`** adds the Rust the engine needs (`rust_version`) and the checkout it belongs to. A `build.rs` in `ackee_cli` records the commit, the compiler and the profile. `ackee_player --version` and `ackee_editor --version` are new, so the doctor can compare them.
+  - **The blank project is a template too:** it is the first entry of `ackee new --templates --json`, with an empty `name`. No template has a picture yet; `preview` is the path `samples/starter_assets/previews/<name>.png` where that file exists.
+  - **`ackee samples`** is a command of its own, with `--json`. The list is `ackee_project::samples`; the editor's panel moves to it in 93h.
+  - **`ackee doctor`:** the checks listed above, with `--skip` to leave some out. The tools it checks can be named with `RUSTC`, `CARGO` and `CMAKE`, which is how its tests give it an old Rust. Free space is asked of `fsutil` or `df`, so the CLI needs no `unsafe` for it. Visual Studio older than 17.8 is a warning and not missing, because Rust projects still build.
+  - **Not done:** the doctor does not check a C++ compiler's own version outside Windows; the Linux checks come with Phase 90.
 
 - [ ] **93c — One look for two programs.**
   - `ackee_ui_kit`: the theme, the icons, the widgets, the fonts, the logo mark and the window icon, moved from `ackee_editor`, which re-exports them under their old paths so nothing else changes.

@@ -1,0 +1,172 @@
+//! What this engine says about itself when asked in JSON (Phase 93b): `ackee --version --json`,
+//! `ackee new --templates --json` and `ackee samples [--json]`.
+//!
+//! The Ackee Launcher links no engine; it runs each engine's `ackee` and reads these. The
+//! answers are `ackee_launcher_core::probe`'s types, serialized, so what is printed here is
+//! what the launcher reads.
+
+use std::path::Path;
+
+use ackee_launcher_core::probe::{
+    Abi, EngineInfo, Programs, SampleInfo, SampleLanguage, SampleList, TemplateInfo, TemplateList,
+};
+use ackee_launcher_core::stored_path;
+use ackee_project::Language;
+use ackee_project::starter::Template;
+
+use crate::paths;
+
+pub const SAMPLES_USAGE: &str = "\
+ackee samples [--json]
+    The samples this engine comes with: each one's name, title and the languages it is in.
+    `ackee run samples/<name>_<language>` plays one.";
+
+fn pretty<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string_pretty(value).expect("an answer serializes")
+}
+
+/// What `--lang` takes for a language.
+fn language_name(language: Language) -> &'static str {
+    match language {
+        Language::Cpp => "cpp",
+        Language::Rust => "rust",
+        Language::Graph => "graph",
+    }
+}
+
+/// What this engine is.
+pub fn engine_info() -> EngineInfo {
+    let program = |name: &str| {
+        paths::sibling_executable(name)
+            .ok()
+            .map(|path| stored_path(&path))
+    };
+    EngineInfo {
+        version: ackee_project::ENGINE_VERSION.to_owned(),
+        abi: Abi {
+            major: ackee_engine::script_host::ffi::ACKEE_API_VERSION_MAJOR,
+            minor: ackee_engine::script_host::ffi::ACKEE_API_VERSION_MINOR,
+        },
+        commit: option_env!("ACKEE_BUILD_COMMIT").map(str::to_owned),
+        profile: env!("ACKEE_BUILD_PROFILE").to_owned(),
+        rustc: env!("ACKEE_BUILD_RUSTC").to_owned(),
+        rust_version: env!("CARGO_PKG_RUST_VERSION").to_owned(),
+        engine_root: paths::engine_root().ok().map(|root| stored_path(&root)),
+        programs: Programs {
+            ackee: std::env::current_exe().ok().map(|path| stored_path(&path)),
+            player: program("ackee_player"),
+            editor: program("ackee_editor"),
+            launcher: program("ackee_launcher"),
+        },
+        older: false,
+    }
+}
+
+/// `ackee --version --json`.
+pub fn print_engine_info() {
+    println!("{}", pretty(&engine_info()));
+}
+
+/// Everything `ackee new` can make: the blank project, then the starter templates.
+pub fn templates() -> TemplateList {
+    let languages: Vec<String> = [Language::Cpp, Language::Rust, Language::Graph]
+        .map(language_name)
+        .map(str::to_owned)
+        .to_vec();
+    let engine = paths::engine_root().ok();
+    let mut templates = vec![TemplateInfo {
+        name: String::new(),
+        title: "Blank project".to_owned(),
+        description: "One Rotator component on a spinning cube: the smallest project that \
+                      runs, to build your own game on."
+            .to_owned(),
+        languages: languages.clone(),
+        book_page: Some("first-component.md".to_owned()),
+        preview: None,
+    }];
+    templates.extend(Template::ALL.map(|template| {
+        TemplateInfo {
+            name: template.name().to_owned(),
+            title: template.title().to_owned(),
+            description: template.description().to_owned(),
+            languages: languages.clone(),
+            book_page: Some(template.book_page().to_owned()),
+            preview: engine
+                .as_deref()
+                .and_then(|root| template_preview(root, template)),
+        }
+    }));
+    TemplateList { templates }
+}
+
+/// A template's picture, where the engine has one: `samples/starter_assets/previews/<name>.png`.
+fn template_preview(engine_root: &Path, template: Template) -> Option<String> {
+    let path = engine_root
+        .join("samples/starter_assets/previews")
+        .join(format!("{}.png", template.name()));
+    path.is_file().then(|| stored_path(&path))
+}
+
+/// `ackee new --templates --json`.
+pub fn print_templates_json() {
+    println!("{}", pretty(&templates()));
+}
+
+/// The samples of the engine at `engine_root`.
+pub fn samples(engine_root: &Path) -> SampleList {
+    SampleList {
+        samples: ackee_project::samples::list(engine_root)
+            .into_iter()
+            .map(|sample| SampleInfo {
+                name: sample.name,
+                title: sample.title,
+                description: sample.description,
+                languages: sample
+                    .languages
+                    .iter()
+                    .map(|(language, dir)| SampleLanguage {
+                        language: language_name(*language).to_owned(),
+                        dir: stored_path(dir),
+                    })
+                    .collect(),
+                picture: sample.picture.as_deref().map(stored_path),
+            })
+            .collect(),
+    }
+}
+
+/// `ackee samples [--json]`.
+pub fn cmd_samples(args: &[String]) -> Result<(), String> {
+    let parsed = crate::parse(args, &["--json"], &[])?;
+    if !parsed.positional.is_empty() {
+        return Err(format!(
+            "`ackee samples` takes no folder\n\n{SAMPLES_USAGE}"
+        ));
+    }
+    let list = samples(&paths::engine_root()?);
+    if parsed.has("--json") {
+        println!("{}", pretty(&list));
+        return Ok(());
+    }
+    for sample in &list.samples {
+        let languages: Vec<&str> = sample
+            .languages
+            .iter()
+            .map(|language| language.language.as_str())
+            .collect();
+        println!(
+            "{:<22}{}  ({})",
+            sample.name,
+            sample.title,
+            languages.join(", ")
+        );
+        if !sample.description.is_empty() {
+            println!("{:<22}{}", "", sample.description);
+        }
+    }
+    println!(
+        "\n{} samples. Play one with `ackee run samples/<name>_<language>`.",
+        list.samples.len()
+    );
+    Ok(())
+}

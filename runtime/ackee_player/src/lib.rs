@@ -2062,6 +2062,11 @@ pub fn main_with(static_modules: &[StaticModule]) -> ExitCode {
     // The crash monitor is this executable started again (Phase 29b); it opens no window and
     // touches nothing of the engine's.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Asked by `ackee doctor`, which checks that the engine's programs were built together.
+    if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
+        println!("ackee_player {}", ackee_project::ENGINE_VERSION);
+        return ExitCode::SUCCESS;
+    }
     if args.first().map(String::as_str) == Some(ackee_engine::report::MONITOR_FLAG) {
         return match ackee_engine::report::run_monitor(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,

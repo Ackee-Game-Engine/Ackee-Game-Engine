@@ -38,12 +38,14 @@
 
 pub mod engines;
 pub mod inspect;
+pub mod probe;
 pub mod projects;
 pub mod settings;
 mod store;
 
 pub use engines::{EngineEntry, EngineList, EngineState};
 pub use inspect::{ProjectInfo, ProjectState, inspect, scan};
+pub use probe::{DoctorReport, EngineInfo, Finding, SampleList, Status, TemplateList};
 pub use projects::{ProjectEntry, ProjectList};
 pub use settings::{AfterOpen, LauncherSettings};
 pub use store::Registry;

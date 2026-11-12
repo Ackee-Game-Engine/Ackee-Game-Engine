@@ -26,6 +26,8 @@ ackee_launcher_core.workspace = true
 ackee_gpu_jobs.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json.workspace = true
+# `ackee doctor` asks wgpu which adapter the engine would choose.
+pollster.workspace = true
 
 [dev-dependencies]
 # The movie render's test reads its EXR frames back (Phase 81c).

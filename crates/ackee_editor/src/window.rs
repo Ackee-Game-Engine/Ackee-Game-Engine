@@ -219,15 +219,11 @@ impl Shell {
     }
 }
 
-/// The Ackee mark, for the title bar and the taskbar. A window without an icon
-/// still works, so a broken decode is not worth failing the editor over.
+/// The Ackee mark, for the title bar and the taskbar: the kit's, which the launcher's window
+/// wears too. A window without an icon still works, so a broken decode is not worth failing
+/// the editor over.
 fn window_icon() -> Option<Icon> {
-    let png = include_bytes!("../icons/window-icon-64.png");
-    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .ok()?
-        .into_rgba8();
-    let (width, height) = image.dimensions();
-    Icon::from_rgba(image.into_raw(), width, height).ok()
+    ackee_ui_kit::shell::window_icon()
 }
 
 impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
@@ -410,7 +406,7 @@ mod tests {
     fn the_window_icon_decodes() {
         assert!(
             super::window_icon().is_some(),
-            "icons/window-icon-64.png did not decode"
+            "ackee_ui_kit's icons/window-icon-64.png did not decode"
         );
     }
 }

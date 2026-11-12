@@ -338,6 +338,7 @@ dependencies = [
  "ackee_import",
  "ackee_mcp",
  "ackee_project",
+ "ackee_ui_kit",
  "ackee_upscale",
  "egui",
  "egui-wgpu",
@@ -926,6 +927,21 @@ dependencies = [
  "ackee_vfs",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "ackee_ui_kit"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "png",
+ "pollster",
+ "tracing",
+ "tracing-subscriber",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

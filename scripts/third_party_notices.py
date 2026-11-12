@@ -107,17 +107,17 @@ COMPONENTS = [
     },
     {
         "name": "Hanken Grotesk (font)",
-        "where": "crates/ackee_editor/fonts: the editor's interface text",
+        "where": "crates/ackee_ui_kit/fonts: the interface text of the editor and the launcher",
         "in": {"engine"},
         "licence": "SIL Open Font License 1.1",
-        "text": "crates/ackee_editor/fonts/OFL-HankenGrotesk.txt",
+        "text": "crates/ackee_ui_kit/fonts/OFL-HankenGrotesk.txt",
     },
     {
         "name": "Azeret Mono (font)",
-        "where": "crates/ackee_editor/fonts: the editor's monospaced text",
+        "where": "crates/ackee_ui_kit/fonts: the monospaced text of the editor and the launcher",
         "in": {"engine"},
         "licence": "SIL Open Font License 1.1",
-        "text": "crates/ackee_editor/fonts/OFL-AzeretMono.txt",
+        "text": "crates/ackee_ui_kit/fonts/OFL-AzeretMono.txt",
     },
 ]
 

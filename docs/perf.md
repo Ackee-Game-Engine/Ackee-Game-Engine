@@ -5083,6 +5083,77 @@ python3 scripts/measure_editor_start.py --editor <target>/release/ackee_editor.e
 # --mode cold [--empty-pipeline-cache] --cold-root <a directory on the disk to measure>
 ```
 
+### The UI shell's start
+
+`ackee_ui_kit::shell` (Phase 93c) is the window the Ackee Launcher is built on: winit, egui and a
+small wgpu device, with no renderer. Its example, `shell_hello`, opens a 720×420 window of themed
+widgets; `--frames 3` closes it after three frames. The shell logs `shell start-up: first frame
+presented` once the first frame has been presented and the window shown, with `process_ms` (from
+the first line of `main`), `window_ms` and `device_ms` (the window, then the GPU device, its
+surface and egui's pipeline), the backend and the adapter. A script timed each launch from outside
+as well, from starting the process to reading that line, which adds loading the 14 MiB
+executable (17–28 ms).
+
+Release build, warm (one unrecorded launch first), each backend named with `WGPU_BACKEND`, five
+launches each, on the development machine (an RTX 4070 driving the 4K display the window opens
+on, and an AMD integrated GPU driving a second display). The machine was not quiet: other builds
+kept its processor between 30 % and 70 % busy, so read these as an upper bound.
+
+| Backend | Process to first frame, each launch | Median | Of which the device (`device_ms − window_ms`) |
+|---|---|---|---|
+| OpenGL | 716, 701, 694, 716, 710 ms | **710 ms** | 630–640 ms |
+| Vulkan | 1,045, 1,000, 985, 981, 1,012 ms | **1,000 ms** | 910–970 ms |
+| Direct3D 12 | 9,795, 9,809, 9,836, 9,611, 9,654 ms | **9,795 ms** | 9,530–9,760 ms |
+
+Ten more OpenGL launches gave 738, 997, 686, 703, 755, 700, 754, 685, 699 and 689 ms. A later
+set, taken while another build had every core busy, was about twice as slow on both OpenGL and
+Vulkan and is not in the table.
+
+- **What is the shell's own.** The window takes 21–28 ms, the first frame 7–11 ms and showing
+  the window about 20 ms. Everything else is the GPU driver and wgpu bringing a device up.
+- **Where each backend's time goes** (`RUST_LOG=ackee_ui_kit=debug`, one launch each):
+  - *OpenGL:* the instance, which makes a WGL context, 207–221 ms; opening the device 570–750 ms;
+    the surface 6 ms.
+  - *Vulkan:* the instance, 685–950 ms (the loader, two vendors' drivers and the overlay layers
+    installed on this machine); the adapter and the device 30–80 ms; the swapchain 220–235 ms.
+  - *Direct3D 12:* the instance 16–21 ms; then **9.5–9.8 s listing adapters**, where wgpu opens
+    a device on each one to read its features; the device 45–85 ms; the swapchain 4 ms. "The
+    editor's start" above measured this listing at about 2.8 s; it was three times that here,
+    on the same machine, and why was not traced.
+- **The default order is OpenGL, Vulkan, Direct3D 12** (`shell::DEFAULT_BACKENDS`), tried one at
+  a time, so the slower ones cost nothing where the first one opens.
+- **The adapter is the first the system lists,** not the one that draws least power. Asking for
+  least power picked the integrated GPU, which the window is not on: Vulkan then spent
+  **9.6–10.6 s making the swapchain** (three launches: 11.6, 11.3 and 10.5 s to the first
+  frame). The first adapter is the one the desktop is drawn on; on a laptop that is the
+  integrated one anyway. `WGPU_POWER_PREF=low` or `high` asks otherwise.
+- **OpenGL does not wait for the display here.** 600 frames of a continuous animation took
+  0.88 s on OpenGL (about 700 a second) and 4.35 s on Vulkan (138 a second, on a 144 Hz
+  display). The shell therefore paces OpenGL's animations itself, to one frame a refresh by
+  the event loop's timer, which came to roughly 60 frames a second in a run that also resized
+  and minimised the window. Pacing Vulkan the same way only slowed it to the same 60 or so, so
+  the other backends are left to their vertical sync.
+- **Idle.** `--exit-after 6` leaves the window alone for six seconds and has a worker thread
+  wake it to close: 5 frames were drawn in all, and from 1.5 s after the window appeared to
+  the exit the process used 31 ms of processor time on OpenGL and 47 ms on Vulkan, which
+  includes the wake, the last frames and tearing the device down.
+
+| Budget (the launcher's, Phase 93) | Measured | |
+|---|---|---|
+| First frame within 500 ms of process start, warm | 710 ms on OpenGL (worst 716 ms), 1,000 ms on Vulkan | **missed**; about 60 ms of it is the shell's |
+
+What would close the gap has not been built: a D3D12 path that opens only the default adapter
+(it needs a change to the vendored wgpu-hal, and would have to be measured), or a window drawn
+without a GPU device at all (it needs a crate the engine does not have yet).
+
+```bash
+cargo build --release -p ackee_ui_kit --example shell_hello
+WGPU_BACKEND=vulkan <target>/release/examples/shell_hello.exe --frames 3     # the start-up line
+RUST_LOG=ackee_ui_kit=debug <target>/release/examples/shell_hello.exe --frames 3
+<target>/release/examples/shell_hello.exe --exit-after 6                     # frames drawn: 5
+<target>/release/examples/shell_hello.exe --exercise     # resize, minimise, restore, by backend
+```
+
 ### Binary and install sizes
 
 Release builds (the workspace's default release profile: no LTO, 16 codegen units; on MSVC the

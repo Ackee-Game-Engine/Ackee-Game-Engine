@@ -1,6 +1,7 @@
-//! The editor's look, in one place: the Workbench palette (warm seed black with the aril
-//! accent from the Ackee mark), the semantic colors every panel shares, the sizes rows and
-//! controls are built on, and the egui and dock styles made from them.
+//! The look of the editor and the launcher, in one place: the Workbench palette (warm seed
+//! black with the aril accent from the Ackee mark), the semantic colors every panel shares,
+//! the sizes rows and controls are built on, and the egui style made from them. (The dock's
+//! style, made from the same palette, is the editor's: `ackee_editor::theme::dock`.)
 //!
 //! Panels take their colors from here rather than spelling them out, so "error red" is one
 //! color and a change to it is one edit.
@@ -273,50 +274,6 @@ fn visuals() -> egui::Visuals {
     visuals
 }
 
-/// The dock's tabs and separators, in the same palette.
-pub fn dock(style: &egui::Style) -> egui_dock::Style {
-    let mut dock = egui_dock::Style::from_egui(style);
-    dock.dock_area_padding = None;
-    dock.main_surface_border_stroke = Stroke::NONE;
-    dock.separator.width = 1.0;
-    dock.separator.extra_interact_width = 6.0;
-    dock.separator.color_idle = LINE_DARK;
-    dock.separator.color_hovered = ACCENT_LINE;
-    dock.separator.color_dragged = ACCENT;
-
-    dock.tab_bar.bg_fill = PANEL;
-    dock.tab_bar.height = 30.0;
-    dock.tab_bar.hline_color = LINE_SOFT;
-    dock.tab_bar.corner_radius = CornerRadius::ZERO;
-    dock.tab_bar.fill_tab_bar = false;
-
-    let tab = |text: Color32, fill: Color32| egui_dock::TabInteractionStyle {
-        outline_color: Color32::TRANSPARENT,
-        corner_radius: CornerRadius::ZERO,
-        bg_fill: fill,
-        text_color: text,
-    };
-    dock.tab.active = tab(TEXT, PANEL);
-    dock.tab.focused = tab(ACCENT, PANEL);
-    dock.tab.inactive = tab(TEXT_TERTIARY, PANEL);
-    dock.tab.hovered = tab(TEXT, HEADER);
-    dock.tab.active_with_kb_focus = dock.tab.active.clone();
-    dock.tab.focused_with_kb_focus = dock.tab.focused.clone();
-    dock.tab.inactive_with_kb_focus = dock.tab.inactive.clone();
-    dock.tab.hline_below_active_tab_name = false;
-    dock.tab.spacing = 0.0;
-    dock.tab.tab_body.bg_fill = PANEL;
-    dock.tab.tab_body.stroke = Stroke::NONE;
-    dock.tab.tab_body.corner_radius = CornerRadius::ZERO;
-    dock.tab.tab_body.inner_margin = Margin::same(6);
-
-    dock.buttons.close_tab_color = TEXT_TERTIARY;
-    dock.buttons.close_tab_active_color = TEXT;
-    dock.buttons.close_tab_bg_fill = HOVER;
-    dock.overlay.selection_color = ACCENT.gamma_multiply(0.25);
-    dock
-}
-
 /// The color a line of log text is drawn in.
 pub fn severity_color(severity: Severity) -> Color32 {
     match severity {
@@ -362,5 +319,87 @@ impl Severity {
 
     pub fn index(self) -> usize {
         self as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_embedded_fonts_are_first_in_their_families() {
+        let fonts = fonts();
+        for name in ["hanken-grotesk", "hanken-grotesk-semibold", "azeret-mono"] {
+            let data = fonts
+                .font_data
+                .get(name)
+                .unwrap_or_else(|| panic!("{name}"));
+            // A TrueType file starts with its version, 1.0.
+            assert_eq!(
+                data.font[..4],
+                [0, 1, 0, 0],
+                "{name} is not a TrueType file"
+            );
+        }
+        let first = |family: &egui::FontFamily| fonts.families[family][0].as_str();
+        assert_eq!(first(&egui::FontFamily::Proportional), "hanken-grotesk");
+        assert_eq!(first(&egui::FontFamily::Monospace), "azeret-mono");
+        let semibold = &fonts.families[&egui::FontFamily::Name(SEMIBOLD.into())];
+        assert_eq!(semibold[0], "hanken-grotesk-semibold");
+        // egui's own fonts stay behind each, for the glyphs these lack.
+        assert!(semibold.len() > 1);
+        assert!(fonts.families[&egui::FontFamily::Proportional].len() > 1);
+    }
+
+    /// The theme on a context, with no window and no GPU: the three faces lay text out, each
+    /// as itself, and the style is the Workbench one.
+    #[test]
+    fn the_theme_applies_and_its_fonts_lay_out_text() {
+        let context = egui::Context::default();
+        apply(&context);
+        let mut widths = Vec::new();
+        let output = context.run_ui(egui::RawInput::default(), |ui| {
+            let visuals = ui.visuals();
+            assert_eq!(visuals.panel_fill, PANEL);
+            assert_eq!(visuals.selection.stroke.color, ACCENT);
+            assert_eq!(ui.spacing().interact_size.y, CONTROL);
+            assert_eq!(
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::FontId::proportional(12.5)
+            );
+            widths.clear();
+            for font in [
+                egui::FontId::proportional(14.0),
+                semibold(14.0),
+                egui::FontId::monospace(14.0),
+            ] {
+                let galley = ui.painter().layout_no_wrap(
+                    "Ackee Launcher 0123456789".to_owned(),
+                    font,
+                    Color32::PLACEHOLDER,
+                );
+                widths.push(galley.size().x);
+            }
+        });
+        // Nothing draws this frame, so the font atlas it made has nowhere to go.
+        output.drop_without_applying_deltas();
+        let [regular, heavier, mono] = widths[..] else {
+            panic!("the frame did not run");
+        };
+        assert!(regular > 50.0, "the interface face laid nothing out");
+        assert!(
+            heavier > regular,
+            "the semibold cut is not wider than the regular"
+        );
+        assert!(mono > heavier, "the monospaced face is not the widest");
+    }
+
+    #[test]
+    fn a_log_line_is_told_by_its_text() {
+        assert_eq!(Severity::of("ERROR no such file"), Severity::Error);
+        assert_eq!(Severity::of("WARN slow frame"), Severity::Warning);
+        assert_eq!(Severity::of("[build] Compiling"), Severity::Build);
+        assert_eq!(Severity::of("loaded level.ron"), Severity::Info);
+        assert_eq!(severity_color(Severity::Error), ERROR);
     }
 }

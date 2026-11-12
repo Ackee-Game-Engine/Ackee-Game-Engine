@@ -17,6 +17,7 @@ mod console;
 mod content;
 mod curve_widget;
 mod debugger;
+mod dock_style;
 mod effects;
 mod extension_ui;
 mod frame_debugger;
@@ -27,7 +28,6 @@ mod graph_find;
 mod help;
 mod hierarchy;
 mod history;
-pub mod icons;
 mod import;
 mod inspector;
 mod keymap;
@@ -50,7 +50,6 @@ mod settings;
 mod sky;
 mod source_control;
 mod terrain;
-pub mod theme;
 mod thumbnails;
 mod tiles;
 mod timeline;
@@ -58,11 +57,21 @@ mod ui_designer;
 mod viewport;
 mod water;
 mod weather_map;
-pub mod widgets;
 mod window;
 mod world_panel;
 
 use std::time::Duration;
+
+// The theme, the icons and the shared widgets live in `ackee_ui_kit`, so that the Ackee
+// Launcher has them too (Phase 93c); here they keep the paths they always had.
+pub use ackee_ui_kit::{icons, widgets};
+
+/// The editor's look: the kit's Workbench theme, and the dock's style made from it, which
+/// needs `egui_dock` and so stays here.
+pub mod theme {
+    pub use crate::dock_style::dock;
+    pub use ackee_ui_kit::theme::*;
+}
 
 pub use app::{ClientView, Dialog, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};

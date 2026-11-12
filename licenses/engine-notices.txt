@@ -180,7 +180,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
 Hanken Grotesk (font)
-  Where: crates/ackee_editor/fonts: the editor's interface text
+  Where: crates/ackee_ui_kit/fonts: the interface text of the editor and the
+    launcher
   Licence: SIL Open Font License 1.1
 ------------------------------------------------------------------------------
 
@@ -281,7 +282,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ------------------------------------------------------------------------------
 Azeret Mono (font)
-  Where: crates/ackee_editor/fonts: the editor's monospaced text
+  Where: crates/ackee_ui_kit/fonts: the monospaced text of the editor and the
+    launcher
   Licence: SIL Open Font License 1.1
 ------------------------------------------------------------------------------
 

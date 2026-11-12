@@ -19,8 +19,8 @@ Two generated files hold the full texts for what ships in binaries. Both are gen
 | What | Where | Licence | Text |
 |---|---|---|---|
 | Hack, a font | `crates/ackee_render/fonts/` (in-game UI text) | MIT and the Bitstream Vera licence | [Hack-LICENSE.txt](crates/ackee_render/fonts/Hack-LICENSE.txt) |
-| Hanken Grotesk, a font | `crates/ackee_editor/fonts/` (the editor) | SIL Open Font License 1.1 | [OFL-HankenGrotesk.txt](crates/ackee_editor/fonts/OFL-HankenGrotesk.txt) |
-| Azeret Mono, a font | `crates/ackee_editor/fonts/` (the editor, and the wordmark in `docs/branding`) | SIL Open Font License 1.1 | [OFL-AzeretMono.txt](crates/ackee_editor/fonts/OFL-AzeretMono.txt) |
+| Hanken Grotesk, a font | `crates/ackee_ui_kit/fonts/` (the editor and the launcher) | SIL Open Font License 1.1 | [OFL-HankenGrotesk.txt](crates/ackee_ui_kit/fonts/OFL-HankenGrotesk.txt) |
+| Azeret Mono, a font | `crates/ackee_ui_kit/fonts/` (the editor and the launcher, and the wordmark in `docs/branding`) | SIL Open Font License 1.1 | [OFL-AzeretMono.txt](crates/ackee_ui_kit/fonts/OFL-AzeretMono.txt) |
 | AMD FidelityFX SDK v1.1.4: FSR 1, the FSR 3.1 upscaler and FSR 3 frame generation, ported to WGSL and Rust | `crates/ackee_upscale` | MIT | [crates/ackee_upscale/LICENSES.md](crates/ackee_upscale/LICENSES.md), with every ported file listed, and the header of each ported shader |
 | Minimal AgX by Benjamin Wrensch: the AgX tonemapper's constants and curve fit | `crates/ackee_render/src/grading.rs`, `crates/ackee_render/src/shaders/post.wgsl` | MIT | [licenses/components/Minimal-AgX.txt](licenses/components/Minimal-AgX.txt), and the comment beside each copy |
 | NVAPI's declarations for NVIDIA Reflex: the function ids, parameter structures and marker numbers of its low latency calls, transcribed from `nvapi.h`, `nvapi_lite_common.h` and `nvapi_interface.h` (<https://github.com/NVIDIA/nvapi>). No NVIDIA library is linked or shipped; the calls go to the `nvapi64.dll` the display driver installs | `crates/ackee_render/src/low_latency/nvapi.rs` | MIT | [licenses/components/NVAPI.txt](licenses/components/NVAPI.txt), and the comment at the head of the file |

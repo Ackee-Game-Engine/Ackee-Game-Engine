@@ -40,6 +40,7 @@ pub mod engines;
 pub mod inspect;
 pub mod probe;
 pub mod projects;
+pub mod retarget;
 pub mod settings;
 mod store;
 

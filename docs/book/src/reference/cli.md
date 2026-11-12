@@ -389,6 +389,24 @@ ready, not built or missing. The first engine added is the default, the one new 
 
 `--json` prints what the MCP tools `launcher.projects` and `launcher.engines` return.
 
+### `ackee retarget`
+
+```text
+ackee retarget [project-dir] [--engine <checkout-dir>]
+```
+
+Points a project at an engine: the one this `ackee` belongs to, or the checkout `--engine`
+names. A project names its engine in one place, the `ackee` path dependency in a Rust
+project's `Cargo.toml` or `find_package(ackee ... PATHS ...)` in a C++ project's
+`CMakeLists.txt`. That one path is rewritten, and `[project] engine` in `ackee.toml`; every
+other line, comment and space stays as it was. Use it after moving the engine's folder, or to
+build a project against another checkout.
+
+A file whose path cannot be recognised (the crate taken by version, the `find_package` call
+using a variable) is not guessed at: nothing is written, and the message names the line to
+change and what to write there. The debugger's launch files (`.vscode`, `.vs`) still name the
+old engine's programs afterwards; delete them and `ackee edit` writes new ones.
+
 Anything started by `cargo test` or `cargo run` inside the engine's checkout keeps these lists
 under `target/ackee-user` instead (`.cargo/config.toml` sets `ACKEE_USER_DIR`), so the tests'
 temporary projects never appear in yours.

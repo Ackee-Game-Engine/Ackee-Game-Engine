@@ -305,3 +305,74 @@ fn own_bin_dir() -> Option<PathBuf> {
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).expect("JSON values serialize")
 }
+
+pub const RETARGET_USAGE: &str = "\
+ackee retarget [project-dir] [--engine <checkout-dir>]
+    Point a project at an engine: this `ackee`'s, or the checkout --engine names. The one
+    SDK path in the project's `Cargo.toml` or `CMakeLists.txt` is rewritten, and `[project]
+    engine` in `ackee.toml`; nothing else in them moves. A file whose path cannot be
+    recognised is left alone, with the line to change by hand.";
+
+/// `ackee retarget [project-dir] [--engine <checkout-dir>]` (Phase 93f).
+pub fn cmd_retarget(args: &[String]) -> Result<(), String> {
+    let parsed = crate::parse(args, &[], &["--engine"])?;
+    let dir = parsed.project_dir()?;
+    let own = paths::engine_root();
+    let (root, version) = match parsed.value("--engine") {
+        None => (own?, Some(ackee_project::ENGINE_VERSION.to_owned())),
+        Some(engine) => {
+            let root = paths::normalize(Path::new(engine))
+                .map_err(|e| format!("engine folder `{engine}`: {e}"))?;
+            if !engines::is_engine_checkout(&root) {
+                return Err(format!(
+                    "`{}` is not an Ackee engine checkout (it has no `sdk/rust/ackee` and \
+                     `sdk/cpp`)",
+                    root.display()
+                ));
+            }
+            // Another engine's version is that engine's to say.
+            let version = if own.as_ref().is_ok_and(|own| *own == root) {
+                Some(ackee_project::ENGINE_VERSION.to_owned())
+            } else {
+                engines::find_bin(&root)
+                    .and_then(|bin| {
+                        ackee_launcher_core::EngineInfo::ask(
+                            &bin.join(engines::program_name("ackee")),
+                        )
+                        .ok()
+                    })
+                    .map(|info| info.version)
+            };
+            (root, version)
+        }
+    };
+    let done = ackee_launcher_core::retarget::retarget(&dir, &root, version.as_deref())?;
+    if done.changed.is_empty() {
+        println!("already on the engine at {}", stored_path(&root));
+    } else {
+        println!(
+            "now on the engine at {} (rewrote {})",
+            stored_path(&root),
+            done.changed.join(", ")
+        );
+    }
+    if version.is_none() {
+        println!(
+            "note: that engine is not built, so its version is not known and `[project] \
+             engine` was left as it was"
+        );
+    }
+    let launch_files = [
+        ".vscode/launch.json",
+        ".vscode/tasks.json",
+        ".vs/launch.vs.json",
+    ];
+    if !done.changed.is_empty() && launch_files.iter().any(|file| dir.join(file).is_file()) {
+        println!(
+            "note: the debugger's launch files ({}) still name the programs they were written \
+             for; delete them and `ackee edit` writes new ones",
+            launch_files.join(", ")
+        );
+    }
+    Ok(())
+}

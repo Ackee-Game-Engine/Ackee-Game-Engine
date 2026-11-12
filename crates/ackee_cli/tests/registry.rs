@@ -461,3 +461,139 @@ fn a_broken_list_warns_new_and_is_left_as_it_is() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn cmake_available() -> bool {
+    if Command::new("cmake").arg("--version").output().is_ok() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("ACKEE_REQUIRE_CPP").is_none(),
+        "cmake is required for the C++ project"
+    );
+    eprintln!("skipping the C++ project: cmake not found");
+    false
+}
+
+/// 93f: a project whose engine has moved is pointed at an engine again with `ackee retarget`,
+/// and builds, in Rust and in C++.
+///
+/// There is one checkout to test with, so the second engine is this one seen from a project
+/// that names another: the project is first pointed at a checkout that is not there, as one
+/// is after its engine's folder is moved.
+#[test]
+fn a_retargeted_project_builds_again() {
+    let dir = scratch("retarget");
+    let user = dir.join("user");
+    let games = dir.join("games");
+    let checkout = engine_checkout();
+    let moved = dir.join("engine_that_moved");
+
+    let mut languages = vec!["rust"];
+    if cmake_available() {
+        languages.push("cpp");
+    }
+    for language in languages {
+        let name = format!("game_{language}");
+        ok(
+            &[
+                "new",
+                &name,
+                "--lang",
+                language,
+                "--dir",
+                games.to_str().unwrap(),
+            ],
+            &user,
+        );
+        let project = games.join(&name);
+        let project_arg = project.to_str().unwrap();
+        let engine_of = |user: &Path| {
+            projects(user)
+                .into_iter()
+                .find(|row| row["name"] == name.as_str())
+                .unwrap()["engine_root"]
+                .clone()
+        };
+        assert_eq!(engine_of(&user), stored(&checkout));
+
+        // The engine moves away: the project now names a checkout that is not there.
+        let done = ackee_launcher_core::retarget::retarget(&project, &moved, None).unwrap();
+        assert_eq!(done.changed.len(), 1, "{done:?}");
+        assert_eq!(
+            engine_of(&user),
+            stored(&moved),
+            "the list shows where it points"
+        );
+
+        // Pointed back at this engine, with the line that changed and nothing else.
+        let pointed = ok(&["retarget", project_arg], &user);
+        assert!(pointed.contains("now on the engine at"), "{pointed}");
+        assert!(pointed.contains(&stored(&checkout)), "{pointed}");
+        assert_eq!(engine_of(&user), stored(&checkout));
+        let again = ok(&["retarget", project_arg], &user);
+        assert!(again.contains("already on the engine"), "{again}");
+
+        // And it builds.
+        let build = Command::new(env!("CARGO_BIN_EXE_ackee"))
+            .args(["build", project_arg])
+            .env("ACKEE_USER_DIR", &user)
+            .env(
+                "CARGO_TARGET_DIR",
+                checkout.join("target/ackee-test-modules/cli"),
+            )
+            .output()
+            .expect("ackee runs");
+        assert!(
+            build.status.success(),
+            "the {language} project builds after retargeting: {}",
+            text(&build)
+        );
+    }
+
+    // An engine named by folder must be one, and --engine with this checkout is this engine.
+    let project = games.join("game_rust");
+    let not_engine = refused(
+        &[
+            "retarget",
+            project.to_str().unwrap(),
+            "--engine",
+            games.to_str().unwrap(),
+        ],
+        &user,
+    );
+    assert!(
+        not_engine.contains("not an Ackee engine checkout"),
+        "{not_engine}"
+    );
+    let same = ok(
+        &[
+            "retarget",
+            project.to_str().unwrap(),
+            "--engine",
+            checkout.to_str().unwrap(),
+        ],
+        &user,
+    );
+    assert!(same.contains("already on the engine"), "{same}");
+
+    // A Cargo.toml that no longer names a path is left alone, with the line to change.
+    let cargo = project.join("Cargo.toml");
+    let original = std::fs::read_to_string(&cargo).unwrap();
+    let edited: String = original
+        .lines()
+        .map(|line| {
+            if line.starts_with("ackee = ") {
+                "ackee = \"0.1\"".to_owned()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&cargo, &edited).unwrap();
+    let unrecognised = refused(&["retarget", project.to_str().unwrap()], &user);
+    assert!(unrecognised.contains("line"), "{unrecognised}");
+    assert!(unrecognised.contains("ackee = \"0.1\""), "{unrecognised}");
+    assert_eq!(std::fs::read_to_string(&cargo).unwrap(), edited);
+    let _ = std::fs::remove_dir_all(dir);
+}

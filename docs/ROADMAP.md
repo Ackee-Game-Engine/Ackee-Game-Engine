@@ -4157,7 +4157,7 @@ The program a developer opens first: it lists their projects, makes new ones fro
 - **The editor's look, shared.** The theme, icons, widgets and fonts move out of `ackee_editor` into a small crate both programs use. The launcher has its own small device and does not depend on `ackee_render`.
 - **A per-user registry** of projects and engines that the CLI, the editor and the launcher all read and write.
 
-- [ ] **93a — Names and the registry.**
+- [x] **93a — Names and the registry.**
   - **The rename:** `ackee_project::launcher` becomes `ackee_project::game_file`, `LauncherConfig` becomes `GameFile`, and the other `Launcher*` types and `LAUNCHER_FILE` follow. `game.toml` itself does not change by a byte. The book and the CLI's messages say "the game file".
   - **Per-user folders in one place:** `ackee_project::user_dirs` holds the save and cache folders that lived in the old module, and adds the settings folder (`%APPDATA%\Ackee`; `$XDG_CONFIG_HOME/ackee` elsewhere). The asset library's own copy of the lookup uses it.
   - **`ackee_launcher_core`,** a crate with no UI and no engine crate beyond `ackee_project`:
@@ -4174,6 +4174,16 @@ The program a developer opens first: it lists their projects, makes new ones fro
     - an unknown key survives a round trip;
     - a project whose manifest has sections this engine does not know still lists;
     - a project whose folder is gone lists as missing, not as an error.
+
+  *As built (2026-11-11).*
+  - **The rename:** `ackee_project::game_file`, with `GameFile`, `GameFileGame`, `GameFileWindow`, `GameFilePhysics` and `GameFileServer`, and `GAME_FILE` and `SERVER_FILE`. A test keeps the text the old module wrote for a game that uses every section and requires the new one to write the same. That text was taken by building the old and the new module side by side; they also agreed, byte for byte, on a packaged `net_arena_rust`'s `game.toml` and `server.toml`. Every packaged sample is compared when `ackee parity` runs in the full local CI.
+  - **`ackee_project::user_dirs`** has the save, cache and settings folders, and `ackee_settings_dir`, which `ACKEE_USER_DIR` moves.
+  - **The lists never fill up with test projects.** `.cargo/config.toml` sets `ACKEE_USER_DIR` to `target/ackee-user` for whatever `cargo test`, `cargo nextest` and `cargo run` start in the checkout, and `scripts/ci-local.sh` sets it for its own steps. A program started directly uses the real folder.
+  - **`ackee_launcher_core`:** `Registry` reads the three files and changes them under an exclusive lock on `registry.lock` (the system releases it if the program dies). A file that cannot be parsed is an error and is left as it is.
+  - **`ackee new`** writes `title` (the name), `description` (a template's sentence, or empty) and `engine`, and records the project. **`ackee edit`** records it before the editor opens, except with `--screenshot`, which is a tool's run.
+  - **`ackee engines add`** without a folder lists the engine that `ackee` belongs to. **`ackee projects scan`** looks three folders down unless `--depth` says otherwise, and not inside `target`, `build`, `dist` or hidden folders.
+  - **MCP:** `launcher.projects` and `launcher.engines` return what the two `list --json` commands print.
+  - **Left for later items:** nothing reads `launcher.toml` until the launcher exists (93d, 93e), and pinning has no command; the Projects page does it (93d).
 
 - [ ] **93b — Asking an engine about itself, and `ackee doctor`.**
   - `ackee --version --json`: the version, the ABI's major and minor, the commit, the build profile, the Rust compiler it was built with, and where its player and editor are.

@@ -20,6 +20,10 @@ first-person shooter, a third-person action game, a top-down arena or a co-op su
 in the language asked for, with the starter pack and the template's level in `assets/`.
 `--templates` lists them. [Your first game](../first-game/index.md) walks through one.
 
+Either way the new `ackee.toml` says how the Ackee Launcher lists the project (`[project]
+title` and `description`) and which engine made it (`engine`), and the project is added to
+the launcher's list (see [`ackee projects`](#ackee-projects-and-ackee-engines)).
+
 ## `ackee build`
 
 ```text
@@ -347,10 +351,53 @@ graphs, where the table says so) with the same input and checks that their scree
 reports are identical, for dynamic and (where the table says so) packaged and statically linked
 builds.
 
+## `ackee projects` and `ackee engines`
+
+```text
+ackee projects list [--json]
+ackee projects add <project-dir>
+ackee projects remove <project-dir>
+ackee projects scan <dir> [--depth N]
+
+ackee engines list [--json]
+ackee engines add [checkout-dir] [--bin <dir>] [--label <text>]
+ackee engines remove <id>
+ackee engines default [id]
+```
+
+The Ackee Launcher's two lists (Phase 93a): the projects on this machine, and the engines.
+They are yours and not any project's, so they live in your settings folder: `%APPDATA%\Ackee`
+on Windows, and `$XDG_CONFIG_HOME/ackee` (or `~/.config/ackee`) elsewhere, as `projects.toml`
+and `engines.toml`. The launcher, `ackee` and the editor all write them, one at a time under a
+lock, and each keeps any key it does not know.
+
+**Projects.** `ackee new` and `ackee edit` add the project they touch and note when, so most
+of the time the list fills itself. `list` shows the pinned projects first and then the most
+recently opened. What it says about a project is read from the project as it is now: its
+title, language, the engine checkout it builds against and the engine that last saved it. A
+project whose folder has gone stays on the list, marked missing, until you remove it. `remove`
+takes a project off the list and never touches its files. `scan` adds every project under a
+folder, no more than three folders down unless `--depth` says otherwise; it does not look
+inside `target`, `build`, `dist` or hidden folders.
+
+**Engines.** An engine is a source checkout and the folder its programs were built in. `add`
+without a folder lists the engine this `ackee` is from; with one it lists that checkout, with
+its programs in `--bin` or else in its `target/release` or `target/debug`, whichever has them.
+An engine's id comes from its `--label` or its folder's name. `list` says whether each is
+ready, not built or missing. The first engine added is the default, the one new projects use;
+`default` changes it.
+
+`--json` prints what the MCP tools `launcher.projects` and `launcher.engines` return.
+
+Anything started by `cargo test` or `cargo run` inside the engine's checkout keeps these lists
+under `target/ackee-user` instead (`.cargo/config.toml` sets `ACKEE_USER_DIR`), so the tests'
+temporary projects never appear in yours.
+
 ## Environment variables
 
 | Variable | |
 |---|---|
+| `ACKEE_USER_DIR` | Where the Ackee Launcher's lists of projects and engines are kept (default: your settings folder; see [`ackee projects`](#ackee-projects-and-ackee-engines)) |
 | `ACKEE_FAKE_DLC` | DLC app ids, separated by commas, that a run owns on any platform services backend, with store pages opening without a store: for tests and screenshots of what a buyer sees (see [Platform services](../platform-services.md#dlc)) |
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
 | `ACKEE_LOG` | What the engine, the player, the editor and `ackee mcp` log, in `tracing`'s filter syntax: `debug`, or `warn,ackee_render=debug` for one crate in detail (default: `info`). `RUST_LOG` is read when `ACKEE_LOG` is not set; a filter that does not parse is reported and ignored |

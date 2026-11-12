@@ -37,6 +37,20 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"scene": False, "input": False, "window": False, "physics_layers": False},
     },
+    "launcher.projects": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {},
+    },
+    "launcher.engines": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {},
+    },
     "assets.list": {
         "permission": "read",
         "requires": ["read"],
@@ -1810,6 +1824,48 @@ class ProjectTools:
                 ("physics_layers", physics_layers),
             ),
         )
+
+class LauncherTools:
+    """The ``launcher.*`` tools."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def projects(self) -> Any:
+        """Lists the projects the Ackee Launcher knows, the most recently opened first.
+
+        The list is the developer's, not this project's: `ackee new` and `ackee edit` add to
+        it, and it lives in the per-user settings folder. Each project is read from its own
+        `ackee.toml` as it is now, so one whose folder has gone is reported as `missing` and
+        is still listed. Nothing is changed.
+
+        Calls ``launcher.projects``. Needs ``read``.
+
+        Returns: `projects`: for each, its `path`, `state` (`ok`, `missing` or `unreadable`,
+        with `error` saying why), `name`, `title`, `description`, `language`,
+        `engine_version` (the engine that last saved it), `engine_root` (the checkout it
+        builds against) and `engine` (that checkout's id on the engines list, or null),
+        `thumbnail`, `last_opened` (seconds since 1970) and `pinned`.
+        """
+        return self._client.call("launcher.projects", pack())
+
+    def engines(self) -> Any:
+        """Lists the engines the Ackee Launcher knows, and which one new projects use.
+
+        An engine is a source checkout and the folder its programs were built in. Its
+        `state` is read from those folders without running anything: `ready`, `not_built`
+        when `ackee` is not in the program folder, or `missing` when the checkout has gone.
+        Nothing is changed.
+
+        Calls ``launcher.engines``. Needs ``read``.
+
+        Returns: `default` (an engine's id, or null) and `engines`: for each, its `id`,
+        `label`, `root` (the checkout), `bin` (the program folder), `state` and whether it
+        is the `default`.
+        """
+        return self._client.call("launcher.engines", pack())
 
 class AssetsTools:
     """The ``assets.*`` tools."""
@@ -8248,6 +8304,7 @@ class Tools:
 
     def __init__(self, client: Any) -> None:
         self.project = ProjectTools(client)
+        self.launcher = LauncherTools(client)
         self.assets = AssetsTools(client)
         self.scene = SceneTools(client)
         self.sky = SkyTools(client)
@@ -8287,4 +8344,4 @@ class Tools:
 
 
 #: The areas, as :class:`Tools` names them.
-AREAS = ("project", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "material", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui", "world", "foliage", "cinematics", "effects",)
+AREAS = ("project", "launcher", "assets", "scene", "sky", "terrain", "pcg", "water", "weather", "tilemap", "gameplay", "nav", "rooms", "code", "api", "graph", "material", "character", "creator", "game", "input", "profile", "render", "test", "build", "logs", "console", "editor", "audio", "history", "batch", "vcs", "animation", "ui", "world", "foliage", "cinematics", "effects",)

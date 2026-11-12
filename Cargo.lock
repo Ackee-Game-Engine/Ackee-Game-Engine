@@ -275,6 +275,7 @@ dependencies = [
  "ackee_engine",
  "ackee_gpu_jobs",
  "ackee_import",
+ "ackee_launcher_core",
  "ackee_mcp",
  "ackee_project",
  "exr",
@@ -537,6 +538,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_launcher_core"
+version = "0.1.0"
+dependencies = [
+ "ackee_project",
+ "serde",
+ "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
 name = "ackee_macros"
 version = "0.1.0"
 dependencies = [
@@ -572,6 +582,7 @@ dependencies = [
  "ackee_engine",
  "ackee_gpu_jobs",
  "ackee_import",
+ "ackee_launcher_core",
  "ackee_project",
  "image",
  "pollster",

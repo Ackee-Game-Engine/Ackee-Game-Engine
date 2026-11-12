@@ -47,20 +47,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const LAUNCHER_FILE: &str = "game.toml";
-/// The dedicated server's launcher file, beside the server executable.
-pub const SERVER_LAUNCHER_FILE: &str = "server.toml";
+pub const GAME_FILE: &str = "game.toml";
+/// The dedicated server's game file, beside the server executable.
+pub const SERVER_FILE: &str = "server.toml";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LauncherConfig {
-    pub game: LauncherGame,
+pub struct GameFile {
+    pub game: GameFileGame,
     #[serde(default)]
-    pub window: LauncherWindow,
+    pub window: GameFileWindow,
     /// The project's `[render]` (ADR 0069); left out while it is the default.
     #[serde(default, skip_serializing_if = "crate::RenderSection::is_default")]
     pub render: crate::RenderSection,
-    #[serde(default, skip_serializing_if = "LauncherPhysics::is_empty")]
-    pub physics: LauncherPhysics,
+    #[serde(default, skip_serializing_if = "GameFilePhysics::is_empty")]
+    pub physics: GameFilePhysics,
     /// The project's `[net]` settings; left out when they are the defaults.
     #[serde(default, skip_serializing_if = "is_default_net")]
     pub net: crate::NetSection,
@@ -72,7 +72,7 @@ pub struct LauncherConfig {
     pub debug: crate::DebugSection,
     /// For the dedicated server only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server: Option<LauncherServer>,
+    pub server: Option<GameFileServer>,
     /// The project's `[platform]` (Phase 44b); left out without a store.
     #[serde(default, skip_serializing_if = "crate::PlatformSection::is_default")]
     pub platform: crate::PlatformSection,
@@ -90,7 +90,7 @@ fn is_default_net(net: &crate::NetSection) -> bool {
 
 /// How a dedicated server started from `server.toml` listens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LauncherServer {
+pub struct GameFileServer {
     /// The local address and port to listen on, such as `0.0.0.0:7777`.
     pub listen: String,
     /// Where its status endpoint listens (Phase 88b), such as `0.0.0.0:7778`; none serves none.
@@ -104,19 +104,19 @@ pub struct LauncherServer {
 /// The project's `[physics]` settings the player needs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct LauncherPhysics {
+pub struct GameFilePhysics {
     #[serde(skip_serializing_if = "crate::PhysicsLayersSection::is_empty")]
     pub layers: crate::PhysicsLayersSection,
 }
 
-impl LauncherPhysics {
+impl GameFilePhysics {
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LauncherGame {
+pub struct GameFileGame {
     /// Also names the save-game directory.
     pub name: String,
     /// Module libraries, relative to the file.
@@ -174,7 +174,7 @@ fn is_zero(value: &u32) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct LauncherWindow {
+pub struct GameFileWindow {
     pub title: String,
     pub width: u32,
     pub height: u32,
@@ -198,8 +198,8 @@ pub struct LauncherWindow {
     /// Draw on a render thread (`[window] pipelined_rendering`, Phase 23); left out of the file
     /// while on, the default.
     #[serde(
-        default = "crate::launcher::on",
-        skip_serializing_if = "crate::launcher::is_on"
+        default = "crate::game_file::on",
+        skip_serializing_if = "crate::game_file::is_on"
     )]
     pub pipelined_rendering: bool,
     /// The GPU driver's low latency mode (`[window] low_latency`: NVIDIA Reflex); left out of
@@ -220,7 +220,7 @@ pub struct LauncherWindow {
     pub monitor: Option<u32>,
 }
 
-impl Default for LauncherWindow {
+impl Default for GameFileWindow {
     fn default() -> Self {
         Self {
             title: String::new(),
@@ -249,7 +249,7 @@ fn is_on(value: &bool) -> bool {
     *value
 }
 
-impl LauncherConfig {
+impl GameFile {
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         if config.game.modules.is_empty()
@@ -288,7 +288,7 @@ impl LauncherConfig {
     pub fn to_toml(&self) -> String {
         format!(
             "# Written by `ackee package`: how this game starts.\n{}",
-            toml::to_string_pretty(self).expect("launcher config serializes")
+            toml::to_string_pretty(self).expect("game file serializes")
         )
     }
 
@@ -311,44 +311,14 @@ pub fn parse_graph_argument(text: &str) -> Result<(String, PathBuf), String> {
     Ok((name.to_owned(), PathBuf::from(dir)))
 }
 
-/// Where a game keeps its save files: `%APPDATA%\<name>\saves` on Windows,
-/// `$XDG_DATA_HOME/<name>/saves` (or `~/.local/share/<name>/saves`) elsewhere.
-pub fn user_save_dir(name: &str) -> Option<PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })
-    }?;
-    Some(base.join(name).join("saves"))
-}
-
-/// Where the engine keeps rebuildable caches (compiled pipelines): `%LOCALAPPDATA%\<name>` on
-/// Windows, `$XDG_CACHE_HOME/<name>` (or `~/.cache/<name>`) elsewhere.
-pub fn user_cache_dir(name: &str) -> Option<PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_CACHE_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-    }?;
-    Some(base.join(name))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn round_trips_and_validates() {
-        let config = LauncherConfig {
-            game: LauncherGame {
+        let config = GameFile {
+            game: GameFileGame {
                 name: "blaster".into(),
                 modules: vec!["blaster.dll".into()],
                 linked: Vec::new(),
@@ -366,11 +336,11 @@ mod tests {
                 stream_over_kb: Some(512),
                 audio: Default::default(),
             },
-            window: LauncherWindow {
+            window: GameFileWindow {
                 title: "Ackee \"Blaster\"".into(),
                 ..Default::default()
             },
-            physics: LauncherPhysics::default(),
+            physics: GameFilePhysics::default(),
             net: crate::NetSection::default(),
             ui: crate::UiSection::default(),
             debug: crate::DebugSection::default(),
@@ -390,7 +360,7 @@ mod tests {
                 && !text.contains("[debug]"),
             "empty sections are left out: {text}"
         );
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), config);
+        assert_eq!(GameFile::parse(&text).unwrap(), config);
         assert!(!text.contains("[cvars]"), "no cvars, no section");
 
         // The project's console variables and profiles travel with the game (Phase 85b).
@@ -409,7 +379,7 @@ r.ray_tracing = \"off\"
         .unwrap()
         .cvars;
         let text = tuned.to_toml();
-        let back = LauncherConfig::parse(&text).unwrap();
+        let back = GameFile::parse(&text).unwrap();
         assert_eq!(back, tuned, "{text}");
         assert_eq!(
             back.cvars.assignments(None).unwrap(),
@@ -429,7 +399,7 @@ r.ray_tracing = \"off\"
             "{text}"
         );
         assert!(text.contains("[ui]"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), shipped);
+        assert_eq!(GameFile::parse(&text).unwrap(), shipped);
 
         let mut layered = config.clone();
         layered.physics.layers = crate::PhysicsLayersSection {
@@ -438,7 +408,7 @@ r.ray_tracing = \"off\"
         };
         let text = layered.to_toml();
         assert!(text.contains("[physics.layers]"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), layered);
+        assert_eq!(GameFile::parse(&text).unwrap(), layered);
         assert_eq!(config.title(), "Ackee \"Blaster\"");
         assert!(!config.to_toml().contains("dlss_project_id"));
 
@@ -446,16 +416,16 @@ r.ray_tracing = \"off\"
         named.game.dlss_project_id = Some("a0f57b54-1daf-4934-90ae-c4035c19df04".into());
         let text = named.to_toml();
         assert!(text.contains("dlss_project_id"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), named);
+        assert_eq!(GameFile::parse(&text).unwrap(), named);
         assert!(
-            LauncherConfig::parse(&text.replace("c19df04", "c19df0")).is_err(),
+            GameFile::parse(&text.replace("c19df04", "c19df0")).is_err(),
             "the project id is checked"
         );
 
         let mut server = config.clone();
         server.net.tick_rate = 30;
         server.net.snapshot_rate = 15;
-        server.server = Some(LauncherServer {
+        server.server = Some(GameFileServer {
             listen: "0.0.0.0:7777".into(),
             status: Some("0.0.0.0:7778".into()),
             fleet: None,
@@ -465,30 +435,27 @@ r.ray_tracing = \"off\"
             text.contains("[net]") && text.contains("[server]"),
             "{text}"
         );
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), server);
+        assert_eq!(GameFile::parse(&text).unwrap(), server);
         assert!(
-            LauncherConfig::parse(&text.replace("0.0.0.0:7777", "somewhere")).is_err(),
+            GameFile::parse(&text.replace("0.0.0.0:7777", "somewhere")).is_err(),
             "the listen address must parse"
         );
         assert!(
-            LauncherConfig::parse(&text.replace("snapshot_rate = 15", "snapshot_rate = 90"))
-                .is_err(),
+            GameFile::parse(&text.replace("snapshot_rate = 15", "snapshot_rate = 90")).is_err(),
             "the net settings are validated"
         );
 
-        let minimal = LauncherConfig::parse(
-            "[game]\nname = \"g\"\nmodules = [\"g.so\"]\nscene = \"level.ron\"\n",
-        )
-        .unwrap();
-        assert_eq!(minimal.window, LauncherWindow::default());
+        let minimal =
+            GameFile::parse("[game]\nname = \"g\"\nmodules = [\"g.so\"]\nscene = \"level.ron\"\n")
+                .unwrap();
+        assert_eq!(minimal.window, GameFileWindow::default());
         assert_eq!(minimal.title(), "g");
         assert!(minimal.game.pack.is_none());
 
         assert!(
-            LauncherConfig::parse("[game]\nname = \"g\"\nmodules = []\nscene = \"a.ron\"\n")
-                .is_err()
+            GameFile::parse("[game]\nname = \"g\"\nmodules = []\nscene = \"a.ron\"\n").is_err()
         );
-        assert!(LauncherConfig::parse("[game]\nname = \"g\"\n").is_err());
+        assert!(GameFile::parse("[game]\nname = \"g\"\n").is_err());
 
         // Frame generation is left out while off, and read back where on.
         assert!(!config.to_toml().contains("frame_generation"));
@@ -496,7 +463,7 @@ r.ray_tracing = \"off\"
         generating.window.frame_generation = true;
         let text = generating.to_toml();
         assert!(text.contains("frame_generation = true"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), generating);
+        assert_eq!(GameFile::parse(&text).unwrap(), generating);
 
         // The window mode and its monitor are left out while windowed on no monitor in
         // particular, and read back where set (ABI 1.20).
@@ -507,7 +474,7 @@ r.ray_tracing = \"off\"
         let text = fullscreen.to_toml();
         assert!(text.contains("mode = \"borderless_fullscreen\""), "{text}");
         assert!(text.contains("monitor = 1"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), fullscreen);
+        assert_eq!(GameFile::parse(&text).unwrap(), fullscreen);
 
         // The render thread is left out while on, the default, and read back where off.
         assert!(config.window.pipelined_rendering);
@@ -516,7 +483,7 @@ r.ray_tracing = \"off\"
         synchronous.window.pipelined_rendering = false;
         let text = synchronous.to_toml();
         assert!(text.contains("pipelined_rendering = false"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), synchronous);
+        assert_eq!(GameFile::parse(&text).unwrap(), synchronous);
 
         // Dynamic resolution likewise, with its numbers written as they were given.
         assert!(!config.to_toml().contains("dynamic_resolution"));
@@ -529,7 +496,7 @@ r.ray_tracing = \"off\"
         };
         let text = dynamic.to_toml();
         assert!(text.contains("budget_ms = 8.3"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), dynamic);
+        assert_eq!(GameFile::parse(&text).unwrap(), dynamic);
 
         let mut graphs = config.clone();
         graphs.game.graphs = vec![crate::GraphModuleSection {
@@ -538,8 +505,8 @@ r.ray_tracing = \"off\"
         }];
         let text = graphs.to_toml();
         assert!(text.contains("[[game.graphs]]"), "{text}");
-        assert_eq!(LauncherConfig::parse(&text).unwrap(), graphs);
-        let graph_only = LauncherConfig::parse(
+        assert_eq!(GameFile::parse(&text).unwrap(), graphs);
+        let graph_only = GameFile::parse(
             "[game]\nname = \"g\"\nscene = \"a.ron\"\n[[game.graphs]]\nname = \"g\"\ndir = \"graphs/g\"\n",
         )
         .unwrap();
@@ -549,9 +516,107 @@ r.ray_tracing = \"off\"
             "graphs alone are gameplay modules"
         );
         assert!(
-            LauncherConfig::parse(&text.replace("name = \"doors\"", "name = \"do-ors\"")).is_err(),
+            GameFile::parse(&text.replace("name = \"doors\"", "name = \"do-ors\"")).is_err(),
             "graph module names are validated"
         );
+    }
+
+    /// Phase 93a renamed this module from `launcher` (and `LauncherConfig` to [`GameFile`]) so
+    /// that "launcher" could mean the Ackee Launcher. `game.toml` did not change by a byte:
+    /// this is the text the module wrote before the rename for a game that uses every section,
+    /// and what it must go on writing.
+    #[test]
+    fn the_file_is_written_as_it_was_before_the_rename() {
+        const BEFORE: &str = r#"# Written by `ackee package`: how this game starts.
+[game]
+name = "blaster"
+modules = ["blaster.dll"]
+linked = ["extras"]
+pack = "blaster.ackpak"
+packs = [
+    "chunk1.ackpak",
+    "patch1.ackpak",
+]
+scene = "level.ron"
+input = "input.ron"
+dlss_project_id = "a0f57b54-1daf-4934-90ae-c4035c19df04"
+crash_dsn = "https://key@example.invalid/1"
+build_id = "blaster-20261026T120000"
+telemetry_endpoint = "https://example.invalid/t"
+game_asks_consent = true
+save_version = 3
+stream_over_kb = 512
+
+[[game.graphs]]
+name = "doors"
+dir = "graphs/doors"
+
+[window]
+title = 'Ackee "Blaster"'
+width = 1920
+height = 1080
+vsync = false
+hdr = true
+close_on_escape = false
+frame_generation = true
+pipelined_rendering = false
+low_latency = "boost"
+backend = "dx12"
+mode = "borderless_fullscreen"
+monitor = 1
+
+[window.dynamic_resolution]
+budget_ms = 8.3
+min = 0.6
+max = 0.9
+
+[render]
+pipeline = "deferred"
+
+[physics.layers]
+names = [
+    "ship",
+    "rock",
+]
+ignore = [[
+    "rock",
+    "rock",
+]]
+
+[net]
+tick_rate = 30
+snapshot_rate = 15
+port = 7777
+max_clients = 16
+rejoin_grace = 30
+voice_chat = false
+host_migration = false
+
+[ui]
+fonts = ["fonts/NotoSansJP.otf"]
+
+[debug]
+lines = false
+overlay_key = "F10"
+profile_stream = false
+console_key = "Backquote"
+development = false
+
+[server]
+listen = "0.0.0.0:7777"
+status = "0.0.0.0:7778"
+
+[cvars]
+profile = "low"
+"r.ray_tracing" = "off"
+
+[cvars.profiles.low]
+"a.max_voices" = 32
+"#;
+        let game = GameFile::parse(BEFORE).unwrap();
+        assert_eq!(game.to_toml(), BEFORE);
+        assert_eq!(GAME_FILE, "game.toml");
+        assert_eq!(SERVER_FILE, "server.toml");
     }
 
     #[test]
@@ -566,13 +631,6 @@ r.ray_tracing = \"off\"
         );
         for bad in ["doors", "doors=", "=dir", "bad-name=dir"] {
             assert!(parse_graph_argument(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn save_dirs_are_per_game() {
-        if let Some(dir) = user_save_dir("my_game") {
-            assert!(dir.ends_with(Path::new("my_game").join("saves")));
         }
     }
 }

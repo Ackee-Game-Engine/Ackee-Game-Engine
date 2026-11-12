@@ -55,7 +55,8 @@ use std::process::ExitCode;
 use ackee_engine::platform::DynamicResolutionConfig;
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
-use ackee_project::launcher::{LAUNCHER_FILE, LauncherConfig, user_cache_dir, user_save_dir};
+use ackee_project::game_file::{GAME_FILE, GameFile};
+use ackee_project::user_dirs::{user_cache_dir, user_save_dir};
 
 pub use ackee_engine::script_host::ffi;
 
@@ -263,7 +264,7 @@ fn parse_args() -> Result<Args, String> {
             "--module" => args.modules.push(value("--module")?.into()),
             "--graph" => args
                 .graphs
-                .push(ackee_project::launcher::parse_graph_argument(&value(
+                .push(ackee_project::game_file::parse_graph_argument(&value(
                     "--graph",
                 )?)?),
             "--component" => args.components.push(value("--component")?),
@@ -536,15 +537,15 @@ fn build_features() -> Vec<&'static str> {
     features
 }
 
-/// The launcher file to use: `--game`, or `game.toml` beside the player when no modules are given.
-fn launcher_path(args: &Args) -> Option<PathBuf> {
+/// The game file to use: `--game`, or `game.toml` beside the player when no modules are given.
+fn game_file_path(args: &Args) -> Option<PathBuf> {
     if let Some(path) = &args.game {
         return Some(path.clone());
     }
     if !args.modules.is_empty() || !args.graphs.is_empty() {
         return None;
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(LAUNCHER_FILE);
+    let beside = std::env::current_exe().ok()?.with_file_name(GAME_FILE);
     beside.is_file().then_some(beside)
 }
 
@@ -554,17 +555,17 @@ fn launcher_path(args: &Args) -> Option<PathBuf> {
 fn shipped_beside() -> Result<Option<ackee_project::DebugSection>, String> {
     let Some(beside) = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name(LAUNCHER_FILE))
+        .map(|exe| exe.with_file_name(GAME_FILE))
         .filter(|path| path.is_file())
     else {
         return Ok(None);
     };
-    LauncherConfig::load(&beside).map(|config| Some(config.debug))
+    GameFile::load(&beside).map(|config| Some(config.debug))
 }
 
 /// Fills in everything the command line didn't set from a packaged game's `game.toml`.
-fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
-    let config = LauncherConfig::load(path)?;
+fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
+    let config = GameFile::load(path)?;
     let base = path.parent().unwrap_or(Path::new("."));
     args.game_name = Some(config.game.name.clone());
     args.packaged = true;
@@ -674,8 +675,8 @@ fn apply_launcher(args: &mut Args, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A launcher file's graph modules, with directories relative to it.
-fn graph_modules(config: &LauncherConfig, base: &Path) -> Vec<(String, PathBuf)> {
+/// A game file's graph modules, with directories relative to it.
+fn graph_modules(config: &GameFile, base: &Path) -> Vec<(String, PathBuf)> {
     config
         .game
         .graphs
@@ -1390,8 +1391,8 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
         return Err("this game needs deterministic physics, but this player was built without it (build with `--features deterministic`)"
             .into());
     }
-    if let Some(path) = launcher_path(&args) {
-        apply_launcher(&mut args, &path)?;
+    if let Some(path) = game_file_path(&args) {
+        apply_game_file(&mut args, &path)?;
     }
     if args.shipped_debug.is_none() {
         args.shipped_debug = shipped_beside()?;

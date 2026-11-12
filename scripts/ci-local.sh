@@ -77,6 +77,9 @@ out=$(cd "$out" && pwd)
 export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
+# The launcher's lists of projects and engines (Phase 93a) stay out of the developer's own:
+# the steps run `ackee new` and `ackee edit` on projects that are gone when they finish.
+export ACKEE_USER_DIR="$out/ackee-user"
 
 all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss reflex)
 steps=()

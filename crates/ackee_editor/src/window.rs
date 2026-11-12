@@ -130,7 +130,7 @@ impl Shell {
                 .map_err(|e| e.to_string())?,
         );
         ackee_engine::render::set_pipeline_cache_directory(
-            ackee_project::launcher::user_cache_dir("ackee")
+            ackee_project::user_dirs::user_cache_dir("ackee")
                 .map(|dir| dir.join("pipelines").join("editor")),
         );
         let instance = Renderer::create_instance();

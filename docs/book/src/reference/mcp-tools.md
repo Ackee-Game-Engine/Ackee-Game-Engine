@@ -41,6 +41,32 @@ Permission: `edit`
 
 Returns: the settings as they now stand, the same shape `project.info` reports them.
 
+## `launcher`
+
+### `launcher.projects`
+
+Lists the projects the Ackee Launcher knows, the most recently opened first.
+
+The list is the developer's, not this project's: `ackee new` and `ackee edit` add to it, and it lives in the per-user settings folder. Each project is read from its own `ackee.toml` as it is now, so one whose folder has gone is reported as `missing` and is still listed. Nothing is changed.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `projects`: for each, its `path`, `state` (`ok`, `missing` or `unreadable`, with `error` saying why), `name`, `title`, `description`, `language`, `engine_version` (the engine that last saved it), `engine_root` (the checkout it builds against) and `engine` (that checkout's id on the engines list, or null), `thumbnail`, `last_opened` (seconds since 1970) and `pinned`.
+
+### `launcher.engines`
+
+Lists the engines the Ackee Launcher knows, and which one new projects use.
+
+An engine is a source checkout and the folder its programs were built in. Its `state` is read from those folders without running anything: `ready`, `not_built` when `ackee` is not in the program folder, or `missing` when the checkout has gone. Nothing is changed.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `default` (an engine's id, or null) and `engines`: for each, its `id`, `label`, `root` (the checkout), `bin` (the program folder), `state` and whether it is the `default`.
+
 ## `assets`
 
 ### `assets.list`

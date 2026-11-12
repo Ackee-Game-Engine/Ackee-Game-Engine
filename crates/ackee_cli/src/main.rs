@@ -26,6 +26,9 @@
 //! ackee trace info|export|compare <file.ackt>...
 //! ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
+//! ackee projects list [--json] | add <project-dir> | remove <project-dir> | scan <dir>
+//! ackee engines list [--json] | add [checkout-dir] [--bin dir] [--label text] | remove <id>
+//!               | default [id]
 //! ```
 
 mod assets;
@@ -40,6 +43,7 @@ mod parity;
 mod paths;
 mod pcg;
 mod perf;
+mod registry;
 mod server_package;
 mod shaders;
 mod static_player;
@@ -278,6 +282,15 @@ USAGE:
         The same, but against the editor already open on the project (`ackee edit --mcp`):
         this passes stdin and stdout to it, so the assistant drives the window someone is
         looking at.
+    ackee projects list [--json] | add <project-dir> | remove <project-dir>
+                   | scan <dir> [--depth N]
+        The Ackee Launcher's list of projects, kept per user: `ackee new` and `ackee edit`
+        add the project they touch. `remove` takes a project off the list and leaves its
+        files alone; `scan` adds every project under a folder.
+    ackee engines list [--json] | add [checkout-dir] [--bin <dir>] [--label <text>]
+                  | remove <id> | default [id]
+        The launcher's list of engines: source checkouts, each with the folder its programs
+        were built in. `add` without a folder lists the engine this `ackee` is from.
     ackee --version";
 
 fn main() -> ExitCode {
@@ -320,6 +333,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "test" => cmd_test(rest),
         "shaders" => shaders::cmd_shaders(rest),
         "mcp" => cmd_mcp(rest),
+        "projects" => registry::cmd_projects(rest),
+        "engines" => registry::cmd_engines(rest),
         "--version" | "-V" => {
             println!("ackee {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -472,6 +487,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             created.files.len()
         );
         write_launch_configurations(&Project::load(&dir)?);
+        registry::record(&dir);
         println!("next:  ackee run {}", dir.display());
         println!(
             "       then follow \"Your first game\" in the book (docs/book/src/{})",
@@ -486,6 +502,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         dir.display()
     );
     write_launch_configurations(&Project::load(&dir)?);
+    registry::record(&dir);
     println!("next:  ackee run {}", dir.display());
     Ok(())
 }
@@ -2040,6 +2057,10 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
     write_launch_configurations(&project);
+    // A screenshot is a tool's run, not the developer opening the project.
+    if parsed.value("--screenshot").is_none() {
+        registry::record(&project.dir);
+    }
     let module = builder::build(&project)?;
 
     let editor = paths::sibling_executable("ackee_editor")?;

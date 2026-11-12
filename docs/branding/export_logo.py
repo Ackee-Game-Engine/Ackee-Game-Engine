@@ -525,8 +525,8 @@ def main():
         )
     write_ico(os.path.join(brand, "ackee-engine.ico"), [(s, icons[s]) for s in ico_sizes])
 
-    # The editor's window icon lives with the crate that loads it.
-    editor = os.path.join(OUT, "crates", "ackee_editor", "icons")
+    # The window icon of the editor and the launcher lives with the crate that loads it.
+    editor = os.path.join(OUT, "crates", "ackee_ui_kit", "icons")
     os.makedirs(editor, exist_ok=True)
     with open(os.path.join(editor, "window-icon-64.png"), "wb") as f:
         f.write(icons[64])

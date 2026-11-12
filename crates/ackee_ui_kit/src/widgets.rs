@@ -16,6 +16,8 @@ pub fn icon(ui: &mut Ui, icon: Icon, color: Color32) -> Response {
 /// A borderless button that is only an icon; `tooltip` says what it does.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, theme::CONTROL), Sense::click());
+    // An icon says nothing to a screen reader: its tooltip is its name.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
     let enabled = ui.is_enabled();
     if enabled && response.hovered() {
         ui.painter()
@@ -39,6 +41,10 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
 pub fn icon_toggle(ui: &mut Ui, on: &mut bool, icon: Icon, tooltip: &str) -> Response {
     let (rect, mut response) =
         ui.allocate_exact_size(egui::vec2(24.0, theme::CONTROL), Sense::click());
+    let is_on = *on;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, is_on, tooltip)
+    });
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -68,6 +74,9 @@ pub fn icon_toggle(ui: &mut Ui, on: &mut bool, icon: Icon, tooltip: &str) -> Res
 /// One of a group of tools, filled with the accent while it is the active one.
 pub fn tool_button(ui: &mut Ui, selected: bool, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, tooltip)
+    });
     let radius = CornerRadius::same(theme::RADIUS);
     let enabled = ui.is_enabled();
     let (fill, color) = match (selected, enabled, response.hovered()) {
@@ -117,6 +126,7 @@ pub fn button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: ButtonKind) ->
     };
     let width = 9.0 + icon_width + galley.size().x + 9.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let enabled = ui.is_enabled();
     let hovered = enabled && response.hovered();
     let (fill, line, mut color) = match kind {
@@ -200,6 +210,9 @@ pub fn chip(ui: &mut Ui, selected: bool, label: &str) -> Response {
     );
     let size = egui::vec2(galley.size().x + 18.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+    });
     let radius = CornerRadius::same(10);
     let color = if selected {
         ui.painter().rect_filled(rect, radius, theme::ACCENT);
@@ -242,7 +255,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         egui::StrokeKind::Inside,
     );
     let mut left = rect.left() + 2.0;
-    for ((option, _), galley) in options.iter().zip(galleys) {
+    for ((option, label), galley) in options.iter().zip(galleys) {
         let cell = Rect::from_min_size(
             egui::pos2(left, rect.top() + 2.0),
             egui::vec2(galley.size().x + 18.0, rect.height() - 4.0),
@@ -253,6 +266,9 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             *value = *option;
         }
         let selected = *value == *option;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, *label)
+        });
         if selected {
             ui.painter()
                 .rect_filled(cell, CornerRadius::same(3), theme::LINE);

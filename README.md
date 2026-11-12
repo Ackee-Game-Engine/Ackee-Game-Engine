@@ -111,6 +111,19 @@ Watch a recorded run instead of playing:
 target/debug/ackee run samples/demo_rust --replay samples/demo_assets/replays/collect.ron
 ```
 
+## Start from the launcher
+
+```bash
+cargo build -p ackee_cli -p ackee_player -p ackee_editor -p ackee_launcher
+```
+```bash
+target/debug/ackee launcher
+```
+
+The Ackee Launcher lists your projects, makes new ones from the starter templates, checks your
+machine for what the engine needs, plays the samples and opens the editor. Everything it does,
+`ackee` does from a terminal too. See [the launcher](docs/book/src/launcher.md) in the book.
+
 ## Open the editor
 
 ![The Ackee Editor with the demo level](docs/book/src/images/editor.png)

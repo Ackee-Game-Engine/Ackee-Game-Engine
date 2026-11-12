@@ -283,14 +283,34 @@ fn every_page_draws_and_the_list_draws_as_rows_and_filtered() {
     keep("projects_no_match", &nothing);
     assert!(nothing != filtered);
 
-    // Twice the pixels for a display at twice the scale: the same layout, drawn finer.
-    let fine = shell::render_offscreen([SIZE[0] * 2, SIZE[1] * 2], 2.0, 3, |_context| {
-        let mut app = LauncherApp::with_model(Model::load(lists.clone(), Arc::new(|| {})));
-        app.settle(Duration::from_secs(60));
-        app
-    })
-    .unwrap();
-    assert_eq!(fine.size, [SIZE[0] * 2, SIZE[1] * 2]);
-    keep("projects_at_200_percent", &fine);
+    // 93i: the window is drawn at 100% to 300% display scaling. More pixels for a finer
+    // display: the same layout in the same points, so every size draws a whole page.
+    for (scale, percent) in [(2.0_f32, 200), (3.0, 300)] {
+        let size = [
+            (SIZE[0] as f32 * scale) as u32,
+            (SIZE[1] as f32 * scale) as u32,
+        ];
+        let fine = shell::render_offscreen(size, scale, 3, |_context| {
+            let mut app = LauncherApp::with_model(Model::load(lists.clone(), Arc::new(|| {})));
+            app.settle(Duration::from_secs(60));
+            app
+        })
+        .unwrap();
+        assert_eq!(fine.size, size);
+        assert!(
+            colors(&fine) > 30,
+            "{percent}%: only {} colors",
+            colors(&fine)
+        );
+        // The sidebar's edge is at the same point, so at `scale` times the pixel: left of it
+        // is the window's color and right of it the page's.
+        let row = fine.size[1] / 2;
+        let edge = (196.0 * scale) as u32;
+        assert!(
+            fine.pixel(edge - 4, row) != fine.pixel(edge + 4, row),
+            "{percent}%: the sidebar ends where it does at 100%"
+        );
+        keep(&format!("projects_at_{percent}_percent"), &fine);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

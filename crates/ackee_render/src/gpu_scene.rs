@@ -134,8 +134,19 @@ impl Frustum {
     }
 
     /// The planes, facing inward: `dot(xyz, point) + w >= 0` inside (not normalized).
+    ///
+    /// Right for a point or a box, whose two sides scale together. A sphere is tested against
+    /// [`Frustum::sphere_planes`]: here a normal is up to a few units long, and a bare radius
+    /// compared with a distance that many times too large drops spheres still crossing a plane.
     pub fn planes(&self) -> [Vec4; 6] {
         self.0
+    }
+
+    /// The planes with unit normals, so that `dot(xyz, center) + w` is a distance in world
+    /// units and `>= -radius` says a sphere is inside or crossing.
+    pub fn sphere_planes(&self) -> [Vec4; 6] {
+        self.0
+            .map(|plane| plane / plane.truncate().length().max(f32::EPSILON))
     }
 
     /// Whether a box transformed by `model` may be inside. Conservative: boxes crossing a
@@ -482,6 +493,33 @@ impl ObjectBuffers {
 mod tests {
     use super::*;
     use ackee_core::math::camera::rh::{proj::directx::perspective, view::look_to_mat4};
+
+    /// A sphere is inside or crossing where its centre is no further out than its radius, in
+    /// metres: the planes it is tested against have to measure metres.
+    #[test]
+    fn spheres_are_tested_against_planes_with_unit_normals() {
+        // Sixty degrees up and down: the top and bottom planes' normals come out two long.
+        let view_proj = perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+        let frustum = Frustum::new(&view_proj);
+        let top = frustum.planes()[3];
+        assert!((top.truncate().length() - 2.0).abs() < 1e-4);
+        let planes = frustum.sphere_planes();
+        for plane in planes {
+            assert!((plane.truncate().length() - 1.0).abs() < 1e-5);
+        }
+        let inside = |center: Vec3, radius: f32| {
+            planes
+                .iter()
+                .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
+        };
+        // Ten metres ahead the top of the view is at 5.77 m. A centre at 7.5 m is 1.5 m outside
+        // the plane, which leans thirty degrees: a 1.6 m sphere crosses it and a 1.4 m one does
+        // not. Against the planes as they come, the first would be dropped.
+        let above = Vec3::new(0.0, 7.5, -10.0);
+        assert!(inside(above, 1.6));
+        assert!(!inside(above, 1.4));
+        assert!(top.truncate().dot(above) + top.w < -1.6);
+    }
 
     #[test]
     fn frustum_culling_is_conservative() {

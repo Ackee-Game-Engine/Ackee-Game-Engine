@@ -847,7 +847,7 @@ impl MeshletRenderer {
                        index: u32,
                        bucket_offset: u32,
                        against: Option<MeshletPyramid>| CullUniform {
-            planes: one.frustum.planes().map(|p| p.to_array()),
+            planes: one.frustum.sphere_planes().map(|p| p.to_array()),
             camera: [one.camera.x, one.camera.y, one.camera.z, 0.0],
             counts: [
                 instance_count,

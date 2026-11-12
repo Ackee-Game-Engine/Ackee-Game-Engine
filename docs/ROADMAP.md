@@ -4212,14 +4212,23 @@ The program a developer opens first: it lists their projects, makes new ones fro
   - **`ackee doctor`:** the checks listed above, with `--skip` to leave some out. The tools it checks can be named with `RUSTC`, `CARGO` and `CMAKE`, which is how its tests give it an old Rust. Free space is asked of `fsutil` or `df`, so the CLI needs no `unsafe` for it. Visual Studio older than 17.8 is a warning and not missing, because Rust projects still build.
   - **Not done:** the doctor does not check a C++ compiler's own version outside Windows; the Linux checks come with Phase 90.
 
-- [ ] **93c — One look for two programs.**
+- [x] **93c — One look for two programs.**
   - `ackee_ui_kit`: the theme, the icons, the widgets, the fonts, the logo mark and the window icon, moved from `ackee_editor`, which re-exports them under their old paths so nothing else changes.
   - A window shell with UI only: winit, egui-winit and egui-wgpu at the editor's versions, repainting only when something happens.
   - **Tests:**
     - every editor screenshot test is unchanged, byte for byte;
     - the shell opens and draws a frame on CI's software renderer.
 
-- [ ] **93d — The Projects page.**
+  *As built (2026-11-11).*
+  - **`ackee_ui_kit`** has `theme`, `icons`, `widgets`, `image` (a picture to and from PNG and into a texture) and `shell`. The files moved with their history. The editor re-exports the first three under their old paths and keeps the one piece that needs `egui_dock`, the dock's style, in `dock_style.rs`. No engine crate, no new crate and no `unsafe`.
+  - **The shell:** `ShellApp::ui` is given a `Ui` and not a context, because egui 0.36's panels take one. `run` opens a window; `render_offscreen` draws with no window, on a GPU or, asked, on a software adapter. It forces the kit's dark look whatever the system's theme.
+  - **The backend order on Windows is OpenGL, Vulkan, Direct3D 12,** tried one at a time, from the measurement (`docs/perf.md`, "The UI shell's start"). OpenGL's present did not wait for the display on the reference machine, so the shell paces OpenGL animations by a timer.
+  - **The adapter is the first the system lists, not the low-power one:** low power chose the integrated GPU, which the window is not on, and Vulkan then took ten seconds to make its swapchain.
+  - **The editor's pictures:** the 29 screenshots the editor's tests save are byte-identical before and after the move. (Two runs of the base differ from each other in 18 pictures by one 52-pixel dot, an autosave notice that a slow run raises; that is not this change's.)
+  - **Not verified:** the last two changes to the window path (the OpenGL pacing and OpenGL first) were measured only through the launcher's own start and idle runs, which open real windows; nobody has looked at a real window's pixels, and a runtime change of display scale, a screen reader, Linux and macOS were not exercised. A failed surface configuration is a panic, not a fall to the next backend.
+  - **Windows Defender** flagged the kit's example program, `shell_hello.exe`, as `Trojan:Win32/Bearfoos.A!ml` (a machine-learned guess) while a script was trying to copy its window off the screen. Nothing was excluded or changed. Unsigned windowed programs built on a developer's machine draw such guesses, which code signing (not in this phase) answers.
+
+- [x] **93d — The Projects page.**
   - `ackee launcher` opens it, and so does the program itself.
   - **The list,** as a grid or as rows: picture, title, folder, language, a 2D or 3D tag, engine and version, last opened. Search, sort and pin.
   - **Open** runs the project's engine's `ackee edit`. The module's build output is shown as it comes, and a failed build stays on screen with its errors.
@@ -4240,7 +4249,21 @@ The program a developer opens first: it lists their projects, makes new ones fro
     - Open starts the right engine's `ackee` with the right folder (a stand-in `ackee` records its arguments);
     - a failing build shows its error lines and leaves the launcher usable.
 
-- [ ] **93e — New Project.**
+  *As built (2026-11-11).*
+  - **`crates/ackee_launcher`.** `model.rs` is everything the pages show and do with no window in it, so it is tested without one, against a stand-in `ackee` (`examples/stand_in_ackee.rs`) that records how it was called. `app.rs` and `pages/` draw it.
+  - **A card's states** are the four planned and three more: its engine is listed and not built, its `ackee.toml` cannot be read, and there is no engine at all. Each leads with the one button that deals with it.
+  - **2D or 3D** is the project's own word (`[project] space = "2d"`) or, without one, the camera its startup scene has.
+  - **Opening:** the launcher runs the project's engine's `ackee edit` as a job, shows its output as it is printed, and watches for the editor's lock on the project (93h). When the lock appears it does what `launcher.toml`'s `after_open` says: stay, minimize or close. The sidebar's `...` sets it.
+  - **Folders are picked in the launcher's own picker,** which marks projects and engine checkouts; a native dialog would have needed a new crate.
+  - **Only the cards on screen are drawn,** pictures are decoded on worker threads, and the lists are read on a thread that starts with `main`, so a long list overlaps opening the GPU device.
+  - **Measured** (release, RTX 4070, nothing else building; `docs/perf.md`, "The launcher's start"):
+    - **start: 542 ms to the first frame on OpenGL with 500 projects (worst 546). The 500 ms budget is missed by 42 ms.** 518 ms of it is wgpu opening the device; the launcher's share is about 24 ms. Vulkan is 793 ms and Direct3D 12 is 8,638 ms;
+    - **idle:** 4 or 5 frames in ten seconds and 0.0% of one core. Met;
+    - **500 projects scrolled:** 1.00 ms a frame (1,000 fps), worst 3.11 ms (322 fps), on OpenGL; 0.40 ms (2,500 fps), worst 0.76 ms (1,316 fps), on Vulkan. Met.
+  - **The screenshot tests** draw every state of a card, the empty list, the rows, a filtered list and every page, and check what holds on any machine: the page drew, the same bytes on a second run, and a different picture for a different state. They are not compared with stored pictures.
+  - **Not done:** the launcher has not been watched by a person in a real window. Its start and idle runs open real windows on OpenGL and Vulkan and present frames; its look is checked through pictures drawn without one.
+
+- [x] **93e — New Project.**
   - **A gallery of templates** from the chosen engine: a blank project and the four starters (91a), each with a picture, a description and a link to its book page.
   - **The choices:** the language (C++, Rust or graphs), the title, the name (checked as it is typed, since it becomes the module's name), the folder (remembered) and the engine.
   - The project is made by that engine's `ackee new`, recorded, and opened if asked.
@@ -4249,7 +4272,14 @@ The program a developer opens first: it lists their projects, makes new ones fro
     - a bad name is refused with the CLI's own message;
     - an existing folder is never written over.
 
-- [ ] **93f — The Engines page.**
+  *As built (2026-11-11).*
+  - The gallery is the chosen engine's own list, so an engine that adds a template adds it here. An engine from before 93b cannot list its templates; the page then offers the blank project alone.
+  - The name is written from the title (`My First Game!` gives `my_first_game`) until the developer types one. What is wrong with a name is said as it is typed, in `ackee new`'s own words.
+  - The launcher remembers the folder and the language of the last project made.
+  - **The test** drives the launcher's model against the real `ackee`: all five templates in all three languages come out the same as `ackee new`'s, file for file, apart from the DLSS project id every new project gets fresh.
+  - **Not done: the pictures.** A template's card shows a mark where its picture would be. The answer carries a picture's path where the engine has one (`samples/starter_assets/previews/<name>.png`); the engine ships none yet.
+
+- [x] **93f — The Engines page.**
   - **An engine is a checkout and the folder its programs were built in:** `target/debug`, `target/release`, or wherever `CARGO_TARGET_DIR` put them. Adding one by folder shows its version, ABI, commit and profile. One engine is the default for new projects.
   - **Build and rebuild from the launcher:** `cargo build` of the three programs, debug or release, into a chosen folder, with its output shown and a cancel button.
   - **The doctor's findings** for each engine, with their fixes.
@@ -4261,13 +4291,28 @@ The program a developer opens first: it lists their projects, makes new ones fro
     - a project retargeted to a second checkout builds, in Rust and in C++;
     - a `Cargo.toml` or `CMakeLists.txt` edited so the path cannot be recognised is left untouched, with a message naming the line to change.
 
-- [ ] **93g — Samples and Learn.**
+  *As built (2026-11-11).*
+  - **The first run lists the engine the launcher was built with:** it asks the `ackee` beside it where its checkout is.
+  - **Build and Rebuild** run `cargo build` for `ackee`, the player, the editor and the launcher into the folder the engine is listed with, as debug or release, with a Stop button that ends the whole tree of compilers. The entry moves to a new program folder only when the build succeeded.
+  - **Check** runs that engine's `ackee doctor --json` on a thread and lists the findings with their fixes.
+  - **`ackee retarget`** is `ackee_launcher_core::retarget`, on `toml_edit`: the one path and `[project] engine` change and every other line, comment and space stays. Every file is worked out before any is written.
+  - **Fetch it,** on Windows, runs the engine's `scripts/fetch-dxc.ps1` or `fetch-agility.ps1` through PowerShell after a dialog that says what is downloaded and that its licence has terms for shipping it. The launcher does not ask PowerShell to bypass the machine's script policy; where the policy refuses the script, its message is in the output.
+  - **The tests:** a checkout with nothing built lists as not built and its card offers the build; a build that does not succeed leaves the entry as it was (a checkout cargo refuses at once; stopping one by hand goes down the same path, and a job's Stop is tested on its own); a project whose engine was moved away is pointed back with `ackee retarget` and builds, in Rust and in C++.
+  - **Deviation:** there is one checkout to test with, so "a second checkout" is this one seen from a project that names another.
+
+- [x] **93g — Samples and Learn.**
   - **Samples:** the chosen engine's samples with their pictures and languages. Each can be played, opened in the editor, or copied out as a new project of the developer's own.
   - **Learn:** the getting-started steps the editor's panel shows (91c) and links into the book, to the copy built beside the engine where there is one and to the published one otherwise.
   - Nothing on these pages needs the network.
   - **Tests:**
     - a sample copied out builds and runs outside the engine's tree, in Rust and in C++;
     - every row of the list names a sample that exists, in the languages it claims.
+
+  *As built (2026-11-11).*
+  - **Copy** is `ackee samples copy`. A sample reaches beside itself for its assets, from its manifest, its build files and its sources alike, so a copy keeps the sample's layout: the project and every sample folder it names are copied side by side into the new folder, and no path between them changes. Only how the project finds the engine is rewritten: a Rust sample's `Cargo.toml`, which inherits everything from the engine's workspace, becomes a standalone one.
+  - **The test** copies Blaster out in Rust and in C++, builds each and plays it for thirty frames outside the engine's tree.
+  - **Learn** has five steps, each with the button that does it, and links into the book. A link opens the built book beside the default engine where there is one and its source on the engine's repository otherwise.
+  - **Not done: the pictures.** A sample's row shows its `thumbnail.png` where a sample folder has one; none has yet.
 
 - [ ] **93h — The editor's side.**
   - **File › Open Project, Recent Projects** (from the registry) and **Project Launcher**. Opening another project starts an editor for it, as Templates & Samples does today; it does not change the project in the window that is open.
@@ -5889,7 +5934,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 83 | The Mix Desk ([ADR 0108](adr/0108-the-mix-desk.md)) | The audio debugger made from the record; Vorbis encoded at cook in pure Rust with EBU R128 loudness; a generated spherical-head HRTF and FFT rooms, deterministic in any buffer size; middleware through a run-time shim, outside the report; control buses as functions of the tick. |
 | 89 | The Ackee Engine License | Free below US$1,000,000 lifetime gross revenue from Ackee products, 0.5% above it; flow-down terms for redistributed third-party code. |
 | 92 | WESL shaders ([ADR 0124](adr/0124-wesl-shader-modules.md)) | WESL as the shader language through the `wesl` crate, compiled to WGSL at run time with the renderer's defines as features, so nothing after the compiler changes; the engine's shaders moved with byte-identical frames; stable, versioned `ackee::post` and `ackee::surface` packages for game post effects and hand-written surface functions; naga_oil and Slang rejected. |
-| 93 | The Ackee Launcher (ADR 0150, planned) | A separate program that asks each engine about itself through its `ackee` CLI and links none of them; a per-user registry of projects and engines that the CLI, the editor and the launcher all write; engines as source checkouts; `game.toml`'s module renamed to free the word "launcher". |
+| 93 | The Ackee Launcher ([ADR 0150](adr/0150-the-ackee-launcher.md)) | A separate program that asks each engine about itself through its `ackee` CLI and links none of them; a per-user registry of projects and engines that the CLI, the editor and the launcher all write; engines as source checkouts; `game.toml`'s module renamed to free the word "launcher". |
 | 94 | Ackee asset files (ADR 0127, planned) | `.ackasset`/`.acklevel`: header, ids, per-subsystem versions, deterministic text, split levels, bulk side-cars, cooked `ACKASSET`. |
 | 95 | Recording (ADR 0128, planned) | Recording taps, fixed-rate offline audio, formats, the microphone recorder; WebM (AV1 + Opus) as the built-in video, the developer's own ffmpeg by choice, free formats only. |
 | 96 | The 2D editor (ADR 0129, planned) | The 2D mode, sorting model, pixel art sampling, compound 2D bodies. |

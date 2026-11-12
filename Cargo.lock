@@ -275,6 +275,7 @@ dependencies = [
  "ackee_engine",
  "ackee_gpu_jobs",
  "ackee_import",
+ "ackee_launcher",
  "ackee_launcher_core",
  "ackee_mcp",
  "ackee_project",

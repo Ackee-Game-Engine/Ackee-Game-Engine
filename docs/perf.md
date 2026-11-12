@@ -5154,6 +5154,56 @@ RUST_LOG=ackee_ui_kit=debug <target>/release/examples/shell_hello.exe --frames 3
 <target>/release/examples/shell_hello.exe --exercise     # resize, minimise, restore, by backend
 ```
 
+### The launcher's start
+
+The Ackee Launcher (Phase 93d) on the UI kit's shell, release build, in its 1180×740 window on the
+RTX 4070, measured by `scripts/measure_launcher_start.py` on 2026-11-11 with no other build
+running. Each row is six launches: the first is left out and the median of the other five is
+given, with the worst of them. "To first frame" is `process_ms` on the shell's start-up line,
+counted from the first line of the launcher's `main`; timed from outside the process, which adds
+loading the executable, each is 15 to 25 ms more.
+
+| | To first frame | Of which the GPU device |
+|---|---|---|
+| **OpenGL** (the default), a list of 500 projects | **542 ms (worst 546)** | 518 ms |
+| OpenGL, an empty list | 538 ms (worst 680) | 516 ms |
+| Vulkan (`WGPU_BACKEND=vulkan`), 500 projects | 793 ms (worst 912) | 771 ms |
+| Direct3D 12 (`WGPU_BACKEND=dx12`), 500 projects, three launches | 8,638 ms (worst 8,648) | 8,614 ms |
+
+**The budget was a first frame within 500 ms, warm, and it is missed by 42 ms.** The launcher's
+own share of the start is about 24 ms: the window, the first frame, and showing it. The rest is
+wgpu and the driver opening a device, which the launcher cannot shorten; *The UI shell's start*
+above has where that time goes on each backend, and why OpenGL is tried first.
+
+A list of 500 projects adds about 4 ms. Reading the lists and every project's `ackee.toml`
+happens on a thread of its own that starts with `main`, so it overlaps opening the device
+instead of following it; before that change the same list added about 225 ms.
+
+**Left alone, the window draws nothing.** Ten seconds untouched: 4 or 5 frames in all (the first
+few, and the one that closes it), and 0.0% of one core over the quiet stretch. The count is the
+same after 5 seconds and after 25. With the pointer resting on a card a launch drew 27 frames
+in ten seconds, which is egui's hover animation, and still 0.0% of a core.
+
+**A list of 500 projects, scrolled.** Drawn without a window, the list moved a third of a card
+further every frame for 240 frames, timed from the start of one frame to the start of the next
+(laying the page out, turning it into triangles and drawing them):
+
+| | Median | Worst |
+|---|---|---|
+| OpenGL | 1.00 ms (1,000 fps) | 3.11 ms (322 fps) |
+| Vulkan | 0.40 ms (2,500 fps) | 0.76 ms (1,316 fps) |
+
+The budget is 16.6 ms a frame (60 fps). Only the cards on screen are drawn, so the time does
+not grow with the list: 50 projects scroll at 0.59 ms a frame on a debug build and 500 at
+1.04 ms.
+
+The release `ackee_launcher.exe` is 16.8 MB.
+
+```bash
+python3 scripts/measure_launcher_start.py --launcher <target>/release/ackee_launcher.exe \
+    --runs 6 --projects 500 --idle 10 [--backend vulkan]
+```
+
 ### Binary and install sizes
 
 Release builds (the workspace's default release profile: no LTO, 16 codegen units; on MSVC the

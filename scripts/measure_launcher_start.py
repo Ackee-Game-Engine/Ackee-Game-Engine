@@ -193,9 +193,10 @@ def main():
         warm = report['warm_process_ms']['median']
         print(f"start budget (500 ms to the first frame, warm): {warm} ms, "
               + ('met' if warm <= 500 else 'missed'))
-        # A window nobody touches draws its first frames and a last one to close; one that
-        # draws several a second is repainting on its own.
-        if 'idle' in report and report['idle']['frames'] > 3 * report['idle']['seconds']:
+        # A window nobody touches draws its first frames, a few more as its engines answer and
+        # as the pointer happens to rest on a card, and a last one to close: tens at most. One
+        # that repaints on its own draws sixty a second.
+        if 'idle' in report and report['idle']['frames'] > 10 * report['idle']['seconds']:
             problems.append(f"the idle window drew {report['idle']['frames']} frames")
         if 'scroll' in report and report['scroll']['median_ms'] > 16.6:
             problems.append(f"the list scrolls at {report['scroll']['median_ms']} ms a frame")

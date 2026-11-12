@@ -30,6 +30,9 @@ serde_json.workspace = true
 pollster.workspace = true
 
 [dev-dependencies]
+# The launcher's model, driven against this `ackee`: what New Project makes is what
+# `ackee new` makes (Phase 93e).
+ackee_launcher.workspace = true
 # The movie render's test reads its EXR frames back (Phase 81c).
 exr = { version = "1.74", default-features = false }
 

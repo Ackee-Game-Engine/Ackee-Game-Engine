@@ -187,6 +187,7 @@ ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
 ackee_launcher_core = { path = "crates/ackee_launcher_core" }
+ackee_launcher = { path = "crates/ackee_launcher" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
 ackee_ui_kit = { path = "crates/ackee_ui_kit" }
 ackee_editor_api = { path = "crates/ackee_editor_api" }

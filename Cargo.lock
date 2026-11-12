@@ -336,6 +336,7 @@ dependencies = [
  "ackee_engine",
  "ackee_geometry",
  "ackee_import",
+ "ackee_launcher_core",
  "ackee_mcp",
  "ackee_project",
  "ackee_ui_kit",

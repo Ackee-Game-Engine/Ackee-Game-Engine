@@ -303,6 +303,11 @@ pub const PREVIEW_SECONDS: f32 = 3.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     SaveAs(String),
+    /// File > Open Project: the folder being typed, and why the last one would not do.
+    OpenProject {
+        folder: String,
+        problem: Option<String>,
+    },
     ConfirmDiscard(PendingAction),
     /// Closing a graph tab with unsaved changes.
     CloseGraph(u32),
@@ -529,6 +534,14 @@ pub struct UiState {
     pub library: crate::library::LibraryPanel,
     /// The Templates & Samples panel (Phase 91c).
     pub help: crate::help::HelpPanel,
+    /// A scene was saved: the next frame the scene view renders becomes the project's picture
+    /// for the launcher (Phase 93h).
+    pub project_picture_due: bool,
+    /// That picture, while it is being scaled, encoded and written.
+    pub project_picture: crate::project_picture::PictureJob,
+    /// File > Recent Projects, as the launcher's list last read, and when: the menu draws
+    /// every frame it is open, and the list is a file.
+    pub recent_projects: Option<(Instant, Vec<crate::launcher::RecentProject>)>,
     /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
     pub sky: crate::sky::SkyPanel,
     pub hierarchy_filter: String,
@@ -800,6 +813,9 @@ impl EditorApp {
                 asset: Default::default(),
                 library: Default::default(),
                 help: Default::default(),
+                project_picture_due: false,
+                project_picture: Default::default(),
+                recent_projects: None,
                 sky: Default::default(),
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
@@ -1672,6 +1688,9 @@ impl EditorApp {
         });
         if let Err(error) = result {
             self.ui.error(format!("rendering failed: {error}"));
+        } else if std::mem::take(&mut self.ui.project_picture_due) {
+            // The scene was saved since the last frame: this one is its picture.
+            self.keep_project_picture();
         }
         // Networked play: each client world renders its game camera into its own target.
         for index in 0..self.editor.play_clients() {
@@ -1735,8 +1754,65 @@ impl EditorApp {
             self.ui.dialog = Some(Dialog::SaveAs("level.ron".into()));
             return;
         }
+        // A prefab being edited is saved by the same call, and is not the scene.
+        let scene = self.editor.editing_prefab().is_none();
         if let Some(path) = self.ui.report(self.editor.save()) {
             self.ui.notify(format!("Saved {}", path.display()));
+            self.ui.project_picture_due = scene;
+        }
+    }
+
+    /// Keeps the scene view, as the frame just rendered left it, as the project's picture
+    /// (`.ackee/thumbnail.png`, which the launcher shows on the project's card). Reading it
+    /// back from the GPU happens here; the rest happens on a thread, so a save does not wait
+    /// for a PNG. Nothing is kept without a project.
+    fn keep_project_picture(&mut self) {
+        let Some(dir) = self.editor.project().map(|project| project.dir.clone()) else {
+            return;
+        };
+        let view = self
+            .editor
+            .world()
+            .resource::<Renderer>()
+            .map(Renderer::read_pixels);
+        match view {
+            Some(Ok(view)) => self.ui.project_picture.start(dir, view),
+            Some(Err(error)) => {
+                ackee_engine::core::log::warn!(%error, "the project's picture was not read back");
+            }
+            None => {}
+        }
+    }
+
+    /// Waits for the project's picture, if one is being written, and returns its file. The
+    /// editor does this as it closes; tests do it to read the file.
+    pub fn finish_project_picture(&mut self) -> Option<PathBuf> {
+        self.ui.project_picture.finish()
+    }
+
+    /// The projects File > Recent Projects lists: the launcher's list, read again no more
+    /// than every two seconds while the menu is open.
+    fn recent_projects(&mut self) -> Vec<crate::launcher::RecentProject> {
+        const FRESH: Duration = Duration::from_secs(2);
+        if let Some((read, projects)) = &self.ui.recent_projects
+            && read.elapsed() < FRESH
+        {
+            return projects.clone();
+        }
+        let current = self.editor.project().map(|project| project.dir.clone());
+        let projects = crate::launcher::recent_projects_now(current.as_deref());
+        self.ui.recent_projects = Some((Instant::now(), projects.clone()));
+        projects
+    }
+
+    /// Opens another project in an editor of its own, through `ackee edit`. The project in
+    /// this window stays as it is.
+    pub fn open_project(&mut self, dir: &std::path::Path) {
+        match crate::launcher::edit(dir) {
+            Ok(()) => self
+                .ui
+                .notify(format!("Opening {} in an editor of its own", dir.display())),
+            Err(error) => self.ui.error(error),
         }
     }
 
@@ -2268,6 +2344,47 @@ impl EditorApp {
                 && let Some(autosave) = autosave
             {
                 self.guarded(PendingAction::RecoverAutosave(autosave));
+            }
+            ui.separator();
+            // Other projects open in editors of their own: this window keeps its project.
+            if ui
+                .button("Open Project...")
+                .on_hover_text("Open another project in an editor of its own")
+                .clicked()
+            {
+                self.ui.dialog = Some(Dialog::OpenProject {
+                    folder: String::new(),
+                    problem: None,
+                });
+                ui.close();
+            }
+            let recent = self.recent_projects();
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                ui.menu_button("Recent Projects", |ui| {
+                    for project in recent {
+                        if ui
+                            .button(&project.title)
+                            .on_hover_text(project.dir.display().to_string())
+                            .clicked()
+                        {
+                            self.open_project(&project.dir);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if ui
+                .button("Project Launcher")
+                .on_hover_text(
+                    "The Ackee Launcher: every project, new ones, and the engines on this machine",
+                )
+                .clicked()
+            {
+                match crate::launcher::open_launcher() {
+                    Ok(()) => self.ui.notify("Opened the Ackee Launcher"),
+                    Err(error) => self.ui.error(error),
+                }
+                ui.close();
             }
             ui.separator();
             if ui
@@ -3329,6 +3446,7 @@ impl EditorApp {
                             && let Some(path) = self.ui.report(self.editor.save_as(&name))
                         {
                             self.ui.notify(format!("Saved {}", path.display()));
+                            self.ui.project_picture_due = true;
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -3338,6 +3456,47 @@ impl EditorApp {
                 });
                 if !close {
                     self.ui.dialog = Some(Dialog::SaveAs(name));
+                }
+            }
+            Dialog::OpenProject {
+                mut folder,
+                mut problem,
+            } => {
+                egui::Modal::new(egui::Id::new("ackee_open_project")).show(ctx, |ui| {
+                    ui.set_width(460.0);
+                    ui.heading("Open Project");
+                    ui.label(
+                        "The project's folder: the one with `ackee.toml` in it. It opens in an \
+                         editor of its own, and this one keeps its project.",
+                    );
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut folder)
+                            .hint_text("D:/games/my_game")
+                            .desired_width(f32::INFINITY),
+                    );
+                    response.request_focus();
+                    if let Some(problem) = &problem {
+                        ui.colored_label(theme::ERROR, problem);
+                    }
+                    ui.horizontal(|ui| {
+                        let enter =
+                            response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Open").clicked() || enter {
+                            match crate::launcher::project_dir(&folder) {
+                                Ok(dir) => {
+                                    self.open_project(&dir);
+                                    close = true;
+                                }
+                                Err(why) => problem = Some(why),
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                if !close {
+                    self.ui.dialog = Some(Dialog::OpenProject { folder, problem });
                 }
             }
             Dialog::ConfirmDiscard(action) => {

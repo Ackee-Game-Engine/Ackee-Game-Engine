@@ -10,7 +10,7 @@ use ackee_engine::render::{Renderer, wgpu};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Icon, Window, WindowId};
 
 use crate::app::{EditorApp, PendingAction};
@@ -33,6 +33,10 @@ struct Running {
     pads_live: bool,
     /// How long the start took, logged when the first frame is presented (68e).
     startup: Option<Startup>,
+    /// The editor's hold on its project, for the Ackee Launcher (Phase 93h): the lock that
+    /// says the project is open here, and the watch for the launcher asking this window to
+    /// come forward. `None` with no project open. Let go of when the window closes.
+    session: Option<crate::launcher::ProjectSession>,
 }
 
 /// The start's milestones, from `run_with_launch` being called.
@@ -169,6 +173,14 @@ impl Shell {
         let options = self.options.take().expect("started once");
         let editor = Editor::new(world, options)?;
         let project_ms = self.launched.elapsed().as_secs_f64() * 1000.0;
+        let session = editor.project().map(|project| {
+            // A run that closes itself after some frames is a tool measuring the editor, not
+            // the developer opening the project: it does not move the project up the list.
+            if self.frame_limit.is_none() {
+                crate::launcher::record_project(&project.dir);
+            }
+            crate::launcher::ProjectSession::open(&project.dir)
+        });
 
         let context = egui::Context::default();
         crate::style(&context);
@@ -215,6 +227,7 @@ impl Shell {
                 renderer_ms,
                 project_ms,
             }),
+            session,
         })
     }
 }
@@ -307,10 +320,26 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(running) = &self.running {
-            running.window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        if let Some(session) = &mut running.session {
+            let now = Instant::now();
+            // The launcher asked for this window: the developer clicked the card of a
+            // project that is open here.
+            if session.focus_requested(now) {
+                if running.window.is_minimized() == Some(true) {
+                    running.window.set_minimized(false);
+                }
+                running.window.focus_window();
+                ackee_engine::core::log::info!("brought forward: the launcher asked for it");
+            }
+            // A minimised window is sent nothing to draw, and the loop would sleep until it
+            // is: wake at least this often, so the launcher is still answered.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + crate::launcher::FOCUS_POLL));
         }
+        running.window.request_redraw();
     }
 }
 

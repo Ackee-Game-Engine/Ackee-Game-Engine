@@ -31,6 +31,7 @@ mod history;
 mod import;
 mod inspector;
 mod keymap;
+pub mod launcher;
 mod level;
 mod level_design;
 mod library;
@@ -45,6 +46,7 @@ mod prefs;
 mod problems;
 mod procedural;
 mod profiler;
+pub mod project_picture;
 mod sequencer;
 mod settings;
 mod sky;
@@ -157,5 +159,8 @@ pub fn screenshot(
         painter.paint(&context, output, &view, size);
         app.editor.end_frame();
     }
+    // A scene saved on the way (by `setup`) has its project's picture on disk before this
+    // returns, as it has before a window closes.
+    app.finish_project_picture();
     read_texture(painter.device(), painter.queue(), &target).map_err(|e| e.to_string())
 }

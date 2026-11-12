@@ -126,6 +126,18 @@ impl Job {
         shared.lines.get(from..).unwrap_or_default().to_vec()
     }
 
+    /// The lines in `range`, clipped to what there is: what a window that shows a screenful of
+    /// a long output asks for.
+    pub fn lines_in(&self, range: std::ops::Range<usize>) -> Vec<Line> {
+        let shared = self.shared.lock().expect("the job's lock");
+        let end = range.end.min(shared.lines.len());
+        shared
+            .lines
+            .get(range.start.min(end)..end)
+            .unwrap_or_default()
+            .to_vec()
+    }
+
     /// Every line, as one text.
     pub fn text(&self) -> String {
         let shared = self.shared.lock().expect("the job's lock");
@@ -240,6 +252,9 @@ mod tests {
         assert!(count > 3, "{count} lines");
         assert_eq!(job.lines_from(count - 1).len(), 1);
         assert!(job.lines_from(count + 10).is_empty());
+        assert_eq!(job.lines_in(0..2).len(), 2);
+        assert_eq!(job.lines_in(count - 1..count + 50).len(), 1);
+        assert!(job.lines_in(count + 5..count + 9).is_empty());
         assert!(
             wakes.load(Ordering::SeqCst) > count,
             "a wake for every line and one for the end"

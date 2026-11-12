@@ -48,7 +48,7 @@ pub mod settings;
 mod store;
 
 pub use engines::{EngineEntry, EngineList, EngineState};
-pub use inspect::{ProjectInfo, ProjectState, inspect, scan};
+pub use inspect::{ProjectInfo, ProjectState, Space, inspect, scan};
 pub use probe::{DoctorReport, EngineInfo, Finding, SampleList, Status, TemplateList};
 pub use projects::{ProjectEntry, ProjectList};
 pub use settings::{AfterOpen, LauncherSettings};

@@ -30,7 +30,8 @@ pub const TOOLS: &[ToolDesc] = &[
                  with `error` saying why), `name`, `title`, `description`, `language`, \
                  `engine_version` (the engine that last saved it), `engine_root` (the checkout \
                  it builds against) and `engine` (that checkout's id on the engines list, or \
-                 null), `thumbnail`, `last_opened` (seconds since 1970) and `pinned`.",
+                 null), `thumbnail`, `space` (`2d`, `3d` or null), `last_opened` (seconds since 1970) and \
+                 `pinned`.",
         read_only: true,
         long_running: false,
     },
@@ -112,6 +113,7 @@ fn project_row(entry: &ProjectEntry, engines: &EngineList) -> Value {
         "engine_root": engine_root,
         "engine": engine,
         "thumbnail": info.thumbnail.as_deref().map(stored_path),
+        "space": info.space.map(ackee_launcher_core::Space::name),
         "last_opened": entry.last_opened,
         "pinned": entry.pinned,
     });

@@ -53,7 +53,7 @@ Permission: `read`
 
 Takes no arguments.
 
-Returns: `projects`: for each, its `path`, `state` (`ok`, `missing` or `unreadable`, with `error` saying why), `name`, `title`, `description`, `language`, `engine_version` (the engine that last saved it), `engine_root` (the checkout it builds against) and `engine` (that checkout's id on the engines list, or null), `thumbnail`, `last_opened` (seconds since 1970) and `pinned`.
+Returns: `projects`: for each, its `path`, `state` (`ok`, `missing` or `unreadable`, with `error` saying why), `name`, `title`, `description`, `language`, `engine_version` (the engine that last saved it), `engine_root` (the checkout it builds against) and `engine` (that checkout's id on the engines list, or null), `thumbnail`, `space` (`2d`, `3d` or null), `last_opened` (seconds since 1970) and `pinned`.
 
 ### `launcher.engines`
 

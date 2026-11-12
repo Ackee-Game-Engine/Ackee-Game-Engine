@@ -33,6 +33,23 @@ impl ProjectState {
     }
 }
 
+/// Whether a project's game is flat or has depth, as a card's tag says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    TwoD,
+    ThreeD,
+}
+
+impl Space {
+    /// The word the manifest, the command line and its JSON use: `2d` or `3d`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TwoD => "2d",
+            Self::ThreeD => "3d",
+        }
+    }
+}
+
 /// A project as a list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectInfo {
@@ -56,6 +73,9 @@ pub struct ProjectInfo {
     /// Its picture: `thumbnail.png` beside `ackee.toml` where the project has one, and
     /// otherwise `.ackee/thumbnail.png`, which the editor saves.
     pub thumbnail: Option<PathBuf>,
+    /// Whether it is a 2D or a 3D game: `[project] space` where the project says, and otherwise
+    /// the camera its startup scene has. `None` where neither says.
+    pub space: Option<Space>,
 }
 
 /// Reads the project in `dir`. This never fails: what went wrong is the project's state.
@@ -74,6 +94,7 @@ pub fn inspect(dir: &Path) -> ProjectInfo {
         engine_version: None,
         engine_root: None,
         thumbnail: None,
+        space: None,
     };
     let manifest_path = dir.join(MANIFEST_FILE);
     let text = match std::fs::read_to_string(&manifest_path) {
@@ -124,7 +145,34 @@ pub fn inspect(dir: &Path) -> ProjectInfo {
     info.thumbnail = [dir.join("thumbnail.png"), dir.join(".ackee/thumbnail.png")]
         .into_iter()
         .find(|path| path.is_file());
+    info.space = match text_of("project", "space").as_deref() {
+        Some("2d") => Some(Space::TwoD),
+        Some("3d") => Some(Space::ThreeD),
+        _ => text_of("game", "scene").and_then(|scene| scene_space(&dir.join(scene))),
+    };
     info
+}
+
+/// What a scene file's camera says the game is. A scene with a 2D camera and no other is 2D;
+/// one with a perspective camera is 3D, whatever else it has. The file is searched as text
+/// and not parsed: a scene from a newer engine still says which camera it has.
+fn scene_space(scene: &Path) -> Option<Space> {
+    use std::io::Read;
+    /// More than a level's opening: the camera is among a scene's first entities.
+    const READ: u64 = 1 << 20;
+    let mut text = String::new();
+    std::fs::File::open(scene)
+        .ok()?
+        .take(READ)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.contains("camera: Some(") {
+        Some(Space::ThreeD)
+    } else if text.contains("camera_2d: Some(") {
+        Some(Space::TwoD)
+    } else {
+        None
+    }
 }
 
 /// The engine checkout the project in `dir` builds against.
@@ -293,6 +341,45 @@ mod tests {
         );
         std::fs::write(game.join("thumbnail.png"), "").unwrap();
         assert_eq!(inspect(&game).thumbnail, Some(game.join("thumbnail.png")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_project_is_2d_or_3d_by_its_word_or_its_scenes_camera() {
+        let dir = temp_dir("inspect_space");
+        let game = dir.join("game");
+        let manifest = |extra: &str| {
+            format!(
+                "[project]\nname = \"g\"\nlanguage = \"rust\"\n{extra}\n[game]\nscene = \"level.ron\"\n"
+            )
+        };
+        project(&game, &manifest(""));
+        assert_eq!(inspect(&game).space, None, "no scene yet, and no word");
+
+        std::fs::write(
+            game.join("level.ron"),
+            "(entities: [(name: Some(\"Camera\"), camera_2d: Some((height: 18.0)))])",
+        )
+        .unwrap();
+        assert_eq!(inspect(&game).space, Some(Space::TwoD));
+        std::fs::write(
+            game.join("level.ron"),
+            "(entities: [(camera: Some((fov_degrees: 60.0))), (camera_2d: Some((height: 4.0)))])",
+        )
+        .unwrap();
+        assert_eq!(
+            inspect(&game).space,
+            Some(Space::ThreeD),
+            "a perspective camera wins"
+        );
+        std::fs::write(game.join("level.ron"), "(entities: [])").unwrap();
+        assert_eq!(inspect(&game).space, None);
+
+        // The project's own word is taken over its scene.
+        project(&game, &manifest("space = \"2d\""));
+        assert_eq!(inspect(&game).space, Some(Space::TwoD));
+        assert_eq!(Space::TwoD.name(), "2d");
+        assert_eq!(Space::ThreeD.name(), "3d");
         let _ = std::fs::remove_dir_all(dir);
     }
 

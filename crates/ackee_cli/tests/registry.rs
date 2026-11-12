@@ -204,6 +204,15 @@ fn edit_records_the_project_and_a_screenshot_does_not() {
     assert!(text(&output).contains("ackee_editor"), "{}", text(&output));
     assert!(projects(&user).is_empty(), "a screenshot opens nothing");
 
+    // The same copy has no launcher beside it either, and says so.
+    let output = run(&alone, &["launcher"], &user);
+    assert!(!output.status.success());
+    assert!(
+        text(&output).contains("ackee_launcher"),
+        "{}",
+        text(&output)
+    );
+
     let output = run(&alone, &["edit", project_arg], &user);
     assert!(text(&output).contains("ackee_editor"), "{}", text(&output));
     let listed = projects(&user);

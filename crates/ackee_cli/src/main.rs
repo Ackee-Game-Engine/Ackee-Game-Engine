@@ -29,6 +29,7 @@
 //! ackee projects list [--json] | add <project-dir> | remove <project-dir> | scan <dir>
 //! ackee engines list [--json] | add [checkout-dir] [--bin dir] [--label text] | remove <id>
 //!               | default [id]
+//! ackee launcher [--page name]
 //! ackee retarget [project-dir] [--engine checkout-dir]
 //! ackee samples [--json]
 //! ackee doctor [--json] [--skip id,id]
@@ -297,6 +298,9 @@ USAGE:
                   | remove <id> | default [id]
         The launcher's list of engines: source checkouts, each with the folder its programs
         were built in. `add` without a folder lists the engine this `ackee` is from.
+    ackee launcher [--page projects|new|engines|samples|learn]
+        Open the Ackee Launcher: the window that lists projects, makes new ones, knows the
+        engines on this machine and opens the editor. It is `ackee_launcher`, beside `ackee`.
     ackee retarget [project-dir] [--engine <checkout-dir>]
         Point a project at this engine, or at the checkout --engine names: the SDK path in
         its Cargo.toml or CMakeLists.txt and `[project] engine` are rewritten, and nothing
@@ -355,6 +359,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "projects" => registry::cmd_projects(rest),
         "engines" => registry::cmd_engines(rest),
         "retarget" => registry::cmd_retarget(rest),
+        "launcher" => registry::cmd_launcher(rest),
         "samples" => about::cmd_samples(rest),
         "doctor" => doctor::cmd_doctor(rest),
         // An engine from before Phase 93 prints the plain line whatever follows, which is how

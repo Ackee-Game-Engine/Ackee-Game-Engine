@@ -381,3 +381,23 @@ pub fn cmd_retarget(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `ackee launcher [--page <name>]`: opens the Ackee Launcher, and does not wait for it.
+pub fn cmd_launcher(args: &[String]) -> Result<(), String> {
+    let parsed = crate::parse(args, &[], &["--page"])?;
+    if !parsed.positional.is_empty() {
+        return Err("`ackee launcher` takes no folder: it lists every project".to_owned());
+    }
+    let launcher = paths::sibling_executable("ackee_launcher")?;
+    let mut command = std::process::Command::new(&launcher);
+    if let Some(page) = parsed.value("--page") {
+        command.args(["--page", page]);
+    }
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("failed to start {}: {e}", launcher.display()))
+}

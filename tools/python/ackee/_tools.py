@@ -1847,7 +1847,8 @@ class LauncherTools:
         with `error` saying why), `name`, `title`, `description`, `language`,
         `engine_version` (the engine that last saved it), `engine_root` (the checkout it
         builds against) and `engine` (that checkout's id on the engines list, or null),
-        `thumbnail`, `last_opened` (seconds since 1970) and `pinned`.
+        `thumbnail`, `space` (`2d`, `3d` or null), `last_opened` (seconds since 1970) and
+        `pinned`.
         """
         return self._client.call("launcher.projects", pack())
 

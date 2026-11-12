@@ -117,6 +117,7 @@ pub fn findings(skip: &[&str]) -> Vec<Finding> {
     }
     checks.push(("cmake", || vec![cmake()]));
     checks.push(("programs", programs));
+    checks.push(("launcher", || vec![launcher()]));
     if cfg!(windows) {
         checks.push(("dxc", || vec![dxc()]));
         checks.push(("agility", || vec![agility()]));
@@ -339,6 +340,37 @@ fn c_compiler() -> Finding {
             format!("`{}` was not found", program.display()),
             "install GCC 13 or newer, or Clang 17 or newer (Rust needs a linker, and C++ \
              projects a compiler)",
+        ),
+    }
+}
+
+/// The launcher: optional, since everything it does `ackee` does too, and an engine from
+/// before Phase 93 has none.
+fn launcher() -> Finding {
+    const FIX: &str = "cargo build -p ackee_launcher";
+    match paths::sibling_executable("ackee_launcher") {
+        Ok(program) => match tool_version(&program, "ackee_launcher") {
+            Some(version) if version == ackee_project::ENGINE_VERSION => finding(
+                "launcher",
+                "Launcher",
+                Status::Ok,
+                format!("ackee_launcher {version}"),
+                FIX,
+            ),
+            _ => finding(
+                "launcher",
+                "Launcher",
+                Status::Warning,
+                "`ackee_launcher` is there and is not this engine's version: it was built apart",
+                FIX,
+            ),
+        },
+        Err(_) => finding(
+            "launcher",
+            "Launcher",
+            Status::Warning,
+            "`ackee_launcher` is not beside `ackee`: `ackee launcher` cannot open it",
+            FIX,
         ),
     }
 }

@@ -1,19 +1,26 @@
-//! `ackee_editor`: the Ackee Editor. Usually started with `ackee edit <project>`.
+//! `ackee_editor`: the Ackee Editor. Usually started with `ackee edit <project>`, or from the
+//! Ackee Launcher.
 //!
 //! ```text
 //! ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... [--input input.ron]
-//!              [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] [--frames N]
+//!              [--no-project] [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] [--frames N]
 //!              [--screenshot out.png [--size 1600x900] [--select Name] [--play N]]
 //! ```
+//!
+//! With nothing to open (no `--project`, no `--scene`, no `--screenshot`), the editor starts
+//! the Ackee Launcher and exits (Phase 93h): the launcher is where a project is chosen.
+//! `--no-project` opens the editor on an empty scene instead, as it did before there was a
+//! launcher, and so does a machine with no launcher built.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use ackee_editor::launcher::{self, Start, StartArgs};
 use ackee_editor::{EditorApp, ViewCamera};
 use ackee_editor_core::EditorOptions;
 
 const USAGE: &str = "usage: ackee_editor [--project dir] [--scene level.ron] [--module game.dll]... [--extension tools.dll]... \
-                     [--input input.ron] [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] \
+                     [--input input.ron] [--no-project] [--mute] [--mcp [--allow list]] [--live-link] [--count-memory] \
                      [--screenshot out.png [--size WxH] [--frames N] [--select Name] [--play frames] [--graph file.graph.ron]...]";
 
 #[derive(Debug, Default)]
@@ -32,6 +39,8 @@ struct Args {
     allow: Option<String>,
     /// Listen for the Blender add-on's live link this session.
     live_link: bool,
+    /// Open an empty scene where there is nothing to open, instead of the launcher.
+    no_project: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -52,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
             "--module" => args.options.modules.push(value("--module")?.into()),
             "--extension" => args.options.extensions.push(value("--extension")?.into()),
             "--input" => args.options.input_map = Some(value("--input")?.into()),
+            "--no-project" => args.no_project = true,
             "--mute" => args.options.audio = false,
             "--mcp" => args.mcp = true,
             "--live-link" => args.live_link = true,
@@ -96,6 +106,22 @@ fn run() -> Result<(), String> {
     let log = ackee_engine::core::log::init_with_capture(2000)
         .unwrap_or_else(|| ackee_engine::core::log::LogBuffer::new(2000));
     let mut args = parse_args()?;
+    // With nothing to open, the launcher is where a project is chosen: start it and leave.
+    let asked = StartArgs {
+        project: args.options.project.is_some(),
+        scene: args.options.scene.is_some(),
+        screenshot: args.screenshot.is_some(),
+        no_project: args.no_project,
+    };
+    match launcher::decide(asked, launcher::launcher_program()) {
+        Start::Editor => {}
+        Start::Launcher(program) => return launcher::start_launcher(&program),
+        Start::EditorWithoutLauncher => ackee_engine::core::log::info!(
+            "no project was named and there is no launcher to choose one in (`ackee_launcher` \
+             beside the editor, or the one {} names): opening an empty scene",
+            launcher::LAUNCHER_ENV
+        ),
+    }
     ackee_engine::core::profile::name_thread("main");
     // The pool is sized before anything can touch it; a bad setting is a warning, not a
     // reason to refuse to open the editor.

@@ -19,7 +19,13 @@ use crate::paths;
 pub const SAMPLES_USAGE: &str = "\
 ackee samples [--json]
     The samples this engine comes with: each one's name, title and the languages it is in.
-    `ackee run samples/<name>_<language>` plays one.";
+    `ackee run samples/<name>_<language>` plays one.
+ackee samples copy <name> [--lang cpp|rust|graph] [--dir <parent-dir>] [--as <folder>]
+    Copy a sample out of the engine as a project of your own, in <parent-dir>/<folder>
+    (default: the current folder, and the sample's name). The project and the sample
+    folders it reaches for (its assets) are copied side by side, so no path between them
+    changes; only how the project finds the engine is rewritten. --lang defaults to the
+    first language the sample is in.";
 
 fn pretty<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string_pretty(value).expect("an answer serializes")
@@ -137,11 +143,11 @@ pub fn samples(engine_root: &Path) -> SampleList {
 
 /// `ackee samples [--json]`.
 pub fn cmd_samples(args: &[String]) -> Result<(), String> {
-    let parsed = crate::parse(args, &["--json"], &[])?;
-    if !parsed.positional.is_empty() {
-        return Err(format!(
-            "`ackee samples` takes no folder\n\n{SAMPLES_USAGE}"
-        ));
+    let parsed = crate::parse(args, &["--json"], &["--lang", "--dir", "--as"])?;
+    match parsed.positional.as_slice() {
+        [] => {}
+        [action, name] if action == "copy" => return copy_sample(&parsed, name),
+        _ => return Err(format!("unexpected arguments\n\n{SAMPLES_USAGE}")),
     }
     let list = samples(&paths::engine_root()?);
     if parsed.has("--json") {
@@ -168,5 +174,40 @@ pub fn cmd_samples(args: &[String]) -> Result<(), String> {
         "\n{} samples. Play one with `ackee run samples/<name>_<language>`.",
         list.samples.len()
     );
+    Ok(())
+}
+
+/// `ackee samples copy <name> ...`.
+fn copy_sample(parsed: &crate::Parsed, name: &str) -> Result<(), String> {
+    let engine = paths::engine_root()?;
+    let sample = ackee_project::samples::list(&engine)
+        .into_iter()
+        .find(|sample| sample.name == name)
+        .ok_or_else(|| format!("no sample `{name}` (`ackee samples` lists them)"))?;
+    let language = match parsed.value("--lang") {
+        None => sample.languages[0].0,
+        Some("cpp" | "c++") => Language::Cpp,
+        Some("rust" | "rs") => Language::Rust,
+        Some("graph") => Language::Graph,
+        Some(other) => {
+            return Err(format!(
+                "unknown language `{other}` (expected `cpp`, `rust` or `graph`)"
+            ));
+        }
+    };
+    let parent = Path::new(parsed.value("--dir").unwrap_or("."));
+    let folder = parsed.value("--as").unwrap_or(name);
+    let copied = ackee_project::samples::copy(&engine, name, language, parent, folder)?;
+    println!(
+        "copied {} ({}) to {}",
+        sample.title,
+        language.display_name(),
+        copied.dir.display()
+    );
+    for folder in &copied.folders {
+        println!("    {folder}");
+    }
+    crate::registry::record(&copied.project);
+    println!("next:  ackee run {}", copied.project.display());
     Ok(())
 }

@@ -316,6 +316,11 @@ ackee retarget [project-dir] [--engine <checkout-dir>]
 /// `ackee retarget [project-dir] [--engine <checkout-dir>]` (Phase 93f).
 pub fn cmd_retarget(args: &[String]) -> Result<(), String> {
     let parsed = crate::parse(args, &[], &["--engine"])?;
+    if parsed.positional.len() > 1 {
+        return Err(format!(
+            "expected at most one project folder\n\n{RETARGET_USAGE}"
+        ));
+    }
     let dir = parsed.project_dir()?;
     let own = paths::engine_root();
     let (root, version) = match parsed.value("--engine") {

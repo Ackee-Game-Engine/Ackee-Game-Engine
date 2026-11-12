@@ -102,9 +102,12 @@ fn print(report: &DoctorReport) {
     }
 }
 
+/// One check: it looks, and reports what it found.
+type Check = fn() -> Vec<Finding>;
+
 /// Every check, in the order a developer would fix them, without the ones named in `skip`.
 pub fn findings(skip: &[&str]) -> Vec<Finding> {
-    let mut checks: Vec<(&str, fn() -> Vec<Finding>)> =
+    let mut checks: Vec<(&str, Check)> =
         vec![("rust", || vec![rust()]), ("cargo", || vec![cargo()])];
     if cfg!(windows) {
         checks.push(("msvc", || vec![msvc()]));

@@ -447,7 +447,29 @@ ackee --version --json
 ```
 
 `ackee samples` lists the samples the engine comes with: each one's name, its title and the
-languages it is in. The three `--json` forms are how the Ackee Launcher asks an engine about
+languages it is in.
+
+```text
+ackee samples copy <name> [--lang cpp|rust|graph] [--dir <parent-dir>] [--as <folder>]
+```
+
+`ackee samples copy` copies a sample out of the engine as a project of your own, into
+`<parent-dir>/<folder>` (default: the current folder, and the sample's name). A sample reaches
+beside itself for its scene and assets (`../blaster_assets/`), from its manifest, its build
+files and its sources alike. So the copy keeps the sample's layout: the project and every
+sample folder it names are copied side by side, and no path between them changes.
+
+```text
+my_blaster/blaster_rust/      the project: run, edit and build this one
+my_blaster/blaster_assets/    what it reaches for
+```
+
+Only how the project finds the engine is rewritten: a Rust sample's `Cargo.toml`, which takes
+everything from the engine's workspace, becomes a standalone one with the SDK by path, and a
+C++ sample's `find_package` names the engine's folder. The copy is added to the launcher's
+list.
+
+The three `--json` forms are how the Ackee Launcher asks an engine about
 itself, since it links none:
 
 - `ackee --version --json`: the version, the scripting ABI's major and minor, the commit and

@@ -421,7 +421,7 @@ fn cmd_pcg(args: &[String]) -> Result<(), String> {
 }
 
 /// Splits `args` into positional values and `--flag value` / `--switch` options.
-struct Parsed {
+pub(crate) struct Parsed {
     positional: Vec<String>,
     options: Vec<(String, Option<String>)>,
 }

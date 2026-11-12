@@ -359,3 +359,131 @@ fn the_doctor_names_a_missing_cmake_and_an_old_rust() {
     assert!(!unknown.status.success(), "the doctor installs nothing");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn cmake_available() -> bool {
+    if Command::new("cmake").arg("--version").output().is_ok() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("ACKEE_REQUIRE_CPP").is_none(),
+        "cmake is required for the C++ sample"
+    );
+    eprintln!("skipping the C++ sample: cmake not found");
+    false
+}
+
+/// 93g's test: a sample copied out builds and runs outside the engine's tree, in Rust and in
+/// C++.
+#[test]
+fn a_sample_copied_out_builds_and_runs_on_its_own() {
+    let dir = scratch("copy");
+    let user = dir.join("user");
+    let games = dir.join("games");
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = |args: &[&str]| {
+        ackee(args)
+            .env("ACKEE_USER_DIR", &user)
+            .env(
+                "CARGO_TARGET_DIR",
+                repo.join("target/ackee-test-modules/cli"),
+            )
+            .output()
+            .expect("ackee runs")
+    };
+
+    let mut languages = vec!["rust"];
+    if cmake_available() {
+        languages.push("cpp");
+    }
+    let languages_copied = languages.len();
+    for language in languages {
+        let folder = format!("my_blaster_{language}");
+        let copied = run(&[
+            "samples",
+            "copy",
+            "blaster",
+            "--lang",
+            language,
+            "--dir",
+            games.to_str().unwrap(),
+            "--as",
+            &folder,
+        ]);
+        assert!(copied.status.success(), "{}", text(&copied));
+        assert!(
+            text(&copied).contains("blaster_assets"),
+            "{}",
+            text(&copied)
+        );
+        let project = games.join(&folder).join(format!("blaster_{language}"));
+        assert!(project.join("ackee.toml").is_file());
+        assert!(
+            games
+                .join(&folder)
+                .join("blaster_assets/level.ron")
+                .is_file(),
+            "what the project reaches for came with it"
+        );
+        assert!(
+            !project.starts_with(ackee_project::normalize(&repo).unwrap()),
+            "outside the engine's tree"
+        );
+
+        // It builds against the engine by the path written into it, and plays.
+        let played = run(&[
+            "run",
+            project.to_str().unwrap(),
+            "--simulate",
+            "--frames",
+            "30",
+            "--mute",
+            "--no-hot-reload",
+        ]);
+        assert!(
+            played.status.success(),
+            "the {language} copy builds and runs: {}",
+            text(&played)
+        );
+    }
+
+    // The copies are on the launcher's list.
+    let listed = ackee(&["projects", "list", "--json"])
+        .env("ACKEE_USER_DIR", &user)
+        .output()
+        .unwrap();
+    assert_eq!(
+        json(&listed)["projects"].as_array().unwrap().len(),
+        languages_copied,
+        "a row for each copy"
+    );
+
+    // What is refused: a sample that is not there, a language it is not in, a folder taken.
+    assert!(!run(&["samples", "copy", "nothing"]).status.success());
+    let graph = run(&[
+        "samples",
+        "copy",
+        "blaster",
+        "--lang",
+        "graph",
+        "--dir",
+        games.to_str().unwrap(),
+    ]);
+    assert!(
+        text(&graph).contains("no sample `blaster` in Graph"),
+        "{}",
+        text(&graph)
+    );
+    let taken = run(&[
+        "samples",
+        "copy",
+        "blaster",
+        "--lang",
+        "rust",
+        "--dir",
+        games.to_str().unwrap(),
+        "--as",
+        "my_blaster_rust",
+    ]);
+    assert!(text(&taken).contains("already exists"), "{}", text(&taken));
+    let _ = std::fs::remove_dir_all(dir);
+}

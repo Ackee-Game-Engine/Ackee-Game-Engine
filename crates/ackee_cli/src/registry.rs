@@ -388,7 +388,11 @@ pub fn cmd_launcher(args: &[String]) -> Result<(), String> {
     if !parsed.positional.is_empty() {
         return Err("`ackee launcher` takes no folder: it lists every project".to_owned());
     }
-    let launcher = paths::sibling_executable("ackee_launcher")?;
+    // `ACKEE_LAUNCHER` names another, as it does for the editor; else the one beside `ackee`.
+    let launcher = match std::env::var_os("ACKEE_LAUNCHER").filter(|value| !value.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => paths::sibling_executable("ackee_launcher")?,
+    };
     let mut command = std::process::Command::new(&launcher);
     if let Some(page) = parsed.value("--page") {
         command.args(["--page", page]);

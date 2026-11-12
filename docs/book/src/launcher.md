@@ -10,7 +10,8 @@ target/debug/ackee launcher
 
 `ackee launcher` starts `ackee_launcher`, which is built beside `ackee`, the player and the
 editor. You can also start that program directly. Starting the editor with no project opens
-the launcher too.
+the launcher too (`ackee_editor --no-project` opens an empty scene instead), and the editor's
+File menu has **Project Launcher**, **Open Project...** and **Recent Projects**.
 
 The launcher has five pages, down its left side.
 

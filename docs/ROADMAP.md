@@ -4314,22 +4314,42 @@ The program a developer opens first: it lists their projects, makes new ones fro
   - **Learn** has five steps, each with the button that does it, and links into the book. A link opens the built book beside the default engine where there is one and its source on the engine's repository otherwise.
   - **Not done: the pictures.** A sample's row shows its `thumbnail.png` where a sample folder has one; none has yet.
 
-- [ ] **93h — The editor's side.**
+- [x] **93h — The editor's side.**
   - **File › Open Project, Recent Projects** (from the registry) and **Project Launcher**. Opening another project starts an editor for it, as Templates & Samples does today; it does not change the project in the window that is open.
   - **Started with no project, the editor opens the launcher** instead of an empty scene. `--no-project` keeps the empty scene, for tests.
   - The editor records its project in the registry when it opens one, and saves `.ackee/thumbnail.png` from the viewport when a scene is saved.
-  - `.ackee/editor.lock` holds the editor's process id while a project is open, so the launcher can show it as open and bring it forward. A lock left by a process that has ended is ignored.
+  - `.ackee/editor.lock` is held by the editor while a project is open, so the launcher can show it as open and bring it forward. A lock left by a process that has ended is ignored.
   - Templates & Samples makes its projects through the same code as the launcher's wizard.
   - **Tests:**
     - the lock is removed on exit, and a stale one does not stop a project opening;
     - saving a scene writes a thumbnail under a size limit, and writes the same bytes for the same scene;
     - the editor with no arguments starts the launcher and exits.
 
-- [ ] **93i — The book, CI and the figures.**
+  *As built (2026-11-11).*
+  - **The lock is a lock, not a process id.** While a windowed editor has a project open it holds `.ackee/editor.lock` locked through the operating system (`ackee_launcher_core::editor_lock`). The system releases it when the editor ends, however it ends, so a file a crashed editor left is never mistaken for a running one and there is no id to check.
+  - **Coming forward:** the launcher (and `ackee edit`, on a project that is already open) writes `.ackee/editor.focus`. The editor looks at it once a second, restores its window if it is minimised and asks the system for the foreground.
+  - **The picture:** Save and Save As read the scene view back on the next rendered frame. A thread scales it to 640 on its longest side, encodes it and writes `.ackee/thumbnail.png` through a partial file and a rename. It shows the renderer's target, with no gizmos or grid.
+  - **File menu:** **Open Project...** (a folder field that says why a folder is not a project), **Recent Projects** (the registry's order, ten at most) and **Project Launcher**. Each opens through `ackee edit`.
+  - **No project:** the editor starts `ACKEE_LAUNCHER` if set, else `ackee_launcher` beside it, and exits. `--scene` without `--project` still opens the editor: someone who names a scene wants that scene. With no launcher to start it opens the empty scene as before.
+  - **Templates & Samples** makes a game by running `ackee new` beside it, as the launcher's New Project does, and lists the samples from `ackee_project::samples`.
+  - **Tests:** the lock held until its session ends and a stale file ignored; two fresh copies of a sample saved through the headless editor give byte-identical pictures of 640×312 and 140 KB; the editor with no arguments starts a stand-in launcher and exits without presenting a frame. The editor's 29 screenshots are unchanged.
+  - **Not verified:** whether Windows gives the window the foreground or only flashes its taskbar button; restoring a minimised window; the three menu entries and the Open Project dialog, which were never clicked (the functions behind them are tested); Make the Game against a real `ackee new`.
+  - **Left as it is:** a scene saved through MCP, or by anything that calls `Editor::save` outside the app's Save and Save As, writes no picture.
+
+- [x] **93i — The book, CI and the figures.**
   - A book page for the launcher. "Installing and building" is rewritten around it: build the engine, open the launcher, make a game. The CLI reference gets the new commands, and the architecture document the new crates.
   - `scripts/ci-local.sh` gets a `launcher` step: the core's tests, the screenshot tests and the start measurement. `scripts/measure_launcher_start.py` writes the figures for `docs/perf.md`.
   - Every control is reachable from the keyboard and named for screen readers, and the window is drawn correctly at 100% to 300% display scaling.
   - **ADR 0150.**
+
+  *As built (2026-11-11).*
+  - **The book:** "The launcher" is a new page; "Installing and building" builds four programs and opens the launcher first; the CLI reference has `ackee launcher`, `ackee projects`, `ackee engines`, `ackee retarget`, `ackee doctor`, `ackee samples` and the JSON answers; the editor's page has its side. The architecture document has the three new crates, and the README starts from the launcher.
+  - **CI:** `scripts/ci-local.sh launcher` runs the launcher's, its core's and the UI kit's tests, keeping their pictures, then `scripts/measure_launcher_start.py --check`, which fails when an idle window keeps drawing or a list of 500 projects scrolls slower than 16.6 ms a frame. The start is reported, and reported as missed; it does not fail the step.
+  - **Screen readers:** the kit's painted controls (buttons, icon buttons, toggles, chips, segmented switches) now say what they are and whether they are selected, which helps the editor as well. The launcher's own painted controls do too.
+  - **Display scaling:** the Projects page is drawn at 100%, 200% and 300% and laid out the same in points.
+  - **ADR 0150** is written.
+  - **Not verified:** no screen reader was run, the keyboard path through every page was not walked by a person, and a change of display scale while the launcher runs was not exercised.
+  - **Not run:** the full `scripts/ci-local.sh`. The tests of every crate this phase touched pass (the counts are in the pull request).
 
 **ABI:** none.
 

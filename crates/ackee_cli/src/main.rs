@@ -2097,6 +2097,18 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
+    // A project an editor already has open is brought forward, as the launcher does, rather
+    // than opened a second time. A screenshot is a tool's run and opens no window.
+    if parsed.value("--screenshot").is_none()
+        && ackee_launcher_core::editor_lock::editor_is_open(&project.dir)
+    {
+        ackee_launcher_core::editor_lock::request_focus(&project.dir)?;
+        println!(
+            "{} is already open in an editor: brought that window forward",
+            project.dir.display()
+        );
+        return Ok(());
+    }
     write_launch_configurations(&project);
     // A screenshot is a tool's run, not the developer opening the project.
     if parsed.value("--screenshot").is_none() {

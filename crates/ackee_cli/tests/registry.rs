@@ -219,6 +219,23 @@ fn edit_records_the_project_and_a_screenshot_does_not() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["path"], stored(&project));
     assert!(listed[0]["last_opened"].as_u64().unwrap() > 0);
+
+    // A project an editor already has open is brought forward and not opened twice: `edit`
+    // succeeds without looking for an editor to start, and leaves the request the open
+    // editor watches for.
+    let held = ackee_launcher_core::editor_lock::EditorLock::acquire(&project)
+        .unwrap()
+        .expect("nothing else has it open");
+    let output = run(&alone, &["edit", project_arg], &user);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("already open"), "{}", text(&output));
+    assert!(project.join(".ackee/editor.focus").is_file());
+    drop(held);
+    let output = run(&alone, &["edit", project_arg], &user);
+    assert!(
+        !output.status.success(),
+        "closed again, it is opened as before"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -82,6 +82,10 @@ Builds, then opens the project in the editor. With `--screenshot`, it renders th
 headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
 N frames.
 
+A project that is already open in an editor is not opened a second time: `ackee edit` asks
+that editor to bring its window forward, and returns. Opening a project adds it to the
+launcher's list (see [`ackee projects`](#ackee-projects-and-ackee-engines)).
+
 `--mcp` has the editor listen for an assistant, which `ackee mcp --attach` connects to (see
 [`ackee mcp`](#ackee-mcp)). `--live-link` has it listen for Blender's Ackee add-on for this
 session, as the **Live link** preference does for every session: it listens on a port of
@@ -499,6 +503,7 @@ itself, since it links none:
 | Variable | |
 |---|---|
 | `RUSTC`, `CMAKE` | The Rust compiler and the CMake that `ackee doctor` checks (default: the ones on the `PATH`); `CARGO` likewise |
+| `ACKEE_LAUNCHER` | The launcher `ackee launcher` starts, and that the editor starts when it is opened with no project (default: `ackee_launcher` next to them) |
 | `ACKEE_USER_DIR` | Where the Ackee Launcher's lists of projects and engines are kept (default: your settings folder; see [`ackee projects`](#ackee-projects-and-ackee-engines)) |
 | `ACKEE_FAKE_DLC` | DLC app ids, separated by commas, that a run owns on any platform services backend, with store pages opening without a store: for tests and screenshots of what a buyer sees (see [Platform services](../platform-services.md#dlc)) |
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |

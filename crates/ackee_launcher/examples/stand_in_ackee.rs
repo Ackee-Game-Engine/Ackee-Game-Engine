@@ -46,12 +46,19 @@ fn make_project(project: &Path, name: &str, language: &str, version: &str) {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Ok(mut file) = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(beside("stand_in.log"))
-    {
-        let _ = writeln!(file, "{}", args.join("\t"));
+    // The log is the tests' only evidence of a call, so a moment when something else has the
+    // file (another call writing it, a virus scanner reading it) is waited out, not skipped.
+    let line = format!("{}\n", args.join("\t"));
+    for _ in 0..200 {
+        let written = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(beside("stand_in.log"))
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+        if written.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let version = std::fs::read_to_string(beside("version"))
         .map(|text| text.trim().to_owned())

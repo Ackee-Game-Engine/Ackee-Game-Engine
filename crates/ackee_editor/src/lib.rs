@@ -43,6 +43,7 @@ mod pipeline;
 mod place;
 mod prefs;
 mod problems;
+mod systems_panel;
 mod procedural;
 mod profiler;
 mod sequencer;

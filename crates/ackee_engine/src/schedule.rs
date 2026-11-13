@@ -692,16 +692,28 @@ impl Schedule {
                 .iter()
                 .filter_map(|e| e.label.as_deref().map(str::to_owned))
                 .collect();
+            // Where systems that nothing orders go: straight after the system they follow by
+            // default (the stage's behaviours), in the order given, so they run where the
+            // behaviours' callbacks run (before physics in a fixed step) rather than at the
+            // stage's end; the serial order keeps insertion order wherever it is free to.
+            let mut inserted_after: std::collections::HashMap<String, usize> = Default::default();
             for system in systems.iter().filter(|s| s.stage == stage.index()) {
                 let mut after = system.after.clone();
+                let mut place = None;
                 if system.before.is_empty() && system.after.is_empty() {
-                    after.extend(
-                        system
-                            .default_after
-                            .iter()
-                            .filter(|label| own_labels.contains(label))
-                            .cloned(),
-                    );
+                    for label in system.default_after.iter().filter(|l| own_labels.contains(l)) {
+                        after.push(label.clone());
+                        if place.is_none()
+                            && let Some(at) = stage_systems
+                                .entries
+                                .iter()
+                                .position(|e| e.label.as_deref() == Some(label.as_str()))
+                        {
+                            let count = inserted_after.entry(label.clone()).or_insert(0);
+                            place = Some(at + 1 + *count);
+                            *count += 1;
+                        }
+                    }
                 }
                 let (declared, body) = match &system.body {
                     ExternalBody::Exclusive(run) => {
@@ -722,7 +734,7 @@ impl Schedule {
                     }
                 };
                 let memory = crate::memory_report::subsystem_tag(&system.label);
-                stage_systems.entries.push(Entry {
+                let entry = Entry {
                     label: Some(Cow::Owned(system.label.clone())),
                     before: system.before.iter().cloned().map(Cow::Owned).collect(),
                     after: after.into_iter().map(Cow::Owned).collect(),
@@ -735,8 +747,17 @@ impl Schedule {
                     memory,
                     guard: None,
                     external: true,
-                });
-                stage_systems.bodies.push(body);
+                };
+                match place {
+                    Some(at) => {
+                        stage_systems.entries.insert(at, entry);
+                        stage_systems.bodies.insert(at, body);
+                    }
+                    None => {
+                        stage_systems.entries.push(entry);
+                        stage_systems.bodies.push(body);
+                    }
+                }
             }
             stage_systems.dirty = true;
         }

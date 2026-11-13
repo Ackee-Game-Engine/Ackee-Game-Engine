@@ -113,6 +113,11 @@ fn module_systems_join_the_schedule_with_what_they_declared() {
     assert!(scripts < decay && decay < count, "scripts {scripts}, decay {decay}, count {count}");
     let fixed = sim.run_order(Stage::FixedUpdate);
     assert!(layer_of(&fixed, "scripts fixed") < layer_of(&fixed, "data_rust.integrate"));
+    // Where the behaviours' fixed ticks run: before the physics step, not at the stage's end.
+    assert!(
+        layer_of(&fixed, "data_rust.integrate") < layer_of(&fixed, "physics"),
+        "a fixed-update system nothing orders runs before physics: {fixed:?}"
+    );
     // `decay` touches only `Health` (and reads the host and the time), so the systems that
     // write neither share its layer: it is not a barrier.
     assert!(

@@ -706,3 +706,60 @@ fn the_colour_vision_preview_filters_the_view() {
         "red and green should draw closer: {before:.2} as is, {after:.2} simulated"
     );
 }
+
+/// The Systems panel (Phase 26) with a module's systems loaded: each one's stage, layer, queries,
+/// resources and ordering.
+#[test]
+fn the_systems_panel_lists_a_modules_systems() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = root.join("target/ackee-test-modules/data_a");
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["build", "-p", "data_rust", "--target-dir"])
+        .arg(&target)
+        .env("ACKEE_DATA_VARIANT", "a")
+        .current_dir(&root)
+        .status()
+        .expect("cargo runs");
+    assert!(status.success(), "building data_rust failed");
+    let module = target.join("debug").join(format!(
+        "{}data_rust{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ));
+    let options = EditorOptions {
+        scene: Some(demo_scene()),
+        modules: vec![module],
+        ..Default::default()
+    };
+    let mut listed = Vec::new();
+    let setup = |app: &mut EditorApp| {
+        use ackee_editor::Tab;
+        if app.dock.find_tab(&Tab::Systems).is_none() {
+            app.dock.push_to_focused_leaf(Tab::Systems);
+        }
+        let found = app.dock.find_tab(&Tab::Systems).unwrap();
+        let _ = app.dock.set_active_tab(found);
+        listed = app.editor.module_systems();
+    };
+    let image = match ackee_editor::screenshot(options, [1280, 900], 4, LogBuffer::new(100), setup) {
+        Ok(image) => image,
+        Err(error)
+            if error.contains("no suitable GPU adapter")
+                && std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+        {
+            eprintln!("skipping GPU test: {error}");
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    };
+    save(&image, "editor_systems.png");
+    let labels: Vec<_> = listed.iter().map(|row| row.summary.label.as_str()).collect();
+    assert!(labels.contains(&"data_rust.decay"), "{labels:?}");
+    // Every system has its layer in the game's schedule, even while editing.
+    assert!(listed.iter().all(|row| row.layer.is_some()), "{listed:?}");
+    let decay = listed.iter().find(|r| r.summary.label == "data_rust.decay").unwrap();
+    let count = listed.iter().find(|r| r.summary.label == "data_rust.count").unwrap();
+    assert!(decay.layer.unwrap().0 < count.layer.unwrap().0, "count runs after decay");
+    // The panel drew something: the bottom dock is not one flat colour.
+    assert!(distinct_colors(&image, 0..1280, 600..900) > 8);
+}

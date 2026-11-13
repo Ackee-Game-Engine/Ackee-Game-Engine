@@ -786,6 +786,46 @@ Permission: `edit`
 
 Returns: the weather afterwards, in `scene.weather_get`'s shape.
 
+### `scene.resources`
+
+Lists the loaded modules' resources (Phase 26): each one's fields, types and live values, and the values the scene starts it at.
+
+A module resource is a plain-data singleton a module declares, read and written by its systems. Set the scene's starting values with `scene.set_resource`.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `resources`: an array of `{ name, replicated, fields: [{ name, type, value }], scene: { field: value } }`.
+
+### `scene.set_resource`
+
+Sets the value the scene starts a module resource's field at (Phase 26), undoably.
+
+The value is written as a scene file writes it: numbers, lists of numbers for vectors, names for enums, an entity's scene id.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `resource` | string | required | The resource, `module.Name` |
+| `field` | string | required | The field's name |
+| `value` | any | required | The field's value |
+
+Returns: the scene's values for that resource.
+
+### `scene.schedule`
+
+Lists the game's schedule as it would run: every stage, its layers, and what each system declared, the modules' systems among the engine's (Phase 26).
+
+Systems in one layer run at the same time; an exclusive system has a layer of its own. `modules` is the loaded modules' systems with their layers.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `text`: the schedule as the engine describes it; `modules`: an array of `{ label, stage, layer, layers, parallel, main_thread, commands, predicted, queries, resources, after, before }`.
+
 ### `scene.set_globals`
 
 Replaces the scene's named numbers, which gameplay and graphs read.

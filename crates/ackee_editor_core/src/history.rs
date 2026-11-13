@@ -7,7 +7,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use ackee_engine::scene::format::{EntityDesc, EnvironmentDesc, SceneFile};
+use ackee_engine::scene::format::{EntityDesc, EnvironmentDesc, PropertyLiteral, SceneFile};
+
+/// A scene's module resource values: resource, then field.
+pub type SceneResources = BTreeMap<String, BTreeMap<String, PropertyLiteral>>;
 
 /// Where an entity is in a scene document: `[top-level index, child index, ...]`.
 pub type EntityPath = Vec<usize>;
@@ -44,6 +47,11 @@ pub enum Edit {
     Globals {
         before: BTreeMap<String, f64>,
         after: BTreeMap<String, f64>,
+    },
+    /// The values the scene starts module resources at (Phase 26), by resource and field.
+    Resources {
+        before: SceneResources,
+        after: SceneResources,
     },
     /// Writes (`after`) or removes (`None`) a file under the asset directory: an asset edited
     /// alongside the scene, such as a ragdoll. The scene itself doesn't change.
@@ -169,6 +177,10 @@ impl Edit {
                 before: after,
                 after: before,
             },
+            Self::Resources { before, after } => Self::Resources {
+                before: after,
+                after: before,
+            },
             Self::File {
                 path,
                 before,
@@ -270,6 +282,7 @@ impl Edit {
             }
             Self::Environment { after, .. } => scene.environment = after.clone(),
             Self::Globals { after, .. } => scene.globals.clone_from(after),
+            Self::Resources { after, .. } => scene.resources.clone_from(after),
             // Files are written by the editor, which knows the asset directory; graph and
             // recipe edits belong to their own documents, and terrain patches to the
             // editor's terrains.
@@ -330,6 +343,7 @@ impl Edit {
             Self::Rename { from, to } => from == to,
             Self::Environment { before, after } => before == after,
             Self::Globals { before, after } => before == after,
+            Self::Resources { before, after } => before == after,
             Self::File { before, after, .. } => before == after,
             Self::Graph { before, after, .. } => before == after,
             Self::Recipe { before, after, .. } => before == after,

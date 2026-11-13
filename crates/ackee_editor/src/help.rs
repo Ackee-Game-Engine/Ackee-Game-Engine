@@ -123,6 +123,11 @@ pub fn tab_topic(tab: Tab) -> Option<Topic> {
             "visual-scripting.md",
             "",
         ),
+        Tab::Systems => topic(
+            "The modules' systems: what each reads and writes, and where it runs",
+            "data-and-systems.md",
+            "",
+        ),
         Tab::Library => topic(
             "The starter pack, Poly Haven and ambientCG",
             "editor.md",

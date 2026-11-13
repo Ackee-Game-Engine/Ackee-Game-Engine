@@ -186,10 +186,25 @@ impl Behaviour for Medic {
     }
 }
 
+/// A behaviour moving its own transform as `integrate` moves a mover's, through the transform
+/// calls: the two must make the same world.
+#[derive(Component, Default, Debug)]
+pub struct Walker {
+    #[property]
+    pub velocity: Vec3,
+}
+
+impl Behaviour for Walker {
+    fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, step: f32) {
+        let velocity = self.velocity;
+        ctx.transform_mut().translation += velocity * step;
+    }
+}
+
 #[cfg(not(data_variant_b))]
 ackee::module!(
     "data_rust",
-    [Medic],
+    [Medic, Walker],
     data: [Velocity, Health, Target, Spawner, Lifetime],
     resources: [Tally],
     systems: [integrate, decay, count, spawn_children, expire, census],
@@ -198,7 +213,7 @@ ackee::module!(
 #[cfg(data_variant_b)]
 ackee::module!(
     "data_rust",
-    [Medic],
+    [Medic, Walker],
     data: [Velocity, Health, Target, Spawner],
     resources: [Tally],
     systems: [integrate, decay, count, spawn_children, census],

@@ -2327,6 +2327,8 @@ pub fn spawn_scene(
         })
         .collect();
     finish_entity_refs(world);
+    // Module resources the scene or save sets (Phase 26), once its entities can be named.
+    crate::data_systems::apply_resources(world, &scene.resources);
     // A save lists the scenes added to it; their entities came back with it (Phase 43a).
     if !scene.added_scenes.is_empty() {
         world.insert_resource(ackee_scene::AddedScenes::from_descs(&scene.added_scenes));
@@ -7568,6 +7570,9 @@ pub fn capture_scene(world: &World) -> SceneFile {
                         }
                     }
                 }
+                // Data components (Phase 26) come and go with systems and commands: a save
+                // has the ones the entity has now.
+                crate::data_systems::capture_data_components(world, host, entity, &mut desc);
             }
             (entity, desc)
         })
@@ -7641,6 +7646,8 @@ pub fn capture_scene(world: &World) -> SceneFile {
             .resource::<crate::world_origin::WorldOrigin>()
             .filter(|origin| origin.moved())
             .map(|origin| origin.offset),
+        // Module resources' values (Phase 26).
+        resources: crate::data_systems::capture_resources(world),
     }
 }
 

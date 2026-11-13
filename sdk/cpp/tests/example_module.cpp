@@ -1,6 +1,7 @@
 // A minimal module built with ackee_add_module() (compile/link check in each standard).
 #include <ackee/ackee.hpp>
 
+#include <cstdint>
 #include <string>
 
 namespace example {
@@ -20,6 +21,38 @@ private:
     std::string label_;
 };
 
+/// Plain data and a resource (ABI 1.52), so every standard compiles the templates with the
+/// warnings as errors.
+struct Spin {
+    float radians_per_second = 1.0f;
+    float angle = 0.0f;
+};
+
+struct Spun {
+    std::uint32_t frames = 0;
+};
+
+} // namespace example
+
+// At global scope, before anything uses them (as `ACKEE_ENUM`).
+ACKEE_DATA(example::Spin, radians_per_second, angle);
+ACKEE_RESOURCE(example::Spun, frames);
+
+namespace example {
+
+inline void spin(ackee::SystemCtx& ctx, ackee::Commands& commands, ackee::ResMut<Spun> spun,
+                 ackee::Query<ackee::Entity, ackee::Write<Spin>, ackee::Read<ackee::TransformData>,
+                              ackee::Without<ackee::ParentData>> spinners) {
+    for (auto [entity, s, transform] : spinners) {
+        s.angle += s.radians_per_second * ctx.delta_seconds() + transform.translation.x * 0.0f;
+        if (s.angle > 100.0f) {
+            commands.despawn(entity);
+        }
+    }
+    spun->frames += 1;
+}
+
 } // namespace example
 
 ACKEE_REGISTER(example::Rotator);
+ACKEE_SYSTEM(example::spin, ackee::update, ackee::parallel_system);

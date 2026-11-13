@@ -140,3 +140,90 @@ private:
 #define ACKEE_REGISTER(Type, ...)                                                                   \
     [[maybe_unused]] static const ::ackee::detail::Registrar<Type> ACKEE_DETAIL_CONCAT(             \
         ackee_registrar_, __LINE__){::ackee::detail::component_flags(__VA_ARGS__)}
+
+// ----- Data components, module resources and systems (ABI 1.52, Phase 26) ---------------------
+
+#define ACKEE_DETAIL_DATA_FIELD(Field) \
+    collector.add<decltype(value.Field)>(#Field, &value.Field, ::ackee::detail::field_options_of<ackee_type>(#Field));
+
+#define ACKEE_DETAIL_EXPAND(x) x
+#define ACKEE_DETAIL_FE_1(M, x) M(x)
+#define ACKEE_DETAIL_FE_2(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_1(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_3(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_2(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_4(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_3(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_5(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_4(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_6(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_5(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_7(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_6(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_8(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_7(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_9(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_8(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_10(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_9(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_11(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_10(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_12(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_11(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_13(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_12(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_14(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_13(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_15(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_14(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_16(M, x, ...) M(x) ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_15(M, __VA_ARGS__))
+#define ACKEE_DETAIL_FE_PICK(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, NAME, ...) NAME
+#define ACKEE_DETAIL_FOR_EACH(M, ...)                                                                   \
+    ACKEE_DETAIL_EXPAND(ACKEE_DETAIL_FE_PICK(__VA_ARGS__, ACKEE_DETAIL_FE_16, ACKEE_DETAIL_FE_15,        \
+                                             ACKEE_DETAIL_FE_14, ACKEE_DETAIL_FE_13, ACKEE_DETAIL_FE_12, \
+                                             ACKEE_DETAIL_FE_11, ACKEE_DETAIL_FE_10, ACKEE_DETAIL_FE_9,  \
+                                             ACKEE_DETAIL_FE_8, ACKEE_DETAIL_FE_7, ACKEE_DETAIL_FE_6,    \
+                                             ACKEE_DETAIL_FE_5, ACKEE_DETAIL_FE_4, ACKEE_DETAIL_FE_3,    \
+                                             ACKEE_DETAIL_FE_2, ACKEE_DETAIL_FE_1)(M, __VA_ARGS__))
+
+/// Makes a trivially copyable, standard-layout struct a data component (ABI 1.52), listing the
+/// fields the engine reflects (all of them, usually). Use at global namespace scope, after the
+/// struct:
+///
+///     struct Health { float hp = 100.0f; float max = 100.0f; };
+///     ACKEE_DATA(Health, hp, max);
+///
+/// Give a field options with `ACKEE_DATA_FIELD(Health, max, ackee::replicated)`.
+#define ACKEE_DATA(Type, ...)                                                                          \
+    template <>                                                                                        \
+    struct ackee::TermTraits<Type> {                                                                   \
+        static constexpr std::string_view name = ::ackee::detail::unqualified(#Type);                  \
+        static constexpr bool writable = true;                                                         \
+    };                                                                                                 \
+    [[maybe_unused]] static const ::ackee::detail::DataRegistrar<Type> ACKEE_DETAIL_CONCAT(            \
+        ackee_data_, __LINE__){                                                                        \
+        #Type,                                                                                         \
+        [](::ackee::detail::FieldCollector& collector, const Type& value) {                            \
+            using ackee_type = Type;                                                                   \
+            ACKEE_DETAIL_FOR_EACH(ACKEE_DETAIL_DATA_FIELD, __VA_ARGS__)                                \
+        },                                                                                             \
+        false, 0}
+
+/// Makes a trivially copyable struct a module resource (ABI 1.52), under the data components'
+/// rules. `ACKEE_RESOURCE_REPLICATED` sends its whole value to clients.
+#define ACKEE_RESOURCE(Type, ...) ACKEE_DETAIL_RESOURCE(Type, 0, __VA_ARGS__)
+#define ACKEE_RESOURCE_REPLICATED(Type, ...) ACKEE_DETAIL_RESOURCE(Type, ACKEE_DATA_REPLICATED, __VA_ARGS__)
+#define ACKEE_DETAIL_RESOURCE(Type, Flags, ...)                                                        \
+    template <>                                                                                        \
+    struct ackee::ResourceTraits<Type> {                                                               \
+        static constexpr std::string_view name = ::ackee::detail::unqualified(#Type);                  \
+    };                                                                                                 \
+    [[maybe_unused]] static const ::ackee::detail::DataRegistrar<Type> ACKEE_DETAIL_CONCAT(            \
+        ackee_resource_, __LINE__){                                                                    \
+        #Type,                                                                                         \
+        [](::ackee::detail::FieldCollector& collector, const Type& value) {                            \
+            using ackee_type = Type;                                                                   \
+            ACKEE_DETAIL_FOR_EACH(ACKEE_DETAIL_DATA_FIELD, __VA_ARGS__)                                \
+        },                                                                                             \
+        true, Flags}
+
+/// Gives a data component's or resource's field the options a property takes:
+/// `ACKEE_DATA_FIELD(Health, max, ackee::replicated, ackee::range(0, 100));`
+#define ACKEE_DATA_FIELD(Type, Field, ...)                                                             \
+    [[maybe_unused]] static const ::ackee::detail::DataFieldRegistrar<Type> ACKEE_DETAIL_CONCAT(       \
+        ackee_data_field_, __LINE__){#Field, ::ackee::detail::field_meta(__VA_ARGS__)}
+
+/// Makes a free function a system (ABI 1.52). Its parameters are its declaration:
+/// `ackee::SystemCtx&`, `ackee::Query<...>`, `ackee::Res<R>`, `ackee::ResMut<R>` and
+/// `ackee::Commands&`. Options: a stage (`ackee::pre_update`, `fixed_update`, `update`,
+/// `post_update`), `ackee::parallel_system`, `ackee::main_thread`, `ackee::predicted`,
+/// `ackee::before("label")` and `ackee::after("label")`.
+#define ACKEE_SYSTEM(Function, ...)                                                                    \
+    [[maybe_unused]] static const ::ackee::detail::SystemRegistrar<&Function> ACKEE_DETAIL_CONCAT(     \
+        ackee_system_, __LINE__){#Function, ::ackee::detail::system_options(__VA_ARGS__)}

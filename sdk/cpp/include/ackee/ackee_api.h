@@ -5766,6 +5766,17 @@ typedef struct {
 // Signature of the exported `ackee_module_init` function.
 typedef const AckeeModuleDesc *(*AckeeModuleInitFn)(const AckeeApi *api);
 
+// The engine's `Transform` as a query column holds it (ABI 1.52): byte for byte the engine's own
+// layout, which pads the translation so the rotation starts on 16 bytes. [`AckeeTransform`]
+// (40 bytes, frozen since 1.0) is what the transform calls pass by value.
+typedef struct {
+    AckeeVec3 translation;
+    float _pad0;
+    AckeeQuat rotation;
+    AckeeVec3 scale;
+    float _pad1;
+} AckeeTransformData;
+
 #define ACKEE_OK 0
 
 #define ACKEE_ERROR 1

@@ -687,7 +687,22 @@ impl Schedule {
                     index += 1;
                 }
             }
+            let own_labels: Vec<String> = stage_systems
+                .entries
+                .iter()
+                .filter_map(|e| e.label.as_deref().map(str::to_owned))
+                .collect();
             for system in systems.iter().filter(|s| s.stage == stage.index()) {
+                let mut after = system.after.clone();
+                if system.before.is_empty() && system.after.is_empty() {
+                    after.extend(
+                        system
+                            .default_after
+                            .iter()
+                            .filter(|label| own_labels.contains(label))
+                            .cloned(),
+                    );
+                }
                 let (declared, body) = match &system.body {
                     ExternalBody::Exclusive(run) => {
                         let run = run.clone();
@@ -710,7 +725,7 @@ impl Schedule {
                 stage_systems.entries.push(Entry {
                     label: Some(Cow::Owned(system.label.clone())),
                     before: system.before.iter().cloned().map(Cow::Owned).collect(),
-                    after: system.after.iter().cloned().map(Cow::Owned).collect(),
+                    after: after.into_iter().map(Cow::Owned).collect(),
                     declared,
                     access: Access::exclusive(),
                     last_run: last_runs.get(&system.label).copied().unwrap_or(0),

@@ -2315,11 +2315,8 @@ impl ScriptHost {
         entity: Entity,
         type_name: &str,
     ) -> Vec<(String, PropertyValue)> {
-        let Some(&index) = self.type_by_name.get(type_name) else {
-            return Vec::new();
-        };
-        self.ty(index)
-            .fields
+        // Behaviours' and data components' (Phase 26) alike.
+        self.fields(type_name)
             .iter()
             .filter_map(|f| {
                 Some((

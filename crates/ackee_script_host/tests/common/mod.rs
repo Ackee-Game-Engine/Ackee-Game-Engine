@@ -148,6 +148,48 @@ pub fn data_rust(variant: &'static str) -> PathBuf {
     path
 }
 
+/// Builds the C++ data module (`test_modules/data_cpp`, Phase 26) with CMake once and returns
+/// its `bin` directory, or `None` (skipping) without CMake unless `ACKEE_REQUIRE_CPP` is set.
+pub fn data_cpp_bin() -> Option<PathBuf> {
+    static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let required = std::env::var_os("ACKEE_REQUIRE_CPP").is_some();
+        let skip = |why: String| {
+            assert!(!required, "C++ data tests are required but cannot run: {why}");
+            eprintln!("skipping C++ data tests: {why}");
+            None
+        };
+        if Command::new("cmake").arg("--version").output().is_err() {
+            return skip("cmake not found on PATH".into());
+        }
+        let root = workspace_root();
+        let source = root.join("crates/ackee_script_host/test_modules/data_cpp");
+        let build = root.join("target/ackee-test-modules/data_cpp");
+        std::fs::create_dir_all(&build).unwrap();
+        let lock = std::fs::File::create(root.join("target/ackee-test-modules/data_cpp.lock")).unwrap();
+        lock.lock().unwrap();
+        let configure = Command::new("cmake").arg("-S").arg(&source).arg("-B").arg(&build).output().unwrap();
+        if !configure.status.success() {
+            return skip(format!("cmake configure failed:\n{}", String::from_utf8_lossy(&configure.stderr)));
+        }
+        let compile = Command::new("cmake")
+            .arg("--build")
+            .arg(&build)
+            .args(["--config", "Debug", "--parallel"])
+            .output()
+            .unwrap();
+        if !compile.status.success() {
+            return skip(format!(
+                "cmake build failed:\n{}{}",
+                String::from_utf8_lossy(&compile.stdout),
+                String::from_utf8_lossy(&compile.stderr)
+            ));
+        }
+        Some(build.join("bin"))
+    })
+    .clone()
+}
+
 /// Builds the frozen ABI 1.1 probe module and returns its path.
 pub fn probe_abi_1_1() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();

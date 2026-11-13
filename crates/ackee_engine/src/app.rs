@@ -128,6 +128,17 @@ impl App {
         &mut self.schedule
     }
 
+    /// The whole schedule as text, module systems (Phase 26) among the engine's: every stage,
+    /// its layers, and what each system declared.
+    pub fn describe_schedule(&mut self) -> String {
+        self.schedule.describe(&mut self.world)
+    }
+
+    /// One stage's layers, by system label.
+    pub fn run_order(&mut self, stage: Stage) -> Vec<Vec<String>> {
+        self.schedule.run_order(stage, &mut self.world)
+    }
+
     /// Runs once when the app stops (window closed, `AppExit`, frame limit, or end of a
     /// headless run), e.g. to write reports or recordings.
     pub fn add_shutdown_system(&mut self, system: impl FnOnce(&mut World) + 'static) -> &mut Self {
@@ -641,6 +652,16 @@ impl Simulation {
 
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.app.world
+    }
+
+    /// See [`App::describe_schedule`].
+    pub fn describe_schedule(&mut self) -> String {
+        self.app.describe_schedule()
+    }
+
+    /// See [`App::run_order`].
+    pub fn run_order(&mut self, stage: Stage) -> Vec<Vec<String>> {
+        self.app.run_order(stage)
     }
 
     /// Runs the shutdown systems and returns the world.

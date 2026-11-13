@@ -649,24 +649,18 @@ impl ScriptHost {
             .iter()
             .map(|n| resolve_label(n))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut after = def
+        let after = def
             .after
             .iter()
             .map(|n| resolve_label(n))
             .collect::<Result<Vec<_>, _>>()?;
-        // Unless ordered otherwise, a stage's module systems run after its behaviours.
-        if before.is_empty() && after.is_empty() {
-            let behaviours = match def.stage {
-                ACKEE_STAGE_FIXED_UPDATE => Some("scripts fixed"),
-                ACKEE_STAGE_UPDATE => Some("scripts"),
-                _ => None,
-            };
-            if let Some(label) = behaviours
-                && known.iter().any(|k| k == label)
-            {
-                after.push(label.to_owned());
-            }
-        }
+        // Unless ordered otherwise, a stage's module systems run after its behaviours; the
+        // schedule applies it, since it knows whether the stage has them.
+        let default_after = match def.stage {
+            ACKEE_STAGE_FIXED_UPDATE => vec!["scripts fixed".to_owned()],
+            ACKEE_STAGE_UPDATE => vec!["scripts".to_owned()],
+            _ => Vec::new(),
+        };
         let mut names: Vec<String> = query_text.iter().flatten().cloned().collect();
         names.extend(resource_text.iter().cloned());
         if parallel {
@@ -688,6 +682,7 @@ impl ScriptHost {
             flags: def.flags,
             before,
             after,
+            default_after,
             access,
             names,
             runtime,
@@ -723,6 +718,7 @@ impl ScriptHost {
                     stage: s.stage,
                     before: s.before.clone(),
                     after: s.after.clone(),
+                    default_after: s.default_after.clone(),
                     access: s.access.clone(),
                     names: s.names.clone(),
                     body,

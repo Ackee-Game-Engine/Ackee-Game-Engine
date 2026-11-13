@@ -42,6 +42,10 @@ pub struct ExternalSystem {
     pub stage: usize,
     pub before: Vec<String>,
     pub after: Vec<String>,
+    /// Labels it runs after when the stage has them and nothing else orders it: where a
+    /// module's systems go by default (after the stage's behaviours), which the host cannot
+    /// check when the module loads before the schedule has its systems.
+    pub default_after: Vec<String>,
     /// What it touches, resolved against the world it runs in. Ignored for an exclusive body.
     pub access: Access,
     /// The names of what it touches, for the schedule's description.

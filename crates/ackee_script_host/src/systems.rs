@@ -192,6 +192,8 @@ pub(crate) struct ModuleSystem {
     pub(crate) flags: u32,
     pub(crate) before: Vec<String>,
     pub(crate) after: Vec<String>,
+    /// Where it goes when nothing orders it (after the stage's behaviours).
+    pub(crate) default_after: Vec<String>,
     pub(crate) access: Access,
     /// What it touches, by name and access, for the schedule's description.
     pub(crate) names: Vec<String>,

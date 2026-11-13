@@ -472,6 +472,16 @@ public:
     void log(LogLevel level, std::string_view message) const {
         raw_.api->log(raw_.host, static_cast<std::uint32_t>(level), message.data(), message.size());
     }
+    /// Draws a line this frame (a main-thread system; any other's is refused), in linear RGBA.
+    void debug_line(Vec3 from, Vec3 to, Color color = Color::white(), bool on_top = false) const {
+        if (raw_.api->abi_minor < ACKEE_DEBUG_LINE_MINOR) {
+            return;
+        }
+        const AckeeVec3 raw_from{from.x, from.y, from.z};
+        const AckeeVec3 raw_to{to.x, to.y, to.z};
+        const AckeeColor raw_color = color.to_abi();
+        raw_.api->debug_line(raw_.host, &raw_from, &raw_to, &raw_color, on_top);
+    }
     [[nodiscard]] void* host() const noexcept { return raw_.host; }
 
 private:
@@ -507,6 +517,12 @@ struct SystemOrder {
 [[nodiscard]] constexpr SystemOrder after(const char* label) noexcept { return {false, label}; }
 
 namespace detail {
+
+/// The name a type is addressed by: its last `::` segment.
+[[nodiscard]] constexpr std::string_view unqualified(std::string_view name) noexcept {
+    const std::size_t at = name.rfind("::");
+    return at == std::string_view::npos ? name : name.substr(at + 2);
+}
 
 struct SystemOptions {
     std::uint32_t stage = ACKEE_STAGE_UPDATE;
@@ -620,7 +636,7 @@ struct SystemRegistrar<F> {
 
     SystemRegistrar(const char* name, SystemOptions options) {
         SystemEntry entry;
-        entry.name = name;
+        entry.name = std::string(unqualified(name));
         entry.stage = options.stage;
         entry.flags = options.flags;
         entry.before = std::move(options.before);
@@ -682,12 +698,6 @@ private:
         }
     }
 };
-
-/// The name a type is addressed by: its last `::` segment.
-[[nodiscard]] constexpr std::string_view unqualified(std::string_view name) noexcept {
-    const std::size_t at = name.rfind("::");
-    return at == std::string_view::npos ? name : name.substr(at + 2);
-}
 
 template <class T>
 void collect_data_fields(std::vector<AckeeFieldInfo>& fields, std::vector<AckeeFieldExt>& exts, TypeRegistry& types,

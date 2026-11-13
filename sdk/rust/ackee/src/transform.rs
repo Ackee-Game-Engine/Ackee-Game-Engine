@@ -24,6 +24,14 @@ impl Default for Transform {
 }
 
 impl Transform {
+    /// At `translation`, unrotated and unscaled (as the C++ SDK's `Transform::from_translation`).
+    pub fn from_translation(translation: Vec3) -> Self {
+        Self {
+            translation,
+            ..Default::default()
+        }
+    }
+
     pub fn from_xyz(x: f32, y: f32, z: f32) -> Self {
         Self {
             translation: Vec3::new(x, y, z),

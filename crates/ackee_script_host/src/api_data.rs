@@ -185,15 +185,15 @@ unsafe fn queued(
     if value.is_null() && size > 0 {
         return None;
     }
-    let bytes = if size == 0 {
-        &[][..]
-    } else {
+    // Copied, not viewed as bytes: a value may have padding its module never wrote.
+    let value = match size {
+        0 => Value::from_bytes(&[]),
         // SAFETY: caller contract.
-        unsafe { std::slice::from_raw_parts(value.cast::<u8>(), size) }
+        _ => unsafe { Value::copied_from(value.cast::<u8>(), size) },
     };
     Some(QueuedValue {
         component,
-        value: Value::from_bytes(bytes),
+        value,
         entities,
     })
 }

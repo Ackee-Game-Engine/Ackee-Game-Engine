@@ -212,6 +212,18 @@ impl Value {
         Self { words }
     }
 
+    /// A copy of `size` bytes at `ptr`, which may include padding the module never wrote: they
+    /// are copied as they are, never read as numbers.
+    ///
+    /// # Safety
+    /// `ptr` must be valid for reads of `size` bytes.
+    pub(crate) unsafe fn copied_from(ptr: *const u8, size: usize) -> Self {
+        let mut words = vec![0u128; size.div_ceil(16).max(1)];
+        // SAFETY: caller contract; the words hold at least `size` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(ptr, words.as_mut_ptr().cast::<u8>(), size) };
+        Self { words }
+    }
+
     pub(crate) fn as_ptr(&self) -> *const u8 {
         self.words.as_ptr().cast()
     }

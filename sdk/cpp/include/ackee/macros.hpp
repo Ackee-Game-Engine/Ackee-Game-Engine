@@ -227,3 +227,9 @@ private:
 #define ACKEE_SYSTEM(Function, ...)                                                                    \
     [[maybe_unused]] static const ::ackee::detail::SystemRegistrar<&Function> ACKEE_DETAIL_CONCAT(     \
         ackee_system_, __LINE__){#Function, ::ackee::detail::system_options(__VA_ARGS__)}
+
+/// `ACKEE_SYSTEM` with a name of its own, for a function whose name cannot be the system's
+/// (`ACKEE_SYSTEM_NAMED(catch_, "catch", ackee::update)`).
+#define ACKEE_SYSTEM_NAMED(Function, Name, ...)                                                        \
+    [[maybe_unused]] static const ::ackee::detail::SystemRegistrar<&Function> ACKEE_DETAIL_CONCAT(     \
+        ackee_system_, __LINE__){Name, ::ackee::detail::system_options(__VA_ARGS__)}

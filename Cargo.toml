@@ -79,6 +79,7 @@ members = [
     "samples/import_gallery_rust",
     "samples/breachline_rust",
     "samples/nav_tower_rust",
+    "samples/swarm_rust",
     "samples/reach_rust",
     "samples/hound_rust",
     "samples/sentry_rust",

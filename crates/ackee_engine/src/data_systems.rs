@@ -10,12 +10,16 @@ use std::collections::BTreeMap;
 
 use ackee_ecs::{Entity, World};
 use ackee_reflect::FieldFlags;
-use ackee_scene::format::{ComponentDesc, EntityDesc, PropertyLiteral};
 use ackee_scene::SceneId;
+use ackee_scene::format::{ComponentDesc, EntityDesc, PropertyLiteral};
 use ackee_script_host::ScriptHost;
 
 /// A value's entity references as the scene's ids, for writing it to a file.
-fn literal(world: &World, value: &ackee_reflect::PropertyValue, ty: &ackee_reflect::TypeDesc) -> Option<PropertyLiteral> {
+fn literal(
+    world: &World,
+    value: &ackee_reflect::PropertyValue,
+    ty: &ackee_reflect::TypeDesc,
+) -> Option<PropertyLiteral> {
     PropertyLiteral::from_value_resolving(value, ty, &|bits| {
         let target = Entity::from_bits(bits);
         world
@@ -28,7 +32,12 @@ fn literal(world: &World, value: &ackee_reflect::PropertyValue, ty: &ackee_refle
 /// Brings an entity's description up to date with the data components it has now: the ones it
 /// lost go from the list, the ones it gained join it, and every one's fields are its current
 /// values (transient ones left out).
-pub fn capture_data_components(world: &World, host: &ScriptHost, entity: Entity, desc: &mut EntityDesc) {
+pub fn capture_data_components(
+    world: &World,
+    host: &ScriptHost,
+    entity: Entity,
+    desc: &mut EntityDesc,
+) {
     desc.components.retain(|component| {
         let Ok(name) = host.resolve_type(&component.type_name) else {
             return true;
@@ -94,7 +103,10 @@ pub fn capture_resources(world: &World) -> BTreeMap<String, BTreeMap<String, Pro
 /// Sets module resources to a scene's or a save's values, after its entities spawned (so an
 /// entity field can name one of them). A resource no module declares is kept in the file's
 /// data and warned about; a field it lacks is skipped.
-pub fn apply_resources(world: &mut World, resources: &BTreeMap<String, BTreeMap<String, PropertyLiteral>>) {
+pub fn apply_resources(
+    world: &mut World,
+    resources: &BTreeMap<String, BTreeMap<String, PropertyLiteral>>,
+) {
     if resources.is_empty() || world.resource::<ScriptHost>().is_none() {
         return;
     }

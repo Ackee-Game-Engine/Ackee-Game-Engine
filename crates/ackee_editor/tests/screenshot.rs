@@ -732,6 +732,7 @@ fn the_systems_panel_lists_a_modules_systems() {
         ..Default::default()
     };
     let mut listed = Vec::new();
+    let mut resources = Vec::new();
     let setup = |app: &mut EditorApp| {
         use ackee_editor::Tab;
         if app.dock.find_tab(&Tab::Systems).is_none() {
@@ -740,8 +741,10 @@ fn the_systems_panel_lists_a_modules_systems() {
         let found = app.dock.find_tab(&Tab::Systems).unwrap();
         let _ = app.dock.set_active_tab(found);
         listed = app.editor.module_systems();
+        resources = app.editor.module_resources();
     };
-    let image = match ackee_editor::screenshot(options, [1280, 900], 4, LogBuffer::new(100), setup) {
+    let image = match ackee_editor::screenshot(options, [1280, 900], 4, LogBuffer::new(100), setup)
+    {
         Ok(image) => image,
         Err(error)
             if error.contains("no suitable GPU adapter")
@@ -753,13 +756,36 @@ fn the_systems_panel_lists_a_modules_systems() {
         Err(error) => panic!("{error}"),
     };
     save(&image, "editor_systems.png");
-    let labels: Vec<_> = listed.iter().map(|row| row.summary.label.as_str()).collect();
+    let labels: Vec<_> = listed
+        .iter()
+        .map(|row| row.summary.label.as_str())
+        .collect();
     assert!(labels.contains(&"data_rust.decay"), "{labels:?}");
     // Every system has its layer in the game's schedule, even while editing.
     assert!(listed.iter().all(|row| row.layer.is_some()), "{listed:?}");
-    let decay = listed.iter().find(|r| r.summary.label == "data_rust.decay").unwrap();
-    let count = listed.iter().find(|r| r.summary.label == "data_rust.count").unwrap();
-    assert!(decay.layer.unwrap().0 < count.layer.unwrap().0, "count runs after decay");
+    let decay = listed
+        .iter()
+        .find(|r| r.summary.label == "data_rust.decay")
+        .unwrap();
+    let count = listed
+        .iter()
+        .find(|r| r.summary.label == "data_rust.count")
+        .unwrap();
+    assert!(
+        decay.layer.unwrap().0 < count.layer.unwrap().0,
+        "count runs after decay"
+    );
+    // The module's resource is listed below the systems, with its fields.
+    let tally = resources
+        .iter()
+        .find(|r| r.name == "data_rust.Tally")
+        .expect("Tally listed");
+    let fields: Vec<_> = tally
+        .fields
+        .iter()
+        .map(|(f, _, _)| f.name.as_str())
+        .collect();
+    assert_eq!(fields, ["changed", "spawned", "capped"]);
     // The panel drew something: the bottom dock is not one flat colour.
     assert!(distinct_colors(&image, 0..1280, 600..900) > 8);
 }

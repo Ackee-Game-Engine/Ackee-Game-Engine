@@ -645,7 +645,6 @@ fn remap_selection(old: &Node, new: &Node, selection: &mut [Entity]) {
     }
 }
 
-/// The editor's state. The UI reads it and calls its methods; it has no UI of its own.
 /// One module system as the editor's Systems panel shows it (Phase 26).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleSystemRow {
@@ -654,6 +653,18 @@ pub struct ModuleSystemRow {
     pub layer: Option<(usize, usize)>,
 }
 
+/// One module resource as the editor shows it (Phase 26): its fields with the values the world
+/// holds, which the scene's `resources` map set where it names them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleResourceRow {
+    /// `module.Resource`.
+    pub name: String,
+    pub replicated: bool,
+    /// Each field, its value, and whether the scene sets it.
+    pub fields: Vec<(ackee_engine::reflect::FieldDesc, PropertyValue, bool)>,
+}
+
+/// The editor's state. The UI reads it and calls its methods; it has no UI of its own.
 pub struct Editor {
     pub(crate) world: World,
     project: Option<Project>,
@@ -932,11 +943,16 @@ impl Editor {
             .collect();
         // In the order they run: by stage, then by layer, then by label.
         rows.sort_by(|a, b| {
-            (stage_index(a.summary.stage), a.layer.map(|l| l.0), &a.summary.label).cmp(&(
-                stage_index(b.summary.stage),
-                b.layer.map(|l| l.0),
-                &b.summary.label,
-            ))
+            (
+                stage_index(a.summary.stage),
+                a.layer.map(|l| l.0),
+                &a.summary.label,
+            )
+                .cmp(&(
+                    stage_index(b.summary.stage),
+                    b.layer.map(|l| l.0),
+                    &b.summary.label,
+                ))
         });
         rows
     }
@@ -2832,6 +2848,34 @@ impl Editor {
         ackee_engine::game::reload_light_probes(&mut self.world);
     }
 
+    /// Every module resource, by name, with its fields' current values (Phase 26).
+    pub fn module_resources(&self) -> Vec<ModuleResourceRow> {
+        let Some(host) = self.world.resource::<ScriptHost>() else {
+            return Vec::new();
+        };
+        host.resource_names()
+            .into_iter()
+            .map(|name| {
+                let values = host.resource_properties(&self.world, &name);
+                let scene = self.document.resources.get(&name);
+                let fields = host
+                    .resource_fields(&name)
+                    .into_iter()
+                    .filter_map(|field| {
+                        let value = values.iter().find(|(n, _)| *n == field.name)?.1.clone();
+                        let set = scene.is_some_and(|s| s.contains_key(&field.name));
+                        Some((field, value, set))
+                    })
+                    .collect();
+                ModuleResourceRow {
+                    replicated: host.resource_replicated(&name),
+                    name,
+                    fields,
+                }
+            })
+            .collect()
+    }
+
     /// Sets the value the scene starts the module resource `resource` (Phase 26) at, for one
     /// field, as an undoable edit. Refused for a resource no module declares and a field it
     /// lacks.
@@ -2848,7 +2892,11 @@ impl Editor {
         if !host.resource_names().iter().any(|n| n == resource) {
             return Err(format!("no module declares the resource `{resource}`"));
         }
-        if !host.resource_fields(resource).iter().any(|f| f.name == field) {
+        if !host
+            .resource_fields(resource)
+            .iter()
+            .any(|f| f.name == field)
+        {
             return Err(format!("`{resource}` has no field `{field}`"));
         }
         let before = self.document.resources.clone();

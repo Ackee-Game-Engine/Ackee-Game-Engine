@@ -28,7 +28,13 @@ impl Runner {
     fn run(&mut self, world: &mut World, stage: usize) {
         let systems: Vec<_> = world
             .resource::<ExternalSystems>()
-            .map(|e| e.systems().iter().filter(|s| s.stage == stage).cloned().collect())
+            .map(|e| {
+                e.systems()
+                    .iter()
+                    .filter(|s| s.stage == stage)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let mut order: Vec<usize> = Vec::new();
         let mut placed = vec![false; systems.len()];
@@ -49,7 +55,10 @@ impl Runner {
                     order.push(i);
                 }
             }
-            assert!(order.len() > before, "an ordering cycle among the module's systems");
+            assert!(
+                order.len() > before,
+                "an ordering cycle among the module's systems"
+            );
         }
         for i in order {
             let system = &systems[i];
@@ -131,7 +140,9 @@ fn world_with_module(lang: &Lang) -> World {
 }
 
 fn host(world: &World) -> &ScriptHost {
-    world.resource::<ScriptHost>().expect("the host is in the world")
+    world
+        .resource::<ScriptHost>()
+        .expect("the host is in the world")
 }
 
 fn update(world: &mut World, runner: &mut Runner, dt: f32) {
@@ -162,7 +173,10 @@ fn check_declarations(lang: &Lang) {
     let q = |s: &str| lang.q(s);
     assert_eq!(
         host.data_type_names(),
-        ["Health", "Lifetime", "Spawner", "Target", "Velocity"].map(q),
+        [
+            "Charge", "Health", "Lifetime", "Spawner", "Target", "Velocity"
+        ]
+        .map(q),
         "{lang:?}"
     );
     assert_eq!(host.resource_names(), [q("Tally")]);
@@ -177,7 +191,17 @@ fn check_declarations(lang: &Lang) {
     let labels: Vec<_> = systems.iter().map(|s| s.label.clone()).collect();
     assert_eq!(
         labels,
-        ["census", "count", "decay", "expire", "integrate", "spawn_children"].map(q),
+        [
+            "cap",
+            "capped",
+            "census",
+            "count",
+            "decay",
+            "expire",
+            "integrate",
+            "spawn_children"
+        ]
+        .map(q),
         "systems in name order whatever order the module declared them"
     );
     let find = |name: &str| systems.iter().find(|s| s.label == q(name)).unwrap();
@@ -187,15 +211,29 @@ fn check_declarations(lang: &Lang) {
     let count = find("count");
     assert_eq!(count.after, [q("decay")]);
     assert_eq!(count.resources, [format!("write {}", q("Tally"))]);
-    assert_eq!(count.queries, [vec!["changed Health".to_owned()]], "an `Entity` term fetches nothing");
+    assert_eq!(
+        count.queries,
+        [vec!["changed Health".to_owned()]],
+        "an `Entity` term fetches nothing"
+    );
     assert!(find("spawn_children").commands);
     assert!(find("census").main_thread);
     assert_eq!(find("integrate").stage, "FixedUpdate");
     assert_eq!(
         find("integrate").queries,
-        [vec!["write Transform".to_owned(), "read Velocity".to_owned()]]
+        [vec![
+            "write Transform".to_owned(),
+            "read Velocity".to_owned()
+        ]]
     );
-    assert_eq!(world.resource::<ExternalSystems>().unwrap().systems().len(), 6);
+    assert_eq!(
+        find("cap").queries,
+        [vec!["write (marked) Charge".to_owned()]]
+    );
+    assert_eq!(
+        world.resource::<ExternalSystems>().unwrap().systems().len(),
+        8
+    );
     // The replicated flag on `Health.max` came through (a property option in Rust, an
     // `ACKEE_DATA_FIELD` in C++).
     let max = host
@@ -203,7 +241,11 @@ fn check_declarations(lang: &Lang) {
         .into_iter()
         .find(|f| f.name == "max")
         .unwrap();
-    assert!(max.meta.flags.contains(ackee_reflect::FieldFlags::REPLICATED));
+    assert!(
+        max.meta
+            .flags
+            .contains(ackee_reflect::FieldFlags::REPLICATED)
+    );
 }
 
 #[test]
@@ -215,13 +257,22 @@ fn data_starts_as_its_defaults_and_is_reflected_by_name() {
         world.resource_scope::<ScriptHost, _>(|world, host| {
             host.add_script(world, entity, &health).unwrap();
             host.add_script(world, entity, &lang.q("Velocity")).unwrap();
-            assert_eq!(f32_of(host.get_property(world, entity, &health, "hp")), 100.0);
+            assert_eq!(
+                f32_of(host.get_property(world, entity, &health, "hp")),
+                100.0
+            );
             host.set_property(world, entity, &health, "hp", PropertyValue::F32(40.0))
                 .unwrap();
-            assert_eq!(f32_of(host.get_property(world, entity, &health, "hp")), 40.0);
+            assert_eq!(
+                f32_of(host.get_property(world, entity, &health, "hp")),
+                40.0
+            );
             let fields: Vec<_> = host.fields(&health).into_iter().map(|f| f.name).collect();
             assert_eq!(fields, ["hp", "max"]);
-            assert_eq!(host.scripts_on(world, entity), [health.clone(), lang.q("Velocity")]);
+            assert_eq!(
+                host.scripts_on(world, entity),
+                [health.clone(), lang.q("Velocity")]
+            );
         });
         // Stored in its own column: a component named as the type, the size of the data.
         let id = world.component_id_by_name(&health).unwrap();
@@ -229,7 +280,10 @@ fn data_starts_as_its_defaults_and_is_reflected_by_name() {
     });
     // A short name only one module uses resolves too.
     let world = world_with_module(&rust());
-    assert_eq!(host(&world).resolve_type("Velocity").unwrap(), "data_rust.Velocity");
+    assert_eq!(
+        host(&world).resolve_type("Velocity").unwrap(),
+        "data_rust.Velocity"
+    );
 }
 
 #[test]
@@ -240,8 +294,12 @@ fn systems_move_change_count_spawn_and_despawn() {
 fn check_systems(lang: &Lang) {
     let mut world = world_with_module(lang);
     let mut runner = Runner::default();
-    let (health, velocity, spawner_ty, target) =
-        (lang.q("Health"), lang.q("Velocity"), lang.q("Spawner"), lang.q("Target"));
+    let (health, velocity, spawner_ty, target) = (
+        lang.q("Health"),
+        lang.q("Velocity"),
+        lang.q("Spawner"),
+        lang.q("Target"),
+    );
     let hp = |world: &World, e: Entity| f32_of(host(world).get_property(world, e, &health, "hp"));
 
     let mover = world.spawn_bundle(Transform::default());
@@ -249,33 +307,60 @@ fn check_systems(lang: &Lang) {
     let healthy: Vec<Entity> = (0..3000).map(|_| world.spawn()).collect();
     world.resource_scope::<ScriptHost, _>(|world, host| {
         host.add_script(world, mover, &velocity).unwrap();
-        host.set_property(world, mover, &velocity, "value", PropertyValue::Vec3([2.0, 0.0, 0.0]))
-            .unwrap();
+        host.set_property(
+            world,
+            mover,
+            &velocity,
+            "value",
+            PropertyValue::Vec3([2.0, 0.0, 0.0]),
+        )
+        .unwrap();
         host.add_script(world, spawner, &spawner_ty).unwrap();
-        host.set_property(world, spawner, &spawner_ty, "remaining", PropertyValue::U32(2))
-            .unwrap();
+        host.set_property(
+            world,
+            spawner,
+            &spawner_ty,
+            "remaining",
+            PropertyValue::U32(2),
+        )
+        .unwrap();
         for &e in &healthy {
             host.add_script(world, e, &health).unwrap();
         }
     });
 
     // The fixed step moves the mover.
-    let step = world.resource::<ackee_core::FixedTime>().unwrap().step_secs();
+    let step = world
+        .resource::<ackee_core::FixedTime>()
+        .unwrap()
+        .step_secs();
     runner.run(&mut world, 1);
     let moved = world.get::<Transform>(mover).unwrap().translation.x;
-    assert!((moved - 2.0 * step).abs() < 1e-6, "{}: moved {moved}", lang.name);
+    assert!(
+        (moved - 2.0 * step).abs() < 1e-6,
+        "{}: moved {moved}",
+        lang.name
+    );
 
     // A frame: the parallel `decay` runs down all 3000 healths over several pieces, `count`
     // sees each one changed, and the spawner queues two entities. (The clock clamps a frame to
     // 0.25 s, so that is the frame.)
     let dt = 0.25;
     update(&mut world, &mut runner, dt);
-    let wrong = healthy.iter().filter(|&&e| (hp(&world, e) - 99.75).abs() >= 1e-5).count();
+    let wrong = healthy
+        .iter()
+        .filter(|&&e| (hp(&world, e) - 99.75).abs() >= 1e-5)
+        .count();
     assert_eq!(wrong, 0, "{}", lang.name);
     let tally = host(&world).resource_properties(&world, &lang.q("Tally"));
     // 3000 decayed, and the child `spawn_children` made before `count` ran (nothing orders the
     // two, and the runner put the spawner first), whose new `Health` counts as changed.
-    assert_eq!(tally[0], ("changed".into(), PropertyValue::U32(3001)), "{}", lang.name);
+    assert_eq!(
+        tally[0],
+        ("changed".into(), PropertyValue::U32(3001)),
+        "{}",
+        lang.name
+    );
     assert_eq!(tally[1], ("spawned".into(), PropertyValue::U32(2)));
 
     // The child targets the spawner, and the second spawn targets the child: a placeholder
@@ -285,19 +370,35 @@ fn check_systems(lang: &Lang) {
     let targets: Vec<(Entity, Entity)> = world
         .entities_with(target_id)
         .into_iter()
-        .map(|e| match host_ref.get_property(&world, e, &target, "entity") {
-            Some(PropertyValue::Entity(bits)) => (e, Entity::from_bits(bits)),
-            other => panic!("{other:?}"),
-        })
+        .map(
+            |e| match host_ref.get_property(&world, e, &target, "entity") {
+                Some(PropertyValue::Entity(bits)) => (e, Entity::from_bits(bits)),
+                other => panic!("{other:?}"),
+            },
+        )
         .collect();
     assert_eq!(targets.len(), 2, "{}", lang.name);
-    let child = targets.iter().find(|(_, t)| *t == spawner).expect("a child targets its spawner").0;
-    assert!(targets.iter().any(|(_, t)| *t == child), "the second spawn targets the child");
-    assert!(world.has_by_id(child, world.component_id_by_name(&lang.q("Lifetime")).unwrap()));
+    let child = targets
+        .iter()
+        .find(|(_, t)| *t == spawner)
+        .expect("a child targets its spawner")
+        .0;
+    assert!(
+        targets.iter().any(|(_, t)| *t == child),
+        "the second spawn targets the child"
+    );
+    assert!(world.has_by_id(
+        child,
+        world.component_id_by_name(&lang.q("Lifetime")).unwrap()
+    ));
 
     // The children's lifetime (0.25 s) runs out in the next frame: `expire` despawns them.
     update(&mut world, &mut runner, dt);
-    assert!(!world.is_alive(child), "{}: expired and despawned through a command", lang.name);
+    assert!(
+        !world.is_alive(child),
+        "{}: expired and despawned through a command",
+        lang.name
+    );
 }
 
 #[test]
@@ -313,8 +414,16 @@ fn a_behaviour_reaches_its_data_by_type() {
         });
         update(&mut world, &mut runner, 0.0);
         let host_ref = host(&world);
-        assert_eq!(f32_of(host_ref.get_property(&world, entity, &medic, "seen_hp")), 100.0);
-        assert_eq!(f32_of(host_ref.get_property(&world, entity, &health, "hp")), 50.0, "{}", lang.name);
+        assert_eq!(
+            f32_of(host_ref.get_property(&world, entity, &medic, "seen_hp")),
+            100.0
+        );
+        assert_eq!(
+            f32_of(host_ref.get_property(&world, entity, &health, "hp")),
+            50.0,
+            "{}",
+            lang.name
+        );
         // Its insert was deferred to the end of the update, then applied.
         let velocity = world.component_id_by_name(&lang.q("Velocity")).unwrap();
         assert!(world.has_by_id(entity, velocity), "{}", lang.name);
@@ -324,7 +433,10 @@ fn a_behaviour_reaches_its_data_by_type() {
         );
         update(&mut world, &mut runner, 0.0);
         update(&mut world, &mut runner, 0.0);
-        assert!(!world.has_by_id(entity, velocity), "removed on its third tick");
+        assert!(
+            !world.has_by_id(entity, velocity),
+            "removed on its third tick"
+        );
     });
 }
 
@@ -342,32 +454,71 @@ fn a_reload_migrates_data_by_field_and_drops_what_went() {
     let entities: Vec<Entity> = (0..10).map(|_| world.spawn()).collect();
     for (i, &e) in entities.iter().enumerate() {
         host.add_script(&mut world, e, "data_rust.Health").unwrap();
-        host.set_property(&mut world, e, "data_rust.Health", "hp", PropertyValue::F32(i as f32))
-            .unwrap();
-        host.add_script(&mut world, e, "data_rust.Lifetime").unwrap();
-    }
-    host.set_resource_property(&mut world, "data_rust.Tally", "changed", PropertyValue::U32(7))
+        host.set_property(
+            &mut world,
+            e,
+            "data_rust.Health",
+            "hp",
+            PropertyValue::F32(i as f32),
+        )
         .unwrap();
+        host.add_script(&mut world, e, "data_rust.Lifetime")
+            .unwrap();
+    }
+    host.set_resource_property(
+        &mut world,
+        "data_rust.Tally",
+        "changed",
+        PropertyValue::U32(7),
+    )
+    .unwrap();
     let health = world.component_id_by_name("data_rust.Health").unwrap();
-    let ticks: Vec<_> = entities.iter().map(|&e| world.ticks_by_id(e, health).unwrap()).collect();
+    let ticks: Vec<_> = entities
+        .iter()
+        .map(|&e| world.ticks_by_id(e, health).unwrap())
+        .collect();
 
     common::copy(&common::data_rust("b"), &module);
     let report = host.reload_module(&mut world, id).unwrap();
     assert_eq!(report.data_migrated, 10);
-    assert!(report.fields_added.iter().any(|f| f == "data_rust.Health.armour"), "{report:?}");
-    assert!(report.types_removed.iter().any(|t| t == "data_rust.Lifetime"), "{report:?}");
+    assert!(
+        report
+            .fields_added
+            .iter()
+            .any(|f| f == "data_rust.Health.armour"),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .types_removed
+            .iter()
+            .any(|t| t == "data_rust.Lifetime"),
+        "{report:?}"
+    );
 
     // Same id, same entities, same ticks; `hp` and `max` kept by name though they moved, and
     // `armour` takes its default.
     assert_eq!(world.component_id_by_name("data_rust.Health"), Some(health));
     for (i, &e) in entities.iter().enumerate() {
         assert!(world.is_alive(e));
-        assert_eq!(f32_of(host.get_property(&world, e, "data_rust.Health", "hp")), i as f32);
-        assert_eq!(f32_of(host.get_property(&world, e, "data_rust.Health", "max")), 100.0);
-        assert_eq!(f32_of(host.get_property(&world, e, "data_rust.Health", "armour")), 5.0);
+        assert_eq!(
+            f32_of(host.get_property(&world, e, "data_rust.Health", "hp")),
+            i as f32
+        );
+        assert_eq!(
+            f32_of(host.get_property(&world, e, "data_rust.Health", "max")),
+            100.0
+        );
+        assert_eq!(
+            f32_of(host.get_property(&world, e, "data_rust.Health", "armour")),
+            5.0
+        );
         assert_eq!(world.ticks_by_id(e, health).unwrap(), ticks[i]);
     }
-    assert_eq!(world.component_descriptor(health).unwrap().layout().size(), 12);
+    assert_eq!(
+        world.component_descriptor(health).unwrap().layout().size(),
+        12
+    );
     // `Lifetime` went: off every entity, and no longer a type.
     let lifetime = world.component_id_by_name("data_rust.Lifetime").unwrap();
     assert!(entities.iter().all(|&e| !world.has_by_id(e, lifetime)));
@@ -378,16 +529,92 @@ fn a_reload_migrates_data_by_field_and_drops_what_went() {
         [
             ("changed".into(), PropertyValue::U32(7)),
             ("spawned".into(), PropertyValue::U32(0)),
+            ("capped".into(), PropertyValue::U32(0)),
             ("reloaded".into(), PropertyValue::U32(0)),
         ]
     );
     // `expire` went with it.
     let labels: Vec<_> = host.systems().into_iter().map(|s| s.label).collect();
     assert!(!labels.iter().any(|l| l == "data_rust.expire"));
-    assert_eq!(world.resource::<ExternalSystems>().unwrap().systems().len(), 5);
+    assert_eq!(
+        world.resource::<ExternalSystems>().unwrap().systems().len(),
+        7
+    );
     host.unload_all(&mut world);
-    assert!(entities.iter().all(|&e| !world.has_by_id(e, health)), "unloading takes data off too");
-    assert!(world.resource::<ExternalSystems>().unwrap().systems().is_empty());
+    assert!(
+        entities.iter().all(|&e| !world.has_by_id(e, health)),
+        "unloading takes data off too"
+    );
+    assert!(
+        world
+            .resource::<ExternalSystems>()
+            .unwrap()
+            .systems()
+            .is_empty()
+    );
+}
+
+/// A `Marked` term stamps only the rows written through it: `cap` writes the charges above 1,
+/// and `Changed<Charge>` after it sees those rows' ticks move and no others.
+#[test]
+fn a_marked_write_stamps_only_the_rows_it_changes() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let mut runner = Runner::default();
+        let charge = lang.q("Charge");
+        let entities: Vec<Entity> = (0..100).map(|_| world.spawn()).collect();
+        let over = |i: usize| i % 10 < 3;
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            for (i, &e) in entities.iter().enumerate() {
+                host.add_script(world, e, &charge).unwrap();
+                let level = if over(i) { 5.0 } else { 0.5 };
+                host.set_property(world, e, &charge, "level", PropertyValue::F32(level))
+                    .unwrap();
+            }
+        });
+        let id = world.component_id_by_name(&charge).unwrap();
+        let ticks = |world: &World| -> Vec<u64> {
+            entities
+                .iter()
+                .map(|&e| world.ticks_by_id(e, id).unwrap().changed)
+                .collect()
+        };
+        let capped =
+            |world: &World| host(world).resource_properties(world, &lang.q("Tally"))[2].clone();
+        let before = ticks(&world);
+        // The setup's writes are a tick of their own, as an engine frame's would be.
+        world.increment_change_tick();
+
+        // The first frame: `cap` writes the 30 above 1; `capped` sees all 100, which are new.
+        update(&mut world, &mut runner, 1.0 / 60.0);
+        assert_eq!(
+            capped(&world),
+            ("capped".into(), PropertyValue::U32(100)),
+            "{}",
+            lang.name
+        );
+        let after = ticks(&world);
+        for (i, &e) in entities.iter().enumerate() {
+            let level = f32_of(host(&world).get_property(&world, e, &charge, "level"));
+            assert_eq!(level, if over(i) { 1.0 } else { 0.5 }, "{}", lang.name);
+            assert_eq!(
+                after[i] > before[i],
+                over(i),
+                "{}: row {i} stamped only if written",
+                lang.name
+            );
+        }
+
+        // The second: nothing is above 1, so nothing is written and nothing counts as changed.
+        update(&mut world, &mut runner, 1.0 / 60.0);
+        assert_eq!(
+            capped(&world),
+            ("capped".into(), PropertyValue::U32(100)),
+            "{}",
+            lang.name
+        );
+        assert_eq!(ticks(&world), after, "{}", lang.name);
+    });
 }
 
 #[test]
@@ -409,11 +636,21 @@ fn rust_and_cpp_systems_make_the_same_world() {
         }
         entities
             .iter()
-            .map(|&e| (e.index(), f32_of(host(&world).get_property(&world, e, &health, "hp")).to_bits()))
+            .map(|&e| {
+                (
+                    e.index(),
+                    f32_of(host(&world).get_property(&world, e, &health, "hp")).to_bits(),
+                )
+            })
             .collect()
     };
     let rust = digest(&rust());
     for lang in cpps() {
-        assert_eq!(digest(&lang), rust, "{} and Rust agree to the bit", lang.name);
+        assert_eq!(
+            digest(&lang),
+            rust,
+            "{} and Rust agree to the bit",
+            lang.name
+        );
     }
 }

@@ -3728,15 +3728,7 @@ impl ScriptHost {
         self.modules[module_index].info = def.info.clone();
         // Data components whose layout changed move into the new one by field name and type;
         // resources too (Phase 26).
-        self.reload_data(
-            world,
-            module_index,
-            &old_name,
-            &def.data,
-            &def.resources,
-            def.abi_minor,
-            &mut report,
-        )?;
+        self.reload_data(world, module_index, &old_name, &def, &mut report)?;
         self.register_systems(world, module_index, &old_name, &def.systems, def.abi_minor)?;
 
         for component in &def.components {

@@ -31,6 +31,7 @@ checks that they play and render identically. The demo also exists as graphs alo
 | Platformer (2D) | `samples/platformer_rust` | `samples/platformer_cpp` | A level of tiles painted by rule, a skeletal hero who runs and jumps as a 2D character and takes coins by emptying their tiles, a crate and 2D lights (see [2D](two-d.md)) |
 | Reach (graph probe) | `samples/reach_rust` | `samples/reach_cpp` | A probe that spawns and parents a child, pushes a crate and reads a ray's hit, the crate's velocity and position and its children into globals; `samples/reach_graph` does the same in a graph, and the three reports must agree (see [Visual scripting](visual-scripting.md)) |
 | Fire and smoke (effects) | `samples/fire_smoke_rust` | `samples/fire_smoke_cpp` | A camp fire that is one effect of module stacks: flames whose particles light the stones round them through the clustered lights, smoke a CPU module swirls through the graph VM on the fixed step, and embers with a GPU module, with a stoker throwing a shower on the beat (see [Particles](particles.md)) |
+| Swarm (data and systems) | `samples/swarm_rust` | `samples/swarm_cpp` | Thousands of flocking agents written entirely as data components and systems: hatched and caught through commands, steered across the workers in parallel pieces, counted in a module resource the scene sets, and a player written as a behaviour that steers through them and writes its own data component (see [Data and systems](data-and-systems.md)) |
 | Breachline (FPS, work in progress) | `samples/breachline_rust` | not yet | A whole small game: a main menu with New Game, Continue and Load, a pause menu with save slots, an options menu with rebindable keys, graphics settings, window size and a render resolution apart from the window's, all clickable; mouse look, three weapons, four kinds of machine and a boss, a HUD with a compass, checkpoints |
 | Fogbound (cel-shaded wave survival) | [OppositeMusical/Fogbound](https://github.com/OppositeMusical/Fogbound) (its own repository) | not yet | A whole game drawn with the engine's toon shading and ink outlines: three maps built in the editor, waves of seven creature kinds and a boss, twelve guns, an axe, six throwables and six wonder weapons (three earned with map quests, three from a Lost & Found crate), perks bought from tonic machines, a twenty-node upgrade tree, four difficulties, and a weather schedule that turns dusk into rain, storm, fog and snow as the waves go on; every model, texture, animation, icon and sound made in Blender |
 
@@ -826,6 +827,37 @@ effect, `effects/fire.fx.ron`, of three emitters built from module stacks (Phase
 
 A `Stoker` throws 24 embers at the start of every second. The report carries the particle hashes
 of `Fire`, `Fire/smoke` and `Fire/embers`; `samples/parity.toml` runs it in both languages.
+
+## Swarm
+
+```bash
+target/debug/ackee run samples/swarm_rust
+```
+
+**WASD** flies the player over the field and **Space** widens its repeller. Four hives hatch
+900 agents each, a few a frame, and the agents flock: they keep together, line up with their
+neighbours, keep apart and wander, and they scatter from the player. An agent that gets within
+half the repeller's radius is caught and despawned.
+
+None of the agents is a behaviour. Each is an entity with `Transform` and `Boid`, a data
+component, and six systems run the swarm:
+
+- `hatch` spawns agents through commands;
+- `bin` sums the swarm into a grid held in the `Grid` resource;
+- `steer` and `fly` turn and move every agent, in pieces of 1,024 across the workers;
+- `catch` despawns what the player reaches;
+- `draw`, a main-thread system, draws each agent as a streak.
+
+The flocking weights are the `Flock` resource, which the scene sets in its `resources` map and
+the Systems panel edits. The player's `Pilot` is a behaviour on an entity that also has a
+`Repeller` data component, which it writes and the systems read.
+
+`samples/parity.toml` runs it in both languages, dynamic and packaged, with
+`replays/flight.ron`, at the default thread count and at `ACKEE_THREADS=1`, and compares the
+reports byte for byte. The report's globals are the swarm's counts: 3,600 hatched, 38 caught
+and 3,562 alive after 600 frames. The Rust module also has the same flocking written as
+behaviours (`BoidBehaviour` and `Flockmaster`) for `swarm_bench`, which times both
+([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#data-and-systems-against-behaviours-phase-26)).
 
 ## Breachline
 

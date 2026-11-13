@@ -179,6 +179,10 @@ pub unsafe trait QueryData {
     type Item<'q>;
     /// How many columns the item reads.
     const COLUMNS: usize;
+    /// Evaluating it fails the build for a term the query may not have (a write to a read-only
+    /// engine component). `#[system]` evaluates it for each query, so the error comes whether
+    /// or not anything calls the system.
+    const CHECK: () = ();
     fn terms(out: &mut Vec<TermDecl>);
     /// # Safety
     /// `chunk` must be a run of this query, `row < chunk.count`, and `column` this item's first.
@@ -243,6 +247,7 @@ unsafe impl<T: Term> QueryData for &T {
 unsafe impl<T: Term> QueryData for &mut T {
     type Item<'q> = &'q mut T;
     const COLUMNS: usize = 1;
+    const CHECK: () = assert!(T::WRITABLE, "this engine component is read only in a query");
     fn terms(out: &mut Vec<TermDecl>) {
         const { assert!(T::WRITABLE, "this engine component is read only in a query") };
         out.push((T::TERM, ACKEE_TERM_WRITE));
@@ -309,6 +314,7 @@ impl<T> DerefMut for Mut<'_, T> {
 unsafe impl<T: Term> QueryData for Marked<T> {
     type Item<'q> = Mut<'q, T>;
     const COLUMNS: usize = 1;
+    const CHECK: () = assert!(T::WRITABLE, "this engine component is read only in a query");
     fn terms(out: &mut Vec<TermDecl>) {
         const { assert!(T::WRITABLE, "this engine component is read only in a query") };
         out.push((T::TERM, ACKEE_TERM_WRITE_MARKED));
@@ -331,6 +337,7 @@ macro_rules! tuple_query_data {
         unsafe impl<$($name: QueryData),*> QueryData for ($($name,)*) {
             type Item<'q> = ($($name::Item<'q>,)*);
             const COLUMNS: usize = 0 $(+ $name::COLUMNS)*;
+            const CHECK: () = { $(let () = $name::CHECK;)* };
             fn terms(out: &mut Vec<TermDecl>) {
                 $($name::terms(out);)*
             }
@@ -443,11 +450,16 @@ impl SystemCtx {
     }
 }
 
+/// What a query holds of its type parameters: nothing, covariantly, and `Send` whatever they are.
+type QueryMarker<D, F> = PhantomData<(fn() -> D, fn() -> F)>;
+/// What a walk over a query holds: the query's mutable borrow, and its data type.
+type RowsMarker<'q, D> = PhantomData<(&'q mut (), fn() -> D)>;
+
 /// A system's query: entities with `D`'s components that pass `F`'s filters.
 pub struct Query<D: QueryData, F: QueryFilter = ()> {
     host: *mut c_void,
     index: u32,
-    _marker: PhantomData<(fn() -> D, fn() -> F)>,
+    _marker: QueryMarker<D, F>,
 }
 
 impl<D: QueryData, F: QueryFilter> Query<D, F> {
@@ -517,7 +529,7 @@ pub struct QueryIter<'q, D: QueryData> {
     index: u32,
     run: Option<Run>,
     row: usize,
-    _marker: PhantomData<(&'q mut (), fn() -> D)>,
+    _marker: RowsMarker<'q, D>,
 }
 
 impl<'q, D: QueryData> Iterator for QueryIter<'q, D> {
@@ -543,7 +555,7 @@ impl<'q, D: QueryData> Iterator for QueryIter<'q, D> {
 pub struct Runs<'q, D: QueryData> {
     host: *mut c_void,
     index: u32,
-    _marker: PhantomData<(&'q mut (), fn() -> D)>,
+    _marker: RowsMarker<'q, D>,
 }
 
 impl<'q, D: QueryData> Iterator for Runs<'q, D> {
@@ -559,7 +571,7 @@ impl<'q, D: QueryData> Iterator for Runs<'q, D> {
 /// One run of a [`Query`]'s rows.
 pub struct RunOf<'q, D: QueryData> {
     run: Run,
-    _marker: PhantomData<(&'q mut (), fn() -> D)>,
+    _marker: RowsMarker<'q, D>,
 }
 
 impl<'q, D: QueryData> RunOf<'q, D> {
@@ -979,8 +991,12 @@ pub trait System {
 }
 
 /// Runs a system's body, catching a panic at the boundary.
+///
+/// # Safety
+/// `raw` must be null or the context the engine passed to the system's `run`, valid for the
+/// call.
 #[doc(hidden)]
-pub fn run_system(
+pub unsafe fn run_system(
     raw: *const AckeeSystemContext,
     name: &'static CStr,
     body: impl FnOnce(&SystemCtx),
@@ -989,7 +1005,7 @@ pub fn run_system(
         return ACKEE_ERROR;
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: the engine passes a valid context for the call.
+        // SAFETY: not null, and valid for the call (the caller's contract).
         let ctx = unsafe { SystemCtx::from_raw(&*raw) };
         body(&ctx);
     }));

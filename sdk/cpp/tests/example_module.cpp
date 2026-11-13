@@ -52,7 +52,17 @@ inline void spin(ackee::SystemCtx& ctx, ackee::Commands& commands, ackee::ResMut
     spun->frames += 1;
 }
 
+// A `Marked` term: only the rows written through `write()` count as changed.
+inline void wrap(ackee::Query<ackee::Marked<Spin>, ackee::Changed<Spin>> spins) {
+    for (auto [s] : spins) {
+        if (s->angle > 6.2831853f) {
+            s.write().angle -= 6.2831853f;
+        }
+    }
+}
+
 } // namespace example
 
 ACKEE_REGISTER(example::Rotator);
 ACKEE_SYSTEM(example::spin, ackee::update, ackee::parallel_system);
+ACKEE_SYSTEM(example::wrap, ackee::post_update);

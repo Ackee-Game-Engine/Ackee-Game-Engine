@@ -4,6 +4,8 @@
 //! The second variant (`ACKEE_DATA_VARIANT=b`) is what a hot reload changes into: `Health` gains
 //! `armour` and puts `max` first, `Spawner.remaining` becomes an `f32`, `Lifetime` and the
 //! `expire` system go, and `Tally` gains a field.
+//!
+//! `cap` writes through a `Marked` term, so only the rows it changes count as changed.
 
 use ackee::prelude::*;
 
@@ -73,11 +75,19 @@ pub struct Lifetime {
     pub seconds: f32,
 }
 
+/// A level `cap` keeps at or below 1.
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Charge {
+    pub level: f32,
+}
+
 #[derive(Resource, Clone, Copy, Default, Debug, PartialEq)]
 #[repr(C)]
 pub struct Tally {
     pub changed: u32,
     pub spawned: u32,
+    pub capped: u32,
     #[cfg(data_variant_b)]
     pub reloaded: u32,
 }
@@ -106,6 +116,23 @@ fn decay(ctx: &SystemCtx, mut healths: Query<&mut Health>) {
 fn count(mut tally: ResMut<Tally>, mut changed: Query<Entity, Changed<Health>>) {
     let n = changed.iter().count() as u32;
     tally.changed += n;
+}
+
+/// Caps every charge at 1, writing only the ones above it: a `Marked` term stamps a row changed
+/// only when it is written through.
+#[system(stage = update)]
+fn cap(mut charges: Query<Marked<Charge>>) {
+    for mut charge in charges.iter() {
+        if charge.level > 1.0 {
+            charge.level = 1.0;
+        }
+    }
+}
+
+/// Counts the charges changed (or added) since it last ran, after `cap`.
+#[system(stage = update, after = "cap")]
+fn capped(mut tally: ResMut<Tally>, mut changed: Query<Entity, Changed<Charge>>) {
+    tally.capped += changed.iter().count() as u32;
 }
 
 /// Spawns one child a frame for each spawner, each targeting its spawner, and one more that
@@ -227,16 +254,16 @@ impl Behaviour for Walker {
 ackee::module!(
     "data_rust",
     [Medic, Walker],
-    data: [Velocity, Health, Target, Spawner, Lifetime],
+    data: [Velocity, Health, Target, Spawner, Lifetime, Charge],
     resources: [Tally],
-    systems: [integrate, decay, count, spawn_children, expire, census],
+    systems: [integrate, decay, count, spawn_children, expire, census, cap, capped],
 );
 
 #[cfg(data_variant_b)]
 ackee::module!(
     "data_rust",
     [Medic, Walker],
-    data: [Velocity, Health, Target, Spawner],
+    data: [Velocity, Health, Target, Spawner, Charge],
     resources: [Tally],
-    systems: [integrate, decay, count, spawn_children, census],
+    systems: [integrate, decay, count, spawn_children, census, cap, capped],
 );

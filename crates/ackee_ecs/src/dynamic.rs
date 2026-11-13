@@ -125,7 +125,8 @@ impl fmt::Display for DynamicQueryError {
 
 impl std::error::Error for DynamicQueryError {}
 
-/// A query described as data. See the [module docs](self).
+/// A query described as data: terms built from component ids at run time rather than from Rust
+/// types, walked as chunks of raw columns.
 ///
 /// It remembers which archetypes it matched, keyed by how many archetypes the world had when it
 /// last looked: archetypes are only ever added, so a later walk checks only the new ones.

@@ -79,7 +79,7 @@ fn a_scripted_session_edits_data_and_resources_and_reads_the_schedule() {
         .iter()
         .filter_map(|f| f["name"].as_str())
         .collect();
-    assert_eq!(fields, ["changed", "spawned"]);
+    assert_eq!(fields, ["changed", "spawned", "capped"]);
     let result = harness.call(
         "scene.set_resource",
         json!({ "resource": "data_rust.Tally", "field": "spawned", "value": 9 }),
@@ -97,7 +97,11 @@ fn a_scripted_session_edits_data_and_resources_and_reads_the_schedule() {
     let result = harness.call("scene.undo", json!({}));
     ok(&result);
     let result = harness.call("scene.resources", json!({}));
-    assert!(ok(&result)["resources"][0]["scene"].get("spawned").is_none());
+    assert!(
+        ok(&result)["resources"][0]["scene"]
+            .get("spawned")
+            .is_none()
+    );
     // A resource or a field nobody declares is refused.
     let result = harness.call(
         "scene.set_resource",
@@ -109,11 +113,20 @@ fn a_scripted_session_edits_data_and_resources_and_reads_the_schedule() {
     let result = harness.call("scene.schedule", json!({}));
     let schedule = ok(&result).clone();
     let text = schedule["text"].as_str().unwrap();
-    assert!(text.contains("data_rust.decay [write Health, parallel]"), "{text}");
+    assert!(
+        text.contains("data_rust.decay [write Health, parallel]"),
+        "{text}"
+    );
     assert!(text.contains("physics"), "the engine's systems too");
     let modules = schedule["modules"].as_array().unwrap();
-    let decay = modules.iter().find(|m| m["label"] == "data_rust.decay").unwrap();
+    let decay = modules
+        .iter()
+        .find(|m| m["label"] == "data_rust.decay")
+        .unwrap();
     assert_eq!(decay["stage"], "Update");
     assert_eq!(decay["parallel"], true);
-    assert!(decay["layer"].is_number() && decay["layers"].is_number(), "{decay}");
+    assert!(
+        decay["layer"].is_number() && decay["layers"].is_number(),
+        "{decay}"
+    );
 }

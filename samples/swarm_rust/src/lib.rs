@@ -151,12 +151,16 @@ fn steer_one(
         accel.y -= (p.y - LOW) * BOUNDS;
     }
     // Each agent's own small lean, so the swarm does not settle into one lump.
-    let lean = Vec3::new(unit(seed) - 0.5, (unit(seed ^ 0x5bd1) - 0.5) * 0.25, unit(seed ^ 0x9e37) - 0.5);
+    let lean = Vec3::new(
+        unit(seed) - 0.5,
+        (unit(seed ^ 0x5bd1) - 0.5) * 0.25,
+        unit(seed ^ 0x9e37) - 0.5,
+    );
     accel += lean * flock.wander;
     let mut next = v + accel * dt;
     let speed = length(next);
     if speed > flock.max_speed {
-        next = next * (flock.max_speed / speed);
+        next *= flock.max_speed / speed;
     }
     next
 }
@@ -252,12 +256,20 @@ impl Default for Grid {
 
 /// Hatches a few agents a frame from each hive, around it, each heading off its own way.
 #[system(stage = update)]
-fn hatch(mut commands: Commands, mut flock: ResMut<Flock>, mut hives: Query<(&mut Hive, &Transform)>) {
+fn hatch(
+    mut commands: Commands,
+    mut flock: ResMut<Flock>,
+    mut hives: Query<(&mut Hive, &Transform)>,
+) {
     for (hive, at) in hives.iter() {
         let n = hive.per_frame.min(hive.remaining);
         for _ in 0..n {
             let seed = hash(hive.hatched.wrapping_add(at.translation.x.to_bits()));
-            let offset = Vec3::new(unit(seed) * 4.0 - 2.0, unit(seed ^ 1) * 2.0, unit(seed ^ 2) * 4.0 - 2.0);
+            let offset = Vec3::new(
+                unit(seed) * 4.0 - 2.0,
+                unit(seed ^ 1) * 2.0,
+                unit(seed ^ 2) * 4.0 - 2.0,
+            );
             let velocity = Vec3::new(unit(seed ^ 3) * 6.0 - 3.0, 0.0, unit(seed ^ 4) * 6.0 - 3.0);
             commands.spawn((
                 Transform::from_translation(at.translation + offset),
@@ -308,7 +320,15 @@ fn steer(
         })
         .collect();
     for (boid, at) in boids.iter() {
-        boid.velocity = steer_one(at.translation, boid.velocity, boid.seed, dt, &flock, &grid, &repel);
+        boid.velocity = steer_one(
+            at.translation,
+            boid.velocity,
+            boid.seed,
+            dt,
+            &flock,
+            &grid,
+            &repel,
+        );
     }
 }
 
@@ -351,7 +371,12 @@ fn draw(ctx: &SystemCtx, mut boids: Query<(&Transform, &Boid)>, flock: Res<Flock
     for (at, boid) in boids.iter() {
         let speed = length(boid.velocity) / flock.max_speed;
         let tail = at.translation - boid.velocity * 0.22;
-        let color = Color::rgba(0.35 + speed * 0.65, 0.55 + speed * 0.25, 1.0 - speed * 0.7, 1.0);
+        let color = Color::rgba(
+            0.35 + speed * 0.65,
+            0.55 + speed * 0.25,
+            1.0 - speed * 0.7,
+            1.0,
+        );
         engine.debug_line(at.translation, tail, color, false);
     }
 }
@@ -393,7 +418,9 @@ impl Behaviour for Pilot {
         if let Some(repeller) = ctx.get_mut::<Repeller>(me) {
             repeller.radius = radius;
         }
-        let counts = ctx.resource::<Flock>().map(|f| (f.alive, f.hatched, f.caught));
+        let counts = ctx
+            .resource::<Flock>()
+            .map(|f| (f.alive, f.hatched, f.caught));
         if let Some((alive, hatched, caught)) = counts {
             ctx.set_global("alive", f64::from(alive));
             ctx.set_global("hatched", f64::from(hatched));
@@ -418,7 +445,10 @@ pub struct BoidBehaviour {
 
 impl Behaviour for BoidBehaviour {
     fn on_tick(&mut self, ctx: &mut Context<'_>, dt: f32) {
-        let (Some(flock), Some(grid)) = (ctx.resource::<Flock>().copied(), ctx.resource::<Grid>().copied()) else {
+        let (Some(flock), Some(grid)) = (
+            ctx.resource::<Flock>().copied(),
+            ctx.resource::<Grid>().copied(),
+        ) else {
             return;
         };
         let p = ctx.transform().translation;

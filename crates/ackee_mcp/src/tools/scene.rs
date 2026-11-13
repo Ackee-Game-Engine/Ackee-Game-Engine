@@ -1905,7 +1905,9 @@ fn resources_json(editor: &Editor) -> Value {
                     let value = values
                         .iter()
                         .find(|(n, _)| *n == f.name)
-                        .map(|(_, v)| crate::value::to_json_typed(v, &f.ty, &crate::value::NoEntities))
+                        .map(|(_, v)| {
+                            crate::value::to_json_typed(v, &f.ty, &crate::value::NoEntities)
+                        })
                         .unwrap_or(Value::Null);
                     serde_json::json!({ "name": f.name, "type": f.ty.to_string(), "value": value })
                 })
@@ -1933,9 +1935,14 @@ fn set_resource(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolEr
     let value = args
         .value("value")?
         .ok_or_else(|| ToolError::new("`value` is required"))?;
-    let literal: ackee_engine::scene::format::PropertyLiteral = serde_json::from_value(value.clone())
-        .map_err(|e| ToolError::new(format!("`value` is not a scene value: {e}")))?;
-    failed(session.editor_mut().set_scene_resource(&resource, &field, literal))?;
+    let literal: ackee_engine::scene::format::PropertyLiteral =
+        serde_json::from_value(value.clone())
+            .map_err(|e| ToolError::new(format!("`value` is not a scene value: {e}")))?;
+    failed(
+        session
+            .editor_mut()
+            .set_scene_resource(&resource, &field, literal),
+    )?;
     Ok(ToolOutput::json(
         session
             .editor()

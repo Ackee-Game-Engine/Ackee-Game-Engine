@@ -100,8 +100,14 @@ fn module_systems_join_the_schedule_with_what_they_declared() {
         text.contains("data_rust.decay [write Health, parallel]"),
         "the declaration is described:\n{text}"
     );
-    assert!(text.contains("data_rust.count [changed Health, write data_rust.Tally]"), "{text}");
-    assert!(text.contains("data_rust.census [exclusive]"), "a main-thread system is exclusive:\n{text}");
+    assert!(
+        text.contains("data_rust.count [changed Health, write data_rust.Tally]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("data_rust.census [exclusive]"),
+        "a main-thread system is exclusive:\n{text}"
+    );
 
     // `count` after `decay`, as it said; both after the behaviours, by default.
     let update = sim.run_order(Stage::Update);
@@ -110,7 +116,10 @@ fn module_systems_join_the_schedule_with_what_they_declared() {
         layer_of(&update, "data_rust.count"),
         layer_of(&update, "scripts"),
     );
-    assert!(scripts < decay && decay < count, "scripts {scripts}, decay {decay}, count {count}");
+    assert!(
+        scripts < decay && decay < count,
+        "scripts {scripts}, decay {decay}, count {count}"
+    );
     let fixed = sim.run_order(Stage::FixedUpdate);
     assert!(layer_of(&fixed, "scripts fixed") < layer_of(&fixed, "data_rust.integrate"));
     // Where the behaviours' fixed ticks run: before the physics step, not at the stage's end.
@@ -141,11 +150,17 @@ fn a_system_moving_transforms_makes_the_world_a_behaviour_makes() {
         sim.step().unwrap();
     }
     let world = sim.world();
-    let (mover, walker) = (support::named(world, "Mover"), support::named(world, "Walker"));
+    let (mover, walker) = (
+        support::named(world, "Mover"),
+        support::named(world, "Walker"),
+    );
     let moved = *world.get::<Transform>(mover).unwrap();
     let walked = *world.get::<Transform>(walker).unwrap();
     assert!(moved.translation.x > 0.5, "it moved: {moved:?}");
-    assert_eq!(moved, walked, "the system and the behaviour agree to the bit");
+    assert_eq!(
+        moved, walked,
+        "the system and the behaviour agree to the bit"
+    );
     assert_eq!(
         world.get::<GlobalTransform>(mover).map(|g| g.0),
         world.get::<GlobalTransform>(walker).map(|g| g.0),
@@ -172,34 +187,67 @@ fn data_and_resources_come_from_scenes_and_prefabs_and_survive_a_save() {
 
     // A data component added at run time, then a save.
     let mover = support::named(sim.world(), "Mover");
-    sim.world_mut().resource_scope::<ScriptHost, _>(|world, host| {
-        host.add_script(world, mover, "data_rust.Target").unwrap();
-        host.set_property(world, mover, "data_rust.Target", "entity", PropertyValue::Entity(healer.to_bits()))
+    sim.world_mut()
+        .resource_scope::<ScriptHost, _>(|world, host| {
+            host.add_script(world, mover, "data_rust.Target").unwrap();
+            host.set_property(
+                world,
+                mover,
+                "data_rust.Target",
+                "entity",
+                PropertyValue::Entity(healer.to_bits()),
+            )
             .unwrap();
-        host.set_property(world, healer, "data_rust.Health", "hp", PropertyValue::F32(12.0))
+            host.set_property(
+                world,
+                healer,
+                "data_rust.Health",
+                "hp",
+                PropertyValue::F32(12.0),
+            )
             .unwrap();
-        host.set_resource_property(world, "data_rust.Tally", "changed", PropertyValue::U32(4242))
+            host.set_resource_property(
+                world,
+                "data_rust.Tally",
+                "changed",
+                PropertyValue::U32(4242),
+            )
             .unwrap();
-    });
-    sim.world_mut().resource_mut::<EngineRequests>().unwrap().save = Some("slot".into());
+        });
+    sim.world_mut()
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .save = Some("slot".into());
     sim.step().unwrap();
     let saved_hp = f32_of(property(sim.world(), healer, "data_rust.Health", "hp"));
 
     // Change everything, then load.
-    sim.world_mut().resource_scope::<ScriptHost, _>(|world, host| {
-        world.remove_by_id(mover, host.component_id("data_rust.Target").unwrap());
-        host.set_resource_property(world, "data_rust.Tally", "changed", PropertyValue::U32(0))
-            .unwrap();
-    });
-    sim.world_mut().resource_mut::<EngineRequests>().unwrap().load = Some("slot".into());
+    sim.world_mut()
+        .resource_scope::<ScriptHost, _>(|world, host| {
+            world.remove_by_id(mover, host.component_id("data_rust.Target").unwrap());
+            host.set_resource_property(world, "data_rust.Tally", "changed", PropertyValue::U32(0))
+                .unwrap();
+        });
+    sim.world_mut()
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .load = Some("slot".into());
     sim.step().unwrap();
 
     let world = sim.world();
-    let (mover, healer) = (support::named(world, "Mover"), support::named(world, "Healer"));
+    let (mover, healer) = (
+        support::named(world, "Mover"),
+        support::named(world, "Healer"),
+    );
     let hp = f32_of(property(world, healer, "data_rust.Health", "hp"));
-    assert!((saved_hp - hp).abs() < 0.1, "the save's hp ({saved_hp}) came back, less a frame: {hp}");
+    assert!(
+        (saved_hp - hp).abs() < 0.1,
+        "the save's hp ({saved_hp}) came back, less a frame: {hp}"
+    );
     match property(world, mover, "data_rust.Target", "entity") {
-        PropertyValue::Entity(bits) => assert_eq!(Entity::from_bits(bits), healer, "re-linked by scene id"),
+        PropertyValue::Entity(bits) => {
+            assert_eq!(Entity::from_bits(bits), healer, "re-linked by scene id")
+        }
         other => panic!("{other:?}"),
     }
     let changed = tally(world)[0].1.clone();
@@ -223,7 +271,12 @@ fn crowd_run() -> String {
     entities.sort_by_key(|e| e.to_bits());
     for entity in &entities {
         let hp = f32_of(property(world, *entity, "data_rust.Health", "hp"));
-        for byte in entity.to_bits().to_le_bytes().into_iter().chain(hp.to_bits().to_le_bytes()) {
+        for byte in entity
+            .to_bits()
+            .to_le_bytes()
+            .into_iter()
+            .chain(hp.to_bits().to_le_bytes())
+        {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
     }
@@ -240,7 +293,11 @@ fn a_parallel_system_is_the_same_at_one_thread_and_four() {
     let binary = std::env::current_exe().expect("this test binary");
     for threads in ["1", "4"] {
         let output = std::process::Command::new(&binary)
-            .args(["a_parallel_system_is_the_same_at_one_thread_and_four", "--exact", "--nocapture"])
+            .args([
+                "a_parallel_system_is_the_same_at_one_thread_and_four",
+                "--exact",
+                "--nocapture",
+            ])
             .env("ACKEE_DATA_CHILD", "1")
             .env("ACKEE_THREADS", threads)
             .output()
@@ -250,6 +307,10 @@ fn a_parallel_system_is_the_same_at_one_thread_and_four() {
             .lines()
             .find(|line| line.starts_with("DATA "))
             .unwrap_or_else(|| panic!("no run with {threads} threads:\n{text}"));
-        assert_eq!(line.trim_start_matches("DATA ").trim(), first.trim(), "with ACKEE_THREADS={threads}");
+        assert_eq!(
+            line.trim_start_matches("DATA ").trim(),
+            first.trim(),
+            "with ACKEE_THREADS={threads}"
+        );
     }
 }

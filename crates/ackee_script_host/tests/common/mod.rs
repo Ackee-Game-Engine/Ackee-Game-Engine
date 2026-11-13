@@ -155,7 +155,10 @@ pub fn data_cpp_bin() -> Option<PathBuf> {
     BIN.get_or_init(|| {
         let required = std::env::var_os("ACKEE_REQUIRE_CPP").is_some();
         let skip = |why: String| {
-            assert!(!required, "C++ data tests are required but cannot run: {why}");
+            assert!(
+                !required,
+                "C++ data tests are required but cannot run: {why}"
+            );
             eprintln!("skipping C++ data tests: {why}");
             None
         };
@@ -166,11 +169,21 @@ pub fn data_cpp_bin() -> Option<PathBuf> {
         let source = root.join("crates/ackee_script_host/test_modules/data_cpp");
         let build = root.join("target/ackee-test-modules/data_cpp");
         std::fs::create_dir_all(&build).unwrap();
-        let lock = std::fs::File::create(root.join("target/ackee-test-modules/data_cpp.lock")).unwrap();
+        let lock =
+            std::fs::File::create(root.join("target/ackee-test-modules/data_cpp.lock")).unwrap();
         lock.lock().unwrap();
-        let configure = Command::new("cmake").arg("-S").arg(&source).arg("-B").arg(&build).output().unwrap();
+        let configure = Command::new("cmake")
+            .arg("-S")
+            .arg(&source)
+            .arg("-B")
+            .arg(&build)
+            .output()
+            .unwrap();
         if !configure.status.success() {
-            return skip(format!("cmake configure failed:\n{}", String::from_utf8_lossy(&configure.stderr)));
+            return skip(format!(
+                "cmake configure failed:\n{}",
+                String::from_utf8_lossy(&configure.stderr)
+            ));
         }
         let compile = Command::new("cmake")
             .arg("--build")
@@ -1978,6 +1991,28 @@ pub fn probe_abi_1_50() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_50"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.51 probe module (Phase 26) and returns its path.
+pub fn probe_abi_1_51() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_51");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_51", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_51 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_51"))
     })
     .clone()
 }

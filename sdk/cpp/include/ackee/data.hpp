@@ -112,6 +112,46 @@ template <Term T>
 struct Write {
     using type = T;
 };
+/// The column of `T`, written only where the system says so: yields a `Mut<T>`, whose row is
+/// stamped changed the first time it is written through, so `Changed<T>` sees only the rows a
+/// system actually changed.
+template <Term T>
+    requires(TermTraits<T>::writable)
+struct Marked {
+    using type = T;
+};
+
+/// One row of a `Marked<T>` term: reads freely, stamps its row changed on the first `write()`.
+template <class T>
+class Mut {
+public:
+    Mut(T* value, void* host, std::uint32_t query, std::uint32_t column, std::uint32_t row) noexcept
+        : value_(value), host_(host), query_(query), column_(column), row_(row) {}
+
+    [[nodiscard]] const T& get() const noexcept { return *value_; }
+    const T& operator*() const noexcept { return *value_; }
+    const T* operator->() const noexcept { return value_; }
+
+    /// The value to write, with its row stamped changed.
+    [[nodiscard]] T& write() noexcept {
+        if (!marked_) {
+            marked_ = true;
+            if (const AckeeApi* api = detail::api_storage(); api != nullptr) {
+                api->system_mark_changed(host_, query_, column_, row_, 1);
+            }
+        }
+        return *value_;
+    }
+
+private:
+    T* value_;
+    void* host_;
+    std::uint32_t query_;
+    std::uint32_t column_;
+    std::uint32_t row_;
+    bool marked_ = false;
+};
+
 /// Only entities that have `T`.
 template <Term T>
 struct With {};
@@ -145,6 +185,15 @@ struct term_info<Write<T>> {
     using component = T;
     using item = T&;
 };
+template <class T>
+struct term_info<Marked<T>> {
+    static constexpr bool fetches = true;
+    static constexpr bool writes = true;
+    static constexpr bool marked = true;
+    static constexpr std::uint32_t access = ACKEE_TERM_WRITE_MARKED;
+    using component = T;
+    using item = Mut<T>;
+};
 template <>
 struct term_info<Entity> {
     static constexpr bool fetches = false;
@@ -167,6 +216,11 @@ ACKEE_DETAIL_FILTER_TERM(Changed, ACKEE_TERM_CHANGED)
 
 template <class T>
 constexpr bool is_entity_term = std::is_same_v<T, Entity>;
+
+template <class T>
+constexpr bool is_marked = false;
+template <class T>
+constexpr bool is_marked<Marked<T>> = true;
 
 /// Whether the term yields something in a row's tuple.
 template <class T>
@@ -309,6 +363,12 @@ public:
         auto item() const {
             if constexpr (detail::is_entity_term<T>) {
                 return std::tuple<Entity>{run_.entities()[row_]};
+            } else if constexpr (detail::is_marked<T>) {
+                using C = typename detail::term_info<T>::component;
+                constexpr std::size_t column = detail::column_of<I, Terms...>();
+                return std::tuple<Mut<C>>{Mut<C>{run_.template column<C>(column) + row_, host_, index_,
+                                                 static_cast<std::uint32_t>(column),
+                                                 static_cast<std::uint32_t>(row_)}};
             } else if constexpr (detail::term_info<T>::fetches) {
                 using C = typename detail::term_info<T>::component;
                 constexpr std::size_t column = detail::column_of<I, Terms...>();

@@ -227,11 +227,10 @@ impl ScriptHost {
         resource
             .fields
             .iter()
-            // SAFETY: the resource's value is laid out as its fields (checked at load).
             .map(|f| {
-                (f.name.clone(), unsafe {
-                    ackee_reflect::read(&f.ty, ptr.as_ptr().add(f.offset))
-                })
+                // SAFETY: the resource's value is laid out as its fields (checked at load).
+                let value = unsafe { ackee_reflect::read(&f.ty, ptr.as_ptr().add(f.offset)) };
+                (f.name.clone(), value)
             })
             .collect()
     }
@@ -742,11 +741,20 @@ impl ScriptHost {
         world: &mut World,
         entities: &std::collections::HashSet<Entity>,
     ) {
-        let predicted: Vec<(String, Vec<String>, Vec<String>, Arc<SystemRuntime>)> = self
+        // Each one's label, `before`, `after` and body.
+        type Predicted = (String, Vec<String>, Vec<String>, Arc<SystemRuntime>);
+        let predicted: Vec<Predicted> = self
             .systems
             .iter()
             .filter(|s| s.stage == 1 && s.flags & ACKEE_SYSTEM_PREDICTED != 0)
-            .map(|s| (s.label.clone(), s.before.clone(), s.after.clone(), s.runtime.clone()))
+            .map(|s| {
+                (
+                    s.label.clone(),
+                    s.before.clone(),
+                    s.after.clone(),
+                    s.runtime.clone(),
+                )
+            })
             .collect();
         // Their order among themselves, as the schedule would put them.
         let mut order: Vec<usize> = Vec::new();
@@ -775,7 +783,9 @@ impl ScriptHost {
             }
         }
         for i in order {
-            predicted[i].3.run_exclusive_over(self, world, Some(entities));
+            predicted[i]
+                .3
+                .run_exclusive_over(self, world, Some(entities));
             world.apply_commands();
         }
     }
@@ -853,11 +863,10 @@ impl ScriptHost {
         world: &mut World,
         module_index: usize,
         module_name: &str,
-        data: &[DataDef],
-        resources: &[DataDef],
-        abi_minor: u32,
+        def: &crate::module::ModuleDef,
         report: &mut crate::ReloadReport,
     ) -> Result<(), ScriptError> {
+        let (data, resources, abi_minor) = (&def.data[..], &def.resources[..], def.abi_minor);
         // Data components.
         let old: Vec<usize> = (0..self.data_types.len())
             .filter(|&i| self.data_types[i].module == module_index && self.data_types[i].live)
@@ -1026,5 +1035,88 @@ impl ScriptHost {
             .collect();
         self.register_resources(world, module_index, module_name, &new)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn nothing(_: *const AckeeSystemContext) -> AckeeStatus {
+        ACKEE_OK
+    }
+
+    fn system(queries: Vec<Vec<(String, u32)>>, after: Vec<String>) -> SystemDef {
+        SystemDef {
+            name: "steer".into(),
+            stage: ACKEE_STAGE_UPDATE,
+            flags: 0,
+            before: Vec::new(),
+            after,
+            queries,
+            resources: Vec::new(),
+            run: nothing,
+        }
+    }
+
+    fn refusal(world: &mut World, def: SystemDef) -> String {
+        let mut host = ScriptHost::new();
+        let error = host
+            .register_systems(world, 0, "flock", &[def], ACKEE_DATA_SYSTEMS_MINOR)
+            .expect_err("refused");
+        assert!(host.systems().is_empty(), "nothing registered");
+        error.to_string()
+    }
+
+    /// A term naming no data component is refused, naming the system and the term.
+    #[test]
+    fn an_unknown_term_is_refused_naming_the_system() {
+        let mut world = World::new();
+        let error = refusal(
+            &mut world,
+            system(vec![vec![("Boid".into(), ACKEE_TERM_READ)]], Vec::new()),
+        );
+        assert!(error.contains("system `flock.steer`"), "{error}");
+        assert!(
+            error.contains("`Boid`, which is no data component"),
+            "{error}"
+        );
+    }
+
+    /// Once the schedule has said what labels it has, an ordering against one it lacks is
+    /// refused; before, it is left for the schedule to warn about.
+    #[test]
+    fn an_unknown_label_is_refused_once_labels_are_known() {
+        let terms = || vec![vec![("Transform".to_owned(), ACKEE_TERM_WRITE)]];
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.register_systems(
+            &mut world,
+            0,
+            "flock",
+            &[system(terms(), vec!["sripts".into()])],
+            ACKEE_DATA_SYSTEMS_MINOR,
+        )
+        .expect("labels not known yet");
+
+        let mut world = World::new();
+        let mut external = ExternalSystems::default();
+        external.set_labels(ACKEE_STAGE_UPDATE as usize, vec!["scripts".into()]);
+        world.insert_resource(external);
+        let mut host = ScriptHost::new();
+        host.register_systems(
+            &mut world,
+            0,
+            "flock",
+            &[system(terms(), vec!["scripts".into()])],
+            ACKEE_DATA_SYSTEMS_MINOR,
+        )
+        .expect("a label the schedule has");
+        let error = refusal(&mut world, system(terms(), vec!["sripts".into()]));
+        assert!(error.contains("system `flock.steer`"), "{error}");
+        assert!(
+            error.contains("`sripts`, which is no system in Update"),
+            "{error}"
+        );
     }
 }

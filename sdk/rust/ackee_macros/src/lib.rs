@@ -36,9 +36,7 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Makes a `#[repr(i32)]` enum of unit variants usable as a property, array element,
-/// function parameter or result.
-/// Derives [`Data`] for a `#[repr(C)]`, `Copy` struct with named fields: a data component
+/// Derives `ackee::Data` for a `#[repr(C)]`, `Copy` struct with named fields: a data component
 /// stored in the engine's columns (ABI 1.52). Every field is reflected; `#[property(...)]` on a
 /// field gives it a behaviour property's options.
 #[proc_macro_derive(Data, attributes(property))]
@@ -49,7 +47,7 @@ pub fn derive_data(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derives [`Resource`] for a `#[repr(C)]`, `Copy` struct with named fields: a module resource
+/// Derives `ackee::Resource` for a `#[repr(C)]`, `Copy` struct with named fields: a module resource
 /// (ABI 1.52). `#[resource(replicated)]` sends its whole value to clients.
 #[proc_macro_derive(Resource, attributes(property, resource))]
 pub fn derive_resource(input: TokenStream) -> TokenStream {
@@ -71,6 +69,8 @@ pub fn system(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Makes a `#[repr(i32)]` enum of unit variants usable as a property, array element,
+/// function parameter or result.
 #[proc_macro_derive(Enum)]
 pub fn derive_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

@@ -48,7 +48,9 @@ fn a_data_layout_changes_under_a_running_game() {
     for _ in 0..10 {
         sim.step().unwrap();
     }
-    let agents: Vec<Entity> = (0..50).map(|i| support::named(sim.world(), &format!("Agent{i}"))).collect();
+    let agents: Vec<Entity> = (0..50)
+        .map(|i| support::named(sim.world(), &format!("Agent{i}")))
+        .collect();
     let hp = |sim: &ackee_engine::Simulation, e: Entity| match sim
         .world()
         .resource::<ScriptHost>()
@@ -59,20 +61,39 @@ fn a_data_layout_changes_under_a_running_game() {
         other => panic!("{other:?}"),
     };
     let before: Vec<f32> = agents.iter().map(|&e| hp(&sim, e)).collect();
-    let x_before = sim.world().get::<Transform>(agents[0]).unwrap().translation.x;
+    let x_before = sim
+        .world()
+        .get::<Transform>(agents[0])
+        .unwrap()
+        .translation
+        .x;
 
     std::fs::copy(variant("b"), &module).unwrap();
     let report = sim
         .world_mut()
         .resource_scope::<ScriptHost, _>(|world, host| {
-            let id = host.modules().find(|(_, m)| m.name == "data_rust").unwrap().0;
+            let id = host
+                .modules()
+                .find(|(_, m)| m.name == "data_rust")
+                .unwrap()
+                .0;
             host.reload_module(world, id)
         })
         .unwrap();
-    assert_eq!(report.data_migrated, 100, "Health's and Spawner's values moved; Velocity's layout did not change");
-    assert!(report.fields_added.contains(&"data_rust.Health.armour".to_owned()), "{report:?}");
+    assert_eq!(
+        report.data_migrated, 100,
+        "Health's and Spawner's values moved; Velocity's layout did not change"
+    );
     assert!(
-        report.fields_added.contains(&"data_rust.Spawner.remaining".to_owned()),
+        report
+            .fields_added
+            .contains(&"data_rust.Health.armour".to_owned()),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .fields_added
+            .contains(&"data_rust.Spawner.remaining".to_owned()),
         "a retyped field takes its default and is reported: {report:?}"
     );
 
@@ -93,10 +114,21 @@ fn a_data_layout_changes_under_a_running_game() {
     for _ in 0..10 {
         sim.step().unwrap();
     }
-    let x_after = sim.world().get::<Transform>(agents[0]).unwrap().translation.x;
-    assert!(x_after > x_before, "the reloaded `integrate` still moves the agents: {x_before} -> {x_after}");
+    let x_after = sim
+        .world()
+        .get::<Transform>(agents[0])
+        .unwrap()
+        .translation
+        .x;
+    assert!(
+        x_after > x_before,
+        "the reloaded `integrate` still moves the agents: {x_before} -> {x_after}"
+    );
     assert!(hp(&sim, agents[10]) < before[10], "and `decay` still runs");
     let text = sim.describe_schedule();
-    assert!(!text.contains("data_rust.expire"), "the removed system left the schedule");
+    assert!(
+        !text.contains("data_rust.expire"),
+        "the removed system left the schedule"
+    );
     assert!(text.contains("data_rust.decay"));
 }

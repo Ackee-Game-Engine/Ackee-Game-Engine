@@ -28,6 +28,7 @@ starter_assets/fps.level.ron 38 172b95668c03c150
 starter_assets/survival.level.ron 51 d3d4d09e38cc21a2
 starter_assets/third_person.level.ron 45 6bb7f2e7c7c94d69
 starter_assets/top_down.level.ron 26 b26755b48ffe499f
+swarm_assets/level.ron 8 a35eb1e52e99c95f
 terrain_assets/buggy.ron 10 0c179f8bb20ce07b
 terrain_assets/far_field.ron 6356 8c3248aa9c40844f
 terrain_assets/level.ron 120 e7ce0098a2ac873c

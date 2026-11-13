@@ -312,6 +312,8 @@ using ackee::Commands;
 using ackee::fixed_update;
 using ackee::GlobalTransformData;
 using ackee::main_thread;
+using ackee::Marked;
+using ackee::Mut;
 using ackee::parallel_system;
 using ackee::ParentData;
 using ackee::post_update;

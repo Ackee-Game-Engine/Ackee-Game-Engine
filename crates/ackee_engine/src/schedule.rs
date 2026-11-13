@@ -701,7 +701,11 @@ impl Schedule {
                 let mut after = system.after.clone();
                 let mut place = None;
                 if system.before.is_empty() && system.after.is_empty() {
-                    for label in system.default_after.iter().filter(|l| own_labels.contains(l)) {
+                    for label in system
+                        .default_after
+                        .iter()
+                        .filter(|l| own_labels.contains(l))
+                    {
                         after.push(label.clone());
                         if place.is_none()
                             && let Some(at) = stage_systems

@@ -101,8 +101,9 @@ impl ModuleCommands {
                     let ptr = std::ptr::NonNull::new(value.value.as_ptr().cast_mut())
                         .expect("a value's buffer is never null");
                     // SAFETY: as for a spawn.
-                    if let Err(error) =
-                        unsafe { world.insert_by_ids(entity, &[(value.component, ptr)]) }
+                    let inserted =
+                        unsafe { world.insert_by_ids(entity, &[(value.component, ptr)]) };
+                    if let Err(error) = inserted
                         && world.is_alive(entity)
                     {
                         ackee_core::log::warn!(target: "script", %error, "a queued insert was refused");

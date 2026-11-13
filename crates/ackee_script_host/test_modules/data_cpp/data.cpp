@@ -31,11 +31,17 @@ struct Lifetime {
 };
 ACKEE_DATA(Lifetime, seconds);
 
+struct Charge {
+    float level = 0.0f;
+};
+ACKEE_DATA(Charge, level);
+
 struct Tally {
     std::uint32_t changed = 0;
     std::uint32_t spawned = 0;
+    std::uint32_t capped = 0;
 };
-ACKEE_RESOURCE(Tally, changed, spawned);
+ACKEE_RESOURCE(Tally, changed, spawned, capped);
 
 void integrate(ackee::SystemCtx& ctx, ackee::Query<ackee::Write<ackee::TransformData>, ackee::Read<Velocity>> movers) {
     const float dt = ctx.delta_seconds();
@@ -97,6 +103,26 @@ void census(ackee::SystemCtx& ctx, ackee::Query<ackee::Entity, ackee::Read<Targe
     }
 }
 ACKEE_SYSTEM(census, ackee::post_update, ackee::main_thread);
+
+// Caps every charge at 1, writing only the ones above it: a `Marked` term stamps a row changed
+// only when it is written through.
+void cap(ackee::Query<ackee::Marked<Charge>> charges) {
+    for (auto [charge] : charges) {
+        if (charge->level > 1.0f) {
+            charge.write().level = 1.0f;
+        }
+    }
+}
+ACKEE_SYSTEM(cap, ackee::update);
+
+void capped(ackee::ResMut<Tally> tally, ackee::Query<ackee::Entity, ackee::Changed<Charge>> changed) {
+    std::uint32_t n = 0;
+    for ([[maybe_unused]] auto [entity] : changed) {
+        ++n;
+    }
+    tally->capped += n;
+}
+ACKEE_SYSTEM(capped, ackee::update, ackee::after("cap"));
 
 /// A behaviour reaching data by type, as `data_rust`'s `Medic` does.
 class Medic : public ackee::Component {

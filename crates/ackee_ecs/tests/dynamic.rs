@@ -292,10 +292,8 @@ fn a_relayout_keeps_every_entity_and_every_tick() {
     // SAFETY: a `[f32; 3]` now.
     let e = unsafe { world.spawn_by_ids(&[(id, NonNull::from(&value).cast())]) }.unwrap();
     // SAFETY: as above.
-    assert_eq!(
-        unsafe { world.get_by_id(e, id).unwrap().cast::<[f32; 3]>().read() },
-        value
-    );
+    let read = unsafe { world.get_by_id(e, id).unwrap().cast::<[f32; 3]>().read() };
+    assert_eq!(read, value);
 }
 
 #[test]
@@ -385,10 +383,8 @@ fn dynamic_resources_are_keyed_by_id_and_kept_across_replacement() {
             .as_ptr() += 1
     };
     // SAFETY: as above.
-    assert_eq!(
-        unsafe { world.dynamic_resource(id).unwrap().cast::<u64>().read() },
-        42
-    );
+    let read = unsafe { world.dynamic_resource(id).unwrap().cast::<u64>().read() };
+    assert_eq!(read, 42);
 
     // Replacing keeps the id; a different layout is refused.
     let value = 7u64;
@@ -400,12 +396,10 @@ fn dynamic_resources_are_keyed_by_id_and_kept_across_replacement() {
     assert_eq!(again, id);
     let small = 1u8;
     // SAFETY: a u8, refused.
-    assert!(
-        unsafe {
-            world.insert_dynamic_resource("game.Score", Layout::new::<u8>(), &raw const small, None)
-        }
-        .is_err()
-    );
+    let refused = unsafe {
+        world.insert_dynamic_resource("game.Score", Layout::new::<u8>(), &raw const small, None)
+    };
+    assert!(refused.is_err());
 
     // A re-layout widens it.
     let mut migrate = |old: *const u8, new: *mut u8| {
@@ -419,16 +413,14 @@ fn dynamic_resources_are_keyed_by_id_and_kept_across_replacement() {
     unsafe { world.relayout_dynamic_resource(id, Layout::new::<[u64; 2]>(), None, &mut migrate) }
         .unwrap();
     // SAFETY: now a `[u64; 2]`.
-    assert_eq!(
-        unsafe {
-            world
-                .dynamic_resource(id)
-                .unwrap()
-                .cast::<[u64; 2]>()
-                .read()
-        },
-        [7, 99]
-    );
+    let read = unsafe {
+        world
+            .dynamic_resource(id)
+            .unwrap()
+            .cast::<[u64; 2]>()
+            .read()
+    };
+    assert_eq!(read, [7, 99]);
 
     assert!(world.remove_dynamic_resource(id));
     assert!(world.dynamic_resource(id).is_none());

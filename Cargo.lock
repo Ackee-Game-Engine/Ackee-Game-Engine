@@ -5400,6 +5400,10 @@ name = "probe_abi_1_50"
 version = "0.1.0"
 
 [[package]]
+name = "probe_abi_1_51"
+version = "0.1.0"
+
+[[package]]
 name = "probe_rust"
 version = "0.1.0"
 dependencies = [

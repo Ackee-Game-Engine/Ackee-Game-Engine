@@ -110,8 +110,12 @@ pub(crate) fn expand_resource(input: &DeriveInput) -> syn::Result<TokenStream2> 
 /// One parameter of a system function, by what it asks for.
 enum Param {
     Ctx,
-    Query { data: Type, filter: Option<Type> },
-    Res(Type, bool),
+    /// Boxed: a parsed type is large, and the other variants are small.
+    Query {
+        data: Box<Type>,
+        filter: Option<Box<Type>>,
+    },
+    Res(Box<Type>, bool),
     Commands,
 }
 
@@ -150,12 +154,12 @@ fn classify(ty: &Type) -> syn::Result<Param> {
     match segment.ident.to_string().as_str() {
         "Query" => match args.as_slice() {
             [data] => Ok(Param::Query {
-                data: data.clone(),
+                data: Box::new(data.clone()),
                 filter: None,
             }),
             [data, filter] => Ok(Param::Query {
-                data: data.clone(),
-                filter: Some(filter.clone()),
+                data: Box::new(data.clone()),
+                filter: Some(Box::new(filter.clone())),
             }),
             _ => Err(syn::Error::new_spanned(
                 ty,
@@ -163,7 +167,10 @@ fn classify(ty: &Type) -> syn::Result<Param> {
             )),
         },
         "Res" | "ResMut" => match args.as_slice() {
-            [resource] => Ok(Param::Res(resource.clone(), segment.ident == "ResMut")),
+            [resource] => Ok(Param::Res(
+                Box::new(resource.clone()),
+                segment.ident == "ResMut",
+            )),
             _ => Err(syn::Error::new_spanned(
                 ty,
                 "a resource is `Res<R>` or `ResMut<R>`",
@@ -343,6 +350,8 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
 
     let mut decl = Vec::new();
     let mut args = Vec::new();
+    // Evaluated at once, so a forbidden term fails the build even if nothing runs the system.
+    let mut checks = Vec::new();
     let mut query_index = 0u32;
     let mut resource_index = 0u32;
     let mut commands = false;
@@ -350,8 +359,14 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
         match param {
             Param::Ctx => args.push(quote!(ctx)),
             Param::Query { data, filter } => {
-                let filter = filter.clone().unwrap_or_else(|| syn::parse_quote!(()));
+                let filter: Type = filter
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| syn::parse_quote!(()));
                 decl.push(quote!(.query::<#data, #filter>()));
+                checks.push(quote!(
+                    const _: () = <#data as ::ackee::QueryData>::CHECK;
+                ));
                 args.push(quote!(::ackee::Query::<#data, #filter>::new(ctx, #query_index)));
                 query_index += 1;
             }
@@ -384,6 +399,8 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
     Ok(quote! {
         #item
 
+        #(#checks)*
+
         /// The declaration of the system of the same name, for `ackee::module!`'s `systems:`.
         #[allow(non_camel_case_types)]
         #[doc(hidden)]
@@ -395,11 +412,14 @@ pub(crate) fn expand_system(attr: TokenStream2, item: ItemFn) -> syn::Result<Tok
             unsafe extern "C" fn #run(
                 raw: *const ::ackee::ffi::AckeeSystemContext,
             ) -> ::ackee::ffi::AckeeStatus {
-                ::ackee::__private::run_system(raw, #label, |ctx: &::ackee::SystemCtx| {
-                    #[allow(unused_variables)]
-                    let ctx = ctx;
-                    #name(#(#args),*);
-                })
+                // SAFETY: the engine calls `run` with the context of this call.
+                unsafe {
+                    ::ackee::__private::run_system(raw, #label, |ctx: &::ackee::SystemCtx| {
+                        #[allow(unused_variables)]
+                        let ctx = ctx;
+                        #name(#(#args),*);
+                    })
+                }
             }
         }
 

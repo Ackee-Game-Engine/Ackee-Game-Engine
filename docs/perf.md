@@ -415,6 +415,90 @@ Both numbers are honest and both are small next to a frame. It is on by default 
 case it costs is the cheap one — a scene whose islands are all tiny is a scene whose physics
 was never the problem — and the case it helps is the one that hurts.
 
+## Data and systems against behaviours (Phase 26)
+
+`crates/ackee_engine/examples/swarm_bench.rs` loads the `swarm` sample's Rust module and runs
+the same flocking twice over 50,000 agents, through the engine's `Schedule` with no window and
+no GPU:
+
+- **As data and systems:** `Transform` and `Boid` on each agent, moved by the module's `bin`
+  (sums the swarm into a 32 × 32 grid, serial), `steer` (parallel) and `fly` (parallel)
+  systems.
+- **As behaviours:** a `BoidBehaviour` on each agent, plus one `Flockmaster` that builds the
+  same grid through the engine API (`entities_with`, `transform_of` and `field` per agent).
+
+Both run the same `steer_one` function, so the difference is how gameplay reaches its data.
+
+```text
+cargo build --release -p swarm_rust
+cargo run --release -p ackee_engine --example swarm_bench
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example swarm_bench
+```
+
+Measured 2026-11-13 on the reference machine (Windows 11, Ryzen 5 7600, 6 cores and 12
+threads), release builds, on `phase-26-data-and-systems`. Each figure is the median of 120
+frames after 10 warm-up frames, at a fixed 1/60 s step. The "flocking step" is the three
+systems' own times added up, or the behaviours' whole update.
+
+| Threads | Systems: flocking step | Behaviours: flocking step | Behaviours ÷ systems |
+|---|---|---|---|
+| 1 | 2.08 ms (482 fps) | 63.17 ms (15.8 fps) | 30.4× |
+| 2 | 1.34 ms (747 fps) | 62.81 ms (15.9 fps) | 46.9× |
+| 4 | 0.82 ms (1,212 fps) | 62.49 ms (16.0 fps) | 75.8× |
+| 8 | 0.66 ms (1,504 fps) | 64.23 ms (15.6 fps) | 96.6× |
+| 11 (default) | 0.66 ms (1,514 fps) | 62.01 ms (16.1 fps) | 93.9× |
+
+The phase asked that the systems version take at most a fifth of the behaviours' time. It takes
+**a thirtieth on one thread and under a ninetieth on the default pool**. Each system's share:
+
+| Threads | `bin` (serial) | `steer` (parallel) | `fly` (parallel) | Whole Update stage |
+|---|---|---|---|---|
+| 1 | 0.31 ms (3,246 fps) | 1.58 ms (632 fps) | 0.18 ms (5,543 fps) | 2.20 ms (455 fps) |
+| 4 | 0.32 ms (3,163 fps) | 0.45 ms (2,235 fps) | 0.06 ms (17,361 fps) | 1.00 ms (1,000 fps) |
+| 8 | 0.32 ms (3,131 fps) | 0.29 ms (3,406 fps) | 0.05 ms (20,964 fps) | 0.85 ms (1,183 fps) |
+
+**It scales with threads.** `steer` is 5.4× faster on 8 threads than on 1, and `fly` is 3.6×
+faster. Each walks 49 pieces of 1,024 rows. Above 8 threads there is nothing left to gain: the
+machine has six cores, and `bin`, a serial sum over every agent, is half of what remains.
+
+**The behaviours do not scale at all.** A behaviour that reads a resource ticks on the main
+thread, because a parallel tick may not reach one. Each tick also costs a few calls through the
+API per agent, where a system walks a column. The 63 ms is about 1.25 µs an agent: what
+the old way charged for "touch every agent once a frame".
+
+The thread count changes nothing about the outcome: `swarm`'s parity row runs at
+`ACKEE_THREADS=1` and at the default and compares byte for byte, in Rust and C++, dynamic and
+packaged (3,600 hatched, 38 caught, 3,562 alive after 600 frames of `replays/flight.ron`).
+
+### The dynamic query's own cost
+
+`crates/ackee_ecs/benches/iteration.rs` (`cargo bench -p ackee_ecs --bench iteration`) is the
+baseline the query path was changed against: dense, fragmented and wide iteration, a `Changed`
+scan, spawn, insert and despawn, and command apply, each typed and dynamic. The dynamic walk a
+module system uses runs at the typed query's speed: 0.28 ms against 0.30 ms per 100,000
+entities (3,571 and 3,333 walks a second).
+
+`crates/ackee_engine/examples/archetype_report.rs` shows how a real scene lays out, which is
+what a query's cost depends on:
+
+```text
+cargo run --release -p ackee_engine --example archetype_report -- \
+    --assets samples/lights_assets --module target/release/lights_rust.dll
+```
+
+| Scene | Entities | Archetypes | Empty | One row | 2–15 rows | 16 or more |
+|---|---|---|---|---|---|---|
+| `swarm` after 600 frames | 3,608 | 16 | 10 | 4 | 1 | 1 (3,600 agents: `Boid`, `Transform`) |
+| Night market after 120 frames | 687 | 37 | 26 | 5 | 0 | 6 (the largest: 480 flickering point lights) |
+
+Most archetypes are **empty**. They are the steps a scene spawn passes through as it adds an
+entity's components one at a time (`Transform`, then `SceneEntity`, then `SceneId`, …), and they
+stay because archetypes are never removed. They cost a query nothing beyond the check: the
+query caches its matched archetypes and skips empty ones. Spawning a scene entity with all its
+components in one move (`spawn_by_ids`) would stop making them; it is not done, because nothing
+measured here shows they cost a frame. The rows themselves sit in a handful of full
+archetypes, so a query walks long runs, which is the case the dynamic walk is fast in.
+
 ## Ray-traced reflections at 1080p (Phase 16)
 
 Target: reflections at half resolution cost at most 2.5 ms a frame at 1920×1080 on the reference

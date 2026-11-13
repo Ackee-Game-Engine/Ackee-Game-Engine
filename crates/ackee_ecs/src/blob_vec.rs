@@ -55,6 +55,51 @@ impl BlobVec {
         self.len
     }
 
+    /// The size of one value in bytes.
+    pub(crate) fn item_size(&self) -> usize {
+        self.item_layout.size()
+    }
+
+    /// Moves every value into a new vec of `layout` through `migrate`, keeping each row's ticks,
+    /// and returns it. This vec is left empty and its values are **not** dropped: `migrate`
+    /// takes each one over (Phase 26's re-layout).
+    ///
+    /// # Safety
+    /// For each row, `migrate(old, new)` must leave a valid value of the new type at `new`
+    /// (`layout.size()` bytes, aligned to `layout.align()`), and take ownership of the old value
+    /// at `old`; `drop` must destroy one value of the new type.
+    pub(crate) unsafe fn relayout(
+        &mut self,
+        layout: Layout,
+        drop: Option<DropFn>,
+        migrate: &mut dyn FnMut(*const u8, *mut u8),
+    ) -> BlobVec {
+        let mut out = BlobVec::new(layout, drop);
+        // One aligned scratch value to migrate into before moving it into the column.
+        let scratch_layout = Layout::from_size_align(layout.size().max(1), layout.align())
+            .expect("a component layout is valid");
+        // SAFETY: the scratch layout has a non-zero size.
+        let scratch = unsafe { alloc::alloc_zeroed(scratch_layout) };
+        if scratch.is_null() {
+            alloc::handle_alloc_error(scratch_layout);
+        }
+        for row in 0..self.len {
+            // SAFETY: row < len; the scratch value is valid for writes of the new layout, and
+            // `push` takes the migrated value over (caller contract).
+            unsafe {
+                migrate(self.ptr_at(row), scratch);
+                out.push(scratch, 0);
+            }
+            out.ticks[row] = UnsafeCell::new(self.ticks(row));
+        }
+        // SAFETY: allocated just above with this layout.
+        unsafe { alloc::dealloc(scratch, scratch_layout) };
+        // The old values were moved out by `migrate`; forget them.
+        self.len = 0;
+        self.ticks.clear();
+        out
+    }
+
     /// Pointer to the first element; valid for `len` elements.
     pub(crate) fn data_ptr(&self) -> NonNull<u8> {
         self.data

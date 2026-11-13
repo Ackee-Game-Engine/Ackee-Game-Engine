@@ -686,7 +686,7 @@ impl Schedule {
                     } else {
                         let mut names = entry.declared.names();
                         if entry.access.uses_commands() {
-                            names.push("commands");
+                            names.push("commands".to_owned());
                         }
                         names.join(", ")
                     };

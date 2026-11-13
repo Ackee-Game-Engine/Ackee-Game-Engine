@@ -232,6 +232,8 @@ pub(crate) struct SystemRun<'w> {
     pub(crate) commands: bool,
     columns: Vec<*mut u8>,
     rows: u64,
+    /// A client's re-simulation: only these entities' rows are handed out (one at a time).
+    only: Option<*const std::collections::HashSet<ackee_ecs::Entity>>,
 }
 
 enum Walk<'w> {
@@ -310,15 +312,25 @@ impl<'w> SystemRun<'w> {
                 let query = unsafe { &mut **query };
                 query.refresh_for(world);
                 let query: &DynamicQuery = query;
-                // SAFETY: a main-thread system runs alone; the cursor looks the world up afresh.
-                let run = unsafe {
-                    world.query_dynamic_next_run(
-                        query,
-                        ticks,
-                        cursor,
-                        usize::MAX,
-                        &mut self.columns,
-                    )
+                // SAFETY: the set outlives the run (the caller's).
+                let only = self.only.map(|only| unsafe { &*only });
+                let run = loop {
+                    // SAFETY: a main-thread system runs alone; the cursor looks the world up
+                    // afresh. A re-simulation takes one row at a time and skips the rows of
+                    // entities it does not predict.
+                    let run = unsafe {
+                        world.query_dynamic_next_run(
+                            query,
+                            ticks,
+                            cursor,
+                            if only.is_some() { 1 } else { usize::MAX },
+                            &mut self.columns,
+                        )
+                    };
+                    match (run, only) {
+                        (Some(run), Some(only)) if !only.contains(&run.entities[0]) => continue,
+                        (run, _) => break run,
+                    }
                 };
                 if run.is_none() {
                     *cursor = DynamicCursor::new();
@@ -537,6 +549,7 @@ impl SystemRuntime {
                 commands: self.flags & ACKEE_SYSTEM_COMMANDS != 0,
                 columns: Vec::new(),
                 rows: 0,
+                only: None,
             };
             self.call(
                 &mut state,
@@ -575,6 +588,17 @@ impl SystemRuntime {
 
     /// Runs a main-thread system: alone, with the whole world and the whole API.
     pub(crate) fn run_exclusive(&self, host: &mut ScriptHost, world: &mut World) {
+        self.run_exclusive_over(host, world, None);
+    }
+
+    /// [`SystemRuntime::run_exclusive`], over the rows of `only`'s entities when given: a
+    /// client's re-simulation of the entities it predicts.
+    pub(crate) fn run_exclusive_over(
+        &self,
+        host: &mut ScriptHost,
+        world: &mut World,
+        only: Option<&std::collections::HashSet<ackee_ecs::Entity>>,
+    ) {
         if !self.alive.load(Ordering::Acquire) {
             return;
         }
@@ -614,6 +638,7 @@ impl SystemRuntime {
             commands: self.flags & ACKEE_SYSTEM_COMMANDS != 0,
             columns: Vec::new(),
             rows: 0,
+            only: only.map(std::ptr::from_ref),
         };
         self.call(&mut state, &mut run, 0, 1, delta);
         let rows = run.rows;

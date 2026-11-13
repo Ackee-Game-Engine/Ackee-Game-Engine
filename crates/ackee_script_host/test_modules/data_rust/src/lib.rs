@@ -73,8 +73,9 @@ pub struct Tally {
     pub reloaded: u32,
 }
 
-/// Moves every entity with a velocity, on the fixed step.
-#[system(stage = fixed_update)]
+/// Moves every entity with a velocity, on the fixed step; a client re-simulates it for the
+/// entities it predicts.
+#[system(stage = fixed_update, predicted)]
 fn integrate(ctx: &SystemCtx, mut movers: Query<(&mut Transform, &Velocity)>) {
     let dt = ctx.delta_seconds();
     for (transform, velocity) in movers.iter() {

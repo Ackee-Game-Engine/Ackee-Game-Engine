@@ -43,7 +43,7 @@ void integrate(ackee::SystemCtx& ctx, ackee::Query<ackee::Write<ackee::Transform
         transform.translation += velocity.value * dt;
     }
 }
-ACKEE_SYSTEM(integrate, ackee::fixed_update);
+ACKEE_SYSTEM(integrate, ackee::fixed_update, ackee::predicted);
 
 void decay(ackee::SystemCtx& ctx, ackee::Query<ackee::Write<Health>> healths) {
     const float dt = ctx.delta_seconds();

@@ -733,6 +733,53 @@ impl ScriptHost {
         }
     }
 
+    /// Runs the fixed-update systems flagged `predicted`, in their order, over `entities` only:
+    /// a networked client re-simulating the entities it predicts, after their behaviours'
+    /// `on_fixed_tick` ([`ScriptHost::fixed_update_entities`]). Systems not flagged do not
+    /// re-run. Each one's commands are applied before the next runs.
+    pub fn fixed_update_systems_entities(
+        &mut self,
+        world: &mut World,
+        entities: &std::collections::HashSet<Entity>,
+    ) {
+        let predicted: Vec<(String, Vec<String>, Vec<String>, Arc<SystemRuntime>)> = self
+            .systems
+            .iter()
+            .filter(|s| s.stage == 1 && s.flags & ACKEE_SYSTEM_PREDICTED != 0)
+            .map(|s| (s.label.clone(), s.before.clone(), s.after.clone(), s.runtime.clone()))
+            .collect();
+        // Their order among themselves, as the schedule would put them.
+        let mut order: Vec<usize> = Vec::new();
+        let mut placed = vec![false; predicted.len()];
+        while order.len() < predicted.len() {
+            let before = order.len();
+            for i in 0..predicted.len() {
+                if placed[i] {
+                    continue;
+                }
+                let blocked = (0..predicted.len()).any(|j| {
+                    !placed[j]
+                        && j != i
+                        && (predicted[i].2.contains(&predicted[j].0)
+                            || predicted[j].1.contains(&predicted[i].0))
+                });
+                if !blocked {
+                    placed[i] = true;
+                    order.push(i);
+                }
+            }
+            if order.len() == before {
+                // A cycle the schedule would have refused: keep the rest in name order.
+                order.extend((0..predicted.len()).filter(|&i| !placed[i]));
+                break;
+            }
+        }
+        for i in order {
+            predicted[i].3.run_exclusive_over(self, world, Some(entities));
+            world.apply_commands();
+        }
+    }
+
     /// Ends a module's systems: their bodies stop calling into it before its code goes.
     pub(crate) fn end_systems(&mut self, world: &mut World, module_index: usize) {
         for system in &self.systems {

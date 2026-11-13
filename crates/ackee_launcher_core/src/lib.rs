@@ -33,7 +33,7 @@
 //! what it did not understand and writes it back.
 //!
 //! This crate has no UI and links no engine crate beyond `ackee_project`. What a project *is*
-//! is read by [`inspect`], which needs only the `[project]` section of `ackee.toml`, so a
+//! is read by [`mod@inspect`], which needs only the `[project]` section of `ackee.toml`, so a
 //! project saved by a newer engine still lists.
 
 pub mod actions;

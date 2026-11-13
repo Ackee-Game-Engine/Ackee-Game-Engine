@@ -115,7 +115,8 @@ impl Job {
         self.state() == JobState::Running
     }
 
-    /// How many lines it has printed so far (fewer than it printed, past [`MAX_LINES`]).
+    /// How many lines it has printed so far (fewer than it printed, once that passes 20,000:
+    /// the oldest are dropped).
     pub fn line_count(&self) -> usize {
         self.shared.lock().expect("the job's lock").lines.len()
     }

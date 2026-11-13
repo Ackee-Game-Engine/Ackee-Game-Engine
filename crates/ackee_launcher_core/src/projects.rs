@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::same_path;
 
 /// The list of known projects. It says where each one is and nothing about what is in it;
-/// [`crate::inspect`] reads that from the project itself, so the list cannot go stale.
+/// [`mod@crate::inspect`] reads that from the project itself, so the list cannot go stale.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectList {
     #[serde(default = "crate::file_version")]

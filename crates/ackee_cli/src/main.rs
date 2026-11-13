@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! ackee new <name> [--lang cpp|rust|graph] [--template <name>] [--dir <parent>]
+//!           [--graphics <preset | name=value,...>]
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--simulate]
 //!           [--screenshot out.png [--headless-size WxH]
@@ -74,9 +75,12 @@ ackee — Ackee Engine command-line tool
 USAGE:
     ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
               [--template fps|third_person|top_down|survival]
+              [--graphics performance|balanced|high | name=value,...]
         Create a gameplay module project (default language: cpp). --template starts from
         one of the starter games, with the starter pack in its assets; `ackee new
-        --templates` lists them.
+        --templates` lists them. --graphics writes the project's [graphics] switches, laid
+        over every scene: a preset, pairs such as anti_aliasing=taa,reflections=off, or a
+        preset and then pairs over it. Without it each scene draws as the template set it up.
     ackee build [project-dir]
         Build the project's module. Rust projects must use edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate]
@@ -478,8 +482,14 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     let parsed = parse(
         args,
         &["--templates", "--json"],
-        &["--lang", "--dir", "--template"],
+        &["--lang", "--dir", "--template", "--graphics"],
     )?;
+    // Read before anything is made, so a switch that is not one makes no project.
+    let graphics = parsed
+        .value("--graphics")
+        .map(ackee_project::graphics::GraphicsSection::parse_arg)
+        .transpose()?
+        .unwrap_or_default();
     if parsed.has("--templates") {
         if parsed.has("--json") {
             about::print_templates_json();
@@ -520,6 +530,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             &paths::engine_root()?,
         )?;
         let dir = created.dir;
+        write_graphics(&dir, &graphics)?;
         println!(
             "created {} {} project `{name}` in {} ({} files)",
             template.title().to_lowercase(),
@@ -537,6 +548,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let dir = templates::create(&parent, name, language, &paths::engine_root()?)?;
+    write_graphics(&dir, &graphics)?;
     println!(
         "created {} project `{name}` in {}",
         language.display_name(),
@@ -546,6 +558,22 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     registry::record(&dir);
     println!("next:  ackee run {}", dir.display());
     Ok(())
+}
+
+/// Writes a new project's `[graphics]` (`ackee new --graphics`) into its `ackee.toml`. A
+/// project asked for none is left exactly as its template made it.
+fn write_graphics(
+    dir: &Path,
+    graphics: &ackee_project::graphics::GraphicsSection,
+) -> Result<(), String> {
+    if graphics.is_empty() {
+        return Ok(());
+    }
+    let path = dir.join(ackee_project::MANIFEST_FILE);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    std::fs::write(&path, graphics.write_into(&text)?)
+        .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
 }
 
 /// `ackee new --templates`: the starter templates, each with what it is.

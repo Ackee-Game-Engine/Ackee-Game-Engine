@@ -244,6 +244,17 @@ fn show_row(
         } else if ui.rect_contains_pointer(band) {
             ui.painter().rect_filled(band, theme::RADIUS, theme::HOVER);
         }
+        // A rule down from each ancestor's arrow, so a deep tree shows whose child a row is
+        // without counting spaces. It runs through the gap between rows to meet the next.
+        let gap = ui.spacing().item_spacing.y * 0.5;
+        for level in 0..depth {
+            let x = band.left() + 4.0 + level as f32 * INDENT + INDENT * 0.5;
+            ui.painter().vline(
+                x,
+                (band.top() - gap)..=(band.bottom() + gap),
+                egui::Stroke::new(1.0, theme::LINE_SOFT),
+            );
+        }
         ui.add_space(4.0 + depth as f32 * INDENT);
         if row.has_children {
             let collapsed = state.collapsed.contains(&row.entity);

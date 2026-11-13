@@ -78,6 +78,17 @@ pub const AXIS_Z: Color32 = Color32::from_rgb(0x5A, 0xA2, 0xE6);
 
 // ----- Sizes ----------------------------------------------------------------------------------
 
+/// The colour a vector's component is tagged with, by its letter: X, Y and Z as the gizmo
+/// draws those axes, and anything else (W, the ends of a range) quiet.
+pub fn axis_color(axis: &str) -> Color32 {
+    match axis {
+        "X" => AXIS_X,
+        "Y" => AXIS_Y,
+        "Z" => AXIS_Z,
+        _ => TEXT_TERTIARY,
+    }
+}
+
 /// A row in a list or a tree.
 pub const ROW: f32 = 23.0;
 /// A control: button, field, combo box.
@@ -189,9 +200,19 @@ pub mod gizmo {
 }
 
 /// Applies the Workbench look to `context`.
+///
+/// The look is dark whatever the system's theme is. egui keeps a style for a dark theme and
+/// one for a light one, and follows the system between them: a window on a Windows set to
+/// light mode is told so, and switches to the light style. With only the dark one filled
+/// in, every control the kit does not paint itself (text fields, combo boxes, plain
+/// buttons) came out in egui's own light grey and white, and the menu bar's words faded. So
+/// the theme is pinned to dark, and the light style is given the same look as well, for
+/// anything that ever asks for it.
 pub fn apply(context: &egui::Context) {
     context.set_fonts(fonts());
-    context.set_visuals(visuals());
+    context.set_theme(egui::Theme::Dark);
+    context.set_visuals_of(egui::Theme::Dark, visuals());
+    context.set_visuals_of(egui::Theme::Light, visuals());
     context.global_style_mut(|style| {
         let spacing = &mut style.spacing;
         spacing.item_spacing = egui::vec2(6.0, 4.0);
@@ -392,6 +413,34 @@ mod tests {
             "the semibold cut is not wider than the regular"
         );
         assert!(mono > heavier, "the monospaced face is not the widest");
+    }
+
+    /// A window on a system in light mode is told so with every frame's input. The look
+    /// stays dark: text fields, combo boxes and buttons are the theme's, not egui's white.
+    #[test]
+    fn a_system_in_light_mode_keeps_the_dark_look() {
+        let context = egui::Context::default();
+        apply(&context);
+        let input = egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        };
+        let output = context.run_ui(input, |ui| {
+            let visuals = ui.visuals();
+            assert!(visuals.dark_mode, "egui switched to its light style");
+            assert_eq!(visuals.panel_fill, PANEL);
+            assert_eq!(visuals.extreme_bg_color, INSET, "text fields");
+            assert_eq!(
+                visuals.widgets.inactive.bg_fill, RAISED,
+                "buttons and combo boxes"
+            );
+            assert_eq!(
+                visuals.widgets.noninteractive.fg_stroke.color,
+                TEXT_SECONDARY
+            );
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(context.theme(), egui::Theme::Dark);
     }
 
     #[test]

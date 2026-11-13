@@ -107,6 +107,11 @@ pub struct SkyPanel {
     error: Option<String>,
     /// The presets' thumbnails, by name.
     thumbnails: HashMap<String, egui::TextureHandle>,
+    /// The thread making them, while it has any left to send.
+    thumbnail_job:
+        Option<std::sync::mpsc::Receiver<(&'static str, ackee_engine::asset::ImageData)>>,
+    /// Whether that thread was ever started: it is started once.
+    thumbnails_asked: bool,
 }
 
 impl std::fmt::Debug for SkyPanel {
@@ -117,7 +122,72 @@ impl std::fmt::Debug for SkyPanel {
     }
 }
 
+/// A preset thumbnail's size, in points and in pixels.
+const PRESET_THUMBNAIL: (u32, u32) = (96, 54);
+
 impl SkyPanel {
+    /// Takes the preset thumbnails that have been made since the last frame, asking for them
+    /// the first time.
+    ///
+    /// They are made on a thread of their own. Each is a small sky worked out on the CPU, tens
+    /// of milliseconds apiece in a debug build, and a panel that worked them out as it drew
+    /// held the whole editor still while it did -- for minutes, when the model was asked for
+    /// its reference integrals. The strip shows a plain tile until a thumbnail arrives.
+    ///
+    /// `wait` blocks until every thumbnail is in: a picture taken without a window (the
+    /// docs', the tests') has to be the same picture every time.
+    fn take_preset_thumbnails(&mut self, ctx: &egui::Context, wait: bool) {
+        use ackee_engine::scene::sky_presets::{BUILT_IN, built_in};
+        if !self.thumbnails_asked {
+            self.thumbnails_asked = true;
+            let (send, receive) = std::sync::mpsc::channel();
+            let repaint = ctx.clone();
+            let started = std::thread::Builder::new()
+                .name("sky preset thumbnails".into())
+                .spawn(move || {
+                    for name in BUILT_IN {
+                        let Some(preset) = built_in(name) else {
+                            continue;
+                        };
+                        let picture = sky_tools::preset_thumbnail(&preset, PRESET_THUMBNAIL);
+                        if send.send((name, picture)).is_err() {
+                            return;
+                        }
+                        repaint.request_repaint();
+                    }
+                });
+            // No thread to be had: the strip keeps its plain tiles, and still sets a preset.
+            self.thumbnail_job = started.is_ok().then_some(receive);
+        }
+        let Some(job) = &self.thumbnail_job else {
+            return;
+        };
+        loop {
+            let next = match wait {
+                true => job.recv().ok(),
+                false => match job.try_recv() {
+                    Ok(next) => Some(next),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+                },
+            };
+            let Some((name, picture)) = next else {
+                // Every thumbnail has been sent and the thread has ended.
+                self.thumbnail_job = None;
+                return;
+            };
+            let texture = ctx.load_texture(
+                format!("sky preset {name}"),
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [picture.width as usize, picture.height as usize],
+                    &picture.rgba8,
+                ),
+                egui::TextureOptions::LINEAR,
+            );
+            self.thumbnails.insert(name.to_owned(), texture);
+        }
+    }
+
     /// Cooks the draft small again and shows it in the viewport and the card.
     fn refresh(&mut self, editor: &mut Editor) {
         let Some(draft) = &self.draft else {
@@ -388,44 +458,65 @@ fn asset_fields(ui: &mut egui::Ui, asset: &mut ackee_engine::asset::sky::SkyAsse
 /// The computed sky's presets as thumbnails (Phase 50e): a click sets the scene's sky and
 /// clouds to one, one undo step.
 pub fn preset_strip(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
-    use ackee_engine::scene::sky_presets::{BUILT_IN, built_in};
     ui.label(
         RichText::new("Sky presets")
             .size(11.5)
             .color(theme::TEXT_SECONDARY),
     );
+    let wait = state.offscreen;
+    state.sky.take_preset_thumbnails(ui.ctx(), wait);
+    let size = egui::vec2(PRESET_THUMBNAIL.0 as f32, PRESET_THUMBNAIL.1 as f32);
     let mut chosen = None;
-    ui.horizontal_wrapped(|ui| {
+    // Wrapped at the edge that can be seen: a panel that scrolls sideways offers more width
+    // than it shows, and a strip wrapped at that ran off the panel.
+    let seen = crate::inspector::room(ui);
+    ui.allocate_ui(egui::vec2(seen, 0.0), |ui| {
+        ui.set_max_width(seen);
+        strip(ui, state, size, &mut chosen);
+    });
+    if let Some(name) = chosen {
+        state.report(editor.apply_sky_preset(name));
+    }
+}
+
+/// The strip's tiles, wrapping where the width they were given ends.
+fn strip(ui: &mut egui::Ui, state: &UiState, size: egui::Vec2, chosen: &mut Option<&'static str>) {
+    use ackee_engine::scene::sky_presets::BUILT_IN;
+    // From the top of each row: a tile whose name is longer is not set lower for it.
+    let rows = egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true);
+    ui.with_layout(rows, |ui| {
         for name in BUILT_IN {
-            let texture = state
-                .sky
-                .thumbnails
-                .entry(name.to_owned())
-                .or_insert_with(|| {
-                    let preset = built_in(name).expect("a built-in preset");
-                    let picture = sky_tools::preset_thumbnail(&preset, (96, 54));
-                    ui.ctx().load_texture(
-                        format!("sky preset {name}"),
-                        egui::ColorImage::from_rgba_unmultiplied(
-                            [picture.width as usize, picture.height as usize],
-                            &picture.rgba8,
-                        ),
-                        egui::TextureOptions::LINEAR,
-                    )
-                });
-            ui.vertical(|ui| {
-                let response = ui
-                    .add(
-                        egui::Image::new((texture.id(), egui::vec2(96.0, 54.0)))
+            // Asked for at its size, so the row knows when the next one will not fit.
+            let tile = egui::vec2(size.x, size.y + 20.0);
+            ui.allocate_ui_with_layout(tile, egui::Layout::top_down(egui::Align::Min), |ui| {
+                let response = match state.sky.thumbnails.get(name) {
+                    Some(texture) => ui.add(
+                        egui::Image::new((texture.id(), size))
                             .corner_radius(4.0)
                             .sense(Sense::click()),
-                    )
-                    .on_hover_text(format!(
-                        "Set the computed sky to {}",
-                        name.replace('_', " ")
-                    ));
+                    ),
+                    // Not made yet: a plain tile of the same size, which a click sets the
+                    // preset from all the same.
+                    None => {
+                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                        ui.painter().rect_filled(rect, 4.0, theme::INSET);
+                        response
+                    }
+                }
+                .on_hover_text(format!(
+                    "Set the computed sky to {}",
+                    name.replace('_', " ")
+                ));
+                if response.hovered() {
+                    ui.painter().rect_stroke(
+                        response.rect,
+                        4.0,
+                        egui::Stroke::new(1.0, theme::ACCENT),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 if response.clicked() {
-                    chosen = Some(name);
+                    *chosen = Some(name);
                 }
                 ui.label(
                     RichText::new(name.replace('_', " "))
@@ -435,7 +526,4 @@ pub fn preset_strip(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState)
             });
         }
     });
-    if let Some(name) = chosen {
-        state.report(editor.apply_sky_preset(name));
-    }
 }

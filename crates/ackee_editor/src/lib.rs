@@ -25,6 +25,7 @@ mod gameplay;
 mod gpu;
 mod graph;
 mod graph_find;
+mod graphics;
 mod help;
 mod hierarchy;
 mod history;
@@ -132,6 +133,8 @@ pub fn screenshot(
     let mut app = EditorApp::new(editor, log);
     // A picture for the docs shows the editor as it ships, not as its last user left it.
     app.dock = app::default_layout();
+    // And is the same picture every time: nothing in it is still on its way from a thread.
+    app.ui.offscreen = true;
     // And the default preferences, so a project's own don't change the picture.
     app.ui.prefs = prefs::Preferences::default();
     app.apply_preferences();

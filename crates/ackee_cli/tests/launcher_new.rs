@@ -121,6 +121,7 @@ fn a_project_made_from_the_launcher_is_the_one_ackee_new_makes() {
                     title: name.clone(),
                     parent: by_launcher.clone(),
                     open_after: false,
+                    graphics: String::new(),
                 })
                 .unwrap();
             let deadline = Instant::now() + Duration::from_secs(120);
@@ -163,6 +164,37 @@ fn a_project_made_from_the_launcher_is_the_one_ackee_new_makes() {
     }
     assert_eq!(compared, 15, "five templates in three languages");
 
+    // The graphics chosen in the launcher are in the project the engine makes: a preset, and
+    // one switch changed over it.
+    let lit = dir.join("lit");
+    model
+        .create_project(NewProject {
+            engine: engine.clone(),
+            template: String::new(),
+            language: "rust".into(),
+            name: "lit_game".into(),
+            title: "lit_game".into(),
+            parent: lit.clone(),
+            open_after: false,
+            graphics: "balanced,dynamic_gi=on".into(),
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while model.busy() {
+        assert!(Instant::now() < deadline, "`lit_game` was not made in time");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let manifest = std::fs::read_to_string(lit.join("lit_game/ackee.toml")).unwrap();
+    let graphics = ackee_project::Manifest::parse(&manifest).unwrap().graphics;
+    assert_eq!(graphics.get("anti_aliasing"), Some(2.0), "{manifest}");
+    assert_eq!(graphics.get("ambient_occlusion"), Some(1.0), "{manifest}");
+    assert_eq!(graphics.get("dynamic_gi"), Some(1.0), "{manifest}");
+    assert_eq!(
+        graphics.get("ray_traced_reflections"),
+        Some(0.0),
+        "{manifest}"
+    );
+
     // 93e's other two tests, against the real engine: a bad name is refused with the CLI's own
     // message, and an existing folder is never written over.
     let bad = NewProject {
@@ -173,6 +205,7 @@ fn a_project_made_from_the_launcher_is_the_one_ackee_new_makes() {
         title: String::new(),
         parent: dir.join("by_launcher"),
         open_after: false,
+        graphics: String::new(),
     };
     let launcher_says = bad.problem().unwrap();
     let cli = Command::new(ackee)

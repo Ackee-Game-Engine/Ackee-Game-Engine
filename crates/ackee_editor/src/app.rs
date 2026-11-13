@@ -544,6 +544,17 @@ pub struct UiState {
     pub recent_projects: Option<(Instant, Vec<crate::launcher::RecentProject>)>,
     /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
     pub sky: crate::sky::SkyPanel,
+    /// The editor is being drawn into a picture, without a window ([`crate::screenshot`]).
+    /// What a panel hands to a thread and shows when it arrives is waited for instead, so
+    /// the picture is the same picture every time it is taken.
+    pub offscreen: bool,
+    /// Open the toolbar's Graphics menu on the next frame (a command, a picture of it).
+    pub open_graphics_menu: bool,
+    /// A tab to scroll into view in its dock's tab bar, once its button has been laid out:
+    /// one just opened lands at the bar's end, which can be past its edge.
+    pub reveal_tab: Option<Tab>,
+    /// How far that tab's bar has to scroll to show it, measured as it was drawn.
+    reveal_scroll: Option<(Tab, f32)>,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -817,6 +828,10 @@ impl EditorApp {
                 project_picture: Default::default(),
                 recent_projects: None,
                 sky: Default::default(),
+                offscreen: false,
+                open_graphics_menu: false,
+                reveal_tab: None,
+                reveal_scroll: None,
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -1047,6 +1062,7 @@ impl EditorApp {
         if let Some(found) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(found);
         }
+        self.ui.reveal_tab = Some(tab);
     }
 
     /// Reopens the graph tabs the user file lists (once, at start), then keeps the list
@@ -1101,6 +1117,7 @@ impl EditorApp {
             let _ = self.dock.set_active_tab(found);
             self.dock.set_focused_node_and_surface(found.node_path());
         }
+        self.ui.reveal_tab = Some(tab);
         Some(id)
     }
 
@@ -1485,6 +1502,14 @@ impl EditorApp {
                     .show_leaf_collapse_buttons(false)
                     .show_inside(ui, &mut viewer);
             });
+        // A tab that was asked to be shown and was drawn past its bar's edge: its bar is
+        // scrolled by what it was short, and on the next frame it is in view.
+        if let Some((tab, delta)) = self.ui.reveal_scroll.take()
+            && let Some(found) = self.dock.find_tab(&tab)
+            && let Ok(leaf) = self.dock.leaf_mut(found.node_path())
+        {
+            leaf.scroll += delta;
+        }
 
         // While the game runs, the window wears the play color along its top edge.
         if !self.editor.is_editing() {
@@ -2746,6 +2771,7 @@ impl EditorApp {
         if let Some(found) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(found);
         }
+        self.ui.reveal_tab = Some(tab);
     }
 
     /// Does what a row of the command palette stands for.
@@ -3250,6 +3276,7 @@ impl EditorApp {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::graphics::menu_button(ui, &mut self.editor, &mut self.ui);
                 let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());
                 if self.editor.project().is_some() {
                     let label = if building { "Building..." } else { "Build" };
@@ -3336,6 +3363,11 @@ impl EditorApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        /// A short rule between two things the bar says.
+        fn status_divider(ui: &mut egui::Ui) {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, theme::LINE);
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.style_mut().override_font_id = Some(egui::FontId::proportional(11.5));
@@ -3351,6 +3383,7 @@ impl EditorApp {
                     ui.label(RichText::new("Paused").color(theme::LIVE));
                 }
             }
+            status_divider(ui);
             let count = self.editor.selected().len();
             let selection = self
                 .editor
@@ -3377,13 +3410,17 @@ impl EditorApp {
                 ui.spacing_mut().item_spacing.x = 12.0;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // A frame's time, and the rate that is the same number the other way up.
                 let ms = self.ui.frame_time.as_secs_f32() * 1000.0;
+                let rate = if ms > 0.0 { 1000.0 / ms } else { 0.0 };
                 ui.label(
-                    RichText::new(format!("{ms:.1} ms"))
+                    RichText::new(format!("{ms:.1} ms · {rate:.0} fps"))
                         .monospace()
                         .size(10.5)
                         .color(theme::TEXT_SECONDARY),
-                );
+                )
+                .on_hover_text("The last frame: its time, and frames a second at that time");
+                status_divider(ui);
                 if let Some(renderer) = self.editor.world().resource::<Renderer>() {
                     let info = renderer.info();
                     // The backend too (Phase 28c), since D3D12 and Vulkan now both run.
@@ -3687,6 +3724,11 @@ impl TabViewer for Panels<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        // A slider's rail is a fixed hundred points unless told otherwise, which with a label
+        // before it and a number after it is wider than a narrow side panel has. In one, the
+        // rail gives way; in a panel with the room it is as long as it always was.
+        let seen = ui.available_width().min(ui.clip_rect().width());
+        ui.spacing_mut().slider_width = (seen - 190.0).clamp(40.0, 100.0);
         match tab {
             Tab::Viewport => crate::viewport::show(ui, self.editor, self.ui),
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
@@ -3733,6 +3775,24 @@ impl TabViewer for Panels<'_> {
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
         if let Some(hover) = crate::help::tab_hover(*tab) {
             response.clone().on_hover_text(hover);
+        }
+        // The tab to bring into view: how far its button runs past what the bar shows. Its
+        // whole rectangle against the part of it that can be clicked, which is the part
+        // inside the bar.
+        if self.ui.reveal_tab == Some(*tab) {
+            let (whole, seen) = (response.rect, response.interact_rect);
+            let delta = if whole.right() > seen.right() + 0.5 {
+                -(whole.right() - seen.right() + 8.0)
+            } else if whole.left() < seen.left() - 0.5 {
+                seen.left() - whole.left() + 8.0
+            } else {
+                0.0
+            };
+            if delta == 0.0 {
+                self.ui.reveal_tab = None;
+            } else {
+                self.ui.reveal_scroll = Some((*tab, delta));
+            }
         }
     }
 

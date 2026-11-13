@@ -82,6 +82,12 @@ pub struct GameFile {
     /// The project's `[texture_groups]` (Phase 75c); left out without any.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub texture_groups: crate::texture_groups::TextureGroupsSection,
+    /// The project's `[graphics]` switches; left out without any.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::graphics::GraphicsSection::is_empty"
+    )]
+    pub graphics: crate::graphics::GraphicsSection,
 }
 
 fn is_default_net(net: &crate::NetSection) -> bool {
@@ -349,6 +355,7 @@ mod tests {
             platform: Default::default(),
             cvars: Default::default(),
             texture_groups: Default::default(),
+            graphics: Default::default(),
         };
         let text = config.to_toml();
         assert!(text.starts_with("# Written by"));

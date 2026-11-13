@@ -442,6 +442,7 @@ fn a_new_project_is_made_by_the_engine_titled_and_opened() {
         title: "Space Duel!".into(),
         parent: parent.clone(),
         open_after: true,
+        graphics: String::new(),
     };
     assert_eq!(new.problem(), None);
     world.model.create_project(new.clone()).unwrap();
@@ -495,6 +496,7 @@ fn a_new_project_is_made_by_the_engine_titled_and_opened() {
     assert_eq!(engine.work().len(), 2, "nothing was run for either");
 
     // The blank project takes no --template, and a title the same as the name changes nothing.
+    let bad_free = new.clone();
     let blank = NewProject {
         template: String::new(),
         name: "plain".into(),
@@ -508,7 +510,25 @@ fn a_new_project_is_made_by_the_engine_titled_and_opened() {
     let call = engine.work().pop().unwrap();
     assert_eq!(call[..4], ["new", "plain", "--lang", "cpp"]);
     assert!(!call.contains(&"--template".to_owned()));
+    assert!(
+        !call.contains(&"--graphics".to_owned()),
+        "asked for no graphics, the engine is asked for none"
+    );
     assert_eq!(engine.work().len(), 3, "not opened: it was not asked");
+
+    // The graphics chosen go to the engine as it takes them.
+    let lit = NewProject {
+        template: String::new(),
+        name: "lit".into(),
+        title: "lit".into(),
+        open_after: false,
+        graphics: "balanced".into(),
+        ..bad_free.clone()
+    };
+    world.model.create_project(lit).unwrap();
+    world.wait_idle();
+    let call = engine.work().pop().unwrap();
+    assert_eq!(call[call.len() - 2..], ["--graphics", "balanced"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

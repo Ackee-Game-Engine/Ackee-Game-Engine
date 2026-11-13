@@ -139,6 +139,9 @@ pub(crate) struct NewProjectState {
     pub open_after: bool,
     /// Why the last Create was refused.
     pub problem: Option<String>,
+    /// The graphics the project starts with: a value for each of the engine's switches, or
+    /// `None` to leave each scene as the template set it up.
+    pub graphics: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Default)]
@@ -283,6 +286,12 @@ impl LauncherApp {
     /// The launcher on the developer's own lists.
     pub fn new(context: &egui::Context, registry: Registry) -> Self {
         Self::from_preload(context, Self::preload(registry))
+    }
+
+    /// Chooses New Project's graphics: a value for each of the engine's switches, as its
+    /// preset chips and switches set them.
+    pub fn choose_graphics(&mut self, values: Vec<u32>) {
+        self.new_project.graphics = Some(values);
     }
 
     /// Shows the projects as rows, or as the grid of cards.

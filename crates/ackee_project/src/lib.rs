@@ -37,6 +37,7 @@
 //! ```
 
 pub mod game_file;
+pub mod graphics;
 pub mod layers;
 pub mod parity;
 pub mod samples;
@@ -137,6 +138,9 @@ pub struct Manifest {
     /// graphics preset (Phase 75c).
     #[serde(default)]
     pub texture_groups: texture_groups::TextureGroupsSection,
+    /// `[graphics]`: the graphics switches the project lays over every scene.
+    #[serde(default)]
+    pub graphics: graphics::GraphicsSection,
 }
 
 /// `[source_control]` in `ackee.toml` (Phase 84b).
@@ -1749,13 +1753,15 @@ impl Manifest {
     }
 }
 
-/// Rewrites the `[game]`, `[physics.layers]` and `[window]` sections of a manifest's text.
+/// Rewrites the `[game]`, `[physics.layers]`, `[window]` and `[graphics]` sections of a
+/// manifest's text.
 pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String> {
     use toml_edit::{DocumentMut, Item, Table, value};
 
     let mut document: DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    manifest.graphics.write(&mut document);
     match &manifest.game {
         Some(game) => {
             let table = section(&mut document, "game");

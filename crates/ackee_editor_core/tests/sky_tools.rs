@@ -225,6 +225,30 @@ fn a_draft_previews_saves_as_one_step_and_edits_follow_the_sun() {
     );
 }
 
+/// The strip of presets in Scene Settings is a moment's work, at the size the editor draws it.
+///
+/// It was not: each pixel took the sky model's reference integrals, a million steps apiece,
+/// and the six thumbnails were ten minutes in a debug build -- on the thread that draws the
+/// editor, which stopped answering as soon as the Scene Settings tab was shown. The bound is
+/// a hundred times what they take now and a twentieth of what they took then, so it fails for
+/// that and not for a busy machine.
+#[test]
+fn the_preset_thumbnails_take_a_moment_not_minutes() {
+    use ackee_engine::scene::sky_presets::{BUILT_IN, built_in};
+    let started = std::time::Instant::now();
+    for name in BUILT_IN {
+        let thumbnail =
+            ackee_editor_core::sky_tools::preset_thumbnail(&built_in(name).unwrap(), (96, 54));
+        assert_eq!((thumbnail.width, thumbnail.height), (96, 54));
+    }
+    let took = started.elapsed();
+    eprintln!("six preset thumbnails at 96 x 54: {took:?}");
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "the preset thumbnails took {took:?}: the editor draws them while it is being used"
+    );
+}
+
 #[test]
 fn every_preset_has_a_thumbnail_of_its_own_sky() {
     use ackee_engine::scene::sky_presets::{BUILT_IN, built_in};

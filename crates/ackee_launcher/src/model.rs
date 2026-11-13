@@ -162,6 +162,9 @@ pub struct NewProject {
     pub parent: PathBuf,
     /// Whether to open it in the editor once it is made.
     pub open_after: bool,
+    /// What `--graphics` takes: the project's graphics switches. Empty leaves each scene as
+    /// the template set it up, and asks the engine for nothing it may not know.
+    pub graphics: String,
 }
 
 impl NewProject {
@@ -915,6 +918,9 @@ impl Model {
         let mut args = vec!["new", &new.name, "--lang", &new.language, "--dir", &parent];
         if !new.template.is_empty() {
             args.extend(["--template", &new.template]);
+        }
+        if !new.graphics.is_empty() {
+            args.extend(["--graphics", &new.graphics]);
         }
         let command = self.ackee(&engine, &args);
         let title = format!(

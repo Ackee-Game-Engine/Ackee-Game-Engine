@@ -85,7 +85,7 @@ fn main() -> ExitCode {
                  {{\"name\":\"\",\"title\":\"Blank project\",\"description\":\"The smallest project.\",\
                  \"languages\":[\"cpp\",\"rust\",\"graph\"],\"book_page\":\"first-component.md\",\"preview\":null}},\
                  {{\"name\":\"fps\",\"title\":\"First-person shooter\",\"description\":\"A firing range.\",\
-                 \"languages\":[\"cpp\",\"rust\",\"graph\"],\"book_page\":\"first-game/fps.md\",\"preview\":null}}]}}"
+                 \"languages\":[\"cpp\",\"rust\",\"graph\"],\"book_page\":\"first-game/fps.md\",\"preview\":null}}],                 \"graphics\":{{\"switches\":[                 {{\"name\":\"anti_aliasing\",\"title\":\"Anti-aliasing\",\"description\":\"How edges are smoothed.\",                 \"choices\":[\"off\",\"fxaa\",\"taa\"]}},                 {{\"name\":\"ambient_occlusion\",\"title\":\"Ambient occlusion\",\"description\":\"Darker creases.\",\"choices\":[]}},                 {{\"name\":\"reflections\",\"title\":\"Reflections\",\"description\":\"On smooth surfaces.\",\"choices\":[]}}],                 \"presets\":[                 {{\"name\":\"performance\",\"title\":\"Performance\",\"description\":\"The fastest frame.\",\"values\":[1,0,0]}},                 {{\"name\":\"balanced\",\"title\":\"Balanced\",\"description\":\"The usual choice.\",\"values\":[2,1,1]}}]}}}}"
             );
         }
         Some("new") => {

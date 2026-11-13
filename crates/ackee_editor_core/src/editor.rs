@@ -649,6 +649,8 @@ fn remap_selection(old: &Node, new: &Node, selection: &mut [Entity]) {
 pub struct Editor {
     pub(crate) world: World,
     project: Option<Project>,
+    /// The graphics switches of an editor with no project to keep them in ([`Self::graphics`]).
+    session_graphics: ackee_project::graphics::GraphicsSection,
     pub(crate) document: SceneFile,
     pub(crate) path: Option<PathBuf>,
     pub(crate) asset_root: PathBuf,
@@ -802,6 +804,7 @@ impl Editor {
         let mut editor = Self {
             world,
             project,
+            session_graphics: Default::default(),
             document: SceneFile::default(),
             path: None,
             asset_root: fallback_root,
@@ -861,6 +864,10 @@ impl Editor {
                 editor.extensions.report(error);
             }
         }
+        // The project's graphics switches, over whatever scene is opened.
+        let graphics = editor.graphics().overrides();
+        ackee_engine::render_volumes::set_project_graphics(&mut editor.world, &graphics);
+        editor.refresh_graphics();
         Ok(editor)
     }
 
@@ -893,6 +900,50 @@ impl Editor {
 
     pub fn project_mut(&mut self) -> Option<&mut Project> {
         self.project.as_mut()
+    }
+
+    /// The graphics switches laid over every scene: the project's `[graphics]`, or with no
+    /// project open, the ones this session set. A switch that is absent is each scene's own.
+    pub fn graphics(&self) -> &ackee_project::graphics::GraphicsSection {
+        match &self.project {
+            Some(project) => &project.manifest.graphics,
+            None => &self.session_graphics,
+        }
+    }
+
+    /// Sets the graphics switches: they are in force in the view from the next frame, and
+    /// written to the project's `ackee.toml`, where the game starts from them too. With no
+    /// project open they last as long as the editor does.
+    pub fn set_graphics(
+        &mut self,
+        graphics: ackee_project::graphics::GraphicsSection,
+    ) -> Result<(), String> {
+        ackee_engine::render_volumes::set_project_graphics(&mut self.world, &graphics.overrides());
+        let saved = match self.project.as_mut() {
+            Some(project) => {
+                project.manifest.graphics = graphics;
+                project.save_settings()
+            }
+            None => {
+                self.session_graphics = graphics;
+                Ok(())
+            }
+        };
+        // While nothing plays no schedule blends the settings, so the view is given the
+        // scene's own again and then the switches over it. A game blends every frame.
+        if self.is_editing() {
+            apply_environment(&mut self.world, self.document.environment.clone());
+            self.refresh_graphics();
+        }
+        saved
+    }
+
+    /// Lays the graphics switches over the environment just applied. An editor that is not
+    /// playing applies a scene's environment as it is; the switches are the layer over it.
+    fn refresh_graphics(&mut self) {
+        if !self.graphics().is_empty() {
+            ackee_engine::render_volumes::apply_scene_with_overrides(&mut self.world);
+        }
     }
 
     /// The id an entity is saved under in the scene, when it has a lasting one (entities
@@ -1643,6 +1694,7 @@ impl Editor {
     fn spawn_document(&mut self) -> Vec<(Entity, EntityDesc)> {
         clear_scene(&mut self.world);
         apply_environment(&mut self.world, self.document.environment.clone());
+        self.refresh_graphics();
         if let Some(globals) = self.world.resource_mut::<Globals>() {
             globals.0.clone_from(&self.document.globals);
         }
@@ -1823,7 +1875,10 @@ impl Editor {
                 let tree_parent = self.doc_to_tree(&to[..to.len() - 1]).unwrap_or_default();
                 self.children_list(&tree_parent).insert(index, node);
             }
-            Edit::Environment { after, .. } => apply_environment(&mut self.world, after.clone()),
+            Edit::Environment { after, .. } => {
+                apply_environment(&mut self.world, after.clone());
+                self.refresh_graphics();
+            }
             Edit::Globals { after, .. } => {
                 if let Some(globals) = self.world.resource_mut::<Globals>() {
                     globals.0.clone_from(after);

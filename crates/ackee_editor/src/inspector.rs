@@ -1154,12 +1154,44 @@ fn override_bool(ui: &mut Ui, label: &str, value: &mut Option<bool>, default: bo
     ui.end_row();
 }
 
+/// The least a column of a card's grid is wide. It is the label column this is for: with it,
+/// the values of one card start where the values of the next do, for every label that fits.
+const LABEL_COLUMN: f32 = 84.0;
+
+/// The width left of the row that can be seen.
+///
+/// Not `available_width` alone: a panel that scrolls sideways when it has to (most of the
+/// dock's do) offers its content as much width as the content has ever taken, so a row sized
+/// to what was "available" stays as wide as the widest row once was, and the panel's edge
+/// cuts it. What can be seen ends at the clip rectangle.
+pub(crate) fn room(ui: &Ui) -> f32 {
+    // Less the margin the clip rectangle is given past what it shows.
+    let seen = ui.clip_rect().right() - ui.cursor().left() - 10.0;
+    ui.available_width().min(seen).max(0.0)
+}
+
 fn grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
     egui::Grid::new(id)
         .num_columns(2)
-        .spacing([10.0, 4.0])
+        .min_col_width(LABEL_COLUMN)
+        .spacing([10.0, 5.0])
         .striped(false)
         .show(ui, add);
+}
+
+/// The gap between the fields of one vector.
+const FIELD_GAP: f32 = 4.0;
+
+/// How wide each of `count` fields that share what is left of a row is: an equal share, kept
+/// between a width that still shows a number and one a number does not look lost in.
+///
+/// The fields of one value sit [`FIELD_GAP`] apart, closer than two controls otherwise do:
+/// they are one thing.
+fn field_width(ui: &mut Ui, count: usize) -> f32 {
+    ui.spacing_mut().item_spacing.x = FIELD_GAP;
+    let count = count.max(1) as f32;
+    let gaps = FIELD_GAP * (count - 1.0);
+    ((room(ui) - gaps) / count).clamp(38.0, 96.0)
 }
 
 /// A `destructible` section, and the fracture tool: a pattern and a seed, broken into a
@@ -1377,12 +1409,13 @@ fn slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclu
 fn vec3(ui: &mut Ui, label: &str, value: &mut [f32; 3], speed: f32) {
     ui.label(label);
     ui.horizontal(|ui| {
+        let width = field_width(ui, 3);
         for (component, axis) in value.iter_mut().zip(["X", "Y", "Z"]) {
-            ui.add(
-                egui::DragValue::new(component)
-                    .speed(speed)
-                    .prefix(format!("{axis} "))
-                    .max_decimals(3),
+            widgets::axis_drag(
+                ui,
+                axis,
+                egui::DragValue::new(component).speed(speed).max_decimals(3),
+                width,
             );
         }
     });
@@ -1636,8 +1669,14 @@ fn asset_field_of(
     } else {
         path.clone()
     };
+    // As wide as the row has room for, less a Clear button's worth; a path longer than that
+    // is cut short and shown whole on hover.
+    let width = (room(ui) - 48.0).clamp(72.0, 220.0);
     let response = ui
-        .add(egui::Button::new(RichText::new(label).monospace()).min_size(egui::vec2(160.0, 0.0)))
+        .add_sized(
+            [width, theme::CONTROL],
+            egui::Button::new(RichText::new(label).monospace()).truncate(),
+        )
         .on_hover_text(match kind {
             Some(kind) => format!(
                 "Drag a {} from the content browser",
@@ -2790,6 +2829,10 @@ fn reflected_ui_filtered<T: Reflect>(
         _ => Vec::new(),
     };
     let mut changed = false;
+    // The labels get a share of the panel and no more: a long one is cut short (and shown
+    // whole on hover) instead of pushing every row's value off the panel's edge, which is
+    // what a narrow panel of long labels used to do.
+    let label_width = (room(ui) * 0.36).clamp(LABEL_COLUMN, 150.0);
     grid(ui, id, |ui| {
         for (name, value) in fields.iter_mut() {
             let Some(field) = desc.fields.iter().find(|f| &f.name == name) else {
@@ -2803,11 +2846,42 @@ fn reflected_ui_filtered<T: Reflect>(
                 .find(|(baseline_name, _)| baseline_name == name)
                 .map(|(_, value)| value);
             let overridden = prefab_value.is_some_and(|prefab| prefab != &*value);
-            let mut label = ui.label(if overridden {
+            let text = if overridden {
                 RichText::new(field_label(field)).color(theme::TEXT)
             } else {
                 RichText::new(field_label(field))
-            });
+            };
+            // A row whose value is several rows (a struct's fields, a list) is as tall as
+            // they are, and a grid centres what it is given in its row: asked for one row's
+            // height, the value was put at the middle and ran down over the rows below it.
+            // So a tall row is asked for at the height it had last frame, and laid out from
+            // its top, with its label beside its first line.
+            let row_id = ui.id().with(("reflected row", name.as_str()));
+            let tall = ui
+                .data(|data| data.get_temp::<f32>(row_id))
+                .filter(|height| *height > theme::CONTROL + 4.0);
+            let one_line = |ui: &mut Ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(label_width, theme::CONTROL),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(label_width);
+                        ui.add(egui::Label::new(text).truncate())
+                    },
+                )
+                .inner
+            };
+            let mut label = match tall {
+                Some(height) => {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(label_width, height),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        one_line,
+                    )
+                    .inner
+                }
+                None => one_line(ui),
+            };
             // The label resets an overridden row too: in a narrow inspector the button at the
             // row's end can be off the panel's edge.
             if let Some(prefab) = prefab_value.filter(|_| overridden) {
@@ -2839,24 +2913,33 @@ fn reflected_ui_filtered<T: Reflect>(
                 label.on_hover_text(tooltip);
             }
             let read_only = field.meta.flags.contains(FieldFlags::EDIT_READ_ONLY);
-            ui.horizontal(|ui| {
-                changed |= ui
-                    .add_enabled_ui(!read_only, |ui| {
-                        value_widget(ui, &field.ty, &field.meta, value, &env)
-                    })
-                    .inner;
-                if let Some(prefab) = prefab_value.filter(|_| overridden)
-                    && widgets::icon_button(
-                        ui,
-                        Icon::Undo,
-                        &format!("Overrides the prefab's {prefab}. Click to go back to it."),
-                    )
-                    .clicked()
-                {
-                    *value = prefab.clone();
-                    changed = true;
-                }
-            });
+            let cell = ui.allocate_ui_with_layout(
+                egui::vec2(room(ui), tall.unwrap_or(theme::CONTROL)),
+                egui::Layout::left_to_right(match tall {
+                    Some(_) => egui::Align::Min,
+                    None => egui::Align::Center,
+                }),
+                |ui| {
+                    changed |= ui
+                        .add_enabled_ui(!read_only, |ui| {
+                            value_widget(ui, &field.ty, &field.meta, value, &env)
+                        })
+                        .inner;
+                    if let Some(prefab) = prefab_value.filter(|_| overridden)
+                        && widgets::icon_button(
+                            ui,
+                            Icon::Undo,
+                            &format!("Overrides the prefab's {prefab}. Click to go back to it."),
+                        )
+                        .clicked()
+                    {
+                        *value = prefab.clone();
+                        changed = true;
+                    }
+                },
+            );
+            let height = cell.response.rect.height();
+            ui.data_mut(|data| data.insert_temp(row_id, height));
             ui.end_row();
         }
     });
@@ -3082,17 +3165,19 @@ fn drag_value<N: egui::emath::Numeric>(
 
 fn floats(ui: &mut Ui, values: &mut [f32], labels: &[&str], meta: &FieldMeta) -> bool {
     let mut changed = false;
+    let width = field_width(ui, values.len());
     for (i, component) in values.iter_mut().enumerate() {
         let mut widget = egui::DragValue::new(component)
             .speed(meta.step.unwrap_or(0.05))
             .max_decimals(3);
-        if let Some(label) = labels.get(i) {
-            widget = widget.prefix(format!("{label} "));
-        }
         if let Some((min, max)) = meta.range {
             widget = widget.range(min..=max);
         }
-        changed |= ui.add(widget).changed();
+        changed |= match labels.get(i) {
+            Some(label) => widgets::axis_drag(ui, label, widget, width),
+            None => ui.add(widget),
+        }
+        .changed();
     }
     changed
 }
@@ -3144,14 +3229,38 @@ fn value_widget(
         }
         (_, PropertyValue::F32(v)) if meta.range.is_some() => {
             let (min, max) = meta.range.expect("checked");
+            // The rail takes what the row has left once its number is beside it; a row with
+            // no room for a rail worth dragging keeps the number, which drags as well.
+            let rail = room(ui) - 62.0;
+            if rail < 30.0 {
+                return ui
+                    .add(
+                        egui::DragValue::new(v)
+                            .range(min as f32..=max as f32)
+                            .speed(meta.step.unwrap_or((max - min) / 200.0))
+                            .max_decimals(3),
+                    )
+                    .changed();
+            }
+            ui.spacing_mut().slider_width = rail.min(180.0);
             ui.add(egui::Slider::new(v, min as f32..=max as f32))
                 .changed()
         }
         (_, PropertyValue::Vec3(v)) if meta.hint.as_deref() == Some("color") => {
             let mut changed = ui.color_edit_button_rgb(v).changed();
+            // The three numbers share what the swatch left of the row, so the last of them
+            // is on the panel and not past its edge.
+            let gaps = ui.spacing().item_spacing.x * 2.0;
+            let width = ((room(ui) - gaps) / 3.0).min(56.0);
+            if width < 30.0 {
+                // No room for numbers anyone could read: the swatch opens them.
+                return changed;
+            }
+            ui.spacing_mut().button_padding.x = 3.0;
             for component in v.iter_mut() {
                 changed |= ui
-                    .add(
+                    .add_sized(
+                        [width, theme::CONTROL],
                         egui::DragValue::new(component)
                             .speed(0.01)
                             .range(0.0..=100.0)
@@ -3258,7 +3367,14 @@ fn value_widget(
                         continue;
                     }
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(name.as_str()).small());
+                        let label = ui.label(
+                            RichText::new(field_label(field))
+                                .small()
+                                .color(theme::TEXT_TERTIARY),
+                        );
+                        if let Some(tooltip) = &field.meta.tooltip {
+                            label.on_hover_text(tooltip);
+                        }
                         changed |= value_widget(ui, &field.ty, &field.meta, field_value, env);
                     });
                 }

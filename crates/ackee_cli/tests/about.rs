@@ -150,7 +150,24 @@ fn the_engine_says_what_it_can_make() {
     let output = ackee(&["new", "--templates", "--json"]).output().unwrap();
     assert!(output.status.success(), "{}", text(&output));
     let answer = json(&output);
-    assert_eq!(keys(&answer), set(&["templates"]));
+    assert_eq!(keys(&answer), set(&["templates", "graphics"]));
+    // The graphics a new project can be given: each switch, and presets with a value for
+    // every one of them.
+    assert_eq!(keys(&answer["graphics"]), set(&["switches", "presets"]));
+    let switches = answer["graphics"]["switches"].as_array().unwrap();
+    for switch in switches {
+        assert_eq!(
+            keys(switch),
+            set(&["name", "title", "description", "choices"])
+        );
+    }
+    for preset in answer["graphics"]["presets"].as_array().unwrap() {
+        assert_eq!(
+            keys(preset),
+            set(&["name", "title", "description", "values"])
+        );
+        assert_eq!(preset["values"].as_array().unwrap().len(), switches.len());
+    }
     for template in answer["templates"].as_array().unwrap() {
         assert_eq!(
             keys(template),
@@ -166,6 +183,25 @@ fn the_engine_says_what_it_can_make() {
     }
 
     let list = TemplateList::ask(ackee_path()).unwrap();
+    // What the launcher sends for a choice is what `--graphics` reads: a preset by its name,
+    // anything else as pairs.
+    let graphics = list
+        .graphics
+        .clone()
+        .expect("this engine has graphics switches");
+    for preset in &graphics.presets {
+        assert_eq!(graphics.arg(&preset.values), preset.name);
+    }
+    let mut custom = graphics.presets[0].values.clone();
+    custom[1] = 1 - custom[1];
+    let arg = graphics.arg(&custom);
+    let read = ackee_project::graphics::GraphicsSection::parse_arg(&arg).unwrap();
+    assert_eq!(read.0.len(), graphics.switches.len(), "{arg}");
+    assert_eq!(
+        read.get(&graphics.switches[1].name),
+        Some(custom[1] as f32),
+        "{arg}"
+    );
     let names: Vec<&str> = list.templates.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
         names,

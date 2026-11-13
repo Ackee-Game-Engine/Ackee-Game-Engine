@@ -153,6 +153,62 @@ fn every_panel_draws() {
     }
 }
 
+/// The Graphics menu's switches reach the renderer: with the project's switches at Balanced
+/// (TAA, ambient occlusion, bloom, screen-space reflections) the scene view is not the frame
+/// the demo level draws by itself, which asks for none of them. And the menu, opened, draws.
+#[test]
+fn the_graphics_menu_switches_what_every_scene_draws() {
+    use ackee_project::graphics::GraphicsSection;
+
+    let Some(plain) = render(|_| {}, 6) else {
+        return;
+    };
+    let Some(switched) = render(
+        |app| {
+            let balanced = GraphicsSection::parse_arg("balanced").unwrap();
+            app.editor.set_graphics(balanced.clone()).unwrap();
+            assert_eq!(app.editor.graphics(), &balanced);
+            app.ui.open_graphics_menu = true;
+        },
+        // Long enough for the menu to have faded all the way in.
+        24,
+    ) else {
+        return;
+    };
+    save(&switched, "editor_graphics_menu.png");
+    // The left of the scene view, clear of the menu: pixels the switches changed.
+    let mut changed = 0;
+    for y in (150..480).step_by(2) {
+        for x in (240..800).step_by(2) {
+            let (a, b) = (plain.pixel(x, y), switched.pixel(x, y));
+            if a.iter().zip(&b).any(|(a, b)| a.abs_diff(*b) > 6) {
+                changed += 1;
+            }
+        }
+    }
+    eprintln!("{changed} of the view's sampled pixels differ under the switches");
+    assert!(
+        changed > 200,
+        "the project's graphics switches changed {changed} pixels of the view: they did not reach the renderer"
+    );
+    // Handed back to the scenes, the view is the scene's own again.
+    let Some(back) = render(
+        |app| {
+            app.editor
+                .set_graphics(GraphicsSection::parse_arg("balanced").unwrap())
+                .unwrap();
+            app.editor.set_graphics(GraphicsSection::default()).unwrap();
+        },
+        6,
+    ) else {
+        return;
+    };
+    assert!(
+        back.rgba8 == plain.rgba8,
+        "with every switch handed back, the frame is the one the scene draws"
+    );
+}
+
 /// A prefab instance's overridden property is marked in the inspector, and the content
 /// browser shows a folder of textures as the textures themselves.
 #[test]
@@ -557,6 +613,58 @@ fn the_content_browser_searches_and_preferences_open() {
 }
 
 /// The Place Actors panel in front of the hierarchy, a preset placed from it.
+#[test]
+fn a_panel_opened_into_a_full_tab_bar_is_scrolled_into_view() {
+    use ackee_editor::Tab;
+
+    // A dozen panels into the bottom dock, more than its tab bar is wide: each lands at the
+    // bar's end, past its right edge, and the last is the one in front.
+    let Some(image) = render(
+        |app| {
+            let content = app.dock.find_tab(&Tab::Content).unwrap();
+            app.dock.set_focused_node_and_surface(content.node_path());
+            for tab in [
+                Tab::Timeline,
+                Tab::Network,
+                Tab::Audio,
+                Tab::Tiles,
+                Tab::FindInGraphs,
+                Tab::Pipeline,
+                Tab::SourceControl,
+                Tab::World,
+                Tab::Procedural,
+            ] {
+                app.show_tab(tab);
+            }
+        },
+        6,
+    ) else {
+        return;
+    };
+    save(&image, "editor_tabs_revealed.png");
+    // The tab in front wears the panel's colour; the bar around it is a shade darker. Some
+    // row of the bottom dock's bar has a run of the panel's colour in it: the tab opened
+    // last, in view.
+    let panel = [0x1B, 0x17, 0x13];
+    let window = [0x14, 0x11, 0x0E];
+    let shown = (500..560).any(|y| {
+        let (mut fronts, mut bars) = (0, 0);
+        for x in 240..1000 {
+            let pixel = image.pixel(x, y);
+            if pixel[..3] == panel {
+                fronts += 1;
+            } else if pixel[..3] == window {
+                bars += 1;
+            }
+        }
+        fronts > 40 && bars > 200
+    });
+    assert!(
+        shown,
+        "the panel opened last is not in view in its dock's tab bar: it was left past the edge"
+    );
+}
+
 #[test]
 fn the_place_actors_panel_lists_presets() {
     let Some(image) = render(

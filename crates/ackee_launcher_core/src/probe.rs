@@ -81,6 +81,70 @@ pub struct Programs {
 pub struct TemplateList {
     #[serde(default)]
     pub templates: Vec<TemplateInfo>,
+    /// The graphics a new project can be given (`ackee new --graphics`). An engine from
+    /// before there were any says nothing, and is asked for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics: Option<GraphicsChoices>,
+}
+
+/// The graphics switches `ackee new --graphics` takes, and its presets of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsChoices {
+    #[serde(default)]
+    pub switches: Vec<GraphicsSwitchInfo>,
+    #[serde(default)]
+    pub presets: Vec<GraphicsPresetInfo>,
+}
+
+/// One graphics switch of a project's `[graphics]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsSwitchInfo {
+    /// The name `--graphics name=value` takes.
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// The names of its values where it is a choice; empty for one that is `on` or `off`.
+    #[serde(default)]
+    pub choices: Vec<String>,
+}
+
+/// A named value for every switch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsPresetInfo {
+    /// The name `--graphics` takes.
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// A value for each of the switches, in their order: 0 or 1, or a choice's index.
+    #[serde(default)]
+    pub values: Vec<u32>,
+}
+
+impl GraphicsChoices {
+    /// What `--graphics` takes for a value of each switch: a preset's name where the values
+    /// are one's, else `name=value` pairs.
+    pub fn arg(&self, values: &[u32]) -> String {
+        if let Some(preset) = self.presets.iter().find(|preset| preset.values == values) {
+            return preset.name.clone();
+        }
+        self.switches
+            .iter()
+            .zip(values)
+            .map(|(switch, value)| {
+                let text = match switch.choices.get(*value as usize) {
+                    Some(choice) => choice.as_str(),
+                    None if *value != 0 => "on",
+                    None => "off",
+                };
+                format!("{}={text}", switch.name)
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }
 
 /// One thing `ackee new` can make.

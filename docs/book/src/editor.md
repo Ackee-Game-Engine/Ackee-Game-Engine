@@ -580,6 +580,23 @@ Room to Children** (the command palette, Ctrl+K) gives the selected group a room
 everything under it, which is how a level already divided into groups -- the ones a game
 switches off with the visibility switch -- becomes rooms.
 
+## Graphics
+
+The **Graphics** button at the right of the toolbar is what the project draws with: one
+switch each for anti-aliasing, ambient occlusion, bloom, reflections, ray-traced reflections,
+dynamic global illumination and motion blur. A switch set to **On** or **Off** is laid over
+every scene of the project, in the view from the next frame and in the game from its first;
+one left at **Scene** is whatever each scene's Scene Settings say. The chips at the top set
+all of them at once: **Scenes' own** hands every switch back, and **Performance**,
+**Balanced** and **High fidelity** are the presets the launcher offers when a project is
+made. The button names the preset in force.
+
+The switches are the project's `[graphics]` table in `ackee.toml`
+([`ackee new --graphics`](reference/cli.md#ackee-new) writes the same table), saved as they
+are changed. With no project open they last until the editor closes. They are the settings
+gameplay reads and writes by name, so a game's own options menu starts from them and has the
+last word.
+
 ## Upscaling
 
 The **Upscaling** card in Scene Settings is the scene's `anti_aliasing`, `upscaler_quality` and

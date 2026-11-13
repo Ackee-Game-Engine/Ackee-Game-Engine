@@ -79,6 +79,94 @@ pub const GRAPHICS_ENV_NAMES: [&str; 16] = [
     "texture_budget_mb",
 ];
 
+/// The names a project's `[graphics]` has laid over the scene ([`set_project_graphics`]).
+#[derive(Debug, Default, Clone, PartialEq)]
+struct ProjectGraphics(Vec<String>);
+
+/// Lays a project's graphics switches (`[graphics]` in `ackee.toml`) over every scene, by
+/// name: the settings an options menu sets, put where an options menu puts them
+/// ([`ackee_scene::GraphicsOverrides`], the blend's last layer).
+///
+/// Called again it replaces what it laid before, so the editor calls it whenever a switch is
+/// changed: a switch handed back to the scenes is taken off the layer. In a game it is called
+/// once, before the first frame, and gameplay that sets one of the names afterwards has the
+/// last word.
+///
+/// Dynamic GI by name is more than the blend's flag: the voxel clipmap its probes trace
+/// follows it, as it does when gameplay sets it. While the project holds the switch the
+/// clipmap follows the blend ([`apply`]); handed back, it is the scene's again.
+pub fn set_project_graphics(world: &mut World, switches: &[(&str, f32)]) {
+    let before = world
+        .resource::<ProjectGraphics>()
+        .cloned()
+        .unwrap_or_default();
+    if before.0.is_empty() && switches.is_empty() {
+        return;
+    }
+    if world.resource::<ackee_scene::GraphicsOverrides>().is_none() {
+        world.insert_resource(ackee_scene::GraphicsOverrides::default());
+    }
+    let overrides = world
+        .resource_mut::<ackee_scene::GraphicsOverrides>()
+        .expect("inserted above");
+    for name in &before.0 {
+        overrides.0.remove(name);
+    }
+    for (name, value) in switches {
+        overrides.0.insert((*name).to_owned(), *value);
+    }
+    let holds = |names: &[String]| names.iter().any(|name| name == "dynamic_gi");
+    let now = ProjectGraphics(
+        switches
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect(),
+    );
+    if holds(&before.0) && !holds(&now.0) {
+        let scene = world
+            .resource::<crate::game::SceneEnvironment>()
+            .is_some_and(|environment| environment.0.dynamic_gi);
+        if let Some(renderer) = world.resource_mut::<Renderer>() {
+            let voxels = ackee_render::VoxelSettings {
+                enabled: scene,
+                ..renderer.voxel_settings()
+            };
+            renderer.set_voxel_settings(voxels);
+        }
+    }
+    world.insert_resource(now);
+    // The blend is worked out again and applied, whether or not it came out different.
+    world.remove_resource::<ActiveRenderSettings>();
+}
+
+/// Applies the scene's own settings with the graphics settings by name laid over them, and
+/// no volume blended in: what an editor shows while nothing is playing.
+///
+/// A game blends every frame ([`update_render_volumes`]), so its switches reach the renderer
+/// with the blend. An editor that is not playing runs no schedule and applies a scene's
+/// environment as it is edited, which is the scene alone; this is the same last layer over
+/// that, so a project's switches are in force in the view as they are in the game.
+pub fn apply_scene_with_overrides(world: &mut World) {
+    let Some(base) = world
+        .resource::<crate::game::SceneEnvironment>()
+        .map(|environment| RenderSettings::from_environment(&environment.0))
+    else {
+        return;
+    };
+    let mut settings = base.clone();
+    if let Some(overrides) = world.resource::<ackee_scene::GraphicsOverrides>() {
+        apply_overrides(&mut settings, &base, overrides);
+    }
+    world.remove_resource::<ActiveRenderSettings>();
+    apply(
+        world,
+        ActiveRenderSettings {
+            settings,
+            sources: SettingSources::new(),
+        },
+    );
+}
+
 /// Reads [`GRAPHICS_ENV`]'s `name=value` pairs, comma-separated. An unknown name or a value
 /// that is not a number is an error rather than a setting quietly not applied: a parity row
 /// that tested nothing would pass.
@@ -282,8 +370,38 @@ pub fn blended_settings_at(world: &World, viewpoint: Option<Vec3>) -> Option<Act
     }
     if let Some(overrides) = world.resource::<ackee_scene::GraphicsOverrides>() {
         apply_overrides(&mut settings, &base, overrides);
+        // Named as where those settings came from, as a volume is: the answer to "why are
+        // reflections on when the scene says off".
+        for name in overrides.0.keys() {
+            if let Some(setting) = overridden_setting(name) {
+                sources.insert(setting, GRAPHICS_SOURCE.to_owned());
+            }
+        }
     }
     Some(ActiveRenderSettings { settings, sources })
+}
+
+/// What [`ActiveRenderSettings::sources`] names a setting by when the graphics settings by
+/// name set it: a project's `[graphics]` switches, or a game's options menu.
+pub const GRAPHICS_SOURCE: &str = "Graphics settings";
+
+/// The setting a graphics setting by name lays over, as the sources name it.
+fn overridden_setting(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "dynamic_gi" => "dynamic_gi",
+        "reflections" | "ray_traced_reflections" | "reflection_resolution" => "reflections",
+        "ambient_occlusion" => "ambient_occlusion",
+        "toon" => "toon",
+        "outline" => "outline",
+        "bloom" => "bloom_intensity",
+        "motion_blur" => "motion_blur",
+        "tonemapping" => "tonemapping",
+        "anti_aliasing" => "anti_aliasing",
+        "upscaler_quality" => "upscaler_quality",
+        "sharpness" => "sharpness",
+        "exposure" => "exposure",
+        _ => return None,
+    })
 }
 
 /// Lays gameplay's graphics settings over the blend: the player's options have the last word.
@@ -422,6 +540,9 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         .unwrap_or_default();
     // A profile that names a sky blends to it (Phase 50d).
     crate::sky::follow_profile(world, active.settings.sky.as_deref());
+    let project_gi = world
+        .resource::<ProjectGraphics>()
+        .is_some_and(|project| project.0.iter().any(|name| name == "dynamic_gi"));
     if let Some(renderer) = world.resource_mut::<Renderer>() {
         let settings = &active.settings;
         let post = crate::game::post_settings_from(settings);
@@ -441,6 +562,17 @@ fn apply(world: &mut World, active: ActiveRenderSettings) {
         };
         if renderer.probe_settings() != probes {
             renderer.set_probe_settings(probes);
+        }
+        // The clipmap the probes trace, while the project holds the switch
+        // ([`set_project_graphics`]); otherwise it is the scene's, set as the scene loads.
+        if project_gi && renderer.caps().tier == ackee_render::Tier::Full {
+            let voxels = ackee_render::VoxelSettings {
+                enabled: settings.dynamic_gi,
+                ..renderer.voxel_settings()
+            };
+            if renderer.voxel_settings() != voxels {
+                renderer.set_voxel_settings(voxels);
+            }
         }
         for (name, value) in &settings.parameters {
             renderer.set_material_parameter(name, *value);

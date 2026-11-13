@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use ackee_launcher_core::actions;
-use ackee_launcher_core::probe::TemplateInfo;
+use ackee_launcher_core::probe::{GraphicsChoices, TemplateInfo};
 use ackee_ui_kit::icons::{self, Icon};
 use ackee_ui_kit::theme;
 use ackee_ui_kit::widgets::{self, ButtonKind};
@@ -18,6 +18,84 @@ use crate::model::{Loadable, NewProject};
 use crate::thumbs::cover_uv;
 
 const TILE: Vec2 = vec2(196.0, 150.0);
+
+/// The graphics a new project starts with: the engine's presets as chips, and under them a
+/// switch for each thing it can turn on. Returns what `--graphics` takes for the choice,
+/// which is nothing for "Template's own".
+///
+/// The list is the engine's own (`ackee new --templates --json`), so an engine with another
+/// switch shows it here, and one from before there were any shows no block at all.
+fn graphics_block(
+    ui: &mut egui::Ui,
+    choices: Option<&GraphicsChoices>,
+    picked: &mut Option<Vec<u32>>,
+) -> String {
+    let Some(choices) = choices.filter(|choices| !choices.switches.is_empty()) else {
+        *picked = None;
+        return String::new();
+    };
+    field(ui, "Graphics");
+    ui.horizontal_wrapped(|ui| {
+        if widgets::chip(ui, picked.is_none(), "Template's own")
+            .on_hover_text("Each scene draws with what the template set up")
+            .clicked()
+        {
+            *picked = None;
+        }
+        for preset in &choices.presets {
+            let selected = picked.as_ref() == Some(&preset.values);
+            if widgets::chip(ui, selected, &preset.title)
+                .on_hover_text(&preset.description)
+                .clicked()
+            {
+                *picked = Some(preset.values.clone());
+            }
+        }
+    });
+    let Some(values) = picked else {
+        caption(
+            ui,
+            "Each scene draws with what the template set up. Choose a preset to decide what is on.",
+        );
+        return String::new();
+    };
+    values.resize(choices.switches.len(), 0);
+    ui.add_space(2.0);
+    for (switch, value) in choices.switches.iter().zip(values.iter_mut()) {
+        ui.horizontal(|ui| {
+            if switch.choices.is_empty() {
+                let mut on = *value != 0;
+                if widgets::switch(ui, &mut on, &switch.title)
+                    .on_hover_text(&switch.description)
+                    .changed()
+                {
+                    *value = u32::from(on);
+                }
+                return;
+            }
+            ui.label(&switch.title).on_hover_text(&switch.description);
+            let name = |index: u32| {
+                switch
+                    .choices
+                    .get(index as usize)
+                    .map(|choice| choice.to_uppercase())
+                    .unwrap_or_default()
+            };
+            egui::ComboBox::from_id_salt(("ackee_launcher_graphics", &switch.name))
+                .selected_text(name(*value))
+                .show_ui(ui, |ui| {
+                    for index in 0..switch.choices.len() as u32 {
+                        ui.selectable_value(value, index, name(index));
+                    }
+                });
+        });
+    }
+    caption(
+        ui,
+        "Laid over every scene, in the editor and in the game. The editor's Graphics menu changes them later.",
+    );
+    choices.arg(values)
+}
 
 /// A label over a field.
 fn field(ui: &mut egui::Ui, label: &str) {
@@ -177,7 +255,14 @@ impl LauncherApp {
             ui.allocate_ui_with_layout(
                 vec2(form_width, ui.available_height()),
                 Layout::top_down(Align::Min),
-                |ui| self.new_project_form(ui, &engine, &chosen),
+                |ui| {
+                    // The form is longer than a small window is tall once it has graphics
+                    // in it, and Create is at its end.
+                    egui::ScrollArea::vertical()
+                        .id_salt("ackee_launcher_new_form")
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.new_project_form(ui, &engine, &chosen));
+                },
             );
         });
     }
@@ -316,7 +401,7 @@ impl LauncherApp {
                 widgets::button(ui, Some(Icon::Folder), "Browse", ButtonKind::Normal).clicked();
             ui.add(egui::TextEdit::singleline(&mut state.parent).desired_width(f32::INFINITY));
         });
-        let new = NewProject {
+        let mut new = NewProject {
             engine: engine.to_owned(),
             template: state.template.clone(),
             language: state.language.clone(),
@@ -324,10 +409,17 @@ impl LauncherApp {
             title: state.title.trim().to_owned(),
             parent: PathBuf::from(state.parent.trim()),
             open_after: state.open_after,
+            graphics: String::new(),
         };
         if !state.name.is_empty() {
             caption(ui, format!("It will be made in {}", new.dir().display()));
         }
+
+        let choices = match self.model.templates.get(engine) {
+            Some(Loadable::Ready(list)) => list.graphics.clone(),
+            _ => None,
+        };
+        new.graphics = graphics_block(ui, choices.as_ref(), &mut self.new_project.graphics);
 
         field(ui, "Engine");
         let engines: Vec<(String, String)> = self

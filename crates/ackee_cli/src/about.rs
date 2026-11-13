@@ -8,7 +8,8 @@
 use std::path::Path;
 
 use ackee_launcher_core::probe::{
-    Abi, EngineInfo, Programs, SampleInfo, SampleLanguage, SampleList, TemplateInfo, TemplateList,
+    Abi, EngineInfo, GraphicsChoices, GraphicsPresetInfo, GraphicsSwitchInfo, Programs, SampleInfo,
+    SampleLanguage, SampleList, TemplateInfo, TemplateList,
 };
 use ackee_launcher_core::stored_path;
 use ackee_project::Language;
@@ -102,7 +103,35 @@ pub fn templates() -> TemplateList {
                 .and_then(|root| template_preview(root, template)),
         }
     }));
-    TemplateList { templates }
+    TemplateList {
+        templates,
+        graphics: Some(graphics_choices()),
+    }
+}
+
+/// The graphics switches a project's `[graphics]` holds, and the presets of them.
+fn graphics_choices() -> GraphicsChoices {
+    use ackee_project::graphics::{PRESETS, SWITCHES};
+    GraphicsChoices {
+        switches: SWITCHES
+            .iter()
+            .map(|switch| GraphicsSwitchInfo {
+                name: switch.name.to_owned(),
+                title: switch.title.to_owned(),
+                description: switch.description.to_owned(),
+                choices: switch.choices.iter().map(|c| (*c).to_owned()).collect(),
+            })
+            .collect(),
+        presets: PRESETS
+            .iter()
+            .map(|preset| GraphicsPresetInfo {
+                name: preset.name.to_owned(),
+                title: preset.title.to_owned(),
+                description: preset.description.to_owned(),
+                values: preset.values.iter().map(|value| *value as u32).collect(),
+            })
+            .collect(),
+    }
 }
 
 /// A template's picture, where the engine has one: `samples/starter_assets/previews/<name>.png`.

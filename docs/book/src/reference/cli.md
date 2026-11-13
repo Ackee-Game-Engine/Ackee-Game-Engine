@@ -8,6 +8,7 @@ project takes an optional project directory (default: the current directory).
 ```text
 ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
                  [--template fps|third_person|top_down|survival]
+                 [--graphics performance|balanced|high | name=value,...]
 ackee new --templates
 ```
 
@@ -19,6 +20,29 @@ With `--template` (Phase 91a), the project is one of the four starter games inst
 first-person shooter, a third-person action game, a top-down arena or a co-op survival game —
 in the language asked for, with the starter pack and the template's level in `assets/`.
 `--templates` lists them. [Your first game](../first-game/index.md) walks through one.
+
+`--graphics` writes the project's graphics switches, the `[graphics]` table of its
+`ackee.toml`: what is drawn in every scene, in the editor and in the game, whatever each
+scene's own settings say. It takes a preset (`performance`, `balanced` or `high`), pairs such
+as `anti_aliasing=taa,reflections=off`, or a preset and then pairs over it
+(`balanced,dynamic_gi=on`). Without it the table is not written and each scene draws as the
+template set it up.
+
+```toml
+[graphics]
+anti_aliasing = "taa"            # off, fxaa, taa, fsr or dlss
+ambient_occlusion = true
+bloom = true
+reflections = true
+ray_traced_reflections = false   # needs reflections, and a GPU with ray queries
+dynamic_gi = false
+motion_blur = false
+```
+
+A switch left out of the table is each scene's own. The Ackee Launcher's New Project page
+sets them before a project is made, and the editor's **Graphics** menu afterwards. In a
+running game they are where the settings start: gameplay that sets one by name
+(`set_graphics`) has the last word, as an options menu should.
 
 Either way the new `ackee.toml` says how the Ackee Launcher lists the project (`[project]
 title` and `description`) and which engine made it (`engine`), and the project is added to
@@ -494,7 +518,8 @@ itself, since it links none:
   `--json` it prints `ackee 0.1.0`, as it always has; an engine from before these answers
   prints that line either way, which is how the launcher knows it is one.
 - `ackee new --templates --json`: the blank project and the starter templates, each with its
-  name, title, description, languages, page in the book and picture.
+  name, title, description, languages, page in the book and picture; and `graphics`, the
+  switches `--graphics` takes and its presets of them.
 - `ackee samples --json`: each sample's name, title, description, picture, and the project
   folder for each language.
 

@@ -272,6 +272,14 @@ fn every_page_draws_and_the_list_draws_as_rows_and_filtered() {
         }
     }
 
+    // New Project with graphics chosen: the engine's switches are drawn under its presets.
+    let plain = draw(&lists, Page::NewProject, |_| {});
+    let chosen = draw(&lists, Page::NewProject, |app| {
+        app.choose_graphics(vec![2, 1, 0]);
+    });
+    assert!(plain != chosen, "the chosen graphics are drawn");
+    keep("page_new_project_graphics", &chosen);
+
     let grid = &pages[0];
     let rows = draw(&lists, Page::Projects, |app| app.show_rows(true));
     keep("projects_rows", &rows);

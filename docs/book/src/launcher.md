@@ -54,6 +54,14 @@ A gallery of what the chosen engine can make: a blank project and the four start
 - **Language**: C++, Rust or graphs.
 - **Location**: the folder the project's folder is made in. The launcher remembers the last
   one.
+- **Graphics**: what the project draws with. **Template's own** leaves each scene as the
+  template set it up. A preset (**Performance**, **Balanced**, **High fidelity**) turns the
+  switches under it on and off, and each switch can then be changed by hand: anti-aliasing,
+  ambient occlusion, bloom, reflections, ray-traced reflections, dynamic global illumination
+  and motion blur. They are written to the project's `ackee.toml` as
+  [`[graphics]`](reference/cli.md#ackee-new) and laid over every scene; the editor's
+  **Graphics** menu changes them later. The list is the chosen engine's own, so an engine
+  from before it had one shows no Graphics here.
 - **Engine**: the engine that makes it, and that it builds against.
 
 **Create project** has that engine's `ackee new` make it, and opens it in the editor if the

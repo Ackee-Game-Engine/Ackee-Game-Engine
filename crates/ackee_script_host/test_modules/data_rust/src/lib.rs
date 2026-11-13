@@ -2,8 +2,8 @@
 //! and a behaviour that reaches the data by type.
 //!
 //! The second variant (`ACKEE_DATA_VARIANT=b`) is what a hot reload changes into: `Health` gains
-//! `armour` and puts `max` first, `Lifetime` and the `expire` system go, and `Tally` gains a
-//! field.
+//! `armour` and puts `max` first, `Spawner.remaining` becomes an `f32`, `Lifetime` and the
+//! `expire` system go, and `Tally` gains a field.
 
 use ackee::prelude::*;
 
@@ -50,11 +50,20 @@ pub struct Target {
     pub entity: Entity,
 }
 
-/// Spawns `remaining` children through commands, one a frame.
+/// Spawns `remaining` children through commands, one a frame. Variant b retypes the field (to
+/// `f32`), which a reload cannot carry over: it takes its default.
+#[cfg(not(data_variant_b))]
 #[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
 #[repr(C)]
 pub struct Spawner {
     pub remaining: u32,
+}
+
+#[cfg(data_variant_b)]
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Spawner {
+    pub remaining: f32,
 }
 
 #[cfg(not(data_variant_b))]
@@ -108,10 +117,22 @@ fn spawn_children(
     mut spawners: Query<(Entity, &mut Spawner)>,
 ) {
     for (entity, spawner) in spawners.iter() {
+        #[cfg(not(data_variant_b))]
         if spawner.remaining == 0 {
             continue;
         }
-        spawner.remaining -= 1;
+        #[cfg(data_variant_b)]
+        if spawner.remaining < 1.0 {
+            continue;
+        }
+        #[cfg(not(data_variant_b))]
+        {
+            spawner.remaining -= 1;
+        }
+        #[cfg(data_variant_b)]
+        {
+            spawner.remaining -= 1.0;
+        }
         #[cfg(not(data_variant_b))]
         let child = commands.spawn((
             Health::default(),

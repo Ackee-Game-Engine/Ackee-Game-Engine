@@ -13,7 +13,7 @@ use crate::archetype::ArchetypeId;
 use crate::blob_vec::DropFn;
 use crate::change::Ticks;
 use crate::component::ComponentId;
-use crate::dynamic::{DynamicIter, DynamicQuery};
+use crate::dynamic::{DynamicChunk, DynamicCursor, DynamicIter, DynamicQuery, DynamicRun};
 use crate::entity::{Entity, EntityLocation};
 use crate::error::EcsError;
 
@@ -112,6 +112,97 @@ impl World {
         query.refresh(&self.archetypes);
         // SAFETY: the caller's contract.
         unsafe { DynamicIter::new(&self.archetypes, query, ticks) }
+    }
+
+    /// Walks a query whose cache is already up to date ([`DynamicQuery::refresh_for`]) through
+    /// a shared borrow, with the tick window `ticks`: for walking one system's queries from
+    /// several threads at once, each walker taking its own chunks.
+    ///
+    /// Panics if the query's cache is stale.
+    ///
+    /// # Safety
+    /// For `'w`, the caller must hold access covering the query's
+    /// [`access`](DynamicQuery::access): nothing else may write what it reads, or touch what it
+    /// writes, and two walks of a query that writes must not hand out the same rows (split one
+    /// walk into chunks and give each chunk to one walker).
+    pub unsafe fn query_dynamic_unchecked<'w>(
+        &'w self,
+        query: &'w DynamicQuery,
+        ticks: Ticks,
+    ) -> DynamicIter<'w> {
+        assert!(
+            query.is_fresh(self.archetypes.len()),
+            "a dynamic query was walked without refreshing it against this world"
+        );
+        // SAFETY: the caller's contract.
+        unsafe { DynamicIter::new(&self.archetypes, query, ticks) }
+    }
+
+    /// The next run of a walk kept as a [`DynamicCursor`] rather than as borrowed chunks: each
+    /// call looks the world up afresh, so the walker may change the world between calls (spawn,
+    /// insert, despawn) without anything dangling. Rows that moved meanwhile may be visited
+    /// twice or not at all; every row handed out is a live one. `None` once the walk is done.
+    ///
+    /// Panics if the query's cache is stale ([`DynamicQuery::refresh_for`]).
+    ///
+    /// # Safety
+    /// As [`World::query_dynamic_unchecked`], for the duration of each call and the run's
+    /// pointers' use: nothing else may touch what the query writes until the next call.
+    pub unsafe fn query_dynamic_next_run<'w>(
+        &'w self,
+        query: &'w DynamicQuery,
+        ticks: Ticks,
+        cursor: &mut DynamicCursor,
+        max_rows: usize,
+        columns: &mut Vec<*mut u8>,
+    ) -> Option<DynamicRun<'w>> {
+        assert!(
+            query.is_fresh(self.archetypes.len()),
+            "a dynamic query was walked without refreshing it against this world"
+        );
+        let matched = DynamicChunk::matched(query);
+        cursor.last = None;
+        while let Some(&index) = matched.get(cursor.matched) {
+            let archetype = &self.archetypes[index];
+            if cursor.row < archetype.len() {
+                let offset = cursor.passed + cursor.row;
+                let mut chunk = DynamicChunk::at(archetype, query, ticks, cursor.row, offset);
+                if let Some(run) = chunk.next_run(max_rows, columns) {
+                    let end = chunk.position();
+                    cursor.last = Some((index, end - run.len, end));
+                    cursor.row = end;
+                    return Some(run);
+                }
+            }
+            cursor.passed += archetype.len();
+            cursor.matched += 1;
+            cursor.row = 0;
+        }
+        None
+    }
+
+    /// [`DynamicChunk::mark_changed`] for the last run a cursor handed out.
+    ///
+    /// # Safety
+    /// As [`World::query_dynamic_next_run`].
+    pub unsafe fn query_dynamic_mark_changed(
+        &self,
+        query: &DynamicQuery,
+        ticks: Ticks,
+        cursor: &DynamicCursor,
+        term: usize,
+        first: usize,
+        count: usize,
+    ) -> usize {
+        let Some((index, start, end)) = cursor.last else {
+            return 0;
+        };
+        let Some(archetype) = self.archetypes.get(index) else {
+            return 0;
+        };
+        let mut chunk = DynamicChunk::at(archetype, query, ticks, start.min(archetype.len()), 0);
+        chunk.set_last_run(start, end);
+        chunk.mark_changed(term, first, count)
     }
 
     // ----- Several components in one move --------------------------------------------------

@@ -35,6 +35,7 @@ mod component;
 mod dynamic;
 mod entity;
 mod error;
+mod external;
 mod query;
 mod reactive;
 mod system;
@@ -47,10 +48,12 @@ pub use change::{ComponentTicks, Ticks};
 pub use commands::CommandQueue;
 pub use component::{Component, ComponentDescriptor, ComponentId, Components};
 pub use dynamic::{
-    DynamicChunk, DynamicIter, DynamicQuery, DynamicQueryError, DynamicRun, DynamicTerm, TermAccess,
+    DynamicChunk, DynamicCursor, DynamicIter, DynamicQuery, DynamicQueryError, DynamicRun,
+    DynamicTerm, TermAccess,
 };
 pub use entity::Entity;
 pub use error::EcsError;
+pub use external::{ExternalBody, ExternalSystem, ExternalSystems};
 pub use query::{
     Access, Added, Changed, QueryChunk, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With,
     Without,

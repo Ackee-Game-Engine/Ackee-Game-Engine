@@ -1,0 +1,987 @@
+//! The script host's data components, module resources and module systems (Phase 26).
+
+use std::any::TypeId;
+use std::sync::Arc;
+
+use ackee_ecs::{
+    Access, ComponentDescriptor, ComponentId, DynamicQuery, DynamicTerm, Entity, ExternalBody,
+    ExternalSystem, ExternalSystems, TermAccess, World,
+};
+use ackee_reflect::{FieldDesc, PropertyValue};
+use ackee_scene::{GlobalTransform, Parent, Transform};
+use ackee_script_api::*;
+
+use crate::ScriptHost;
+use crate::data::{DataDef, DataType, ResourceType, Value};
+use crate::error::ScriptError;
+use crate::systems::{ModuleSystem, SystemDef, SystemRuntime, access_name};
+
+/// An engine component a query term or a handle may name, and whether it may be written.
+pub(crate) const ENGINE_TERMS: [(&str, bool); 3] = [
+    ("Transform", true),
+    ("GlobalTransform", false),
+    ("Parent", false),
+];
+
+/// What a data handle names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handle {
+    /// A data component, by index in `ScriptHost::data_types`.
+    Data(usize),
+    /// An engine component a query can name, and whether it may be written.
+    Engine(ComponentId, bool),
+}
+
+/// One module system as the editor, the profiler and the MCP server show it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemSummary {
+    /// `module.name`.
+    pub label: String,
+    /// `PreUpdate`, `FixedUpdate`, `Update` or `PostUpdate`.
+    pub stage: &'static str,
+    pub parallel: bool,
+    pub main_thread: bool,
+    pub commands: bool,
+    pub predicted: bool,
+    /// Each query's terms, as `access component`.
+    pub queries: Vec<Vec<String>>,
+    /// Resources, as `read name` or `write name`.
+    pub resources: Vec<String>,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    /// The last run's time, in milliseconds.
+    pub last_ms: f64,
+    /// Rows the last run was handed.
+    pub last_rows: u64,
+}
+
+pub(crate) fn stage_name(stage: usize) -> &'static str {
+    match stage {
+        0 => "PreUpdate",
+        1 => "FixedUpdate",
+        2 => "Update",
+        _ => "PostUpdate",
+    }
+}
+
+fn invalid(module: &str, reason: String) -> ScriptError {
+    ScriptError::InvalidModule {
+        path: std::path::PathBuf::from(module),
+        reason,
+    }
+}
+
+impl ScriptHost {
+    // ----- Lookups ------------------------------------------------------------------------
+
+    /// A live data type by qualified name.
+    pub(crate) fn data_index(&self, qualified: &str) -> Option<usize> {
+        self.data_by_name
+            .get(qualified)
+            .copied()
+            .filter(|&i| self.data_types[i].live)
+    }
+
+    /// Resolves a data component's name as a module writes it: `module.Name`, `Name` in
+    /// `module` (the caller's own), or a short name only one module uses.
+    pub(crate) fn resolve_data(&self, name: &str, module: Option<&str>) -> Option<usize> {
+        if let Some(i) = self.data_index(name) {
+            return Some(i);
+        }
+        if !name.contains('.')
+            && let Some(module) = module
+            && let Some(i) = self.data_index(&format!("{module}.{name}"))
+        {
+            return Some(i);
+        }
+        let mut matches = self
+            .data_types
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.live && d.qualified_name.rsplit('.').next() == Some(name));
+        let first = matches.next()?.0;
+        matches.next().is_none().then_some(first)
+    }
+
+    /// Resolves a module resource's name as [`ScriptHost::resolve_data`] does a component's.
+    pub(crate) fn resolve_resource(&self, name: &str, module: Option<&str>) -> Option<usize> {
+        let live = |i: usize| self.resource_types[i].live.then_some(i);
+        if let Some(&i) = self.resource_by_name.get(name)
+            && let Some(i) = live(i)
+        {
+            return Some(i);
+        }
+        if !name.contains('.')
+            && let Some(module) = module
+            && let Some(&i) = self.resource_by_name.get(&format!("{module}.{name}"))
+            && let Some(i) = live(i)
+        {
+            return Some(i);
+        }
+        let mut matches = self
+            .resource_types
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.live && r.qualified_name.rsplit('.').next() == Some(name));
+        let first = matches.next()?.0;
+        matches.next().is_none().then_some(first)
+    }
+
+    /// The handle (`ComponentId` index + 1) for a data component or an engine term.
+    pub(crate) fn data_handle(&self, world: &World, name: &str) -> u32 {
+        if let Some((_, _)) = ENGINE_TERMS.iter().find(|(n, _)| *n == name) {
+            let id = match name {
+                "Transform" => world.component_id::<Transform>(),
+                "GlobalTransform" => world.component_id::<GlobalTransform>(),
+                _ => world.component_id::<Parent>(),
+            };
+            return id.map_or(0, |id| id.index() + 1);
+        }
+        self.resolve_data(name, None)
+            .map_or(0, |i| self.data_types[i].component_id.index() + 1)
+    }
+
+    /// What a handle names.
+    pub(crate) fn handle(&self, world: &World, handle: u32) -> Option<Handle> {
+        let index = handle.checked_sub(1)?;
+        if let Some(i) = self
+            .data_types
+            .iter()
+            .position(|d| d.live && d.component_id.index() == index)
+        {
+            return Some(Handle::Data(i));
+        }
+        let engine = [
+            (world.component_id::<Transform>(), true),
+            (world.component_id::<GlobalTransform>(), false),
+            (world.component_id::<Parent>(), false),
+        ];
+        engine.into_iter().find_map(|(id, write)| {
+            id.filter(|id| id.index() == index)
+                .map(|id| Handle::Engine(id, write))
+        })
+    }
+
+    /// The size of a value of a handle's component, and where its entities are.
+    pub(crate) fn handle_value(&self, handle: Handle) -> (ComponentId, usize, Vec<usize>) {
+        match handle {
+            Handle::Data(i) => {
+                let d = &self.data_types[i];
+                (d.component_id, d.layout.size(), d.entity_offsets.clone())
+            }
+            Handle::Engine(id, _) => (id, size_of::<Transform>(), Vec::new()),
+        }
+    }
+
+    /// The qualified names of the live data components, sorted.
+    pub fn data_type_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .data_types
+            .iter()
+            .filter(|d| d.live)
+            .map(|d| d.qualified_name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Whether `type_name` (qualified) is a data component rather than a behaviour.
+    pub fn is_data_type(&self, type_name: &str) -> bool {
+        self.data_index(type_name).is_some()
+    }
+
+    /// The qualified names of the live module resources, sorted.
+    pub fn resource_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .resource_types
+            .iter()
+            .filter(|r| r.live)
+            .map(|r| r.qualified_name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A module resource's fields.
+    pub fn resource_fields(&self, name: &str) -> Vec<FieldDesc> {
+        self.resolve_resource(name, None)
+            .map(|i| self.resource_types[i].fields.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether a module resource is replicated as a whole.
+    pub fn resource_replicated(&self, name: &str) -> bool {
+        self.resolve_resource(name, None)
+            .is_some_and(|i| self.resource_types[i].flags & ACKEE_DATA_REPLICATED != 0)
+    }
+
+    /// Every field of a module resource with its value.
+    pub fn resource_properties(&self, world: &World, name: &str) -> Vec<(String, PropertyValue)> {
+        let Some(i) = self.resolve_resource(name, None) else {
+            return Vec::new();
+        };
+        let resource = &self.resource_types[i];
+        let Some(ptr) = world.dynamic_resource(resource.resource_id) else {
+            return Vec::new();
+        };
+        resource
+            .fields
+            .iter()
+            // SAFETY: the resource's value is laid out as its fields (checked at load).
+            .map(|f| {
+                (f.name.clone(), unsafe {
+                    ackee_reflect::read(&f.ty, ptr.as_ptr().add(f.offset))
+                })
+            })
+            .collect()
+    }
+
+    /// Writes one field of a module resource.
+    pub fn set_resource_property(
+        &self,
+        world: &mut World,
+        name: &str,
+        property: &str,
+        value: PropertyValue,
+    ) -> Result<(), ScriptError> {
+        let i = self
+            .resolve_resource(name, None)
+            .ok_or_else(|| ScriptError::UnknownType(name.into()))?;
+        let resource = &self.resource_types[i];
+        let field = resource
+            .fields
+            .iter()
+            .find(|f| f.name == property)
+            .ok_or_else(|| ScriptError::UnknownProperty {
+                type_name: name.into(),
+                property: property.into(),
+            })?;
+        let ptr = world
+            .dynamic_resource_mut(resource.resource_id)
+            .ok_or_else(|| ScriptError::UnknownType(name.into()))?;
+        // SAFETY: as above; plain data allocates nothing.
+        unsafe { ackee_reflect::write(&field.ty, ptr.as_ptr().add(field.offset), &value) }.map_err(
+            |error| ScriptError::PropertyValue {
+                property: property.into(),
+                message: error.to_string(),
+            },
+        )
+    }
+
+    /// A module resource's whole value as bytes, and its replacement: what saves and
+    /// replication carry.
+    pub fn resource_bytes(&self, world: &World, name: &str) -> Option<Vec<u8>> {
+        let resource = &self.resource_types[self.resolve_resource(name, None)?];
+        let ptr = world.dynamic_resource(resource.resource_id)?;
+        // SAFETY: the value is `layout.size()` bytes.
+        Some(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), resource.layout.size()) }.to_vec())
+    }
+
+    /// Replaces a module resource's value with `bytes` (its exact size). Entity fields are
+    /// taken as they are.
+    pub fn set_resource_bytes(&self, world: &mut World, name: &str, bytes: &[u8]) -> bool {
+        let Some(i) = self.resolve_resource(name, None) else {
+            return false;
+        };
+        let resource = &self.resource_types[i];
+        if bytes.len() != resource.layout.size() {
+            return false;
+        }
+        let Some(ptr) = world.dynamic_resource_mut(resource.resource_id) else {
+            return false;
+        };
+        // SAFETY: the value is exactly `bytes.len()` bytes of plain data.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.as_ptr(), bytes.len()) };
+        true
+    }
+
+    /// The module systems, in the order the schedule is given them.
+    pub fn systems(&self) -> Vec<SystemSummary> {
+        self.systems
+            .iter()
+            .map(|s| SystemSummary {
+                label: s.label.clone(),
+                stage: stage_name(s.stage),
+                parallel: s.flags & ACKEE_SYSTEM_PARALLEL != 0,
+                main_thread: s.flags & ACKEE_SYSTEM_MAIN_THREAD != 0,
+                commands: s.flags & ACKEE_SYSTEM_COMMANDS != 0,
+                predicted: s.flags & ACKEE_SYSTEM_PREDICTED != 0,
+                queries: s.query_text.clone(),
+                resources: s.resource_text.clone(),
+                before: s.before.clone(),
+                after: s.after.clone(),
+                last_ms: s
+                    .runtime
+                    .last_nanos
+                    .load(std::sync::atomic::Ordering::Relaxed) as f64
+                    / 1e6,
+                last_rows: s
+                    .runtime
+                    .last_rows
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            })
+            .collect()
+    }
+
+    // ----- Registration -------------------------------------------------------------------
+
+    /// Registers a module's data components: each straight into the ECS with its own layout and
+    /// no destructor. A type that comes back after a reload dropped it keeps its old id.
+    pub(crate) fn register_data(
+        &mut self,
+        world: &mut World,
+        module_index: usize,
+        module_name: &str,
+        defs: &[DataDef],
+        abi_minor: u32,
+    ) -> Result<Vec<String>, ScriptError> {
+        let mut added = Vec::new();
+        for def in defs {
+            let qualified = format!("{module_name}.{}", def.name);
+            if self.data_index(&qualified).is_some() || self.type_by_name.contains_key(&qualified) {
+                return Err(ScriptError::DuplicateType(qualified));
+            }
+            let component_id = match world.component_id_by_name(&qualified) {
+                Some(id) => {
+                    // A type returning: re-lay out its (empty) columns if its layout changed.
+                    let same = world
+                        .component_descriptor(id)
+                        .is_some_and(|d| d.layout() == def.layout);
+                    if !same {
+                        let mut nothing = |_: *const u8, _: *mut u8| {};
+                        // SAFETY: the type was removed from every entity when it went, so no
+                        // value is migrated; plain data has no destructor.
+                        unsafe { world.relayout_component(id, def.layout, None, &mut nothing) }
+                            .map_err(ScriptError::Ecs)?;
+                    }
+                    id
+                }
+                None => {
+                    // SAFETY: plain data, moved by copying bytes, with no destructor; the field
+                    // rule keeps out anything that owns memory.
+                    let descriptor = unsafe {
+                        ComponentDescriptor::new_foreign(qualified.clone(), def.layout, None)
+                    };
+                    world
+                        .register_component_descriptor(descriptor)
+                        .map_err(ScriptError::Ecs)?
+                }
+            };
+            let record = DataType {
+                qualified_name: qualified.clone(),
+                component_id,
+                module: module_index,
+                layout: def.layout,
+                fields: def.fields.clone(),
+                defaults: def.defaults.clone(),
+                entity_offsets: crate::data::entity_offsets(&def.fields),
+                abi_minor,
+                live: true,
+            };
+            match self.data_by_name.get(&qualified) {
+                Some(&i) => self.data_types[i] = record,
+                None => {
+                    self.data_by_name
+                        .insert(qualified.clone(), self.data_types.len());
+                    self.data_types.push(record);
+                }
+            }
+            added.push(qualified);
+        }
+        Ok(added)
+    }
+
+    /// Registers a module's resources, each starting as its defaults unless the world already
+    /// holds a value of the same layout under its name.
+    pub(crate) fn register_resources(
+        &mut self,
+        world: &mut World,
+        module_index: usize,
+        module_name: &str,
+        defs: &[DataDef],
+    ) -> Result<(), ScriptError> {
+        for def in defs {
+            let qualified = format!("{module_name}.{}", def.name);
+            if self.resolve_resource(&qualified, None).is_some() {
+                return Err(ScriptError::DuplicateType(qualified));
+            }
+            let keep = world
+                .dynamic_resource_id(&qualified)
+                .and_then(|id| world.dynamic_resource_layout(id))
+                .is_some_and(|layout| layout == def.layout);
+            let resource_id = match (keep, world.dynamic_resource_id(&qualified)) {
+                (true, Some(id)) => id,
+                _ => {
+                    let value = Value::from_bytes(&def.defaults);
+                    if let Some(id) = world.dynamic_resource_id(&qualified) {
+                        world.remove_dynamic_resource(id);
+                    }
+                    // SAFETY: the defaults are a valid value of the layout; plain data.
+                    unsafe {
+                        world.insert_dynamic_resource(&qualified, def.layout, value.as_ptr(), None)
+                    }
+                    .map_err(ScriptError::Ecs)?
+                }
+            };
+            let record = ResourceType {
+                qualified_name: qualified.clone(),
+                resource_id,
+                module: module_index,
+                layout: def.layout,
+                fields: def.fields.clone(),
+                defaults: def.defaults.clone(),
+                flags: def.flags,
+                live: true,
+            };
+            match self.resource_by_name.get(&qualified) {
+                Some(&i) => self.resource_types[i] = record,
+                None => {
+                    self.resource_by_name
+                        .insert(qualified, self.resource_types.len());
+                    self.resource_types.push(record);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves and registers a module's systems, then hands every module system to the
+    /// schedule. Refused, naming the system, for a term or a resource nothing has, an ordering
+    /// that names nothing, or a parallel system that writes outside its first query.
+    pub(crate) fn register_systems(
+        &mut self,
+        world: &mut World,
+        module_index: usize,
+        module_name: &str,
+        defs: &[SystemDef],
+        abi_minor: u32,
+    ) -> Result<(), ScriptError> {
+        let mut resolved = Vec::with_capacity(defs.len());
+        for def in defs {
+            resolved.push(self.resolve_system(
+                world,
+                module_index,
+                module_name,
+                def,
+                defs,
+                abi_minor,
+            )?);
+        }
+        self.systems.extend(resolved);
+        self.publish_systems(world);
+        Ok(())
+    }
+
+    fn resolve_system(
+        &self,
+        world: &mut World,
+        module_index: usize,
+        module_name: &str,
+        def: &SystemDef,
+        siblings: &[SystemDef],
+        abi_minor: u32,
+    ) -> Result<ModuleSystem, ScriptError> {
+        let label = format!("{module_name}.{}", def.name);
+        let fail = |reason: String| invalid(module_name, format!("system `{label}`: {reason}"));
+        let parallel = def.flags & ACKEE_SYSTEM_PARALLEL != 0;
+        let main_thread = def.flags & ACKEE_SYSTEM_MAIN_THREAD != 0;
+        if parallel && main_thread {
+            return Err(fail(
+                "a system cannot be both parallel and main-thread".into(),
+            ));
+        }
+        if def.flags & ACKEE_SYSTEM_PREDICTED != 0 && def.stage != ACKEE_STAGE_FIXED_UPDATE {
+            return Err(fail("only a fixed-update system can be predicted".into()));
+        }
+        let mut access = Access::default();
+        let mut queries = Vec::with_capacity(def.queries.len());
+        let mut query_text = Vec::new();
+        for (q, terms) in def.queries.iter().enumerate() {
+            let mut dynamic = Vec::with_capacity(terms.len());
+            let mut text = Vec::new();
+            for (name, term_access) in terms {
+                let (id, writable) = if let Some(&(engine, writable)) =
+                    ENGINE_TERMS.iter().find(|(n, _)| n == name)
+                {
+                    let id = match engine {
+                        "Transform" => world.register_component::<Transform>(),
+                        "GlobalTransform" => world.register_component::<GlobalTransform>(),
+                        _ => world.register_component::<Parent>(),
+                    };
+                    (id, writable)
+                } else {
+                    let index = self.resolve_data(name, Some(module_name)).ok_or_else(|| {
+                        fail(format!(
+                            "query {q} names `{name}`, which is no data component"
+                        ))
+                    })?;
+                    (self.data_types[index].component_id, true)
+                };
+                let term = match *term_access {
+                    ACKEE_TERM_READ => TermAccess::Read,
+                    ACKEE_TERM_WRITE => TermAccess::Write,
+                    ACKEE_TERM_WRITE_MARKED => TermAccess::WriteMarked,
+                    ACKEE_TERM_WITH => TermAccess::With,
+                    ACKEE_TERM_WITHOUT => TermAccess::Without,
+                    ACKEE_TERM_ADDED => TermAccess::Added,
+                    _ => TermAccess::Changed,
+                };
+                if term.writes() && !writable {
+                    return Err(fail(format!(
+                        "query {q} writes `{name}`, which is read only"
+                    )));
+                }
+                if term.writes() && parallel && q > 0 {
+                    return Err(fail(format!(
+                        "a parallel system may write only through its first query; query {q} writes `{name}`"
+                    )));
+                }
+                dynamic.push(DynamicTerm::new(id, term));
+                text.push(format!("{} {name}", access_name(*term_access)));
+            }
+            let query = DynamicQuery::new(dynamic).map_err(|e| fail(format!("query {q}: {e}")))?;
+            access.extend(query.access());
+            queries.push(query);
+            query_text.push(text);
+        }
+        // Queries of one system may not alias each other's writes either.
+        for (i, a) in queries.iter().enumerate() {
+            for b in &queries[i + 1..] {
+                let overlap = a.access().writes().any(|w| {
+                    b.access()
+                        .reads()
+                        .chain(b.access().writes())
+                        .any(|r| r == w)
+                }) || b
+                    .access()
+                    .writes()
+                    .any(|w| a.access().reads().any(|r| r == w));
+                if overlap {
+                    return Err(fail(
+                        "two of its queries reach the same component and one writes it".into(),
+                    ));
+                }
+            }
+        }
+        let mut resources = Vec::with_capacity(def.resources.len());
+        let mut resource_text = Vec::new();
+        for (name, write) in &def.resources {
+            let index = self
+                .resolve_resource(name, Some(module_name))
+                .ok_or_else(|| {
+                    fail(format!(
+                        "it names the resource `{name}`, which nothing declares"
+                    ))
+                })?;
+            if *write && parallel {
+                return Err(fail(format!(
+                    "a parallel system's pieces run at once, so it may not write the resource `{name}`"
+                )));
+            }
+            let id = self.resource_types[index].resource_id;
+            match write {
+                true => access.dynamic_resource_write(id),
+                false => access.dynamic_resource_read(id),
+            }
+            resources.push((id, *write));
+            resource_text.push(format!(
+                "{} {}",
+                if *write { "write" } else { "read" },
+                self.resource_types[index].qualified_name
+            ));
+        }
+        if def.flags & ACKEE_SYSTEM_COMMANDS != 0 {
+            access.set_commands();
+        }
+        // What every system body reads to run: the host's type records and the time.
+        access.resource_read(TypeId::of::<ScriptHost>());
+        access.resource_read(TypeId::of::<ackee_core::Time>());
+        access.resource_read(TypeId::of::<ackee_core::FixedTime>());
+
+        let stage = def.stage as usize;
+        let known: Vec<String> = world
+            .resource::<ExternalSystems>()
+            .map(|e| e.labels(stage).to_vec())
+            .unwrap_or_default();
+        let resolve_label = |name: &str| -> Result<String, ScriptError> {
+            if known.iter().any(|k| k == name) {
+                return Ok(name.to_owned());
+            }
+            if let Some(sibling) = siblings.iter().find(|s| s.name == name) {
+                if sibling.stage != def.stage {
+                    return Err(fail(format!(
+                        "it orders itself against `{name}`, which runs in another stage"
+                    )));
+                }
+                return Ok(format!("{module_name}.{name}"));
+            }
+            if let Some(other) = self.systems.iter().find(|s| s.label == name) {
+                if other.stage != stage {
+                    return Err(fail(format!(
+                        "it orders itself against `{name}`, which runs in another stage"
+                    )));
+                }
+                return Ok(name.to_owned());
+            }
+            if let Some(own) = name.strip_prefix(&format!("{module_name}."))
+                && siblings
+                    .iter()
+                    .any(|s| s.name == own && s.stage == def.stage)
+            {
+                return Ok(name.to_owned());
+            }
+            // Before the schedule has said what it has (a host without an app), an engine
+            // label cannot be checked; the schedule warns about one it lacks.
+            if known.is_empty()
+                && world
+                    .resource::<ExternalSystems>()
+                    .is_none_or(|e| !e.knows_labels())
+            {
+                return Ok(name.to_owned());
+            }
+            Err(fail(format!(
+                "it orders itself against `{name}`, which is no system in {}",
+                stage_name(stage)
+            )))
+        };
+        let before = def
+            .before
+            .iter()
+            .map(|n| resolve_label(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut after = def
+            .after
+            .iter()
+            .map(|n| resolve_label(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Unless ordered otherwise, a stage's module systems run after its behaviours.
+        if before.is_empty() && after.is_empty() {
+            let behaviours = match def.stage {
+                ACKEE_STAGE_FIXED_UPDATE => Some("scripts fixed"),
+                ACKEE_STAGE_UPDATE => Some("scripts"),
+                _ => None,
+            };
+            if let Some(label) = behaviours
+                && known.iter().any(|k| k == label)
+            {
+                after.push(label.to_owned());
+            }
+        }
+        let mut names: Vec<String> = query_text.iter().flatten().cloned().collect();
+        names.extend(resource_text.iter().cloned());
+        if parallel {
+            names.push("parallel".into());
+        }
+        let runtime = Arc::new(SystemRuntime::new(
+            label.clone(),
+            def.run,
+            def.flags,
+            def.stage,
+            queries,
+            resources,
+            abi_minor,
+        ));
+        Ok(ModuleSystem {
+            label,
+            module: module_index,
+            stage,
+            flags: def.flags,
+            before,
+            after,
+            access,
+            names,
+            runtime,
+            query_text,
+            resource_text,
+        })
+    }
+
+    /// Hands every live module system to the schedule, through the world's [`ExternalSystems`].
+    pub(crate) fn publish_systems(&self, world: &mut World) {
+        let systems = self
+            .systems
+            .iter()
+            .map(|s| {
+                let runtime = s.runtime.clone();
+                let body = if s.flags & ACKEE_SYSTEM_MAIN_THREAD != 0 {
+                    ExternalBody::Exclusive(Arc::new(move |world: &mut World| {
+                        if world.resource::<ScriptHost>().is_some() {
+                            world.resource_scope::<ScriptHost, _>(|world, host| {
+                                runtime.run_exclusive(host, world);
+                            });
+                        }
+                    }))
+                } else {
+                    ExternalBody::Parallel(Arc::new(
+                        move |view: &mut ackee_ecs::SystemWorld<'_>| {
+                            runtime.run_view(view);
+                        },
+                    ))
+                };
+                ExternalSystem {
+                    label: s.label.clone(),
+                    stage: s.stage,
+                    before: s.before.clone(),
+                    after: s.after.clone(),
+                    access: s.access.clone(),
+                    names: s.names.clone(),
+                    body,
+                }
+            })
+            .collect();
+        if world.resource::<ExternalSystems>().is_none() {
+            world.insert_resource(ExternalSystems::default());
+        }
+        if let Some(external) = world.resource_mut::<ExternalSystems>() {
+            external.set(systems);
+        }
+    }
+
+    /// Ends a module's systems: their bodies stop calling into it before its code goes.
+    pub(crate) fn end_systems(&mut self, world: &mut World, module_index: usize) {
+        for system in &self.systems {
+            if system.module == module_index {
+                system
+                    .runtime
+                    .alive
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        self.systems.retain(|s| s.module != module_index);
+        self.publish_systems(world);
+    }
+
+    /// Takes a module's data components off every entity and its resources out of the world,
+    /// and forgets them; their component ids stay for their return.
+    pub(crate) fn retire_data(&mut self, world: &mut World, module_index: usize) {
+        for data in &mut self.data_types {
+            if data.module == module_index && data.live {
+                for entity in world.entities_with(data.component_id) {
+                    world.remove_by_id(entity, data.component_id);
+                }
+                data.live = false;
+            }
+        }
+        for resource in &mut self.resource_types {
+            if resource.module == module_index && resource.live {
+                world.remove_dynamic_resource(resource.resource_id);
+                resource.live = false;
+            }
+        }
+    }
+
+    /// Inserts a data component with its defaults (what `add_script` does for a data type).
+    pub(crate) fn insert_data_default(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        index: usize,
+    ) -> Result<(), ScriptError> {
+        let data = &self.data_types[index];
+        if world.has_by_id(entity, data.component_id) {
+            return Ok(());
+        }
+        let value = Value::from_bytes(&data.defaults);
+        let ptr = std::ptr::NonNull::new(value.as_ptr().cast_mut()).expect("never null");
+        // SAFETY: the defaults are a valid value of the type; plain data is copied in.
+        unsafe { world.insert_by_ids(entity, &[(data.component_id, ptr)]) }
+            .map_err(ScriptError::Ecs)
+    }
+
+    /// The location of a data component's field on an entity.
+    pub(crate) fn data_field(
+        &self,
+        world: &World,
+        entity: Entity,
+        index: usize,
+        property: &str,
+    ) -> Option<(*mut u8, &FieldDesc)> {
+        let data = &self.data_types[index];
+        let field = data.fields.iter().find(|f| f.name == property)?;
+        let ptr = world.get_by_id(entity, data.component_id)?;
+        Some((ptr.as_ptr(), field))
+    }
+
+    /// Migrates a module's data components and resources to a reloaded definition: a type
+    /// whose layout changed is re-laid out by field name and type through the ECS, one that
+    /// went is taken off its entities, a new one registered. Returns what it did.
+    pub(crate) fn reload_data(
+        &mut self,
+        world: &mut World,
+        module_index: usize,
+        module_name: &str,
+        data: &[DataDef],
+        resources: &[DataDef],
+        abi_minor: u32,
+        report: &mut crate::ReloadReport,
+    ) -> Result<(), ScriptError> {
+        // Data components.
+        let old: Vec<usize> = (0..self.data_types.len())
+            .filter(|&i| self.data_types[i].module == module_index && self.data_types[i].live)
+            .collect();
+        for i in old {
+            let qualified = self.data_types[i].qualified_name.clone();
+            let short = qualified
+                .strip_prefix(&format!("{module_name}."))
+                .unwrap_or(&qualified)
+                .to_owned();
+            match data.iter().find(|d| d.name == short) {
+                Some(def) => {
+                    let old_type = self.data_types[i].clone();
+                    if old_type.layout != def.layout || old_type.fields != def.fields {
+                        let mut kept = Vec::new();
+                        let mut added = Vec::new();
+                        let mut dropped = Vec::new();
+                        let mut migrate = |from: *const u8, to: *mut u8| {
+                            // SAFETY: `from` is a live old value, `to` room for a new one.
+                            let m = unsafe {
+                                crate::data::migrate(
+                                    &old_type.fields,
+                                    from,
+                                    &def.fields,
+                                    &def.defaults,
+                                    to,
+                                )
+                            };
+                            if kept.is_empty() && added.is_empty() && dropped.is_empty() {
+                                kept = m.kept;
+                                added = [m.added, m.retyped].concat();
+                                dropped = m.dropped;
+                            }
+                        };
+                        // SAFETY: `migrate` writes a whole new value from each old one; plain
+                        // data has no destructor.
+                        let moved = unsafe {
+                            world.relayout_component(
+                                old_type.component_id,
+                                def.layout,
+                                None,
+                                &mut migrate,
+                            )
+                        }
+                        .map_err(ScriptError::Ecs)?;
+                        if added.is_empty() && dropped.is_empty() {
+                            let m = crate::data::field_changes(&old_type.fields, &def.fields);
+                            added = m.0;
+                            dropped = m.1;
+                        }
+                        ackee_core::log::info!(
+                            target: "script",
+                            data = %qualified,
+                            values = moved,
+                            added = ?added,
+                            dropped = ?dropped,
+                            "a data component's layout changed; its values were migrated by field name"
+                        );
+                        report.data_migrated += moved;
+                        report
+                            .fields_added
+                            .extend(added.into_iter().map(|f| format!("{qualified}.{f}")));
+                        report
+                            .fields_dropped
+                            .extend(dropped.into_iter().map(|f| format!("{qualified}.{f}")));
+                    }
+                    let record = &mut self.data_types[i];
+                    record.layout = def.layout;
+                    record.fields = def.fields.clone();
+                    record.defaults = def.defaults.clone();
+                    record.entity_offsets = crate::data::entity_offsets(&def.fields);
+                    record.abi_minor = abi_minor;
+                }
+                None => {
+                    let id = self.data_types[i].component_id;
+                    let entities = world.entities_with(id);
+                    ackee_core::log::warn!(
+                        target: "script",
+                        data = %qualified,
+                        entities = entities.len(),
+                        "a data component went with a reload; it was taken off its entities"
+                    );
+                    for entity in entities {
+                        world.remove_by_id(entity, id);
+                    }
+                    self.data_types[i].live = false;
+                    report.types_removed.push(qualified);
+                }
+            }
+        }
+        let new: Vec<DataDef> = data
+            .iter()
+            .filter(|d| {
+                self.data_index(&format!("{module_name}.{}", d.name))
+                    .is_none()
+            })
+            .cloned()
+            .collect();
+        report.types_added.extend(self.register_data(
+            world,
+            module_index,
+            module_name,
+            &new,
+            abi_minor,
+        )?);
+
+        // Resources.
+        let old: Vec<usize> = (0..self.resource_types.len())
+            .filter(|&i| {
+                self.resource_types[i].module == module_index && self.resource_types[i].live
+            })
+            .collect();
+        for i in old {
+            let qualified = self.resource_types[i].qualified_name.clone();
+            let short = qualified
+                .strip_prefix(&format!("{module_name}."))
+                .unwrap_or(&qualified)
+                .to_owned();
+            match resources.iter().find(|d| d.name == short) {
+                Some(def) => {
+                    let old_type = self.resource_types[i].clone();
+                    if old_type.layout != def.layout || old_type.fields != def.fields {
+                        let mut migrate = |from: *const u8, to: *mut u8| {
+                            // SAFETY: as for a component.
+                            unsafe {
+                                crate::data::migrate(
+                                    &old_type.fields,
+                                    from,
+                                    &def.fields,
+                                    &def.defaults,
+                                    to,
+                                )
+                            };
+                        };
+                        // SAFETY: as for a component.
+                        unsafe {
+                            world.relayout_dynamic_resource(
+                                old_type.resource_id,
+                                def.layout,
+                                None,
+                                &mut migrate,
+                            )
+                        }
+                        .map_err(ScriptError::Ecs)?;
+                    }
+                    let record = &mut self.resource_types[i];
+                    record.layout = def.layout;
+                    record.fields = def.fields.clone();
+                    record.defaults = def.defaults.clone();
+                    record.flags = def.flags;
+                }
+                None => {
+                    world.remove_dynamic_resource(self.resource_types[i].resource_id);
+                    self.resource_types[i].live = false;
+                    report.types_removed.push(qualified);
+                }
+            }
+        }
+        let new: Vec<DataDef> = resources
+            .iter()
+            .filter(|d| {
+                self.resolve_resource(&format!("{module_name}.{}", d.name), None)
+                    .is_none()
+            })
+            .cloned()
+            .collect();
+        self.register_resources(world, module_index, module_name, &new)?;
+        Ok(())
+    }
+}

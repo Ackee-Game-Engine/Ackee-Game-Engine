@@ -1,5 +1,7 @@
 //! Procedural macros for the Ackee Rust SDK. Use them through the `ackee` crate.
 
+mod data;
+
 use proc_macro::TokenStream;
 use proc_macro2::{Literal, Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
@@ -36,6 +38,39 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
 
 /// Makes a `#[repr(i32)]` enum of unit variants usable as a property, array element,
 /// function parameter or result.
+/// Derives [`Data`] for a `#[repr(C)]`, `Copy` struct with named fields: a data component
+/// stored in the engine's columns (ABI 1.52). Every field is reflected; `#[property(...)]` on a
+/// field gives it a behaviour property's options.
+#[proc_macro_derive(Data, attributes(property))]
+pub fn derive_data(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    data::expand_data(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives [`Resource`] for a `#[repr(C)]`, `Copy` struct with named fields: a module resource
+/// (ABI 1.52). `#[resource(replicated)]` sends its whole value to clients.
+#[proc_macro_derive(Resource, attributes(property, resource))]
+pub fn derive_resource(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    data::expand_resource(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Makes a function a system (ABI 1.52): its parameters (`&SystemCtx`, `Query<Data, Filter>`,
+/// `Res<R>`, `ResMut<R>`, `Commands`) are its declaration, so what it reaches cannot drift from
+/// what it says. Options: `stage = pre_update | fixed_update | update | post_update`,
+/// `before = "label"`, `after = "label"`, `parallel`, `main_thread`, `predicted`.
+#[proc_macro_attribute]
+pub fn system(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(item as syn::ItemFn);
+    data::expand_system(attr.into(), item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 #[proc_macro_derive(Enum)]
 pub fn derive_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

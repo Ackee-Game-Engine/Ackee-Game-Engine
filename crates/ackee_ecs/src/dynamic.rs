@@ -230,6 +230,18 @@ impl DynamicQuery {
         self.seen = archetypes.len();
     }
 
+    /// Brings the archetype cache up to date with `world`, for a walk through
+    /// [`World::query_dynamic_unchecked`](crate::World::query_dynamic_unchecked), which takes
+    /// the query shared.
+    pub fn refresh_for(&mut self, world: &crate::World) {
+        self.refresh(world.tables().0);
+    }
+
+    /// Whether the cache has seen exactly `archetypes` archetypes.
+    pub(crate) fn is_fresh(&self, archetypes: usize) -> bool {
+        self.seen == archetypes
+    }
+
     /// Forgets the cache, for a world whose archetypes this query has not seen.
     pub fn reset_cache(&mut self) {
         self.matched.clear();
@@ -487,6 +499,66 @@ impl<'w> DynamicChunk<'w> {
                 .expect("the archetype matches the query")
                 .ticks(row)
         })
+    }
+}
+
+/// Where a walk of a [`DynamicQuery`] through
+/// [`World::query_dynamic_next_run`](crate::World::query_dynamic_next_run) has got to: for a
+/// walker that may change the world between runs (a module's main-thread system), which must
+/// not hold borrows into the world across them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DynamicCursor {
+    /// Position in the query's matched archetypes.
+    pub(crate) matched: usize,
+    pub(crate) row: usize,
+    /// How many rows of the walk came before this archetype, for runs' offsets.
+    pub(crate) passed: usize,
+    /// The archetype index and rows of the last run handed out.
+    pub(crate) last: Option<(usize, usize, usize)>,
+}
+
+impl DynamicCursor {
+    /// A cursor at the start of the walk.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl<'w> DynamicChunk<'w> {
+    /// A chunk over rows `row..` of one archetype, for a cursor's step.
+    pub(crate) fn at(
+        archetype: &'w Archetype,
+        query: &'w DynamicQuery,
+        ticks: Ticks,
+        row: usize,
+        offset: usize,
+    ) -> Self {
+        Self {
+            archetype,
+            query,
+            ticks,
+            start: row,
+            row,
+            end: archetype.len(),
+            offset,
+            last_run: None,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Where the walk has got to in this chunk's archetype.
+    pub(crate) fn position(&self) -> usize {
+        self.row
+    }
+
+    /// Restores the last run, for `mark_changed` through a cursor.
+    pub(crate) fn set_last_run(&mut self, start: usize, end: usize) {
+        self.last_run = Some((start, end.min(self.archetype.len())));
+    }
+
+    /// The archetype indices of a query's matches, for a cursor.
+    pub(crate) fn matched(query: &DynamicQuery) -> &[usize] {
+        &query.matched
     }
 }
 

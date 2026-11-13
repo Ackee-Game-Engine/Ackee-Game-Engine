@@ -1,0 +1,205 @@
+//! Phase 26's test module: data components, a module resource, systems of every kind, commands,
+//! and a behaviour that reaches the data by type.
+//!
+//! The second variant (`ACKEE_DATA_VARIANT=b`) is what a hot reload changes into: `Health` gains
+//! `armour` and puts `max` first, `Lifetime` and the `expire` system go, and `Tally` gains a
+//! field.
+
+use ackee::prelude::*;
+
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Velocity {
+    pub value: Vec3,
+}
+
+#[cfg(not(data_variant_b))]
+#[derive(Data, Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct Health {
+    pub hp: f32,
+    #[property(replicated)]
+    pub max: f32,
+}
+
+#[cfg(data_variant_b)]
+#[derive(Data, Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct Health {
+    #[property(replicated)]
+    pub max: f32,
+    pub hp: f32,
+    pub armour: f32,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Self {
+            hp: 100.0,
+            max: 100.0,
+            #[cfg(data_variant_b)]
+            armour: 5.0,
+        }
+    }
+}
+
+/// Another entity, for placeholder remapping.
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Target {
+    pub entity: Entity,
+}
+
+/// Spawns `remaining` children through commands, one a frame.
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Spawner {
+    pub remaining: u32,
+}
+
+#[cfg(not(data_variant_b))]
+#[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Lifetime {
+    pub seconds: f32,
+}
+
+#[derive(Resource, Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Tally {
+    pub changed: u32,
+    pub spawned: u32,
+    #[cfg(data_variant_b)]
+    pub reloaded: u32,
+}
+
+/// Moves every entity with a velocity, on the fixed step.
+#[system(stage = fixed_update)]
+fn integrate(ctx: &SystemCtx, mut movers: Query<(&mut Transform, &Velocity)>) {
+    let dt = ctx.delta_seconds();
+    for (transform, velocity) in movers.iter() {
+        transform.translation += velocity.value * dt;
+    }
+}
+
+/// Every entity's health runs down, in pieces across the workers.
+#[system(stage = update, parallel)]
+fn decay(ctx: &SystemCtx, mut healths: Query<&mut Health>) {
+    let dt = ctx.delta_seconds();
+    for health in healths.iter() {
+        health.hp -= dt;
+    }
+}
+
+/// Counts what `decay` changed, after it.
+#[system(stage = update, after = "decay")]
+fn count(mut tally: ResMut<Tally>, mut changed: Query<Entity, Changed<Health>>) {
+    let n = changed.iter().count() as u32;
+    tally.changed += n;
+}
+
+/// Spawns one child a frame for each spawner, each targeting its spawner, and one more that
+/// targets the child just spawned (a placeholder in a value).
+#[system(stage = update)]
+fn spawn_children(
+    mut commands: Commands,
+    mut tally: ResMut<Tally>,
+    mut spawners: Query<(Entity, &mut Spawner)>,
+) {
+    for (entity, spawner) in spawners.iter() {
+        if spawner.remaining == 0 {
+            continue;
+        }
+        spawner.remaining -= 1;
+        #[cfg(not(data_variant_b))]
+        let child = commands.spawn((
+            Health::default(),
+            Target { entity },
+            Lifetime { seconds: 0.25 },
+        ));
+        #[cfg(data_variant_b)]
+        let child = commands.spawn((Health::default(), Target { entity }));
+        commands.spawn(Target { entity: child });
+        tally.spawned += 2;
+    }
+}
+
+#[cfg(not(data_variant_b))]
+/// Despawns what has outlived its lifetime.
+#[system(stage = update)]
+fn expire(ctx: &SystemCtx, mut commands: Commands, mut lives: Query<(Entity, &mut Lifetime)>) {
+    let dt = ctx.delta_seconds();
+    for (entity, life) in lives.iter() {
+        life.seconds -= dt;
+        if life.seconds <= 0.0 {
+            commands.despawn(entity);
+        }
+    }
+}
+
+/// A main-thread system: spawns through the engine API between its walks.
+#[system(stage = post_update, main_thread)]
+fn census(ctx: &SystemCtx, mut targets: Query<(Entity, &Target)>) {
+    let mut seen = 0u32;
+    for _ in targets.iter() {
+        seen += 1;
+    }
+    if seen > 1000 {
+        ctx.engine().log(ackee::LogLevel::Warn, "too many targets");
+    }
+}
+
+/// A behaviour reaching data by type: halves its own entity's health on its first tick, and
+/// gives itself a velocity through a deferred insert.
+#[derive(Component, Default, Debug)]
+pub struct Medic {
+    #[property]
+    pub ticks: u32,
+    #[property]
+    pub seen_hp: f32,
+}
+
+impl Behaviour for Medic {
+    fn on_tick(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        let me = ctx.entity();
+        self.ticks += 1;
+        if let Some(health) = ctx.get::<Health>(me) {
+            self.seen_hp = health.hp;
+        }
+        if self.ticks == 1 {
+            if let Some(health) = ctx.get_mut::<Health>(me) {
+                health.hp *= 0.5;
+            }
+            ctx.insert(
+                me,
+                Velocity {
+                    value: Vec3::new(1.0, 0.0, 0.0),
+                },
+            );
+            if let Some(tally) = ctx.resource_mut::<Tally>() {
+                tally.spawned += 1000;
+            }
+        }
+        if self.ticks == 3 {
+            ctx.remove::<Velocity>(me);
+        }
+    }
+}
+
+#[cfg(not(data_variant_b))]
+ackee::module!(
+    "data_rust",
+    [Medic],
+    data: [Velocity, Health, Target, Spawner, Lifetime],
+    resources: [Tally],
+    systems: [integrate, decay, count, spawn_children, expire, census],
+);
+
+#[cfg(data_variant_b)]
+ackee::module!(
+    "data_rust",
+    [Medic],
+    data: [Velocity, Health, Target, Spawner],
+    resources: [Tally],
+    systems: [integrate, decay, count, spawn_children, census],
+);

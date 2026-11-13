@@ -93,6 +93,7 @@ members = [
     "samples/starter_top_down_rust",
     "samples/starter_survival_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
+    "crates/ackee_script_host/test_modules/data_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
     "crates/ackee_script_host/test_modules/probe_abi_1_22",

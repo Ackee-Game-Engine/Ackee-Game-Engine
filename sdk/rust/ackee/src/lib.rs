@@ -68,6 +68,7 @@ mod cinematics;
 mod connection;
 mod context;
 mod crowd_agents;
+mod data;
 mod debug;
 mod destruction;
 mod display;
@@ -127,7 +128,7 @@ mod world_origin;
 
 use std::ffi::CStr;
 
-pub use ackee_macros::{Component, Enum, Struct, functions, test};
+pub use ackee_macros::{Component, Data, Enum, Resource, Struct, functions, system, test};
 pub use action::{MontageId, MontageState, SequenceHandle};
 pub use agents::{QueryItem, Sense};
 pub use animators::MatchState;
@@ -139,6 +140,11 @@ pub use cinematics::CineControl;
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use crowd_agents::CrowdAgent;
+pub use data::{
+    Added, Bundle, Changed, Commands, Data, GlobalTransform, Marked, Mut, Parent, Query, QueryData,
+    QueryFilter, QueryIter, Res, ResMut, Resource, RunOf, Runs, Spawnable, System, SystemCtx, Term,
+    With, Without,
+};
 pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
 pub use ease::Ease;
@@ -211,6 +217,10 @@ pub mod prelude {
         SynthHandle, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState,
         VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
     };
+    pub use crate::{
+        Added, Changed, Commands, Data, GlobalTransform, Marked, Mut, Parent, Query, Res, ResMut,
+        Resource, SystemCtx, With, Without, system,
+    };
 }
 
 /// A component type that can be attached to entities. Derive it with `#[derive(Component)]`.
@@ -273,7 +283,13 @@ pub trait Behaviour: Component {
 /// `static-link` feature, for linking the module into a player executable.
 #[macro_export]
 macro_rules! module {
-    ($name:literal, [$($component:ty),* $(,)?]) => {
+    (
+        $name:literal, [$($component:ty),* $(,)?]
+        $(, data: [$($data:ty),* $(,)?])?
+        $(, resources: [$($resource:ty),* $(,)?])?
+        $(, systems: [$($system:ident),* $(,)?])?
+        $(,)?
+    ) => {
         $crate::__entry_point! {
         /// Entry point called by the Ackee engine after loading this module.
         ///
@@ -289,12 +305,15 @@ macro_rules! module {
                     use $crate::__private::NoFunctions as _;
                     #[allow(unused_imports)]
                     use $crate::__private::NoTest as _;
-                    $crate::__private::ModuleDesc::new(
+                    $crate::__private::ModuleDesc::with_data(
                         ::core::concat!($name, "\0"),
                         $crate::__private::module_edition!(),
                         ::std::vec![$($crate::__private::component_entry::<$component>(
                             <$component>::__ackee_functions(),
                         )),*],
+                        ::std::vec![$($($crate::__private::data_entry::<$data>()),*)?],
+                        ::std::vec![$($($crate::__private::resource_entry::<$resource>()),*)?],
+                        ::std::vec![$($(<$system as $crate::System>::declaration()),*)?],
                     )
                     .with_tests(::std::vec![$(<$component>::__ackee_test()),*])
                 })
@@ -331,6 +350,9 @@ pub mod __private {
     pub use ackee_macros::__module_edition as module_edition;
     use ackee_script_api::*;
 
+    pub use crate::data::{
+        DataEntry, DataTables, SystemDecl, data_entry, resource_entry, run_system,
+    };
     pub use crate::functions::{
         EventEntry, FunctionEntry, FunctionTable, NoFunctions, NoTest, ParamEntry, TestDecl, invoke,
     };
@@ -505,6 +527,7 @@ pub mod __private {
         _types: TypeRegistry,
         _ext: Box<AckeeModuleExt>,
         _tests: Vec<AckeeTestInfo>,
+        _data: DataTables,
     }
 
     // SAFETY: the description only points at `'static` data and this struct's own
@@ -530,6 +553,25 @@ pub mod __private {
             edition: u32,
             entries: Vec<ComponentEntry>,
         ) -> Self {
+            Self::with_data(
+                name_with_nul,
+                edition,
+                entries,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+
+        /// [`ModuleDesc::new`] with data components, resources and systems (ABI 1.52).
+        pub fn with_data(
+            name_with_nul: &'static str,
+            edition: u32,
+            entries: Vec<ComponentEntry>,
+            data: Vec<DataEntry>,
+            resources: Vec<DataEntry>,
+            systems: Vec<SystemDecl>,
+        ) -> Self {
             let toolchain = concat!(env!("ACKEE_RUSTC_VERSION"), "\0");
             let components: Vec<AckeeComponentInfo> = entries.iter().map(|e| e.info).collect();
             let component_exts: Vec<AckeeComponentExt> = entries.iter().map(|e| e.ext).collect();
@@ -553,6 +595,8 @@ pub mod __private {
                 (entry.register_types)(&mut types);
                 (entry.register_function_types)(&mut types);
             }
+            // Before the extension points at the type tables: data fields add to them.
+            let tables = DataTables::new(data, resources, systems, &mut types);
             let ext = Box::new(AckeeModuleExt {
                 struct_size: size_of::<AckeeModuleExt>() as u32,
                 component_ext_size: size_of::<AckeeComponentExt>() as u32,
@@ -566,6 +610,15 @@ pub mod __private {
                 test_count: 0,
                 test_info_size: size_of::<AckeeTestInfo>() as u32,
                 tests: std::ptr::null(),
+                data_count: tables.data.len() as u32,
+                data_info_size: size_of::<AckeeDataInfo>() as u32,
+                data: tables.data.as_ptr(),
+                system_count: tables.systems.len() as u32,
+                system_info_size: size_of::<AckeeSystemInfo>() as u32,
+                systems: tables.systems.as_ptr(),
+                resource_count: tables.resources.len() as u32,
+                resource_info_size: size_of::<AckeeDataInfo>() as u32,
+                resources: tables.resources.as_ptr(),
             });
             let desc = AckeeModuleDesc {
                 abi_major: ACKEE_API_VERSION_MAJOR,
@@ -586,6 +639,7 @@ pub mod __private {
                 _types: types,
                 _ext: ext,
                 _tests: Vec::new(),
+                _data: tables,
             }
         }
 

@@ -117,6 +117,37 @@ pub fn probe_rust(variant: &'static str) -> PathBuf {
     path
 }
 
+/// Builds `data_rust` (Phase 26) with `ACKEE_DATA_VARIANT=<variant>` into its own target dir and
+/// returns the path of the library. Each variant builds once.
+pub fn data_rust(variant: &'static str) -> PathBuf {
+    static BUILDS: Mutex<Vec<(&'static str, PathBuf)>> = Mutex::new(Vec::new());
+    let mut builds = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, path)) = builds.iter().find(|(v, _)| *v == variant) {
+        return path.clone();
+    }
+    let target_dir = workspace_root()
+        .join("target")
+        .join("ackee-test-modules")
+        .join(format!("data_{variant}"));
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "-p", "data_rust", "--target-dir"])
+        .arg(&target_dir)
+        .env("ACKEE_DATA_VARIANT", variant)
+        .current_dir(workspace_root())
+        .status()
+        .expect("cargo runs");
+    assert!(
+        status.success(),
+        "building data_rust variant {variant} failed"
+    );
+    let path = target_dir
+        .join("debug")
+        .join(library_file_name("data_rust"));
+    assert!(path.is_file(), "missing {}", path.display());
+    builds.push((variant, path.clone()));
+    path
+}
+
 /// Builds the frozen ABI 1.1 probe module and returns its path.
 pub fn probe_abi_1_1() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();

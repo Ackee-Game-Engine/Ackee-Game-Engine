@@ -2171,8 +2171,10 @@ impl ScriptHost {
                     def.abi_minor,
                 )
             });
+        self.publish_data_defaults(world);
         if let Err(error) = registered {
             self.retire_data(world, module_index);
+            self.publish_data_defaults(world);
             for system in &self.systems {
                 if system.module == module_index {
                     system
@@ -3728,7 +3730,9 @@ impl ScriptHost {
         self.modules[module_index].info = def.info.clone();
         // Data components whose layout changed move into the new one by field name and type;
         // resources too (Phase 26).
-        self.reload_data(world, module_index, &old_name, &def, &mut report)?;
+        let reloaded = self.reload_data(world, module_index, &old_name, &def, &mut report);
+        self.publish_data_defaults(world);
+        reloaded?;
         self.register_systems(world, module_index, &old_name, &def.systems, def.abi_minor)?;
 
         for component in &def.components {
@@ -3791,6 +3795,7 @@ impl ScriptHost {
             self.end_systems(world, index);
             self.retire_data(world, index);
         }
+        self.publish_data_defaults(world);
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed.
             let component_id = unsafe { ty_ptr.as_ref().component_id };

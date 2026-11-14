@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use ackee_ecs::{Entity, ExternalBody, ExternalSystems, World};
 use ackee_reflect::PropertyValue;
 use ackee_scene::Transform;
+use ackee_script_api::{ACKEE_OBSERVE_ADDED, ACKEE_OBSERVE_REMOVED};
 use ackee_script_host::ScriptHost;
 
 /// Runs a stage of the world's external systems in an order that honours their `before` and
@@ -477,6 +478,8 @@ fn a_reload_migrates_data_by_field_and_drops_what_went() {
         .iter()
         .map(|&e| world.ticks_by_id(e, health).unwrap())
         .collect();
+    // A requirement made before the reload (Phase 66 on Phase 26's data).
+    assert!(host.require_component(&mut world, "data_rust.Target", "data_rust.Health"));
 
     common::copy(&common::data_rust("b"), &module);
     let report = host.reload_module(&mut world, id).unwrap();
@@ -532,6 +535,14 @@ fn a_reload_migrates_data_by_field_and_drops_what_went() {
             ("capped".into(), PropertyValue::U32(0)),
             ("reloaded".into(), PropertyValue::U32(0)),
         ]
+    );
+    // The requirement made before the reload inserts the new layout's defaults.
+    let required = world.spawn();
+    host.add_script(&mut world, required, "data_rust.Target")
+        .unwrap();
+    assert_eq!(
+        f32_of(host.get_property(&world, required, "data_rust.Health", "armour")),
+        5.0
     );
     // `expire` went with it.
     let labels: Vec<_> = host.systems().into_iter().map(|s| s.label).collect();
@@ -614,6 +625,117 @@ fn a_marked_write_stamps_only_the_rows_it_changes() {
             lang.name
         );
         assert_eq!(ticks(&world), after, "{}", lang.name);
+    });
+}
+
+/// Phase 66's requirements reach data components (Phase 26): a data component requiring
+/// another, a behaviour requiring a data component, and a data component requiring a
+/// behaviour, each met with defaults the moment the requiring component arrives.
+#[test]
+fn data_components_require_and_are_required() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let q = |s: &str| lang.q(s);
+        let (target, health, walker, velocity, spawner) = (
+            q("Target"),
+            q("Health"),
+            q("Walker"),
+            q("Velocity"),
+            q("Spawner"),
+        );
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            assert!(
+                host.require_component(world, &target, &health),
+                "{}",
+                lang.name
+            );
+            // By short name, as gameplay may write it.
+            assert!(host.require_component(world, &walker, "Velocity"));
+            assert!(host.require_component(world, &spawner, &walker));
+            assert!(
+                !host.require_component(world, &health, &health),
+                "not itself"
+            );
+            assert!(!host.require_component(world, &health, "Nothing"));
+        });
+        let a = world.spawn();
+        let b = world.spawn();
+        let c = world.spawn();
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.add_script(world, a, &target).unwrap();
+            host.add_script(world, b, &walker).unwrap();
+            host.add_script(world, c, &spawner).unwrap();
+        });
+        let id = |name: &str| world.component_id_by_name(name).unwrap();
+        assert!(
+            world.has_by_id(a, id(&health)),
+            "{}: Target brought Health",
+            lang.name
+        );
+        let hp = f32_of(host(&world).get_property(&world, a, &health, "hp"));
+        assert_eq!(hp, 100.0, "with its defaults");
+        assert!(world.has_by_id(b, id(&velocity)), "Walker brought Velocity");
+        assert!(
+            host(&world).has_script(&world, c, &walker),
+            "Spawner brought Walker"
+        );
+        // Walker requires Velocity in turn.
+        assert!(world.has_by_id(c, id(&velocity)), "and Walker its Velocity");
+    });
+}
+
+/// Observers watch data components like any other: an Added observer hears the entities a
+/// system's commands spawn with one, and a Removed observer a removal.
+#[test]
+fn observers_watch_data_components() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let mut runner = Runner::default();
+        let q = |s: &str| lang.q(s);
+        let (watcher, target, spawner) = (q("Watcher"), q("Target"), q("Spawner"));
+        let me = world.spawn();
+        let source = world.spawn();
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.add_script(world, me, &watcher).unwrap();
+            let added =
+                host.add_observer(world, me, &watcher, "seen", ACKEE_OBSERVE_ADDED, &target);
+            let removed =
+                host.add_observer(world, me, &watcher, "lost", ACKEE_OBSERVE_REMOVED, "Target");
+            assert!(added.is_some() && removed.is_some(), "{}", lang.name);
+            assert!(
+                host.add_observer(world, me, &watcher, "seen", ACKEE_OBSERVE_ADDED, "Nothing")
+                    .is_none()
+            );
+            host.add_script(world, source, &spawner).unwrap();
+            host.set_property(world, source, &spawner, "remaining", PropertyValue::U32(1))
+                .unwrap();
+        });
+        // `spawn_children` queues a child with a Target and a second entity with one; the calls
+        // are queued at the flush and made at the next update.
+        update(&mut world, &mut runner, 0.0);
+        update(&mut world, &mut runner, 0.0);
+        let get = |world: &World, name: &str| host(world).get_property(world, me, &watcher, name);
+        assert_eq!(
+            get(&world, "added"),
+            Some(PropertyValue::I32(2)),
+            "{}",
+            lang.name
+        );
+        let target_id = world.component_id_by_name(&target).unwrap();
+        let targets = world.entities_with(target_id);
+        assert_eq!(targets.len(), 2);
+        world.remove_by_id(targets[1], target_id);
+        update(&mut world, &mut runner, 0.0);
+        assert_eq!(
+            get(&world, "removed"),
+            Some(PropertyValue::I32(1)),
+            "{}",
+            lang.name
+        );
+        assert_eq!(
+            get(&world, "subject"),
+            Some(PropertyValue::Entity(targets[1].to_bits()))
+        );
     });
 }
 

@@ -27,6 +27,10 @@ the entity.
 - Requirements are met in the order they were declared.
 - A required component's own requirements follow at once.
 - A requirement the entity already meets is left alone, keeping that component's value.
+- [Data components](data-and-systems.md) take part like any other component: one can require
+  another, require a behaviour or be required by one, and is inserted with its type's defaults
+  (after a hot reload, the new layout's). Observers watch them too, including the ones a
+  system's commands add and remove.
 
 Each requirement is therefore inserted once, in a fixed order, whatever shape the requirements
 take. A component cannot require itself. Requirements last until the modules are unloaded, which

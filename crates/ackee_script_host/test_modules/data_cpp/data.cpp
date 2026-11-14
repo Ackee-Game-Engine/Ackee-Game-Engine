@@ -166,3 +166,25 @@ public:
     }
 };
 ACKEE_REGISTER(Walker);
+
+/// Observes data components coming and going, as `data_rust`'s `Watcher` does.
+class Watcher : public ackee::Component {
+    ACKEE_COMPONENT(Watcher)
+public:
+    ACKEE_PROPERTY(std::int32_t, added) = 0;
+    ACKEE_PROPERTY(std::int32_t, removed) = 0;
+    ACKEE_PROPERTY(ackee::Entity, subject);
+
+    void seen(ackee::Entity who) {
+        added = added + 1;
+        subject = who;
+    }
+    void lost(ackee::Entity who) {
+        removed = removed + 1;
+        subject = who;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(seen, ackee::params("subject")),
+                    ACKEE_FUNCTION(lost, ackee::params("subject")))
+};
+ACKEE_REGISTER(Watcher);

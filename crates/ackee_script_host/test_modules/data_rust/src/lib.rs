@@ -250,10 +250,39 @@ impl Behaviour for Walker {
     }
 }
 
+/// Observes data components coming and going (Phase 66's observers on Phase 26's data): each
+/// function counts its calls and keeps the entity the latest was about.
+#[derive(Component, Default, Debug)]
+pub struct Watcher {
+    #[property]
+    pub added: i32,
+    #[property]
+    pub removed: i32,
+    #[property]
+    pub subject: Entity,
+}
+
+#[ackee::functions]
+impl Watcher {
+    #[function]
+    fn seen(&mut self, subject: Entity) {
+        self.added += 1;
+        self.subject = subject;
+    }
+
+    #[function]
+    fn lost(&mut self, subject: Entity) {
+        self.removed += 1;
+        self.subject = subject;
+    }
+}
+
+impl Behaviour for Watcher {}
+
 #[cfg(not(data_variant_b))]
 ackee::module!(
     "data_rust",
-    [Medic, Walker],
+    [Medic, Walker, Watcher],
     data: [Velocity, Health, Target, Spawner, Lifetime, Charge],
     resources: [Tally],
     systems: [integrate, decay, count, spawn_children, expire, census, cap, capped],
@@ -262,7 +291,7 @@ ackee::module!(
 #[cfg(data_variant_b)]
 ackee::module!(
     "data_rust",
-    [Medic, Walker],
+    [Medic, Walker, Watcher],
     data: [Velocity, Health, Target, Spawner, Charge],
     resources: [Tally],
     systems: [integrate, decay, count, spawn_children, census, cap, capped],

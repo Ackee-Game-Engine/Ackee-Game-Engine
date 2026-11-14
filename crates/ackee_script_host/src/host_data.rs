@@ -55,6 +55,43 @@ pub struct SystemSummary {
     pub last_rows: u64,
 }
 
+/// Every live data type's layout and defaults by component id, kept current by the host
+/// ([`ScriptHost::publish_data_defaults`]). A requirement's inserter reads it when it runs, so a
+/// requirement made before a hot reload inserts the new layout's defaults, and one whose type
+/// has gone inserts nothing.
+#[derive(Debug, Default)]
+pub(crate) struct DataDefaults(
+    std::collections::HashMap<ComponentId, (std::alloc::Layout, Vec<u8>)>,
+);
+
+/// Inserts data component `id` with its current defaults on `entity`, unless the entity has it,
+/// the type is not live, or the world's layout for it is not the one its defaults were made for
+/// (each logged but the first).
+pub(crate) fn insert_current_defaults(world: &mut World, entity: Entity, id: ComponentId) {
+    if world.has_by_id(entity, id) {
+        return;
+    }
+    let Some((layout, defaults)) = world
+        .resource::<DataDefaults>()
+        .and_then(|d| d.0.get(&id))
+        .cloned()
+    else {
+        ackee_core::log::warn!(target: "script", "a required data component's type is not loaded");
+        return;
+    };
+    if world.component_descriptor(id).map(|d| d.layout()) != Some(layout) {
+        ackee_core::log::warn!(target: "script", "a required data component's layout is out of date");
+        return;
+    }
+    let value = Value::from_bytes(&defaults);
+    let ptr = std::ptr::NonNull::new(value.as_ptr().cast_mut()).expect("never null");
+    // SAFETY: the defaults are a valid value of the type's current layout (checked above);
+    // plain data is copied in.
+    if let Err(error) = unsafe { world.insert_by_ids(entity, &[(id, ptr)]) } {
+        ackee_core::log::warn!(target: "script", %error, "a required data component could not be added");
+    }
+}
+
 pub(crate) fn stage_name(stage: usize) -> &'static str {
     match stage {
         0 => "PreUpdate",
@@ -821,6 +858,19 @@ impl ScriptHost {
                 resource.live = false;
             }
         }
+    }
+
+    /// Publishes every live data type's defaults as [`DataDefaults`], for requirements to
+    /// insert from; called whenever a type is registered, re-laid out or retired.
+    pub(crate) fn publish_data_defaults(&self, world: &mut World) {
+        let defaults = DataDefaults(
+            self.data_types
+                .iter()
+                .filter(|d| d.live)
+                .map(|d| (d.component_id, (d.layout, d.defaults.clone())))
+                .collect(),
+        );
+        world.insert_resource(defaults);
     }
 
     /// Inserts a data component with its defaults (what `add_script` does for a data type).

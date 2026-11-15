@@ -2027,6 +2027,11 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
 }
 
 /// Applies [`EngineRequests`] made by gameplay code this frame.
+/// The prefab files gameplay's spawns have parsed, each kept until its file changes
+/// ([`ackee_scene::format::PrefabCache`]).
+#[derive(Debug, Default)]
+struct PrefabTemplates(ackee_scene::format::PrefabCache);
+
 pub fn process_requests(world: &mut World) {
     // The data layers gameplay switched this frame (ABI 1.51), first: what comes back joins
     // the world before the frame's prefabs and loads.
@@ -2087,6 +2092,11 @@ pub fn process_requests(world: &mut World) {
     if let Some(target) = requests.world_origin {
         crate::world_origin::rebase_to(world, target);
     }
+    // The prefab files as parsed, kept between spawns: a game spawning the same prefab hundreds
+    // of times (a swarm, a burst of particles) reads and parses each file once, not each time.
+    let mut templates = world
+        .remove_resource::<PrefabTemplates>()
+        .unwrap_or_default();
     for prefab in requests.prefabs {
         // The fields gameplay asked to set as the prefab's components are added (ABI 1.51's
         // `prefab_spawn_with`), taken whether or not the prefab spawns.
@@ -2103,7 +2113,7 @@ pub fn process_requests(world: &mut World) {
             entities: vec![desc],
             ..Default::default()
         };
-        match single.resolve_prefabs(&assets.root) {
+        match single.resolve_prefabs_cached(&assets.root, &mut templates.0) {
             Ok(resolved) => {
                 if world.is_alive(prefab.entity) {
                     attach_entity_tree(world, prefab.entity, &resolved.entities[0], &assets.root);
@@ -2126,6 +2136,7 @@ pub fn process_requests(world: &mut World) {
             Err(error) => ackee_core::log::error!(%error, "cannot spawn prefab"),
         }
     }
+    world.insert_resource(templates);
     finish_entity_refs(world);
     if let Some(text) = requests.status_text
         && world.resource::<StatusText>().is_none_or(|s| s.0 != text)
@@ -2641,7 +2652,9 @@ fn load_lods(
     parts: &MeshParts,
     skip_first: bool,
 ) -> Option<ackee_render::MeshLods> {
-    let settings = ackee_scene::format::ModelSettings::load_for(model).ok()?;
+    let settings =
+        ackee_scene::format::ModelSettings::load_for_cached(model, &mut cache.model_settings)
+            .ok()?;
     if settings.lods.len() < 2 || settings.virtual_geometry {
         return None;
     }
@@ -3350,7 +3363,9 @@ fn quality_level(
         return None;
     }
     let model = asset_root.join(path);
-    let settings = ackee_scene::format::ModelSettings::load_for(&model).ok()?;
+    let settings =
+        ackee_scene::format::ModelSettings::load_for_cached(&model, &mut cache.model_settings)
+            .ok()?;
     if settings.lods.len() < 2 || settings.virtual_geometry {
         return None;
     }
@@ -4575,6 +4590,9 @@ struct RenderAssetCache {
     materials: HashMap<String, SharedMaterial>,
     /// Loaded `*.material.ron` files.
     material_files: HashMap<PathBuf, SceneMaterial>,
+    /// Models' `*.model.ron` settings, asked for by every spawn of a model with levels of
+    /// detail, each kept until its file changes.
+    model_settings: ackee_scene::format::ParsedFiles<ackee_scene::format::ModelSettings>,
     /// Meshes loaded from glTF files: the first primitive, which is the one a level of
     /// detail and a foliage layer mean by "the model".
     model_meshes: HashMap<PathBuf, Handle<GpuMesh>>,

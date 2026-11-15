@@ -1422,7 +1422,7 @@ This phase adds the second way to write gameplay, in **both languages** and on e
 
 **Waiting on this phase (2026-10-26):** Phase 87d keeps a match, its players and named persistent values across scene changes as engine resources (`ackee_engine::game_rules::PersistentState`), because the module resources this phase plans do not exist yet; once they do, a game keeps typed state of its own across scene changes and 87d's named values become a convenience over them ([ADR 0107](adr/0107-game-rules.md)). *Since 2026-11-13 the module resources exist; 87d's named values are not yet rebuilt over them.*
 
-**Not in this phase:** systems written as graphs (graph modules keep attaching to entities and reach data components through reflected field access); immediate structural changes from inside a system; strings or dynamic arrays inside data components; exposing the ECS to Rust modules directly without the ABI — Rust has no stable ABI across a hot-reloaded library, so a native-plugin path that links `ackee_ecs` types straight into a game would be a separate, opt-in feature that gives up hot reload.
+**Not in this phase:** systems written as graphs (graph modules keep attaching to entities and reach data components through reflected field access); immediate structural changes from inside a system; strings or dynamic arrays inside data components; exposing the ECS to Rust modules directly without the ABI — Rust has no stable ABI across a hot-reloaded library, so a native-plugin path that links `ackee_ecs` types straight into a game would be a separate, opt-in feature that gives up hot reload (planned on 2026-11-15 as Phase 118).
 
 **Risks:** modules receive raw column pointers, so a buggy C++ system can write past a chunk (the same exposure it has with its own objects today; debug builds can check chunk bounds at the boundary); `const_cast` through a `Read<T>` defeats the access declaration in C++ where Rust's borrow checker would stop it, and nothing at run time can see it; eager change marking means a `Write<T>` term stamps every row it visits, so `Changed<T>` over-reports for systems that write conditionally until a `Mut<T>`-style wrapper refines it; the `Transform` layout change touches every system that moves entities; data layout migration on reload is new code in the ECS, which has only ever kept a type's layout for its lifetime; and two gameplay styles double what the book, the samples and the parity harness have to cover.
 
@@ -3994,6 +3994,8 @@ This phase reopens one item of *Reviewed against Bevy and not planned* in the fo
 
 **Phase 93, the Ackee Launcher, was added later on 2026-11-11 at the owner's request and placed first.** The phases planned as 93–116 each moved up by one to make room, so they are now 94–117, and their items moved with them (the old 93a is 94a). A note, commit or pull request written before that names each of them one lower. Their design records keep the numbers they were given.
 
+**Phase 118, linking Rust gameplay directly, was added on 2026-11-15 at the owner's request.** It is one more addition with a track of its own, listed with them and bound by the same rules. Its design record is ADR 0152, the next free number after Phase 26's 0151.
+
 Each phase keeps the rules for Phase 6 onward, and the rules below are added to them.
 
 The five requests:
@@ -4030,7 +4032,7 @@ The five requests:
 | Motion | Unreal's Pose Search, Choosers, trajectory component and Game Animation Sample (over 500 clips, and paired-character interactions since 5.8); Ubisoft's motion matching (*For Honor*) and learned motion matching; Gears of War's inertialization. Unity 6 and Godot 4 have no built-in motion matching, only community plugins |
 
 ### Order and dependencies
-These are three tracks after a shared start: the 2D track (96–99), the mobile track (100–105) and the motion track (106). They are built in parallel, as Phases 68–92 were (decided 2026-11-11). Phases 107–117 are separate additions, each a small track of its own, built in whatever order their dependencies allow.
+These are three tracks after a shared start: the 2D track (96–99), the mobile track (100–105) and the motion track (106). They are built in parallel, as Phases 68–92 were (decided 2026-11-11). Phases 107–118 are separate additions, each a small track of its own, built in whatever order their dependencies allow.
 
 Phase 93, the launcher, is a tools track of its own. It touches the CLI, the editor's look and a new program, and no other track waits for it. Its one point of contact is 93c, which moves the editor's theme into a shared crate: that step lands before the 2D editor (96) starts adding panels, or is rebased over it.
 
@@ -4063,6 +4065,7 @@ Phase 93, the launcher, is a tools track of its own. It touches the CLI, the edi
 | 115 | Same Room: editing a level together | additions | 94 (stable ids for every object) |
 | 116 | Common Surface: MaterialX and OpenPBR | additions | — |
 | 117 | Upscaled Again: DLSS 4.5 | additions | — (multi-frame modes are built now and tested when an RTX 50 card is available) |
+| 118 | Direct Line: linking Rust gameplay directly | additions | 93 (the engine's path from its registry); builds on 26 and ADR 0016's static linking, which are done |
 
 ### Rules for Phases 93–117
 In addition to every rule already in force:
@@ -5730,6 +5733,142 @@ An extension of Phase 22. Ackee has DLSS Super Resolution, DLAA, Ray Reconstruct
 
 **Done when:** the villa runs each new model with its cost recorded, 2× frame generation shows a latency gain with Reflex, and the multi-frame modes and the controller are built with their tests passing or skipping as the card allows.
 
+## Phase 118: Linking Rust gameplay directly. Milestone: "Direct Line"
+Every Rust gameplay module reaches the engine through the C ABI (ADR 0001): a table of functions, plain-data values across it, and a `cdylib` the editor loads and reloads. That is what gives Ackee hot reload, play-in-editor with a game's own code, modules that keep loading across engine versions, and C++, Rust and graphs on equal terms. It also costs Rust developers something:
+- every call goes through the table, and a behaviour pays it per entity (about 1.25 µs an agent in `swarm_bench`, [perf.md](perf.md#data-and-systems-against-behaviours-phase-26));
+- a data component holds plain data only;
+- a Rust game reaches only what the ABI has, so new engine features wait for an ABI minor (ABI 1.51 cleared a backlog of 143 calls);
+- engine-level work, such as a render pass or a system with the engine's own typed queries, cannot be written as gameplay at all.
+
+This phase adds an **opt-in** way for a Rust project to link the engine directly, chosen in the editor with one setting. The ABI stays the default and the contract. Nothing about C++ or graphs changes.
+
+**Decided by the owner (2026-11-15):** add direct linking, with an easy way to turn it on from the editor's UI.
+
+**Reference points:** Bevy, where a game is a Rust crate linking the engine, and its `dynamic_linking` feature for faster development builds; Unreal's editor target, where the editor is built with the game's modules; Dioxus's `subsecond` (MIT / Apache-2.0), which hot-patches Rust function bodies in a running program.
+
+**Builds on:** the C ABI and its generated rows, each a safe engine function (ADR 0123); static module linking (`ackee package --static`, ADR 0016); data components and module systems (Phase 26, ADR 0151); the engine registry and source checkouts of the launcher (Phase 93), which give a project the path to its engine's crates.
+
+**Three modes.** A project chooses one in `ackee.toml`, `[scripting] rust_link`. It applies to the project's Rust crates; C++ modules and graphs always use the ABI, and can sit beside any of the three.
+
+| Mode | What links | Hot reload in the editor | C++ parity | What it gives |
+|---|---|---|---|---|
+| `abi` (default) | Every Rust module is a `cdylib` loaded through the C ABI, as today. | Yes | Yes | Everything Ackee has today. |
+| `builds` | In the editor, the same as `abi`. In `ackee package` and release runs, the module is linked into the player and its SDK calls go straight to the engine's functions, not through the table. | Yes | Yes | The same source, faster calls in a shipped game. |
+| `native` | The game crate depends on the engine's crates and is built into the player and into an editor built for the project. | Rebuild and restart; hot patching if 118e adopts it | Native code is Rust only | Any Rust type in a component, the engine's whole API, typed engine systems, render extensions. |
+
+- [ ] **118a — The setting, and switching between modes.**
+  - `[scripting] rust_link = "abi" | "builds" | "native"` in `ackee.toml`, read by the CLI, the editor, the launcher and `ackee package`.
+  - Switching is one operation, which the editor UI (118f), `ackee project link <mode>` and an MCP tool (`project.set_rust_link`) all call. It:
+    - checks first, and refuses with the reason when a check fails:
+      - a Rust toolchain matching the engine's (`rust-version`, and the exact compiler for `native`);
+      - the project has a Rust crate to link (a C++-only project cannot use the setting);
+      - the engine checkout is known (from Phase 93's registry);
+    - for `native`: adds the SDK's `native` feature to the game crate's `Cargo.toml` and writes a `rust-toolchain.toml` pinning the engine's compiler;
+    - keeps a copy of every file it changes, so switching back restores them exactly.
+  - **Tests:**
+    - each switch, and back, leaves the project byte for byte as it was;
+    - each refusal names its reason;
+    - a C++ project is refused.
+
+- [ ] **118b — Direct calls in builds (`builds`).**
+  - The Rust SDK gains a `direct` backend. Under it, `Context`, `SystemCtx` and the rest call the same safe engine functions the ABI's rows call (ADR 0123), instead of going through the function table. Calls can then inline across the boundary with link-time optimisation. Type registration, reflection and data components are unchanged, so **a module's source does not change between `abi` and `builds`**.
+  - `ackee package` and `ackee run --release` use it. It builds on ADR 0016's static linking, which already links the module in but still calls through the table.
+  - In the editor and in play-in-editor the module stays a `cdylib` on the ABI, so hot reload works as before.
+  - Panics are still caught where gameplay code returns to the engine, as the ABI catches them.
+  - **Tests:**
+    - every Rust parity sample, built as `abi` and as `builds`, gives byte-identical reports and screenshots, at the default thread count and at `ACKEE_THREADS=1`;
+    - the frozen ABI probes still load (the ABI is untouched).
+  - **Figures:** the behaviour version of `swarm_bench` and the systems version, in each mode, in ms and fps. The gain is measured, not promised: for systems it may be near nothing, since the dynamic walk already runs at typed speed.
+
+- [ ] **118c — Native engine access (`native`).**
+  - With the SDK's `native` feature, a game crate reaches the engine directly through `ackee::native`: `App`, `Plugin`, `World`, typed queries, `Schedule` and its labels, resources, events, and the render graph's extension points.
+  - A crate declares one entry with `#[ackee::native_plugin]`, run when the player or the project's editor starts.
+  - `#[derive(ackee::NativeComponent)]` registers a component of any Rust type (`String`, `Vec`, `Box`, enums with data), reflected through the engine's own reflection, so the inspector, scenes, prefabs, saves and replication see it like any other.
+  - Typed systems join the engine's schedule with their declared access, so they run in parallel layers and stay deterministic at any thread count, like engine systems.
+  - The same crate can also hold behaviours, data components and module systems written with the ordinary SDK.
+  - **The native API follows the engine's version.** It is not a stable interface, and an engine upgrade may need the game changed, which the changelog and the book say. The stable interface is the C ABI.
+  - **Tests:**
+    - a native component with a `String` and a `Vec` survives a save and load, a prefab and replication;
+    - a native typed system orders against engine labels and module systems, and gives the same world at one thread and many;
+    - a render-graph extension draws, and its screenshot is checked.
+
+- [ ] **118d — The project's own editor (`native`).**
+  - In `native` mode the editor is built with the game crate linked in, as Unreal builds an editor target. The build goes to `target/ackee-editor/<project>`, and `ackee edit`, the launcher and the editor's own switch open that build.
+  - During development the engine is linked as a dynamic library, as Bevy's `dynamic_linking` does, so an edit to the game relinks the game and not the engine.
+  - A code change shows **Rebuild and restart** in the toolbar. The editor brings back the open scene, the selection, the camera, the layout and the undo history; a play session does not survive it.
+  - ABI modules (C++, graphs, other Rust modules) still load into the project's editor and still hot reload.
+  - **Figures, measured first:** the time from saving a one-line change in a native system to the editor being back, on the reference machine. The target is set from that measurement and recorded in seconds.
+  - **Tests:**
+    - the project editor builds, opens the project and runs play-in-editor;
+    - a rebuild and restart keeps the open scene, the selection and the layout.
+
+- [ ] **118e — Hot patching native code (measured first).**
+  - A spike with `subsecond` patches function bodies in the running project editor and player. Hot patching is adopted only if all of these hold:
+    - it works with MSVC on Windows and with the engine's worker threads;
+    - a change to a struct's layout is detected and falls back to rebuild and restart, rather than running new code on old data;
+    - a patched system gives the same results as a rebuilt one.
+  - If it does not hold, **Rebuild and restart** (118d) is the native workflow, and ADR 0152 records why.
+  - **Tests (if adopted):** a system's body is changed during play and the next frame runs it; a struct change is refused with the reason.
+
+- [ ] **118f — Turning it on in the editor.**
+  - **Project Settings → Scripting** gains a **Rust gameplay** section with the three modes as cards, each with what it gives and what it costs in two short lines. The current mode is marked.
+  - **Choosing a mode opens one confirmation dialog**, showing:
+    - the result of 118a's checks, each with a fix where there is one (such as "install Rust 1.97.1", with the command to run);
+    - the files that will change;
+    - whether the editor will rebuild or restart, and how long the last build of this project took.
+  - **Switch** performs the change. Its build progress shows in the status bar and the Console. For `native`, the editor then reopens as the project's own build, with the scene, selection and layout kept.
+  - **Getting back is as easy:**
+    - **Switch back to the ABI** is always in the section and in the command palette, and restores the files 118a kept;
+    - a failed build offers it at once, with the build errors in the Problems panel.
+  - **What the editor shows elsewhere:**
+    - the status bar shows the mode while it is not `abi` ("Rust: native");
+    - the Systems panel tags native systems;
+    - the launcher's project card shows the mode and opens the right editor build.
+  - The command palette has **Switch Rust linking…**, and the MCP tool and the CLI use the same operation.
+  - **Tests:**
+    - an editor screenshot test of the section and of the confirmation dialog;
+    - a scripted session that switches to `builds`, to `native` and back through the UI's operation, and leaves the project as it was;
+    - a check that fails shows its fix and disables **Switch**.
+
+- [ ] **118g — Docs and a sample.**
+  - A book chapter, "Linking Rust directly": when to choose each mode, what each costs, the native API and its version rule, the project editor, and moving a project from one mode to another.
+  - The project-files reference (`[scripting]`), the CLI and MCP references, `docs/ARCHITECTURE.md`, and **ADR 0152**.
+  - `swarm_rust` builds in all three modes, and a `swarm` parity row runs it as `builds` against `abi`.
+  - A small Rust-only sample, `native_rust`, uses `native` for what the ABI cannot express:
+    - a component holding a `Vec` of waypoints and a `String` name;
+    - a typed engine system;
+    - a render-graph pass that tints the screen;
+    - beside an ordinary SDK behaviour.
+
+**Rules this phase sets.**
+- **The ABI stays the contract.** No phase may ship an engine feature only to native code: gameplay-facing features still get their ABI calls, SDK methods in both languages and graph nodes. Native access is an addition for Rust, not a replacement for any of them.
+- **Native-only code is the one exception to "every sample in both languages".** It is limited to native samples such as `native_rust`, whose purpose is what C++ cannot have here. Samples in `abi` or `builds` keep their C++ twins and parity.
+
+**ABI.** None. `builds` and `native` call the engine's own functions, and the C ABI is untouched.
+
+**2D.** The same in 2D: a 2D game may use any mode, and in `native` mode it can write typed sprite and tilemap systems and 2D render extensions.
+
+**Mobile.** Android and iOS link everything into one binary anyway (Phases 100 and 104). `builds` is what their store builds use. `native` works there too, since it is the same static link. Hot reload on a device stays Phase 103's, over the ABI.
+
+**Done when:**
+- [ ] A project switches from `abi` to `builds` to `native` and back from the editor's UI, each in one dialog, and builds and runs in each mode.
+- [ ] Every Rust parity sample gives byte-identical results as `abi` and as `builds`, at both thread counts.
+- [ ] `native_rust` runs in the player and in its project editor, its native component survives a save and load, and the rebuild-and-restart time is recorded.
+- [ ] `swarm_bench`'s figures for each mode are in `docs/perf.md`, in ms and fps.
+
+**Not in this phase:**
+- a native mode for C++, which already compiles to native code and reaches the engine through the C ABI;
+- hot reload of a struct's layout in native code;
+- a stable native API: the stable interface is the C ABI;
+- graphs compiled to native code (the graph VM stays).
+
+**Risks:**
+- compile and link times in `native` mode, which 118d measures and the dynamic engine library is there to keep down;
+- a toolchain that does not match the engine's, which 118a checks and `rust-toolchain.toml` pins;
+- the ABI falling behind because Rust developers no longer feel its gaps, which the rules above exist to prevent;
+- engine upgrades breaking native games, accepted and stated (the native API follows the engine's version);
+- the soundness of hot patching, which is why 118e is measured first and has a fallback.
+
 ## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
 
@@ -5911,6 +6050,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 115 | Editing a level together (ADR 0147, planned) | Editing together: sessions, edits as steps, conflict rules, saving. |
 | 116 | MaterialX and OpenPBR (ADR 0148, planned) | OpenPBR as a surface, MaterialX import and export, what is baked. |
 | 117 | DLSS 4.5 (ADR 0149, planned) | DLSS 4.5: the model choice, multi-frame generation, the Streamline decision, the frame start. |
+| 118 | Linking Rust gameplay directly (ADR 0152, planned) | The `abi`, `builds` and `native` modes; direct calls with the same source; the native API and its version rule; the project's own editor; whether hot patching is adopted; the ABI staying the contract. |
 | all | Parity and golden-image policy | Byte-identical C++ vs Rust (and graphs) on the same machine; SSIM tolerance across platforms and tiers; performance budgets measured by hand. |
 
 ## Before a public release: what the engine redistributes

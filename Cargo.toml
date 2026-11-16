@@ -82,6 +82,7 @@ members = [
     "samples/import_gallery_rust",
     "samples/breachline_rust",
     "samples/nav_tower_rust",
+    "samples/swarm_rust",
     "samples/reach_rust",
     "samples/hound_rust",
     "samples/sentry_rust",
@@ -96,6 +97,7 @@ members = [
     "samples/starter_top_down_rust",
     "samples/starter_survival_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
+    "crates/ackee_script_host/test_modules/data_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
     "crates/ackee_script_host/test_modules/probe_abi_1_22",
@@ -127,6 +129,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_48",
     "crates/ackee_script_host/test_modules/probe_abi_1_49",
     "crates/ackee_script_host/test_modules/probe_abi_1_50",
+    "crates/ackee_script_host/test_modules/probe_abi_1_51",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.

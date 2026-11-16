@@ -3184,6 +3184,22 @@ fn floats(ui: &mut Ui, values: &mut [f32], labels: &[&str], meta: &FieldMeta) ->
 
 /// Edits a reflected value in place. Returns whether it changed.
 /// What value widgets need besides the value itself.
+/// The inspector's widget for a value of `ty`, for panels that edit reflected values outside an
+/// entity (the Systems panel's module resources). Entity fields show their bits.
+pub(crate) fn plain_value_widget(
+    ui: &mut Ui,
+    asset_root: &Path,
+    ty: &TypeDesc,
+    meta: &FieldMeta,
+    value: &mut PropertyValue,
+) -> bool {
+    let env = WidgetEnv {
+        asset_root,
+        entity_name: &|_| None,
+    };
+    value_widget(ui, ty, meta, value, &env)
+}
+
 struct WidgetEnv<'a> {
     /// Asset fields store paths relative to it.
     asset_root: &'a Path,

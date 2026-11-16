@@ -25,6 +25,9 @@ use ackee_ecs::{Added, Changed, Component, Entity, With, Without, World, WorldVi
 use crate::Transform;
 
 /// The entity this entity's [`Transform`] is relative to.
+///
+/// `repr(transparent)`: a module system's query reads it across the C ABI as an `AckeeEntity`.
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Parent(pub Entity);
 
@@ -38,6 +41,9 @@ impl Component for Children {}
 
 /// World-space transform of an entity in a hierarchy, as of the last
 /// [`propagate_transforms`].
+///
+/// `repr(transparent)`: a module system's query reads it as an `AckeeTransformData`.
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlobalTransform(pub Transform);
 

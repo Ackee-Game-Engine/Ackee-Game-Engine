@@ -9,6 +9,7 @@ use crate::archetype::Archetype;
 use crate::change::{ComponentTicks, Ticks};
 use crate::component::{Component, ComponentId, Components};
 use crate::entity::Entity;
+use crate::world::DynamicResourceId;
 
 /// What a query or a system reads and writes: components by id, resources by type.
 ///
@@ -21,6 +22,9 @@ pub struct Access {
     writes: Vec<ComponentId>,
     resource_reads: Vec<TypeId>,
     resource_writes: Vec<TypeId>,
+    /// Resources described at run time (Phase 26), by id.
+    dynamic_reads: Vec<DynamicResourceId>,
+    dynamic_writes: Vec<DynamicResourceId>,
     /// Queues commands. Each system has its own queue, merged in run order, so this never
     /// makes two systems conflict.
     commands: bool,
@@ -57,6 +61,68 @@ impl Access {
         if !self.resource_writes.contains(&resource) {
             self.resource_writes.push(resource);
         }
+    }
+
+    /// Records a read of a dynamic resource.
+    pub fn dynamic_resource_read(&mut self, resource: DynamicResourceId) {
+        if !self.dynamic_reads.contains(&resource) {
+            self.dynamic_reads.push(resource);
+        }
+    }
+
+    /// Records a write of a dynamic resource.
+    pub fn dynamic_resource_write(&mut self, resource: DynamicResourceId) {
+        if !self.dynamic_writes.contains(&resource) {
+            self.dynamic_writes.push(resource);
+        }
+    }
+
+    pub fn allows_dynamic_read(&self, resource: DynamicResourceId) -> bool {
+        self.exclusive
+            || self.dynamic_reads.contains(&resource)
+            || self.dynamic_writes.contains(&resource)
+    }
+
+    pub fn allows_dynamic_write(&self, resource: DynamicResourceId) -> bool {
+        self.exclusive || self.dynamic_writes.contains(&resource)
+    }
+
+    /// Every dynamic resource read, in the order declared.
+    pub fn dynamic_reads(&self) -> impl Iterator<Item = DynamicResourceId> + '_ {
+        self.dynamic_reads.iter().copied()
+    }
+
+    /// Every dynamic resource written, in the order declared.
+    pub fn dynamic_writes(&self) -> impl Iterator<Item = DynamicResourceId> + '_ {
+        self.dynamic_writes.iter().copied()
+    }
+
+    /// Adds everything `other` reads and writes to this access.
+    pub fn extend(&mut self, other: &Access) {
+        for &id in &other.reads {
+            if !self.reads.contains(&id) {
+                self.reads.push(id);
+            }
+        }
+        for &id in &other.writes {
+            if !self.writes.contains(&id) {
+                self.writes.push(id);
+            }
+        }
+        for &id in &other.resource_reads {
+            self.resource_read(id);
+        }
+        for &id in &other.resource_writes {
+            self.resource_write(id);
+        }
+        for &id in &other.dynamic_reads {
+            self.dynamic_resource_read(id);
+        }
+        for &id in &other.dynamic_writes {
+            self.dynamic_resource_write(id);
+        }
+        self.commands |= other.commands;
+        self.exclusive |= other.exclusive;
     }
 
     pub fn set_commands(&mut self) {
@@ -113,7 +179,15 @@ impl Access {
                 .resource_writes
                 .iter()
                 .any(|w| self.resource_reads.contains(w));
-        component || resource
+        let dynamic = self
+            .dynamic_writes
+            .iter()
+            .any(|w| other.dynamic_writes.contains(w) || other.dynamic_reads.contains(w))
+            || other
+                .dynamic_writes
+                .iter()
+                .any(|w| self.dynamic_reads.contains(w));
+        component || resource || dynamic
     }
 
     /// Drops a resource from this access, for a view that has handed that resource out

@@ -1,0 +1,10 @@
+[project]
+name = "swarm_rust"
+language = "rust"
+
+[game]
+scene = "../swarm_assets/level.ron"
+input = "../swarm_assets/input.ron"
+
+[window]
+title = "Ackee Swarm (Rust)"

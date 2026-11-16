@@ -17,13 +17,13 @@ them: Ackee's versions are its own, written from its own design and from public 
 
 | Idea | From | Ackee's version |
 |---|---|---|
-| GameObject/Actor + Components | Unity / Unreal | `Actor` facade over an ECS core |
+| GameObject/Actor + Components | Unity / Unreal | Entities in an ECS with behaviours as their components; there is no `Actor` facade ([ADR 0002](adr/0002-custom-ecs.md)'s update) |
 | Lifecycle callbacks | both | `on_begin_play`, `on_tick(dt)`, `on_end_play` |
 | `UPROPERTY` reflection | Unreal | `ACKEE_PROPERTY` (C++) / `#[property]` (Rust), which drive the inspector and serialization |
 | Prefabs, inspector, content browser | Unity | RON scene/prefab files; egui editor |
 | C++ gameplay with Live Coding | Unreal | Gameplay module DLLs with hot reload |
 | Render graph, modular engine | Unreal | wgpu render graph; one crate per subsystem |
-| Data-oriented systems | Bevy / Rust ecosystem | ECS systems available to power users |
+| Data-oriented systems | Unity's Entities / Bevy / flecs | Data components and module systems in Rust and C++, scheduled beside the engine's own ([ADR 0151](adr/0151-data-and-systems.md)) |
 
 ## Crates
 | Crate | Responsibility |
@@ -90,6 +90,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 - **Change ticks:** every component value stores when it was added and last changed. Mutable access stamps it, and each system sees the changes made since it last ran.
 - **Deferred changes:** a `CommandQueue` defers spawns, despawns, inserts and removals out of queries. The world's own queue is applied at the end of every schedule stage.
 - **Non-Send resources:** resources that must stay on one thread live in a separate map, so a world is not `Send`.
+- **Two kinds of gameplay component (Phase 26, [ADR 0151](adr/0151-data-and-systems.md)):** a *behaviour* is a heap object behind a `ScriptSlot` ([ADR 0004](adr/0004-script-object-model.md)), ticked once per entity, which may hold anything. A *data component* is plain data, registered with no drop function and stored in the archetype's own column. Modules also declare *systems*, whose queries are built at run time (`DynamicQuery`, walking chunks of raw columns) and which the host publishes as `ExternalSystems` for the engine's schedule to place in its layers, and *module resources*, which are dynamic resources keyed by id. `World::relayout_component` moves a type's columns into a new layout on hot reload, keeping its id, entities and ticks.
 
 ### 2. Stable C ABI instead of `cxx`/`autocxx` ([ADR 0001](adr/0001-c-abi-over-cxx.md))
 - The engine passes a versioned function table (`AckeeApiV1`) to each module's `ackee_module_init`. The module registers its component types in return.
@@ -137,6 +138,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 
 ### 5. Rust SDK (edition 2024 minimum)
 - A module is a `cdylib` crate. `#[derive(Component)]` reflects fields marked `#[property]`, the `Behaviour` trait provides the lifecycle callbacks, and `ackee::module!("name", [Types…])` exports the entry point.
+- Since ABI 1.52, `#[derive(Data)]`, `#[derive(Resource)]` and `#[system]` declare data components, module resources and systems, and `module!` lists them under `data:`, `resources:` and `systems:`. A system's parameters (`Query`, `Res`, `ResMut`, `Commands`, `&SystemCtx`) generate its declaration, so its access cannot drift from its code. C++ has the same through `ACKEE_DATA`, `ACKEE_RESOURCE` and `ACKEE_SYSTEM` ([Data and systems](book/src/data-and-systems.md)).
 - `#[property(...)]` options, `#[event(...)]`, `#[derive(ackee::Enum)]`, `#[derive(ackee::Struct)]` and `#[ackee::functions]` fill the ABI 1.4 tables. `module!` finds each component's functions through an inherent `__ackee_functions()` that `#[ackee::functions]` generates, falling back to an empty table.
 - Panics are caught at the boundary and logged.
 - **Static mode:** `ackee package --static` links the module into a player built for the game through the SDK's `static-link` feature ([ADR 0016](adr/0016-static-module-linking.md)); calls still go through the C ABI, whose per-call cost has not shown up in profiles.

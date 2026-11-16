@@ -2229,6 +2229,9 @@ pub fn process_requests(world: &mut World) {
                 let scene = loaded.scene;
                 let started = std::time::Instant::now();
                 clear_scene(world);
+                // A save sets every module resource, the persistent ones too (Phase 87d).
+                crate::data_systems::reset_resources(world, true);
+                world.remove_resource::<crate::data_systems::PersistentResourcesSet>();
                 if let Err(error) = spawn_scene(world, &scene, &assets.root) {
                     ackee_core::log::error!(%error, "load failed");
                 } else {
@@ -2327,6 +2330,12 @@ pub fn spawn_scene(
         })
         .collect();
     finish_entity_refs(world);
+    // Module resources the scene or save sets (Phase 26), once its entities can be named. A
+    // persistent one keeps its value over a scene change; only the first scene of a run, or a
+    // save, sets it (Phase 87d).
+    let resources = crate::data_systems::scene_resources(world, &scene.resources);
+    crate::data_systems::apply_resources(world, &resources);
+    world.insert_resource(crate::data_systems::PersistentResourcesSet);
     // A save lists the scenes added to it; their entities came back with it (Phase 43a).
     if !scene.added_scenes.is_empty() {
         world.insert_resource(ackee_scene::AddedScenes::from_descs(&scene.added_scenes));
@@ -3093,6 +3102,8 @@ pub fn clear_scene(world: &mut World) {
     if let Some(globals) = world.resource_mut::<Globals>() {
         globals.0.clear();
     }
+    // So do the module resources' values, but for the persistent ones (Phase 87d on Phase 26).
+    crate::data_systems::reset_resources(world, false);
     // The scenes added to it go with it (Phase 43a).
     world.remove_resource::<ackee_scene::AddedScenes>();
     world.remove_resource::<crate::level_streaming::LevelStreaming>();
@@ -3393,6 +3404,8 @@ pub fn despawn_entity(world: &mut World, entity: Entity) -> bool {
 pub fn release_entity(world: &mut World, member: Entity) {
     // Remove observers first (Phase 66b), while everything the entity holds is still there.
     world.notify_despawn(member);
+    // A crowd's agents are entities of their own (Phase 67a), and go with it.
+    crate::crowds::release_agents(world, member);
     // An entity with material parameters of its own (Phase 74c) wears its shared materials
     // again, so they are given back below, and its copies are freed.
     crate::entity_materials::release(world, member);
@@ -7568,6 +7581,9 @@ pub fn capture_scene(world: &World) -> SceneFile {
                         }
                     }
                 }
+                // Data components (Phase 26) come and go with systems and commands: a save
+                // has the ones the entity has now.
+                crate::data_systems::capture_data_components(world, host, entity, &mut desc);
             }
             (entity, desc)
         })
@@ -7641,6 +7657,8 @@ pub fn capture_scene(world: &World) -> SceneFile {
             .resource::<crate::world_origin::WorldOrigin>()
             .filter(|origin| origin.moved())
             .map(|origin| origin.offset),
+        // Module resources' values (Phase 26).
+        resources: crate::data_systems::capture_resources(world),
     }
 }
 

@@ -285,6 +285,16 @@ replay = "nav_tower_assets/replays/tour.ron"
 simulate_frames = 1200
 package = true
 
+# Phase 26: thousands of agents as data and systems (hatched and caught through commands, moved
+# in parallel pieces, drawn by a main-thread system), a player as a behaviour with a data
+# component beside it. The screenshot is at frame 600, after all 3,600 have hatched.
+[[sample]]
+name = "swarm"
+frames = 600
+replay = "swarm_assets/replays/flight.ron"
+simulate_frames = 900
+package = true
+
 [[sample]]
 name = "hound"
 # Phase 45: the hound is a behaviour graph, the same in both; the modules play the player and

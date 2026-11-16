@@ -57,6 +57,9 @@ pub enum Tab {
     Debugger,
     /// Compile problems in the open graphs, and the errors the log has seen.
     Problems,
+    /// The loaded modules' systems (Phase 26): stage, queries, resources, ordering, the layer
+    /// each runs in and its last run's time.
+    Systems,
     /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
     Library,
     /// Batch actions, scripts and a source control summary (Phase 84).
@@ -94,7 +97,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -118,6 +121,7 @@ impl Tab {
         Self::History,
         Self::Debugger,
         Self::Problems,
+        Self::Systems,
         Self::FindInGraphs,
         Self::LevelDesign,
         Self::Pipeline,
@@ -154,6 +158,7 @@ impl Tab {
             Self::History => "History",
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
+            Self::Systems => "Systems",
             Self::Library => "Library",
             Self::Pipeline => "Pipeline",
             Self::SourceControl => "Source Control",
@@ -3755,6 +3760,7 @@ impl TabViewer for Panels<'_> {
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
+            Tab::Systems => crate::systems_panel::show(ui, self.editor),
             Tab::Library => crate::library::show(ui, self.editor, self.ui),
             Tab::Pipeline => crate::pipeline::show(ui, self.editor, self.ui),
             Tab::SourceControl => crate::source_control::show(ui, self.editor, self.ui),
@@ -3857,7 +3863,8 @@ impl TabViewer for Panels<'_> {
             | Tab::Library
             | Tab::FindInGraphs
             | Tab::SourceControl
-            | Tab::Problems => [false, false],
+            | Tab::Problems
+            | Tab::Systems => [false, false],
             _ => [true, true],
         }
     }

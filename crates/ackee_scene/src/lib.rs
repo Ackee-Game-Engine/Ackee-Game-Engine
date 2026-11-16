@@ -48,12 +48,27 @@ pub use reflected::{EngineComponent, EngineComponents};
 
 /// Position, rotation and scale of an entity, relative to its [`Parent`] (or to the
 /// world when it has none).
+///
+/// `repr(C)` (Phase 26): a module system's query hands its column across the C ABI as an array
+/// of `AckeeTransformData`, so the layout is pinned. glam's `Quat` is 16-byte aligned, so C's
+/// rules put four bytes of padding after the translation and four after the scale: 48 bytes,
+/// with the rotation at 16 and the scale at 32, which is what the layout had before it was
+/// pinned and what the assertions below hold it to.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     pub translation: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
 }
+
+const _: () = {
+    assert!(size_of::<Transform>() == 48);
+    assert!(align_of::<Transform>() == 16);
+    assert!(std::mem::offset_of!(Transform, translation) == 0);
+    assert!(std::mem::offset_of!(Transform, rotation) == 16);
+    assert!(std::mem::offset_of!(Transform, scale) == 32);
+};
 
 impl Component for Transform {}
 

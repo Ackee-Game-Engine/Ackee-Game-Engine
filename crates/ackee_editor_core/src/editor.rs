@@ -645,6 +645,25 @@ fn remap_selection(old: &Node, new: &Node, selection: &mut [Entity]) {
     }
 }
 
+/// One module system as the editor's Systems panel shows it (Phase 26).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleSystemRow {
+    pub summary: ackee_engine::scripting_host::SystemSummary,
+    /// The layer of its stage it runs in, and how many layers the stage has.
+    pub layer: Option<(usize, usize)>,
+}
+
+/// One module resource as the editor shows it (Phase 26): its fields with the values the world
+/// holds, which the scene's `resources` map set where it names them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleResourceRow {
+    /// `module.Resource`.
+    pub name: String,
+    pub replicated: bool,
+    /// Each field, its value, and whether the scene sets it.
+    pub fields: Vec<(ackee_engine::reflect::FieldDesc, PropertyValue, bool)>,
+}
+
 /// The editor's state. The UI reads it and calls its methods; it has no UI of its own.
 pub struct Editor {
     pub(crate) world: World,
@@ -670,6 +689,9 @@ pub struct Editor {
     input_map: Option<PathBuf>,
     /// Play mode: the gameplay systems (rebuilt when play starts).
     play_schedule: ackee_engine::Schedule,
+    /// The game's schedule while editing, built when the Systems panel first asks where the
+    /// module systems would run (Phase 26).
+    layout_schedule: Option<ackee_engine::Schedule>,
     pub camera: EditorCamera,
     /// The open scene's sub-levels (Phase 43b), their entities in the document.
     pub(crate) sub_level_files: Vec<crate::sub_levels::SubLevelFile>,
@@ -761,9 +783,9 @@ impl Editor {
         if world.resource::<Input>().is_none() {
             world.insert_resource(Input::default());
         }
-        if world.resource::<ScriptHost>().is_none() {
-            world.insert_resource(ScriptHost::new());
-        }
+        // The game's host: the engine's calls and query terms (`CrowdAgent`, Phase 67a) are
+        // there, so a module that names them loads here as it does in the player.
+        ackee_engine::character_api::ensure_script_host(&mut world);
         world.resource_scope::<ScriptHost, _>(|world, host| {
             for module in &options.modules {
                 match host.load_module(world, module) {
@@ -824,6 +846,7 @@ impl Editor {
             audio: options.audio,
             input_map,
             play_schedule: ackee_engine::Schedule::new(),
+            layout_schedule: None,
             models: HashMap::new(),
             camera: EditorCamera::default(),
             net_play: NetPlaySettings::default(),
@@ -872,6 +895,74 @@ impl Editor {
     }
 
     // ----- Accessors ---------------------------------------------------------------------
+
+    /// The game's schedule as text (every stage, its layers, each system's declaration), as it
+    /// runs while playing and as it would run otherwise.
+    pub fn describe_schedule(&mut self) -> String {
+        let schedule = match self.state {
+            PlayState::Editing => self
+                .layout_schedule
+                .get_or_insert_with(|| ackee_engine::game::game_schedule(false)),
+            _ => &mut self.play_schedule,
+        };
+        schedule.describe(&mut self.world)
+    }
+
+    /// The loaded modules' systems (Phase 26), each with the layer of its stage it runs in: the
+    /// play schedule's while playing, the game's schedule as it would be otherwise.
+    pub fn module_systems(&mut self) -> Vec<ModuleSystemRow> {
+        let summaries = self
+            .world
+            .resource::<ScriptHost>()
+            .map(ScriptHost::systems)
+            .unwrap_or_default();
+        if summaries.is_empty() {
+            return Vec::new();
+        }
+        let schedule = match self.state {
+            PlayState::Editing => self
+                .layout_schedule
+                .get_or_insert_with(|| ackee_engine::game::game_schedule(false)),
+            _ => &mut self.play_schedule,
+        };
+        let mut layers: std::collections::HashMap<String, (usize, usize)> = Default::default();
+        for stage in ackee_engine::schedule::Stage::ALL {
+            let order = schedule.run_order(stage, &mut self.world);
+            let count = order.len();
+            for (layer, systems) in order.into_iter().enumerate() {
+                for label in systems {
+                    layers.insert(label, (layer, count));
+                }
+            }
+        }
+        let stage_index = |stage: &str| {
+            ["PreUpdate", "FixedUpdate", "Update", "PostUpdate"]
+                .iter()
+                .position(|s| *s == stage)
+                .unwrap_or(4)
+        };
+        let mut rows: Vec<ModuleSystemRow> = summaries
+            .into_iter()
+            .map(|summary| {
+                let layer = layers.get(&summary.label).copied();
+                ModuleSystemRow { summary, layer }
+            })
+            .collect();
+        // In the order they run: by stage, then by layer, then by label.
+        rows.sort_by(|a, b| {
+            (
+                stage_index(a.summary.stage),
+                a.layer.map(|l| l.0),
+                &a.summary.label,
+            )
+                .cmp(&(
+                    stage_index(b.summary.stage),
+                    b.layer.map(|l| l.0),
+                    &b.summary.label,
+                ))
+        });
+        rows
+    }
 
     pub fn world(&self) -> &World {
         &self.world
@@ -1445,6 +1536,8 @@ impl Editor {
             ackee_engine::render::insert_renderer(&mut world, renderer.offscreen_sharing(640, 360));
         }
         let mut host = ScriptHost::new();
+        ackee_engine::character_api::install(&mut host);
+        host.set_despawn_cleanup(Some(ackee_engine::game::release_entity));
         for module in &self.modules {
             host.load_module(&mut world, module)
                 .map_err(|e| format!("a client cannot load `{}`: {e}", module.display()))?;
@@ -1883,6 +1976,9 @@ impl Editor {
                 if let Some(globals) = self.world.resource_mut::<Globals>() {
                     globals.0.clone_from(after);
                 }
+            }
+            Edit::Resources { after, .. } => {
+                ackee_engine::data_systems::apply_resources(&mut self.world, after);
             }
             Edit::Batch(_) => unreachable!("batches are applied edit by edit"),
             Edit::File { .. }
@@ -2807,6 +2903,66 @@ impl Editor {
     /// Loads freshly baked light probe files into the renderer.
     pub fn reload_light_probes(&mut self) {
         ackee_engine::game::reload_light_probes(&mut self.world);
+    }
+
+    /// Every module resource, by name, with its fields' current values (Phase 26).
+    pub fn module_resources(&self) -> Vec<ModuleResourceRow> {
+        let Some(host) = self.world.resource::<ScriptHost>() else {
+            return Vec::new();
+        };
+        host.resource_names()
+            .into_iter()
+            .map(|name| {
+                let values = host.resource_properties(&self.world, &name);
+                let scene = self.document.resources.get(&name);
+                let fields = host
+                    .resource_fields(&name)
+                    .into_iter()
+                    .filter_map(|field| {
+                        let value = values.iter().find(|(n, _)| *n == field.name)?.1.clone();
+                        let set = scene.is_some_and(|s| s.contains_key(&field.name));
+                        Some((field, value, set))
+                    })
+                    .collect();
+                ModuleResourceRow {
+                    replicated: host.resource_replicated(&name),
+                    name,
+                    fields,
+                }
+            })
+            .collect()
+    }
+
+    /// Sets the value the scene starts the module resource `resource` (Phase 26) at, for one
+    /// field, as an undoable edit. Refused for a resource no module declares and a field it
+    /// lacks.
+    pub fn set_scene_resource(
+        &mut self,
+        resource: &str,
+        field: &str,
+        value: ackee_engine::scene::format::PropertyLiteral,
+    ) -> Result<(), String> {
+        let host = self
+            .world
+            .resource::<ScriptHost>()
+            .ok_or("no gameplay modules are loaded")?;
+        if !host.resource_names().iter().any(|n| n == resource) {
+            return Err(format!("no module declares the resource `{resource}`"));
+        }
+        if !host
+            .resource_fields(resource)
+            .iter()
+            .any(|f| f.name == field)
+        {
+            return Err(format!("`{resource}` has no field `{field}`"));
+        }
+        let before = self.document.resources.clone();
+        let mut after = before.clone();
+        after
+            .entry(resource.to_owned())
+            .or_default()
+            .insert(field.to_owned(), value);
+        self.perform(Edit::Resources { before, after }, "Resources", None)
     }
 
     pub fn set_globals(&mut self, globals: BTreeMap<String, f64>) -> Result<(), String> {

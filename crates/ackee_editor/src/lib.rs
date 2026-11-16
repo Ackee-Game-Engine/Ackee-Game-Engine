@@ -52,6 +52,7 @@ mod sequencer;
 mod settings;
 mod sky;
 mod source_control;
+mod systems_panel;
 mod terrain;
 mod thumbnails;
 mod tiles;

@@ -401,6 +401,27 @@ TOOLS: dict[str, dict[str, Any]] = {
         "long_running": False,
         "params": {"preset": False, "weather": False, "transition": False},
     },
+    "scene.resources": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {},
+    },
+    "scene.set_resource": {
+        "permission": "edit",
+        "requires": ["edit"],
+        "read_only": False,
+        "long_running": False,
+        "params": {"resource": True, "field": True, "value": True},
+    },
+    "scene.schedule": {
+        "permission": "read",
+        "requires": ["read"],
+        "read_only": True,
+        "long_running": False,
+        "params": {},
+    },
     "scene.set_globals": {
         "permission": "edit",
         "requires": ["edit"],
@@ -3076,6 +3097,59 @@ class SceneTools:
                 ("transition", transition),
             ),
         )
+
+    def resources(self) -> Any:
+        """Lists the loaded modules' resources (Phase 26): each one's fields, types and live
+        values, and the values the scene starts it at.
+
+        A module resource is a plain-data singleton a module declares, read and written by
+        its systems. Set the scene's starting values with `scene.set_resource`.
+
+        Calls ``scene.resources``. Needs ``read``.
+
+        Returns: `resources`: an array of `{ name, replicated, fields: [{ name, type, value
+        }], scene: { field: value } }`.
+        """
+        return self._client.call("scene.resources", pack())
+
+    def set_resource(self, resource: str, field: str, value: Any) -> Any:
+        """Sets the value the scene starts a module resource's field at (Phase 26), undoably.
+
+        The value is written as a scene file writes it: numbers, lists of numbers for
+        vectors, names for enums, an entity's scene id.
+
+        Calls ``scene.set_resource``. Needs ``edit``.
+
+        Args:
+            resource: The resource, `module.Name`
+            field: The field's name
+            value: The field's value
+
+        Returns: the scene's values for that resource.
+        """
+        return self._client.call(
+            "scene.set_resource",
+            pack(
+                ("resource", resource),
+                ("field", field),
+                ("value", value),
+            ),
+        )
+
+    def schedule(self) -> Any:
+        """Lists the game's schedule as it would run: every stage, its layers, and what each
+        system declared, the modules' systems among the engine's (Phase 26).
+
+        Systems in one layer run at the same time; an exclusive system has a layer of its
+        own. `modules` is the loaded modules' systems with their layers.
+
+        Calls ``scene.schedule``. Needs ``read``.
+
+        Returns: `text`: the schedule as the engine describes it; `modules`: an array of `{
+        label, stage, layer, layers, parallel, main_thread, commands, predicted, queries,
+        resources, after, before }`.
+        """
+        return self._client.call("scene.schedule", pack())
 
     def set_globals(self, globals: Any) -> Any:
         """Replaces the scene's named numbers, which gameplay and graphs read.

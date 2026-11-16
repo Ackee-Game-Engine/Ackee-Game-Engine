@@ -151,4 +151,28 @@ impl Components {
     pub(crate) fn len(&self) -> usize {
         self.descriptors.len()
     }
+
+    /// Gives a foreign type a new layout and destructor (Phase 26's re-layout), keeping its id
+    /// and name.
+    pub(crate) fn set_layout(
+        &mut self,
+        id: ComponentId,
+        layout: Layout,
+        drop: Option<DropFn>,
+    ) -> Result<(), EcsError> {
+        let descriptor = self
+            .descriptors
+            .get_mut(id.0 as usize)
+            .ok_or(EcsError::UnknownComponent(id))?;
+        if descriptor.type_id.is_some() {
+            // A Rust type's layout is its type's; it cannot change while the program runs.
+            return Err(EcsError::ComponentLayoutMismatch(descriptor.name.clone()));
+        }
+        if !layout.size().is_multiple_of(layout.align()) {
+            return Err(EcsError::ComponentLayoutUnpadded(descriptor.name.clone()));
+        }
+        descriptor.layout = layout;
+        descriptor.drop = drop;
+        Ok(())
+    }
 }

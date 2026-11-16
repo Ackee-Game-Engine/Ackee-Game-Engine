@@ -44,8 +44,10 @@ use std::marker::PhantomData;
 use crate::change::Ticks;
 use crate::commands::CommandQueue;
 use crate::component::{Component, ComponentId};
+use crate::dynamic::{DynamicIter, DynamicQuery};
 use crate::query::{Access, QueryData, QueryFilter, QueryIter};
-use crate::world::World;
+use crate::world::{DynamicResourceId, World};
+use std::ptr::NonNull;
 
 /// One component type named in a declaration, with what it takes to resolve it against a
 /// world (component ids are per-world, and the type may not be registered yet).
@@ -75,11 +77,24 @@ pub struct SystemAccess {
     resource_writes: Vec<(TypeId, &'static str)>,
     commands: bool,
     exclusive: bool,
+    /// A declaration made by id rather than by Rust type (a module's system, Phase 26): the
+    /// access is already resolved, and these are its names for diagnostics.
+    resolved: Option<(Access, Vec<String>)>,
 }
 
 impl SystemAccess {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A declaration already resolved to ids against the world it will run in, with the names
+    /// of what it touches for the schedule's description. Component ids are per world, so the
+    /// access must come from the world the schedule runs.
+    pub fn from_access(access: Access, names: Vec<String>) -> Self {
+        Self {
+            resolved: Some((access, names)),
+            ..Self::default()
+        }
     }
 
     /// The system reads `T` (`&T` in a query).
@@ -143,6 +158,9 @@ impl SystemAccess {
 
     /// Whether this declaration says nothing, and so has to be treated as exclusive.
     pub fn is_exclusive(&self) -> bool {
+        if let Some((access, _)) = &self.resolved {
+            return access.is_exclusive();
+        }
         self.exclusive
             || (self.reads.is_empty()
                 && self.writes.is_empty()
@@ -151,16 +169,19 @@ impl SystemAccess {
     }
 
     /// The name of every component and resource named here, for diagnostics.
-    pub fn names(&self) -> Vec<&'static str> {
+    pub fn names(&self) -> Vec<String> {
+        if let Some((_, names)) = &self.resolved {
+            return names.clone();
+        }
         self.reads
             .iter()
             .chain(&self.writes)
-            .map(|d| d.name)
+            .map(|d| d.name.to_owned())
             .chain(
                 self.resource_reads
                     .iter()
                     .chain(&self.resource_writes)
-                    .map(|(_, name)| *name),
+                    .map(|(_, name)| (*name).to_owned()),
             )
             .collect()
     }
@@ -169,6 +190,9 @@ impl SystemAccess {
     /// type the world has not seen — so a system that writes a component nothing has spawned
     /// yet still declares it properly.
     pub fn resolve(&self, world: &mut World) -> Access {
+        if let Some((access, _)) = &self.resolved {
+            return access.clone();
+        }
         let mut access = Access::default();
         if self.is_exclusive() {
             access.set_exclusive();
@@ -366,6 +390,62 @@ impl<'w> SystemWorld<'w> {
         let mut queued = inner.take_commands();
         self.commands.append(&mut queued);
         Some(result)
+    }
+
+    /// Walks a [`DynamicQuery`] (Phase 26) through this view.
+    ///
+    /// Panics if the query reaches a component the system did not declare — in every build,
+    /// not only debug ones: a module system's queries *are* its declaration, so a mismatch is a
+    /// bug in the host, and the check is once per walk rather than per row.
+    pub fn query_dynamic<'q>(&'q mut self, query: &'q mut DynamicQuery) -> DynamicIter<'q> {
+        let wanted = query.access();
+        for id in wanted.writes() {
+            assert!(
+                self.access.allows_write(id),
+                "system `{}` writes component id {} through a dynamic query it did not declare",
+                self.label,
+                id.index()
+            );
+        }
+        for id in wanted.reads() {
+            assert!(
+                self.access.allows_read(id),
+                "system `{}` reads component id {} through a dynamic query it did not declare",
+                self.label,
+                id.index()
+            );
+        }
+        // SAFETY: the query reaches only declared components (checked above), and this view's
+        // contract is that nothing else touches them while it exists.
+        unsafe { self.world.query_dynamic_shared(query, self.ticks) }
+    }
+
+    /// A dynamic resource's value for reading, if the world has it and the system declared it.
+    pub fn dynamic_resource(&self, id: DynamicResourceId) -> Option<NonNull<u8>> {
+        if !self.access.allows_dynamic_read(id) {
+            return None;
+        }
+        self.world.dynamic_resource_ptr(id)
+    }
+
+    /// A dynamic resource's value for writing, if the world has it and the system declared a
+    /// write. The pointer is the only one to the value while the view lives, by the layer's
+    /// construction.
+    pub fn dynamic_resource_mut(&mut self, id: DynamicResourceId) -> Option<NonNull<u8>> {
+        if !self.access.allows_dynamic_write(id) {
+            return None;
+        }
+        self.world.dynamic_resource_ptr(id)
+    }
+
+    /// The whole world, read only, for code that checks what it reaches itself (a module
+    /// system's host, which walks only its declared queries and refuses the rest).
+    ///
+    /// # Safety
+    /// The caller must not read any component or resource the view's access does not name
+    /// while other systems of the layer may be writing it.
+    pub unsafe fn world_unchecked(&self) -> &'w World {
+        self.world
     }
 
     /// Number of live entities. Structural reads like this are always allowed: the world's

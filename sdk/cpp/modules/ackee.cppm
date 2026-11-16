@@ -309,6 +309,7 @@ using ackee::after;
 using ackee::before;
 using ackee::Changed;
 using ackee::Commands;
+using ackee::CrowdAgentData;
 using ackee::fixed_update;
 using ackee::GlobalTransformData;
 using ackee::main_thread;

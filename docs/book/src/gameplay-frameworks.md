@@ -414,8 +414,16 @@ a player possesses when the scene comes in.
 **Across scene changes** the match, its players and gameplay's persistent values
 (`persist(world, "keys_found", PersistentValue::Int(2))`) go on: a scene change clears the
 scene's entities and globals, not these, and the new scene's pawn sections give the players their
-pawns again. This is the engine's own state, reached by name; Phase 26's module resources will
-let a game keep typed state of its own.
+pawns again.
+
+A game's own typed state lives in a **persistent module resource**: `#[resource(persistent)]`
+in Rust, `ACKEE_RESOURCE_PERSISTENT` in C++ (see [Data and systems](data-and-systems.md#resources)).
+A scene change resets every other module resource to its defaults, as it clears the globals, and
+leaves a persistent one as it was; a later scene's `resources` map does not overwrite it, and a
+save sets it like everything else. The named values are a convenience over it: a name that is
+a resource's field, `Resource.field` or `module.Resource.field`, reads and writes that field
+(`persist(world, "Totals.best", PersistentValue::Int(7))`), and any other name is kept by the
+engine as before. A resource's field cannot be forgotten.
 
 From gameplay (ABI 1.51): `ctx.join_match(name)` (the player's id), `ctx.match_player(id)` (its
 name, team, score, kills, deaths, whether it is alive and when it respawns), `ctx.add_score(id,

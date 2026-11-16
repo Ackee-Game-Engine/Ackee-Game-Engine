@@ -43,6 +43,13 @@ struct Tally {
 };
 ACKEE_RESOURCE(Tally, changed, spawned, capped);
 
+// A game's typed state kept across scene changes (Phase 87d), as `data_rust`'s `Totals`.
+struct Totals {
+    std::uint32_t best = 0;
+    std::uint32_t runs = 0;
+};
+ACKEE_RESOURCE_PERSISTENT(Totals, best, runs);
+
 void integrate(ackee::SystemCtx& ctx, ackee::Query<ackee::Write<ackee::TransformData>, ackee::Read<Velocity>> movers) {
     const float dt = ctx.delta_seconds();
     for (auto [transform, velocity] : movers) {
@@ -124,12 +131,23 @@ void capped(ackee::ResMut<Tally> tally, ackee::Query<ackee::Entity, ackee::Chang
 }
 ACKEE_SYSTEM(capped, ackee::update, ackee::after("cap"));
 
+// Sends every even-numbered crowd agent to one place: a crowd's agents as data (Phase 67a).
+void regroup(ackee::Query<ackee::Write<ackee::CrowdAgentData>> agents) {
+    for (auto [agent] : agents) {
+        if (agent.slot % 2u == 0u) {
+            agent.goal = ackee::Vec2{0.0f, 25.0f};
+        }
+    }
+}
+ACKEE_SYSTEM(regroup, ackee::fixed_update);
+
 /// A behaviour reaching data by type, as `data_rust`'s `Medic` does.
 class Medic : public ackee::Component {
     ACKEE_COMPONENT(Medic)
 public:
     ACKEE_PROPERTY(std::uint32_t, ticks) = 0;
     ACKEE_PROPERTY(float, seen_hp) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, best) = 0;
 
     void on_tick(float) override {
         const ackee::Entity me = entity();
@@ -144,6 +162,13 @@ public:
             insert_data(me, Velocity{{1.0f, 0.0f, 0.0f}});
             if (Tally* tally = resource_mut<Tally>()) {
                 tally->spawned += 1000;
+            }
+        }
+        if (ticks == 2u) {
+            // A persistent value named as a resource's field is that field (Phase 87d).
+            persist("Totals.best", ackee::PersistValue{std::int64_t{11}});
+            if (const auto value = persisted("Totals.best"); value && std::holds_alternative<std::int64_t>(*value)) {
+                best = static_cast<std::int32_t>(std::get<std::int64_t>(*value));
             }
         }
         if (ticks == 3u) {

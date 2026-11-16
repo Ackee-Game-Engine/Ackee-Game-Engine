@@ -87,7 +87,7 @@ mod bindings;
 mod data;
 mod debug_shapes;
 mod host_data;
-pub use host_data::SystemSummary;
+pub use host_data::{EngineTerm, SystemSummary};
 mod error;
 mod graph;
 mod module;
@@ -225,6 +225,8 @@ pub struct ScriptHost {
     synth_api: Option<Box<dyn SynthApi>>,
     full_body_api: Option<Box<dyn FullBodyApi>>,
     reactivity_api: Option<Box<dyn ReactivityApi>>,
+    /// The engine components modules may name as query terms (Phase 26, 67a).
+    pub(crate) engine_terms: Vec<host_data::EngineTerm>,
     crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
     world_partition_api: Option<Box<dyn WorldPartitionApi>>,
     text_api: Option<Box<dyn TextApi>>,
@@ -1542,6 +1544,7 @@ impl ScriptHost {
             synth_api: None,
             full_body_api: None,
             reactivity_api: None,
+            engine_terms: host_data::builtin_engine_terms(),
             crowd_agents_api: None,
             world_partition_api: None,
             text_api: None,

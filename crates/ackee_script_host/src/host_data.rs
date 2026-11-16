@@ -16,20 +16,63 @@ use crate::data::{DataDef, DataType, ResourceType, Value};
 use crate::error::ScriptError;
 use crate::systems::{ModuleSystem, SystemDef, SystemRuntime, access_name};
 
-/// An engine component a query term or a handle may name, and whether it may be written.
-pub(crate) const ENGINE_TERMS: [(&str, bool); 3] = [
-    ("Transform", true),
-    ("GlobalTransform", false),
-    ("Parent", false),
-];
+/// An engine component a module may name as a query term or reach through a data handle, with
+/// a C layout its SDKs mirror. The host knows `Transform`, `GlobalTransform` and `Parent`
+/// itself; the engine adds its own with [`ScriptHost::add_engine_term`] (Phase 67a's
+/// `CrowdAgent`).
+#[derive(Debug, Clone, Copy)]
+pub struct EngineTerm {
+    /// The name a query term gives (`"Transform"`).
+    pub name: &'static str,
+    /// Whether a system or a behaviour may write it.
+    pub writable: bool,
+    /// Whether a command or a behaviour's insert may add it to an entity.
+    pub insertable: bool,
+    /// The size of one value, as its C struct has it.
+    pub size: usize,
+    /// Registers the component (when a system names it).
+    pub register: fn(&mut World) -> ComponentId,
+    /// Its id, if registered.
+    pub lookup: fn(&World) -> Option<ComponentId>,
+}
+
+/// The engine terms the host knows itself.
+pub(crate) fn builtin_engine_terms() -> Vec<EngineTerm> {
+    vec![
+        EngineTerm {
+            name: "Transform",
+            writable: true,
+            insertable: true,
+            size: size_of::<Transform>(),
+            register: |world| world.register_component::<Transform>(),
+            lookup: |world| world.component_id::<Transform>(),
+        },
+        EngineTerm {
+            name: "GlobalTransform",
+            writable: false,
+            insertable: false,
+            size: size_of::<GlobalTransform>(),
+            register: |world| world.register_component::<GlobalTransform>(),
+            lookup: |world| world.component_id::<GlobalTransform>(),
+        },
+        EngineTerm {
+            name: "Parent",
+            writable: false,
+            insertable: false,
+            size: size_of::<Parent>(),
+            register: |world| world.register_component::<Parent>(),
+            lookup: |world| world.component_id::<Parent>(),
+        },
+    ]
+}
 
 /// What a data handle names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handle {
     /// A data component, by index in `ScriptHost::data_types`.
     Data(usize),
-    /// An engine component a query can name, and whether it may be written.
-    Engine(ComponentId, bool),
+    /// An engine component a query can name, and its index in `ScriptHost::engine_terms`.
+    Engine(ComponentId, usize),
 }
 
 /// One module system as the editor, the profiler and the MCP server show it.
@@ -164,15 +207,31 @@ impl ScriptHost {
         matches.next().is_none().then_some(first)
     }
 
+    /// Adds an engine component modules may name as a query term (the engine's own, such as
+    /// `CrowdAgent`). A name already known is replaced.
+    pub fn add_engine_term(&mut self, term: EngineTerm) {
+        self.engine_terms.retain(|t| t.name != term.name);
+        self.engine_terms.push(term);
+    }
+
+    /// The engine term of this name.
+    pub(crate) fn engine_term(&self, name: &str) -> Option<(usize, EngineTerm)> {
+        self.engine_terms
+            .iter()
+            .enumerate()
+            .find(|(_, t)| t.name == name)
+            .map(|(i, t)| (i, *t))
+    }
+
+    /// The names of the engine terms, in the order they were added.
+    pub fn engine_term_names(&self) -> Vec<&'static str> {
+        self.engine_terms.iter().map(|t| t.name).collect()
+    }
+
     /// The handle (`ComponentId` index + 1) for a data component or an engine term.
     pub(crate) fn data_handle(&self, world: &World, name: &str) -> u32 {
-        if let Some((_, _)) = ENGINE_TERMS.iter().find(|(n, _)| *n == name) {
-            let id = match name {
-                "Transform" => world.component_id::<Transform>(),
-                "GlobalTransform" => world.component_id::<GlobalTransform>(),
-                _ => world.component_id::<Parent>(),
-            };
-            return id.map_or(0, |id| id.index() + 1);
+        if let Some((_, term)) = self.engine_term(name) {
+            return (term.lookup)(world).map_or(0, |id| id.index() + 1);
         }
         self.resolve_data(name, None)
             .map_or(0, |i| self.data_types[i].component_id.index() + 1)
@@ -188,14 +247,10 @@ impl ScriptHost {
         {
             return Some(Handle::Data(i));
         }
-        let engine = [
-            (world.component_id::<Transform>(), true),
-            (world.component_id::<GlobalTransform>(), false),
-            (world.component_id::<Parent>(), false),
-        ];
-        engine.into_iter().find_map(|(id, write)| {
-            id.filter(|id| id.index() == index)
-                .map(|id| Handle::Engine(id, write))
+        self.engine_terms.iter().enumerate().find_map(|(i, term)| {
+            (term.lookup)(world)
+                .filter(|id| id.index() == index)
+                .map(|id| Handle::Engine(id, i))
         })
     }
 
@@ -206,7 +261,8 @@ impl ScriptHost {
                 let d = &self.data_types[i];
                 (d.component_id, d.layout.size(), d.entity_offsets.clone())
             }
-            Handle::Engine(id, _) => (id, size_of::<Transform>(), Vec::new()),
+            // Each engine term's own size: a `Parent` is 8 bytes, not a `Transform`'s 48.
+            Handle::Engine(id, i) => (id, self.engine_terms[i].size, Vec::new()),
         }
     }
 
@@ -250,6 +306,104 @@ impl ScriptHost {
     pub fn resource_replicated(&self, name: &str) -> bool {
         self.resolve_resource(name, None)
             .is_some_and(|i| self.resource_types[i].flags & ACKEE_DATA_REPLICATED != 0)
+    }
+
+    /// The module resource and field a persistent value's name names (Phase 87d):
+    /// `Resource.field` or `module.Resource.field`.
+    fn resource_field_named(&self, name: &str) -> Option<(String, FieldDesc)> {
+        let (resource, field) = name.rsplit_once('.')?;
+        let index = self.resolve_resource(resource, None)?;
+        let record = &self.resource_types[index];
+        let field = record.fields.iter().find(|f| f.name == field)?.clone();
+        Some((record.qualified_name.clone(), field))
+    }
+
+    /// Whether a persistent value's name is a module resource's field.
+    pub fn is_resource_field(&self, name: &str) -> bool {
+        self.resource_field_named(name).is_some()
+    }
+
+    /// Sets the module resource field a persistent value's name names (Phase 87d): `None` when
+    /// the name is no resource's field, else whether the value fit the field and was set.
+    pub fn persist_to_resource(
+        &self,
+        world: &mut World,
+        name: &str,
+        value: &crate::PersistValue,
+    ) -> Option<bool> {
+        use ackee_scene::format::PropertyLiteral as L;
+        let (resource, field) = self.resource_field_named(name)?;
+        let literal = match value {
+            crate::PersistValue::Bool(v) => L::Bool(*v),
+            crate::PersistValue::Int(v) => L::Number(*v as f64),
+            crate::PersistValue::Float(v) => L::Number(*v),
+            crate::PersistValue::Text(v) => L::Text(v.clone()),
+        };
+        let Some(property) = literal.to_value(&field.ty) else {
+            return Some(false);
+        };
+        Some(
+            self.set_resource_property(world, &resource, &field.name, property)
+                .is_ok(),
+        )
+    }
+
+    /// The module resource field a persistent value's name names, as a persistent value:
+    /// `None` when the name is no resource's field, `Some(None)` for a field no persistent
+    /// value can hold (a vector).
+    pub fn persisted_from_resource(
+        &self,
+        world: &World,
+        name: &str,
+    ) -> Option<Option<crate::PersistValue>> {
+        use crate::PersistValue as P;
+        let (resource, field) = self.resource_field_named(name)?;
+        let value = self
+            .resource_properties(world, &resource)
+            .into_iter()
+            .find(|(n, _)| *n == field.name)
+            .map(|(_, v)| v);
+        Some(value.and_then(|value| {
+            Some(match value {
+                PropertyValue::Bool(v) => P::Bool(v),
+                PropertyValue::I32(v) | PropertyValue::Enum(v) => P::Int(i64::from(v)),
+                PropertyValue::I64(v) => P::Int(v),
+                PropertyValue::U32(v) => P::Int(i64::from(v)),
+                PropertyValue::U64(v) => P::Int(i64::try_from(v).ok()?),
+                PropertyValue::F32(v) => P::Float(f64::from(v)),
+                PropertyValue::F64(v) => P::Float(v),
+                _ => return None,
+            })
+        }))
+    }
+
+    /// Whether a module resource is kept across scene changes (`ACKEE_DATA_PERSISTENT`).
+    pub fn resource_persistent(&self, name: &str) -> bool {
+        self.resolve_resource(name, None)
+            .is_some_and(|i| self.resource_types[i].flags & ACKEE_DATA_PERSISTENT != 0)
+    }
+
+    /// Puts module resources back to their defaults, as a scene change does: every one that is
+    /// not persistent, or every one with `persistent_too`. Returns how many were reset.
+    pub fn reset_resources(&self, world: &mut World, persistent_too: bool) -> usize {
+        let mut reset = 0;
+        for resource in self.resource_types.iter().filter(|r| r.live) {
+            if !persistent_too && resource.flags & ACKEE_DATA_PERSISTENT != 0 {
+                continue;
+            }
+            if let Some(ptr) = world.dynamic_resource_mut(resource.resource_id) {
+                // SAFETY: the defaults are a whole value of the resource's layout.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        resource.defaults.as_ptr(),
+                        ptr.as_ptr(),
+                        resource.layout.size().min(resource.defaults.len()),
+                    );
+                }
+                reset += 1;
+            }
+        }
+        reset
     }
 
     /// Every field of a module resource with its value.
@@ -536,15 +690,8 @@ impl ScriptHost {
             let mut dynamic = Vec::with_capacity(terms.len());
             let mut text = Vec::new();
             for (name, term_access) in terms {
-                let (id, writable) = if let Some(&(engine, writable)) =
-                    ENGINE_TERMS.iter().find(|(n, _)| n == name)
-                {
-                    let id = match engine {
-                        "Transform" => world.register_component::<Transform>(),
-                        "GlobalTransform" => world.register_component::<GlobalTransform>(),
-                        _ => world.register_component::<Parent>(),
-                    };
-                    (id, writable)
+                let (id, writable) = if let Some((_, term)) = self.engine_term(name) {
+                    ((term.register)(world), term.writable)
                 } else {
                     let index = self.resolve_data(name, Some(module_name)).ok_or_else(|| {
                         fail(format!(

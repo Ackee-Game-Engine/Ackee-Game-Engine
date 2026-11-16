@@ -781,9 +781,9 @@ impl Editor {
         if world.resource::<Input>().is_none() {
             world.insert_resource(Input::default());
         }
-        if world.resource::<ScriptHost>().is_none() {
-            world.insert_resource(ScriptHost::new());
-        }
+        // The game's host: the engine's calls and query terms (`CrowdAgent`, Phase 67a) are
+        // there, so a module that names them loads here as it does in the player.
+        ackee_engine::character_api::ensure_script_host(&mut world);
         world.resource_scope::<ScriptHost, _>(|world, host| {
             for module in &options.modules {
                 match host.load_module(world, module) {
@@ -1485,6 +1485,8 @@ impl Editor {
             ackee_engine::render::insert_renderer(&mut world, renderer.offscreen_sharing(640, 360));
         }
         let mut host = ScriptHost::new();
+        ackee_engine::character_api::install(&mut host);
+        host.set_despawn_cleanup(Some(ackee_engine::game::release_entity));
         for module in &self.modules {
             host.load_module(&mut world, module)
                 .map_err(|e| format!("a client cannot load `{}`: {e}", module.display()))?;

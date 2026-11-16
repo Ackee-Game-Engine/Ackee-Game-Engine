@@ -7,6 +7,7 @@
 //!
 //! `cap` writes through a `Marked` term, so only the rows it changes count as changed.
 
+use ackee::PersistValue;
 use ackee::prelude::*;
 
 #[derive(Data, Clone, Copy, Default, Debug, PartialEq)]
@@ -90,6 +91,16 @@ pub struct Tally {
     pub capped: u32,
     #[cfg(data_variant_b)]
     pub reloaded: u32,
+}
+
+/// A game's typed state kept across scene changes (Phase 87d): persistent, so a scene change
+/// leaves it as it was where it resets `Tally`.
+#[derive(Resource, Clone, Copy, Default, Debug, PartialEq)]
+#[resource(persistent)]
+#[repr(C)]
+pub struct Totals {
+    pub best: u32,
+    pub runs: u32,
 }
 
 /// Moves every entity with a velocity, on the fixed step; a client re-simulates it for the
@@ -206,6 +217,9 @@ pub struct Medic {
     pub ticks: u32,
     #[property]
     pub seen_hp: f32,
+    /// `Totals.best` read back by name (Phase 87d): what the first tick persisted.
+    #[property]
+    pub best: i32,
 }
 
 impl Behaviour for Medic {
@@ -229,6 +243,13 @@ impl Behaviour for Medic {
                 tally.spawned += 1000;
             }
         }
+        if self.ticks == 2 {
+            // A persistent value named as a resource's field is that field (Phase 87d).
+            ctx.persist("Totals.best", &PersistValue::Int(11));
+            if let Some(PersistValue::Int(best)) = ctx.persisted("data_rust.Totals.best") {
+                self.best = best as i32;
+            }
+        }
         if self.ticks == 3 {
             ctx.remove::<Velocity>(me);
         }
@@ -247,6 +268,16 @@ impl Behaviour for Walker {
     fn on_fixed_tick(&mut self, ctx: &mut Context<'_>, step: f32) {
         let velocity = self.velocity;
         ctx.transform_mut().translation += velocity * step;
+    }
+}
+
+/// Sends every even-numbered crowd agent to one place: a crowd's agents as data (Phase 67a).
+#[system(stage = fixed_update)]
+fn regroup(mut agents: Query<&mut CrowdAgentData>) {
+    for agent in agents.iter() {
+        if agent.slot % 2 == 0 {
+            agent.goal = Vec2::new(0.0, 25.0);
+        }
     }
 }
 
@@ -284,8 +315,8 @@ ackee::module!(
     "data_rust",
     [Medic, Walker, Watcher],
     data: [Velocity, Health, Target, Spawner, Lifetime, Charge],
-    resources: [Tally],
-    systems: [integrate, decay, count, spawn_children, expire, census, cap, capped],
+    resources: [Tally, Totals],
+    systems: [integrate, decay, count, spawn_children, expire, census, cap, capped, regroup],
 );
 
 #[cfg(data_variant_b)]
@@ -293,6 +324,6 @@ ackee::module!(
     "data_rust",
     [Medic, Walker, Watcher],
     data: [Velocity, Health, Target, Spawner, Charge],
-    resources: [Tally],
-    systems: [integrate, decay, count, spawn_children, census, cap, capped],
+    resources: [Tally, Totals],
+    systems: [integrate, decay, count, spawn_children, census, cap, capped, regroup],
 );

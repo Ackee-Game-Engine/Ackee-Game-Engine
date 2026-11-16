@@ -42,7 +42,7 @@ fn scene(dir: &Path, crowd: usize) -> String {
     }
     format!(
         r#"(
-    resources: {{"data_rust.Tally": {{"spawned": 5}}}},
+    resources: {{"data_rust.Tally": {{"spawned": 5}}, "data_rust.Totals": {{"runs": 1}}}},
     entities: [{entities}],
 )"#
     )
@@ -254,6 +254,110 @@ fn data_and_resources_come_from_scenes_and_prefabs_and_survive_a_save() {
     assert!(
         matches!(changed, PropertyValue::U32(n) if n >= 4242),
         "the resource came back from the save: {changed:?}"
+    );
+}
+
+/// Phase 87d on Phase 26: a scene change resets a module resource to its defaults unless it is
+/// persistent; a later scene's `resources` map does not overwrite a persistent one, and a save
+/// sets it. Persistent values named `Resource.field` are that resource's fields.
+#[test]
+fn persistent_resources_survive_a_scene_change() {
+    use ackee_engine::game_rules::{PersistentValue, forget, persist, persisted};
+    let mut sim = game("persistent", 0);
+    let dir = sim.world().resource::<GameAssets>().unwrap().root.clone();
+    std::fs::write(
+        dir.join("next.ron"),
+        r#"(
+    resources: {"data_rust.Tally": {"spawned": 1}, "data_rust.Totals": {"best": 99, "runs": 99}},
+    entities: [(name: Some("Camera"), camera: Some(()))],
+)"#,
+    )
+    .unwrap();
+    sim.step().unwrap();
+    let field = |world: &World, resource: &str, field: &str| {
+        world
+            .resource::<ScriptHost>()
+            .unwrap()
+            .resource_properties(world, resource)
+            .into_iter()
+            .find(|(n, _)| n == field)
+            .unwrap()
+            .1
+    };
+    assert_eq!(
+        field(sim.world(), "data_rust.Totals", "runs"),
+        PropertyValue::U32(1)
+    );
+
+    // The named values reach the resource's fields, by short or full name.
+    let world = sim.world_mut();
+    persist(world, "Totals.best", PersistentValue::Int(7));
+    assert_eq!(
+        field(world, "data_rust.Totals", "best"),
+        PropertyValue::U32(7)
+    );
+    assert_eq!(
+        persisted(world, "data_rust.Totals.best"),
+        Some(PersistentValue::Int(7))
+    );
+    assert!(!forget(world, "Totals.best"), "a field is always there");
+    persist(world, "plain", PersistentValue::Int(1));
+    assert_eq!(persisted(world, "plain"), Some(PersistentValue::Int(1)));
+    world
+        .resource_scope::<ScriptHost, _>(|world, host| {
+            host.set_resource_property(
+                world,
+                "data_rust.Tally",
+                "changed",
+                PropertyValue::U32(4242),
+            )
+        })
+        .unwrap();
+
+    // A scene change: `Tally` starts again from its defaults and the new scene's map; `Totals`
+    // keeps what it had, whatever the new scene's map says.
+    sim.world_mut()
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .load_scene = Some("next.ron".into());
+    sim.step().unwrap();
+    let world = sim.world();
+    // Reset from 4242; what `count` adds after is the first scene's spawned children, which
+    // were made at run time and so are not the scene's to clear.
+    let changed = field(world, "data_rust.Tally", "changed");
+    assert!(
+        matches!(changed, PropertyValue::U32(n) if n < 100),
+        "reset to its defaults: {changed:?}"
+    );
+    assert_eq!(
+        field(world, "data_rust.Tally", "spawned"),
+        PropertyValue::U32(1)
+    );
+    assert_eq!(
+        field(world, "data_rust.Totals", "best"),
+        PropertyValue::U32(7)
+    );
+    assert_eq!(
+        field(world, "data_rust.Totals", "runs"),
+        PropertyValue::U32(1)
+    );
+    assert_eq!(persisted(world, "plain"), Some(PersistentValue::Int(1)));
+
+    // A save sets it, persistent or not.
+    sim.world_mut()
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .save = Some("slot".into());
+    sim.step().unwrap();
+    persist(sim.world_mut(), "Totals.best", PersistentValue::Int(50));
+    sim.world_mut()
+        .resource_mut::<EngineRequests>()
+        .unwrap()
+        .load = Some("slot".into());
+    sim.step().unwrap();
+    assert_eq!(
+        field(sim.world(), "data_rust.Totals", "best"),
+        PropertyValue::U32(7)
     );
 }
 

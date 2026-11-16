@@ -86,6 +86,48 @@ struct TermTraits<ParentData> {
     static constexpr bool writable = false;
 };
 
+/// One agent of a crowd that walks, as the engine keeps it (Phase 67a): `AckeeCrowdAgentData`.
+/// Places are on the crowd entity's ground plane, x and z relative to it. Write `goal` (or
+/// `position`) and the crowd's next step takes it; the engine owns `crowd` and `slot` and
+/// rewrites `velocity`, `band` and `arrived`. Agents are made and removed with the crowd calls,
+/// never with `Commands`.
+struct CrowdAgentData {
+    Entity crowd{};
+    Vec2 position{};
+    Vec2 velocity{};
+    Vec2 goal{};
+    float radius = 0.0f;
+    std::uint32_t slot = 0;
+    /// 0 near, 1 mid, 2 far.
+    std::uint32_t band = 0;
+    /// 1 when within arrival distance of its goal.
+    std::uint32_t arrived = 0;
+};
+static_assert(sizeof(CrowdAgentData) == sizeof(AckeeCrowdAgentData));
+static_assert(offsetof(CrowdAgentData, position) == offsetof(AckeeCrowdAgentData, position));
+static_assert(offsetof(CrowdAgentData, goal) == offsetof(AckeeCrowdAgentData, goal));
+static_assert(offsetof(CrowdAgentData, arrived) == offsetof(AckeeCrowdAgentData, arrived));
+
+template <>
+struct TermTraits<CrowdAgentData> {
+    static constexpr std::string_view name = "CrowdAgent";
+    static constexpr bool writable = true;
+    /// The crowd calls make agents; a command cannot.
+    static constexpr bool insertable = false;
+};
+
+namespace detail {
+/// Whether a command may add a `T`: every writable term but the engine's that say otherwise.
+template <class T>
+consteval bool insertable_term() {
+    if constexpr (requires { TermTraits<T>::insertable; }) {
+        return TermTraits<T>::insertable;
+    } else {
+        return true;
+    }
+}
+} // namespace detail
+
 /// A type a query term can name: a data component (`ACKEE_DATA`) or one of the engine's.
 template <class T>
 concept Term = requires {
@@ -455,7 +497,7 @@ private:
 
 /// A value a command can carry: a data component or `TransformData`.
 template <class T>
-concept Spawnable = Term<T> && TermTraits<T>::writable;
+concept Spawnable = Term<T> && TermTraits<T>::writable && detail::insertable_term<T>();
 
 /// Structural changes queued by a system (or a component's callback), applied once its layer
 /// has finished, in the stage's serial order: spawned ids never depend on thread count.

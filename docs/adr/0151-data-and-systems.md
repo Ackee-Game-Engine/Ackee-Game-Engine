@@ -173,3 +173,21 @@ system moves them as it moves meshes. Data components, resources and commands ar
   components through reflected field access.
 - Structural changes from inside a system are deferred to its commands. There is no immediate
   path.
+
+## Addendum: what waited on this phase (2026-11-15)
+
+- **Engine terms are a registry.** Beyond `Transform`, `GlobalTransform` and `Parent`, the
+  engine adds the engine components modules may name as query terms
+  (`ScriptHost::add_engine_term`: a name, writable or not, insertable by commands or not, the
+  size of one value). The first is `CrowdAgent` (`AckeeCrowdAgentData`), Phase 67a's agents as
+  entities ([ADR 0102](0102-crowds-step-as-data.md)'s addendum). Each term's own size is what a
+  data handle copies; before, every engine handle was read as a `Transform`'s 48 bytes, past
+  the end of an 8-byte `Parent`.
+- **Persistent resources.** `ACKEE_DATA_PERSISTENT` (`#[resource(persistent)]`,
+  `ACKEE_RESOURCE_PERSISTENT`) keeps a module resource across scene changes. Every other module
+  resource is reset to its defaults by a scene change, as the globals are cleared. A later scene's
+  `resources` map does not overwrite a persistent one, and a save sets it.
+  - Phase 87d's named persistent values reach a resource's fields by name (`Resource.field`), so
+    they are a convenience over a game's typed state ([ADR 0107](0107-game-rules.md)).
+- Both were added to ABI 1.52 before it shipped, with no new call.
+

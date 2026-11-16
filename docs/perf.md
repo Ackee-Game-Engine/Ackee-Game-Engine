@@ -4115,6 +4115,37 @@ as much as the simulation's. The square is 80 m across and the camera stands in 
 every agent is nearer than an impostor's distance. The market is not in budget at 60 fps on this
 machine: 12.9 ms over at 1080p, 32.0 ms over at 4K. The agents' step has to come down (Phase 67's
 simulation), and at 4K the lights' forward pass as well (Phase 56).
+## The crowd's step with agents as entities (Phase 67a)
+
+`crates/ackee_engine/examples/crowd_step_bench.rs` steps `crowd_bench --walk`'s crowd (10,000
+agents on a square, walking between two far corners, the camera at its front edge) two ways,
+with no renderer:
+- as an `ackee_crowd::Crowd` holding the agents in slots of its own, as the engine did before
+  Phase 67a;
+- as entities with a `CrowdAgent` each, as it does now.
+
+Both give the same bits (checked on every run).
+
+```text
+cargo run --release -p ackee_engine --example crowd_step_bench
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example crowd_step_bench
+```
+
+Measured 2026-11-15 on the reference machine (Ryzen 5 7600), release builds, the median of 300
+steps after ten, two runs each. **The machine was not quiet** (other builds were running), which
+moved both columns between runs. The difference within a run is the figure to read.
+
+| Threads | Agents in slots (before 67a) | Agents as entities (67a) | Difference |
+|---|---|---|---|
+| 1 | 30.91 ms (32.4 fps), 34.92 ms (28.6 fps) | 31.97 ms (31.3 fps), 36.17 ms (27.6 fps) | +1.1 to 1.3 ms |
+| 11 | 25.13 ms (39.8 fps), 25.44 ms (39.3 fps) | 26.13 ms (38.3 fps), 26.29 ms (38.0 fps) | +0.9 to 1.0 ms |
+
+Entities cost about 1 ms of the step: gathering the agents into slot order, matching rows to
+their crowd's slots, and writing them back. Each is one walk of the column, and the write-back
+runs on the pool. The first version, which looked each agent up by entity, cost about 2 ms; the
+walks halved that. The step is still the steering's and the serial pushes', which is why
+11 threads do only a little better than one.
+
 ## The voxel clipmap's settled layer and rows pass, on the gi sample (port of 7b0ce149e)
 
 Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070 with driver

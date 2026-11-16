@@ -137,3 +137,39 @@ pub fn apply_resources(
         }
     });
 }
+
+/// Set once a scene has set the module resources (Phase 87d): from then on a scene change keeps
+/// the persistent ones, and only the first scene of a run (or a save) sets them.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PersistentResourcesSet;
+
+/// What of a scene's `resources` map applies: all of it for the first scene of a run or a save,
+/// and after that all but the persistent resources, which keep the values they had.
+pub fn scene_resources(
+    world: &World,
+    resources: &BTreeMap<String, BTreeMap<String, PropertyLiteral>>,
+) -> BTreeMap<String, BTreeMap<String, PropertyLiteral>> {
+    let (Some(host), Some(_)) = (
+        world.resource::<ScriptHost>(),
+        world.resource::<PersistentResourcesSet>(),
+    ) else {
+        return resources.clone();
+    };
+    resources
+        .iter()
+        .filter(|(name, _)| !host.resource_persistent(name))
+        .map(|(name, fields)| (name.clone(), fields.clone()))
+        .collect()
+}
+
+/// Puts the module resources back to their defaults, as a scene change clears the globals:
+/// all but the persistent ones, or every one with `persistent_too` (a save is about to set
+/// them all).
+pub fn reset_resources(world: &mut World, persistent_too: bool) {
+    if world.resource::<ScriptHost>().is_none() {
+        return;
+    }
+    world.resource_scope::<ScriptHost, _>(|world, host| {
+        host.reset_resources(world, persistent_too);
+    });
+}

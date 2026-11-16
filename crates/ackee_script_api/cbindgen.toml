@@ -36,6 +36,7 @@ include = [
     "AckeeModuleInitFn",
     # ABI 1.52: the layout a query's `Transform` column has, which no call passes.
     "AckeeTransformData",
+    "AckeeCrowdAgentData",
 ]
 
 [fn]

@@ -84,14 +84,17 @@ pub(crate) fn expand_resource(input: &DeriveInput) -> syn::Result<TokenStream2> 
     let name = &input.ident;
     let (consts, register, checks) = plain_data(input, "resource")?;
     let type_name = c_string_literal(&name.to_string());
-    let mut replicated = false;
+    let (mut replicated, mut persistent) = (false, false);
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("resource")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("replicated") {
                 replicated = true;
                 Ok(())
+            } else if meta.path.is_ident("persistent") {
+                persistent = true;
+                Ok(())
             } else {
-                Err(meta.error("unknown resource option (expected replicated)"))
+                Err(meta.error("unknown resource option (expected replicated or persistent)"))
             }
         })?;
     }
@@ -101,6 +104,7 @@ pub(crate) fn expand_resource(input: &DeriveInput) -> syn::Result<TokenStream2> 
             const NAME: &'static ::core::ffi::CStr = #type_name;
             #consts
             const REPLICATED: bool = #replicated;
+            const PERSISTENT: bool = #persistent;
             #register
         }
         #checks

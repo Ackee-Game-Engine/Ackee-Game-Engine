@@ -196,9 +196,14 @@ private:
         false, 0}
 
 /// Makes a trivially copyable struct a module resource (ABI 1.52), under the data components'
-/// rules. `ACKEE_RESOURCE_REPLICATED` sends its whole value to clients.
+/// rules. `ACKEE_RESOURCE_REPLICATED` sends its whole value to clients;
+/// `ACKEE_RESOURCE_PERSISTENT` keeps it across scene changes (without it a scene change resets
+/// it to its defaults); `ACKEE_RESOURCE_FLAGS` takes both:
+/// `ACKEE_RESOURCE_FLAGS(Score, ACKEE_DATA_REPLICATED | ACKEE_DATA_PERSISTENT, best, runs)`.
 #define ACKEE_RESOURCE(Type, ...) ACKEE_DETAIL_RESOURCE(Type, 0, __VA_ARGS__)
 #define ACKEE_RESOURCE_REPLICATED(Type, ...) ACKEE_DETAIL_RESOURCE(Type, ACKEE_DATA_REPLICATED, __VA_ARGS__)
+#define ACKEE_RESOURCE_PERSISTENT(Type, ...) ACKEE_DETAIL_RESOURCE(Type, ACKEE_DATA_PERSISTENT, __VA_ARGS__)
+#define ACKEE_RESOURCE_FLAGS(Type, Flags, ...) ACKEE_DETAIL_RESOURCE(Type, Flags, __VA_ARGS__)
 #define ACKEE_DETAIL_RESOURCE(Type, Flags, ...)                                                        \
     template <>                                                                                        \
     struct ackee::ResourceTraits<Type> {                                                               \

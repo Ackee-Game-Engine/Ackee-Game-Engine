@@ -129,11 +129,32 @@ fn both(check: impl Fn(&Lang)) {
     }
 }
 
+/// A stand-in for the engine's crowd agent (Phase 67a): the ABI's layout, which the engine
+/// registers as the query term `CrowdAgent`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FakeAgent(ackee_script_api::AckeeCrowdAgentData);
+
+impl ackee_ecs::Component for FakeAgent {}
+
+/// What the engine does for its crowd agents, for a host without the engine.
+fn add_crowd_agent_term(host: &mut ScriptHost) {
+    host.add_engine_term(ackee_script_host::EngineTerm {
+        name: "CrowdAgent",
+        writable: true,
+        insertable: false,
+        size: size_of::<FakeAgent>(),
+        register: |world| world.register_component::<FakeAgent>(),
+        lookup: |world| world.component_id::<FakeAgent>(),
+    });
+}
+
 fn world_with_module(lang: &Lang) -> World {
     let mut world = World::new();
     world.insert_resource(ackee_core::Time::default());
     world.insert_resource(ackee_core::FixedTime::default());
     let mut host = ScriptHost::new();
+    add_crowd_agent_term(&mut host);
     host.load_module(&mut world, &lang.path)
         .unwrap_or_else(|e| panic!("{} loads: {e}", lang.name));
     world.insert_resource(host);
@@ -180,7 +201,8 @@ fn check_declarations(lang: &Lang) {
         .map(q),
         "{lang:?}"
     );
-    assert_eq!(host.resource_names(), [q("Tally")]);
+    assert_eq!(host.resource_names(), [q("Tally"), q("Totals")]);
+    assert!(host.resource_persistent(&q("Totals")) && !host.resource_persistent(&q("Tally")));
     // Data components are component types like any other: scenes and the inspector name them.
     let names = host.type_names();
     assert!(names.contains(&q("Health")));
@@ -200,6 +222,7 @@ fn check_declarations(lang: &Lang) {
             "decay",
             "expire",
             "integrate",
+            "regroup",
             "spawn_children"
         ]
         .map(q),
@@ -232,8 +255,12 @@ fn check_declarations(lang: &Lang) {
         [vec!["write (marked) Charge".to_owned()]]
     );
     assert_eq!(
+        find("regroup").queries,
+        [vec!["write CrowdAgent".to_owned()]]
+    );
+    assert_eq!(
         world.resource::<ExternalSystems>().unwrap().systems().len(),
-        8
+        9
     );
     // The replicated flag on `Health.max` came through (a property option in Rust, an
     // `ACKEE_DATA_FIELD` in C++).
@@ -438,6 +465,22 @@ fn a_behaviour_reaches_its_data_by_type() {
             !world.has_by_id(entity, velocity),
             "removed on its third tick"
         );
+        // Its second tick persisted `Totals.best` by name and read it back: the resource's
+        // field, through the ABI (Phase 87d).
+        let host_ref = host(&world);
+        assert_eq!(
+            host_ref.get_property(&world, entity, &medic, "best"),
+            Some(PropertyValue::I32(11)),
+            "{}",
+            lang.name
+        );
+        let best = host_ref
+            .resource_properties(&world, &lang.q("Totals"))
+            .into_iter()
+            .find(|(n, _)| n == "best")
+            .unwrap()
+            .1;
+        assert_eq!(best, PropertyValue::U32(11));
     });
 }
 
@@ -450,6 +493,7 @@ fn a_reload_migrates_data_by_field_and_drops_what_went() {
     world.insert_resource(ackee_core::Time::default());
     world.insert_resource(ackee_core::FixedTime::default());
     let mut host = ScriptHost::new();
+    add_crowd_agent_term(&mut host);
     let id = host.load_module(&mut world, &module).unwrap();
 
     let entities: Vec<Entity> = (0..10).map(|_| world.spawn()).collect();
@@ -549,7 +593,7 @@ fn a_reload_migrates_data_by_field_and_drops_what_went() {
     assert!(!labels.iter().any(|l| l == "data_rust.expire"));
     assert_eq!(
         world.resource::<ExternalSystems>().unwrap().systems().len(),
-        7
+        8
     );
     host.unload_all(&mut world);
     assert!(
@@ -736,6 +780,76 @@ fn observers_watch_data_components() {
             get(&world, "subject"),
             Some(PropertyValue::Entity(targets[1].to_bits()))
         );
+    });
+}
+
+/// A module system walks the engine's crowd agents as data (Phase 67a): `regroup` writes the
+/// goal of every even-numbered agent, in place, and leaves the rest.
+#[test]
+fn a_module_system_writes_crowd_agents() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let mut runner = Runner::default();
+        let crowd = world.spawn();
+        let agents: Vec<Entity> = (0..4u32)
+            .map(|slot| {
+                world.spawn_bundle(FakeAgent(ackee_script_api::AckeeCrowdAgentData {
+                    crowd: ackee_script_api::AckeeEntity {
+                        index: crowd.index(),
+                        generation: crowd.generation(),
+                    },
+                    position: ackee_script_api::AckeeVec2 { x: 0.0, y: 0.0 },
+                    velocity: ackee_script_api::AckeeVec2 { x: 0.0, y: 0.0 },
+                    goal: ackee_script_api::AckeeVec2 { x: 5.0, y: 5.0 },
+                    radius: 0.3,
+                    slot,
+                    band: 0,
+                    arrived: 0,
+                }))
+            })
+            .collect();
+        runner.run(&mut world, 1);
+        for (slot, &agent) in agents.iter().enumerate() {
+            let goal = world.get::<FakeAgent>(agent).unwrap().0.goal;
+            let want = if slot % 2 == 0 {
+                (0.0, 25.0)
+            } else {
+                (5.0, 5.0)
+            };
+            assert_eq!((goal.x, goal.y), want, "{}: slot {slot}", lang.name);
+        }
+    });
+}
+
+/// A scene change's reset (Phase 87d) puts a module resource back to its defaults, but not a
+/// persistent one; a save's (`persistent_too`) resets both.
+#[test]
+fn a_reset_keeps_persistent_resources() {
+    both(|lang| {
+        let mut world = world_with_module(lang);
+        let (tally, totals) = (lang.q("Tally"), lang.q("Totals"));
+        world.resource_scope::<ScriptHost, _>(|world, host| {
+            host.set_resource_property(world, &tally, "changed", PropertyValue::U32(9))
+                .unwrap();
+            host.set_resource_property(world, &totals, "best", PropertyValue::U32(7))
+                .unwrap();
+            assert_eq!(host.reset_resources(world, false), 1, "{}", lang.name);
+            let field = |world: &World, name: &str, field: &str| {
+                host.resource_properties(world, name)
+                    .into_iter()
+                    .find(|(n, _)| n == field)
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(field(world, &tally, "changed"), PropertyValue::U32(0));
+            assert_eq!(
+                field(world, &totals, "best"),
+                PropertyValue::U32(7),
+                "persistent"
+            );
+            assert_eq!(host.reset_resources(world, true), 2);
+            assert_eq!(field(world, &totals, "best"), PropertyValue::U32(0));
+        });
     });
 }
 

@@ -118,7 +118,14 @@ pub(crate) unsafe extern "C" fn data_get(
         };
         let id = match handle {
             Handle::Data(i) => state.script_host().map(|h| h.data_types[i].component_id),
-            Handle::Engine(_, false) if write => None,
+            Handle::Engine(_, i)
+                if write
+                    && !state
+                        .script_host()
+                        .is_some_and(|h| h.engine_terms[i].writable) =>
+            {
+                None
+            }
             Handle::Engine(id, _) => Some(id),
         };
         let Some(id) = id else {
@@ -177,8 +184,9 @@ unsafe fn queued(
     let handle = host.handle(world, handle)?;
     match handle {
         Handle::Data(_) => {}
-        // Of the engine components, only a `Transform` goes in with a command.
-        Handle::Engine(_, true) if spawnable => {}
+        // Of the engine components, only the insertable ones (a `Transform`) go in with a
+        // command; a crowd's agents are the crowd's to make.
+        Handle::Engine(_, i) if spawnable && host.engine_terms[i].insertable => {}
         Handle::Engine(..) => return None,
     }
     let (component, size, entities) = host.handle_value(handle);

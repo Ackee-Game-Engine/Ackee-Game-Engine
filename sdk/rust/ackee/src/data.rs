@@ -68,7 +68,7 @@ use std::ops::{Deref, DerefMut};
 use ackee_script_api::*;
 
 use crate::__private::{FieldExt, FieldInfo, TypeRegistry};
-use crate::{Context, Entity, Transform};
+use crate::{Context, Entity, Transform, Vec2};
 
 /// Plain data stored in the engine's columns. Derive it: `#[derive(Data, Clone, Copy,
 /// Default)]` on a `#[repr(C)]` struct with named fields.
@@ -101,6 +101,9 @@ pub unsafe trait Resource: Copy + Default + 'static {
     const FIELD_EXTS: &'static [FieldExt];
     /// `#[resource(replicated)]`: a server sends the whole value to its clients.
     const REPLICATED: bool = false;
+    /// `#[resource(persistent)]`: kept across scene changes; without it a scene change resets
+    /// the resource to its defaults.
+    const PERSISTENT: bool = false;
     fn register_types(_types: &mut TypeRegistry) {}
 }
 
@@ -155,6 +158,53 @@ unsafe impl Term for Parent {
     const TERM: &'static str = "Parent";
     const WRITABLE: bool = false;
 }
+
+/// One agent of a crowd that walks, as the engine keeps it (Phase 67a): `AckeeCrowdAgentData`,
+/// the query term `"CrowdAgent"`. ([`crate::CrowdAgent`] is what `crowd_agent` reads of one.)
+/// Places are on the crowd entity's ground plane, x and z relative to it.
+///
+/// Write `goal` (or `position`, to move it) and the crowd's next step takes it. The engine owns
+/// `crowd` and `slot`, and rewrites `velocity`, `band` and `arrived` every step. Agents are made
+/// and removed with the crowd calls (`crowd_agent_add`, `crowd_agent_remove`), never with
+/// [`Commands`], so this is not [`Spawnable`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CrowdAgentData {
+    /// The crowd's entity.
+    pub crowd: Entity,
+    pub position: Vec2,
+    pub velocity: Vec2,
+    pub goal: Vec2,
+    pub radius: f32,
+    /// The agent's id in its crowd.
+    pub slot: u32,
+    /// 0 near, 1 mid, 2 far.
+    pub band: u32,
+    /// 1 when within arrival distance of its goal.
+    pub arrived: u32,
+}
+
+// SAFETY: laid out as `AckeeCrowdAgentData` (asserted below).
+unsafe impl Term for CrowdAgentData {
+    const TERM: &'static str = "CrowdAgent";
+    const WRITABLE: bool = true;
+}
+
+const _: () = {
+    assert!(size_of::<CrowdAgentData>() == size_of::<AckeeCrowdAgentData>());
+    assert!(
+        std::mem::offset_of!(CrowdAgentData, position)
+            == std::mem::offset_of!(AckeeCrowdAgentData, position)
+    );
+    assert!(
+        std::mem::offset_of!(CrowdAgentData, goal)
+            == std::mem::offset_of!(AckeeCrowdAgentData, goal)
+    );
+    assert!(
+        std::mem::offset_of!(CrowdAgentData, arrived)
+            == std::mem::offset_of!(AckeeCrowdAgentData, arrived)
+    );
+};
 
 const _: () = {
     assert!(size_of::<Transform>() == size_of::<AckeeTransformData>());
@@ -1106,6 +1156,10 @@ pub fn resource_entry<R: Resource>() -> DataEntry {
         defaults: default_bytes::<R>(),
         flags: if R::REPLICATED {
             ACKEE_DATA_REPLICATED
+        } else {
+            0
+        } | if R::PERSISTENT {
+            ACKEE_DATA_PERSISTENT
         } else {
             0
         },

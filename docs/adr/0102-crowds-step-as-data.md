@@ -95,3 +95,45 @@ which moves no other member's index. Both hashes are in the game report: the mem
   `docs/perf.md` has ten thousand agents and the night market measured on the reference GPU.
 - Once Phase 26 exists, agents can become data components without changing the step: the
   crate's state is already plain data.
+
+## Addendum: agents as entities (2026-11-15, Phase 67a)
+
+Phase 26 built data components and engine query terms ([ADR 0151](0151-data-and-systems.md)),
+and the agents moved onto them.
+
+- **The crate splits its state from its agents.** `ackee_crowd::Solver` is everything a crowd
+  knows besides its agents (settings, ground, flow fields, step count). Its step is three calls
+  over agents kept anywhere, as slots: `begin_step` (bands and flow fields), `frame` and
+  `StepFrame::velocity` (one agent's velocity from the start of the step, from any thread) and
+  `finish_step` (applied in slot order, pushes, arrivals). `Crowd` is a `Solver` and slots of its
+  own, and its `step` is exactly those calls, so the crate's tests and determinism are unchanged.
+- **The engine keeps agents as entities.** Each agent is an entity with a `CrowdAgent`
+  component, `#[repr(C)]` and laid out as the ABI's `AckeeCrowdAgentData` (48 bytes, added
+  before 1.52 shipped). The crowd's `CrowdSim` keeps its `Solver` and which entity holds each
+  slot.
+- **One step.**
+  1. Gather every crowd's agents into slot order in one walk of the column; a row counts only
+     where its crowd's table says its slot is that entity.
+  2. Start each crowd's step.
+  3. Work out every velocity by walking the column on the worker pool (`par_map`).
+  4. Finish each crowd in slot order.
+  5. Write the rows back in one walk on the pool.
+
+  Velocities depend only on the state at the start of the step, and everything ordered is in
+  slot order, so a crowd stepped as entities gives the same bits as a `Crowd` holding the same
+  agents, at any thread count (`agents_are_entities_and_step_as_a_plain_crowd_does`, 240 ticks
+  with an agent removed and one added). The report's `crowd_sims` hash is unchanged.
+- **Gameplay reaches them as data.** Module systems name `"CrowdAgent"` as a query term, through
+  an engine-term registry the host gained for it (`ScriptHost::add_engine_term`, which also gives
+  each engine term its own size: a `Parent` handle had been read as a `Transform`'s 48 bytes).
+  - What a system may write: the goal, or the position to move an agent. The crowd rewrites the
+    rest every step.
+  - What it may not do: spawn or insert agents with commands. The host refuses it, and so do
+    both SDKs, at compile time.
+  - An agent despawned by gameplay frees its slot at the next step. A crowd's agents are
+    despawned with it (`release_entity`).
+- **The cost.** At 10,000 walking agents, `crowd_step_bench` puts the entities' bookkeeping
+  (gathering, matching rows to slots, writing back) at about 1 ms of a 25–26 ms step on the
+  reference machine's default threads. The steering and the serial pushes are still the step's
+  cost, as before.
+

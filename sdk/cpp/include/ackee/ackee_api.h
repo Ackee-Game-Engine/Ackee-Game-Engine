@@ -518,6 +518,11 @@
 // [`AckeeDataInfo::flags`] of a module resource: replicated from the server as a whole.
 #define ACKEE_DATA_REPLICATED (1 << 0)
 
+// [`AckeeDataInfo::flags`] of a module resource: kept across scene changes, as the match and
+// the named persistent values are (Phase 87d, added before 1.52 shipped). Without it a scene
+// change resets the resource to its defaults, as it clears the globals; a save sets either.
+#define ACKEE_DATA_PERSISTENT (1 << 1)
+
 // [`AckeeApi::ability_activate`]: it activated (its id is written).
 #define ACKEE_ABILITY_OK 0
 
@@ -5776,6 +5781,28 @@ typedef struct {
     AckeeVec3 scale;
     float _pad1;
 } AckeeTransformData;
+
+// A crowd agent as a query's column holds it: the engine's `CrowdAgent` (Phase 67a, ABI 1.52,
+// added before 1.52 shipped). A system names it as the query term `"CrowdAgent"`. Places are
+// on the crowd entity's ground plane, x and z relative to it, as `crowd_agent` gives them.
+// `goal` and `position` may be written (a new goal, or a teleport), and the crowd's next step
+// takes them; the engine owns `crowd` and `slot`, and rewrites `velocity`, `band` and `arrived`
+// every step. Agents are made and removed with the crowd calls (`crowd_agent_add`,
+// `crowd_agent_remove`), never with commands.
+typedef struct {
+    // The crowd's entity.
+    AckeeEntity crowd;
+    AckeeVec2 position;
+    AckeeVec2 velocity;
+    AckeeVec2 goal;
+    float radius;
+    // The agent's id in its crowd, as the crowd calls take it.
+    uint32_t slot;
+    // 0 near, 1 mid, 2 far.
+    uint32_t band;
+    // 1 when within arrival distance of its goal.
+    uint32_t arrived;
+} AckeeCrowdAgentData;
 
 #define ACKEE_OK 0
 

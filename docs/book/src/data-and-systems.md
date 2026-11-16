@@ -169,7 +169,9 @@ Three engine components can be query terms:
 
 - `Transform` (`TransformData` in C++), read or written;
 - `GlobalTransform` (`GlobalTransformData`), read only;
-- `Parent` (`ParentData`), read only.
+- `Parent` (`ParentData`), read only;
+- `CrowdAgent` (`CrowdAgentData` in both SDKs), a walking crowd's agent, read or written (see
+  [Crowds](crowds.md#agents-as-data)); never spawned or inserted by a command.
 
 They share the engine's own layout byte for byte, so a query walks them in place. Parenting
 still goes through the hierarchy calls. State that lives outside the ECS, such as a body's
@@ -278,6 +280,13 @@ map, and a save keeps their current values:
     entities: [ … ],
 )
 ```
+
+**Across scene changes.** A scene change resets a module resource to its defaults, as it
+clears the globals. Declare it `#[resource(persistent)]` (`ACKEE_RESOURCE_PERSISTENT`, or
+`ACKEE_RESOURCE_FLAGS` with `ACKEE_DATA_PERSISTENT`) to keep it: the first scene of a run sets
+it from its `resources` map, later scenes leave it as it is, and a save sets it. Gameplay's
+persistent values reach its fields by name (`persist("Totals.best", …)`; see
+[Gameplay frameworks](gameplay-frameworks.md)).
 
 Mark a field `transient` to keep it out of saves and scenes, and `hidden` to keep it out of the
 inspector. `swarm`'s `Grid` is rebuilt every frame, so all of it is both.

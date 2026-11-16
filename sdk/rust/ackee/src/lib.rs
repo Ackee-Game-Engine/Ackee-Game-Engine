@@ -141,9 +141,9 @@ pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use crowd_agents::CrowdAgent;
 pub use data::{
-    Added, Bundle, Changed, Commands, Data, GlobalTransform, Marked, Mut, Parent, Query, QueryData,
-    QueryFilter, QueryIter, Res, ResMut, Resource, RunOf, Runs, Spawnable, System, SystemCtx, Term,
-    With, Without,
+    Added, Bundle, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
+    Query, QueryData, QueryFilter, QueryIter, Res, ResMut, Resource, RunOf, Runs, Spawnable,
+    System, SystemCtx, Term, With, Without,
 };
 pub use destruction::DestructibleState;
 pub use display::{DisplayMode, Monitor, WindowMode, WindowState};
@@ -218,8 +218,8 @@ pub mod prelude {
         VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
     };
     pub use crate::{
-        Added, Changed, Commands, Data, GlobalTransform, Marked, Mut, Parent, Query, Res, ResMut,
-        Resource, SystemCtx, With, Without, system,
+        Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
+        Query, Res, ResMut, Resource, SystemCtx, With, Without, system,
     };
 }
 

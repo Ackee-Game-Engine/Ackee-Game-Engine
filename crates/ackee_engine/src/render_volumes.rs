@@ -94,7 +94,8 @@ struct ProjectGraphics(Vec<String>);
 ///
 /// Dynamic GI by name is more than the blend's flag: the voxel clipmap its probes trace
 /// follows it, as it does when gameplay sets it. While the project holds the switch the
-/// clipmap follows the blend ([`apply`]); handed back, it is the scene's again.
+/// clipmap follows the blend (in the volumes' `apply` step); handed back, it is the scene's
+/// again.
 pub fn set_project_graphics(world: &mut World, switches: &[(&str, f32)]) {
     let before = world
         .resource::<ProjectGraphics>()

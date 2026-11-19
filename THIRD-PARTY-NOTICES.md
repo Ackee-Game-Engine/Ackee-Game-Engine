@@ -1,6 +1,7 @@
 # Third-party notices
 
-The Ackee Engine is under the Ackee Engine License (see [LICENSE](LICENSE)). This file lists everything in this
+The Ackee Engine is licensed under MIT OR Apache-2.0, at your option (see [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE)). This file lists everything in this
 repository, or fetched into a build of it, that is **not** Ackee's own: what it is, where it is,
 the licence it comes under, and where that licence's text is kept. The licence texts themselves
 are in the files it points to.
@@ -56,6 +57,31 @@ data files are used, as `content/humans/LICENSES.md` explains.
 | Poly Haven and ambientCG assets, when someone downloads them through the editor's Library tab | the editor | CC0 1.0 for the assets; each site's API terms for the service | the Library tab credits each site |
 
 `tools/face_capture` can use MediaPipe and OpenCV if they are installed. They are not shipped.
+
+### When a game ships them
+
+The engine's own licence does not cover these libraries, and as MIT and Apache-2.0 it cannot pass
+their suppliers' terms on to anyone. Each developer fetches them under the supplier's terms, and a
+developer who ships a game with them is their distributor. What those terms ask of a distributor,
+in short (the licence files beside each library are what apply, and this is not legal advice):
+
+- **Keep the notices:** keep the licence files `ackee package` puts beside each library, and the
+  libraries' own copyright notices.
+- **Flow-down terms:** the Windows SDK's redistributable-code terms (DXC taken with
+  `fetch-dxc.ps1 -Source Sdk`) and the DirectX 12 Agility SDK's terms ask a distributor to bind
+  its end users to terms that protect Microsoft at least as much as Microsoft's own. NVIDIA's RTX
+  SDKs License asks the same for DLSS. A game's end-user licence is where those terms go.
+- **Indemnity:** Microsoft's and NVIDIA's terms ask the distributor to indemnify them against
+  claims arising from its program.
+- **Notice:** NVIDIA asks to be told before a game using DLSS is released commercially.
+- **Names and marks:** no supplier name or trademark used in a way that suggests it endorses the
+  game (see [Trademarks](#trademarks)).
+- **Platforms:** only the platforms and architectures each supplier's list allows. DXC from the
+  Windows SDK is x64 and x86 only.
+
+A game that does not set up the optional libraries (DLSS, the Agility SDK) ships without them.
+DXC 1.9 from NuGet, the default since 2026-10-03, comes under the LLVM licence (University of
+Illinois/NCSA) and MIT, which ask only that the notices travel with it.
 
 ## Under its own licence: the Blender add-on
 

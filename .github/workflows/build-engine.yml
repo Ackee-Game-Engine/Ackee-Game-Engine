@@ -80,10 +80,10 @@ jobs:
           cat VERSION
           bin/ackee --version
           bin/ackee --version | grep -F "(${{ inputs.channel }} "
-          # `ackee new` reads the SDK's path from the engine it finds: the unpacked tree, since
-          # the checkout this was built from is not at the path the build recorded once moved.
+          # `ackee new` writes the SDK's path from the engine it finds, which must be the
+          # unpacked tree and not the checkout this was built from.
           bin/ackee new smoke_game --lang rust --dir "$RUNNER_TEMP"
-          test -f "$RUNNER_TEMP/smoke_game/ackee.toml"
+          grep -F "unpacked" "$RUNNER_TEMP/smoke_game/Cargo.toml"
       - uses: actions/upload-artifact@v4
         with:
           name: ackee-${{ inputs.channel }}-${{ matrix.label }}

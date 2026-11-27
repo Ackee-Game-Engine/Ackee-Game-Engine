@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// The engine: `ACKEE_ENGINE_ROOT`, or the tree this CLI was built from, or — for a downloaded
-/// build, whose tree is wherever it was unpacked (docs/RELEASING.md) — the directory above the
-/// `bin/` this executable is in.
+/// The engine: `ACKEE_ENGINE_ROOT`; or, for a downloaded build, whose tree is wherever it was
+/// unpacked (docs/RELEASING.md), the directory above the `bin/` this executable is in; or the
+/// tree this CLI was built from.
 pub fn engine_root() -> Result<PathBuf, String> {
     if let Some(root) = std::env::var_os("ACKEE_ENGINE_ROOT").map(PathBuf::from) {
         let root =
@@ -18,13 +18,14 @@ pub fn engine_root() -> Result<PathBuf, String> {
             ))
         };
     }
+    // A downloaded build first: the machine that built it may well still have its checkout.
+    if let Some(root) = installed_root() {
+        return Ok(root);
+    }
     let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     if let Ok(root) = normalize(&built_from)
         && is_engine(&root)
     {
-        return Ok(root);
-    }
-    if let Some(root) = installed_root() {
         return Ok(root);
     }
     Err(format!(

@@ -733,7 +733,7 @@ Server-authoritative client/server, with snapshot deltas, prediction for the loc
 - [x] net_arena uses 64 kbit/s or less per client with 16 bots (measured and asserted in the test).
   - **Shipped:** `crates/ackee_engine/tests/net_bandwidth.rs` runs a dedicated server and 16 bot clients with the sample's `[net]` settings for 25 seconds, each bot strafing back and forth, turning and shooting twice a second on its own phase. Sampled once a second after play starts, the transport's per-client rates peak at 58.5 kbit/s from the server and 20.7 kbit/s from a client, and the test asserts at most 64 each way, with every bot connected, 16 players on every client and hundreds of shots invoked. Before the input and yaw changes above and 20 Hz snapshots, the same run peaked at 81 and 46 kbit/s.
 - [x] Play-in-editor with one server and two clients runs headless in `crates/ackee_editor_core/tests/net_pie.rs`.
-- [ ] The fuzz targets run for 10 minutes in nightly CI without crashing. (The targets and `scripts/fuzz.sh` are in, and every target has run for 10 minutes locally without crashing; there is no nightly CI to run them yet.)
+- [ ] The fuzz targets run for 10 minutes in nightly CI without crashing. (The targets and `scripts/fuzz.sh` are in, and every target has run for 10 minutes locally without crashing. `.github/workflows/nightly.yml` runs them since 2026-11-27; the box is ticked after its first green night, which waits for the workflows to be enabled.)
 
 **Risks:** script input changes from one global keyboard to per-connection input; the cost of rolling back whole-world physics; renet2 maintenance (keep the `Transport` trait narrow); several worlds sharing one script host; floating-point differences between C++ and Rust breaking reconciliation (the existing math-parity rules apply).
 
@@ -3865,7 +3865,9 @@ On 2026-10-09 `LICENSE` became the Ackee Engine License 1.0: free until a licens
 - [ ] **89c — A player EULA.** A template end-user licence that carries the flow-down terms, written into every package beside the notices, for games to adopt or extend.
 - [ ] **89d — Name and logo.** Rules for using "Ackee" and a "Made with Ackee" mark.
 - [ ] **89e — Contributions,** if outside contributions are accepted: the terms they come under.
+  *Drafted 2026-11-27, not ticked:* outside contributions are accepted. `CONTRIBUTING.md` states the terms (section 9 of the licence, confirmed by a box in the pull request template), `docs/GOVERNANCE.md` who approves a change, and `.github/rulesets/` and `CODEOWNERS` enforce it: `main` takes pull requests only, each with a code owner's approval and a green `CI passed`. The terms were written without a lawyer, like the licence, and wait for 89a.
 - [ ] **89f — Distribution.** How licensees get the source: access to a private repository, or a public one under the licence.
+  *Decided 2026-11-27 by the owner: a public repository,* with nightly and stable releases built by `.github/workflows/nightly.yml` and `release.yml` (`docs/RELEASING.md`). Not ticked: section 3(b) of the licence forbids publishing the source where people who have not accepted the licence can obtain it, which a public repository and every fork of it do, so the licence's text and this decision have to be brought into line (89a) before the repository is opened.
 
 ## Phase 90: Linux and the Steam Deck. Milestone: "Linux and Deck"
 Windows is the only verified platform. Linux builds and renders on a software renderer in CI but is not packaged, and the Deck has not been tried.

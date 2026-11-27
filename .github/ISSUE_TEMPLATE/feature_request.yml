@@ -1,0 +1,38 @@
+name: Feature request or proposal
+description: Something the engine should do, or a change you would like to make yourself.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        The roadmap (`docs/ROADMAP.md`) is the plan of record, and much is already on it:
+        search it first. Open this before starting work on anything larger than a fix, so the
+        design is agreed before the code is written.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The game or workflow this is for, and what stands in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How it would look to someone making a game, in C++ and in Rust where it reaches gameplay.
+    validations:
+      required: true
+  - type: input
+    id: roadmap
+    attributes:
+      label: Roadmap phase, if it is part of one
+      placeholder: Phase 96a
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who would build it
+      options:
+        - I would like to, once the design is agreed
+        - I am asking for it
+    validations:
+      required: true

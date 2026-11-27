@@ -2,8 +2,19 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
+  # A merge queue, if one is turned on for main, runs the same checks on the queued merge.
+  merge_group:
+
+# Pull requests come from forks: their jobs read the repository and nothing else.
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run for the push before it. Runs on main are kept.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,6 +43,18 @@ jobs:
       ACKEE_REQUIRE_CPP: "1"
     steps:
       - uses: actions/checkout@v4
+      # The samples' large assets are in Git LFS (.gitattributes). They are cached by their
+      # object ids, so a run downloads only the ones that changed.
+      - name: Git LFS object ids
+        id: lfs
+        shell: bash
+        run: echo "id=$(git lfs ls-files -l | cut -d' ' -f1 | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-${{ steps.lfs.outputs.id }}
+          restore-keys: lfs-
+      - run: git lfs pull
       - name: Free disk space (preinstalled SDKs we don't use)
         if: runner.os == 'Linux'
         run: |
@@ -274,3 +297,22 @@ jobs:
         run: cmake --build build/sdk
       - name: Test (includes C++17 rejection test)
         run: ctest --test-dir build/sdk --output-on-failure
+
+  # The one check main's ruleset requires (.github/rulesets/main.json): it passes when every
+  # job above did. Jobs and matrix rows can then be added or renamed without touching the rule.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [rust, docs, miri, unsafe-count, rust-editions, notices, cpp-sdk]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job succeeded
+        run: |
+          results="${{ join(needs.*.result, ' ') }}"
+          echo "results: $results"
+          for result in $results; do
+            if [[ "$result" != success ]]; then
+              echo "::error::a CI job did not succeed"
+              exit 1
+            fi
+          done

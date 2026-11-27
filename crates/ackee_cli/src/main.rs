@@ -280,6 +280,27 @@ USAGE:
         looking at.
     ackee --version";
 
+/// What `ackee --version` prints: `ackee 0.1.0` for a build from a checkout, and for a build
+/// from a release channel (scripts/release.py sets these when it compiles one) the channel's
+/// version, the channel, the commit and the day, as `ackee 0.1.0-nightly.20261127 (nightly
+/// 1a2b3c4d5 2026-11-27)`.
+fn version_line() -> String {
+    let version = option_env!("ACKEE_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let build: Vec<&str> = [
+        option_env!("ACKEE_BUILD_CHANNEL"),
+        option_env!("ACKEE_BUILD_COMMIT"),
+        option_env!("ACKEE_BUILD_DATE"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if build.is_empty() {
+        format!("ackee {version}")
+    } else {
+        format!("ackee {version} ({})", build.join(" "))
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -321,7 +342,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "shaders" => shaders::cmd_shaders(rest),
         "mcp" => cmd_mcp(rest),
         "--version" | "-V" => {
-            println!("ackee {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", version_line());
             Ok(())
         }
         "--help" | "-h" | "help" => {

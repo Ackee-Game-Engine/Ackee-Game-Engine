@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in the engine, the editor or a tool does not do what it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: >
+        The smallest steps that show it. A sample from `samples/` that shows it, or a command
+        with `--frames` and `--replay`, is the fastest route to a fix.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Engine version
+      description: The output of `ackee --version`, or the commit you built from.
+      placeholder: ackee 0.1.0-nightly.20261127 (nightly 1a2b3c4d5 2026-11-27)
+    validations:
+      required: true
+  - type: dropdown
+    id: channel
+    attributes:
+      label: Where the engine came from
+      options:
+        - A stable release
+        - A nightly
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system, GPU and driver
+      placeholder: Windows 11 24H2, RTX 4070, driver 581.29, Vulkan
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: Gameplay language, if it matters
+      options:
+        - Not relevant
+        - C++
+        - Rust
+        - Graphs
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The player's or editor's output, a crash report, or a failing test's output.
+      render: text

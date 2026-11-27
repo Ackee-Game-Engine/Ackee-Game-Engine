@@ -1,0 +1,143 @@
+name: Nightly
+
+# The nightly channel (docs/RELEASING.md): every night that main has moved, the engine is built
+# from main's newest commit and published as the `nightly` pre-release, replacing the night
+# before's. Nothing is published when main has not changed, or from a fork.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if main has not moved since the last nightly
+        type: boolean
+        default: false
+      fuzz_seconds:
+        description: Seconds to fuzz each target
+        default: "600"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Has main moved?
+    if: github.repository == 'OppositeMusical/Ackee-Game-Engine'
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.moved.outputs.build }}
+      sha: ${{ steps.moved.outputs.sha }}
+      date: ${{ steps.moved.outputs.date }}
+      previous: ${{ steps.moved.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - id: moved
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          previous=$(git ls-remote origin refs/tags/nightly | cut -f1)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          if [[ "$sha" == "$previous" && "$FORCE" != "true" ]]; then
+            echo "main is still at $sha, which is last night's build"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    uses: ./.github/workflows/build-engine.yml
+    with:
+      channel: nightly
+      ref: ${{ needs.check.outputs.sha }}
+      date: ${{ needs.check.outputs.date }}
+
+  # Phase 9's open box: every decoder a peer's bytes reach, the graph loader and the MCP server
+  # fuzzed for ten minutes each. A crash fails this job and is uploaded; it does not hold the
+  # night's build back.
+  fuzz:
+    name: Fuzz (scripts/fuzz.sh)
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - name: Install ALSA headers (audio) and libudev (gamepads)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fuzz
+      - run: bash scripts/fuzz.sh "${{ inputs.fuzz_seconds || '600' }}"
+        env:
+          ACKEE_FUZZ_ENGINE: builtin
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crashes
+          path: target/ackee-fuzz
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish the nightly pre-release
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ needs.check.outputs.sha }}
+      PREVIOUS: ${{ needs.check.outputs.previous }}
+      DATE: ${{ needs.check.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: ackee-nightly-*
+          merge-multiple: true
+      - name: Notes
+        run: |
+          version=$(python3 scripts/release.py version --channel nightly --date "$DATE")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          {
+            echo "Built from main at $SHA. A nightly is whatever main held that night: it has"
+            echo "passed the checks every pull request passes, and nothing more. For work you"
+            echo "mean to ship, use the [latest stable release](https://github.com/$GITHUB_REPOSITORY/releases/latest)."
+            echo
+            if [[ -n "$PREVIOUS" ]] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
+              echo "## Since the last nightly"
+              git log --no-merges --format='- %s (%h)' "$PREVIOUS..$SHA" | head -n 200
+              echo
+            fi
+            echo "## Unreleased, from the changelog"
+            python3 scripts/release.py notes Unreleased
+            echo
+            echo "## Checksums (SHA-256)"
+            echo '```'
+            cat dist/*.sha256
+            echo '```'
+          } > notes.md
+      # The tag moves to tonight's commit: the old release goes with its tag, and the new one
+      # is made at the same name, so links to the nightly's files stay the same.
+      - name: Replace the `nightly` release
+        run: |
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly dist/*.zip dist/*.tar.gz \
+            --target "$SHA" --prerelease \
+            --title "Nightly $VERSION" --notes-file notes.md

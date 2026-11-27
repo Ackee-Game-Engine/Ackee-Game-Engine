@@ -1,0 +1,95 @@
+name: Build the engine archives
+
+# The build both release channels share (docs/RELEASING.md): the four programs in release mode
+# on Windows and Linux, packed with the engine's tree by scripts/release.py, unpacked again and
+# started. Called by nightly.yml and release.yml; it publishes nothing itself.
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: stable or nightly
+        required: true
+        type: string
+      ref:
+        description: The commit or tag to build
+        required: true
+        type: string
+      date:
+        description: The build's day as YYYYMMDD (a nightly's version carries it)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  archive:
+    name: ${{ inputs.channel }} / ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, label: windows-x86_64 }
+          - { os: ubuntu-24.04, label: linux-x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      # The samples' large assets are in Git LFS and the archive carries their contents. They
+      # are cached by their object ids so that a build downloads only what changed.
+      - name: Git LFS object ids
+        id: lfs
+        shell: bash
+        run: echo "id=$(git lfs ls-files -l | cut -d' ' -f1 | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-${{ steps.lfs.outputs.id }}
+          restore-keys: lfs-
+      - run: git lfs pull
+      - name: Free disk space (preinstalled SDKs we don't use)
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+      - name: Install Rust (stable, from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install ALSA headers (audio) and libudev (gamepads)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.label }}
+          # Pull requests cannot write this cache: only a channel's own builds fill it.
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Build and pack
+        shell: bash
+        run: python3 scripts/release.py package --channel "${{ inputs.channel }}" --date "${{ inputs.date }}" --label "${{ matrix.label }}" --out dist
+      - name: The unpacked archive runs, and finds its engine around itself
+        shell: bash
+        run: |
+          mkdir unpacked
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            unzip -q dist/*.zip -d unpacked
+          else
+            tar -xzf dist/*.tar.gz -C unpacked
+          fi
+          cd unpacked/ackee-*
+          cat VERSION
+          bin/ackee --version
+          bin/ackee --version | grep -F "(${{ inputs.channel }} "
+          # `ackee new` reads the SDK's path from the engine it finds: the unpacked tree, since
+          # the checkout this was built from is not at the path the build recorded once moved.
+          bin/ackee new smoke_game --lang rust --dir "$RUNNER_TEMP"
+          test -f "$RUNNER_TEMP/smoke_game/ackee.toml"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ackee-${{ inputs.channel }}-${{ matrix.label }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14

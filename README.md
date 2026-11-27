@@ -255,5 +255,11 @@ scripts/ci-local.sh
 scripts/ci-local.sh fmt clippy test
 ```
 
+## Releases
+Ackee is published on two channels, as archives for Windows and Linux with the tools prebuilt: **stable**, the [latest release](https://github.com/OppositeMusical/Ackee-Game-Engine/releases/latest), for making a game; and **nightly**, the [`nightly` pre-release](https://github.com/OppositeMusical/Ackee-Game-Engine/releases/tag/nightly), built from `main` every night it changes, for trying what is coming. [docs/RELEASING.md](docs/RELEASING.md) describes both, the version numbers and how a release is made, and [CHANGELOG.md](CHANGELOG.md) what each one changed.
+
+## Contributing
+Changes reach `main` through pull requests that pass CI and are approved by a code owner. [CONTRIBUTING.md](CONTRIBUTING.md) is the path a change takes and the terms it comes under, [docs/GOVERNANCE.md](docs/GOVERNANCE.md) who approves what, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) how people here treat each other. Report security problems privately, as [SECURITY.md](SECURITY.md) says.
+
 ## License
 The Ackee Engine License 1.0 ([LICENSE](LICENSE)): free to use until your lifetime gross revenue from products made with Ackee passes US$1,000,000, then a royalty of 0.5% of that revenue above US$1,000,000. It is source-available, not open source. Copyright (c) 2026 Ackee Engine.

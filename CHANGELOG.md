@@ -1,0 +1,22 @@
+# Changelog
+
+What changed in each release of Ackee, for people making games with it. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org) as [docs/RELEASING.md](docs/RELEASING.md) sets out.
+[docs/ROADMAP.md](docs/ROADMAP.md) is the fuller record of what each phase built and why.
+
+Every pull request a user would notice adds a line under *Unreleased*, in one of: **Added**,
+**Changed**, **Fixed**, **Removed**, **Moving up** (what a project must do to move to this
+version).
+
+## [Unreleased]
+
+Everything up to the first release: the engine as the roadmap's Phases 0–92 record it.
+
+### Added
+
+- Nightly and stable release channels, with prebuilt archives for Windows and Linux
+  ([docs/RELEASING.md](docs/RELEASING.md)).
+- `ackee --version` names the channel, commit and day of a released build.
+- `ackee` from a downloaded build finds the engine in the directory above its `bin/`, without
+  `ACKEE_ENGINE_ROOT`.

@@ -9,6 +9,17 @@
 | `import ackee;` (C++ modules, optional) | Ninja or Visual Studio 17.8+, and GCC 14+ on Linux |
 | Linux | Vulkan drivers and the ALSA development headers (`libasound2-dev`) |
 
+## Download a build
+
+Each release has an archive for Windows and for Linux with the tools already built: the
+[latest stable release](https://github.com/OppositeMusical/Ackee-Game-Engine/releases/latest),
+or the [nightly](https://github.com/OppositeMusical/Ackee-Game-Engine/releases/tag/nightly),
+built from `main` every night it changes. Unpack one anywhere. It holds the engine's whole
+tree, with `ackee`, `ackee_player`, `ackee_editor` and `ackee_server` in `bin/`; `ackee` finds
+the engine around itself, so where this page says `target/debug/ackee`, use `bin/ackee`.
+`ackee --version` says which build it is. You still need the requirements above to build
+gameplay.
+
 ## Build the tools
 
 From the repository root:

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A security problem
+    url: https://github.com/OppositeMusical/Ackee-Game-Engine/security/advisories/new
+    about: Report it privately, not in an issue. See SECURITY.md.
+  - name: The documentation
+    url: https://github.com/OppositeMusical/Ackee-Game-Engine/tree/main/docs/book/src
+    about: The book covers installing, the editor, both gameplay languages and every tool.

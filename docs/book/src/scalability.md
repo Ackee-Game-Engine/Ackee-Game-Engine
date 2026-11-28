@@ -54,8 +54,9 @@ nothing uses any more) and loads its models from the levels the new quality keep
 uploaded are not freed until the game restarts, so lower the preset before loading a level rather
 than in the middle of one.
 
-**Remembered.** A setting made by name is also kept in the player's settings
-(`player_settings.ron`, as `scalability.<name>`), and the engine applies those before the first
+**Remembered.** A setting made by name is also kept in the player's settings (as
+`scalability.<name>`, in `device_settings.ron` beside `player_settings.ron`: they are this
+machine's, and a cloud save does not carry them), and the engine applies those before the first
 scene of the next run loads anything — so a 4 GB card starts on Low from the title screen, not
 after it. A game that keeps its own options file can go on doing so; the two agree.
 

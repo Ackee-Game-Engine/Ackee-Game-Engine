@@ -1973,20 +1973,159 @@ fn player_settings_path(assets: &GameAssets) -> PathBuf {
     assets.save_dir.join("player_settings.ron")
 }
 
-/// The settings as the file has them, or none: a first run has no file, and a file that does
-/// not parse is a file to write over, not a reason to refuse to start.
+/// Settings that belong to the machine and not to the player: the graphics settings made by
+/// name (`scalability.*`), the GPU backend for the next start, and whatever a game keeps under
+/// `device.`. They live in `device_settings.ron` beside `player_settings.ron`, so a store's
+/// cloud, syncing `player_settings.ron` alone, carries progress and preferences between a
+/// desktop and a handheld and leaves each its own resolution, upscaler and ray tracing.
+/// Gameplay reads and writes them like any other setting; only the file differs.
+pub fn is_device_setting(name: &str) -> bool {
+    name.starts_with(DEVICE_SETTING_PREFIX)
+        || name.starts_with(SCALABILITY_PREFIX)
+        || name == ackee_render::backend::BACKEND_SETTING
+}
+
+/// What a game keeps a per-machine setting under (see [`is_device_setting`]).
+pub const DEVICE_SETTING_PREFIX: &str = "device.";
+
+/// Where the per-machine settings are kept, beside `player_settings.ron`.
+fn device_settings_path(path: &std::path::Path) -> PathBuf {
+    path.with_file_name("device_settings.ron")
+}
+
+/// The settings as the files have them, or none: a first run has no file.
+///
+/// A file that reads whole is copied to `<file>.bak` beside it, once a run, so the last start
+/// that worked is always kept. A file that is there but does not parse (cut short by something
+/// other than the engine, whose own writes are whole or absent: see [`write_settings_file`])
+/// gives way to that backup, and is written over with it at the end of the first frame. Only
+/// with both unreadable does the game start from defaults: for a game that keeps its progress
+/// here, defaults are a wiped save, and a store's cloud would carry the wipe to the player's
+/// other machines.
 fn load_player_settings(assets: &GameAssets) -> ackee_scene::PlayerSettings {
-    let path = player_settings_path(assets);
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| match ackee_scene::PlayerSettings::parse(&text) {
-            Ok(settings) => Some(settings),
-            Err(error) => {
-                ackee_core::log::warn!(path = %path.display(), %error, "unreadable player settings");
-                None
+    read_player_settings(&player_settings_path(assets))
+}
+
+/// `path` with `suffix` after its whole name: `player_settings.ron.tmp`, `.bak`.
+fn player_settings_sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// One settings file, read: `None` where there is no file (a first run, or a player who
+/// deleted it to start again: the backup stays out of it). The settings are dirty where they
+/// came from the backup, to be written back over the damaged file.
+fn read_settings_file(path: &std::path::Path) -> Option<ackee_scene::PlayerSettings> {
+    let parse = |file: &std::path::Path| -> Option<Result<ackee_scene::PlayerSettings, String>> {
+        let text = std::fs::read_to_string(file).ok()?;
+        Some(ackee_scene::PlayerSettings::parse(&text))
+    };
+    let backup = player_settings_sibling(path, ".bak");
+    match parse(path)? {
+        Ok(settings) => {
+            if let Err(error) = std::fs::copy(path, &backup) {
+                ackee_core::log::warn!(path = %backup.display(), %error, "cannot back up settings");
             }
-        })
-        .unwrap_or_default()
+            Some(settings)
+        }
+        Err(error) => {
+            ackee_core::log::warn!(path = %path.display(), %error, "unreadable settings");
+            match parse(&backup) {
+                Some(Ok(mut settings)) => {
+                    ackee_core::log::warn!(path = %backup.display(), "settings restored from the backup");
+                    settings.dirty = true;
+                    Some(settings)
+                }
+                // Defaults; the file that could not be read stays until something is set.
+                _ => Some(ackee_scene::PlayerSettings::default()),
+            }
+        }
+    }
+}
+
+/// What [`load_player_settings`] does, by the path of `player_settings.ron`: that file and
+/// `device_settings.ron` beside it, as one set of settings.
+///
+/// Once a machine has a `device_settings.ron`, it is the only word on the device settings:
+/// whatever `player_settings.ron` holds under those names came from another machine. Without
+/// one (a first start, or a file from before the two were split), the device settings in
+/// `player_settings.ron` are taken this once, and the next write moves them out.
+fn read_player_settings(path: &std::path::Path) -> ackee_scene::PlayerSettings {
+    let mut settings = read_settings_file(path).unwrap_or_default();
+    let strays = settings.values.keys().any(|name| is_device_setting(name));
+    if let Some(device) = read_settings_file(&device_settings_path(path)) {
+        settings.values.retain(|name, _| !is_device_setting(name));
+        settings.dirty |= device.dirty;
+        settings.values.extend(
+            device
+                .values
+                .into_iter()
+                .filter(|(name, _)| is_device_setting(name)),
+        );
+    }
+    settings.dirty |= strays;
+    settings
+}
+
+/// Writes the settings: the player's to `player_settings.ron` at `path`, the machine's
+/// ([`is_device_setting`]) to `device_settings.ron` beside it, which is written only when what
+/// it holds changed (a game that keeps its progress in settings writes them every move).
+fn write_player_settings(
+    path: &std::path::Path,
+    settings: &ackee_scene::PlayerSettings,
+) -> std::io::Result<()> {
+    let (device, player): (std::collections::BTreeMap<_, _>, std::collections::BTreeMap<_, _>) =
+        settings
+            .values
+            .iter()
+            .map(|(name, value)| (name.clone(), *value))
+            .partition(|(name, _)| is_device_setting(name));
+    let text = |values| {
+        ackee_scene::PlayerSettings {
+            values,
+            dirty: false,
+        }
+        .to_text()
+    };
+    write_settings_file(path, &text(player))?;
+    let device_path = device_settings_path(path);
+    let on_disk = std::fs::read_to_string(&device_path).ok();
+    if device.is_empty() && on_disk.is_none() {
+        return Ok(());
+    }
+    let device = text(device);
+    if on_disk.as_deref() != Some(device.as_str()) {
+        write_settings_file(&device_path, &device)?;
+    }
+    Ok(())
+}
+
+/// Writes a settings file through `<file>.tmp`, flushed to disk and renamed over the file, so
+/// a crash or a power cut while writing leaves the old file whole (and a stale `.tmp`, which
+/// nothing reads and the next write goes over). Written in place, a cut left half a file,
+/// which the next start took for none and wrote defaults over.
+fn write_settings_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = player_settings_sibling(path, ".tmp");
+    {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&temp, path)?;
+    // The rename lasts through a power cut once the directory is flushed, where the platform
+    // can (Unix).
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Ok(dir) = std::fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Tells the crash reporter what the player agreed to share (Phase 29c). The consent is kept
@@ -2015,11 +2154,8 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
     };
     settings.dirty = false;
     apply_privacy(settings);
-    let text = settings.to_text();
     let path = player_settings_path(assets);
-    let written = std::fs::create_dir_all(&assets.save_dir)
-        .and_then(|()| std::fs::write(&path, text))
-        .map_err(|e| e.to_string());
+    let written = write_player_settings(&path, settings).map_err(|e| e.to_string());
     match written {
         Ok(()) => ackee_core::log::info!(path = %path.display(), "player settings saved"),
         Err(error) => ackee_core::log::error!(%error, "cannot save player settings"),
@@ -8097,5 +8233,152 @@ fn strip_entities(ty: &ackee_reflect::TypeDesc) -> ackee_reflect::TypeDesc {
             T::Struct(std::sync::Arc::new(desc))
         }
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod player_settings_file_tests {
+    use super::{
+        device_settings_path, player_settings_sibling, read_player_settings,
+        write_player_settings, write_settings_file,
+    };
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ackee_player_settings_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("saves").join("player_settings.ron")
+    }
+
+    fn settings(values: &[(&str, f64)]) -> ackee_scene::PlayerSettings {
+        ackee_scene::PlayerSettings {
+            values: values
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), *value))
+                .collect(),
+            dirty: false,
+        }
+    }
+
+    fn text(value: f64) -> String {
+        settings(&[("game.leaves", value)]).to_text()
+    }
+
+    #[test]
+    fn a_write_is_whole_and_leaves_no_temp() {
+        let path = scratch("whole");
+        write_settings_file(&path, &text(3.0)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text(3.0));
+        assert!(!player_settings_sibling(&path, ".tmp").exists());
+        // Over a file that is there, and over a `.tmp` a crash left.
+        std::fs::write(player_settings_sibling(&path, ".tmp"), "half a fi").unwrap();
+        write_settings_file(&path, &text(4.0)).unwrap();
+        assert_eq!(read_player_settings(&path).values["game.leaves"], 4.0);
+        assert!(!player_settings_sibling(&path, ".tmp").exists());
+    }
+
+    #[test]
+    fn a_crash_before_the_rename_keeps_the_old_file() {
+        let path = scratch("crash");
+        write_settings_file(&path, &text(3.0)).unwrap();
+        // What a write killed part way leaves: the old file, and half a `.tmp`.
+        std::fs::write(player_settings_sibling(&path, ".tmp"), &text(9.0)[..5]).unwrap();
+        let read = read_player_settings(&path);
+        assert_eq!(read.values["game.leaves"], 3.0);
+        assert!(!read.dirty);
+    }
+
+    #[test]
+    fn a_damaged_file_gives_way_to_the_backup() {
+        let path = scratch("backup");
+        write_settings_file(&path, &text(3.0)).unwrap();
+        // A start that reads the file whole keeps it as the backup.
+        assert_eq!(read_player_settings(&path).values["game.leaves"], 3.0);
+        assert_eq!(
+            std::fs::read_to_string(player_settings_sibling(&path, ".bak")).unwrap(),
+            text(3.0)
+        );
+        // Cut short, or emptied: the backup is read, and marked to be written back.
+        for damaged in ["(\"game.leav", ""] {
+            std::fs::write(&path, damaged).unwrap();
+            let read = read_player_settings(&path);
+            assert_eq!(read.values["game.leaves"], 3.0);
+            assert!(read.dirty);
+        }
+        // With no backup either, defaults; and a damaged file never replaces a good backup.
+        std::fs::remove_file(player_settings_sibling(&path, ".bak")).unwrap();
+        assert!(read_player_settings(&path).values.is_empty());
+        assert!(!player_settings_sibling(&path, ".bak").exists());
+    }
+
+    #[test]
+    fn no_file_is_a_first_run_even_beside_a_backup() {
+        let path = scratch("first_run");
+        write_settings_file(&path, &text(3.0)).unwrap();
+        read_player_settings(&path);
+        std::fs::remove_file(&path).unwrap();
+        let read = read_player_settings(&path);
+        assert!(read.values.is_empty());
+        assert!(!read.dirty);
+    }
+
+    #[test]
+    fn device_settings_are_kept_in_their_own_file() {
+        let path = scratch("device");
+        let device = device_settings_path(&path);
+        let all = settings(&[
+            ("game.leaves", 3.0),
+            ("scalability.render_scale", 0.5),
+            ("device.game.window", 2.0),
+            (ackee_render::backend::BACKEND_SETTING, 1.0),
+        ]);
+        write_player_settings(&path, &all).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text(3.0),
+            "what a cloud syncs has the player's settings alone"
+        );
+        let read = read_player_settings(&path);
+        assert_eq!(read.values, all.values, "and both files read back as one");
+        assert!(!read.dirty);
+
+        // Another machine's file arrives from the cloud: its progress is taken, and device
+        // settings in it (a file from before the split) are not.
+        let theirs = settings(&[("game.leaves", 7.0), ("scalability.render_scale", 1.0)]);
+        write_settings_file(&path, &theirs.to_text()).unwrap();
+        let read = read_player_settings(&path);
+        assert_eq!(read.values["game.leaves"], 7.0);
+        assert_eq!(read.values["scalability.render_scale"], 0.5);
+        assert_eq!(read.values["device.game.window"], 2.0);
+        assert!(read.dirty, "the strays are written out of the player's file");
+        write_player_settings(&path, &read).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text(7.0));
+
+        // A write that changes no device setting leaves the device file alone.
+        let before = std::fs::metadata(&device).unwrap().modified().unwrap();
+        let mut more = read.clone();
+        more.values.insert("game.leaves".into(), 8.0);
+        write_player_settings(&path, &more).unwrap();
+        assert_eq!(std::fs::metadata(&device).unwrap().modified().unwrap(), before);
+        assert!(!player_settings_sibling(&device, ".tmp").exists());
+    }
+
+    #[test]
+    fn a_file_from_before_the_split_keeps_its_device_settings_once() {
+        let path = scratch("migrate");
+        let old = settings(&[("game.leaves", 3.0), ("scalability.render_scale", 0.5)]);
+        write_settings_file(&path, &old.to_text()).unwrap();
+        let read = read_player_settings(&path);
+        assert_eq!(read.values, old.values);
+        assert!(read.dirty, "to be split at the end of the first frame");
+        write_player_settings(&path, &read).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text(3.0));
+        assert!(device_settings_path(&path).exists());
+        // No device settings and no device file: none is made.
+        let plain = scratch("plain");
+        write_player_settings(&plain, &settings(&[("game.leaves", 1.0)])).unwrap();
+        assert!(!device_settings_path(&plain).exists());
     }
 }

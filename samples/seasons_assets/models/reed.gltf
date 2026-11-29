@@ -1,14 +1,3 @@
-{
-  "asset": { "version": "2.0", "generator": "Ackee make_seasons_assets" },
-  "scene": 0,
-  "scenes": [{ "nodes": [0] }],
-  "nodes": [{ "name": "reed", "mesh": 0 }],
-  "meshes": [{ "name": "reed", "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "indices": 3, "material": 0 }] }],
-  "materials": [{ "name": "reed", "doubleSided": true, "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 }, "metallicFactor": 0.0, "roughnessFactor": 0.85 } }],
-  "textures": [{ "source": 0, "sampler": 0 }],
-  "samplers": [{ "magFilter": 9728, "minFilter": 9728 }],
-  "images": [{ "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAcAAAABCAYAAAASC7TOAAAAKElEQVR4AQEdAOL/AIpwUv9gTDj/nIxg/7JKPv9onEj/lp5W/36UXP/gphAw8U5RWAAAAABJRU5ErkJggg==" }],
-  "accessors": [{"bufferView":0,"componentType":5126,"count":30,"type":"VEC3","min":[-0.2177,0,-0.2166],"max":[0.212,1.3,0.209]},{"bufferView":1,"componentType":5126,"count":30,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":30,"type":"VEC2"},{"bufferView":3,"componentType":5125,"count":30,"type":"SCALAR"}],
-  "bufferViews": [{"buffer":0,"byteOffset":0,"byteLength":360,"target":34962},{"buffer":0,"byteOffset":360,"byteLength":360,"target":34962},{"buffer":0,"byteOffset":720,"byteLength":240,"target":34962},{"buffer":0,"byteOffset":960,"byteLength":120,"target":34963}],
-  "buffers": [{ "byteLength": 1080, "uri": "data:application/octet-stream;base64,3E7fOwAAAAAWC4S83E7fuwAAAAAWC4Q8KnNOPjMzkz9waLQ93E7fOwAAAAAWC4S8KnNOPjMzkz9waLQ9GotQPjMzkz80gao9XamHPAAAAAAdY7k7XamHvAAAAAAdY7m7p7+WvTMzcz9AUFQ+XamHPAAAAAAdY7k7p7+WvTMzcz9AUFQ+85KMvTMzcz8uDVY+U+o0uwAAAACrkI08U+o0OwAAAACrkI28EQlevmZmpj/gwxi9U+o0uwAAAACrkI08EQlevmZmpj/gwxi9K+JevmZmpj/GhwO9K9iMvAAAAABN6FW7K9iMPAAAAABN6FU7KaIyPWZmhj9Z01y+K9iMvAAAAABN6FW7KaIyPWZmhj9Z01y+vYEdPWZmhj8J1F2+XzqguwAAAABnpom8XzqgOwAAAABnpok86A5ZPpqZWT+QdnG9XzqguwAAAABnpom86A5ZPpqZWT+QdnG9XI5XPpqZWT8pDoO9hJdnvxFoQD651MO+hJdnvxFoQD651MO+hJdnvxFoQD651MO+kZdnvw5oQD6I1MO+kZdnvw5oQD6I1MO+kZdnvw5oQD6I1MO+uUGhPuMFZz7QAWy/uUGhPuMFZz7QAWy/uUGhPuMFZz7QAWy/x0GhPtwFZz7PAWy/x0GhPtwFZz7PAWy/x0GhPtwFZz7PAWy/OUB5P+fcKj5bRB8+OUB5P+fcKj5bRB8+OUB5P+fcKj5bRB8+L0B5P+zcKj5ERR8+L0B5P+zcKj5ERR8+L0B5P+zcKj5ERR8+AO46vhb+UT6fKXY/AO46vhb+UT6fKXY/AO46vhb+UT6fKXY/Z+06viP+UT6nKXY/Z+06viP+UT6nKXY/Z+06viP+UT6nKXY/WfZtv01KgD47f4o+WfZtv01KgD47f4o+WfZtv01KgD47f4o+XvZtv05KgD4Of4o+XvZtv05KgD4Of4o+XvZtv05KgD4Of4o+27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/27ZtPwAAAD/btm0/AAAAP9u2bT8AAAA/AAAAAAEAAAACAAAAAwAAAAQAAAAFAAAABgAAAAcAAAAIAAAACQAAAAoAAAALAAAADAAAAA0AAAAOAAAADwAAABAAAAARAAAAEgAAABMAAAAUAAAAFQAAABYAAAAXAAAAGAAAABkAAAAaAAAAGwAAABwAAAAdAAAA" }]
-}
+version https://git-lfs.github.com/spec/v1
+oid sha256:0a3738bbdd7c533a3bdb8921af2cae0d208bd4eba018ede0dca1bb3209e55678
+size 2887

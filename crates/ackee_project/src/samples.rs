@@ -412,7 +412,7 @@ mod copy_tests {
 
     const WORKSPACE: &str = "[workspace]\nmembers = []\n\n[workspace.package]\n\
                              version = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.97.1\"\n\
-                             license = \"LicenseRef-Ackee\"\n\n[workspace.dependencies]\n\
+                             license = \"MIT OR Apache-2.0\"\n\n[workspace.dependencies]\n\
                              ackee = { path = \"sdk/rust/ackee\" }\nserde = { version = \"1.0\", features = [\"derive\"] }\n";
 
     #[test]

@@ -298,7 +298,7 @@ jobs:
       - name: Test (includes C++17 rejection test)
         run: ctest --test-dir build/sdk --output-on-failure
 
-  # The one check main's ruleset requires (.github/rulesets/main.json): it passes when every
+  # The one check main's ruleset requires (.github/rulesets/main-ci.json): it passes when every
   # job above did. Jobs and matrix rows can then be added or renamed without touching the rule.
   passed:
     name: CI passed

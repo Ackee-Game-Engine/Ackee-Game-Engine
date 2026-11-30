@@ -7,13 +7,19 @@ enforced by GitHub rulesets kept in [`.github/rulesets/`](../.github/rulesets) a
 
 ## Roles
 
-| Role | Who | What they can do |
-|---|---|---|
-| **Owner** | [@OppositeMusical](https://github.com/OppositeMusical) | Holds the copyright and the licence. Decides the roadmap, names maintainers, cuts releases, and has the last word where maintainers disagree. Code owner of everything no maintainer owns, and always of the files listed below. |
-| **Maintainer** | Named by the owner for a part of the engine, and listed in `CODEOWNERS` | Reviews, approves and merges pull requests in their part. Triages issues. Runs CI for first-time contributors. |
-| **Contributor** | Anyone | Opens issues and pull requests from a fork. Reviews are welcome from anyone; only a code owner's approval counts toward merging. |
+Three tiers, by what GitHub lets each do to `main`:
 
-Today the owner is the only maintainer.
+| Tier | Who | What they can do |
+|---|---|---|
+| **Admin** | The owner, [@OppositeMusical](https://github.com/OppositeMusical) | Holds the copyright and the licence. Decides the roadmap, names maintainers, cuts releases, and has the last word where maintainers disagree. Code owner of everything no maintainer owns, and always of the files listed below. The only tier that can push to `main`, and that can merge without the approval and the checks. |
+| **Maintainer** | A collaborator with write access, named by the owner for a part of the engine and listed in `CODEOWNERS` | Reviews, approves and merges pull requests in their part. Triages issues. Runs CI for first-time contributors. Can push branches to the repository, but **not to `main`**: their own changes go through a pull request that another code owner approves. |
+| **Contributor** | Anyone | Opens issues and pull requests from a fork, and has no write access to the repository at all. Reviews are welcome from anyone; only a code owner's approval counts toward merging. |
+
+Today the owner is the only admin and the only maintainer. The repository belongs to a
+personal account, where GitHub has exactly these levels: the owner is the one admin and every
+collaborator has write access. Naming a second admin, or finer roles (triage, maintain), means
+moving the repository to an organization; the ruleset's exception is written for the admin
+*role*, so it carries over unchanged.
 
 **Becoming a maintainer.** The owner invites a contributor who has had several substantial
 pull requests merged in one area, reviews others' work there with care, and has kept the
@@ -23,10 +29,12 @@ A maintainer who has been away for six months is moved to emeritus and may ask t
 
 ## How a change reaches `main`
 
-`main`, and every `release/*` branch, is protected by the ruleset in
-[`.github/rulesets/main.json`](../.github/rulesets/main.json):
+`main`, and every `release/*` branch, is protected by two rulesets:
+[`.github/rulesets/main.json`](../.github/rulesets/main.json) (rules 1–3 and 5) and
+[`.github/rulesets/main-ci.json`](../.github/rulesets/main-ci.json) (rule 4), kept apart so
+the first can be in force while CI is switched off.
 
-1. **Only through a pull request.** Nobody pushes to `main` directly, the owner included.
+1. **Only through a pull request.** Nobody but an admin can push to `main`.
 2. **No force-pushes, and the branch cannot be deleted.** History on `main` is never rewritten.
 3. **One approving review from a code owner** of every file the pull request touches.
    - New commits pushed after an approval withdraw it.
@@ -39,12 +47,11 @@ A maintainer who has been away for six months is moved to emeritus and may ask t
    every supported compiler.
 5. **Merged by a maintainer,** as a squash or a merge commit.
 
-**The owner's exception.** While there is one maintainer, nobody else can approve the owner's
-pull requests, so the ruleset lets the repository's admin merge a pull request without the
-approval. The change still goes through a pull request and its CI run, where everyone can read
-it; the exception does not allow pushing to `main`. It is removed from the ruleset
-(`bypass_actors`) when a second maintainer is named, and from then the owner's changes are
-reviewed like anyone's.
+**The admin's exception.** Both rulesets list the repository's admin role under
+`bypass_actors`, so an admin can push to `main` and merge without the approval or the checks.
+It exists because, with one maintainer, nobody else can approve the owner's pull requests, and
+for repairs when CI itself is broken. It is a key to use sparingly: the owner's own changes
+still normally go through a pull request and its CI run, where everyone can read them.
 
 ### Changes only the owner approves
 
@@ -92,9 +99,9 @@ in the tree; this list is the record of what they should be.
 
 - **Rulesets** (Settings › Rules › Rulesets › New ruleset › Import a ruleset): import
   `.github/rulesets/main.json` and `.github/rulesets/release-tags.json`, and delete the older
-  "Main Ruleset", which targets no branch. `main.json` requires the `CI passed` check, so
-  import it once the CI workflow is enabled; until then nothing can report that check and no
-  pull request could merge.
+  "Main Ruleset", which targets no branch. Import `.github/rulesets/main-ci.json` once the CI
+  workflow is enabled; before then nothing can report the `CI passed` check, and no pull
+  request but an admin's could merge.
 - **Actions** (Settings › Actions › General): enable the workflows; under *Fork pull request
   workflows from outside collaborators*, choose *Require approval for first-time
   contributors*; set *Workflow permissions* to read-only.

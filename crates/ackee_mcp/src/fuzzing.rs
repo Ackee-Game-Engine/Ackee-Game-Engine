@@ -174,6 +174,49 @@ pub fn run(target: Target, data: &[u8]) -> Outcome {
     }
 }
 
+/// A message as the line a client would have sent for it.
+fn encode(message: &jsonrpc::Incoming) -> Value {
+    match message {
+        jsonrpc::Incoming::Request(request) => json!({
+            "jsonrpc": jsonrpc::VERSION,
+            "id": request.id.to_value(),
+            "method": request.method,
+            "params": Value::Object(request.params.clone()),
+        }),
+        jsonrpc::Incoming::Notification(notification) => jsonrpc::notification(
+            &notification.method,
+            Value::Object(notification.params.clone()),
+        ),
+        jsonrpc::Incoming::Response(id) => jsonrpc::response(id, Value::Null),
+    }
+}
+
+/// Whether two JSON values are the same, with numbers that are not integers held only to what
+/// the parser promises. `serde_json` reads such a number to its best effort unless built with
+/// `float_roundtrip` (which the engine does not pay for), so one read from its own text can
+/// come back a unit or two in the last place away. Everything else must match exactly.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            x == y
+                || (x.is_f64()
+                    && y.is_f64()
+                    && x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| {
+                        (x - y).abs() <= x.abs().max(y.abs()) * 8.0 * f64::EPSILON
+                    }))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same(a, b)))
+        }
+        _ => a == b,
+    }
+}
+
 /// A line through the decoder, then — when it decoded — back out through the encoder and in
 /// again, which must give the same message.
 fn decode(data: &[u8]) -> Outcome {
@@ -185,22 +228,13 @@ fn decode(data: &[u8]) -> Outcome {
     match jsonrpc::decode(line) {
         Err(_) => Outcome::Unreadable,
         Ok(message) => {
-            let encoded = match &message {
-                jsonrpc::Incoming::Request(request) => json!({
-                    "jsonrpc": jsonrpc::VERSION,
-                    "id": request.id.to_value(),
-                    "method": request.method,
-                    "params": Value::Object(request.params.clone()),
-                }),
-                jsonrpc::Incoming::Notification(notification) => jsonrpc::notification(
-                    &notification.method,
-                    Value::Object(notification.params.clone()),
-                ),
-                jsonrpc::Incoming::Response(id) => jsonrpc::response(id, Value::Null),
-            };
+            let encoded = encode(&message);
             let again = jsonrpc::decode(&encoded.to_string())
                 .expect("a message the decoder produced did not decode again");
-            assert_eq!(message, again, "encoding a message changed it");
+            assert!(
+                same(&encoded, &encode(&again)),
+                "encoding a message changed it: {message:?} came back as {again:?}"
+            );
             Outcome::Handled
         }
     }

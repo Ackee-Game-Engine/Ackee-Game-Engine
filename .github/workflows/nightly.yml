@@ -106,7 +106,7 @@ jobs:
         with:
           ref: ${{ needs.check.outputs.sha }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: ackee-nightly-*

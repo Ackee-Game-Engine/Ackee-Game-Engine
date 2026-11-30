@@ -11,8 +11,8 @@ Ackee is published on two channels, both as GitHub releases built by workflows i
 | Where | [The latest release](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/latest) | [The `nightly` pre-release](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/tag/nightly) |
 | Use it for | Making a game | Trying a fix or a feature before it is released, and reporting what breaks |
 
-`ackee --version` says which one a build is: `ackee 0.2.0 (stable 1a2b3c4d5 2026-12-01)`, or
-`ackee 0.2.0-nightly.20261127 (nightly 1a2b3c4d5 2026-11-27)`. A build from a checkout prints
+`ackee --version` says which one a build is: `ackee 0.2.0 (stable 1a2b3c4d5e6f 2026-12-01)`, or
+`ackee 0.2.0-nightly.20261127 (nightly 1a2b3c4d5e6f 2026-11-27)`. A build from a checkout prints
 the version alone.
 
 ## What a release contains

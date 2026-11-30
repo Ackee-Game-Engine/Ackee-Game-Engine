@@ -23,7 +23,7 @@ body:
     attributes:
       label: Engine version
       description: The output of `ackee --version`, or the commit you built from.
-      placeholder: ackee 0.1.0-nightly.20261127 (nightly 1a2b3c4d5 2026-11-27)
+      placeholder: ackee 0.1.0-nightly.20261127 (nightly 1a2b3c4d5e6f 2026-11-27)
     validations:
       required: true
   - type: dropdown

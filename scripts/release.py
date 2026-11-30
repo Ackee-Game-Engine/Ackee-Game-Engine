@@ -140,7 +140,7 @@ def cmd_package(args):
             # Read by `ackee --version` (crates/ackee_cli/src/main.rs) at compile time.
             ACKEE_BUILD_VERSION=version,
             ACKEE_BUILD_CHANNEL=args.channel,
-            ACKEE_BUILD_COMMIT=commit[:9],
+            ACKEE_BUILD_COMMIT=commit[:12],
             ACKEE_BUILD_DATE=f"{date[:4]}-{date[4:6]}-{date[6:]}",
         )
         build = ["cargo", "build", "--release", "--locked"]

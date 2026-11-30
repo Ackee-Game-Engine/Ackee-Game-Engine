@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
+# Copyright (c) 2026 Ackee Technologies LLC. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """Pipeline scripting for the Ackee editor, over the Model Context Protocol (Phase 84a).
 
 Standard library only, Python 3.9 or newer. Put ``tools/python`` on ``sys.path`` (or copy the

@@ -18,7 +18,7 @@ engine's repository, as LICENSE-MIT and LICENSE-APACHE.
 
 MIT License
 
-Copyright (c) 2026 Ackee Engine
+Copyright (c) 2026 Ackee Technologies LLC
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

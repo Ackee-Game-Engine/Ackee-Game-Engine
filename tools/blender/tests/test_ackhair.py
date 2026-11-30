@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Ackee Engine
+# Copyright (C) 2026 Ackee Technologies LLC
 """Unit tests for the file formats the Ackee character add-on writes.
 
 These run under the system Python, without Blender:

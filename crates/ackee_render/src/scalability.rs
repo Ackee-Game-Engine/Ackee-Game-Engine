@@ -56,6 +56,12 @@ pub struct Scalability {
     /// ADR 0068). Turning it on or off takes hold at the next scene load, which is when
     /// textures are uploaded; a new budget over one that was already on applies at once.
     pub texture_budget_mb: u32,
+    /// The share of every emitter's live particles drawn, 0 to 1. Which ones is a stable hash
+    /// of each particle's number in its emitter, so a particle is drawn for the whole of its
+    /// life or not at all. Every particle is still simulated: reports, replays and what
+    /// gameplay reads of an emitter are the same at every density. An emitter marked
+    /// `keep_density`, and one whose particles collide with the depth buffer, are left whole.
+    pub particle_density: f32,
 }
 
 /// What a texture group (Phase 75c, `[texture_groups]` in `ackee.toml`) asks of one material
@@ -116,6 +122,7 @@ impl Default for Scalability {
             fog_beams: MAX_BUDGET,
             shadow_filter: 0,
             texture_budget_mb: 0,
+            particle_density: 1.0,
         }
     }
 }
@@ -152,6 +159,10 @@ impl Scalability {
             fog_beams: self.fog_beams.min(MAX_BUDGET),
             shadow_filter: self.shadow_filter.min(2),
             texture_budget_mb: self.texture_budget_mb.min(MAX_TEXTURE_BUDGET_MB),
+            particle_density: match self.particle_density.is_finite() {
+                true => self.particle_density.clamp(0.0, 1.0),
+                false => plain.particle_density,
+            },
         }
     }
 
@@ -215,6 +226,11 @@ impl Scalability {
     pub fn keeps_foliage(&self, position: [f32; 3]) -> bool {
         self.foliage_density >= 1.0 || instance_rank(position) < self.foliage_density
     }
+
+    /// Whether the particle numbered `id` in its emitter is one of the share drawn.
+    pub fn keeps_particle(&self, id: u32) -> bool {
+        self.particle_density >= 1.0 || particle_rank(id) < self.particle_density
+    }
 }
 
 /// Where in `[0, 1)` an instance falls in its layer's order of thinning: a hash of where it
@@ -228,6 +244,17 @@ pub fn instance_rank(position: [f32; 3]) -> f32 {
     }
     hash = hash.wrapping_mul(0x94d0_49bb_1331_11eb);
     hash ^= hash >> 29;
+    (hash >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// Where in `[0, 1)` a particle falls in its emitter's order of thinning: a hash of its number
+/// in the emitter, so it holds for the particle's whole life, and neighbours in birth order
+/// fall far apart (a burst of sixteen thinned to half keeps about eight, not the first eight).
+pub fn particle_rank(id: u32) -> f32 {
+    let mut hash = u64::from(id).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^= hash >> 31;
     (hash >> 40) as f32 / (1u64 << 24) as f32
 }
 
@@ -248,6 +275,7 @@ mod tests {
         assert_eq!(plain.max_texture_size(), None);
         assert_eq!(plain.switch_distance(37.5), 37.5);
         assert!(plain.keeps_foliage([1.0, 2.0, 3.0]));
+        assert!((0..1_000).all(|id| plain.keeps_particle(id)));
         assert_eq!(plain.sanitized(), plain);
     }
 
@@ -295,6 +323,31 @@ mod tests {
                 .filter(|p| quarter.keeps_foliage(**p))
                 .all(|p| half.keeps_foliage(*p))
         );
+    }
+
+    #[test]
+    fn a_particle_density_keeps_about_its_share_and_always_the_same_particles() {
+        let at = |particle_density| Scalability {
+            particle_density,
+            ..Default::default()
+        };
+        let half = at(0.5);
+        let kept = (0..10_000).filter(|id| half.keeps_particle(*id)).count();
+        assert!((4_700..5_300).contains(&kept), "{kept} of 10000 at 0.5");
+        // A small burst is thinned too, not kept whole or dropped whole.
+        let burst = (0..16).filter(|id| half.keeps_particle(*id)).count();
+        assert!((4..=12).contains(&burst), "{burst} of 16 at 0.5");
+        // Thinner keeps a subset of thicker, and nothing at all is drawn at zero.
+        let quarter = at(0.25);
+        assert!(
+            (0..10_000)
+                .filter(|id| quarter.keeps_particle(*id))
+                .all(|id| half.keeps_particle(id))
+        );
+        assert!((0..10_000).all(|id| !at(0.0).keeps_particle(id)));
+        assert_eq!(at(f32::NAN).sanitized().particle_density, 1.0);
+        assert_eq!(at(3.0).sanitized().particle_density, 1.0);
+        assert_eq!(at(-1.0).sanitized().particle_density, 0.0);
     }
 
     #[test]

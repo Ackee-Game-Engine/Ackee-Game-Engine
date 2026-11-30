@@ -4147,6 +4147,11 @@ pub struct ParticlesDesc {
     /// A ribbon each particle leaves behind it (Phase 41e).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trail: Option<TrailDesc>,
+    /// Draw every particle whatever the `particle_density` graphics setting says: for an
+    /// effect the game must show whole (a muzzle flash of one particle, a hit marker), where
+    /// a preset that thins smoke and motes would otherwise leave some of them undrawn.
+    #[serde(skip_serializing_if = "is_default")]
+    pub keep_density: bool,
 }
 
 /// A trail (Phase 41e): a camera-facing ribbon through the points something has passed,
@@ -4549,6 +4554,7 @@ impl Default for ParticlesDesc {
             mesh: None,
             stretch: 0.0,
             trail: None,
+            keep_density: false,
         }
     }
 }

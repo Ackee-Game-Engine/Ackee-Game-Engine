@@ -617,7 +617,16 @@ struct EmitterFields {
     color_start: [f32; 4],
     #[reflect(color)]
     color_end: [f32; 4],
+    /// The most particles alive at once. Lowering it under what is alive stops new ones until
+    /// enough have died; none is taken away.
+    max_particles: u32,
+    /// Half extents of the local box particles are born in.
+    area: [f32; 3],
 }
+
+/// The most `max_particles` can be set to through the mirror: an emitter's particles are a
+/// growing list, so a slip of a number must not be able to ask for all of memory.
+const MAX_EMITTER_PARTICLES: u32 = 1 << 20;
 
 impl Mirror<ParticleEmitter> for EmitterFields {
     fn read(e: &ParticleEmitter) -> Self {
@@ -634,6 +643,8 @@ impl Mirror<ParticleEmitter> for EmitterFields {
             size: d.size,
             color_start: d.color_start,
             color_end: d.color_end,
+            max_particles: d.max_particles,
+            area: d.area,
         }
     }
 }
@@ -652,6 +663,12 @@ impl WritableMirror<ParticleEmitter> for EmitterFields {
             size: self.size,
             color_start: self.color_start,
             color_end: self.color_end,
+            max_particles: self.max_particles.min(MAX_EMITTER_PARTICLES),
+            // A half extent has no sign, and one that is not a number is no box at all.
+            area: self.area.map(|half| match half.is_finite() {
+                true => half.abs(),
+                false => 0.0,
+            }),
             ..e.desc.clone()
         };
     }
@@ -736,6 +753,84 @@ impl Mirror<RigidBody> for RigidBodyDesc {
 mod tests {
     use super::*;
     use ackee_scene::Transform;
+
+    /// A game's graphics presets scale an emitter by its cap and its box as well as its rate
+    /// (what Fogbound's motes wanted): both are fields, kept in range, and the emitter obeys
+    /// them from the next update.
+    #[test]
+    fn an_emitters_cap_and_spawn_box_are_fields() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let desc = ParticlesDesc {
+            rate: 6_000.0,
+            burst: 0,
+            max_particles: 64,
+            lifetime: [10.0, 10.0],
+            speed: [0.0, 0.0],
+            ..Default::default()
+        };
+        let entity =
+            world.spawn_bundle((Transform::default(), ParticleEmitter::new(desc, None, 7)));
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "max_particles"),
+            Some(PropertyValue::U32(64))
+        );
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "area"),
+            Some(PropertyValue::Vec3([0.0; 3]))
+        );
+        let step = |world: &mut World| {
+            world
+                .get_mut::<ParticleEmitter>(entity)
+                .unwrap()
+                .update(1.0 / 60.0, &Transform::default());
+            world
+                .get::<ParticleEmitter>(entity)
+                .unwrap()
+                .particles
+                .len()
+        };
+        assert_eq!(step(&mut world), 64, "the authored cap");
+        for (field, value) in [
+            ("max_particles", PropertyValue::U32(16)),
+            ("area", PropertyValue::Vec3([-2.0, f32::NAN, 0.5])),
+        ] {
+            registry
+                .set_field(&mut world, entity, "ParticleEmitter", field, value)
+                .unwrap();
+        }
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "area"),
+            Some(PropertyValue::Vec3([2.0, 0.0, 0.5])),
+            "half extents are sizes"
+        );
+        assert_eq!(step(&mut world), 64, "a lower cap takes none away");
+        // A higher cap lets the emitter fill it, each new particle born inside the new box.
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "ParticleEmitter",
+                "max_particles",
+                PropertyValue::U32(u32::MAX),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "max_particles"),
+            Some(PropertyValue::U32(MAX_EMITTER_PARTICLES))
+        );
+        assert_eq!(step(&mut world), 164, "a hundred more at 6000 a second");
+        let emitter = world.get::<ParticleEmitter>(entity).unwrap();
+        let born_in_the_box = emitter.particles[64..]
+            .iter()
+            .all(|p| p.position.x.abs() <= 2.0 && p.position.y == 0.0 && p.position.z.abs() <= 0.5);
+        assert!(born_in_the_box);
+        assert!(
+            emitter.particles[64..]
+                .iter()
+                .any(|p| p.position.x.abs() > 0.5)
+        );
+    }
 
     #[test]
     fn rendering_components_are_writable_and_physics_read_only() {

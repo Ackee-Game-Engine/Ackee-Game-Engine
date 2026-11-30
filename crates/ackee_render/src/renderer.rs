@@ -14543,7 +14543,7 @@ impl Renderer {
             })
             .flat_map(|(emitter, mesh)| {
                 emitter
-                    .mesh_instances()
+                    .mesh_instances(&settings.scalability)
                     .into_iter()
                     .filter(|(_, look)| !look.is_invisible())
                     .map(move |(model, look)| (model, mesh, look))
@@ -14556,7 +14556,7 @@ impl Renderer {
             .filter(|(e, _)| !self.assets.hidden.contains(e))
         {
             for emitter in emitter.with_children() {
-                emitter.push_trails(&mut trails);
+                emitter.push_trails(&mut trails, &settings.scalability);
             }
         }
         for (_, renderer) in world
@@ -14664,8 +14664,13 @@ impl Renderer {
                 .map(|(e, i, emitter)| {
                     let mut copy = emitter.without_children();
                     copy.owner = Some((e, i));
+                    // The `particle_density` setting: the frame's copy loses the share left
+                    // undrawn; the emitter the game steps and reads keeps every one.
+                    copy.thin(&settings.scalability);
                     copy
                 })
+                // An emitter thinned to nothing draws nothing, and takes no slot.
+                .filter(|copy| !copy.particles.is_empty())
                 .collect(),
             particle_meshes,
             trails,

@@ -3165,6 +3165,7 @@ fn restore_scalability(world: &mut World) {
             "fog_beams" => scalability.fog_beams = value as u32,
             "shadow_filter" => scalability.shadow_filter = value as u32,
             "texture_budget_mb" => scalability.texture_budget_mb = value as u32,
+            "particle_density" => scalability.particle_density = value,
             _ => {}
         }
     }

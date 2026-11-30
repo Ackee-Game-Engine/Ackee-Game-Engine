@@ -274,6 +274,36 @@ impl ParticleEmitter {
         }
     }
 
+    /// Whether the `particle_density` setting leaves some of this emitter's particles undrawn
+    /// under `scalability` ([ADR 0152](../../../docs/adr/0153-six-things-a-game-asked-for.md)).
+    /// Not an emitter that says `keep_density`, and not one whose particles collide with the
+    /// frame's depth: those hits come back into the simulation, which a graphics preset must
+    /// not change.
+    pub fn thinned(&self, scalability: &crate::Scalability) -> bool {
+        scalability.particle_density < 1.0
+            && !self.desc.keep_density
+            && !self.desc.collision.as_ref().is_some_and(|c| c.depth)
+    }
+
+    /// Takes out of a frame's copy the particles `scalability` leaves undrawn, and their
+    /// trails with them. The emitter the simulation steps is never thinned.
+    pub(crate) fn thin(&mut self, scalability: &crate::Scalability) {
+        if !self.thinned(scalability) {
+            return;
+        }
+        let kept: Vec<bool> = self
+            .particles
+            .iter()
+            .map(|p| scalability.keeps_particle(p.id))
+            .collect();
+        let mut at = kept.iter();
+        self.particles.retain(|_| *at.next().unwrap_or(&true));
+        if self.trails.len() == kept.len() {
+            let mut at = kept.iter();
+            self.trails.retain(|_| *at.next().unwrap_or(&true));
+        }
+    }
+
     /// This emitter and every sub-emitter under it, in a fixed order: what is drawn.
     pub fn with_children(&self) -> impl Iterator<Item = &ParticleEmitter> + '_ {
         let mut all = vec![self];
@@ -655,12 +685,26 @@ impl ParticleEmitter {
         }
     }
 
-    /// Adds the trails of this emitter's particles to a frame's (Phase 41e).
-    pub(crate) fn push_trails(&self, draws: &mut crate::trails::TrailDraws) {
+    /// Adds the trails of this emitter's particles to a frame's (Phase 41e), but for the
+    /// particles `scalability` leaves undrawn.
+    pub(crate) fn push_trails(
+        &self,
+        draws: &mut crate::trails::TrailDraws,
+        scalability: &crate::Scalability,
+    ) {
         let Some(desc) = &self.desc.trail else {
             return;
         };
-        for (trail, instance) in self.trails.iter().zip(self.instances()) {
+        let thinned = self.thinned(scalability);
+        for ((trail, instance), particle) in self
+            .trails
+            .iter()
+            .zip(self.instances())
+            .zip(&self.particles)
+        {
+            if thinned && !scalability.keeps_particle(particle.id) {
+                continue;
+            }
             let tint = if desc.inherit_color {
                 instance.color
             } else {
@@ -776,8 +820,13 @@ impl ParticleEmitter {
 
     /// Each live particle as a mesh (Phase 41d): its model matrix and the appearance override
     /// its colour becomes. Both tiers place these on the CPU and draw them through the vertex
-    /// path, so they are the same on both.
-    pub fn mesh_instances(&self) -> Vec<(ackee_core::math::Mat4, crate::Appearance)> {
+    /// path, so they are the same on both. The particles `scalability` leaves undrawn are
+    /// left out; the rest keep the dither they have at full density.
+    pub fn mesh_instances(
+        &self,
+        scalability: &crate::Scalability,
+    ) -> Vec<(ackee_core::math::Mat4, crate::Appearance)> {
+        let thinned = self.thinned(scalability);
         let orient = self
             .desc
             .mesh
@@ -788,6 +837,7 @@ impl ParticleEmitter {
             .iter()
             .zip(self.instances())
             .enumerate()
+            .filter(|(_, (p, _))| !thinned || scalability.keeps_particle(p.id))
             .map(|(i, (p, instance))| {
                 let turn = match orient {
                     ParticleOrient::Tumble => {
@@ -1859,7 +1909,7 @@ mod tests {
         }
         // A mesh along its velocity has its +Y there, at its size, where the billboard is.
         let along = run(thrown(0.0, ParticleOrient::Velocity));
-        let meshes = along.mesh_instances();
+        let meshes = along.mesh_instances(&crate::Scalability::default());
         assert_eq!(meshes.len(), 4);
         for ((model, look), (p, instance)) in meshes
             .iter()
@@ -1910,7 +1960,7 @@ mod tests {
         }
         assert!(deaths, "particles died along the way");
         let mut draws = crate::trails::TrailDraws::default();
-        emitter.push_trails(&mut draws);
+        emitter.push_trails(&mut draws, &crate::Scalability::default());
         assert!(!draws.segments.is_empty());
         assert_eq!(draws.batches.len(), 1, "one texture, one blend");
     }

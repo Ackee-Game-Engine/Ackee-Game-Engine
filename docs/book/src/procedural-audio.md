@@ -127,7 +127,7 @@ Each voice has a CPU budget. `ackee_synth`'s tests render a second of the shippe
 (all 17 nodes, driven through a rev, a backfire and a lift) and hold it under 10 ms in a release
 build. Measured, it takes about 2.4 ms a second of audio (0.24% of one core), 3.2 µs a 64-sample
 block and 0.04 ms a 60 fps frame's worth, on the reference machine (see
-[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#a-synth-voice-phase-64)).
+[`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md#a-synth-voice-phase-64)).
 That leaves room for many synths alongside the rest of the mix.
 
 ## In the editor and the cook

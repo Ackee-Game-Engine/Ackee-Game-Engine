@@ -36,34 +36,40 @@ pub struct EngineTerm {
     pub lookup: fn(&World) -> Option<ComponentId>,
 }
 
+/// The transforms a module reads as `AckeeTransformData`: offered only by a build that lays
+/// the engine's `Transform` out that way ([`ackee_scene::TRANSFORM_HAS_C_LAYOUT`]).
+const TRANSFORM_TERMS: [&str; 2] = ["Transform", "GlobalTransform"];
+
 /// The engine terms the host knows itself.
 pub(crate) fn builtin_engine_terms() -> Vec<EngineTerm> {
-    vec![
-        EngineTerm {
+    let mut terms = Vec::new();
+    if ackee_scene::TRANSFORM_HAS_C_LAYOUT {
+        terms.push(EngineTerm {
             name: "Transform",
             writable: true,
             insertable: true,
             size: size_of::<Transform>(),
             register: |world| world.register_component::<Transform>(),
             lookup: |world| world.component_id::<Transform>(),
-        },
-        EngineTerm {
+        });
+        terms.push(EngineTerm {
             name: "GlobalTransform",
             writable: false,
             insertable: false,
             size: size_of::<GlobalTransform>(),
             register: |world| world.register_component::<GlobalTransform>(),
             lookup: |world| world.component_id::<GlobalTransform>(),
-        },
-        EngineTerm {
-            name: "Parent",
-            writable: false,
-            insertable: false,
-            size: size_of::<Parent>(),
-            register: |world| world.register_component::<Parent>(),
-            lookup: |world| world.component_id::<Parent>(),
-        },
-    ]
+        });
+    }
+    terms.push(EngineTerm {
+        name: "Parent",
+        writable: false,
+        insertable: false,
+        size: size_of::<Parent>(),
+        register: |world| world.register_component::<Parent>(),
+        lookup: |world| world.component_id::<Parent>(),
+    });
+    terms
 }
 
 /// What a data handle names.
@@ -692,6 +698,14 @@ impl ScriptHost {
             for (name, term_access) in terms {
                 let (id, writable) = if let Some((_, term)) = self.engine_term(name) {
                     ((term.register)(world), term.writable)
+                } else if !ackee_scene::TRANSFORM_HAS_C_LAYOUT
+                    && TRANSFORM_TERMS.contains(&name.as_str())
+                {
+                    return Err(fail(format!(
+                        "query {q} names `{name}`, which this build of the engine keeps in \
+                         another layout than the one modules read (a deterministic or wasm32 \
+                         build), so a system cannot be given it"
+                    )));
                 } else {
                     let index = self.resolve_data(name, Some(module_name)).ok_or_else(|| {
                         fail(format!(

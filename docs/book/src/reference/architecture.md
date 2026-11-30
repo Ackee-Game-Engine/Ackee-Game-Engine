@@ -1,9 +1,9 @@
 # Architecture
 
 This chapter summarizes how the engine is put together. The full design notes live in
-[`docs/ARCHITECTURE.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ARCHITECTURE.md),
+[`docs/ARCHITECTURE.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/ARCHITECTURE.md),
 and each major decision has an
-[architecture decision record](https://github.com/OppositeMusical/Ackee-Game-Engine/tree/main/docs/adr).
+[architecture decision record](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/tree/main/docs/adr).
 
 ## Layers
 

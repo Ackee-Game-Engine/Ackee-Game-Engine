@@ -7,7 +7,7 @@ behaves. Those travel in **side-car files** written next to the `.glb` and
 sharing its stem, so `hero.glb` is joined by `hero.shapes.ron`, `hero.lods.ron`,
 `hero.Hair.ackhair` and `hero.cloth.ron`.
 
-[The Blender add-on](https://github.com/OppositeMusical/ackee-game-engine/tree/main/tools/blender)
+[The Blender add-on](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/tree/main/tools/blender)
 (`tools/blender/ackee_character.py`) writes them, but nothing depends on it:
 this page is the specification, and a file that matches it loads whatever wrote
 it. The add-on is GPL-3.0-or-later and lives outside the engine's build; the

@@ -74,7 +74,7 @@ so keep the file in whatever you ship, and add your own game's third-party credi
 is generated from `Cargo.lock` by `scripts/third_party_notices.py`; the engine's own programs have
 theirs in `licenses/engine-notices.txt`, and `THIRD-PARTY-NOTICES.md` at the repository's root
 lists everything else, with what shipping the optional NVIDIA and Microsoft libraries asks of you
-([When a game ships them](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/THIRD-PARTY-NOTICES.md#when-a-game-ships-them)).
+([When a game ships them](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/THIRD-PARTY-NOTICES.md#when-a-game-ships-them)).
 
 Double-click the executable (or run it from a terminal) and the game starts: with no arguments,
 the player reads `game.toml` next to itself. Zip the folder and share it.

@@ -214,7 +214,7 @@ README for installing it.
 
 ## Asset identity and redirects
 
-Every asset has an **id**: 128 bits, written as 32 hex digits ([ADR 0105](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0105-asset-identity-and-the-registry.md)).
+Every asset has an **id**: 128 bits, written as 32 hex digits ([ADR 0105](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0105-asset-identity-and-the-registry.md)).
 Until it is written down an asset's id is derived from its path, so a project that never asked
 for ids has stable ones for as long as its files stay put. An id is written down when it has to
 outlive the path -- before a rename or a move, when an asset is tagged or given a licence, and

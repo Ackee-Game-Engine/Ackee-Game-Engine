@@ -292,6 +292,77 @@ fn the_solver_hashes_the_same_at_any_thread_count() {
     println!("world hash on 1 and on 8 threads: {one}");
 }
 
+/// Worlds stepped at once all finish, and all get the hash a world stepped alone gets.
+///
+/// rapier's step hands a pass to a spare worker and waits for it, so four worlds stepping at
+/// once on two workers used to hold both workers and wait for ever; a test binary whose
+/// tests step physics side by side did exactly that on a machine with four cores. The pool's
+/// size is fixed for the life of the process, so the four steppers run in a child process
+/// given two workers, and the child is given a minute to come back.
+#[test]
+fn worlds_stepped_at_once_all_finish() {
+    const TICKS: u32 = 300;
+    if std::env::var("ACKEE_PHYSICS_AT_ONCE_CHILD").is_ok() {
+        let hashes: Vec<u64> = std::thread::scope(|scope| {
+            let steppers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let (mut world, mut physics) = crowded_scene();
+                        run_plain(&mut world, &mut physics, 0..TICKS);
+                        physics.world_hash()
+                    })
+                })
+                .collect();
+            steppers
+                .into_iter()
+                .map(|stepper| stepper.join().expect("a stepper panicked"))
+                .collect()
+        });
+        let (mut world, mut physics) = crowded_scene();
+        run_plain(&mut world, &mut physics, 0..TICKS);
+        let alone = physics.world_hash();
+        assert!(
+            hashes.iter().all(|hash| *hash == alone),
+            "stepped at once: {hashes:x?}; stepped alone: {alone:x}"
+        );
+        println!("AT ONCE {alone:#018x}");
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("the test binary's path");
+    let mut child = std::process::Command::new(&exe)
+        .args([
+            "worlds_stepped_at_once_all_finish",
+            "--exact",
+            "--nocapture",
+        ])
+        .env("ACKEE_PHYSICS_AT_ONCE_CHILD", "1")
+        .env("ACKEE_THREADS", "2")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("running this test binary again");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().expect("asking after the child").is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("four worlds stepped at once on two workers had not finished in a minute");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("the child's output");
+    assert!(
+        output.status.success(),
+        "the run of four worlds failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("AT ONCE "),
+        "the run of four worlds printed no hash"
+    );
+}
+
 /// A calm world: a floor, a box sliding to rest and a ball rolling across it.
 fn calm() -> (World, Physics) {
     let mut world = World::new();

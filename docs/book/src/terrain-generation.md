@@ -4,7 +4,7 @@ A [terrain](terrain.md) can be made rather than sculpted: from a generator graph
 shapes, erosion and rivers, with roads and rivers laid along splines, ground painted by rule,
 forests scattered by rule, and heightmaps from other tools. All of it is an authoring step. It
 writes the same tiles the runtime streams, so a generated terrain is just a terrain
-([ADR 0088](https://github.com/oppositemusical/ackee-game-engine/blob/main/docs/adr/0088-procedural-terrain.md)).
+([ADR 0088](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0088-procedural-terrain.md)).
 
 ## Generator graphs
 

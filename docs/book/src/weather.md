@@ -698,6 +698,6 @@ can read and set the same things through `scene.weather_get` and `scene.weather_
 
 ## Further reading
 
-- [ADR 0045: Weather simulation and replication](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0045-weather-simulation-and-replication.md)
-- [ADR 0046: Precipitation, surface state and clouds](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0046-precipitation-surface-state-and-clouds.md)
+- [ADR 0045: Weather simulation and replication](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0045-weather-simulation-and-replication.md)
+- [ADR 0046: Precipitation, surface state and clouds](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0046-precipitation-surface-state-and-clouds.md)
 - [The seasons sample](samples.md#seasons), which is this chapter running.

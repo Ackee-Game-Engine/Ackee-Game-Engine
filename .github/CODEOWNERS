@@ -1,0 +1,26 @@
+# Who must approve a change (docs/GOVERNANCE.md). main's ruleset requires an approval from a
+# code owner of every file a pull request touches. The last matching line wins.
+#
+# While the project has one maintainer, everything is the owner's. As maintainers are named
+# for parts of the engine, their lines go between the first one and the ones at the end.
+# A team of the organization can own a path too, as @Ackee-Game-Engine/<team>; the team needs
+# write access to the repository for its approval to count.
+*                           @OppositeMusical
+
+# These stay with the owner whoever else maintains the code around them: the licence and what
+# the engine redistributes, how changes are approved and released, the plan of record, and the
+# scripting ABI that every shipped game was compiled against.
+/LICENSE-MIT                @OppositeMusical
+/LICENSE-APACHE             @OppositeMusical
+/THIRD-PARTY-NOTICES.md     @OppositeMusical
+/licenses/                  @OppositeMusical
+/third_party/               @OppositeMusical
+/.github/                   @OppositeMusical
+/CONTRIBUTING.md            @OppositeMusical
+/docs/GOVERNANCE.md         @OppositeMusical
+/docs/RELEASING.md          @OppositeMusical
+/SECURITY.md                @OppositeMusical
+/scripts/release.py         @OppositeMusical
+/docs/ROADMAP.md            @OppositeMusical
+/crates/ackee_script_api/   @OppositeMusical
+/crates/ackee_abi_core/     @OppositeMusical

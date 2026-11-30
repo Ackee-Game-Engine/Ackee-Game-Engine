@@ -597,8 +597,8 @@ impl MotionDatabase {
                     continue;
                 }
             }
-            for frame in bounds.start..bounds.end {
-                let f = &self.features[frame];
+            for (offset, f) in self.features[bounds.start..bounds.end].iter().enumerate() {
+                let frame = bounds.start + offset;
                 let limit = best.map_or(f32::INFINITY, |(_, b)| b);
                 let mut sum = 0.0f32;
                 let mut beaten = false;

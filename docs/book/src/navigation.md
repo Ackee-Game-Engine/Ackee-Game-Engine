@@ -3,7 +3,7 @@
 A scene can carry navigation meshes: the floor its agents can walk, baked from the scene's
 static colliders for each size of agent, with links for everything that is not walking —
 jumps, drops, ladders, lifts, climbing — and areas that cost more to cross. Gameplay asks for
-paths in either language. The design is [ADR 0055](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0055-navigation-meshes.md).
+paths in either language. The design is [ADR 0055](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0055-navigation-meshes.md).
 
 ## Turning it on
 

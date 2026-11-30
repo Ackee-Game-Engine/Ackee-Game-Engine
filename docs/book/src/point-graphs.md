@@ -4,7 +4,7 @@
 on it, or anywhere else: rocks on a cliff mesh, lamp posts along a road, clutter round a camp, a
 meadow that grows round the player at run time. It makes points with attributes, filters and moves
 them, and spawns prefabs or models at them
-([ADR 0114](https://github.com/oppositemusical/ackee-game-engine/blob/main/docs/adr/0114-point-graphs.md)).
+([ADR 0114](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0114-point-graphs.md)).
 
 ## A graph
 

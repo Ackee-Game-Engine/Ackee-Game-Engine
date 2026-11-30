@@ -68,8 +68,7 @@ impl Fft {
     /// Forward (`inverse` false) or inverse, unscaled.
     fn run(&self, data: &mut [C], inverse: bool) {
         let n = data.len();
-        for i in 0..n {
-            let j = self.reverse[i];
+        for (i, &j) in self.reverse[..n].iter().enumerate() {
             if i < j {
                 data.swap(i, j);
             }

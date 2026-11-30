@@ -7,7 +7,7 @@ the engine is built (`build.rs`, for every feature set the renderer can ask for;
 directory compiles at run time), so nothing after the compiler changes: both tiers, Vulkan, Direct3D 12 with DXC, and GL
 see plain WGSL. This chapter is for people working on the engine's shaders; why the engine
 chose WESL, and how the move kept every frame the same, is
-[ADR 0124](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0124-wesl-shader-modules.md).
+[ADR 0124](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0124-wesl-shader-modules.md).
 
 ## Modules
 

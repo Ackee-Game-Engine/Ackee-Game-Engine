@@ -106,7 +106,7 @@ something else. The far shadow cascade covers the entire warehouse, so nothing i
 nothing is hidden, and there per-meshlet work is pure overhead — that cascade is slower than an
 instanced draw would be.
 
-[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
+[`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md)
 has the measured breakdown on an RTX 4070.
 
 **Video memory.** The meshlet path, the ray scene and the vertex path all read one copy of a
@@ -125,7 +125,7 @@ Before the arena was the only copy, that level allocated 0.83 GiB more.
 
 ## Further reading
 
-- [ADR 0035](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0035-gpu-driven-meshlets.md) — why it is built this way, including the
+- [ADR 0035](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0035-gpu-driven-meshlets.md) — why it is built this way, including the
   things that were tried and measured worse.
 - [The samples](samples.md) — `warehouse_rust` and `warehouse_cpp` are the scene all of the above
   was measured on.

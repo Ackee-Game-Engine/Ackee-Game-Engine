@@ -16,7 +16,7 @@ The `swarm` sample (`samples/swarm_rust`, `samples/swarm_cpp`) is both at once. 
 data moved by systems, spawned and despawned through commands, and its player is a behaviour
 that steers through them and reads the same data. On the reference machine the same flocking
 step over 50,000 agents takes 63 ms (16 fps) as behaviours and 0.66 ms (1,514 fps) as systems.
-Even on one thread, the systems take 2.08 ms (482 fps). [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#data-and-systems-against-behaviours-phase-26)
+Even on one thread, the systems take 2.08 ms (482 fps). [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md#data-and-systems-against-behaviours-phase-26)
 has the full table.
 
 Data and systems need ABI 1.52 (`ACKEE_DATA_SYSTEMS_MINOR`). A module built against an older
@@ -176,6 +176,12 @@ Three engine components can be query terms:
 They share the engine's own layout byte for byte, so a query walks them in place. Parenting
 still goes through the hierarchy calls. State that lives outside the ECS, such as a body's
 velocity inside the physics engine, stays behind its own calls.
+
+An engine built with the `deterministic` feature keeps its transforms in a narrower layout
+(its physics switches the maths library's SIMD off, and the rotation is no longer aligned to
+16 bytes), so that build offers no `Transform` or `GlobalTransform` term: a system that names
+one is refused when its module loads, with a message that says why. Behaviours'
+`transform()` calls work in every build.
 
 ### Stages and ordering
 
@@ -360,5 +366,5 @@ same, and the editor and MCP show them the same way.
   system's commands.
 - Strings or dynamic arrays in data components.
 
-[ADR 0151](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0151-data-and-systems.md)
+[ADR 0151](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0151-data-and-systems.md)
 records the design.

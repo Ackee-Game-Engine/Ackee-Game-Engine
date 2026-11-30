@@ -1343,6 +1343,12 @@ fn decode_changes(
                 values.len() - 1
             }
         };
+        // `field` is the field's number, which the registry is asked by; the values kept from
+        // the last snapshot are indexed by it too.
+        #[allow(
+            clippy::needless_range_loop,
+            reason = "the loop is over field numbers, not over the kept values"
+        )]
         for field in 0..field_count {
             if reader.read_bool()? {
                 // A changed array may come element by element (Phase 88c).

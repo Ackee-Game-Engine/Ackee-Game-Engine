@@ -12,7 +12,7 @@ a scene, and what the engine does with it every fixed tick.
 
 ## Authoring in Blender
 
-The [add-on](https://github.com/OppositeMusical/ackee-game-engine/tree/main/tools/blender)
+The [add-on](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/tree/main/tools/blender)
 (`tools/blender/ackee_character.py`) writes the `.glb` and its side-cars from one export. It is
 GPL-3.0-or-later and lives outside the engine's build; nothing depends on it, and
 [the side-car reference](reference/character-sidecars.md) is the specification a file has to match
@@ -108,7 +108,7 @@ character named its side-cars in and each side-car named its regions in, followe
 mesh no region mentioned, in the model's own primitive order. This is a limit of the renderer's
 component rather than of the engine: `ClothRenderer` carries one `part`, and a child entity cannot
 carry a second garment because `part` indexes the *drawing* entity's model and a child draws
-nothing. [ADR 0043](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0043-skin-eyes-hair-and-cloth.md)
+nothing. [ADR 0043](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0043-skin-eyes-hair-and-cloth.md)
 has what would have to change.
 
 Hair has no such limit: each groom rides a child entity of its own, with no name and no scene
@@ -363,4 +363,4 @@ breakdowns.
   blendshape that moves a chest moves the skin under the garment and not the garment.
 - **Hair does not cast into the shadow cascades**, and cards do not follow the renderer's own
   simulation — they do follow guides the engine hands in. Both are written down in
-  [ADR 0043](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0043-skin-eyes-hair-and-cloth.md).
+  [ADR 0043](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0043-skin-eyes-hair-and-cloth.md).

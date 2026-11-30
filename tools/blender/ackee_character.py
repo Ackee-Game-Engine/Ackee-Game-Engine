@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Ackee Engine
+# Copyright (C) 2026 Ackee Technologies LLC
 #
 # This file is part of the Ackee character add-on for Blender. It is licensed
 # GPL-3.0-or-later; see the LICENSE file beside it. It shares no code with the
@@ -51,7 +51,7 @@ bl_info = {
     "location": "View3D > Sidebar > Ackee",
     "description": "Export a character and its side-cars for the Ackee engine",
     "category": "Import-Export",
-    "doc_url": "https://github.com/OppositeMusical/ackee-game-engine",
+    "doc_url": "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine",
 }
 
 # ---------------------------------------------------------------------------

@@ -82,7 +82,7 @@ pub fn open(target: &str) -> Result<(), String> {
 /// otherwise. `page` is relative to the book's `src`, as `first-game/fps.md`.
 pub fn book_page(engine_root: Option<&Path>, page: &str) -> String {
     const PUBLISHED: &str =
-        "https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/book/src";
+        "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/book/src";
     let built = engine_root.map(|root| {
         root.join("docs/book/book")
             .join(page)
@@ -334,8 +334,14 @@ mod tests {
 
     #[test]
     fn the_commands_that_show_and_open_name_their_target() {
-        let reveal = reveal_command(Path::new("D:/games/my_game"));
+        // A folder that is there: where the file manager cannot select (Linux), a path that
+        // is not a folder is shown by opening the folder it is in.
+        let games = std::env::temp_dir().join(format!("ackee-reveal-{}", std::process::id()));
+        let game = games.join("my_game");
+        std::fs::create_dir_all(&game).unwrap();
+        let reveal = reveal_command(&game);
         let shown = arguments(&reveal).join(" ");
+        let _ = std::fs::remove_dir_all(&games);
         assert!(shown.contains("my_game"), "{shown}");
         let open = open_command("https://example.invalid/page");
         assert!(

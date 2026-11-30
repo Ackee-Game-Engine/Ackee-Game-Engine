@@ -1,0 +1,11 @@
+# The actions the workflows use, checked weekly. Cargo dependencies are not listed: an update
+# there changes Cargo.lock, the third-party notices and sometimes the patched crates in
+# third_party/, so a maintainer makes it by hand (CONTRIBUTING.md, "Dependencies").
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "CI"

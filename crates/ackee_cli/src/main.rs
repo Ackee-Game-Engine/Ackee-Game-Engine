@@ -320,6 +320,30 @@ USAGE:
         built with, and where its programs are; `ackee new --templates --json` and `ackee
         samples --json` answer the same way. The Ackee Launcher reads these.";
 
+/// What `ackee --version` prints: `ackee 0.1.0` for a build from a checkout, and for a build
+/// from a release channel (scripts/release.py sets these when it compiles one) the channel's
+/// version, the channel, the commit and the day, as `ackee 0.1.0-nightly.20261127 (nightly
+/// 1a2b3c4d5e6f 2026-11-27)`.
+///
+/// The channel is what makes a build a release: `build.rs` records the commit of every build,
+/// a checkout's too (for `--version --json`), so a commit alone adds nothing to the plain line
+/// that an older launcher and scripts read.
+fn version_line() -> String {
+    let version = option_env!("ACKEE_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let Some(channel) = option_env!("ACKEE_BUILD_CHANNEL") else {
+        return format!("ackee {version}");
+    };
+    let build: Vec<&str> = [
+        Some(channel),
+        option_env!("ACKEE_BUILD_COMMIT"),
+        option_env!("ACKEE_BUILD_DATE"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!("ackee {version} ({})", build.join(" "))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -373,7 +397,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "--version" | "-V" => {
-            println!("ackee {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", version_line());
             Ok(())
         }
         "--help" | "-h" | "help" => {

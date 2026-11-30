@@ -8,7 +8,7 @@ as the GPU finishes the last one and nothing queues with old input in it.
 Ackee has one where the driver has one: **NVIDIA Reflex**, on an NVIDIA GPU, with Vulkan or
 Direct3D 12, in the windowed player. On any other GPU or backend the setting is kept and does
 nothing, and nothing is an error: the game can ask why it is not there. The design is
-[ADR 0126](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md).
+[ADR 0126](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md).
 
 Nothing has to be installed, downloaded or shipped for it. The engine calls the two interfaces
 the display driver itself provides (a Vulkan extension, and `nvapi64.dll` on Direct3D 12), not
@@ -111,7 +111,7 @@ the driver does not take it for a frame of the game's. The spacing of generated 
 is untouched.
 
 **It does not lower latency there yet.** On the villa the figures with frame generation on are
-the same with the mode off, on and on with boost ([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md), *NVIDIA
+the same with the mode off, on and on with boost ([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md), *NVIDIA
 Reflex*). What Reflex removes is a queue in front of the GPU, and with frames generated the
 engine's own pacing of the two presents sets the frame rate, so there is no such queue for the
 driver to remove; the wait that is there is between the engine's own threads, which is the
@@ -121,7 +121,7 @@ generated frame can be shown first is how every interpolating generator works
 
 The engine's generators write a texture and the engine presents it; NVIDIA's own integration
 (Streamline) presents the generated frames itself, on a queue of its own, with a pacer that
-knows about Reflex. The differences are listed in [ADR 0126](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md).
+knows about Reflex. The differences are listed in [ADR 0126](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md).
 
 ## Reading latency
 

@@ -2,21 +2,54 @@
 
 use std::path::{Path, PathBuf};
 
-/// The engine checkout: `ACKEE_ENGINE_ROOT`, or the tree this CLI was built from.
+/// The engine: `ACKEE_ENGINE_ROOT`; or, for a downloaded build, whose tree is wherever it was
+/// unpacked (docs/RELEASING.md), the directory above the `bin/` this executable is in; or the
+/// tree this CLI was built from.
 pub fn engine_root() -> Result<PathBuf, String> {
-    let root = std::env::var_os("ACKEE_ENGINE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    let root = normalize(&root).map_err(|e| format!("engine root `{}`: {e}", root.display()))?;
-    if !root.join("sdk/rust/ackee/Cargo.toml").is_file()
-        || !root.join("sdk/cpp/ackeeConfig.cmake").is_file()
-    {
-        return Err(format!(
-            "`{}` does not look like an Ackee engine checkout; set ACKEE_ENGINE_ROOT",
-            root.display()
-        ));
+    if let Some(root) = std::env::var_os("ACKEE_ENGINE_ROOT").map(PathBuf::from) {
+        let root =
+            normalize(&root).map_err(|e| format!("engine root `{}`: {e}", root.display()))?;
+        return if is_engine(&root) {
+            Ok(root)
+        } else {
+            Err(format!(
+                "`{}` does not look like an Ackee engine checkout; set ACKEE_ENGINE_ROOT",
+                root.display()
+            ))
+        };
     }
-    Ok(root)
+    // A downloaded build first: the machine that built it may well still have its checkout.
+    if let Some(root) = installed_root() {
+        return Ok(root);
+    }
+    let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if let Ok(root) = normalize(&built_from)
+        && is_engine(&root)
+    {
+        return Ok(root);
+    }
+    Err(format!(
+        "no Ackee engine at `{}`, where this program was built, or around this executable; \
+         set ACKEE_ENGINE_ROOT",
+        built_from.display()
+    ))
+}
+
+/// Whether `root` holds both SDKs, which is what everything that asks for the engine needs.
+fn is_engine(root: &Path) -> bool {
+    root.join("sdk/rust/ackee/Cargo.toml").is_file()
+        && root.join("sdk/cpp/ackeeConfig.cmake").is_file()
+}
+
+/// The engine a downloaded build was unpacked as: this executable is `<engine>/bin/ackee`.
+fn installed_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    let root = normalize(bin.parent()?).ok()?;
+    is_engine(&root).then_some(root)
 }
 
 /// The player to run and package: `ACKEE_PLAYER`, or `ackee_player` next to this executable.

@@ -30,7 +30,8 @@
 
 import package::common::meshlet::{
     MESHLET_NO_CONE_CULL, MESHLET_SUN_ONLY, Meshlet, MeshletInstance, VisibleMeshlet,
-    meshlet_cone_culled, meshlet_in_frustum, meshlet_model_scale, meshlet_world_sphere
+    meshlet_cone_culled, meshlet_in_frustum, meshlet_local_camera, meshlet_mirrored,
+    meshlet_model_scale, meshlet_world_sphere
 };
 
 struct MeshletObject {
@@ -39,7 +40,8 @@ struct MeshletObject {
 };
 
 struct MeshletCull {
-    // Inward-facing frustum planes: dot(xyz, point) + w >= 0 inside.
+    // Inward-facing frustum planes with unit normals: dot(xyz, point) + w is a distance, and
+    // >= 0 inside.
     planes: array<vec4<f32>, 6>,
     // xyz: the camera position the normal cones are tested against, w: unused
     camera: vec4<f32>,
@@ -185,7 +187,12 @@ fn cs_meshlet_cull(
     let instance = instances[index];
     let model = objects[instance.data.x].model;
     let scale = meshlet_model_scale(model);
-    let cone_test = cull.counts.y == 1u && (instance.extra.y & MESHLET_NO_CONE_CULL) == 0u;
+    let cone_test = cull.counts.y == 1u
+        && (instance.extra.y & MESHLET_NO_CONE_CULL) == 0u
+        && !meshlet_mirrored(model);
+    // The cones are tested where they were cooked, in the mesh's own space.
+    let local_camera =
+        meshlet_local_camera(model, objects[instance.data.x].normal_matrix, cull.camera.xyz);
 
     for (var m = lane; m < instance.data.w; m += 64u) {
         let meshlet = meshlets[instance.data.z + m];
@@ -196,11 +203,11 @@ fn cs_meshlet_cull(
         }
         if cone_test
             && meshlet_cone_culled(
-                normalize((model * vec4<f32>(meshlet.cone_axis, 0.0)).xyz),
+                meshlet.cone_axis,
                 meshlet.cone_cutoff,
-                center,
-                radius,
-                cull.camera.xyz,
+                meshlet.center,
+                meshlet.radius,
+                local_camera,
             ) {
             continue;
         }

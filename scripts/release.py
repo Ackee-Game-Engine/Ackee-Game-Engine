@@ -12,8 +12,11 @@ machine. docs/RELEASING.md describes the channels and the release process.
       Fails unless <tag> is `v` followed by the workspace version, and CHANGELOG.md has a
       section for that version.
 
-  scripts/release.py notes <version>
-      Prints CHANGELOG.md's section for <version> (`Unreleased` for a nightly).
+  scripts/release.py notes <version> [--links <address>]
+      Prints CHANGELOG.md's section for <version> (`Unreleased` for a nightly). The changelog
+      links to files beside it, which lead nowhere from a release's page; --links gives the
+      address those files are under (https://github.com/<owner>/<name>/blob/<tag or commit>)
+      and the links are written out in full.
 
   scripts/release.py package --channel stable|nightly [--out dist] [--label windows-x86_64]
                              [--date YYYYMMDD] [--skip-build]
@@ -111,10 +114,29 @@ def cmd_check_tag(args):
     print(f"{args.tag} matches Cargo.toml and CHANGELOG.md")
 
 
+def absolute_links(text, base):
+    """`text` with each Markdown link to a file in the repository pointed at `base`.
+
+    A link is left as it is when it has a scheme (https:, mailto:), is an anchor in the page,
+    or starts at a site's root.
+    """
+    base = base.rstrip("/")
+
+    def full(match):
+        target = match.group(2)
+        if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:|#|/", target):
+            return match.group(0)
+        return f"{match.group(1)}{base}/{target.removeprefix('./')}{match.group(3)}"
+
+    return re.sub(r"(\]\()([^)\s]+)(\))", full, text)
+
+
 def cmd_notes(args):
     section = changelog_section(args.version)
     if section is None:
         fail(f"CHANGELOG.md has no section `## [{args.version}]`")
+    if args.links:
+        section = absolute_links(section, args.links)
     print(section)
 
 
@@ -223,6 +245,7 @@ def main():
 
     notes = commands.add_parser("notes")
     notes.add_argument("version")
+    notes.add_argument("--links")
     notes.set_defaults(run=cmd_notes)
 
     package = commands.add_parser("package")

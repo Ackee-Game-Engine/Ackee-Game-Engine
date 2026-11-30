@@ -139,7 +139,7 @@ jobs:
         with:
           tool: mdbook@0.4.52
       - run: mdbook build docs/book
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: book
           path: target/book

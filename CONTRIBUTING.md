@@ -93,7 +93,8 @@ Wind volume: a world where nothing set a wind is given none
 
 ## Checking it
 
-`scripts/ci-local.sh` runs what CI runs. Before opening a pull request, at least:
+`scripts/ci-local.sh` runs what CI runs, and what CI on GitHub cannot: the tests that render
+and the parity runs, which need a graphics card. Before opening a pull request, at least:
 
 ```bash
 scripts/ci-local.sh fmt clippy test
@@ -110,7 +111,9 @@ the pull request what you could not run, and a maintainer will run it.
    template. Open it as a draft if it is not ready for review.
 2. **CI runs.** For a first-time contributor a maintainer starts it by hand, after looking at
    what the pull request does. Every job must pass; the `CI passed` check is the one `main`
-   requires.
+   requires. It covers formatting, clippy, the tests that need no GPU and the guards. For a
+   change that touches rendering or gameplay a maintainer also runs the rendering tests and
+   the parity runs (`scripts/ci-local.sh test parity`) before merging.
 3. **Review.** A code owner of every file you touched ([CODEOWNERS](.github/CODEOWNERS))
    reviews it. Expect questions and requests for changes; answer them with new commits rather
    than force-pushes, so the reviewer can see what changed. Pushing new commits withdraws an

@@ -33,7 +33,7 @@ A maintainer who has been away for six months is moved to emeritus and may ask t
 `main`, and every `release/*` branch, is protected by two rulesets:
 [`.github/rulesets/main.json`](../.github/rulesets/main.json) (rules 1–3 and 5) and
 [`.github/rulesets/main-ci.json`](../.github/rulesets/main-ci.json) (rule 4), kept apart so
-the first can be in force while CI is switched off.
+the first can be in force before CI has passed for the first time.
 
 1. **Only through a pull request.** Nobody but an admin can push to `main`.
 2. **No force-pushes, and the branch cannot be deleted.** History on `main` is never rewritten.
@@ -42,10 +42,14 @@ the first can be in force while CI is switched off.
    - The approval must come from someone other than whoever pushed the last commit.
    - Every review thread must be resolved.
 4. **CI must pass.** The required check is `CI passed`, which succeeds only when every job in
-   [`ci.yml`](../.github/workflows/ci.yml) has: formatting, clippy and the tests on the
-   minimum and the stable Rust on Windows and Linux, the C++ and Rust parity samples, Miri,
-   the unsafe count, the edition guard, the third-party notices, the book and the C++ SDK on
-   every supported compiler.
+   [`ci.yml`](../.github/workflows/ci.yml) has: formatting, clippy over every crate on the
+   minimum and the stable Rust, the tests of the crates that need no graphics adapter on
+   Windows and Linux, the physics hash, Miri, the unsafe count, the edition guard, the
+   third-party notices, the book and the C++ SDK on every supported compiler.
+   - The tests that render and the C++ and Rust parity runs are not in it: they need a GPU
+     and a build directory of about 90 GB, which a hosted runner does not have. A maintainer
+     runs them with `scripts/ci-local.sh` on a machine with a graphics card before merging a
+     change that touches rendering or gameplay, and the pull request says which steps ran.
 5. **Merged by a maintainer,** as a squash or a merge commit.
 
 **The admin's exception.** Both rulesets list the organization's owners and the repository's
@@ -101,8 +105,9 @@ in the tree; this list is the record of what they should be.
 - **Rulesets** (Settings › Rules › Rulesets › New ruleset › Import a ruleset): import
   `.github/rulesets/main.json` and `.github/rulesets/release-tags.json`, and delete the older
   "Main Ruleset", which targets no branch. Import `.github/rulesets/main-ci.json` once the CI
-  workflow is enabled; before then nothing can report the `CI passed` check, and no pull
-  request but an admin's could merge.
+  workflow has passed on `main`; before then nothing reports a green `CI passed` check, and
+  no pull request but an admin's could merge. (The CI workflow was switched back on on
+  2026-11-29.)
 - **Actions** (Settings › Actions › General): enable the workflows; under *Fork pull request
   workflows from outside collaborators*, choose *Require approval for first-time
   contributors*; set *Workflow permissions* to read-only.

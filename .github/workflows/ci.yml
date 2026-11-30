@@ -21,26 +21,74 @@ env:
   # Full debug info for the whole workspace (renderer, physics, editor UI, test modules)
   # doesn't fit on the Linux runners' disks; line tables keep backtraces useful.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The engine crates whose tests need no graphics adapter, sound device or window: the ones the
+  # `test` job runs. A crate that renders is tested by `scripts/ci-local.sh` (see `test` below).
+  LIGHT_PACKAGES: "-p ackee -p ackee_macros -p ackee_2d -p ackee_abi_core -p ackee_assetdb -p ackee_audio_middleware -p ackee_audio_shim -p ackee_core -p ackee_crowd -p ackee_curve -p ackee_destruction -p ackee_ecs -p ackee_editor_api -p ackee_gameplay -p ackee_geometry -p ackee_graph -p ackee_launcher_core -p ackee_net -p ackee_ngx -p ackee_platform_services -p ackee_project -p ackee_reflect -p ackee_reflect_derive -p ackee_report -p ackee_scene -p ackee_script_api -p ackee_steam -p ackee_terrain -p ackee_vfs -p ackee_voice -p ackee_water"
 
 jobs:
-  rust:
-    name: Rust ${{ matrix.toolchain }} / ${{ matrix.os }}
+  # What a hosted runner can do, and what it cannot. The whole suite is 4,786 tests, most of
+  # them rendering, with a build directory of about 90 GB: on a desktop with a graphics card it
+  # takes two and a half hours, and the parity runs another two. A hosted runner has neither
+  # the disk nor a graphics adapter fast enough. So this workflow checks everything it can
+  # (formatting, clippy over every crate and target on the minimum and the stable Rust, the
+  # tests of the crates that do not render, the physics hash, Miri, the C++ SDK on every
+  # compiler, and the guards), and the rest is `scripts/ci-local.sh`, which a maintainer runs
+  # on a machine with a GPU before a change that touches rendering or gameplay is merged
+  # (CONTRIBUTING.md, "Checking it").
+  lint:
+    name: Clippy ${{ matrix.toolchain }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, toolchain: stable }
+          # 1.97.1 is the minimum supported Rust (edition 2024) for the whole engine.
+          - { os: ubuntu-24.04, toolchain: "1.97.1" }
+          - { os: windows-latest, toolchain: stable }
+    env:
+      # Overrides rust-toolchain.toml so the MSRV row really uses 1.97.1.
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space (preinstalled SDKs we don't use)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      - name: Install Rust ${{ matrix.toolchain }}
+        run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
+      - name: Install ALSA headers (audio) and libudev (gamepads)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint-${{ matrix.toolchain }}
+      - name: rustfmt
+        if: matrix.toolchain == 'stable' && runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+        shell: bash
+      - name: The runtime crates check for wasm32
+        if: matrix.toolchain == 'stable' && runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --target wasm32-unknown-unknown \
+            -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_scene -p ackee_physics \
+            -p ackee_render -p ackee_asset -p ackee_ragdoll -p ackee_terrain
+          cargo check --target wasm32-unknown-unknown -p ackee_physics --features deterministic
+          cargo check --target wasm32-unknown-unknown -p ackee_vfs --no-default-features
+          cargo check --target wasm32-unknown-unknown -p ackee_net --no-default-features
+          cargo check --target wasm32-unknown-unknown -p ackee_graph
+
+  test:
+    name: Tests that need no GPU / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04]
-        # 1.97.1 is the minimum supported Rust (edition 2024) for the whole engine.
-        toolchain: ["1.97.1", stable]
-    env:
-      # Overrides rust-toolchain.toml so the MSRV job really uses 1.97.1.
-      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
-      WORKSPACE: --workspace
-      # GPU tests must run, not skip: software adapters are provided below
-      # (lavapipe on Linux, WARP via DX12 on Windows).
-      ACKEE_REQUIRE_GPU: "1"
-      # C++ module tests must run too (CMake and a C++20 compiler are preinstalled on runners).
-      ACKEE_REQUIRE_CPP: "1"
     steps:
       - uses: actions/checkout@v4
       # The samples' large assets are in Git LFS (.gitattributes). They are cached by their
@@ -55,139 +103,28 @@ jobs:
           key: lfs-${{ steps.lfs.outputs.id }}
           restore-keys: lfs-
       - run: git lfs pull
-      - name: Free disk space (preinstalled SDKs we don't use)
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal
+      - name: Install ALSA headers (audio) and libudev (gamepads)
         if: runner.os == 'Linux'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          df -h /
-      - name: Install Rust ${{ matrix.toolchain }}
-        run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
-      - name: Install software Vulkan (lavapipe), EGL with llvmpipe (GL), ALSA headers (audio) and libudev (gamepads)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri libasound2-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.toolchain }}
-      - name: rustfmt
-        if: matrix.toolchain == 'stable'
-        run: cargo fmt --all --check
-      - name: clippy
-        run: cargo clippy $WORKSPACE --all-targets -- -D warnings
-        shell: bash
-      - name: test
-        run: cargo test $WORKSPACE --no-fail-fast
-        shell: bash
-        env:
-          ACKEE_TEST_OUTPUT: ${{ github.workspace }}
-      - name: Spinning cube smoke test (headless)
-        run: cargo run -p ackee_player --example spinning_cube -- --frames 30 --screenshot spinning_cube.png
-      - name: Spinner in C++ and Rust render identically (headless, via the ackee CLI)
-        shell: bash
-        run: |
-          cargo build -p ackee_cli -p ackee_player
-          target/debug/ackee run samples/spinner_cpp --frames 45 --screenshot spinner_cpp.png
-          target/debug/ackee run samples/spinner_rust --frames 45 --screenshot spinner_rust.png
-          cmp spinner_cpp.png spinner_rust.png
-      - name: Demo in C++, Rust and graphs plays and renders identically (replayed input)
-        shell: bash
-        run: |
-          replay=samples/demo_assets/replays/collect.ron
-          for lang in cpp rust graph; do
-            target/debug/ackee run samples/demo_$lang --mute --frames 240 --replay $replay --screenshot demo_$lang.png --report demo_$lang.json
-          done
-          cmp demo_cpp.json demo_rust.json
-          cmp demo_cpp.png demo_rust.png
-          cmp demo_cpp.json demo_graph.json
-          cmp demo_cpp.png demo_graph.png
-      - name: Blaster (2D) in C++ and Rust plays and renders identically (replayed input)
-        shell: bash
-        run: |
-          replay=samples/blaster_assets/replays/play.ron
-          for lang in cpp rust; do
-            target/debug/ackee run samples/blaster_$lang --mute --frames 600 --replay $replay --screenshot blaster_$lang.png --report blaster_$lang.json
-          done
-          cmp blaster_cpp.json blaster_rust.json
-          cmp blaster_cpp.png blaster_rust.png
-      - name: Night market (lights) in C++ and Rust renders identically
-        shell: bash
-        run: |
-          for lang in cpp rust; do
-            target/debug/ackee run samples/lights_$lang --mute --frames 180 --screenshot lights_$lang.png --report lights_$lang.json
-          done
-          cmp lights_cpp.json lights_rust.json
-          cmp lights_cpp.png lights_rust.png
-      - name: Graph interop (C++ and Rust Keypads under the same door graphs) plays identically
-        shell: bash
-        run: |
-          replay=samples/graph_interop_assets/replays/play.ron
-          for lang in cpp rust; do
-            target/debug/ackee run samples/graph_interop_$lang --mute --frames 150 --replay $replay --screenshot graph_interop_$lang.png --report graph_interop_$lang.json
-          done
-          cmp graph_interop_cpp.json graph_interop_rust.json
-          cmp graph_interop_cpp.png graph_interop_rust.png
-      - name: The island (terrain) in C++ and Rust plays and renders identically (replayed input)
-        shell: bash
-        run: |
-          replay=samples/terrain_assets/replays/walk.ron
-          for lang in cpp rust; do
-            target/debug/ackee run samples/terrain_$lang --mute --frames 300 --replay $replay --screenshot terrain_$lang.png --report terrain_$lang.json
-          done
-          cmp terrain_cpp.json terrain_rust.json
-          cmp terrain_cpp.png terrain_rust.png
-      - name: Night market and the island on the Downlevel tier through GL (Mesa llvmpipe)
-        if: runner.os == 'Linux' && matrix.toolchain == 'stable'
-        run: bash scripts/downlevel-gl.sh downlevel-gl
-      - name: Packaged Blaster (release build, cooked pack) matches the loose files
-        if: matrix.toolchain == 'stable'
-        shell: bash
-        run: |
-          target/debug/ackee package samples/blaster_cpp --out dist/blaster_cpp
-          replay=$PWD/samples/blaster_assets/replays/play.ron
-          cd dist/blaster_cpp
-          ./blaster_cpp --mute --frames 600 --replay "$replay" --save-dir saves             --screenshot ../../blaster_packaged.png --report ../../blaster_packaged.json
-          cd ../..
-          cmp blaster_packaged.json blaster_cpp.json
-          cmp blaster_packaged.png blaster_cpp.png
-      - name: Editor opens the C++ and Rust demos (headless screenshots)
-        if: matrix.toolchain == 'stable'
-        shell: bash
-        run: |
-          cargo build -p ackee_editor
-          target/debug/ackee edit samples/demo_rust --screenshot editor_rust.png --select Player
-          target/debug/ackee edit samples/demo_cpp --screenshot editor_cpp.png --select GameManager
-      - uses: actions/upload-artifact@v4
-        if: matrix.toolchain == 'stable'
+          key: test
+      - uses: taiki-e/install-action@v2
         with:
-          name: screenshots-${{ matrix.os }}
-          path: |
-            spinning_cube.png
-            spinner_cpp.png
-            spinner_rust.png
-            demo_cpp.png
-            demo_rust.png
-            demo_graph.png
-            demo_cpp.json
-            demo_rust.json
-            blaster_cpp.png
-            blaster_rust.png
-            blaster_packaged.png
-            blaster_cpp.json
-            blaster_packaged.json
-            lights_cpp.png
-            lights_rust.png
-            graph_interop_cpp.png
-            graph_interop_rust.png
-            terrain_cpp.png
-            terrain_rust.png
-            terrain_cpp.json
-            terrain_rust.json
-            downlevel-gl/lights_*.png
-            downlevel-gl/terrain_*.png
-            downlevel-gl/terrain_*.json
-            editor.png
-            editor_playing.png
-            editor_rust.png
-            editor_cpp.png
+          tool: nextest
+      # Every test in its own process (.config/nextest.toml). The `flaky` profile gives a test
+      # that holds a real clock to a budget two more tries on a shared machine, and reports a
+      # pass after a retry as flaky rather than hiding it.
+      - name: test
+        shell: bash
+        run: cargo nextest run --profile flaky $LIGHT_PACKAGES
+      - name: doc tests
+        shell: bash
+        run: cargo test --doc $LIGHT_PACKAGES
+      - name: The physics hash is the one recorded (deterministic build)
+        run: cargo test --release -p ackee_physics --features deterministic --test determinism
 
   docs:
     name: Documentation book (mdBook)
@@ -303,7 +240,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [rust, docs, miri, unsafe-count, rust-editions, notices, cpp-sdk]
+    needs: [lint, test, docs, miri, unsafe-count, rust-editions, notices, cpp-sdk]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job succeeded

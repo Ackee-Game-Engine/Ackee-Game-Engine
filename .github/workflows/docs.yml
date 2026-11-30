@@ -23,7 +23,7 @@ jobs:
         with:
           tool: mdbook@0.4.52
       - run: mdbook build docs/book
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: target/book
 

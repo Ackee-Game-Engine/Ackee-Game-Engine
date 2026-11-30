@@ -126,7 +126,7 @@ jobs:
               echo
             fi
             echo "## Unreleased, from the changelog"
-            python3 scripts/release.py notes Unreleased
+            python3 scripts/release.py notes Unreleased --links "https://github.com/$GITHUB_REPOSITORY/blob/$SHA"
             echo
             echo "## Checksums (SHA-256)"
             echo '```'

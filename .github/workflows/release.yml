@@ -67,7 +67,7 @@ jobs:
       - name: Notes
         run: |
           {
-            python3 scripts/release.py notes "${GITHUB_REF_NAME#v}"
+            python3 scripts/release.py notes "${GITHUB_REF_NAME#v}" --links "https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
             echo
             echo "## Checksums (SHA-256)"
             echo '```'

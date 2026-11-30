@@ -11,7 +11,7 @@ version).
 
 ## [Unreleased]
 
-Everything up to the first release: the engine as the roadmap's Phases 0–92 record it.
+Everything up to the first release: the engine as the roadmap's Phases 0–93 record it.
 
 ### Added
 
@@ -20,3 +20,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–92 re
 - `ackee --version` names the channel, commit and day of a released build.
 - `ackee` from a downloaded build finds the engine in the directory above its `bin/`, without
   `ACKEE_ENGINE_ROOT`.
+
+### Changed
+
+- The engine is open source under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`),
+  replacing the Ackee Engine License 1.0 and its royalty. The copyright holder is Ackee
+  Technologies LLC.
+- The repository is `Ackee-Game-Engine/Ackee-Game-Engine` on GitHub. Links to the old
+  address redirect.

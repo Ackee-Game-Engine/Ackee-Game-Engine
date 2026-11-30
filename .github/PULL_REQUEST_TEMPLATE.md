@@ -16,4 +16,4 @@
 - [ ] Docs are updated where this changes them: the book, `CHANGELOG.md` under *Unreleased*, and an ADR for a design decision
 - [ ] No new dependency, or it is named above with its licence and `scripts/third_party_notices.py` was run
 - [ ] The scripting ABI is unchanged, or the change is additive in a new minor and was agreed in an issue first
-- [ ] This is my own work, or I have the right to submit it, and I submit it under section 9 of the [Ackee Engine License](../blob/main/LICENSE) as [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md#the-terms-your-contribution-comes-under) sets out
+- [ ] This is my own work, or I have the right to submit it, and I license it under MIT OR Apache-2.0 as [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md#the-terms-your-contribution-comes-under) sets out

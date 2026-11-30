@@ -857,7 +857,7 @@ the Systems panel edits. The player's `Pilot` is a behaviour on an entity that a
 reports byte for byte. The report's globals are the swarm's counts: 3,600 hatched, 38 caught
 and 3,562 alive after 600 frames. The Rust module also has the same flocking written as
 behaviours (`BoidBehaviour` and `Flockmaster`) for `swarm_bench`, which times both
-([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#data-and-systems-against-behaviours-phase-26)).
+([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md#data-and-systems-against-behaviours-phase-26)).
 
 ## Breachline
 

@@ -10,7 +10,8 @@
 # These stay with the owner whoever else maintains the code around them: the licence and what
 # the engine redistributes, how changes are approved and released, the plan of record, and the
 # scripting ABI that every shipped game was compiled against.
-/LICENSE                    @OppositeMusical
+/LICENSE-MIT                @OppositeMusical
+/LICENSE-APACHE             @OppositeMusical
 /THIRD-PARTY-NOTICES.md     @OppositeMusical
 /licenses/                  @OppositeMusical
 /third_party/               @OppositeMusical

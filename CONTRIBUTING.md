@@ -18,26 +18,26 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## The terms your contribution comes under
 
-Ackee is source-available under the [Ackee Engine License](LICENSE), and it is not an
-open-source licence: read it before contributing. Its section 9 covers contributions:
+Ackee is open source under either the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. A contribution comes in under
+the same two licences, with nothing added, as the README's licence section says:
 
-> If You send the Licensor suggestions, bug fixes or modifications to the Engine, You grant the
-> Licensor a perpetual, irrevocable, worldwide, royalty-free licence to use, modify and
-> distribute them as part of the Engine or otherwise, under any terms.
+> Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
+> in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+> without any additional terms or conditions.
 
 By opening a pull request you confirm that:
 
 1. the contribution is your own work, or you have the right to submit it (if your employer
    owns what you write, you have its permission);
-2. you submit it under section 9, so it becomes part of the Engine and is licensed to
-   everyone else under the Ackee Engine License, or under whatever terms the Engine is
-   licensed in future;
-3. it contains no code copied from somewhere whose licence does not allow that — in
-   particular nothing under the GPL or LGPL (the Blender add-on in `tools/blender/` is the one
-   GPL part of the repository and is kept apart), and nothing from another engine's source.
+2. you license it under MIT OR Apache-2.0, as the rest of the engine is;
+3. it contains no code copied from somewhere whose licence does not allow that: in particular
+   nothing under the GPL or LGPL (the Blender add-on in `tools/blender/` is the one GPL part
+   of the repository and is kept apart), and nothing from another engine's source unless its
+   licence is one the engine can ship under and its notice comes with it.
 
-You keep the copyright in what you wrote. The pull request template has a box for this; a pull
-request without it ticked is not merged.
+You keep the copyright in what you wrote, and no contributor licence agreement is asked for.
+The pull request template has a box for this; a pull request without it ticked is not merged.
 
 ## Setting up
 

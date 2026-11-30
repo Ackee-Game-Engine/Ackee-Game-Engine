@@ -82,7 +82,7 @@ pub fn open(target: &str) -> Result<(), String> {
 /// otherwise. `page` is relative to the book's `src`, as `first-game/fps.md`.
 pub fn book_page(engine_root: Option<&Path>, page: &str) -> String {
     const PUBLISHED: &str =
-        "https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/book/src";
+        "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/book/src";
     let built = engine_root.map(|root| {
         root.join("docs/book/book")
             .join(page)

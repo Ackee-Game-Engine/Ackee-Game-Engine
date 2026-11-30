@@ -11,7 +11,7 @@ Three tiers, by what GitHub lets each do to `main`:
 
 | Tier | Who | What they can do |
 |---|---|---|
-| **Admin** | The organization's owners and anyone given the *Admin* role on the repository; today the founder, [@OppositeMusical](https://github.com/OppositeMusical) | Holds the licence on the Licensor's behalf. Decides the roadmap, names maintainers, cuts releases, and has the last word where maintainers disagree. The only tier that can push to `main`, and that can merge without the approval and the checks. |
+| **Admin** | The organization's owners and anyone given the *Admin* role on the repository; today the founder, [@OppositeMusical](https://github.com/OppositeMusical) | Decides the roadmap, names maintainers, cuts releases, and has the last word where maintainers disagree. The only tier that can push to `main`, and that can merge without the approval and the checks. |
 | **Maintainer** | A member given the *Write* or *Maintain* role, named by an admin for a part of the engine and listed in `CODEOWNERS` | Reviews, approves and merges pull requests in their part. Triages issues. Runs CI for first-time contributors. Can push branches to the repository, but **not to `main`**: their own changes go through a pull request that another code owner approves. |
 | **Contributor** | Anyone | Opens issues and pull requests from a fork, and has no write access to the repository at all. Reviews are welcome from anyone; only a code owner's approval counts toward merging. |
 
@@ -58,8 +58,8 @@ still normally go through a pull request and its CI run, where everyone can read
 
 Whoever maintains the code around them, these need the owner's approval (`CODEOWNERS`):
 
-- `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses/` and `third_party/`: the licence and what
-  the engine redistributes;
+- `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.md`, `licenses/` and `third_party/`:
+  the licence and what the engine redistributes;
 - `.github/`, `CONTRIBUTING.md`, `SECURITY.md`, this page, `docs/RELEASING.md` and
   `scripts/release.py`: how changes are approved and released;
 - `docs/ROADMAP.md`: the plan of record;

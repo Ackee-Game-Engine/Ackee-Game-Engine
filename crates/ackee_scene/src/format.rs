@@ -1952,6 +1952,19 @@ impl ModelSettings {
         }
     }
 
+    /// [`Self::load_for`], kept in `cache` while the settings file stays the same: a model's
+    /// settings are asked for every time an entity with the model spawns.
+    pub fn load_for_cached(
+        model: &Path,
+        cache: &mut ParsedFiles<Self>,
+    ) -> Result<Self, SceneError> {
+        let path = Self::path_for(model);
+        cache.get_or_parse(&path, |path| match ackee_vfs::read_to_string(path) {
+            Ok(text) => Self::parse(&text, path),
+            Err(_) => Ok(Self::default()),
+        })
+    }
+
     pub fn parse(text: &str, path: &Path) -> Result<Self, SceneError> {
         let settings: Self = ron::from_str(text).map_err(|e| SceneError::Parse {
             path: path.into(),
@@ -6319,10 +6332,29 @@ impl SceneFile {
     /// Replaces every `prefab` reference with the merged prefab contents, so the result
     /// needs no further file access.
     pub fn resolve_prefabs(&self, base_dir: &Path) -> Result<Self, SceneError> {
+        self.resolve(base_dir, None)
+    }
+
+    /// [`Self::resolve_prefabs`], keeping each prefab file it parses in `cache` and parsing it
+    /// again only once the file changes: what a game spawning the same prefab hundreds of times
+    /// wants, rather than a read and a parse of the file for every one.
+    pub fn resolve_prefabs_cached(
+        &self,
+        base_dir: &Path,
+        cache: &mut PrefabCache,
+    ) -> Result<Self, SceneError> {
+        self.resolve(base_dir, Some(cache))
+    }
+
+    fn resolve(
+        &self,
+        base_dir: &Path,
+        mut cache: Option<&mut PrefabCache>,
+    ) -> Result<Self, SceneError> {
         let entities = self
             .entities
             .iter()
-            .map(|entity| resolve_entity(entity, base_dir, &mut Vec::new()))
+            .map(|entity| resolve_entity(entity, base_dir, &mut Vec::new(), cache.as_deref_mut()))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             entities,
@@ -6377,10 +6409,83 @@ impl SceneFile {
     }
 }
 
+/// Files parsed once and kept, each with the [`ackee_vfs::Stamp`] of the file it was parsed
+/// from: a file asked for again is parsed again only once its stamp has changed (edited on the
+/// disk, or a mount added or taken away), so hot reload still sees every edit. A file with no
+/// stamp is parsed every time and not kept.
+#[derive(Debug, Clone)]
+pub struct ParsedFiles<T> {
+    files: std::collections::HashMap<PathBuf, (ackee_vfs::Stamp, T)>,
+}
+
+impl<T> Default for ParsedFiles<T> {
+    fn default() -> Self {
+        Self {
+            files: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl<T: Clone> ParsedFiles<T> {
+    /// What `parse` makes of `path`: the kept copy while the file is unchanged, else parsed
+    /// now (and kept, if the file has a stamp and parses).
+    pub fn get_or_parse<E>(
+        &mut self,
+        path: &Path,
+        parse: impl FnOnce(&Path) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let Some(stamp) = ackee_vfs::stamp(path) else {
+            self.files.remove(path);
+            return parse(path);
+        };
+        if let Some((kept, value)) = self.files.get(path)
+            && *kept == stamp
+        {
+            return Ok(value.clone());
+        }
+        let value = parse(path)?;
+        self.files
+            .insert(path.to_path_buf(), (stamp, value.clone()));
+        Ok(value)
+    }
+
+    /// How many files are kept.
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Lets every kept file go.
+    pub fn clear(&mut self) {
+        self.files.clear();
+    }
+}
+
+/// Prefab files as parsed, before their own prefab references are resolved (a nested prefab
+/// is kept as a file of its own, so an edit to any of them is seen): see
+/// [`SceneFile::resolve_prefabs_cached`].
+pub type PrefabCache = ParsedFiles<EntityDesc>;
+
+/// Reads and parses the prefab file at `path`.
+fn parse_prefab(path: &Path) -> Result<EntityDesc, SceneError> {
+    let text = ackee_vfs::read_to_string(path).map_err(|source| SceneError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    ron::from_str(&text).map_err(|e| SceneError::Parse {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })
+}
+
 fn resolve_entity(
     entity: &EntityDesc,
     base_dir: &Path,
     stack: &mut Vec<PathBuf>,
+    mut cache: Option<&mut PrefabCache>,
 ) -> Result<EntityDesc, SceneError> {
     let mut resolved = match &entity.prefab {
         None => entity.clone(),
@@ -6389,16 +6494,12 @@ fn resolve_entity(
             if stack.contains(&path) {
                 return Err(SceneError::PrefabCycle(path));
             }
-            let text = ackee_vfs::read_to_string(&path).map_err(|source| SceneError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            let template: EntityDesc = ron::from_str(&text).map_err(|e| SceneError::Parse {
-                path: path.clone(),
-                message: e.to_string(),
-            })?;
+            let template = match cache.as_deref_mut() {
+                Some(cache) => cache.get_or_parse(&path, parse_prefab)?,
+                None => parse_prefab(&path)?,
+            };
             stack.push(path.clone());
-            let template = resolve_entity(&template, base_dir, stack)?;
+            let template = resolve_entity(&template, base_dir, stack, cache.as_deref_mut())?;
             stack.pop();
             merge_prefab(template, entity)
         }
@@ -6406,7 +6507,7 @@ fn resolve_entity(
     resolved.children = resolved
         .children
         .iter()
-        .map(|child| resolve_entity(child, base_dir, stack))
+        .map(|child| resolve_entity(child, base_dir, stack, cache.as_deref_mut()))
         .collect::<Result<_, _>>()?;
     Ok(resolved)
 }
@@ -8077,5 +8178,55 @@ mod tests {
             cyclic.resolve_prefabs(&dir),
             Err(SceneError::PrefabCycle(_))
         ));
+    }
+
+    #[test]
+    fn cached_prefabs_are_kept_until_their_files_change() {
+        let dir = std::env::temp_dir().join(format!("ackee-prefab-cache-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+        let ant = dir.join("prefabs/ant.ron");
+        let leg = dir.join("prefabs/leg.ron");
+        std::fs::write(&leg, r#"(name: Some("Leg"), mesh: Some(Cube))"#).unwrap();
+        std::fs::write(
+            &ant,
+            r#"(name: Some("Ant"), children: [(prefab: Some("prefabs/leg.ron"))])"#,
+        )
+        .unwrap();
+        let scene = SceneFile {
+            entities: vec![EntityDesc {
+                prefab: Some("prefabs/ant.ron".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut cache = PrefabCache::default();
+        let first = scene.resolve_prefabs_cached(&dir, &mut cache).unwrap();
+        assert_eq!(first, scene.resolve_prefabs(&dir).unwrap());
+        // The ant and the leg it names, each kept as a file of its own.
+        assert_eq!(cache.len(), 2);
+        assert_eq!(first.entities[0].children[0].name.as_deref(), Some("Leg"));
+
+        // Unchanged: the same result, from what was kept.
+        let again = scene.resolve_prefabs_cached(&dir, &mut cache).unwrap();
+        assert_eq!(again, first);
+
+        // A nested prefab edited (a different length, so the stamp changes however coarse
+        // the disk's clock): seen by the next spawn.
+        std::fs::write(&leg, r#"(name: Some("Long leg"), mesh: Some(Cube))"#).unwrap();
+        let edited = scene.resolve_prefabs_cached(&dir, &mut cache).unwrap();
+        assert_eq!(
+            edited.entities[0].children[0].name.as_deref(),
+            Some("Long leg")
+        );
+        assert_eq!(edited, scene.resolve_prefabs(&dir).unwrap());
+
+        // A file gone is an error, as it is uncached, and is no longer kept.
+        std::fs::remove_file(&ant).unwrap();
+        assert!(matches!(
+            scene.resolve_prefabs_cached(&dir, &mut cache),
+            Err(SceneError::Io { .. })
+        ));
+        assert_eq!(cache.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -101,7 +101,7 @@ jobs:
         id: lfs
         shell: bash
         run: echo "id=$(git lfs ls-files -l | cut -d' ' -f1 | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .git/lfs
           key: lfs-${{ steps.lfs.outputs.id }}

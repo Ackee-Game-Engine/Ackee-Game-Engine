@@ -2075,12 +2075,14 @@ fn write_player_settings(
     path: &std::path::Path,
     settings: &ackee_scene::PlayerSettings,
 ) -> std::io::Result<()> {
-    let (device, player): (std::collections::BTreeMap<_, _>, std::collections::BTreeMap<_, _>) =
-        settings
-            .values
-            .iter()
-            .map(|(name, value)| (name.clone(), *value))
-            .partition(|(name, _)| is_device_setting(name));
+    let (device, player): (
+        std::collections::BTreeMap<_, _>,
+        std::collections::BTreeMap<_, _>,
+    ) = settings
+        .values
+        .iter()
+        .map(|(name, value)| (name.clone(), *value))
+        .partition(|(name, _)| is_device_setting(name));
     let text = |values| {
         ackee_scene::PlayerSettings {
             values,
@@ -8275,8 +8277,8 @@ fn strip_entities(ty: &ackee_reflect::TypeDesc) -> ackee_reflect::TypeDesc {
 #[cfg(test)]
 mod player_settings_file_tests {
     use super::{
-        device_settings_path, player_settings_sibling, read_player_settings,
-        write_player_settings, write_settings_file,
+        device_settings_path, player_settings_sibling, read_player_settings, write_player_settings,
+        write_settings_file,
     };
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -8388,7 +8390,10 @@ mod player_settings_file_tests {
         assert_eq!(read.values["game.leaves"], 7.0);
         assert_eq!(read.values["scalability.render_scale"], 0.5);
         assert_eq!(read.values["device.game.window"], 2.0);
-        assert!(read.dirty, "the strays are written out of the player's file");
+        assert!(
+            read.dirty,
+            "the strays are written out of the player's file"
+        );
         write_player_settings(&path, &read).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text(7.0));
 
@@ -8397,7 +8402,10 @@ mod player_settings_file_tests {
         let mut more = read.clone();
         more.values.insert("game.leaves".into(), 8.0);
         write_player_settings(&path, &more).unwrap();
-        assert_eq!(std::fs::metadata(&device).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&device).unwrap().modified().unwrap(),
+            before
+        );
         assert!(!player_settings_sibling(&device, ".tmp").exists());
     }
 

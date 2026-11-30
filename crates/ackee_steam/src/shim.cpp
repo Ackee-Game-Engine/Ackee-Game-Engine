@@ -43,6 +43,11 @@ size_t copy_out(const std::string& text, char* out, size_t len) {
     return text.size();
 }
 
+// A Steam id from the 64 bits the engine carries. The cast names CSteamID's 64-bit constructor:
+// on Linux `uint64_t` is `unsigned long` and Steam's `uint64` is `unsigned long long`, so a bare
+// `CSteamID(a uint64_t)` fits its 32-bit constructors as well and does not compile.
+CSteamID steam_id(uint64_t id) { return CSteamID(static_cast<uint64>(id)); }
+
 // Runs Steam's callbacks until `done` or ten seconds pass: for the calls the engine makes as
 // questions with answers (creating and joining a lobby), which a game makes from a menu.
 template <typename F>
@@ -359,7 +364,7 @@ void ackee_steam_impl_shutdown(void) {
         }
         for (const auto& [user, result] : g_callbacks->auth_results) {
             (void)result;
-            SteamUser()->EndAuthSession(CSteamID(user));
+            SteamUser()->EndAuthSession(steam_id(user));
         }
     }
     delete g_callbacks;
@@ -546,7 +551,7 @@ int32_t ackee_steam_impl_lobby_join(uint64_t id) {
         return 0;
     }
     g_callbacks->lobby_answered = false;
-    const SteamAPICall_t call = SteamMatchmaking()->JoinLobby(CSteamID(id));
+    const SteamAPICall_t call = SteamMatchmaking()->JoinLobby(steam_id(id));
     g_callbacks->lobby_entered.Set(call, g_callbacks, &Callbacks::on_lobby_entered);
     if (!wait_for([] { return g_callbacks->lobby_answered; })) {
         return 0;
@@ -556,7 +561,7 @@ int32_t ackee_steam_impl_lobby_join(uint64_t id) {
 
 void ackee_steam_impl_lobby_leave(void) {
     if (g_callbacks != nullptr && g_callbacks->lobby != 0) {
-        SteamMatchmaking()->LeaveLobby(CSteamID(g_callbacks->lobby));
+        SteamMatchmaking()->LeaveLobby(steam_id(g_callbacks->lobby));
         g_callbacks->lobby = 0;
     }
 }
@@ -565,7 +570,7 @@ uint64_t ackee_steam_impl_lobby_current(void) { return g_callbacks != nullptr ? 
 
 uint32_t ackee_steam_impl_lobby_member_count(void) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
-    return lobby == 0 ? 0 : uint32_t(SteamMatchmaking()->GetNumLobbyMembers(CSteamID(lobby)));
+    return lobby == 0 ? 0 : uint32_t(SteamMatchmaking()->GetNumLobbyMembers(steam_id(lobby)));
 }
 
 size_t ackee_steam_impl_lobby_member_name(uint32_t index, char* out, size_t len) {
@@ -573,7 +578,7 @@ size_t ackee_steam_impl_lobby_member_name(uint32_t index, char* out, size_t len)
     if (lobby == 0) {
         return copy_out("", out, len);
     }
-    const CSteamID member = SteamMatchmaking()->GetLobbyMemberByIndex(CSteamID(lobby), int(index));
+    const CSteamID member = SteamMatchmaking()->GetLobbyMemberByIndex(steam_id(lobby), int(index));
     return copy_out(SteamFriends()->GetFriendPersonaName(member), out, len);
 }
 
@@ -582,27 +587,27 @@ size_t ackee_steam_impl_lobby_owner_name(char* out, size_t len) {
     if (lobby == 0) {
         return copy_out("", out, len);
     }
-    return copy_out(SteamFriends()->GetFriendPersonaName(SteamMatchmaking()->GetLobbyOwner(CSteamID(lobby))), out, len);
+    return copy_out(SteamFriends()->GetFriendPersonaName(SteamMatchmaking()->GetLobbyOwner(steam_id(lobby))), out, len);
 }
 
 uint32_t ackee_steam_impl_lobby_max_members(void) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
-    return lobby == 0 ? 0 : uint32_t(SteamMatchmaking()->GetLobbyMemberLimit(CSteamID(lobby)));
+    return lobby == 0 ? 0 : uint32_t(SteamMatchmaking()->GetLobbyMemberLimit(steam_id(lobby)));
 }
 
 size_t ackee_steam_impl_lobby_data_get(const char* key, char* out, size_t len) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
-    return copy_out(lobby == 0 ? "" : SteamMatchmaking()->GetLobbyData(CSteamID(lobby), key), out, len);
+    return copy_out(lobby == 0 ? "" : SteamMatchmaking()->GetLobbyData(steam_id(lobby), key), out, len);
 }
 
 int32_t ackee_steam_impl_lobby_data_set(const char* key, const char* value) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
-    return lobby != 0 && SteamMatchmaking()->SetLobbyData(CSteamID(lobby), key, value) ? 1 : 0;
+    return lobby != 0 && SteamMatchmaking()->SetLobbyData(steam_id(lobby), key, value) ? 1 : 0;
 }
 
 int32_t ackee_steam_impl_lobby_set_owner(uint64_t member) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
-    return lobby != 0 && SteamMatchmaking()->SetLobbyOwner(CSteamID(lobby), CSteamID(member)) ? 1 : 0;
+    return lobby != 0 && SteamMatchmaking()->SetLobbyOwner(steam_id(lobby), steam_id(member)) ? 1 : 0;
 }
 
 int32_t ackee_steam_impl_invite_overlay(void) {
@@ -610,7 +615,7 @@ int32_t ackee_steam_impl_invite_overlay(void) {
     if (lobby == 0 || !SteamUtils()->IsOverlayEnabled()) {
         return 0;
     }
-    SteamFriends()->ActivateGameOverlayInviteDialog(CSteamID(lobby));
+    SteamFriends()->ActivateGameOverlayInviteDialog(steam_id(lobby));
     return 1;
 }
 
@@ -652,7 +657,7 @@ uint64_t ackee_steam_impl_self_id(void) { return SteamUser()->GetSteamID().Conve
 
 uint64_t ackee_steam_impl_lobby_owner_id(void) {
     const uint64_t lobby = ackee_steam_impl_lobby_current();
-    return lobby == 0 ? 0 : SteamMatchmaking()->GetLobbyOwner(CSteamID(lobby)).ConvertToUint64();
+    return lobby == 0 ? 0 : SteamMatchmaking()->GetLobbyOwner(steam_id(lobby)).ConvertToUint64();
 }
 
 }  // extern "C"
@@ -782,15 +787,15 @@ uint64_t ackee_steam_impl_lobby_result(uint32_t index) {
 }
 
 uint32_t ackee_steam_impl_lobby_result_members(uint64_t lobby) {
-    return uint32_t(SteamMatchmaking()->GetNumLobbyMembers(CSteamID(lobby)));
+    return uint32_t(SteamMatchmaking()->GetNumLobbyMembers(steam_id(lobby)));
 }
 
 uint32_t ackee_steam_impl_lobby_result_max(uint64_t lobby) {
-    return uint32_t(SteamMatchmaking()->GetLobbyMemberLimit(CSteamID(lobby)));
+    return uint32_t(SteamMatchmaking()->GetLobbyMemberLimit(steam_id(lobby)));
 }
 
 uint32_t ackee_steam_impl_lobby_result_data_count(uint64_t lobby) {
-    const int count = SteamMatchmaking()->GetLobbyDataCount(CSteamID(lobby));
+    const int count = SteamMatchmaking()->GetLobbyDataCount(steam_id(lobby));
     return count < 0 ? 0 : uint32_t(count);
 }
 
@@ -799,7 +804,7 @@ int32_t ackee_steam_impl_lobby_result_data(uint64_t lobby, uint32_t index, char*
     // Steam's own limits on a key and a value.
     char k[k_nMaxLobbyKeyLength] = {};
     char v[k_cubChatMetadataMax] = {};
-    if (!SteamMatchmaking()->GetLobbyDataByIndex(CSteamID(lobby), int(index), k, int(sizeof k), v, int(sizeof v))) {
+    if (!SteamMatchmaking()->GetLobbyDataByIndex(steam_id(lobby), int(index), k, int(sizeof k), v, int(sizeof v))) {
         return 0;
     }
     copy_out(k, key, key_len);
@@ -829,7 +834,7 @@ int32_t ackee_steam_impl_auth_begin(uint64_t user, const uint8_t* ticket, size_t
     if (g_callbacks == nullptr || len > size_t(INT32_MAX)) {
         return int32_t(k_EBeginAuthSessionResultInvalidTicket);
     }
-    const EBeginAuthSessionResult result = SteamUser()->BeginAuthSession(ticket, int(len), CSteamID(user));
+    const EBeginAuthSessionResult result = SteamUser()->BeginAuthSession(ticket, int(len), steam_id(user));
     if (result == k_EBeginAuthSessionResultOK) {
         g_callbacks->auth_results[user] = -1;
     }
@@ -847,7 +852,7 @@ int32_t ackee_steam_impl_auth_poll(uint64_t user) {
 
 void ackee_steam_impl_auth_end(uint64_t user) {
     if (g_callbacks != nullptr && g_callbacks->auth_results.erase(user) != 0) {
-        SteamUser()->EndAuthSession(CSteamID(user));
+        SteamUser()->EndAuthSession(steam_id(user));
     }
 }
 

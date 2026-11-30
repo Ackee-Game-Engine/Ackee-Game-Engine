@@ -116,7 +116,11 @@ impl Atmosphere {
         if hits_ground(r, mu, self.planet_radius) {
             return Vec3::ZERO;
         }
-        let distance = distance_to_top(r, mu, self.top_radius());
+        self.transmittance_along(r, mu, distance_to_top(r, mu, self.top_radius()))
+    }
+
+    /// What survives `distance` kilometres of the ray from radius `r` at cosine `mu`.
+    fn transmittance_along(&self, r: f32, mu: f32, distance: f32) -> Vec3 {
         let step = distance / TRANSMITTANCE_STEPS as f32;
         let mut optical_depth = Vec3::ZERO;
         for i in 0..TRANSMITTANCE_STEPS {
@@ -141,6 +145,17 @@ impl Atmosphere {
     /// same shape, which sums to a geometric series -- Hillaire's trick, and the reason the
     /// model costs one small table instead of a precomputation.
     pub fn multiple_scattering(&self, r: f32, mu_sun: f32) -> Vec3 {
+        self.multiple_scattering_through(r, mu_sun, &|r, mu| self.transmittance(r, mu))
+    }
+
+    /// [`Self::multiple_scattering`], with the sun's transmittance asked of `transmittance`:
+    /// the integral itself, or a table of it ([`AtmosphereTables`]).
+    fn multiple_scattering_through(
+        &self,
+        r: f32,
+        mu_sun: f32,
+        transmittance: &impl Fn(f32, f32) -> Vec3,
+    ) -> Vec3 {
         let sun = Vec3::new((1.0 - mu_sun * mu_sun).max(0.0).sqrt(), mu_sun, 0.0);
         let mut scattered = Vec3::ZERO;
         let mut transferred = Vec3::ZERO;
@@ -151,7 +166,7 @@ impl Atmosphere {
             let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
             let phi = i as f32 * std::f32::consts::PI * (3.0 - 5f32.sqrt());
             let direction = Vec3::new(sin_theta * phi.cos(), cos_theta, sin_theta * phi.sin());
-            let (order, transfer) = self.second_order(r, direction, sun);
+            let (order, transfer) = self.second_order(r, direction, sun, transmittance);
             scattered += order;
             transferred += transfer;
         }
@@ -168,7 +183,13 @@ impl Atmosphere {
 
     /// One direction's contribution to [`Self::multiple_scattering`]: what arrives along it
     /// after a single bounce, and what fraction of isotropic light it passes on.
-    fn second_order(&self, r: f32, direction: Vec3, sun: Vec3) -> (Vec3, Vec3) {
+    fn second_order(
+        &self,
+        r: f32,
+        direction: Vec3,
+        sun: Vec3,
+        sun_light: &impl Fn(f32, f32) -> Vec3,
+    ) -> (Vec3, Vec3) {
         let mu = direction.y;
         let ground = hits_ground(r, mu, self.planet_radius);
         let distance = match ground {
@@ -194,7 +215,7 @@ impl Atmosphere {
             // The point's own height above the planet's centre, and where the sun is from it.
             let up = (Vec3::Y * r + direction * t) / radius;
             let mu_sun = up.dot(sun);
-            let sun_transmittance = self.transmittance(radius, mu_sun);
+            let sun_transmittance = sun_light(radius, mu_sun);
             // Isotropic: a bounce that has already happened has forgotten which way it came.
             let phase = 1.0 / (4.0 * std::f32::consts::PI);
             let in_scatter = scattering * sun_transmittance * phase;
@@ -210,7 +231,7 @@ impl Atmosphere {
             let mu_sun = up.dot(sun);
             if mu_sun > 0.0 {
                 let albedo = Vec3::from(self.ground_albedo) / std::f32::consts::PI;
-                luminance += transmittance * albedo * mu_sun * self.transmittance(radius, mu_sun);
+                luminance += transmittance * albedo * mu_sun * sun_light(radius, mu_sun);
             }
         }
         (luminance, transfer)
@@ -221,6 +242,26 @@ impl Atmosphere {
     ///
     /// This is the number the sky-view table holds, and the one the tests compare.
     pub fn radiance(&self, altitude: f32, view: Vec3, sun: Vec3) -> Vec3 {
+        self.radiance_through(
+            altitude,
+            view,
+            sun,
+            &|r, mu| self.transmittance(r, mu),
+            &|r, mu| self.multiple_scattering(r, mu),
+        )
+    }
+
+    /// [`Self::radiance`], with the two inner integrals asked of `sun_light` (the sun's
+    /// transmittance) and `bounced` (the multiple scattering): the integrals themselves, or
+    /// tables of them ([`AtmosphereTables`]).
+    fn radiance_through(
+        &self,
+        altitude: f32,
+        view: Vec3,
+        sun: Vec3,
+        sun_light: &impl Fn(f32, f32) -> Vec3,
+        bounced: &impl Fn(f32, f32) -> Vec3,
+    ) -> Vec3 {
         let r = self.planet_radius + altitude.max(0.0);
         let view = view.normalize_or(Vec3::Y);
         let sun = sun.normalize_or(Vec3::Y);
@@ -252,12 +293,12 @@ impl Atmosphere {
             );
             let up = (Vec3::Y * r + view * t) / radius;
             let mu_sun = up.dot(sun);
-            let sun_transmittance = self.transmittance(radius, mu_sun);
+            let sun_transmittance = sun_light(radius, mu_sun);
             // What the sun puts into this direction directly, by each phase function...
             let single =
                 (rayleigh * rayleigh_phase + Vec3::splat(mie * mie_phase)) * sun_transmittance;
             // ...and what has already bounced, which does not care which way it is going.
-            let multi = (rayleigh + Vec3::splat(mie)) * self.multiple_scattering(radius, mu_sun);
+            let multi = (rayleigh + Vec3::splat(mie)) * bounced(radius, mu_sun);
             luminance += transmittance * integrate(single + multi, extinction, segment);
             transmittance *= segment;
         }
@@ -267,7 +308,7 @@ impl Atmosphere {
             let mu_sun = up.dot(sun);
             if mu_sun > 0.0 {
                 let albedo = Vec3::from(self.ground_albedo) / std::f32::consts::PI;
-                luminance += transmittance * albedo * mu_sun * self.transmittance(radius, mu_sun);
+                luminance += transmittance * albedo * mu_sun * sun_light(radius, mu_sun);
             }
         }
         luminance
@@ -308,6 +349,127 @@ impl Atmosphere {
         }
         total * std::f32::consts::PI / samples as f32
     }
+}
+
+/// The transmittance table's size: the ray's direction, then its height.
+const TRANSMITTANCE_TABLE: (usize, usize) = (128, 32);
+/// The multiple-scattering table's size: the sun's height in the sky, then the altitude.
+const MULTIPLE_TABLE: (usize, usize) = (32, 32);
+
+/// An [`Atmosphere`] with its two inner integrals worked out once, as tables: what survives
+/// a ray out of the air, and the light that has bounced more than once.
+///
+/// [`Atmosphere::radiance`] takes both integrals afresh at every step of every ray, which is
+/// about a million steps a direction. That is the right price for a reference the GPU is
+/// checked against, and far too much for a picture: six thumbnails of a few thousand pixels
+/// each are minutes of it. The tables are the ones the renderer builds on the GPU (Hillaire's
+/// transmittance and multiple-scattering LUTs), a few milliseconds to fill, and a ray through
+/// them agrees with the reference to about a percent.
+#[derive(Debug, Clone)]
+pub struct AtmosphereTables {
+    air: Atmosphere,
+    transmittance: Vec<Vec3>,
+    multiple: Vec<Vec3>,
+}
+
+impl AtmosphereTables {
+    pub fn new(air: &Atmosphere) -> Self {
+        let mut tables = Self {
+            air: *air,
+            transmittance: Vec::with_capacity(TRANSMITTANCE_TABLE.0 * TRANSMITTANCE_TABLE.1),
+            multiple: Vec::with_capacity(MULTIPLE_TABLE.0 * MULTIPLE_TABLE.1),
+        };
+        // Bruneton's mapping: a row is a height, and along it the ray runs from straight up
+        // to grazing the horizon, evenly in the distance it travels to the top of the air.
+        // Rays into the ground are not in the table: they arrive with nothing.
+        let (bottom, top) = (air.planet_radius, air.top_radius());
+        let horizon = tables.horizon();
+        for row in 0..TRANSMITTANCE_TABLE.1 {
+            let rho = horizon * row as f32 / (TRANSMITTANCE_TABLE.1 - 1) as f32;
+            let r = (rho * rho + bottom * bottom).sqrt();
+            let (least, most) = (top - r, rho + horizon);
+            for column in 0..TRANSMITTANCE_TABLE.0 {
+                let x = column as f32 / (TRANSMITTANCE_TABLE.0 - 1) as f32;
+                let distance = least + x * (most - least);
+                let mu = match distance > 0.0 {
+                    true => (least * (top + r) - distance * distance) / (2.0 * r * distance),
+                    false => 1.0,
+                };
+                let value = air.transmittance_along(r, mu.clamp(-1.0, 1.0), distance.max(0.0));
+                tables.transmittance.push(value);
+            }
+        }
+        for row in 0..MULTIPLE_TABLE.1 {
+            let r = bottom + air.atmosphere_height * row as f32 / (MULTIPLE_TABLE.1 - 1) as f32;
+            for column in 0..MULTIPLE_TABLE.0 {
+                let mu_sun = -1.0 + 2.0 * column as f32 / (MULTIPLE_TABLE.0 - 1) as f32;
+                let value = air
+                    .multiple_scattering_through(r, mu_sun, &|r, mu| tables.transmittance(r, mu));
+                tables.multiple.push(value);
+            }
+        }
+        tables
+    }
+
+    /// How far a ray grazing the ground travels from there to the top of the air.
+    fn horizon(&self) -> f32 {
+        (self.air.atmosphere_height * (self.air.top_radius() + self.air.planet_radius))
+            .max(0.0)
+            .sqrt()
+    }
+
+    /// [`Atmosphere::transmittance`], from the table.
+    pub fn transmittance(&self, r: f32, mu: f32) -> Vec3 {
+        let (bottom, top) = (self.air.planet_radius, self.air.top_radius());
+        if hits_ground(r, mu, bottom) {
+            return Vec3::ZERO;
+        }
+        let r = r.clamp(bottom, top);
+        let horizon = self.horizon();
+        let rho = ((r - bottom) * (r + bottom)).max(0.0).sqrt();
+        let (least, most) = (top - r, rho + horizon);
+        let distance = distance_to_top(r, mu, top);
+        let x = match most > least {
+            true => (distance - least) / (most - least),
+            false => 0.0,
+        };
+        bilinear(
+            &self.transmittance,
+            TRANSMITTANCE_TABLE,
+            x,
+            rho / horizon.max(1e-6),
+        )
+    }
+
+    /// [`Atmosphere::multiple_scattering`], from the table.
+    pub fn multiple_scattering(&self, r: f32, mu_sun: f32) -> Vec3 {
+        let altitude = (r - self.air.planet_radius) / self.air.atmosphere_height.max(1e-6);
+        bilinear(&self.multiple, MULTIPLE_TABLE, mu_sun * 0.5 + 0.5, altitude)
+    }
+
+    /// [`Atmosphere::radiance`], through the tables.
+    pub fn radiance(&self, altitude: f32, view: Vec3, sun: Vec3) -> Vec3 {
+        self.air.radiance_through(
+            altitude,
+            view,
+            sun,
+            &|r, mu| self.transmittance(r, mu),
+            &|r, mu| self.multiple_scattering(r, mu),
+        )
+    }
+}
+
+/// A table read between its four nearest entries; `u` and `v` run from 0 at the first entry
+/// of a row and of a column to 1 at the last.
+fn bilinear(table: &[Vec3], (width, height): (usize, usize), u: f32, v: f32) -> Vec3 {
+    let x = u.clamp(0.0, 1.0) * (width - 1) as f32;
+    let y = v.clamp(0.0, 1.0) * (height - 1) as f32;
+    let (column, row) = ((x as usize).min(width - 2), (y as usize).min(height - 2));
+    let (fx, fy) = (x - column as f32, y - row as f32);
+    let at = |column: usize, row: usize| table[row * width + column];
+    let low = at(column, row).lerp(at(column + 1, row), fx);
+    let high = at(column, row + 1).lerp(at(column + 1, row + 1), fx);
+    low.lerp(high, fy)
 }
 
 /// The analytic integral of in-scattering over one step, rather than a rectangle: the light
@@ -431,6 +593,48 @@ mod tests {
             high.length() < ground.length(),
             "thirty kilometres up there is less air overhead to scatter: {ground:?} -> {high:?}"
         );
+    }
+
+    /// The tables are the reference's own integrals at a resolution: a ray through them is
+    /// the reference's ray to a few percent, in every part of the sky a picture shows.
+    #[test]
+    fn the_tables_agree_with_the_integrals() {
+        let air = Atmosphere::default();
+        let tables = AtmosphereTables::new(&air);
+        for (r, mu) in [
+            (air.planet_radius, 1.0),
+            (air.planet_radius, 0.1),
+            (air.planet_radius + 0.5, 0.0),
+            (air.planet_radius + 12.0, -0.02),
+            (air.planet_radius + 60.0, 0.4),
+        ] {
+            let (exact, table) = (air.transmittance(r, mu), tables.transmittance(r, mu));
+            assert!(
+                (exact - table).abs().max_element() < 0.01,
+                "transmittance at {r}, {mu}: {exact:?} against {table:?}"
+            );
+        }
+        assert_eq!(
+            tables.transmittance(air.planet_radius + 1.0, -1.0),
+            Vec3::ZERO,
+            "a ray into the ground arrives with nothing, table or no table"
+        );
+        for (altitude, view, sun) in [
+            (0.0, Vec3::Y, sun_at(90.0)),
+            (0.0, Vec3::Y, sun_at(12.0)),
+            (0.2, sun_at(3.0), sun_at(12.0)),
+            (0.2, Vec3::new(-0.6, 0.4, 0.7), sun_at(40.0)),
+            (0.0, sun_at(1.0), sun_at(0.0)),
+            (5.0, Vec3::new(0.3, 0.05, -0.95), sun_at(-2.0)),
+        ] {
+            let exact = air.radiance(altitude, view, sun);
+            let table = tables.radiance(altitude, view, sun);
+            let scale = exact.max_element().max(1e-4);
+            assert!(
+                (exact - table).abs().max_element() < 0.04 * scale,
+                "radiance at {altitude} km towards {view:?}: {exact:?} against {table:?}"
+            );
+        }
     }
 
     #[test]

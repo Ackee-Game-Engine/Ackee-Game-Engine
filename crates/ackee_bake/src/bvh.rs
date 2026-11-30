@@ -149,8 +149,9 @@ impl Bvh {
     pub fn intersect(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<Hit> {
         let mut closest: Option<Hit> = None;
         self.traverse(origin, direction, max_distance, |start, count, limit| {
-            for i in start..start + count {
-                if let Some(t) = self.triangles[i].intersect(origin, direction, *limit) {
+            for (offset, triangle) in self.triangles[start..start + count].iter().enumerate() {
+                let i = start + offset;
+                if let Some(t) = triangle.intersect(origin, direction, *limit) {
                     *limit = t;
                     closest = Some(Hit {
                         distance: t,
@@ -175,8 +176,9 @@ impl Bvh {
     ) -> Option<Hit> {
         let mut closest: Option<Hit> = None;
         self.traverse(origin, direction, max_distance, |start, count, limit| {
-            for i in start..start + count {
-                if let Some(t) = self.triangles[i].intersect(origin, direction, *limit)
+            for (offset, triangle) in self.triangles[start..start + count].iter().enumerate() {
+                let i = start + offset;
+                if let Some(t) = triangle.intersect(origin, direction, *limit)
                     && accept(i, t)
                 {
                     *limit = t;

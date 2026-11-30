@@ -135,11 +135,17 @@ pub fn panorama(
 /// A sky preset's thumbnail (Phase 50e): its computed sky looking towards a sun low enough to
 /// show its colours, from the horizon up, with its cloud deck sketched over it. On the CPU,
 /// from the same model the GPU's tables are built from, so a thumbnail is the preset's air.
+///
+/// Through the model's tables
+/// ([`AtmosphereTables`](ackee_engine::asset::atmosphere::AtmosphereTables)), not its
+/// reference integrals: those are a million steps a pixel, which for the six presets the
+/// editor shows was minutes. This is some tens of milliseconds a preset, and still more than
+/// a frame, so whoever draws a strip of them asks from a thread of its own.
 pub fn preset_thumbnail(
     preset: &ackee_engine::scene::sky_presets::SkyPreset,
     size: (u32, u32),
 ) -> ImageData {
-    use ackee_engine::asset::atmosphere::Atmosphere;
+    use ackee_engine::asset::atmosphere::{Atmosphere, AtmosphereTables};
     let a = &preset.atmosphere;
     let air = Atmosphere {
         rayleigh_scattering: a.rayleigh,
@@ -155,6 +161,7 @@ pub fn preset_thumbnail(
         planet_radius: a.planet_radius,
         atmosphere_height: a.atmosphere_height,
     };
+    let air = AtmosphereTables::new(&air);
     // A sun twelve degrees up, ahead and a little to the side: high enough to light the sky,
     // low enough that the air's colour shows.
     let sun = Vec3::new(0.35, 12f32.to_radians().sin(), -1.0).normalize();

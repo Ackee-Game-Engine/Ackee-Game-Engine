@@ -350,7 +350,7 @@ Super Resolution draws.
 the CNN model at 1.02 ms on an RTX 4070 Ti against 1.97 ms for K and 2.74 ms for M, and on an
 RTX 3060 2.08 ms against 5.05 ms and 11.10 ms. In the renderer on an RTX 4070 the Transformer
 model's pass is 0.63 ms at 1600×900 Quality and 3.5 ms at 3840×2160 Performance
-([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md),
+([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md),
 "The DLSS model"). The CNN model could not be timed there: that machine has the NVIDIA app's
 override on, and runs the Transformer model whatever is asked.
 
@@ -411,7 +411,7 @@ the player holds each real frame for half of what a frame takes to make, at most
 two land evenly; with vsync the display spaces them, and a frame that already makes the display's
 refresh gains nothing. A `frame_rate_limit` counts rendered frames, so a limit of 60 presents 120;
 under one, the real frame is held half the limit's interval after the generated one, inside the
-time the limiter would have waited anyway, and the two are evenly spaced at the full rate. The numbers are in [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+time the limiter would have waited anyway, and the two are evenly spaced at the full rate. The numbers are in [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md).
 
 **Where it never happens.** Only a window generates frames. Headless runs, replays run for a
 screenshot, `ackee render`, the editor's viewport and `ackee parity` keep the setting and ignore
@@ -510,13 +510,13 @@ in parity because parity never sees a generated frame.
 
 ## Further reading
 
-- [ADR 0047](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md)
+- [ADR 0047](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md)
   — why FSR is a port rather than AMD's libraries, why DLSS goes through a shim, and why only
   the windowed player asks for it.
-- [ADR 0048](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0048-frame-generation-and-presentation.md)
+- [ADR 0048](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0048-frame-generation-and-presentation.md)
   — why frame generation writes a texture rather than replacing the swapchain, and how the
   frames are paced.
-- [ADR 0126](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md)
+- [ADR 0126](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0126-nvidia-reflex.md)
   — NVIDIA Reflex through the driver's own interfaces, and how it sits with frame generation.
-- [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
+- [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md)
   — what each upscaler costs.

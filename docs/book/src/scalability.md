@@ -4,7 +4,7 @@ A game made for the best machine has to run on the others too. Author every asse
 preset — its textures at full size, its levels of detail as fine as Ultra wants near the eye —
 and let the presets turn down what is drawn and what is loaded. The engine's part of that is a
 set of **scalability settings**, by name, on both tiers and both graphics APIs
-([ADR 0071](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0071-scalability-settings.md)).
+([ADR 0071](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0071-scalability-settings.md)).
 
 ```rust
 // Low, for a 4 GB card.

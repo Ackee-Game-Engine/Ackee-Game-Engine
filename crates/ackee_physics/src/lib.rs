@@ -40,8 +40,9 @@ mod queries;
 mod terrain;
 pub mod vehicle;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ackee_core::FixedTimestep;
@@ -62,6 +63,32 @@ pub use joints::{Joint, JointBroken};
 pub use queries::{Contact, ContactForceEvent, ContactPoint, PendingColliders, PointHit, ShapeHit};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
+
+/// The turn a step takes in the engine's pool: held from before the step enters the pool
+/// until it has left (see `Physics::simulate`).
+static STEP_TURN: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// Whether this thread is running a step. A worker that waits inside rapier can be given
+    /// another world's step to run, and that step must not wait for a turn its own thread
+    /// is holding below it.
+    static IN_STEP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks this thread as running a step until dropped.
+struct InStep(bool);
+
+impl InStep {
+    fn enter() -> Self {
+        Self(IN_STEP.replace(true))
+    }
+}
+
+impl Drop for InStep {
+    fn drop(&mut self) {
+        IN_STEP.set(self.0);
+    }
+}
 pub use terrain::{TerrainSurface, TerrainTileShape, TreeCapsule};
 pub use vehicle::{Vehicle, VehicleDesc, VehicleInput, VehicleState, WheelState};
 
@@ -684,7 +711,16 @@ impl Physics {
         // rapier's parallel solver is rayon-based, so the step runs inside the engine's pool:
         // its islands are solved on the engine's workers, and `ACKEE_THREADS=1` means one
         // worker rather than rayon's global pool quietly using every core.
+        //
+        // One step is in the pool at a time. rapier hands a broad-phase pass to a spare
+        // worker and blocks its own until the pass comes back, so worlds stepped at once each
+        // hold a worker while they wait, and with as many steps as workers nothing is left to
+        // run the passes: no step returns. A game steps one world from one thread, and never
+        // waits here.
+        let _turn =
+            (!IN_STEP.get()).then(|| STEP_TURN.lock().unwrap_or_else(PoisonError::into_inner));
         ackee_core::tasks::install(|| {
+            let _in_step = InStep::enter();
             self.world
                 .step_with_events(&bones::SameEntityFilter, &collector);
         });

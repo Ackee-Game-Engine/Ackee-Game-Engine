@@ -139,7 +139,7 @@ void on_tick(float) override {
 ```
 
 **Preloading.** A boss's first spawn decodes its models and textures in the frame it comes,
-which for a 40 MB creature is a long frame (see [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#preloading-phase-32b)).
+which for a 40 MB creature is a long frame (see [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md#preloading-phase-32b)).
 `preload` asks for that decoding ahead of time, on the engine's I/O workers, while the game goes
 on: a prefab or a scene with every model, material texture and sprite image it names, a
 character with its levels of detail, a material file, or one model or image. Asked for in a
@@ -286,7 +286,7 @@ computes: a replay steps its fixed delta whatever the display does.
 
 The limiter waits after a frame is presented and before the next one reads its input, so it
 adds no latency beyond the frame's own work, and it holds its rate to within a few hundredths of
-a millisecond on Windows. See [ADR 0058](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0058-frame-pacing.md)
+a millisecond on Windows. See [ADR 0058](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0058-frame-pacing.md)
 for how, and what it does with frame generation.
 
 ### The GPU backend
@@ -301,7 +301,7 @@ through `graphics` and `set_graphics` like every other name.
 
 | Name | Values |
 |---|---|
-| `backend` | The backend for the next start: 0 auto (Vulkan on Windows, the default measured in [ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md)), 1 Vulkan, 2 Direct3D 12. NaN hands the choice back to `[window] backend`. Reads the saved choice, or what this run was started with |
+| `backend` | The backend for the next start: 0 auto (Vulkan on Windows, the default measured in [ADR 0066](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md)), 1 Vulkan, 2 Direct3D 12. NaN hands the choice back to `[window] backend`. Reads the saved choice, or what this run was started with |
 | `backend_active` | Read-only: what this run renders on, 1 Vulkan, 2 Direct3D 12, 3 GL, 4 Metal, 5 WebGPU |
 | `backend_fell_back` | Read-only: 1 where the backend asked for did not come up and the window fell back to another (the log says why) |
 | `backend_available_vulkan`, `backend_available_dx12` | Read-only: 1 where this machine has a GPU on that backend. The one running is known at once; the other is asked once, the first time a menu reads it, which takes a moment |

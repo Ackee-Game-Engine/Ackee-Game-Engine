@@ -3,14 +3,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Everything in this directory (tools/blender/) is licensed under the GNU General
 Public License, version 3 or, at your option, any later version. Nothing
-outside this directory is: the rest of the Ackee engine is proprietary and is
-covered by the LICENSE file at the root of the repository. The two do not share
-code. See README.md beside this file for where the boundary runs and why it
+outside this directory is: the rest of the Ackee engine is under MIT OR
+Apache-2.0, in LICENSE-MIT and LICENSE-APACHE at the root of the repository.
+The two do not share code. See README.md beside this file for where the boundary runs and why it
 holds.
 
     The Ackee character add-on exports characters from Blender for the
     Ackee game engine.
-    Copyright (C) 2026 Ackee Engine
+    Copyright (C) 2026 Ackee Technologies LLC
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by

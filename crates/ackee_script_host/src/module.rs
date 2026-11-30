@@ -106,6 +106,12 @@ pub(crate) struct ComponentDef {
 pub(crate) struct ModuleDef {
     pub(crate) info: ModuleInfo,
     pub(crate) components: Vec<ComponentDef>,
+    /// ABI 1.52: data components, resources and systems, each by name.
+    pub(crate) data: Vec<crate::data::DataDef>,
+    pub(crate) resources: Vec<crate::data::DataDef>,
+    pub(crate) systems: Vec<crate::systems::SystemDef>,
+    /// `AckeeModuleDesc::abi_minor`.
+    pub(crate) abi_minor: u32,
 }
 
 /// A loaded shadow copy of a module library, or nothing for a statically linked module.
@@ -429,6 +435,55 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
     // (C++ components register from static initializers, which run in link order, and a
     // statically linked module links in another order), so register them by name.
     components.sort_by(|a, b| a.name.cmp(&b.name));
+    // ABI 1.52's tables, read only from a module that knows them and whose extension struct
+    // reaches past them.
+    let reaches_1_52 = ext.as_ref().is_some_and(|ext| {
+        desc.abi_minor >= ACKEE_DATA_SYSTEMS_MINOR
+            && ext.struct_size as usize >= size_of::<AckeeModuleExt>()
+    });
+    let (data, resources, systems) = match (&ext, reaches_1_52) {
+        (Some(ext), true) => {
+            // SAFETY: forwarded from the caller.
+            let data = unsafe {
+                crate::data::read_table(
+                    ext.data,
+                    ext.data_count,
+                    ext.data_info_size,
+                    &mut types,
+                    "data component",
+                )
+            }
+            .map_err(invalid)?;
+            // SAFETY: forwarded from the caller.
+            let resources = unsafe {
+                crate::data::read_table(
+                    ext.resources,
+                    ext.resource_count,
+                    ext.resource_info_size,
+                    &mut types,
+                    "resource",
+                )
+            }
+            .map_err(invalid)?;
+            // SAFETY: forwarded from the caller.
+            let systems = unsafe {
+                crate::systems::read_systems(ext.systems, ext.system_count, ext.system_info_size)
+            }
+            .map_err(invalid)?;
+            for d in &data {
+                if components.iter().any(|c| c.name == d.name)
+                    || resources.iter().any(|r| r.name == d.name)
+                {
+                    return Err(invalid(format!(
+                        "`{}` is declared as a data component and as something else",
+                        d.name
+                    )));
+                }
+            }
+            (data, resources, systems)
+        }
+        _ => (Vec::new(), Vec::new(), Vec::new()),
+    };
     let tests = match (&ext, desc.abi_minor >= ACKEE_STOREFRONT_MINOR) {
         // SAFETY: forwarded from the caller.
         (Some(ext), true) => unsafe { read_tests(ext, &name, &components) }.map_err(invalid)?,
@@ -445,6 +500,10 @@ unsafe fn parse_desc(path: &Path, desc: &AckeeModuleDesc) -> Result<ModuleDef, S
             tests,
         },
         components,
+        data,
+        resources,
+        systems,
+        abi_minor: desc.abi_minor,
     })
 }
 

@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2026 Ackee Engine. Proprietary; see /LICENSE at the repository root. -->
+<!-- Copyright (c) 2026 Ackee Technologies LLC. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root). -->
 
 # The Ackee face capture tool
 
@@ -135,10 +135,10 @@ the engine cannot tell them apart:
 ## Licences
 
 **This script is part of the engine's repository and carries the engine's
-licence** — proprietary, see `/LICENSE` at the repository root. It is not free
-software and nothing here makes it so.
+licence**: MIT OR Apache-2.0, see `LICENSE-MIT` and `LICENSE-APACHE` at the
+repository root.
 
-What it *uses* is free:
+What it *uses* is free too:
 
 | | licence | how it is used |
 | --- | --- | --- |
@@ -151,7 +151,7 @@ Three things follow, and they are the whole of the licensing story:
 - **Importing an Apache-2.0 library imposes nothing on the importing work.**
   The Apache Licence 2.0 grants rights in *its* work; it is not a copyleft
   licence and it does not reach across an import to the program doing the
-  importing. This script stays proprietary. Nothing in the licence asks
+  importing. This script keeps the engine's licence. Nothing in theirs asks
   otherwise.
 - **The NOTICE and attribution obligations do not apply here, because nothing
   of theirs is redistributed.** Apache-2.0 section 4 binds whoever *distributes*

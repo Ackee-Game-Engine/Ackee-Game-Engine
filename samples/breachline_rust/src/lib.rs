@@ -507,8 +507,8 @@ impl Game {
             self.mag[slot] = g(ctx, &format!("mag{slot}")) as i32;
             self.reserve[slot] = g(ctx, &format!("reserve{slot}")) as i32;
         }
-        for index in 0..4 {
-            self.node_health[index] = g(ctx, &format!("node{index}")) as f32;
+        for (index, health) in self.node_health.iter_mut().enumerate() {
+            *health = g(ctx, &format!("node{index}")) as f32;
         }
         for index in 0..self.machines.len() {
             let health = g(ctx, &format!("machine{index:02}")) as f32;

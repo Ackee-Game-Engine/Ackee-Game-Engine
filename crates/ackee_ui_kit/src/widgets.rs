@@ -16,6 +16,8 @@ pub fn icon(ui: &mut Ui, icon: Icon, color: Color32) -> Response {
 /// A borderless button that is only an icon; `tooltip` says what it does.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, theme::CONTROL), Sense::click());
+    // An icon says nothing to a screen reader: its tooltip is its name.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
     let enabled = ui.is_enabled();
     if enabled && response.hovered() {
         ui.painter()
@@ -39,6 +41,10 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
 pub fn icon_toggle(ui: &mut Ui, on: &mut bool, icon: Icon, tooltip: &str) -> Response {
     let (rect, mut response) =
         ui.allocate_exact_size(egui::vec2(24.0, theme::CONTROL), Sense::click());
+    let is_on = *on;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, is_on, tooltip)
+    });
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -68,6 +74,9 @@ pub fn icon_toggle(ui: &mut Ui, on: &mut bool, icon: Icon, tooltip: &str) -> Res
 /// One of a group of tools, filled with the accent while it is the active one.
 pub fn tool_button(ui: &mut Ui, selected: bool, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, tooltip)
+    });
     let radius = CornerRadius::same(theme::RADIUS);
     let enabled = ui.is_enabled();
     let (fill, color) = match (selected, enabled, response.hovered()) {
@@ -117,6 +126,7 @@ pub fn button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: ButtonKind) ->
     };
     let width = 9.0 + icon_width + galley.size().x + 9.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let enabled = ui.is_enabled();
     let hovered = enabled && response.hovered();
     let (fill, line, mut color) = match kind {
@@ -200,6 +210,9 @@ pub fn chip(ui: &mut Ui, selected: bool, label: &str) -> Response {
     );
     let size = egui::vec2(galley.size().x + 18.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+    });
     let radius = CornerRadius::same(10);
     let color = if selected {
         ui.painter().rect_filled(rect, radius, theme::ACCENT);
@@ -242,17 +255,24 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         egui::StrokeKind::Inside,
     );
     let mut left = rect.left() + 2.0;
-    for ((option, _), galley) in options.iter().zip(galleys) {
+    for ((option, label), galley) in options.iter().zip(galleys) {
         let cell = Rect::from_min_size(
             egui::pos2(left, rect.top() + 2.0),
             egui::vec2(galley.size().x + 18.0, rect.height() - 4.0),
         );
         left = cell.right();
-        let response = ui.interact(cell, ui.id().with(("segment", left as i32)), Sense::click());
+        let response = ui.interact(
+            cell,
+            ui.id().with(("segment", left as i32, rect.top() as i32)),
+            Sense::click(),
+        );
         if response.clicked() {
             *value = *option;
         }
         let selected = *value == *option;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, *label)
+        });
         if selected {
             ui.painter()
                 .rect_filled(cell, CornerRadius::same(3), theme::LINE);
@@ -336,6 +356,119 @@ pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, detail: &str) {
     });
 }
 
+/// A switch with its label after it: a track with a knob, at the accent when it is on.
+/// A checkbox says "this one is included"; a switch says "this is running", which is what a
+/// renderer feature is.
+pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    const TRACK: Vec2 = egui::vec2(28.0, 16.0);
+    let text =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), theme::TEXT);
+    let size = egui::vec2(TRACK.x + 8.0 + text.size().x, theme::CONTROL);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let is_on = *on;
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, is_on, label));
+    let track = Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - TRACK.y * 0.5),
+        TRACK,
+    );
+    let how = ui.ctx().animate_bool_responsive(response.id, is_on);
+    let painter = ui.painter();
+    painter.rect_filled(
+        track,
+        CornerRadius::same(8),
+        if is_on { theme::ACCENT } else { theme::INSET },
+    );
+    painter.rect_stroke(
+        track,
+        CornerRadius::same(8),
+        Stroke::new(
+            1.0,
+            if is_on {
+                theme::ACCENT
+            } else if response.hovered() {
+                theme::ACCENT_LINE
+            } else {
+                theme::LINE
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let knob = egui::lerp((track.left() + 8.0)..=(track.right() - 8.0), how);
+    painter.circle_filled(
+        egui::pos2(knob, track.center().y),
+        5.0,
+        if is_on {
+            theme::ON_ACCENT
+        } else {
+            theme::TEXT_SECONDARY
+        },
+    );
+    painter.galley(
+        egui::pos2(track.right() + 8.0, rect.center().y - text.size().y * 0.5),
+        text,
+        theme::TEXT,
+    );
+    response
+}
+
+/// One component of a vector: a drag field with its axis as a tag in the axis's colour joined
+/// to its left edge, the two `width` points wide together.
+///
+/// The tag is why a row of them reads at a glance: X, Y and Z are the colours the gizmo draws
+/// those axes in. A fixed width is why three rows of them (position, rotation, scale) line up
+/// as columns whatever numbers they hold.
+pub fn axis_drag(ui: &mut Ui, axis: &str, drag: egui::DragValue<'_>, width: f32) -> Response {
+    const TAG: f32 = 14.0;
+    let color = theme::axis_color(axis);
+    let radius = theme::RADIUS;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().button_padding.x = 2.0;
+        let (tag, _) = ui.allocate_exact_size(egui::vec2(TAG, theme::CONTROL), Sense::hover());
+        ui.painter().rect_filled(
+            tag,
+            CornerRadius {
+                nw: radius,
+                sw: radius,
+                ne: 0,
+                se: 0,
+            },
+            color.gamma_multiply(0.22),
+        );
+        ui.painter().text(
+            tag.center(),
+            Align2::CENTER_CENTER,
+            axis,
+            FontId::monospace(10.0),
+            color,
+        );
+        // The field's left corners are square, where the tag meets it.
+        let joined = CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: radius,
+            se: radius,
+        };
+        let widgets = &mut ui.visuals_mut().widgets;
+        for visuals in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+            &mut widgets.open,
+        ] {
+            visuals.corner_radius = joined;
+        }
+        ui.add_sized([(width - TAG).max(24.0), theme::CONTROL], drag)
+    })
+    .inner
+}
+
 /// A component in the inspector: a header strip (arrow, icon, title, then whatever `extra`
 /// adds at its right end, such as a menu) over a body that folds away.
 ///
@@ -360,9 +493,16 @@ pub fn card(
         state.toggle(ui);
     }
     let painter = ui.painter();
+    // Open, the header is the top of a box that holds the body; shut, it is the whole box.
+    let foot = if state.is_open() { 0 } else { theme::RADIUS };
     painter.rect_filled(
         rect,
-        CornerRadius::same(theme::RADIUS),
+        CornerRadius {
+            nw: theme::RADIUS,
+            ne: theme::RADIUS,
+            sw: foot,
+            se: foot,
+        },
         if response.hovered() {
             theme::RAISED
         } else {
@@ -413,17 +553,29 @@ pub fn card(
     );
     extra(&mut right);
 
-    state.show_body_unindented(ui, |ui| {
+    let shown = state.show_body_unindented(ui, |ui| {
         egui::Frame::NONE
             .inner_margin(egui::Margin {
                 left: 10,
                 right: 4,
-                top: 4,
-                bottom: 6,
+                top: 6,
+                bottom: 8,
             })
             .show(ui, body);
     });
-    ui.add_space(2.0);
+    // One line around the header and what it holds, so a panel of cards reads as that many
+    // things and not as a column of rows with headings in it.
+    let bottom = shown.map_or(rect.bottom(), |body| body.response.rect.bottom());
+    ui.painter().rect_stroke(
+        Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right(), bottom.max(rect.bottom())),
+        ),
+        CornerRadius::same(theme::RADIUS),
+        Stroke::new(1.0, theme::LINE_SOFT),
+        egui::StrokeKind::Inside,
+    );
+    ui.add_space(4.0);
 }
 
 /// The `...` at the end of a card's header, opening `menu`.

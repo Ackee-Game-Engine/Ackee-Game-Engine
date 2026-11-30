@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. Ackee Engine License; see /LICENSE at the repository root.
+# Copyright (c) 2026 Ackee Technologies LLC. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """A small MCP server for the client's tests, over stdio or a socket.
 
     python -I fake_server.py [--die]

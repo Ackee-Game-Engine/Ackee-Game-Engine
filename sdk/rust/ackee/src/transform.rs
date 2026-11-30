@@ -2,6 +2,10 @@ use ackee_script_api::{AckeeQuat, AckeeTransform, AckeeVec3};
 use glam::{Quat, Vec3};
 
 /// Position, rotation and scale.
+///
+/// `repr(C)`, laid out as the engine's own `Transform` (48 bytes, the rotation at 16): a system's
+/// query hands its column over as these (ABI 1.52).
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     pub translation: Vec3,
@@ -20,6 +24,14 @@ impl Default for Transform {
 }
 
 impl Transform {
+    /// At `translation`, unrotated and unscaled (as the C++ SDK's `Transform::from_translation`).
+    pub fn from_translation(translation: Vec3) -> Self {
+        Self {
+            translation,
+            ..Default::default()
+        }
+    }
+
     pub fn from_xyz(x: f32, y: f32, z: f32) -> Self {
         Self {
             translation: Vec3::new(x, y, z),

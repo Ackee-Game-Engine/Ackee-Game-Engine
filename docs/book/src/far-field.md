@@ -4,7 +4,7 @@ A world several kilometres across does not fit in memory, and most of it is a fe
 time. Phase 77 cuts a world into a **streaming grid**, draws the cells that are not loaded as
 **HLOD**, switches content on and off with **data layers**, shows the world as a whole in the
 editor's **World** panel, and paints instanced **foliage** onto any surface. The decisions are
-[ADR 0116](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0116-long-views.md); the terrain sample's `far_field.ron` is a 4 × 4 km
+[ADR 0116](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0116-long-views.md); the terrain sample's `far_field.ron` is a 4 × 4 km
 example.
 
 ## The world partition

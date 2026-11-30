@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Ackee Engine
+# Copyright (C) 2026 Ackee Technologies LLC
 """Package entry point, so this directory installs as a Blender extension.
 
 The character export is `ackee_character.py` and the live link (Export to Ackee,

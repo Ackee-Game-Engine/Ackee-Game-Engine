@@ -376,7 +376,7 @@ motion on it moves the entity, as for any clip.
 It is deterministic: features are summed in a fixed order in `f32`, frames are visited in index
 order, nothing is hashed, and the trajectory model uses no `exp` or trigonometry, so the same
 inputs pick the same frames on every machine. A search of a 6,000-frame database (a few minutes of
-capture) costs about 0.02 ms in a release build, and a node searching every 0.1 s adds about 3 µs a tick to what a clip player costs; see [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#motion-matching-phase-35d).
+capture) costs about 0.02 ms in a release build, and a node searching every 0.1 s adds about 3 µs a tick to what a clip player costs; see [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md#motion-matching-phase-35d).
 
 What it is not: there is no learned (neural) matching, and the database is only as good as the
 clips — a set without start, stop and turn clips cannot start, stop or turn well, and motion

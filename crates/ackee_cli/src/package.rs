@@ -44,9 +44,8 @@
 use std::path::{Path, PathBuf};
 
 use ackee_engine::cook::{CookKind, CookOptions, CookReport, cook_to_file};
-use ackee_project::launcher::{
-    LAUNCHER_FILE, LauncherConfig, LauncherGame, LauncherPhysics, LauncherServer, LauncherWindow,
-    SERVER_LAUNCHER_FILE,
+use ackee_project::game_file::{
+    GAME_FILE, GameFile, GameFileGame, GameFilePhysics, GameFileServer, GameFileWindow, SERVER_FILE,
 };
 use ackee_project::{Project, normalize, relative_to};
 
@@ -327,7 +326,7 @@ pub fn package_layered(
                 .into_owned()
         })
         .collect();
-    let config = launcher_config(
+    let config = game_file(
         project,
         GameParts {
             modules,
@@ -339,7 +338,7 @@ pub fn package_layered(
             build_id: layering.build_id.clone(),
         },
     );
-    let config_path = out.join(LAUNCHER_FILE);
+    let config_path = out.join(GAME_FILE);
     std::fs::write(&config_path, config.to_toml())
         .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
     let patch = layering
@@ -399,7 +398,7 @@ pub(crate) fn write_notices(out: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot write `{}`: {e}", notices.display()))
 }
 
-/// What a package's launcher configuration says about its own files.
+/// What a package's game file says about its own files.
 pub(crate) struct GameParts {
     pub(crate) modules: Vec<String>,
     pub(crate) linked: Vec<String>,
@@ -411,11 +410,11 @@ pub(crate) struct GameParts {
 }
 
 /// `game.toml` for a package of `project` holding `parts`.
-pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherConfig {
+pub(crate) fn game_file(project: &Project, parts: GameParts) -> GameFile {
     let name = &project.manifest.project.name;
     let window = &project.manifest.window;
-    LauncherConfig {
-        game: LauncherGame {
+    GameFile {
+        game: GameFileGame {
             name: name.clone(),
             modules: parts.modules,
             linked: parts.linked,
@@ -438,7 +437,7 @@ pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherCo
             stream_over_kb: project.manifest.audio.stream_over_kb,
             audio: project.manifest.audio.clone(),
         },
-        window: LauncherWindow {
+        window: GameFileWindow {
             title: project.window_title(),
             width: window.width,
             height: window.height,
@@ -453,7 +452,7 @@ pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherCo
             mode: window.mode,
             monitor: window.monitor,
         },
-        physics: LauncherPhysics {
+        physics: GameFilePhysics {
             layers: project.manifest.physics.layers.clone(),
         },
         net: project.manifest.net.clone(),
@@ -464,6 +463,7 @@ pub(crate) fn launcher_config(project: &Project, parts: GameParts) -> LauncherCo
         platform: project.manifest.platform.clone(),
         cvars: project.manifest.cvars.clone(),
         texture_groups: project.manifest.texture_groups.clone(),
+        graphics: project.manifest.graphics.clone(),
     }
 }
 
@@ -534,7 +534,7 @@ fn chunk_pack(project: &Project, pack: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The packs a package's `game.toml` mounts, opened in order.
-fn game_packs(dir: &Path, config: &LauncherConfig) -> Result<Vec<ackee_engine::vfs::Pack>, String> {
+fn game_packs(dir: &Path, config: &GameFile) -> Result<Vec<ackee_engine::vfs::Pack>, String> {
     let layers = ackee_project::layers::content_layers(dir, &config.game, None)?;
     layers
         .layers
@@ -551,11 +551,11 @@ fn game_packs(dir: &Path, config: &LauncherConfig) -> Result<Vec<ackee_engine::v
 /// and a `game.toml` that mounts `old`'s packs and then it.
 fn write_patch(
     project: &Project,
-    config: &LauncherConfig,
+    config: &GameFile,
     out: &Path,
     old: &Path,
 ) -> Result<PatchWritten, String> {
-    let old_config = LauncherConfig::load(&old.join(LAUNCHER_FILE))?;
+    let old_config = GameFile::load(&old.join(GAME_FILE))?;
     if old_config.game.name != config.game.name {
         return Err(format!(
             "`{}` is a package of `{}`, not of `{}`",
@@ -587,7 +587,7 @@ fn write_patch(
     patched.game.pack.clone_from(&old_config.game.pack);
     patched.game.packs = old_config.game.packs.clone();
     patched.game.packs.push(file);
-    let config_path = dir.join(LAUNCHER_FILE);
+    let config_path = dir.join(GAME_FILE);
     std::fs::write(&config_path, patched.to_toml())
         .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
     Ok(PatchWritten {
@@ -853,7 +853,7 @@ pub fn add_server(
     packaged: &Packaged,
     server: &Path,
 ) -> Result<PathBuf, String> {
-    let game = LauncherConfig::load(&packaged.dir.join(LAUNCHER_FILE))?;
+    let game = GameFile::load(&packaged.dir.join(GAME_FILE))?;
     if !game.game.linked.is_empty() {
         return Err(
             "the dedicated server loads the module as a library; package without --static".into(),
@@ -864,23 +864,23 @@ pub fn add_server(
         .dir
         .join(format!("{name}_server{}", std::env::consts::EXE_SUFFIX));
     copy(server, &executable)?;
-    let config = LauncherConfig {
-        window: LauncherWindow::default(),
-        server: Some(LauncherServer {
+    let config = GameFile {
+        window: GameFileWindow::default(),
+        server: Some(GameFileServer {
             listen: format!("0.0.0.0:{}", project.manifest.net.port),
             status: None,
             fleet: None,
         }),
         ..game
     };
-    let path = packaged.dir.join(SERVER_LAUNCHER_FILE);
+    let path = packaged.dir.join(SERVER_FILE);
     std::fs::write(&path, config.to_toml())
         .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
     Ok(executable)
 }
 
 /// Copies each graph module's `*.graph.ron` files (keeping subdirectories) to
-/// `out/graphs/<name>` and returns the launcher entries.
+/// `out/graphs/<name>` and returns the game file's entries.
 pub(crate) fn copy_graph_modules(
     project: &Project,
     out: &Path,
@@ -931,7 +931,7 @@ pub(crate) fn copy_graph_modules(
 fn prepare_output(out: &Path) -> Result<(), String> {
     if out.is_dir() {
         let mut entries = std::fs::read_dir(out).map_err(|e| e.to_string())?;
-        if out.join(LAUNCHER_FILE).is_file() || out.join(SERVER_LAUNCHER_FILE).is_file() {
+        if out.join(GAME_FILE).is_file() || out.join(SERVER_FILE).is_file() {
             std::fs::remove_dir_all(out)
                 .map_err(|e| format!("cannot clear `{}`: {e}", out.display()))?;
         } else if entries.next().is_some() {

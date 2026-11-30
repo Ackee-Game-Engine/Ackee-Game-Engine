@@ -139,7 +139,7 @@ A foliage file can ask for its layer to be drawn as virtual geometry:
 Every instance out to the cull distance is then the first level's model as a cluster DAG, its
 detail chosen per instance on the GPU, in place of the levels and the impostor. On a wood of
 20,000 palms at 1080p that was 13–17% less GPU time than the levels and an impostor on the
-RTX 4070, and 1–1.5 ms more CPU time a frame ([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)),
+RTX 4070, and 1–1.5 ms more CPU time a frame ([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md)),
 so measure a CPU-bound scene. A virtual layer sways by its material's `sway`, not by the layer's
 `wind`, and a GPU without virtual geometry draws the levels as before.
 
@@ -193,8 +193,8 @@ proxies, the CLAS and cluster BLAS built and held, and the GPU time of their bui
 
 What it does not do yet: skinned characters still trace a refitted triangle BLAS, the top level is
 an ordinary TLAS rebuilt every frame rather than a partitioned one, and Direct3D 12 takes the
-proxies. [ADR 0063](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0063-rtx-mega-geometry.md)
-has why, and [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
+proxies. [ADR 0063](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0063-rtx-mega-geometry.md)
+has why, and [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md)
 what it costs.
 
 ## Seeing what it did
@@ -239,14 +239,14 @@ indirect draw of a fixed 124 triangles a cluster through a vertex shader, which 
 corner of every triangle. The two write the same visibility buffer bit for bit, so the choice is
 a cost and never a picture; `virtual_geometry: (raster: Vertex)` forces the vertex path for
 measuring, and `MeshAmplified` puts a task stage in front of the mesh one, which measured no faster
-than none on every scene it was tried on ([`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)).
+than none on every scene it was tried on ([`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md)).
 The frame's statistics say which drew: `vg_raster_mesh` and `vg_raster_amplified`.
 
 ## Further reading
 
-- [ADR 0036](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0036-virtual-geometry.md) — why it is built this way, including
+- [ADR 0036](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0036-virtual-geometry.md) — why it is built this way, including
   the things that were tried and did not work.
-- [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — the measured breakdown, and what
+- [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md) — the measured breakdown, and what
   the gallery does not measure.
 - [The samples](samples.md) — `gallery_rust` and `gallery_cpp` are the scene all of the above was
   measured on.

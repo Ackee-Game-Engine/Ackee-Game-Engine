@@ -9,21 +9,52 @@
 | `import ackee;` (C++ modules, optional) | Ninja or Visual Studio 17.8+, and GCC 14+ on Linux |
 | Linux | Vulkan drivers and the ALSA development headers (`libasound2-dev`) |
 
+## Download a build
+
+Each release has an archive for Windows and for Linux with the tools already built: the
+[latest stable release](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/latest),
+or the [nightly](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/tag/nightly),
+built from `main` every night it changes. Unpack one anywhere. It holds the engine's whole
+tree, with `ackee`, `ackee_player`, `ackee_editor` and `ackee_server` in `bin/`; `ackee` finds
+the engine around itself, so where this page says `target/debug/ackee`, use `bin/ackee`.
+`ackee --version` says which build it is. You still need the requirements above to build
+gameplay.
+
 ## Build the tools
 
 From the repository root:
 
 ```bash
-cargo build -p ackee_cli -p ackee_player -p ackee_editor
+cargo build -p ackee_cli -p ackee_player -p ackee_editor -p ackee_launcher
 ```
 
-This produces three programs in `target/debug`:
+This produces four programs in `target/debug`:
 
-- `ackee`, the command-line tool you use for everything else,
+- `ackee`, the command-line tool,
 - `ackee_player`, which runs games,
-- `ackee_editor`, the editor.
+- `ackee_editor`, the editor,
+- `ackee_launcher`, the window you start from.
 
-`ackee` finds the player and the editor next to itself, so keep them together.
+`ackee` finds the others next to itself, so keep them together.
+
+## Open the launcher
+
+```bash
+target/debug/ackee launcher
+```
+
+The [launcher](launcher.md) lists your projects, makes new ones and opens the editor. The
+first time, it lists the engine you just built. Three things to do there, in order:
+
+1. **Engines › Check.** The engine's own check of your machine: Rust, the C++ build tools,
+   CMake, your GPU, and how to fix anything that is missing. From a terminal it is
+   `target/debug/ackee doctor`.
+2. **Samples › Play.** Plays a sample, building it first, which proves the toolchain works.
+3. **New Project.** Makes a game from a template or a blank project, and opens it in the
+   editor.
+
+Everything the launcher does, `ackee` does from a terminal. The rest of this page is that way
+round.
 
 ## Play a sample
 
@@ -62,6 +93,9 @@ Open it in the editor:
 ```bash
 target/debug/ackee edit my_game
 ```
+
+A project made or opened this way appears in the launcher too: both keep the same list
+([`ackee projects`](reference/cli.md#ackee-projects-and-ackee-engines)).
 
 Next, [write your first component](first-component.md).
 

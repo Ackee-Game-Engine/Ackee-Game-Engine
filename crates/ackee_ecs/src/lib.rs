@@ -32,8 +32,10 @@ mod bundle;
 mod change;
 mod commands;
 mod component;
+mod dynamic;
 mod entity;
 mod error;
+mod external;
 mod query;
 mod reactive;
 mod system;
@@ -45,12 +47,17 @@ pub use bundle::Bundle;
 pub use change::{ComponentTicks, Ticks};
 pub use commands::CommandQueue;
 pub use component::{Component, ComponentDescriptor, ComponentId, Components};
+pub use dynamic::{
+    DynamicChunk, DynamicCursor, DynamicIter, DynamicQuery, DynamicQueryError, DynamicRun,
+    DynamicTerm, TermAccess,
+};
 pub use entity::Entity;
 pub use error::EcsError;
+pub use external::{ExternalBody, ExternalSystem, ExternalSystems};
 pub use query::{
     Access, Added, Changed, QueryChunk, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, With,
     Without,
 };
 pub use reactive::{MAX_OBSERVER_ROUNDS, ObserverFn, ObserverId, RequireFn, Trigger};
 pub use system::{SystemAccess, SystemWorld, WorldView};
-pub use world::{ResourceGuard, World};
+pub use world::{DynamicResourceId, MigrateFn, ResourceGuard, World};

@@ -8,6 +8,16 @@
 //! nothing to write: a Linux desktop takes its icon from a `.desktop` file, and Steam from the
 //! icons uploaded to Steamworks.
 
+// Reading an `.ico` is the same everywhere and is tested everywhere, but only the Windows
+// `embed` calls it: on other targets the readers are used by the tests alone.
+#![cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only the Windows `embed` reads an .ico outside the tests"
+    )
+)]
+
 use std::path::Path;
 
 /// One image of an `.ico` file, with the directory entry that describes it.

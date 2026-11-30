@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. Ackee Engine License; see /LICENSE at the repository root.
+# Copyright (c) 2026 Ackee Technologies LLC. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """Scripts against a real headless server, ``ackee mcp --stdio`` on a copy of the demo.
 
 These need the ``ackee`` program: ``$ACKEE_EXE``, or ``ackee`` on the path. Without it they

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. Ackee Engine License; see /LICENSE at the repository root.
+# Copyright (c) 2026 Ackee Technologies LLC. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """The wire format: newline-delimited JSON-RPC 2.0, and the arguments a wrapper sends.
 
 Every message is one line of UTF-8 JSON, as ``ackee mcp`` reads and writes them over stdio

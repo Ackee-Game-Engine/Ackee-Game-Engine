@@ -60,7 +60,7 @@ ignores the list.
 **A model of several materials.** A level replaces the model's *first* primitive and wears the
 model's material; a tree of bark and leaves would keep its leaves at full detail at every
 distance. Two settings make a level the whole model
-([ADR 0072](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0072-levels-of-detail-that-are-whole-models-and-shared-textures.md)):
+([ADR 0072](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0072-levels-of-detail-that-are-whole-models-and-shared-textures.md)):
 
 ```ron
 // models/birch.glb.model.ron
@@ -108,7 +108,7 @@ hair, cloth, particles, local lights, terrains and their foliage — what an edi
 entities leave out. Physics, navigation and sound are untouched. It is not occlusion culling: a
 part switched off in view vanishes. Fogbound's Shaft Nine switches off the levels whose height
 band the eye is not in (`samples/fogbound_rust/src/sight.rs` in [Fogbound's repository](https://github.com/OppositeMusical/Fogbound)); [ADR
-0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
+0062](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)
 has the measurements behind it.
 
 To fade a part out rather than switch it off -- or to draw it tinted, as a ghost or a copy in
@@ -119,7 +119,7 @@ fog -- give it an `Appearance` instead: see [Tints, fades and ghosts](appearance
 A building seen from inside it is mostly walls: whatever is in the other rooms is hidden, and the
 GPU's occlusion culling finds that out only after the CPU has put every chair of every room in
 the frame's lists. **Rooms and portals** let the renderer know it beforehand
-([ADR 0064](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0064-rooms-and-portals.md)).
+([ADR 0064](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0064-rooms-and-portals.md)).
 A `room` is a box -- the space inside an interior's walls -- and a `portal` is an opening
 between two rooms or between a room and the outside: a doorway, a window, a stairwell, open or
 shut.
@@ -162,7 +162,7 @@ ctx.set_field(door, "Portal", "open", Value::Bool(true));   // the room beyond i
 `rooms_reached` reads how many rooms the last frame reached. A scene without rooms draws exactly
 what it drew before. The editor draws the rooms and what the view reached (**Show > Rooms**);
 `rooms.layout`, `rooms.visit` and `rooms.fit` do the same over MCP. What it saves is in
-[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+[`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md).
 
 ## Volumes and profiles
 
@@ -1288,7 +1288,7 @@ faster where the tracing is the work (seven times on the night market at 2,048 s
 bounces, on an RTX 4070 against 12 CPU threads), and many times faster under a `sky_atmosphere`,
 whose sky the CPU computes for every ray that reaches it and the GPU reads from a table computed
 once; `ackee bake` prints the time it took and the probes it baked a second, and
-[`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md#baking-on-the-gpu-phase-34)
+[`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md#baking-on-the-gpu-phase-34)
 has the numbers.
 
 The CPU stays the default, and the probe files it writes are the same bytes on every machine. A
@@ -1929,7 +1929,7 @@ A shaft fades in over the first few of its lamp's radii, where a real lens is no
 inverse square assumes, and over the first two metres of a light the camera carries: without
 that, a flashlight's first metres of fog were brighter than the tunnel it lit and filled the
 lower middle of the view.
-[ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md)
+[ADR 0061](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md)
 has the numbers.
 
 The volume keeps nine tenths of each froxel from the frame before, which is what hides the
@@ -2389,9 +2389,9 @@ read back before tonemapping, which is a change to the renderer rather than to t
 ## The deferred pipeline
 
 The renderer is clustered forward: every opaque surface is lit where it is drawn, in one long
-material shader ([ADR 0017](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0017-clustered-forward-shading.md)).
+material shader ([ADR 0017](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0017-clustered-forward-shading.md)).
 On the Full tier a project, a camera or a player can choose a second, **deferred** opaque path
-instead ([ADR 0069](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0069-a-deferred-pipeline-beside-the-forward-one.md)):
+instead ([ADR 0069](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0069-a-deferred-pipeline-beside-the-forward-one.md)):
 the surfaces are written to a G-buffer over the pre-pass's depth, the decals and the weather are
 applied over it, and one compute pass lights every pixel through the same cluster lists and the
 same lighting functions. Everything around the opaque scene is shared: the pre-pass, the
@@ -2627,7 +2627,7 @@ backend = "auto"   # or "vulkan" or "dx12"
 ```
 
 `auto` is Vulkan on Windows. That is a measured choice, recorded in
-[ADR 0066](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md):
+[ADR 0066](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0066-direct3d-12-as-a-first-class-backend.md):
 D3D12 draws the same frames (every renderer test and parity sample passes on it, and its
 screenshots are within SSIM 0.997 of Vulkan's, with every run report identical) and is no faster
 once running (3% cheaper on the villa's GPU frame, a sixth dearer in the storm's forward pass, the
@@ -2638,7 +2638,7 @@ the next start.
 
 **DXC's output is kept between runs.** Ackee's patched wgpu-hal stores what DXC compiled, so only
 the first start on a machine pays for it: later starts compile nothing and draw the same frames
-byte for byte ([ADR 0076](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md)).
+byte for byte ([ADR 0076](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0076-the-engines-own-changes-to-wgpu-hal.md)).
 The cache lives beside the pipeline cache, in `%LOCALAPPDATA%\ackee\pipelines\<game title>\dxc`
 for a game's player and `...\pipelines\editor\dxc` for the editor; an entry is keyed by the HLSL,
 every compiler flag and the DXC build itself, so a changed shader or another DXC compiles again,
@@ -2704,7 +2704,7 @@ every fallback, and still draws the same scene.
 | Texture streaming | [Texture streaming](texture-streaming.md), from a portable feedback pass | yes | yes | every level resident (`texture_budget_mb = 0`) |
 | Sampler feedback | — measured as the source of streaming's feedback, slower than the portable pass and less exact; not used | — | — | — |
 | Variable-rate shading | — deferred; planned as Phase 28f | — | — | full rate |
-| Shader execution reordering | — not now ([ADR 0075](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0075-shader-execution-reordering-not-now.md)): it needs ray-tracing pipelines, and every traced pass here is an inline query | — | — | — |
+| Shader execution reordering | — not now ([ADR 0075](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0075-shader-execution-reordering-not-now.md)): it needs ray-tracing pipelines, and every traced pass here is an inline query | — | — | — |
 | DLSS, Ray Reconstruction, Frame Generation | [Upscaling](upscaling.md) on an RTX GPU, recorded into the frame on both backends | yes | yes | FSR 3 |
 
 **When something is off that should not be,** the editor's **Problems** panel says so under
@@ -2736,30 +2736,30 @@ Shaders can share code and branch per tier:
 
 Why the renderer is built the way it is, including what was tried and did not work:
 
-- [ADR 0003](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0003-wgpu-renderer.md) and
-  [ADR 0015](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0015-render-graph-and-tiers.md) — wgpu, the frame graph and the two
+- [ADR 0003](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0003-wgpu-renderer.md) and
+  [ADR 0015](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0015-render-graph-and-tiers.md) — wgpu, the frame graph and the two
   tiers.
-- [ADR 0037](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0037-render-volumes-and-profiles.md) — why a profile holds overrides
+- [ADR 0037](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0037-render-volumes-and-profiles.md) — why a profile holds overrides
   rather than values, and why an effect needs three states and not two.
-- [ADR 0038](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0038-physical-camera.md) — the one constant that ties the renderer's
+- [ADR 0038](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0038-physical-camera.md) — the one constant that ties the renderer's
   kilolux to a real luminance, and why the meter never reads back.
-- [ADR 0039](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0039-post-and-material-extensions.md) — why the display-referred tail
+- [ADR 0039](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0039-post-and-material-extensions.md) — why the display-referred tail
   has that order, and why eight optional layers are uniform flags rather than 256 pipelines.
-- [ADR 0040](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0040-atmosphere-and-volumetrics.md) — why the sky is computed on both
+- [ADR 0040](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0040-atmosphere-and-volumetrics.md) — why the sky is computed on both
   tiers, and the sampler wrap that quietly halved the midday light.
-- [ADR 0047](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md) — why the frame changes size at one pass,
+- [ADR 0047](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0047-temporal-upscalers.md) — why the frame changes size at one pass,
   and what runs on each side of it.
-- [ADR 0053](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0053-toon-shading-and-outlines.md) — why the bands are cut
+- [ADR 0053](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0053-toon-shading-and-outlines.md) — why the bands are cut
   per light and the ink is found on the inverse depth, and why it goes in between the opaque
   scene and what blends over it, before the temporal filter.
-- [ADR 0054](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0054-spot-light-beams-and-fog-history-clamp.md) — why a spot
+- [ADR 0054](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0054-spot-light-beams-and-fog-history-clamp.md) — why a spot
   light's shaft is drawn per pixel rather than through the froxels, and why the fog's history is
   clamped.
-- [ADR 0061](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md) — why every spot light
+- [ADR 0061](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0061-a-shaft-for-every-spot-light.md) — why every spot light
   in the fog is a shaft, how the screen's tiles list them, and why a lamp's toon highlight and the
   aerial perspective under a floor changed with them.
-- [ADR 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md) — why a game can
+- [ADR 0062](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md) — why a game can
   switch a part of its level off, what it hides, and why the tier is readable by name.
-- [`docs/perf.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
+- [`docs/perf.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md) — what the samples measure.
 - [The samples](samples.md) — `villa_rust` and `villa_cpp` are the scene most of this chapter
   describes.

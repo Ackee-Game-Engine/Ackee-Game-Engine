@@ -1013,4 +1013,15 @@ ackee_abi_core::abi_table! {
     low_latency_get() -> u32 = ACKEE_LOW_LATENCY_OFF; host => crate::api_latency::low_latency_get;
     latency_report(out: SizedOut<AckeeLatencyReport>) -> bool = false;
         host => crate::api_latency::latency_report;
+    system_query_next(); manual => crate::api_data::system_query_next;
+    system_mark_changed(); manual => crate::api_data::system_mark_changed;
+    system_resource(); manual => crate::api_data::system_resource;
+    data_handle(); manual => crate::api_data::data_handle;
+    resource_handle(); manual => crate::api_data::resource_handle;
+    data_get(); manual => crate::api_data::data_get;
+    resource_get(); manual => crate::api_data::resource_get;
+    command_spawn(); manual => crate::api_data::command_spawn;
+    command_insert(); manual => crate::api_data::command_insert;
+    command_remove(); manual => crate::api_data::command_remove;
+    command_despawn(); manual => crate::api_data::command_despawn;
 }

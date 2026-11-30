@@ -258,8 +258,7 @@ impl Spline {
         let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for piece in pieces {
             // Catmull-Rom stays inside its four points' hull.
-            for k in piece.saturating_sub(1)..=(piece + 2).min(n - 1) {
-                let p = self.points[k];
+            for p in &self.points[piece.saturating_sub(1)..=(piece + 2).min(n - 1)] {
                 out[0] = out[0].min(p[0] - reach);
                 out[1] = out[1].min(p[2] - reach);
                 out[2] = out[2].max(p[0] + reach);

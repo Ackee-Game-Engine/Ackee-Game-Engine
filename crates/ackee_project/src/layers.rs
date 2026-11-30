@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::launcher::LauncherGame;
+use crate::game_file::GameFileGame;
 
 /// The directory beside `game.toml` whose packs are DLC.
 pub const DLC_DIR: &str = "dlc";
@@ -62,7 +62,7 @@ impl Layers {
 
 /// The player's mod directory for the game called `name`: beside its saves.
 pub fn user_mods_dir(name: &str) -> Option<PathBuf> {
-    crate::launcher::user_save_dir(name)
+    crate::user_dirs::user_save_dir(name)
         .and_then(|saves| saves.parent().map(|dir| dir.join(MODS_DIR)))
 }
 
@@ -79,7 +79,7 @@ pub fn parse_load_order(text: &str) -> Vec<String> {
 /// `mods_dir` (none when `None`). Fails when a pack `game.toml` names is missing.
 pub fn content_layers(
     base: &Path,
-    game: &LauncherGame,
+    game: &GameFileGame,
     mods_dir: Option<&Path>,
 ) -> Result<Layers, String> {
     let mut out = Layers::default();
@@ -141,8 +141,8 @@ pub fn content_layers(
 mod tests {
     use super::*;
 
-    fn game(pack: Option<&str>, packs: &[&str]) -> LauncherGame {
-        let mut game: LauncherGame = toml::from_str("name = \"g\"\nscene = \"level.ron\"").unwrap();
+    fn game(pack: Option<&str>, packs: &[&str]) -> GameFileGame {
+        let mut game: GameFileGame = toml::from_str("name = \"g\"\nscene = \"level.ron\"").unwrap();
         game.pack = pack.map(str::to_owned);
         game.packs = packs.iter().map(|p| (*p).to_owned()).collect();
         game

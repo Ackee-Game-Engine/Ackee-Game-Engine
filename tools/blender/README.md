@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Copyright (C) 2026 Ackee Engine -->
+<!-- Copyright (C) 2026 Ackee Technologies LLC -->
 
 # The Ackee character add-on for Blender
 

@@ -48,12 +48,42 @@ pub use reflected::{EngineComponent, EngineComponents};
 
 /// Position, rotation and scale of an entity, relative to its [`Parent`] (or to the
 /// world when it has none).
+///
+/// `repr(C)` (Phase 26): a module system's query hands its column across the C ABI as an array
+/// of `AckeeTransformData`, so the layout is pinned. glam's `Quat` is 16-byte aligned, so C's
+/// rules put four bytes of padding after the translation and four after the scale: 48 bytes,
+/// with the rotation at 16 and the scale at 32, which is what the layout had before it was
+/// pinned and what [`TRANSFORM_HAS_C_LAYOUT`] says it has. Where glam's `Quat` is four plain
+/// floats the struct is 40 bytes with the rotation at 12: on wasm32 without `simd128`, and in
+/// a `deterministic` build, whose physics switches glam's SIMD off. The script host gives a
+/// module system no `Transform` column there, since the column would not be the C struct.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     pub translation: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
 }
+
+/// Whether this build lays [`Transform`] out as `AckeeTransformData` is: 48 bytes aligned to 16,
+/// the rotation at 16 and the scale at 32. True wherever glam's `Quat` is a SIMD vector, which
+/// is every build a game ships from today; false on wasm32 without `simd128` and in a
+/// `deterministic` build.
+pub const TRANSFORM_HAS_C_LAYOUT: bool = size_of::<Transform>() == 48
+    && align_of::<Transform>() == 16
+    && std::mem::offset_of!(Transform, rotation) == 16
+    && std::mem::offset_of!(Transform, scale) == 32;
+
+const _: () = {
+    assert!(std::mem::offset_of!(Transform, translation) == 0);
+    // One of the two layouts glam's `Quat` gives, and never a third.
+    assert!(
+        TRANSFORM_HAS_C_LAYOUT
+            || (size_of::<Transform>() == 40
+                && std::mem::offset_of!(Transform, rotation) == 12
+                && std::mem::offset_of!(Transform, scale) == 28)
+    );
+};
 
 impl Component for Transform {}
 

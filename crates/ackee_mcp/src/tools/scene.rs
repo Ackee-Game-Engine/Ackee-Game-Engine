@@ -664,6 +664,53 @@ pub const TOOLS: &[ToolDesc] = &[
         long_running: false,
     },
     ToolDesc {
+        name: "scene.resources",
+        title: "Module resources",
+        summary: "Lists the loaded modules' resources (Phase 26): each one's fields, types and \
+                  live values, and the values the scene starts it at.",
+        details: "A module resource is a plain-data singleton a module declares, read and \
+                  written by its systems. Set the scene's starting values with \
+                  `scene.set_resource`.",
+        permission: Permission::Read,
+        params: &[],
+        result: "`resources`: an array of `{ name, replicated, fields: [{ name, type, value }], \
+                 scene: { field: value } }`.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.set_resource",
+        title: "Set a module resource",
+        summary: "Sets the value the scene starts a module resource's field at (Phase 26), \
+                  undoably.",
+        details: "The value is written as a scene file writes it: numbers, lists of numbers \
+                  for vectors, names for enums, an entity's scene id.",
+        permission: Permission::Edit,
+        params: &[
+            Param::required("resource", ParamType::Text, "The resource, `module.Name`"),
+            Param::required("field", ParamType::Text, "The field's name"),
+            Param::required("value", ParamType::Any, "The field's value"),
+        ],
+        result: "the scene's values for that resource.",
+        read_only: false,
+        long_running: false,
+    },
+    ToolDesc {
+        name: "scene.schedule",
+        title: "The game's schedule",
+        summary: "Lists the game's schedule as it would run: every stage, its layers, and what \
+                  each system declared, the modules' systems among the engine's (Phase 26).",
+        details: "Systems in one layer run at the same time; an exclusive system has a layer of \
+                  its own. `modules` is the loaded modules' systems with their layers.",
+        permission: Permission::Read,
+        params: &[],
+        result: "`text`: the schedule as the engine describes it; `modules`: an array of \
+                 `{ label, stage, layer, layers, parallel, main_thread, commands, predicted, \
+                 queries, resources, after, before }`.",
+        read_only: true,
+        long_running: false,
+    },
+    ToolDesc {
         name: "scene.set_globals",
         title: "Scene globals",
         summary: "Replaces the scene's named numbers, which gameplay and graphs read.",
@@ -751,6 +798,9 @@ impl ToolSet for SceneTools {
             "scene.weather_get" => Ok(ToolOutput::json(weather_json(session.editor()))),
             "scene.weather_set" => weather_set(session, args),
             "scene.set_globals" => set_globals(session, args),
+            "scene.resources" => Ok(ToolOutput::json(resources_json(session.editor()))),
+            "scene.set_resource" => set_resource(session, args),
+            "scene.schedule" => Ok(ToolOutput::json(schedule_json(session.editor_mut()))),
             other => Err(ToolError::new(format!("`{other}` has no handler"))),
         }
     }
@@ -1836,6 +1886,97 @@ fn weather_fields() -> Vec<String> {
         .into_iter()
         .filter(|name| name != "transitions")
         .collect()
+}
+
+fn resources_json(editor: &Editor) -> Value {
+    let world = editor.world();
+    let Some(host) = world.resource::<ackee_engine::ScriptHost>() else {
+        return serde_json::json!({ "resources": [] });
+    };
+    let resources: Vec<Value> = host
+        .resource_names()
+        .into_iter()
+        .map(|name| {
+            let fields = host.resource_fields(&name);
+            let values = host.resource_properties(world, &name);
+            let fields: Vec<Value> = fields
+                .iter()
+                .map(|f| {
+                    let value = values
+                        .iter()
+                        .find(|(n, _)| *n == f.name)
+                        .map(|(_, v)| {
+                            crate::value::to_json_typed(v, &f.ty, &crate::value::NoEntities)
+                        })
+                        .unwrap_or(Value::Null);
+                    serde_json::json!({ "name": f.name, "type": f.ty.to_string(), "value": value })
+                })
+                .collect();
+            let scene = editor
+                .document()
+                .resources
+                .get(&name)
+                .map(|fields| serde_json::to_value(fields).unwrap_or(Value::Null))
+                .unwrap_or(Value::Object(Map::new()));
+            serde_json::json!({
+                "name": name,
+                "replicated": host.resource_replicated(&name),
+                "fields": fields,
+                "scene": scene,
+            })
+        })
+        .collect();
+    serde_json::json!({ "resources": resources })
+}
+
+fn set_resource(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {
+    let resource = args.text("resource")?.to_owned();
+    let field = args.text("field")?.to_owned();
+    let value = args
+        .value("value")?
+        .ok_or_else(|| ToolError::new("`value` is required"))?;
+    let literal: ackee_engine::scene::format::PropertyLiteral =
+        serde_json::from_value(value.clone())
+            .map_err(|e| ToolError::new(format!("`value` is not a scene value: {e}")))?;
+    failed(
+        session
+            .editor_mut()
+            .set_scene_resource(&resource, &field, literal),
+    )?;
+    Ok(ToolOutput::json(
+        session
+            .editor()
+            .document()
+            .resources
+            .get(&resource)
+            .map(|fields| serde_json::to_value(fields).unwrap_or(Value::Null))
+            .unwrap_or(Value::Null),
+    ))
+}
+
+fn schedule_json(editor: &mut Editor) -> Value {
+    let modules: Vec<Value> = editor
+        .module_systems()
+        .into_iter()
+        .map(|row| {
+            let s = row.summary;
+            serde_json::json!({
+                "label": s.label,
+                "stage": s.stage,
+                "layer": row.layer.map(|l| l.0),
+                "layers": row.layer.map(|l| l.1),
+                "parallel": s.parallel,
+                "main_thread": s.main_thread,
+                "commands": s.commands,
+                "predicted": s.predicted,
+                "queries": s.queries,
+                "resources": s.resources,
+                "after": s.after,
+                "before": s.before,
+            })
+        })
+        .collect();
+    serde_json::json!({ "text": editor.describe_schedule(), "modules": modules })
 }
 
 fn set_globals(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError> {

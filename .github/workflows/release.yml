@@ -1,0 +1,84 @@
+name: Release
+
+# The stable channel (docs/RELEASING.md). Pushing a tag `v<version>` builds the engine from it
+# and drafts a GitHub release with the archives, their checksums and the changelog's section
+# for that version. A maintainer reads the draft and publishes it. Run by hand from the Actions
+# tab, it builds a branch or tag the same way and publishes nothing: a rehearsal.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: The tag, Cargo.toml and the changelog agree
+    runs-on: ubuntu-24.04
+    outputs:
+      date: ${{ steps.day.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: day
+        run: echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+      - name: The tag is `v` and the workspace version, with a changelog section
+        if: github.ref_type == 'tag'
+        run: python3 scripts/release.py check-tag "$GITHUB_REF_NAME"
+      - name: The tagged commit is on main or a release branch
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/release/*:refs/remotes/origin/release/*'
+          if ! git branch -r --contains "$GITHUB_SHA" | grep -Eq 'origin/(main|release/)'; then
+            echo "::error::$GITHUB_REF_NAME is not on main or a release/* branch, so it was never reviewed"
+            exit 1
+          fi
+
+  build:
+    needs: verify
+    uses: ./.github/workflows/build-engine.yml
+    with:
+      channel: stable
+      ref: ${{ github.sha }}
+      date: ${{ needs.verify.outputs.date }}
+
+  draft:
+    name: Draft the GitHub release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: ackee-stable-*
+          merge-multiple: true
+      - name: Notes
+        run: |
+          {
+            python3 scripts/release.py notes "${GITHUB_REF_NAME#v}" --links "https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+            echo
+            echo "## Checksums (SHA-256)"
+            echo '```'
+            cat dist/*.sha256
+            echo '```'
+          } > notes.md
+      - name: Draft
+        run: |
+          # A version with a pre-release part (0.2.0-rc.1) is marked as one.
+          pre=""
+          [[ "$GITHUB_REF_NAME" == *-* ]] && pre="--prerelease"
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.tar.gz \
+            --verify-tag --draft $pre \
+            --title "Ackee ${GITHUB_REF_NAME#v}" --notes-file notes.md

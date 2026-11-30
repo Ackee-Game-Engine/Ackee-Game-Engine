@@ -44,7 +44,7 @@ animation debugger there shows what a running game's figures are playing and ble
 ## A clip of your own
 
 The mannequin is made by a script in the engine, `tools/blender_art/starter/character.py`, run
-in Blender 5.2 ([the README beside it](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/tools/blender_art/starter/README.md)).
+in Blender 5.2 ([the README beside it](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/tools/blender_art/starter/README.md)).
 Each clip is a function that keys bone rotations; add one (a wave: the right upper arm raised
 and swung) to the list in `clips`, run the build, and copy the new `models/mannequin.glb` into
 your project's `assets/models`. Any rigged glTF with clips works the same way, from Blender or

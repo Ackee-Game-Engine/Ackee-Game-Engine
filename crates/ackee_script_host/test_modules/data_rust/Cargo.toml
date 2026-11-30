@@ -1,0 +1,18 @@
+[package]
+name = "data_rust"
+description = "Test module for Phase 26's data components, resources and systems (build variants via ACKEE_DATA_VARIANT)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# rlib too, so tests can link it into themselves as a static module.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ackee.workspace = true
+
+[lints]
+workspace = true

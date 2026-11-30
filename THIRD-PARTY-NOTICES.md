@@ -1,6 +1,7 @@
 # Third-party notices
 
-The Ackee Engine is under the Ackee Engine License (see [LICENSE](LICENSE)). This file lists everything in this
+The Ackee Engine is licensed under MIT OR Apache-2.0, at your option (see [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE)). This file lists everything in this
 repository, or fetched into a build of it, that is **not** Ackee's own: what it is, where it is,
 the licence it comes under, and where that licence's text is kept. The licence texts themselves
 are in the files it points to.
@@ -19,8 +20,8 @@ Two generated files hold the full texts for what ships in binaries. Both are gen
 | What | Where | Licence | Text |
 |---|---|---|---|
 | Hack, a font | `crates/ackee_render/fonts/` (in-game UI text) | MIT and the Bitstream Vera licence | [Hack-LICENSE.txt](crates/ackee_render/fonts/Hack-LICENSE.txt) |
-| Hanken Grotesk, a font | `crates/ackee_editor/fonts/` (the editor) | SIL Open Font License 1.1 | [OFL-HankenGrotesk.txt](crates/ackee_editor/fonts/OFL-HankenGrotesk.txt) |
-| Azeret Mono, a font | `crates/ackee_editor/fonts/` (the editor, and the wordmark in `docs/branding`) | SIL Open Font License 1.1 | [OFL-AzeretMono.txt](crates/ackee_editor/fonts/OFL-AzeretMono.txt) |
+| Hanken Grotesk, a font | `crates/ackee_ui_kit/fonts/` (the editor and the launcher) | SIL Open Font License 1.1 | [OFL-HankenGrotesk.txt](crates/ackee_ui_kit/fonts/OFL-HankenGrotesk.txt) |
+| Azeret Mono, a font | `crates/ackee_ui_kit/fonts/` (the editor and the launcher, and the wordmark in `docs/branding`) | SIL Open Font License 1.1 | [OFL-AzeretMono.txt](crates/ackee_ui_kit/fonts/OFL-AzeretMono.txt) |
 | AMD FidelityFX SDK v1.1.4: FSR 1, the FSR 3.1 upscaler and FSR 3 frame generation, ported to WGSL and Rust | `crates/ackee_upscale` | MIT | [crates/ackee_upscale/LICENSES.md](crates/ackee_upscale/LICENSES.md), with every ported file listed, and the header of each ported shader |
 | Minimal AgX by Benjamin Wrensch: the AgX tonemapper's constants and curve fit | `crates/ackee_render/src/grading.rs`, `crates/ackee_render/src/shaders/post.wgsl` | MIT | [licenses/components/Minimal-AgX.txt](licenses/components/Minimal-AgX.txt), and the comment beside each copy |
 | NVAPI's declarations for NVIDIA Reflex: the function ids, parameter structures and marker numbers of its low latency calls, transcribed from `nvapi.h`, `nvapi_lite_common.h` and `nvapi_interface.h` (<https://github.com/NVIDIA/nvapi>). No NVIDIA library is linked or shipped; the calls go to the `nvapi64.dll` the display driver installs | `crates/ackee_render/src/low_latency/nvapi.rs` | MIT | [licenses/components/NVAPI.txt](licenses/components/NVAPI.txt), and the comment at the head of the file |
@@ -56,6 +57,31 @@ data files are used, as `content/humans/LICENSES.md` explains.
 | Poly Haven and ambientCG assets, when someone downloads them through the editor's Library tab | the editor | CC0 1.0 for the assets; each site's API terms for the service | the Library tab credits each site |
 
 `tools/face_capture` can use MediaPipe and OpenCV if they are installed. They are not shipped.
+
+### When a game ships them
+
+The engine's own licence does not cover these libraries, and as MIT and Apache-2.0 it cannot pass
+their suppliers' terms on to anyone. Each developer fetches them under the supplier's terms, and a
+developer who ships a game with them is their distributor. What those terms ask of a distributor,
+in short (the licence files beside each library are what apply, and this is not legal advice):
+
+- **Keep the notices:** keep the licence files `ackee package` puts beside each library, and the
+  libraries' own copyright notices.
+- **Flow-down terms:** the Windows SDK's redistributable-code terms (DXC taken with
+  `fetch-dxc.ps1 -Source Sdk`) and the DirectX 12 Agility SDK's terms ask a distributor to bind
+  its end users to terms that protect Microsoft at least as much as Microsoft's own. NVIDIA's RTX
+  SDKs License asks the same for DLSS. A game's end-user licence is where those terms go.
+- **Indemnity:** Microsoft's and NVIDIA's terms ask the distributor to indemnify them against
+  claims arising from its program.
+- **Notice:** NVIDIA asks to be told before a game using DLSS is released commercially.
+- **Names and marks:** no supplier name or trademark used in a way that suggests it endorses the
+  game (see [Trademarks](#trademarks)).
+- **Platforms:** only the platforms and architectures each supplier's list allows. DXC from the
+  Windows SDK is x64 and x86 only.
+
+A game that does not set up the optional libraries (DLSS, the Agility SDK) ships without them.
+DXC 1.9 from NuGet, the default since 2026-10-03, comes under the LLVM licence (University of
+Illinois/NCSA) and MIT, which ask only that the notices travel with it.
 
 ## Under its own licence: the Blender add-on
 

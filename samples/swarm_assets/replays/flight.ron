@@ -1,0 +1,17 @@
+// A flight through the swarm: the player heads north-east into the gathering agents, sweeps
+// west with its repeller widened, then turns south. Frames are 60 Hz; `ackee parity` takes its
+// screenshot at frame 600 and the engine's test simulates 900.
+(
+    events: [
+        (frame: 120, key: KeyW, down: true),
+        (frame: 120, key: KeyD, down: true),
+        (frame: 260, key: KeyD, down: false),
+        (frame: 300, key: Space, down: true),
+        (frame: 300, key: KeyA, down: true),
+        (frame: 470, key: KeyW, down: false),
+        (frame: 470, key: KeyS, down: true),
+        (frame: 520, key: Space, down: false),
+        (frame: 620, key: KeyA, down: false),
+        (frame: 760, key: KeyS, down: false),
+    ],
+)

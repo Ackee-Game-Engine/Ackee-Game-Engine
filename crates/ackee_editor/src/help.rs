@@ -22,7 +22,7 @@ use crate::widgets::{self, ButtonKind};
 
 /// Where the book's sources are read online when it has not been built here.
 pub const BOOK_ONLINE: &str =
-    "https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/book/src/";
+    "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/book/src/";
 
 /// A place in the book: a page under `docs/book/src`, and a heading's anchor on it (empty for
 /// the top of the page).
@@ -121,6 +121,11 @@ pub fn tab_topic(tab: Tab) -> Option<Topic> {
         Tab::Problems => topic(
             "Compile problems in the graphs, and errors in the log",
             "visual-scripting.md",
+            "",
+        ),
+        Tab::Systems => topic(
+            "The modules' systems: what each reads and writes, and where it runs",
+            "data-and-systems.md",
             "",
         ),
         Tab::Library => topic(
@@ -302,6 +307,9 @@ pub struct HelpPanel {
     pub status: Option<(String, bool)>,
     /// The project made last, to open.
     pub made: Option<PathBuf>,
+    /// The engine's samples (`ackee_project::samples`, the list `ackee samples` and the
+    /// launcher's Samples page show), read the first time the panel is drawn.
+    pub samples: Option<Vec<ackee_project::samples::Sample>>,
 }
 
 impl Default for HelpPanel {
@@ -313,6 +321,7 @@ impl Default for HelpPanel {
             folder: String::new(),
             status: None,
             made: None,
+            samples: None,
         }
     }
 }
@@ -448,64 +457,11 @@ pub fn getting_started(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiSta
     }
 }
 
-/// The samples of the engine at `root`: each sample's name and the languages it is in, sorted.
-/// Templates (`starter_*`) and asset folders are left out.
-pub fn samples(root: &Path) -> Vec<(String, Vec<Language>)> {
-    let mut out: Vec<(String, Vec<Language>)> = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root.join("samples")) else {
-        return out;
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|e| e.path().join("ackee.toml").is_file())
-        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
-        .collect();
-    names.sort();
-    for name in names {
-        let (base, language) = match name.rsplit_once('_') {
-            Some((base, "rust")) => (base, Language::Rust),
-            Some((base, "cpp")) => (base, Language::Cpp),
-            Some((base, "graph")) => (base, Language::Graph),
-            _ => continue,
-        };
-        if base.starts_with("starter_") {
-            continue;
-        }
-        match out.iter_mut().find(|(b, _)| b == base) {
-            Some((_, languages)) => languages.push(language),
-            None => out.push((base.to_owned(), vec![language])),
-        }
-    }
-    out
-}
-
-fn suffix(language: Language) -> &'static str {
-    match language {
-        Language::Rust => "rust",
-        Language::Cpp => "cpp",
-        Language::Graph => "graph",
-    }
-}
-
-/// Opens a project in a new editor, through `ackee edit` (which builds its module first).
-fn edit(project: &Path) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let ackee = exe.with_file_name(format!("ackee{}", std::env::consts::EXE_SUFFIX));
-    if !ackee.is_file() {
-        return Err(format!(
-            "`ackee` is not beside the editor; run `ackee edit {}`",
-            project.display()
-        ));
-    }
-    std::process::Command::new(ackee)
-        .arg("edit")
-        .arg(project)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("cannot start `ackee edit`: {e}"))
-}
-
 /// The Templates & Samples panel.
+///
+/// A project is made and opened as the Ackee Launcher makes and opens one (Phase 93h): by the
+/// `ackee` beside the editor, so both leave the same project behind and put it on the same
+/// list. The samples are the engine's own list of them, `ackee_project::samples`.
 pub fn templates_and_samples(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     let root = engine_root();
     let panel = &mut state.help;
@@ -574,24 +530,17 @@ pub fn templates_and_samples(ui: &mut egui::Ui, editor: &mut Editor, state: &mut
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if widgets::button(ui, Some(Icon::Plus), "Make the Game", ButtonKind::Accent).clicked() {
-            let made = ackee_project::starter::create(
+            let made = crate::launcher::new_project(
                 Path::new(&panel.folder),
-                panel.name.trim(),
+                &panel.name,
                 panel.language,
-                panel.template,
-                &root,
+                panel.template.name(),
             );
             match made {
-                Ok(created) => {
-                    panel.status = Some((
-                        format!(
-                            "Made {} ({} files). Open it to play.",
-                            created.dir.display(),
-                            created.files.len()
-                        ),
-                        false,
-                    ));
-                    panel.made = Some(created.dir);
+                Ok(made) => {
+                    // `ackee`'s own line: what it made, where, and of how many files.
+                    panel.status = Some((format!("{}. Open it to play.", made.message), false));
+                    panel.made = Some(made.dir);
                 }
                 Err(error) => {
                     panel.status = Some((error, true));
@@ -603,7 +552,7 @@ pub fn templates_and_samples(ui: &mut egui::Ui, editor: &mut Editor, state: &mut
             && widgets::button(ui, Some(Icon::Folder), "Open It", ButtonKind::Normal)
                 .on_hover_text("Opens the new game in an editor of its own (`ackee edit`)")
                 .clicked()
-            && let Err(error) = edit(&made)
+            && let Err(error) = crate::launcher::edit(&made)
         {
             panel.status = Some((error, true));
         }
@@ -631,18 +580,24 @@ pub fn templates_and_samples(ui: &mut egui::Ui, editor: &mut Editor, state: &mut
         .color(theme::TEXT_SECONDARY),
     );
     let mut failed = None;
-    for (name, languages) in samples(&root) {
+    let samples = panel
+        .samples
+        .get_or_insert_with(|| ackee_project::samples::list(&root));
+    for sample in samples.iter() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&name).size(12.5).color(theme::TEXT));
+            // The folder's name, as it always was; its title and what it shows on hover.
+            let about = match sample.description.as_str() {
+                "" => sample.title.clone(),
+                description => format!("{}\n{description}", sample.title),
+            };
+            ui.label(RichText::new(&sample.name).size(12.5).color(theme::TEXT))
+                .on_hover_text(about);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for language in languages.iter().rev() {
-                    let dir = root
-                        .join("samples")
-                        .join(format!("{name}_{}", suffix(*language)));
+                for (language, dir) in sample.languages.iter().rev() {
                     if widgets::chip(ui, false, language.display_name())
                         .on_hover_text(format!("Open {} in an editor of its own", dir.display()))
                         .clicked()
-                        && let Err(error) = edit(&dir)
+                        && let Err(error) = crate::launcher::edit(dir)
                     {
                         failed = Some(error);
                     }
@@ -736,14 +691,23 @@ mod tests {
         );
     }
 
+    /// The panel's list is the engine's (`ackee samples`, the launcher's Samples page): one
+    /// row a sample, its languages in the order every list shows them, each with the folder
+    /// its chip opens.
     #[test]
-    fn the_samples_list_groups_languages_and_leaves_out_templates() {
-        let samples = samples(&engine_root());
+    fn the_samples_are_the_engines_list() {
+        let root = engine_root();
+        let samples = ackee_project::samples::list(&root);
         let demo = samples
             .iter()
-            .find(|(name, _)| name == "demo")
+            .find(|sample| sample.name == "demo")
             .expect("demo");
-        assert_eq!(demo.1, [Language::Cpp, Language::Graph, Language::Rust]);
-        assert!(!samples.iter().any(|(name, _)| name.starts_with("starter")));
+        let languages: Vec<Language> = demo.languages.iter().map(|(l, _)| *l).collect();
+        assert_eq!(languages, [Language::Cpp, Language::Rust, Language::Graph]);
+        assert!(!demo.title.is_empty());
+        for (_, dir) in &demo.languages {
+            assert!(dir.join("ackee.toml").is_file(), "{}", dir.display());
+        }
+        assert!(!samples.iter().any(|s| s.name.starts_with("starter")));
     }
 }

@@ -9,7 +9,7 @@ writes the same columns, and nothing downstream changes.
 
 This page is the contract. It is what `FacePerformance::from_csv` in
 `ackee_anim` is written from, and what
-[`tools/face_capture/face_capture.py`](https://github.com/OppositeMusical/ackee-game-engine/tree/main/tools/face_capture)
+[`tools/face_capture/face_capture.py`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/tree/main/tools/face_capture)
 is written to.
 
 ## The columns

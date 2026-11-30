@@ -1588,8 +1588,8 @@ mod tests {
         assert_eq!(fine.uvs.len(), fine.positions.len());
         assert_eq!(fine.normals.len(), fine.positions.len());
         assert_eq!(fine.weights.len(), fine.positions.len());
-        for vertex in 0..fine.positions.len() {
-            let sum: f32 = fine.weights[vertex].iter().sum();
+        for (vertex, weights) in fine.weights.iter().enumerate() {
+            let sum: f32 = weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-4, "vertex {vertex} weighs {sum}");
         }
         assert_eq!(fine.morph_targets.len(), 1);
@@ -1615,8 +1615,8 @@ mod tests {
             );
         }
         // Every new vertex is the midpoint of two originals.
-        for vertex in mesh.positions.len()..fine.positions.len() {
-            let p = Vec3::from(fine.positions[vertex]);
+        for position in &fine.positions[mesh.positions.len()..] {
+            let p = Vec3::from(*position);
             let midpoint = mesh
                 .indices
                 .chunks(3)

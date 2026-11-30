@@ -10,8 +10,8 @@ build-dir = "../../target/book"
 create-missing = false
 
 [output.html]
-git-repository-url = "https://github.com/OppositeMusical/Ackee-Game-Engine"
-edit-url-template = "https://github.com/OppositeMusical/Ackee-Game-Engine/edit/main/docs/book/{path}"
+git-repository-url = "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine"
+edit-url-template = "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/edit/main/docs/book/{path}"
 default-theme = "light"
 preferred-dark-theme = "navy"
 additional-css = ["theme/custom.css"]

@@ -24,8 +24,8 @@ for high-density screens.
 
 Where these are used in this repository: the top of the [README](../../README.md) and of the
 [book's introduction](../book/src/introduction.md) (light or dark, following the theme), the
-book's favicon ([`docs/book/theme/`](../book/theme)), and the Ackee Editor's window and taskbar
-icon ([`crates/ackee_editor/icons/`](../../crates/ackee_editor/icons)).
+book's favicon ([`docs/book/theme/`](../book/theme)), and the window and taskbar icon of the
+Ackee Editor and the Ackee Launcher ([`crates/ackee_ui_kit/icons/`](../../crates/ackee_ui_kit/icons)).
 
 ## Colours
 

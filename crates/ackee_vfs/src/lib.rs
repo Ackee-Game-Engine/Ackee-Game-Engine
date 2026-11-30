@@ -15,6 +15,7 @@ pub mod task;
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 pub use pack::{Pack, PackEntry, PackWriter, content_hash};
@@ -146,6 +147,9 @@ impl<S: Source + 'static> SourceObject for S {
 }
 
 static MOUNTS: RwLock<Vec<Mount>> = RwLock::new(Vec::new());
+/// Counts the changes to [`MOUNTS`], so a [`Stamp`] of a mounted file goes stale when a mount
+/// is added or taken away (a DLC's pack, say) and what the path finds may have changed.
+static MOUNTS_CHANGED: AtomicU64 = AtomicU64::new(0);
 
 /// Mounts `pack` at `root`. Later mounts take priority over earlier ones.
 pub fn mount(root: impl AsRef<Path>, pack: Pack) {
@@ -162,6 +166,7 @@ pub fn mount_source(root: impl AsRef<Path>, source: impl Source + 'static) {
             root,
             source: Arc::new(source),
         });
+    MOUNTS_CHANGED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Removes every source mounted at `root`.
@@ -171,6 +176,7 @@ pub fn unmount(root: impl AsRef<Path>) {
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|mount| mount.root != root);
+    MOUNTS_CHANGED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Whether anything is mounted.
@@ -359,6 +365,37 @@ pub fn is_file(path: impl AsRef<Path>) -> bool {
 /// Whether the file comes from a mounted source (those aren't watched for changes).
 pub fn is_packed(path: impl AsRef<Path>) -> bool {
     find(path.as_ref()).is_some()
+}
+
+/// What a file is now, cheaply, so something parsed from it can be kept and used again for as
+/// long as the stamp stays the same: a file read on every spawn (a prefab, a model's settings)
+/// need not be read and parsed on every spawn.
+///
+/// A mounted file is stamped with the mounts as they stand (mounted sources aren't watched
+/// for changes, see [`is_packed`]; a mount added or taken away changes the stamp). A file on
+/// the disk is stamped with its modification time and length. `None` where there is no telling
+/// (no such file), which is never to be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stamp {
+    Mounted(u64),
+    #[cfg(feature = "disk")]
+    Disk(std::time::SystemTime, u64),
+}
+
+/// The [`Stamp`] of `path` as it is now.
+pub fn stamp(path: impl AsRef<Path>) -> Option<Stamp> {
+    let path = path.as_ref();
+    // Read before the lookup: a mount changing in between leaves the stamp already stale.
+    let generation = MOUNTS_CHANGED.load(Ordering::Relaxed);
+    if find(path).is_some() {
+        return Some(Stamp::Mounted(generation));
+    }
+    #[cfg(feature = "disk")]
+    if !removed(path) {
+        let meta = std::fs::metadata(path).ok()?;
+        return Some(Stamp::Disk(meta.modified().ok()?, meta.len()));
+    }
+    None
 }
 
 /// Resolves `.` and `..` without touching the disk, so paths into packs need not exist.

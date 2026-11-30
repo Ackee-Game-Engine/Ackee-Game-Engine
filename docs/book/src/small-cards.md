@@ -4,7 +4,7 @@ A game is authored for the best machine and has to fit the others: a 4 GB card a
 card at Medium ([Graphics presets](scalability.md)). Most of a scene's video memory is its
 textures, and after them its vertices. Phase 75 gives a project the tools to make both smaller
 where nobody can see it, and to say per kind of texture what each preset keeps
-([ADR 0119](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0119-textures-and-meshes-for-small-cards.md)).
+([ADR 0119](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0119-textures-and-meshes-for-small-cards.md)).
 
 Everything here is **opt-in**: a project that changes nothing cooks and draws exactly what it
 did.

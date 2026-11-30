@@ -28,6 +28,13 @@
 //! Nothing depends on the thread count or on when a worker finishes. Floating-point operations
 //! happen in a fixed order (`sqrt` is exact in IEEE 754, and there is no trigonometry), so the
 //! same agents and goals give the same bits on every machine.
+//!
+//! **Where the agents live.** A [`Crowd`] keeps its agents in slots of its own. The engine keeps
+//! them as ECS entities instead (Phase 67a), and drives the same step through a [`Solver`], which
+//! is everything a crowd knows besides its agents: [`Solver::begin_step`] (bands and flow fields),
+//! [`Solver::frame`] and [`StepFrame::velocity`] (one agent's new velocity from the state at the
+//! start of the step, safe to call from any thread), and [`Solver::finish_step`] (applied in slot
+//! order). `Crowd::step` is exactly those calls, so the two give the same bits.
 
 mod flow;
 mod grid;
@@ -110,25 +117,32 @@ impl Default for CrowdSettings {
     }
 }
 
-/// A crowd of agents on one walkable grid.
+/// Everything a crowd knows besides its agents: its settings, its ground, the flow fields made
+/// on it and the step count. It steps agents kept anywhere, as slots (`None` for a free one).
 #[derive(Debug, Clone)]
-pub struct Crowd {
+pub struct Solver {
     pub settings: CrowdSettings,
     walkable: Walkable,
-    agents: Vec<Option<Agent>>,
-    free: Vec<AgentId>,
     /// One flow field per goal cell.
     fields: BTreeMap<usize, FlowField>,
     tick: u64,
 }
 
-impl Crowd {
+/// A step under way: the agents as they were at its start, and who is near whom. Read-only, so
+/// [`StepFrame::velocity`] may be called for every slot at once from any number of threads.
+pub struct StepFrame<'a> {
+    solver: &'a Solver,
+    agents: &'a [Option<Agent>],
+    neighbours: grid::Neighbours,
+    tick: u64,
+    dt: f32,
+}
+
+impl Solver {
     pub fn new(settings: CrowdSettings, walkable: Walkable) -> Self {
         Self {
             settings,
             walkable,
-            agents: Vec::new(),
-            free: Vec::new(),
             fields: BTreeMap::new(),
             tick: 0,
         }
@@ -146,16 +160,246 @@ impl Crowd {
         self.fields.clear();
     }
 
-    /// Adds an agent at `position` walking to `goal`. Freed slots are reused lowest first.
-    pub fn add(&mut self, position: Vec2, goal: Vec2) -> AgentId {
-        let agent = Agent {
+    /// A new agent at `position` walking to `goal`, as the crowd's settings make one.
+    pub fn new_agent(&self, position: Vec2, goal: Vec2) -> Agent {
+        Agent {
             position,
             velocity: Vec2::ZERO,
             radius: self.settings.radius,
             goal,
             arrived: false,
             band: Band::Near,
+        }
+    }
+
+    /// Starts a step of `dt` seconds: counts it, puts each agent in its band by its distance to
+    /// the nearest of `observers`, and makes the flow fields anyone is walking by. The step's
+    /// number, or `None` (and nothing changed) for a `dt` that is not positive.
+    pub fn begin_step(
+        &mut self,
+        agents: &mut [Option<Agent>],
+        dt: f32,
+        observers: &[Vec2],
+    ) -> Option<u64> {
+        if dt <= 0.0 {
+            return None;
+        }
+        self.tick += 1;
+        let settings = self.settings;
+        for agent in agents.iter_mut().flatten() {
+            let nearest = observers
+                .iter()
+                .map(|o| o.distance_squared(agent.position))
+                .fold(f32::INFINITY, f32::min);
+            agent.band = if observers.is_empty() || nearest <= settings.near * settings.near {
+                Band::Near
+            } else if nearest <= settings.far * settings.far {
+                Band::Mid
+            } else {
+                Band::Far
+            };
+        }
+        for agent in agents.iter().flatten() {
+            if let Some(cell) = self.walkable.cell_of(agent.goal) {
+                self.fields
+                    .entry(cell)
+                    .or_insert_with(|| FlowField::towards(&self.walkable, agent.goal));
+            }
+        }
+        Some(self.tick)
+    }
+
+    /// The step `tick` (from [`Solver::begin_step`]) over `agents` as they are now.
+    pub fn frame<'a>(&'a self, agents: &'a [Option<Agent>], tick: u64, dt: f32) -> StepFrame<'a> {
+        StepFrame {
+            solver: self,
+            agents,
+            neighbours: grid::Neighbours::build(agents, self.settings.neighbour_distance),
+            tick,
+            dt,
+        }
+    }
+
+    /// Finishes a step: each agent with a new velocity moves by it, sliding along walls, in slot
+    /// order; overlapping pairs are pushed apart; whether each has arrived is decided last.
+    /// `velocities` is [`StepFrame::velocity`] for every slot, in slot order.
+    pub fn finish_step(&self, agents: &mut [Option<Agent>], velocities: &[Option<Vec2>], dt: f32) {
+        let interval = self.settings.far_interval.max(1);
+        for (slot, velocity) in velocities.iter().enumerate() {
+            let (Some(velocity), Some(agent)) =
+                (*velocity, agents.get_mut(slot).and_then(Option::as_mut))
+            else {
+                continue;
+            };
+            let step = if agent.band == Band::Far {
+                dt * interval as f32
+            } else {
+                dt
+            };
+            agent.velocity = velocity;
+            agent.position = self
+                .walkable
+                .slide(agent.position, velocity * step, agent.radius);
+        }
+        // A few relaxation passes: a push that opens one gap can close another in a crush.
+        for _ in 0..PUSH_PASSES {
+            self.push_apart_once(agents);
+        }
+        // Whether each is there, from where the pushes left it: an agent shoved out of its
+        // goal's circle is not there any more, and one shoved in is.
+        let arrive = self.settings.arrive_distance.powi(2);
+        for agent in agents.iter_mut().flatten() {
+            agent.arrived = agent.position.distance_squared(agent.goal) <= arrive;
+        }
+    }
+
+    /// Pushes overlapping neighbours apart, half each, in slot order; walls still hold.
+    fn push_apart_once(&self, agents: &mut [Option<Agent>]) {
+        let reach = self.settings.radius * 2.0;
+        let neighbours = grid::Neighbours::build(agents, reach.max(0.01));
+        for slot in 0..agents.len() {
+            if agents[slot].is_none() {
+                continue;
+            }
+            for other in neighbours.within(agents, slot) {
+                if other <= slot {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (agents[slot], agents[other]) else {
+                    continue;
+                };
+                let apart = b.position - a.position;
+                let distance = apart.length();
+                let wanted = a.radius + b.radius;
+                if distance >= wanted {
+                    continue;
+                }
+                let direction = if distance > 1e-6 {
+                    apart / distance
+                } else {
+                    // Exactly on top of each other: apart along x, the lower slot to the left.
+                    Vec2::X
+                };
+                let push = direction * ((wanted - distance) * 0.5);
+                let walkable = &self.walkable;
+                if let Some(a) = agents[slot].as_mut() {
+                    a.position = walkable.slide(a.position, -push, a.radius);
+                }
+                if let Some(b) = agents[other].as_mut() {
+                    b.position = walkable.slide(b.position, push, b.radius);
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for StepFrame<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepFrame")
+            .field("tick", &self.tick)
+            .field("dt", &self.dt)
+            .field("slots", &self.agents.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl StepFrame<'_> {
+    /// The new velocity of the agent in `slot`, from the state at the start of the step; `None`
+    /// for a free slot or a far agent whose turn it is not.
+    pub fn velocity(&self, slot: usize) -> Option<Vec2> {
+        let settings = &self.solver.settings;
+        let interval = settings.far_interval.max(1);
+        let agent = self.agents.get(slot)?.as_ref()?;
+        let moving = agent.band != Band::Far
+            || (self.tick + slot as u64).is_multiple_of(u64::from(interval));
+        if !moving {
+            return None;
+        }
+        let preferred =
+            preferred_velocity(agent, &self.solver.walkable, &self.solver.fields, settings);
+        let near = self
+            .neighbours
+            .near(self.agents, slot, settings.max_neighbours);
+        let step = if agent.band == Band::Far {
+            self.dt * interval as f32
+        } else {
+            self.dt
         };
+        Some(match agent.band {
+            Band::Near => orca::choose(agent, &near, preferred, settings, step),
+            Band::Mid | Band::Far => separate(agent, &near, preferred, settings),
+        })
+    }
+
+    /// How many slots the step covers.
+    pub fn len(&self) -> usize {
+        self.agents.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.agents.is_empty()
+    }
+}
+
+/// FNV-1a over every agent's slot, position and velocity bits, in slot order: the same agents
+/// stepped the same way hash the same, wherever they are kept.
+pub fn hash_agents<'a>(agents: impl IntoIterator<Item = (AgentId, &'a Agent)>) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |word: u32| {
+        for byte in word.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for (id, agent) in agents {
+        eat(id);
+        for value in [
+            agent.position.x,
+            agent.position.y,
+            agent.velocity.x,
+            agent.velocity.y,
+        ] {
+            eat(value.to_bits());
+        }
+    }
+    hash
+}
+
+/// A crowd of agents on one walkable grid, kept in slots of its own.
+#[derive(Debug, Clone)]
+pub struct Crowd {
+    pub solver: Solver,
+    agents: Vec<Option<Agent>>,
+    free: Vec<AgentId>,
+}
+
+impl Crowd {
+    pub fn new(settings: CrowdSettings, walkable: Walkable) -> Self {
+        Self {
+            solver: Solver::new(settings, walkable),
+            agents: Vec::new(),
+            free: Vec::new(),
+        }
+    }
+
+    pub fn settings(&self) -> &CrowdSettings {
+        &self.solver.settings
+    }
+
+    /// The ground agents walk on.
+    pub fn walkable(&self) -> &Walkable {
+        self.solver.walkable()
+    }
+
+    /// Replaces the ground (a door shut, a bridge built), dropping the flow fields made on the
+    /// old one.
+    pub fn set_walkable(&mut self, walkable: Walkable) {
+        self.solver.set_walkable(walkable);
+    }
+
+    /// Adds an agent at `position` walking to `goal`. Freed slots are reused lowest first.
+    pub fn add(&mut self, position: Vec2, goal: Vec2) -> AgentId {
+        let agent = self.solver.new_agent(position, goal);
         match self.free.pop() {
             Some(id) => {
                 self.agents[id as usize] = Some(agent);
@@ -217,165 +461,29 @@ impl Crowd {
 
     /// Steps the crowd by `dt` seconds, with `observers` deciding the bands.
     pub fn step(&mut self, dt: f32, observers: &[Vec2]) {
-        if dt <= 0.0 {
+        let Some(tick) = self.solver.begin_step(&mut self.agents, dt, observers) else {
             return;
-        }
-        self.tick += 1;
-        let tick = self.tick;
-        let settings = self.settings;
-
-        // Bands, and which agents move this tick.
-        let interval = settings.far_interval.max(1);
-        for agent in self.agents.iter_mut().flatten() {
-            let nearest = observers
-                .iter()
-                .map(|o| o.distance_squared(agent.position))
-                .fold(f32::INFINITY, f32::min);
-            agent.band = if observers.is_empty() || nearest <= settings.near * settings.near {
-                Band::Near
-            } else if nearest <= settings.far * settings.far {
-                Band::Mid
-            } else {
-                Band::Far
-            };
-        }
-        let moving = |slot: usize, agent: &Agent| {
-            agent.band != Band::Far || (tick + slot as u64).is_multiple_of(u64::from(interval))
         };
-
-        // Flow fields for every goal anyone is walking to.
-        for agent in self.agents.iter().flatten() {
-            if let Some(cell) = self.walkable.cell_of(agent.goal) {
-                self.fields
-                    .entry(cell)
-                    .or_insert_with(|| FlowField::towards(&self.walkable, agent.goal));
-            }
-        }
-
-        // Who is near whom, from where everyone is now.
-        let neighbours = grid::Neighbours::build(&self.agents, settings.neighbour_distance);
-
         // New velocities for everyone, in parallel, from the state at the start of the step.
-        let slots: Vec<usize> = (0..self.agents.len()).collect();
-        let agents = &self.agents;
-        let fields = &self.fields;
-        let walkable = &self.walkable;
-        let chunks = ackee_core::tasks::par_chunks(&slots, 256, |_, chunk| {
-            chunk
-                .iter()
-                .map(|&slot| {
-                    let agent = agents[slot].as_ref()?;
-                    if !moving(slot, agent) {
-                        return None;
-                    }
-                    let preferred = preferred_velocity(agent, walkable, fields, &settings);
-                    let near = neighbours.near(agents, slot, settings.max_neighbours);
-                    let step = if agent.band == Band::Far {
-                        dt * interval as f32
-                    } else {
-                        dt
-                    };
-                    Some(match agent.band {
-                        Band::Near => orca::choose(agent, &near, preferred, &settings, step),
-                        Band::Mid | Band::Far => separate(agent, &near, preferred, &settings),
-                    })
-                })
-                .collect::<Vec<Option<Vec2>>>()
-        });
-        let velocities: Vec<Option<Vec2>> = chunks.into_iter().flatten().collect();
-
+        let velocities = {
+            let frame = self.solver.frame(&self.agents, tick, dt);
+            let slots: Vec<usize> = (0..frame.len()).collect();
+            let chunks = ackee_core::tasks::par_chunks(&slots, 256, |_, chunk| {
+                chunk
+                    .iter()
+                    .map(|&slot| frame.velocity(slot))
+                    .collect::<Vec<Option<Vec2>>>()
+            });
+            chunks.into_iter().flatten().collect::<Vec<Option<Vec2>>>()
+        };
         // Applied in slot order.
-        for (slot, velocity) in velocities.into_iter().enumerate() {
-            let (Some(velocity), Some(agent)) = (velocity, self.agents[slot].as_mut()) else {
-                continue;
-            };
-            let step = if agent.band == Band::Far {
-                dt * interval as f32
-            } else {
-                dt
-            };
-            agent.velocity = velocity;
-            agent.position = self
-                .walkable
-                .slide(agent.position, velocity * step, agent.radius);
-        }
-        self.push_apart();
-        // Whether each is there, from where the pushes left it: an agent shoved out of its
-        // goal's circle is not there any more, and one shoved in is.
-        let arrive = settings.arrive_distance.powi(2);
-        for agent in self.agents.iter_mut().flatten() {
-            agent.arrived = agent.position.distance_squared(agent.goal) <= arrive;
-        }
-    }
-
-    /// Pushes overlapping neighbours apart, half each, in slot order; walls still hold.
-    fn push_apart(&mut self) {
-        // A few relaxation passes: a push that opens one gap can close another in a crush.
-        for _ in 0..PUSH_PASSES {
-            self.push_apart_once();
-        }
-    }
-
-    fn push_apart_once(&mut self) {
-        let reach = self.settings.radius * 2.0;
-        let neighbours = grid::Neighbours::build(&self.agents, reach.max(0.01));
-        for slot in 0..self.agents.len() {
-            if self.agents[slot].is_none() {
-                continue;
-            }
-            for other in neighbours.within(&self.agents, slot) {
-                if other <= slot {
-                    continue;
-                }
-                let (Some(a), Some(b)) = (self.agents[slot], self.agents[other]) else {
-                    continue;
-                };
-                let apart = b.position - a.position;
-                let distance = apart.length();
-                let wanted = a.radius + b.radius;
-                if distance >= wanted {
-                    continue;
-                }
-                let direction = if distance > 1e-6 {
-                    apart / distance
-                } else {
-                    // Exactly on top of each other: apart along x, the lower slot to the left.
-                    Vec2::X
-                };
-                let push = direction * ((wanted - distance) * 0.5);
-                let walkable = &self.walkable;
-                if let Some(a) = self.agents[slot].as_mut() {
-                    a.position = walkable.slide(a.position, -push, a.radius);
-                }
-                if let Some(b) = self.agents[other].as_mut() {
-                    b.position = walkable.slide(b.position, push, b.radius);
-                }
-            }
-        }
+        self.solver.finish_step(&mut self.agents, &velocities, dt);
     }
 
     /// FNV-1a over every agent's slot, position and velocity bits: the same crowd stepped the
     /// same way hashes the same.
     pub fn hash(&self) -> u64 {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        let mut eat = |word: u32| {
-            for byte in word.to_le_bytes() {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        };
-        for (id, agent) in self.agents() {
-            eat(id);
-            for value in [
-                agent.position.x,
-                agent.position.y,
-                agent.velocity.x,
-                agent.velocity.y,
-            ] {
-                eat(value.to_bits());
-            }
-        }
-        hash
+        hash_agents(self.agents())
     }
 }
 

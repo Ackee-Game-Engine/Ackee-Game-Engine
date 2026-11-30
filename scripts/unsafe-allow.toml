@@ -25,3 +25,28 @@ reason = "the frozen ABI 1.50 probe (ADR 0125): a module written by hand against
 crate = "crates/ackee_render"
 extra = 23
 reason = "NVIDIA Reflex's driver calls (ADR 0126): VK_NV_low_latency2 through ash (12) and NVAPI's entry points looked up in the driver's nvapi64.dll (11), each a foreign call with its safety comment, in src/low_latency/vulkan.rs and src/low_latency/nvapi.rs"
+
+[[allow]]
+crate = "crates/ackee_ecs"
+extra = 46
+reason = "Phase 26a (ADR 0151): components and resources by id, whose type the ECS knows only as a layout (src/world/by_id.rs, src/dynamic.rs, src/blob_vec.rs), each block with its safety comment; 21 of them are in tests/dynamic.rs"
+
+[[allow]]
+crate = "crates/ackee_script_host"
+extra = 71
+reason = "Phase 26 (ADR 0151): module data components, resources and systems read and written as bytes in ECS columns (src/systems.rs, host_data.rs, data.rs, api_data.rs, module_commands.rs), each block with its safety comment; moving the reads of module memory into ackee_abi_core kinds, under its Miri tests, is a follow-up"
+
+[[allow]]
+crate = "crates/ackee_script_host/test_modules/probe_abi_1_51"
+extra = 2
+reason = "the frozen ABI 1.51 probe (ADR 0151): a module written by hand against the raw table, as every frozen probe is, to prove a 1.51 module still loads under 1.52"
+
+[[allow]]
+crate = "sdk/rust/ackee"
+extra = 27
+reason = "Phase 26 (ADR 0151): a system's query rows, resources and commands reached through the ABI as typed views of the host's columns (src/data.rs), each block with its safety comment"
+
+[[allow]]
+crate = "sdk/rust/ackee_macros"
+extra = 1
+reason = "Phase 26 (ADR 0151): the #[system] macro's generated entry point, which turns the host's raw system context into the typed parameters"

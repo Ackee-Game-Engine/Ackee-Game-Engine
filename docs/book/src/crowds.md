@@ -88,6 +88,52 @@ its member standing where it was, the idle clip at its own pace; the crowd's las
 with its agent. A slot that is freed is reused, lowest first, and its member with it. Graphs have the
 same calls under Gameplay|Crowds.
 
+## Agents as data
+
+Each agent is an entity of its own with a `CrowdAgent` component, so a module system can walk a
+crowd's agents in bulk, as it walks its own data (see [Data and systems](data-and-systems.md)):
+
+```rust
+/// Sends every even-numbered agent to the square.
+#[system(stage = fixed_update)]
+fn regroup(mut agents: Query<&mut CrowdAgentData>) {
+    for agent in agents.iter() {
+        if agent.slot % 2 == 0 {
+            agent.goal = Vec2::new(0.0, 25.0);
+        }
+    }
+}
+```
+
+```cpp
+void regroup(ackee::Query<ackee::Write<ackee::CrowdAgentData>> agents) {
+    for (auto [agent] : agents) {
+        if (agent.slot % 2u == 0u) {
+            agent.goal = ackee::Vec2{0.0f, 25.0f};
+        }
+    }
+}
+ACKEE_SYSTEM(regroup, ackee::fixed_update);
+```
+
+The query term is `"CrowdAgent"`, laid out as the ABI's `AckeeCrowdAgentData`: the crowd's
+entity, the agent's place, velocity and goal (on the crowd's ground plane, x and z relative to
+the crowd's entity), its radius, its id (`slot`, what the calls above take), its band and
+whether it has arrived.
+
+- **What gameplay may write.** A new `goal`, or a new `position` to move it; the crowd's next
+  step takes them.
+- **What the crowd owns.** `crowd` and `slot`, which the crowd rewrites every step, along with
+  `velocity`, `band` and `arrived`.
+- **Making and removing agents.** Agents come and go through the calls above, never through
+  `Commands`; the SDKs refuse a `CrowdAgentData` in a spawn or an insert.
+- **Despawning one.** An agent entity gameplay despawns frees its slot at the next step, its
+  member left standing, as `remove_crowd_agent` leaves one.
+- **Removing a crowd.** Its agents go with it.
+
+The step walks the same `CrowdAgent` column on the worker pool, each agent reading the state at
+the start of the step, and gives the same bits as before agents were entities.
+
 ## Drawing many of them
 
 A walking crowd is drawn as any `vat_crowd` is, and takes the same `lod` section (see
@@ -125,5 +171,6 @@ after the step's pushes.
 
 - **Ground following.** Agents walk on the plane of their crowd's entity; a market on a slope
   needs one crowd a level.
-- **Agents as Phase 26 data components.** Phase 26 is not built, so agents are the crowd's own
-  data in the engine and gameplay reaches them through calls, not queries.
+- **Agents as entities** (Phase 67a, 2026-11-15) cost about 1 ms of a 10,000-agent step over
+  the crowd keeping them in slots of its own (see `docs/perf.md`); the steering itself is the
+  step's cost.

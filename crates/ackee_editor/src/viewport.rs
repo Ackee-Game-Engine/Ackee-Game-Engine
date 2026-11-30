@@ -853,10 +853,17 @@ fn scene_pane(
 
     handle_drop(ui, editor, state, rect, hovered, aspect);
     if overlays && main && rect.width() > 620.0 {
-        overlay_text(
+        overlay_hints(
             &painter,
             rect,
-            "RMB fly    MMB pan    Alt+LMB orbit    Wheel zoom    F frame    Drag to select",
+            &[
+                ("RMB", "fly"),
+                ("MMB", "pan"),
+                ("Alt+LMB", "orbit"),
+                ("Wheel", "zoom"),
+                ("F", "frame"),
+                ("Drag", "select"),
+            ],
         );
     }
     if hovered && !main {
@@ -1260,6 +1267,66 @@ fn context_menu(
         });
         crate::level::entity_menu(ui, editor, state);
     });
+}
+
+/// What the mouse and keys do in the view, along its bottom edge: each key drawn as a key,
+/// then what it does. A line of words run together read as a sentence; this reads as a legend.
+fn overlay_hints(painter: &egui::Painter, rect: Rect, hints: &[(&str, &str)]) {
+    const KEY_PADDING: f32 = 5.0;
+    const GAP: f32 = 5.0;
+    const BETWEEN: f32 = 12.0;
+    let laid: Vec<_> = hints
+        .iter()
+        .map(|(key, does)| {
+            (
+                painter.layout_no_wrap(
+                    (*key).to_owned(),
+                    egui::FontId::monospace(10.0),
+                    theme::TEXT,
+                ),
+                painter.layout_no_wrap(
+                    (*does).to_owned(),
+                    egui::FontId::proportional(11.5),
+                    theme::TEXT_SECONDARY,
+                ),
+            )
+        })
+        .collect();
+    let width: f32 = laid
+        .iter()
+        .map(|(key, does)| key.size().x + KEY_PADDING * 2.0 + GAP + does.size().x)
+        .sum::<f32>()
+        + BETWEEN * laid.len().saturating_sub(1) as f32;
+    let height = 24.0;
+    let pill = Rect::from_min_size(
+        egui::pos2(rect.left() + 10.0, rect.bottom() - 10.0 - height),
+        egui::vec2(width + 16.0, height),
+    );
+    painter.rect_filled(pill, 6.0, theme::WINDOW.gamma_multiply(0.82));
+    let middle = pill.center().y;
+    let mut x = pill.left() + 8.0;
+    for (key, does) in laid {
+        let cap = Rect::from_min_size(
+            egui::pos2(x, middle - 8.0),
+            egui::vec2(key.size().x + KEY_PADDING * 2.0, 16.0),
+        );
+        painter.rect_filled(cap, 3.0, theme::RAISED);
+        painter.rect_stroke(
+            cap,
+            3.0,
+            Stroke::new(1.0, theme::LINE),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(cap.center() - key.size() * 0.5, key, theme::TEXT);
+        x = cap.right() + GAP;
+        let size = does.size();
+        painter.galley(
+            egui::pos2(x, middle - size.y * 0.5),
+            does,
+            theme::TEXT_SECONDARY,
+        );
+        x += size.x + BETWEEN;
+    }
 }
 
 fn overlay_text(painter: &egui::Painter, rect: Rect, text: &str) {

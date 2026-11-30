@@ -22,11 +22,17 @@ ackee_engine.workspace = true
 ackee_import.workspace = true
 ackee_mcp.workspace = true
 ackee_project.workspace = true
+ackee_launcher_core.workspace = true
 ackee_gpu_jobs.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json.workspace = true
+# `ackee doctor` asks wgpu which adapter the engine would choose.
+pollster.workspace = true
 
 [dev-dependencies]
+# The launcher's model, driven against this `ackee`: what New Project makes is what
+# `ackee new` makes (Phase 93e).
+ackee_launcher.workspace = true
 # The movie render's test reads its EXR frames back (Phase 81c).
 exr = { version = "1.74", default-features = false }
 

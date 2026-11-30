@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 51
+#define ACKEE_API_VERSION_MINOR 52
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -458,6 +458,70 @@
 // and `ACKEE_SENSE_TOUCH`, which [`AckeeApi::perception_sense`] reports from this version on
 // (Phases 87a-87f).
 #define ACKEE_GAME_RULES_MINOR 51
+
+// The first minor version with data components, module systems and module resources (Phase
+// 26): [`AckeeModuleExt::data`], [`AckeeModuleExt::systems`] and [`AckeeModuleExt::resources`],
+// and [`AckeeApi::system_query_next`] to [`AckeeApi::command_despawn`]. Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_DATA_SYSTEMS_MINOR 52
+
+// [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
+#define ACKEE_STAGE_PRE_UPDATE 0
+
+// Once per fixed simulation step, before physics, beside `on_fixed_tick`.
+#define ACKEE_STAGE_FIXED_UPDATE 1
+
+// Once per frame, beside `on_tick`.
+#define ACKEE_STAGE_UPDATE 2
+
+// After the frame's gameplay, with transforms propagated.
+#define ACKEE_STAGE_POST_UPDATE 3
+
+// [`AckeeTermInfo::access`]: the column is handed out for reading.
+#define ACKEE_TERM_READ 0
+
+// The column is handed out for writing, and every row handed out is stamped changed.
+#define ACKEE_TERM_WRITE 1
+
+// Only entities that have the component; no column.
+#define ACKEE_TERM_WITH 2
+
+// Only entities that do not have the component.
+#define ACKEE_TERM_WITHOUT 3
+
+// Only rows whose component was added since the system last ran; no column.
+#define ACKEE_TERM_ADDED 4
+
+// Only rows whose component was added or changed since the system last ran; no column.
+#define ACKEE_TERM_CHANGED 5
+
+// The column is handed out for writing, and only the rows passed to
+// [`AckeeApi::system_mark_changed`] are stamped changed.
+#define ACKEE_TERM_WRITE_MARKED 6
+
+// [`AckeeSystemInfo::flags`]: the first query's chunks are split across the engine's workers
+// at fixed boundaries and `run` is called once per piece, at once on several threads. The
+// other queries may only read, and the resources too.
+#define ACKEE_SYSTEM_PARALLEL (1 << 0)
+
+// The system runs alone, on the main thread, with the whole engine API. Without it, a system
+// gets the calls a parallel tick gets, and none that names an entity.
+#define ACKEE_SYSTEM_MAIN_THREAD (1 << 1)
+
+// The system queues commands ([`AckeeApi::command_spawn`] to [`AckeeApi::command_despawn`]).
+#define ACKEE_SYSTEM_COMMANDS (1 << 2)
+
+// A fixed-update system that runs again during a client's re-simulation, over the entities the
+// client predicts only.
+#define ACKEE_SYSTEM_PREDICTED (1 << 3)
+
+// [`AckeeDataInfo::flags`] of a module resource: replicated from the server as a whole.
+#define ACKEE_DATA_REPLICATED (1 << 0)
+
+// [`AckeeDataInfo::flags`] of a module resource: kept across scene changes, as the match and
+// the named persistent values are (Phase 87d, added before 1.52 shipped). Without it a scene
+// change resets the resource to its defaults, as it clears the globals; a save sets either.
+#define ACKEE_DATA_PERSISTENT (1 << 1)
 
 // [`AckeeApi::ability_activate`]: it activated (its id is written).
 #define ACKEE_ABILITY_OK 0
@@ -1536,6 +1600,13 @@
 // The size of [`AckeeApi`] as ABI 1.50 laid it out, which is where the 1.51 entries begin.
 #define ACKEE_API_1_50_SIZE 3456
 
+// The size of [`AckeeModuleExt`] through ABI 1.51, which is where its 1.52 tables begin: the
+// host reads them only from a module whose `struct_size` reaches past it.
+#define ACKEE_MODULE_EXT_1_51_SIZE 64
+
+// The size of [`AckeeApi`] as ABI 1.51 laid it out, which is where the 1.52 entries begin.
+#define ACKEE_API_1_51_SIZE 4600
+
 typedef int32_t AckeeStatus;
 
 typedef struct {
@@ -2378,6 +2449,22 @@ typedef struct {
     float os_render_queue_ms;
     float gpu_render_ms;
 } AckeeLatencyReport;
+
+// A run of rows of a system's query (ABI 1.52, [`AckeeApi::system_query_next`]): `count`
+// consecutive entities that all pass the query's filters, with one column pointer per fetched
+// term, each pointing at the run's first row. Everything is valid until the next call for the
+// same query, or until `run` returns.
+typedef struct {
+    const AckeeEntity *entities;
+    uint32_t count;
+    // How many pointers `columns` holds.
+    uint32_t column_count;
+    // One per fetched term, in term order. A `READ` term's must not be written through.
+    void *const *columns;
+    // Where the first row sits in the whole walk (before filtering): the same at any thread
+    // count, for seeds.
+    uint64_t offset;
+} AckeeChunk;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5279,6 +5366,56 @@ typedef struct {
     // with `out` zeroed but for its size, before the first frame was presented and without a
     // renderer. Refused in a parallel tick, which leaves `out` as it was.
     bool (*latency_report)(void *host, AckeeLatencyReport *out);
+    // The next run of rows of the running system's query `query` (its index in
+    // [`AckeeSystemInfo::queries`]) into `out`; false, with `out` zeroed, once the walk is done,
+    // after which the next call starts it again. A parallel system's first query walks only
+    // the piece its call was given. False outside a system's `run`.
+    bool (*system_query_next)(void *host, uint32_t query, AckeeChunk *out);
+    // Stamps rows `first..first + count` of the last run of query `query` as changed in its
+    // `column`th column, which must be a `WRITE` or `WRITE_MARKED` term's. Returns how many rows
+    // were stamped (rows past the run are ignored).
+    uint32_t (*system_mark_changed)(void *host,
+                                    uint32_t query,
+                                    uint32_t column,
+                                    uint32_t first,
+                                    uint32_t count);
+    // The running system's resource `index` (in [`AckeeSystemInfo::resources`]); write through
+    // it only if the system declared a write. Null outside a system's `run` and for an index
+    // it did not declare.
+    void *(*system_resource)(void *host, uint32_t index);
+    // A handle for a data component, or for one of the engine components a query can name
+    // (`Transform`, `GlobalTransform`, `Parent`), named as a query term names it; 0 for one
+    // nothing has. Handles last as long as the component's module.
+    uint32_t (*data_handle)(void *host, AckeeStr name);
+    // A handle for a module resource; 0 for one nothing has.
+    uint32_t (*resource_handle)(void *host, AckeeStr name);
+    // The entity's data component (by handle), for a behaviour or a main-thread system: valid
+    // until the callback returns or it next changes the world's shape. Taken for writing
+    // (`write`), it stamps the component changed. Null for an entity without it, and for a
+    // write to `GlobalTransform` or `Parent`. In a parallel tick, only the callback's own
+    // entity.
+    void *(*data_get)(void *host, AckeeEntity entity, uint32_t data, bool write);
+    // A module resource (by handle), for a behaviour or a main-thread system, valid until the
+    // callback returns. Null for one with no value. Refused in a parallel tick.
+    void *(*resource_get)(void *host, uint32_t resource, bool write);
+    // Queues spawning an entity with `count` data components (`data[i]`'s value copied from
+    // `values[i]`), applied in the stage's serial order. Returns a placeholder entity (its
+    // generation 0) that the same queue's later commands, and entity fields of the values it
+    // queues, may name; it becomes the real entity when the queue is applied. A zeroed entity
+    // when refused: a system that did not declare commands, a handle that is not a data
+    // component's, a component given twice.
+    AckeeEntity (*command_spawn)(void *host,
+                                 const uint32_t *data,
+                                 const void *const *values,
+                                 uint32_t count);
+    // Queues inserting (or replacing) a data component on `entity`, its value copied from
+    // `value` now.
+    bool (*command_insert)(void *host, AckeeEntity entity, uint32_t data, const void *value);
+    // Queues removing a data component from `entity`.
+    bool (*command_remove)(void *host, AckeeEntity entity, uint32_t data);
+    // Queues despawning `entity` (and, as every despawn does, its children), ending the play
+    // of its behaviours.
+    bool (*command_despawn)(void *host, AckeeEntity entity);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.
@@ -5469,6 +5606,107 @@ typedef struct {
     uint32_t frames;
 } AckeeTestInfo;
 
+// A data component or a module resource (ABI 1.52): plain data, stored by the engine and moved
+// by copying its bytes, so it has no constructor and no destructor.
+//
+// Its fields may be numbers, booleans, vectors, quaternions, colours, matrices, enums,
+// entities, structs of those and fixed-size arrays of those. Strings, dynamic arrays and assets
+// are refused at load with the field named: text belongs in a behaviour or a resource the
+// engine owns.
+typedef struct {
+    // NUL-terminated name, unique within the module; addressed as `module.Name`.
+    const char *name;
+    uint64_t size;
+    uint64_t align;
+    const AckeeFieldInfo *fields;
+    uint32_t field_count;
+    // `sizeof(AckeeFieldExt)` as built by the module.
+    uint32_t field_ext_size;
+    // One entry per field, or null.
+    const AckeeFieldExt *field_ext;
+    // `size` bytes of the value a new instance starts as, or null for all zeros.
+    const void *defaults;
+    // `ACKEE_DATA_*` flags.
+    uint32_t flags;
+    uint32_t _reserved;
+} AckeeDataInfo;
+
+// One term of a system's query (ABI 1.52).
+typedef struct {
+    // A data component (`module.Name`, or a name only one module uses), or one of the engine
+    // components a query can name: `Transform` (read and write), `GlobalTransform` and `Parent`
+    // (read only).
+    AckeeStr component;
+    // An `ACKEE_TERM_*` constant.
+    uint32_t access;
+    uint32_t _reserved;
+} AckeeTermInfo;
+
+// A system's query: its terms (ABI 1.52). The terms that hand out a column (`READ`, `WRITE`,
+// `WRITE_MARKED`) give a chunk's columns, in term order.
+typedef struct {
+    const AckeeTermInfo *terms;
+    uint32_t term_count;
+    // `sizeof(AckeeTermInfo)` as built by the module.
+    uint32_t term_size;
+} AckeeQueryInfo;
+
+// A module resource a system reads or writes (ABI 1.52).
+typedef struct {
+    // The resource, named as a data component is.
+    AckeeStr resource;
+    // 1 to write it, 0 to read it.
+    uint32_t write;
+    uint32_t _reserved;
+} AckeeResourceAccess;
+
+// What a system's `run` is handed (ABI 1.52).
+typedef struct {
+    const AckeeApi *api;
+    // Opaque host state; pass it back to every [`AckeeApi`] function.
+    void *host;
+    // The frame's time, or the fixed step's in `ACKEE_STAGE_FIXED_UPDATE`.
+    float delta_seconds;
+    // The stage it runs in.
+    uint32_t stage;
+    // A parallel system's piece of its first query, and how many pieces there are; 0 of 1
+    // for any other.
+    uint32_t piece;
+    uint32_t piece_count;
+} AckeeSystemContext;
+
+// A module system (ABI 1.52): a function the schedule runs beside the engine's own systems, with
+// declared queries, handed a chunk of rows at a time.
+//
+// What it declares is all it can reach: its queries' columns, its resources, its commands.
+// The schedule runs it beside any system that provably touches none of the same things.
+typedef struct {
+    // NUL-terminated name, unique within the module; addressed as `module.name`.
+    const char *name;
+    // An `ACKEE_STAGE_*` constant.
+    uint32_t stage;
+    // `ACKEE_SYSTEM_*` flags.
+    uint32_t flags;
+    // Systems this one runs before: other module systems (`module.name`, or a name of its own
+    // module) or the engine's labels (`scripts`, `physics`, ...). An unknown one is refused at
+    // load.
+    const AckeeStr *before;
+    uint32_t before_count;
+    uint32_t after_count;
+    // Systems this one runs after, named as `before`'s are.
+    const AckeeStr *after;
+    const AckeeQueryInfo *queries;
+    uint32_t query_count;
+    // `sizeof(AckeeQueryInfo)` as built by the module.
+    uint32_t query_size;
+    const AckeeResourceAccess *resources;
+    uint32_t resource_count;
+    // `sizeof(AckeeResourceAccess)` as built by the module.
+    uint32_t resource_size;
+    // Called once per run (once per piece for a parallel system). Required.
+    AckeeStatus (*run)(const AckeeSystemContext *context);
+} AckeeSystemInfo;
+
 // Module data added after 1.2. Append-only: the host reads only the fields that fit in
 // `struct_size`, and each table entry only up to the table's entry size.
 typedef struct {
@@ -5494,6 +5732,22 @@ typedef struct {
     uint32_t test_info_size;
     // The module's tests, or null.
     const AckeeTestInfo *tests;
+    uint32_t data_count;
+    // `sizeof(AckeeDataInfo)` as built by the module.
+    uint32_t data_info_size;
+    // The module's data components: plain data stored in the ECS's columns, or null.
+    const AckeeDataInfo *data;
+    uint32_t system_count;
+    // `sizeof(AckeeSystemInfo)` as built by the module.
+    uint32_t system_info_size;
+    // The module's systems, or null.
+    const AckeeSystemInfo *systems;
+    uint32_t resource_count;
+    // `sizeof(AckeeDataInfo)` as built by the module, for the resources.
+    uint32_t resource_info_size;
+    // The module's resources: plain-data singletons under the data components' rules, or
+    // null.
+    const AckeeDataInfo *resources;
 } AckeeModuleExt;
 
 // What `ackee_module_init` returns.
@@ -5516,6 +5770,39 @@ typedef struct {
 
 // Signature of the exported `ackee_module_init` function.
 typedef const AckeeModuleDesc *(*AckeeModuleInitFn)(const AckeeApi *api);
+
+// The engine's `Transform` as a query column holds it (ABI 1.52): byte for byte the engine's own
+// layout, which pads the translation so the rotation starts on 16 bytes. [`AckeeTransform`]
+// (40 bytes, frozen since 1.0) is what the transform calls pass by value.
+typedef struct {
+    AckeeVec3 translation;
+    float _pad0;
+    AckeeQuat rotation;
+    AckeeVec3 scale;
+    float _pad1;
+} AckeeTransformData;
+
+// A crowd agent as a query's column holds it: the engine's `CrowdAgent` (Phase 67a, ABI 1.52,
+// added before 1.52 shipped). A system names it as the query term `"CrowdAgent"`. Places are
+// on the crowd entity's ground plane, x and z relative to it, as `crowd_agent` gives them.
+// `goal` and `position` may be written (a new goal, or a teleport), and the crowd's next step
+// takes them; the engine owns `crowd` and `slot`, and rewrites `velocity`, `band` and `arrived`
+// every step. Agents are made and removed with the crowd calls (`crowd_agent_add`,
+// `crowd_agent_remove`), never with commands.
+typedef struct {
+    // The crowd's entity.
+    AckeeEntity crowd;
+    AckeeVec2 position;
+    AckeeVec2 velocity;
+    AckeeVec2 goal;
+    float radius;
+    // The agent's id in its crowd, as the crowd calls take it.
+    uint32_t slot;
+    // 0 near, 1 mid, 2 far.
+    uint32_t band;
+    // 1 when within arrival distance of its goal.
+    uint32_t arrived;
+} AckeeCrowdAgentData;
 
 #define ACKEE_OK 0
 

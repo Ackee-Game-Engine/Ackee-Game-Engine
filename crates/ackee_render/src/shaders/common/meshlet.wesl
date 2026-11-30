@@ -99,7 +99,8 @@ fn meshlet_model_scale(model: mat4x4<f32>) -> f32 {
     ));
 }
 
-// Whether a world-space sphere is inside, or crossing, all six planes.
+// Whether a world-space sphere is inside, or crossing, all six planes. The planes' normals are
+// unit length (`Frustum::sphere_planes`), which is what lets a radius be compared with them.
 fn meshlet_in_frustum(planes: array<vec4<f32>, 6>, sphere: vec4<f32>) -> bool {
     var inside = true;
     for (var p = 0u; p < 6u; p++) {
@@ -116,6 +117,13 @@ fn meshlet_in_frustum(planes: array<vec4<f32>, 6>, sphere: vec4<f32>) -> bool {
 // harder to beat, so the test culls less and never culls a meshlet a viewer can see. Very
 // close to the cluster the widening exceeds 1 and nothing is culled, which is correct — from
 // inside a sphere every direction is possible.
+//
+// Everything here is in the mesh's own space: the axis, cutoff, centre and radius as they were
+// cooked, and the camera brought into that space (`meshlet_local_camera`). A cone does not
+// survive being carried into the world. A stretched model turns each normal by a different
+// amount, so the axis the model matrix gives is not the one the normals have, and the cooked
+// cutoff is no longer their spread. Which side of a triangle a point is on is the same in
+// either space, so the test is made where the cone is still true.
 fn meshlet_cone_culled(
     axis: vec3<f32>,
     cutoff: f32,
@@ -129,4 +137,27 @@ fn meshlet_cone_culled(
         return false;
     }
     return dot(to_cluster / distance, axis) > cutoff + radius / distance;
+}
+
+// A world-space point in the mesh's own space. `normal_matrix` is the inverse transpose of
+// `model`, so its upper three by three, transposed, is the inverse the point needs; its fourth
+// row and column carry other things and are not read (ObjectUniform in gpu_scene.rs).
+fn meshlet_local_camera(
+    model: mat4x4<f32>,
+    normal_matrix: mat4x4<f32>,
+    camera: vec3<f32>,
+) -> vec3<f32> {
+    let from_origin = camera - model[3].xyz;
+    return vec3<f32>(
+        dot(normal_matrix[0].xyz, from_origin),
+        dot(normal_matrix[1].xyz, from_origin),
+        dot(normal_matrix[2].xyz, from_origin),
+    );
+}
+
+// Whether a model matrix mirrors what it places. A mirrored model's triangles wind the other
+// way on screen, so the faces its cones call hidden are the ones the rasterizer keeps, and the
+// cone test is left out for it.
+fn meshlet_mirrored(model: mat4x4<f32>) -> bool {
+    return determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz)) < 0.0;
 }

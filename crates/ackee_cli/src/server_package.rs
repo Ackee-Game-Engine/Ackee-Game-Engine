@@ -26,7 +26,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ackee_project::launcher::{LauncherServer, SERVER_LAUNCHER_FILE};
+use ackee_project::game_file::{GameFileServer, SERVER_FILE};
 use ackee_project::{Language, Project};
 
 use crate::package::{self, GameParts};
@@ -174,7 +174,7 @@ pub fn package_linux_server(
     let status_port = port
         .checked_add(1)
         .ok_or("[net] port leaves no room for the status port")?;
-    let mut config = package::launcher_config(
+    let mut config = package::game_file(
         project,
         GameParts {
             modules,
@@ -186,12 +186,12 @@ pub fn package_linux_server(
             build_id: inputs.build_id.clone(),
         },
     );
-    config.server = Some(LauncherServer {
+    config.server = Some(GameFileServer {
         listen: format!("0.0.0.0:{port}"),
         status: Some(format!("0.0.0.0:{status_port}")),
         fleet: None,
     });
-    let config_path = out.join(SERVER_LAUNCHER_FILE);
+    let config_path = out.join(SERVER_FILE);
     write(&config_path, &config.to_toml())?;
 
     let needs_alsa = links_alsa(&server_bytes);

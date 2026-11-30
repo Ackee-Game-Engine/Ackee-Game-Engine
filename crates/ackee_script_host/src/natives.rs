@@ -356,7 +356,27 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("crash_reports_pending", CONSENT),
     ("asset_read_text", ASSET_TEXT),
     ("asset_generation", ASSET_TEXT),
+    ("system_query_next", SYSTEMS),
+    ("system_mark_changed", SYSTEMS),
+    ("system_resource", SYSTEMS),
+    ("data_handle", DATA_ACCESS),
+    ("resource_handle", DATA_ACCESS),
+    ("data_get", DATA_ACCESS),
+    ("resource_get", DATA_ACCESS),
+    ("command_spawn", COMMANDS),
+    ("command_insert", COMMANDS),
+    ("command_remove", COMMANDS),
+    ("command_despawn", COMMANDS),
 ];
+
+/// Why the ABI 1.52 system calls have no node.
+const SYSTEMS: &str = "systems are written in Rust and C++ (Phase 26); a graph attaches to an      entity and has no queries to walk";
+
+/// Why the ABI 1.52 typed access has no node.
+const DATA_ACCESS: &str = "graphs read and write data components field by field with      `get.<Type>.<field>` and `set.<Type>.<field>` nodes, as they do behaviours'; a pointer to a      value is no use to them";
+
+/// Why the ABI 1.52 commands have no node.
+const COMMANDS: &str = "a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build";
 
 /// Why the ABI 1.51 text-asset calls have no node.
 const ASSET_TEXT: &str = "a graph reads a layout from the assets with `open_layout`, which also \

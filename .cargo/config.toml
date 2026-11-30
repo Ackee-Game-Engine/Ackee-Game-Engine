@@ -1,0 +1,14 @@
+# Read by every cargo command run in this checkout.
+#
+# The Ackee Launcher's lists (which projects and engines are on this machine, Phase 93a) are the
+# developer's own and live in their per-user settings folder. `ackee new` and `ackee edit` add
+# to them, and the tests run both hundreds of times. So anything started by `cargo test`,
+# `cargo nextest` or `cargo run` here keeps its lists under target/ instead, where a test's
+# temporary projects never reach the developer's launcher.
+#
+# A program started directly (`target/debug/ackee new my_game`) uses the real folder, and so
+# does anything run with ACKEE_USER_DIR already set: a value in the environment wins over this.
+#
+# Faster links are opt-in and stay in config_fast_builds.toml beside this file.
+[env]
+ACKEE_USER_DIR = { value = "target/ackee-user", relative = true }

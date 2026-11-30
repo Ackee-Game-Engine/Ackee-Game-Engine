@@ -56,6 +56,11 @@
 #                 mode read back, the driver's sleep pacing the frames, and a latency report
 #                 with whole, ordered frames. It needs no SDK: the driver's own nvapi64.dll
 #                 and Vulkan extension
+#   launcher      Phase 93: the Ackee Launcher. Its lists, model and UI kit under nextest (the
+#                 pictures of every page and card state are kept in the output folder), then
+#                 the launcher itself timed: its start, ten seconds left alone, and a list of
+#                 500 projects scrolled (scripts/measure_launcher_start.py). An idle window that
+#                 keeps drawing, or a list that scrolls slower than 16.6 ms a frame, fails
 #
 # Logs and screenshots go to target/ci-local/ (override with ACKEE_CI_OUT). The script
 # runs every requested step and exits non-zero if any failed.
@@ -77,8 +82,11 @@ out=$(cd "$out" && pwd)
 export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export ACKEE_REQUIRE_GPU=1
 export ACKEE_REQUIRE_CPP=1
+# The launcher's lists of projects and engines (Phase 93a) stay out of the developer's own:
+# the steps run `ackee new` and `ackee edit` on projects that are gone when they finish.
+export ACKEE_USER_DIR="$out/ackee-user"
 
-all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss reflex)
+all_steps=(editions notices unsafe fmt clippy clippy-msrv test test-msrv parity regress determinism miri book doc cpp-sdk cpp-sdk-linux wasm-check downlevel-gl d3d12 dlss reflex launcher)
 steps=()
 for arg in "$@"; do
     case $arg in
@@ -541,6 +549,18 @@ step_reflex() {
         echo "--- NVIDIA Reflex behind a hidden window on $backend"
         WGPU_BACKEND=$backend cargo test -p ackee_engine --test reflex -- --ignored || status=1
     done
+    return $status
+}
+
+step_launcher() {
+    need_nextest || return 1
+    local python=python3
+    command -v python3 > /dev/null && python3 -c '' 2> /dev/null || python=python
+    local status=0
+    ACKEE_TEST_OUTPUT="$out" cargo nextest run --no-fail-fast         -p ackee_launcher_core -p ackee_ui_kit -p ackee_launcher || status=1
+    cargo build -p ackee_launcher || return 1
+    local launcher="${CARGO_TARGET_DIR:-target}/debug/$(exe ackee_launcher)"
+    "$python" scripts/measure_launcher_start.py --launcher "$launcher" --runs 5         --projects 500 --idle 10 --check --json "$out/launcher-start.json" || status=1
     return $status
 }
 

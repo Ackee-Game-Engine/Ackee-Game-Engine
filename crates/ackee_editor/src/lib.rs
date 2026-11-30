@@ -17,6 +17,7 @@ mod console;
 mod content;
 mod curve_widget;
 mod debugger;
+mod dock_style;
 mod effects;
 mod extension_ui;
 mod frame_debugger;
@@ -24,13 +25,14 @@ mod gameplay;
 mod gpu;
 mod graph;
 mod graph_find;
+mod graphics;
 mod help;
 mod hierarchy;
 mod history;
-pub mod icons;
 mod import;
 mod inspector;
 mod keymap;
+pub mod launcher;
 mod level;
 mod level_design;
 mod library;
@@ -45,12 +47,13 @@ mod prefs;
 mod problems;
 mod procedural;
 mod profiler;
+pub mod project_picture;
 mod sequencer;
 mod settings;
 mod sky;
 mod source_control;
+mod systems_panel;
 mod terrain;
-pub mod theme;
 mod thumbnails;
 mod tiles;
 mod timeline;
@@ -58,11 +61,21 @@ mod ui_designer;
 mod viewport;
 mod water;
 mod weather_map;
-pub mod widgets;
 mod window;
 mod world_panel;
 
 use std::time::Duration;
+
+// The theme, the icons and the shared widgets live in `ackee_ui_kit`, so that the Ackee
+// Launcher has them too (Phase 93c); here they keep the paths they always had.
+pub use ackee_ui_kit::{icons, widgets};
+
+/// The editor's look: the kit's Workbench theme, and the dock's style made from it, which
+/// needs `egui_dock` and so stays here.
+pub mod theme {
+    pub use crate::dock_style::dock;
+    pub use ackee_ui_kit::theme::*;
+}
 
 pub use app::{ClientView, Dialog, EditorApp, GizmoKind, PendingAction, Tab, ViewCamera};
 pub use graph::{GraphTab, GraphTabs, View as GraphView};
@@ -121,6 +134,8 @@ pub fn screenshot(
     let mut app = EditorApp::new(editor, log);
     // A picture for the docs shows the editor as it ships, not as its last user left it.
     app.dock = app::default_layout();
+    // And is the same picture every time: nothing in it is still on its way from a thread.
+    app.ui.offscreen = true;
     // And the default preferences, so a project's own don't change the picture.
     app.ui.prefs = prefs::Preferences::default();
     app.apply_preferences();
@@ -148,5 +163,8 @@ pub fn screenshot(
         painter.paint(&context, output, &view, size);
         app.editor.end_frame();
     }
+    // A scene saved on the way (by `setup`) has its project's picture on disk before this
+    // returns, as it has before a window closes.
+    app.finish_project_picture();
     read_texture(painter.device(), painter.queue(), &target).map_err(|e| e.to_string())
 }

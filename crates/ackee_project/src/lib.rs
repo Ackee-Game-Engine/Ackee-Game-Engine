@@ -36,11 +36,14 @@
 //! dir = "../demo_assets/graphs"
 //! ```
 
-pub mod launcher;
+pub mod game_file;
+pub mod graphics;
 pub mod layers;
 pub mod parity;
+pub mod samples;
 pub mod starter;
 pub mod texture_groups;
+pub mod user_dirs;
 
 use std::path::{Path, PathBuf};
 
@@ -135,6 +138,9 @@ pub struct Manifest {
     /// graphics preset (Phase 75c).
     #[serde(default)]
     pub texture_groups: texture_groups::TextureGroupsSection,
+    /// `[graphics]`: the graphics switches the project lays over every scene.
+    #[serde(default)]
+    pub graphics: graphics::GraphicsSection,
 }
 
 /// `[source_control]` in `ackee.toml` (Phase 84b).
@@ -822,6 +828,36 @@ pub struct ProjectSection {
     /// Ackee was built with, the same for every game that has none.
     #[serde(default)]
     pub dlss_project_id: Option<String>,
+    /// What the project is called where people read it (the launcher's list, Phase 93a). The
+    /// name stays the module's identifier; this may be any text. Without one the window's
+    /// title stands in, and then the name.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// A line or two on what the project is, for the launcher's list.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The version of the engine that last saved the project ([`ENGINE_VERSION`] when it did).
+    /// `ackee new` writes it. It is a note for the launcher, which says so before an older
+    /// engine opens a newer project; nothing refuses a project by it.
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
+/// This engine's version, as `[project] engine` records it and `ackee --version` prints it.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The lines `ackee new` adds to a new project's `[project]` section for the launcher: the
+/// title (the name, until the developer writes a better one), a description and the engine
+/// that made it.
+pub fn launcher_lines(name: &str, description: &str) -> String {
+    let quoted = |text: &str| toml::Value::String(text.to_owned()).to_string();
+    format!(
+        "# How the Ackee Launcher lists this project, and the engine that last saved it.\n\
+         title = {}\ndescription = {}\nengine = {}\n",
+        quoted(name),
+        quoted(description),
+        quoted(ENGINE_VERSION)
+    )
 }
 
 /// Whether `text` is an NGX project id as NVIDIA's driver checks it: 8-4-4-4-12 hexadecimal
@@ -1717,13 +1753,15 @@ impl Manifest {
     }
 }
 
-/// Rewrites the `[game]`, `[physics.layers]` and `[window]` sections of a manifest's text.
+/// Rewrites the `[game]`, `[physics.layers]`, `[window]` and `[graphics]` sections of a
+/// manifest's text.
 pub fn update_settings(text: &str, manifest: &Manifest) -> Result<String, String> {
     use toml_edit::{DocumentMut, Item, Table, value};
 
     let mut document: DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    manifest.graphics.write(&mut document);
     match &manifest.game {
         Some(game) => {
             let table = section(&mut document, "game");
@@ -1936,7 +1974,7 @@ development = true
     }
 
     #[test]
-    fn an_audio_mix_parses_and_survives_a_launcher_round_trip() {
+    fn an_audio_mix_parses_and_survives_a_game_file_round_trip() {
         let manifest = Manifest::parse(
             r#"
 [project]

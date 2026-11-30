@@ -30,8 +30,8 @@
 
 import package::common::virtual_geometry::{
     Cluster, ClusterGroup, VG_NOT_RESIDENT, VG_NO_GROUP, VirtualInstance, VirtualObject,
-    VirtualPair, vg_cone_culled, vg_in_frustum, vg_model_scale, vg_projected_error,
-    vg_screen_radius, vg_slot, vg_slot_has, vg_sway_factor, vg_sway_sphere
+    VirtualPair, vg_cone_culled, vg_in_frustum, vg_local_camera, vg_mirrored, vg_model_scale,
+    vg_projected_error, vg_screen_radius, vg_slot, vg_slot_has, vg_sway_factor, vg_sway_sphere
 };
 
 struct VirtualCull {
@@ -319,14 +319,19 @@ fn cs_vg_traverse(@builtin(global_invocation_id) id: vec3<u32>) {
         // Not a cut-out or two-sided material's, whose back faces show (as the meshlet path's
         // `cone_cullable`).
         let shows_back = vg_slot_has(instance.slots.x | instance.slots.y, slot);
+        // Nor a swaying material's: the wind leans its triangles, and the cone was cooked for
+        // them standing straight. Nor a mirrored model's.
+        let leans = vg_slot_has(instance.slots.z, slot);
         if cull.counts.w == 1u
             && !shows_back
+            && !leans
             && cluster.cone_cutoff < 1.0
+            && !vg_mirrored(model)
             && vg_cone_culled(
-                normalize((model * vec4<f32>(cluster.cone_axis, 0.0)).xyz),
+                cluster.cone_axis,
                 cluster.cone_cutoff,
-                sphere,
-                camera,
+                vec4<f32>(cluster.center, cluster.radius),
+                vg_local_camera(model, vg_objects[instance.data.x].normal_matrix, camera),
             )
         {
             return;

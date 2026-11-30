@@ -12,6 +12,11 @@ dlss_project_id = "3b1f9a52-7c4e-4d0b-9e8a-5f2c6d1e0a47"  # this game's id for N
                            # driver when it upscales with DLSS; `ackee new` writes a fresh one.
                            # Optional: without it the game uses the id every such Ackee game
                            # shares. See the upscaling chapter.
+title = "Ackee Blaster"    # what the Ackee Launcher lists the project as; any text. Without
+                           # it the window's title stands in, and then the name.
+description = "Fly, shoot rocks, don't get hit."   # a line or two for the launcher's list
+engine = "0.1.0"           # the version of the engine that last saved the project. `ackee
+                           # new` writes it; it is a note, and nothing refuses a project by it.
 
 [game]                     # a scene-based game
 scene = "../blaster_assets/level.ron"   # relative to this file
@@ -330,7 +335,7 @@ dir = "graphs/vault"                  # relative to game.toml
 
 Command-line options override the file. `ackee run` passes the project's layers and network
 settings with `--project path/to/ackee.toml`, and its graph modules with `--graph name=dir`.
-A launcher file needs at least one gameplay module: a library in `modules`, a `linked`
+A game file needs at least one gameplay module: a library in `modules`, a `linked`
 module, or a graph module.
 
 ## `server.toml`

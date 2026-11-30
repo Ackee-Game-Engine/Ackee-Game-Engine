@@ -48,7 +48,10 @@ members = [
     "crates/ackee_script_host",
     "crates/ackee_engine",
     "crates/ackee_project",
+    "crates/ackee_launcher_core",
+    "crates/ackee_launcher",
     "crates/ackee_editor_core",
+    "crates/ackee_ui_kit",
     "crates/ackee_editor",
     "crates/ackee_editor_api",
     "crates/ackee_mcp",
@@ -79,6 +82,7 @@ members = [
     "samples/import_gallery_rust",
     "samples/breachline_rust",
     "samples/nav_tower_rust",
+    "samples/swarm_rust",
     "samples/reach_rust",
     "samples/hound_rust",
     "samples/sentry_rust",
@@ -93,6 +97,7 @@ members = [
     "samples/starter_top_down_rust",
     "samples/starter_survival_rust",
     "crates/ackee_script_host/test_modules/probe_rust",
+    "crates/ackee_script_host/test_modules/data_rust",
     "crates/ackee_script_host/test_modules/probe_abi_1_1",
     "crates/ackee_script_host/test_modules/probe_abi_1_21",
     "crates/ackee_script_host/test_modules/probe_abi_1_22",
@@ -124,6 +129,7 @@ members = [
     "crates/ackee_script_host/test_modules/probe_abi_1_48",
     "crates/ackee_script_host/test_modules/probe_abi_1_49",
     "crates/ackee_script_host/test_modules/probe_abi_1_50",
+    "crates/ackee_script_host/test_modules/probe_abi_1_51",
 ]
 # Vendored, patched third-party crates (third_party/PATCHES.md): patched in below, never
 # workspace members, so fmt, clippy and the tests leave them as upstream wrote them.
@@ -183,7 +189,10 @@ ackee_abi_core = { path = "crates/ackee_abi_core" }
 ackee_script_host = { path = "crates/ackee_script_host" }
 ackee_engine = { path = "crates/ackee_engine" }
 ackee_project = { path = "crates/ackee_project" }
+ackee_launcher_core = { path = "crates/ackee_launcher_core" }
+ackee_launcher = { path = "crates/ackee_launcher" }
 ackee_editor_core = { path = "crates/ackee_editor_core" }
+ackee_ui_kit = { path = "crates/ackee_ui_kit" }
 ackee_editor_api = { path = "crates/ackee_editor_api" }
 ackee_import = { path = "crates/ackee_import" }
 ackee_mcp = { path = "crates/ackee_mcp" }

@@ -1167,8 +1167,8 @@ fn packages_carry_dlss_when_it_is_beside_the_tools() {
         "the missing notices went unmentioned: {}",
         text(&out)
     );
-    let launcher = std::fs::read_to_string(out_dir.join("game.toml")).unwrap();
-    assert!(!launcher.contains("dlss_project_id"), "{launcher}");
+    let game_file = std::fs::read_to_string(out_dir.join("game.toml")).unwrap();
+    assert!(!game_file.contains("dlss_project_id"), "{game_file}");
 
     // With the notices beside the libraries, they travel too, and the note goes.
     std::fs::write(dlss_dir.join("DLSS-NOTICES.txt"), b"notices").unwrap();
@@ -1278,8 +1278,8 @@ fn packages_carry_steam_only_for_a_game_with_an_app_id() {
         said.contains("names a Steam app id") && said.contains("STEAMWORKS_SDK is not set"),
         "{said}"
     );
-    let launcher = std::fs::read_to_string(dist.join("game.toml")).unwrap();
-    assert!(launcher.contains("steam_app_id = 480"), "{launcher}");
+    let game_file = std::fs::read_to_string(dist.join("game.toml")).unwrap();
+    assert!(game_file.contains("steam_app_id = 480"), "{game_file}");
 
     // With the SDK named, Valve's library comes from it.
     let said = package(Some(&fake_sdk));
@@ -2523,9 +2523,9 @@ files = [\"prefabs/**\"]
     assert!(names.contains(&("prefabs/a.ron", false)), "{names:?}");
     assert!(names.contains(&("prefabs/c.ron", false)), "{names:?}");
     assert!(names.contains(&("prefabs/b.ron", true)), "{names:?}");
-    // Read as the launcher reads it: the writer puts a long list of packs on several lines.
+    // Read as the player reads it: the writer puts a long list of packs on several lines.
     let patched_config =
-        ackee_project::launcher::LauncherConfig::load(&v2.join("patch/game.toml")).unwrap();
+        ackee_project::game_file::GameFile::load(&v2.join("patch/game.toml")).unwrap();
     assert_eq!(
         patched_config.game.packs,
         ["layered_prefabs.ackpak", "layered_patch1.ackpak"]
@@ -2630,7 +2630,7 @@ fn breachline_ships_as_a_base_pack_and_a_patch_pack() {
     // The release as it is now: a base pack and the sounds' chunk.
     let full = dir.join("full");
     package(&full, &[]);
-    let config = ackee_project::launcher::LauncherConfig::load(&full.join("game.toml")).unwrap();
+    let config = ackee_project::game_file::GameFile::load(&full.join("game.toml")).unwrap();
     let base_name = config
         .game
         .pack
@@ -2675,7 +2675,7 @@ fn breachline_ships_as_a_base_pack_and_a_patch_pack() {
     // The patch over the old release holds the level and nothing else.
     let said = package(&dir.join("new"), &["--patch", old.to_str().unwrap()]);
     let patch_dir = dir.join("new/patch");
-    let patched = ackee_project::launcher::LauncherConfig::load(&patch_dir.join("game.toml"))
+    let patched = ackee_project::game_file::GameFile::load(&patch_dir.join("game.toml"))
         .unwrap_or_else(|e| panic!("{e}: {said}"));
     assert_eq!(patched.game.pack.as_deref(), Some(base_name.as_str()));
     let patch_name = patched.game.packs.last().unwrap().clone();

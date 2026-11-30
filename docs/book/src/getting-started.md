@@ -14,16 +14,36 @@
 From the repository root:
 
 ```bash
-cargo build -p ackee_cli -p ackee_player -p ackee_editor
+cargo build -p ackee_cli -p ackee_player -p ackee_editor -p ackee_launcher
 ```
 
-This produces three programs in `target/debug`:
+This produces four programs in `target/debug`:
 
-- `ackee`, the command-line tool you use for everything else,
+- `ackee`, the command-line tool,
 - `ackee_player`, which runs games,
-- `ackee_editor`, the editor.
+- `ackee_editor`, the editor,
+- `ackee_launcher`, the window you start from.
 
-`ackee` finds the player and the editor next to itself, so keep them together.
+`ackee` finds the others next to itself, so keep them together.
+
+## Open the launcher
+
+```bash
+target/debug/ackee launcher
+```
+
+The [launcher](launcher.md) lists your projects, makes new ones and opens the editor. The
+first time, it lists the engine you just built. Three things to do there, in order:
+
+1. **Engines › Check.** The engine's own check of your machine: Rust, the C++ build tools,
+   CMake, your GPU, and how to fix anything that is missing. From a terminal it is
+   `target/debug/ackee doctor`.
+2. **Samples › Play.** Plays a sample, building it first, which proves the toolchain works.
+3. **New Project.** Makes a game from a template or a blank project, and opens it in the
+   editor.
+
+Everything the launcher does, `ackee` does from a terminal. The rest of this page is that way
+round.
 
 ## Play a sample
 
@@ -62,6 +82,9 @@ Open it in the editor:
 ```bash
 target/debug/ackee edit my_game
 ```
+
+A project made or opened this way appears in the launcher too: both keep the same list
+([`ackee projects`](reference/cli.md#ackee-projects-and-ackee-engines)).
 
 Next, [write your first component](first-component.md).
 

@@ -2551,6 +2551,8 @@ fn apply_snapshot(world: &mut World, registry: &ReplicationRegistry, update: Sna
             }
             world.resource_scope::<ScriptHost, _>(|world, host| {
                 host.fixed_update_entities(world, step, &entities);
+                // And the systems flagged `predicted` (Phase 26), over the same entities.
+                host.fixed_update_systems_entities(world, &entities);
             });
             world.resource_scope::<Physics, _>(|world, physics| physics.step_fixed(world));
             if let Some(session) = world.resource_mut::<ClientSession>() {

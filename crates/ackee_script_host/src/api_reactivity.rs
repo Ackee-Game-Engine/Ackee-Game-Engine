@@ -1,15 +1,18 @@
 //! ABI 1.47 (Phase 66): required components and observers, on the ECS's reactivity
 //! (`ackee_ecs::World::require` and `World::observe`).
 //!
-//! **Names.** A component is named as gameplay names it elsewhere: a module's component
-//! (`module.Type`, or a short name only one module uses), or an engine component the
+//! **Names.** A component is named as gameplay names it elsewhere: a module's component or data
+//! component (`module.Type`, or a short name only one module uses), or an engine component the
 //! [`ReactivityApi`](crate::ReactivityApi) knows (`Transform`, `PointLight`). A qualified
 //! module name is looked up first, then the engine's names, then the modules' short names.
 //!
 //! **Requirements** are the ECS's own: a required module component is made the way
 //! [`ScriptHost::add_script`] makes one (constructed, and begun at the next update), a required
-//! engine component by the bridge's inserter, both at the moment the requiring component
-//! arrives. They last until the modules are unloaded ([`ScriptHost::unload_all`]), which ends
+//! data component (Phase 26) with its type's defaults as they are now (after a hot reload, the
+//! new layout's), a required engine component by the bridge's inserter, all at the moment the
+//! requiring component arrives. A data component can require, and be required, like any other;
+//! it declares no requirements of its own in its module (only behaviours' extension entries
+//! carry them), so a data component's requirements are made with `component_require`. They last until the modules are unloaded ([`ScriptHost::unload_all`]), which ends
 //! every requirement gameplay declared, engine components' among them.
 //!
 //! **Declared requirements** (ABI 1.49, Phase 66a) are a module's own: each component's
@@ -192,6 +195,8 @@ impl TypeRecord {
 enum Named {
     /// A module's component: its type's index.
     Script(usize),
+    /// A module's data component (Phase 26): its index in `ScriptHost::data_types`.
+    Data(usize),
     /// An engine component the bridge knows.
     Engine(ComponentId),
 }
@@ -213,6 +218,9 @@ impl ScriptHost {
         if let Some(index) = self.script_index(name) {
             return Some(Named::Script(index));
         }
+        if let Some(index) = self.data_index(name) {
+            return Some(Named::Data(index));
+        }
         if let Some(id) = self
             .reactivity_api()
             .and_then(|api| api.component(world, name))
@@ -220,12 +228,15 @@ impl ScriptHost {
             return Some(Named::Engine(id));
         }
         let qualified = self.resolve_type(name).ok()?;
-        self.script_index(&qualified).map(Named::Script)
+        self.script_index(&qualified)
+            .map(Named::Script)
+            .or_else(|| self.data_index(&qualified).map(Named::Data))
     }
 
     fn named_id(&self, named: Named) -> ComponentId {
         match named {
             Named::Script(index) => self.ty(index).component_id,
+            Named::Data(index) => self.data_types[index].component_id,
             Named::Engine(id) => id,
         }
     }
@@ -278,6 +289,12 @@ impl ScriptHost {
                     }
                 })
             }
+            Named::Data(index) => {
+                let id = self.data_types[index].component_id;
+                Arc::new(move |world: &mut World, entity: Entity| {
+                    crate::host_data::insert_current_defaults(world, entity, id);
+                })
+            }
             Named::Engine(_) => self.reactivity_api()?.inserter(required)?,
         };
         world.require(component, required_id, insert);
@@ -316,9 +333,10 @@ impl ScriptHost {
                 continue;
             };
             let own = format!("{}.{}", declared.module_name, declared.required);
-            let named = match self.script_index(&own) {
-                Some(index) => Some(Named::Script(index)),
-                None => self.named(world, &declared.required),
+            let named = match (self.script_index(&own), self.data_index(&own)) {
+                (Some(index), _) => Some(Named::Script(index)),
+                (None, Some(index)) => Some(Named::Data(index)),
+                (None, None) => self.named(world, &declared.required),
             };
             let Some(named) = named else {
                 continue;

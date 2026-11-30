@@ -153,6 +153,62 @@ fn every_panel_draws() {
     }
 }
 
+/// The Graphics menu's switches reach the renderer: with the project's switches at Balanced
+/// (TAA, ambient occlusion, bloom, screen-space reflections) the scene view is not the frame
+/// the demo level draws by itself, which asks for none of them. And the menu, opened, draws.
+#[test]
+fn the_graphics_menu_switches_what_every_scene_draws() {
+    use ackee_project::graphics::GraphicsSection;
+
+    let Some(plain) = render(|_| {}, 6) else {
+        return;
+    };
+    let Some(switched) = render(
+        |app| {
+            let balanced = GraphicsSection::parse_arg("balanced").unwrap();
+            app.editor.set_graphics(balanced.clone()).unwrap();
+            assert_eq!(app.editor.graphics(), &balanced);
+            app.ui.open_graphics_menu = true;
+        },
+        // Long enough for the menu to have faded all the way in.
+        24,
+    ) else {
+        return;
+    };
+    save(&switched, "editor_graphics_menu.png");
+    // The left of the scene view, clear of the menu: pixels the switches changed.
+    let mut changed = 0;
+    for y in (150..480).step_by(2) {
+        for x in (240..800).step_by(2) {
+            let (a, b) = (plain.pixel(x, y), switched.pixel(x, y));
+            if a.iter().zip(&b).any(|(a, b)| a.abs_diff(*b) > 6) {
+                changed += 1;
+            }
+        }
+    }
+    eprintln!("{changed} of the view's sampled pixels differ under the switches");
+    assert!(
+        changed > 200,
+        "the project's graphics switches changed {changed} pixels of the view: they did not reach the renderer"
+    );
+    // Handed back to the scenes, the view is the scene's own again.
+    let Some(back) = render(
+        |app| {
+            app.editor
+                .set_graphics(GraphicsSection::parse_arg("balanced").unwrap())
+                .unwrap();
+            app.editor.set_graphics(GraphicsSection::default()).unwrap();
+        },
+        6,
+    ) else {
+        return;
+    };
+    assert!(
+        back.rgba8 == plain.rgba8,
+        "with every switch handed back, the frame is the one the scene draws"
+    );
+}
+
 /// A prefab instance's overridden property is marked in the inspector, and the content
 /// browser shows a folder of textures as the textures themselves.
 #[test]
@@ -558,6 +614,58 @@ fn the_content_browser_searches_and_preferences_open() {
 
 /// The Place Actors panel in front of the hierarchy, a preset placed from it.
 #[test]
+fn a_panel_opened_into_a_full_tab_bar_is_scrolled_into_view() {
+    use ackee_editor::Tab;
+
+    // A dozen panels into the bottom dock, more than its tab bar is wide: each lands at the
+    // bar's end, past its right edge, and the last is the one in front.
+    let Some(image) = render(
+        |app| {
+            let content = app.dock.find_tab(&Tab::Content).unwrap();
+            app.dock.set_focused_node_and_surface(content.node_path());
+            for tab in [
+                Tab::Timeline,
+                Tab::Network,
+                Tab::Audio,
+                Tab::Tiles,
+                Tab::FindInGraphs,
+                Tab::Pipeline,
+                Tab::SourceControl,
+                Tab::World,
+                Tab::Procedural,
+            ] {
+                app.show_tab(tab);
+            }
+        },
+        6,
+    ) else {
+        return;
+    };
+    save(&image, "editor_tabs_revealed.png");
+    // The tab in front wears the panel's colour; the bar around it is a shade darker. Some
+    // row of the bottom dock's bar has a run of the panel's colour in it: the tab opened
+    // last, in view.
+    let panel = [0x1B, 0x17, 0x13];
+    let window = [0x14, 0x11, 0x0E];
+    let shown = (500..560).any(|y| {
+        let (mut fronts, mut bars) = (0, 0);
+        for x in 240..1000 {
+            let pixel = image.pixel(x, y);
+            if pixel[..3] == panel {
+                fronts += 1;
+            } else if pixel[..3] == window {
+                bars += 1;
+            }
+        }
+        fronts > 40 && bars > 200
+    });
+    assert!(
+        shown,
+        "the panel opened last is not in view in its dock's tab bar: it was left past the edge"
+    );
+}
+
+#[test]
 fn the_place_actors_panel_lists_presets() {
     let Some(image) = render(
         |app| {
@@ -705,4 +813,87 @@ fn the_colour_vision_preview_filters_the_view() {
         after < before * 0.9,
         "red and green should draw closer: {before:.2} as is, {after:.2} simulated"
     );
+}
+
+/// The Systems panel (Phase 26) with a module's systems loaded: each one's stage, layer, queries,
+/// resources and ordering.
+#[test]
+fn the_systems_panel_lists_a_modules_systems() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = root.join("target/ackee-test-modules/data_a");
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["build", "-p", "data_rust", "--target-dir"])
+        .arg(&target)
+        .env("ACKEE_DATA_VARIANT", "a")
+        .current_dir(&root)
+        .status()
+        .expect("cargo runs");
+    assert!(status.success(), "building data_rust failed");
+    let module = target.join("debug").join(format!(
+        "{}data_rust{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ));
+    let options = EditorOptions {
+        scene: Some(demo_scene()),
+        modules: vec![module],
+        ..Default::default()
+    };
+    let mut listed = Vec::new();
+    let mut resources = Vec::new();
+    let setup = |app: &mut EditorApp| {
+        use ackee_editor::Tab;
+        if app.dock.find_tab(&Tab::Systems).is_none() {
+            app.dock.push_to_focused_leaf(Tab::Systems);
+        }
+        let found = app.dock.find_tab(&Tab::Systems).unwrap();
+        let _ = app.dock.set_active_tab(found);
+        listed = app.editor.module_systems();
+        resources = app.editor.module_resources();
+    };
+    let image = match ackee_editor::screenshot(options, [1280, 900], 4, LogBuffer::new(100), setup)
+    {
+        Ok(image) => image,
+        Err(error)
+            if error.contains("no suitable GPU adapter")
+                && std::env::var_os("ACKEE_REQUIRE_GPU").is_none() =>
+        {
+            eprintln!("skipping GPU test: {error}");
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    };
+    save(&image, "editor_systems.png");
+    let labels: Vec<_> = listed
+        .iter()
+        .map(|row| row.summary.label.as_str())
+        .collect();
+    assert!(labels.contains(&"data_rust.decay"), "{labels:?}");
+    // Every system has its layer in the game's schedule, even while editing.
+    assert!(listed.iter().all(|row| row.layer.is_some()), "{listed:?}");
+    let decay = listed
+        .iter()
+        .find(|r| r.summary.label == "data_rust.decay")
+        .unwrap();
+    let count = listed
+        .iter()
+        .find(|r| r.summary.label == "data_rust.count")
+        .unwrap();
+    assert!(
+        decay.layer.unwrap().0 < count.layer.unwrap().0,
+        "count runs after decay"
+    );
+    // The module's resource is listed below the systems, with its fields.
+    let tally = resources
+        .iter()
+        .find(|r| r.name == "data_rust.Tally")
+        .expect("Tally listed");
+    let fields: Vec<_> = tally
+        .fields
+        .iter()
+        .map(|(f, _, _)| f.name.as_str())
+        .collect();
+    assert_eq!(fields, ["changed", "spawned", "capped"]);
+    // The panel drew something: the bottom dock is not one flat colour.
+    assert!(distinct_colors(&image, 0..1280, 600..900) > 8);
 }

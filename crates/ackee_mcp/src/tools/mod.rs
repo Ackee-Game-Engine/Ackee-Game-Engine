@@ -13,6 +13,7 @@ pub mod console;
 pub mod effects;
 pub mod gameplay;
 pub mod graph;
+pub mod launcher;
 pub mod live;
 pub mod nav;
 pub mod pcg;
@@ -45,6 +46,7 @@ pub fn add_all(
 ) {
     server
         .add(Box::new(project::ProjectTools::new(session.clone())))
+        .add(Box::new(launcher::LauncherTools))
         .add(Box::new(assets::AssetTools::new(session.clone())))
         .add(Box::new(assets::database::AssetDbTools::new(
             session.clone(),
@@ -86,6 +88,7 @@ use crate::toolset::ToolError;
 pub fn all() -> Vec<&'static crate::desc::ToolDesc> {
     project::TOOLS
         .iter()
+        .chain(launcher::TOOLS)
         .chain(assets::TOOLS)
         .chain(assets::database::TOOLS)
         .chain(scene::TOOLS)

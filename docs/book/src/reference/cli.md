@@ -8,6 +8,7 @@ project takes an optional project directory (default: the current directory).
 ```text
 ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
                  [--template fps|third_person|top_down|survival]
+                 [--graphics performance|balanced|high | name=value,...]
 ackee new --templates
 ```
 
@@ -19,6 +20,33 @@ With `--template` (Phase 91a), the project is one of the four starter games inst
 first-person shooter, a third-person action game, a top-down arena or a co-op survival game —
 in the language asked for, with the starter pack and the template's level in `assets/`.
 `--templates` lists them. [Your first game](../first-game/index.md) walks through one.
+
+`--graphics` writes the project's graphics switches, the `[graphics]` table of its
+`ackee.toml`: what is drawn in every scene, in the editor and in the game, whatever each
+scene's own settings say. It takes a preset (`performance`, `balanced` or `high`), pairs such
+as `anti_aliasing=taa,reflections=off`, or a preset and then pairs over it
+(`balanced,dynamic_gi=on`). Without it the table is not written and each scene draws as the
+template set it up.
+
+```toml
+[graphics]
+anti_aliasing = "taa"            # off, fxaa, taa, fsr or dlss
+ambient_occlusion = true
+bloom = true
+reflections = true
+ray_traced_reflections = false   # needs reflections, and a GPU with ray queries
+dynamic_gi = false
+motion_blur = false
+```
+
+A switch left out of the table is each scene's own. The Ackee Launcher's New Project page
+sets them before a project is made, and the editor's **Graphics** menu afterwards. In a
+running game they are where the settings start: gameplay that sets one by name
+(`set_graphics`) has the last word, as an options menu should.
+
+Either way the new `ackee.toml` says how the Ackee Launcher lists the project (`[project]
+title` and `description`) and which engine made it (`engine`), and the project is added to
+the launcher's list (see [`ackee projects`](#ackee-projects-and-ackee-engines)).
 
 ## `ackee build`
 
@@ -77,6 +105,10 @@ ackee edit [project-dir] [--scene level.ron] [--mute] [--frames N]
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
 headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
 N frames.
+
+A project that is already open in an editor is not opened a second time: `ackee edit` asks
+that editor to bring its window forward, and returns. Opening a project adds it to the
+launcher's list (see [`ackee projects`](#ackee-projects-and-ackee-engines)).
 
 `--mcp` has the editor listen for an assistant, which `ackee mcp --attach` connects to (see
 [`ackee mcp`](#ackee-mcp)). `--live-link` has it listen for Blender's Ackee add-on for this
@@ -347,10 +379,157 @@ graphs, where the table says so) with the same input and checks that their scree
 reports are identical, for dynamic and (where the table says so) packaged and statically linked
 builds.
 
+## `ackee launcher`
+
+```text
+ackee launcher [--page projects|new|engines|samples|learn]
+```
+
+Opens the [Ackee Launcher](../launcher.md), the window that lists projects, makes new ones,
+knows the engines on this machine and opens the editor. It is the program `ackee_launcher`
+beside `ackee`, and `ackee launcher` returns as soon as it has started. `--page` opens it on a
+page other than Projects.
+
+## `ackee projects` and `ackee engines`
+
+```text
+ackee projects list [--json]
+ackee projects add <project-dir>
+ackee projects remove <project-dir>
+ackee projects scan <dir> [--depth N]
+
+ackee engines list [--json]
+ackee engines add [checkout-dir] [--bin <dir>] [--label <text>]
+ackee engines remove <id>
+ackee engines default [id]
+```
+
+The Ackee Launcher's two lists (Phase 93a): the projects on this machine, and the engines.
+They are yours and not any project's, so they live in your settings folder: `%APPDATA%\Ackee`
+on Windows, and `$XDG_CONFIG_HOME/ackee` (or `~/.config/ackee`) elsewhere, as `projects.toml`
+and `engines.toml`. The launcher, `ackee` and the editor all write them, one at a time under a
+lock, and each keeps any key it does not know.
+
+**Projects.** `ackee new` and `ackee edit` add the project they touch and note when, so most
+of the time the list fills itself. `list` shows the pinned projects first and then the most
+recently opened. What it says about a project is read from the project as it is now: its
+title, language, the engine checkout it builds against and the engine that last saved it. A
+project whose folder has gone stays on the list, marked missing, until you remove it. `remove`
+takes a project off the list and never touches its files. `scan` adds every project under a
+folder, no more than three folders down unless `--depth` says otherwise; it does not look
+inside `target`, `build`, `dist` or hidden folders.
+
+**Engines.** An engine is a source checkout and the folder its programs were built in. `add`
+without a folder lists the engine this `ackee` is from; with one it lists that checkout, with
+its programs in `--bin` or else in its `target/release` or `target/debug`, whichever has them.
+An engine's id comes from its `--label` or its folder's name. `list` says whether each is
+ready, not built or missing. The first engine added is the default, the one new projects use;
+`default` changes it.
+
+`--json` prints what the MCP tools `launcher.projects` and `launcher.engines` return.
+
+### `ackee retarget`
+
+```text
+ackee retarget [project-dir] [--engine <checkout-dir>]
+```
+
+Points a project at an engine: the one this `ackee` belongs to, or the checkout `--engine`
+names. A project names its engine in one place, the `ackee` path dependency in a Rust
+project's `Cargo.toml` or `find_package(ackee ... PATHS ...)` in a C++ project's
+`CMakeLists.txt`. That one path is rewritten, and `[project] engine` in `ackee.toml`; every
+other line, comment and space stays as it was. Use it after moving the engine's folder, or to
+build a project against another checkout.
+
+A file whose path cannot be recognised (the crate taken by version, the `find_package` call
+using a variable) is not guessed at: nothing is written, and the message names the line to
+change and what to write there. The debugger's launch files (`.vscode`, `.vs`) still name the
+old engine's programs afterwards; delete them and `ackee edit` writes new ones.
+
+Anything started by `cargo test` or `cargo run` inside the engine's checkout keeps these lists
+under `target/ackee-user` instead (`.cargo/config.toml` sets `ACKEE_USER_DIR`), so the tests'
+temporary projects never appear in yours.
+
+## `ackee doctor`
+
+```text
+ackee doctor [--json] [--skip <id,id,...>]
+```
+
+Checks this machine for what the engine needs and says how to fix what is missing. It
+installs and changes nothing. Each check is ok, a warning or missing:
+
+| Check (`id`) | What it looks for | When absent |
+|---|---|---|
+| `rust`, `cargo` | Rust at the engine's minimum (1.97.1) or newer | missing |
+| `msvc`, `windows_sdk` | On Windows: Visual Studio or its Build Tools with the C++ tools, and a Windows SDK. Visual Studio older than 17.8 is a warning, since Rust still builds | missing |
+| `cc` | Elsewhere: a C and C++ compiler | missing |
+| `cmake` | CMake 3.28 or newer, which builds C++ projects | missing |
+| `player`, `editor` | `ackee_player` and `ackee_editor` beside `ackee`, the same version as it | missing |
+| `launcher` | `ackee_launcher` beside `ackee`, the same version as it | warning |
+| `dxc`, `agility`, `dlss` | On Windows: the optional libraries, each with what a game loses without it | warning |
+| `steam` | The Steam shim and Valve's library | warning |
+| `gpu` | The adapter, backend and driver the engine would draw with; a software renderer is a warning | warning |
+| `disk` | Free space where builds go (`CARGO_TARGET_DIR`, or `target` in the checkout); under 60 GB is a warning | warning |
+
+The exit status is non-zero when something needed is missing; warnings do not change it.
+`--skip` leaves checks out by id: `gpu` takes a few seconds on D3D12. `--json` prints the same
+findings for a program to read, each with its `id`, `title`, `status`, `detail` and, where
+there is something to fix, `fix`. `RUSTC`, `CARGO` and `CMAKE` name the tools to check where
+they are not the ones on the `PATH`.
+
+## `ackee samples` and what the engine says about itself
+
+```text
+ackee samples [--json]
+ackee new --templates --json
+ackee --version --json
+```
+
+`ackee samples` lists the samples the engine comes with: each one's name, its title and the
+languages it is in.
+
+```text
+ackee samples copy <name> [--lang cpp|rust|graph] [--dir <parent-dir>] [--as <folder>]
+```
+
+`ackee samples copy` copies a sample out of the engine as a project of your own, into
+`<parent-dir>/<folder>` (default: the current folder, and the sample's name). A sample reaches
+beside itself for its scene and assets (`../blaster_assets/`), from its manifest, its build
+files and its sources alike. So the copy keeps the sample's layout: the project and every
+sample folder it names are copied side by side, and no path between them changes.
+
+```text
+my_blaster/blaster_rust/      the project: run, edit and build this one
+my_blaster/blaster_assets/    what it reaches for
+```
+
+Only how the project finds the engine is rewritten: a Rust sample's `Cargo.toml`, which takes
+everything from the engine's workspace, becomes a standalone one with the SDK by path, and a
+C++ sample's `find_package` names the engine's folder. The copy is added to the launcher's
+list.
+
+The three `--json` forms are how the Ackee Launcher asks an engine about
+itself, since it links none:
+
+- `ackee --version --json`: the version, the scripting ABI's major and minor, the commit and
+  the Rust compiler it was built with, the build profile, the checkout it belongs to, and
+  where its player, editor and launcher are (null for one that is not built). Without
+  `--json` it prints `ackee 0.1.0`, as it always has; an engine from before these answers
+  prints that line either way, which is how the launcher knows it is one.
+- `ackee new --templates --json`: the blank project and the starter templates, each with its
+  name, title, description, languages, page in the book and picture; and `graphics`, the
+  switches `--graphics` takes and its presets of them.
+- `ackee samples --json`: each sample's name, title, description, picture, and the project
+  folder for each language.
+
 ## Environment variables
 
 | Variable | |
 |---|---|
+| `RUSTC`, `CMAKE` | The Rust compiler and the CMake that `ackee doctor` checks (default: the ones on the `PATH`); `CARGO` likewise |
+| `ACKEE_LAUNCHER` | The launcher `ackee launcher` starts, and that the editor starts when it is opened with no project (default: `ackee_launcher` next to them) |
+| `ACKEE_USER_DIR` | Where the Ackee Launcher's lists of projects and engines are kept (default: your settings folder; see [`ackee projects`](#ackee-projects-and-ackee-engines)) |
 | `ACKEE_FAKE_DLC` | DLC app ids, separated by commas, that a run owns on any platform services backend, with store pages opening without a store: for tests and screenshots of what a buyer sees (see [Platform services](../platform-services.md#dlc)) |
 | `ACKEE_ENGINE_ROOT` | The engine checkout that `ackee new` points projects at and `ackee package --static` builds against (default: the tree `ackee` was built from) |
 | `ACKEE_LOG` | What the engine, the player, the editor and `ackee mcp` log, in `tracing`'s filter syntax: `debug`, or `warn,ackee_render=debug` for one crate in detail (default: `info`). `RUST_LOG` is read when `ACKEE_LOG` is not set; a filter that does not parse is reported and ignored |

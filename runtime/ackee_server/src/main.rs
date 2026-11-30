@@ -46,7 +46,7 @@ use ackee_engine::net::{NetConfig, NetRole, PeerId};
 use ackee_engine::netplay::{ServerSession, host_udp, stop};
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
-use ackee_project::launcher::{LauncherConfig, SERVER_LAUNCHER_FILE};
+use ackee_project::game_file::{GameFile, SERVER_FILE};
 
 use fleet::{Fleet, FleetKind, FleetNews};
 use status::{ServerState, ServerStatus, StatusEndpoint};
@@ -125,7 +125,7 @@ fn parse_args() -> Result<Args, String> {
             "--module" => args.modules.push(value("--module")?.into()),
             "--graph" => args
                 .graphs
-                .push(ackee_project::launcher::parse_graph_argument(&value(
+                .push(ackee_project::game_file::parse_graph_argument(&value(
                     "--graph",
                 )?)?),
             "--scene" => args.scene = Some(value("--scene")?.into()),
@@ -241,15 +241,13 @@ fn config_path(args: &Args) -> Option<PathBuf> {
     if !args.modules.is_empty() || !args.graphs.is_empty() || args.scene.is_some() {
         return None;
     }
-    let beside = std::env::current_exe()
-        .ok()?
-        .with_file_name(SERVER_LAUNCHER_FILE);
+    let beside = std::env::current_exe().ok()?.with_file_name(SERVER_FILE);
     beside.is_file().then_some(beside)
 }
 
 /// Fills in what the command line didn't set from a packaged server's `server.toml`.
 fn apply_config(args: &mut Args, path: &Path) -> Result<(), String> {
-    let config = LauncherConfig::load(path)?;
+    let config = GameFile::load(path)?;
     let base = path.parent().unwrap_or(Path::new("."));
     args.game_name = Some(config.game.name.clone());
     args.packaged = true;

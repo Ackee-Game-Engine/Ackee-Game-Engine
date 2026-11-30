@@ -64,6 +64,21 @@ Every one of these can be overridden inside a box or a sphere by a [render volum
 `globals` is a map of named numbers any component can read and write (`global("score")`,
 `set_global("score", 10.0)`). Save games keep them.
 
+## Resources
+
+`resources` sets the values a scene starts the modules' resources at, by resource, then field
+([Data and systems](data-and-systems.md#resources)). Fields it does not name keep the module's
+defaults. A resource is named in full (`"swarm_rust.Flock"`) or, if only one module declares it,
+by its short name:
+
+```ron
+resources: {
+    "Flock": { "cohesion": 0.4, "max_speed": 7.0 },
+},
+```
+
+Save games keep every resource's current value.
+
 ## Entity fields
 
 Every field is optional.
@@ -149,6 +164,7 @@ instance of the new file.
 ## Saving and loading
 
 `save_game("slot")` and `load_game("slot")` snapshot the whole scene: every entity with its id,
-component properties (including entity references), velocities and globals. Save files are scenes too, written to the game's save
+component properties and data components (including entity references), velocities, globals and
+module resources. Save files are scenes too, written to the game's save
 directory (`saves/` next to the scene during development; a per-user directory for a
 [packaged game](packaging.md)).

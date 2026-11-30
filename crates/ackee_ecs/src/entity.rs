@@ -5,6 +5,10 @@ use std::fmt;
 use crate::archetype::ArchetypeId;
 
 /// A generational entity id. Plain data, safe to pass across the C ABI.
+///
+/// `repr(C)`: an archetype's entity list crosses the ABI as an array of `AckeeEntity`
+/// (`{ index, generation }`, two `u32`s), so the layout is pinned to match (Phase 26).
+#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Entity {
     index: u32,

@@ -1981,6 +1981,15 @@ struct AnimationEvent {
 
 class Component;
 class TransformRef;
+
+/// What a query term or a command names (ABI 1.52): specialized by `ACKEE_DATA` for each data
+/// component, and in <ackee/data.hpp> for `TransformData`, `GlobalTransformData` and
+/// `ParentData`. `name` is the component's name; `writable` whether a system may write it.
+template <class T>
+struct TermTraits;
+/// Specialized by `ACKEE_RESOURCE` for each module resource.
+template <class R>
+struct ResourceTraits;
 class Widgets;
 struct WidgetInput;
 // UI layouts (`layout.hpp`, Phase 82) draw through the component they are given.
@@ -2032,6 +2041,49 @@ protected:
     friend class layout::Screens;
 
     [[nodiscard]] Entity entity() const { return Entity{context().entity}; }
+
+    /// `e`'s data component `T` (ABI 1.52; `ACKEE_DATA`, or `TransformData`), valid until the
+    /// callback returns or it next changes the world's shape; null for an entity without it. In
+    /// a parallel tick, only this component's own entity.
+    template <class T>
+    [[nodiscard]] const T* data(Entity e) const {
+        return static_cast<const T*>(data_pointer(TermTraits<T>::name, e, false));
+    }
+    /// `data` for writing: stamps the component changed, which the next system's `Changed<T>`
+    /// sees.
+    template <class T>
+    [[nodiscard]] T* data_mut(Entity e) {
+        static_assert(TermTraits<T>::writable, "this engine component is read only");
+        return static_cast<T*>(data_pointer(TermTraits<T>::name, e, true));
+    }
+    /// Queues inserting (or replacing) a data component on `e`, applied at the end of the
+    /// update as despawns are.
+    template <class T>
+    bool insert_data(Entity e, const T& value) {
+        if (api().abi_minor < ACKEE_DATA_SYSTEMS_MINOR) {
+            return false;
+        }
+        return api().command_insert(context().host, e.raw(), data_handle(TermTraits<T>::name), &value);
+    }
+    /// Queues removing the data component `T` from `e`, applied at the end of the update.
+    template <class T>
+    bool remove_data(Entity e) {
+        if (api().abi_minor < ACKEE_DATA_SYSTEMS_MINOR) {
+            return false;
+        }
+        return api().command_remove(context().host, e.raw(), data_handle(TermTraits<T>::name));
+    }
+    /// A module resource (`ACKEE_RESOURCE`), valid until the callback returns; null when it has
+    /// no value. Refused in a parallel tick.
+    template <class R>
+    [[nodiscard]] const R* resource() const {
+        return static_cast<const R*>(resource_pointer(ResourceTraits<R>::name, false));
+    }
+    template <class R>
+    [[nodiscard]] R* resource_mut() {
+        return static_cast<R*>(resource_pointer(ResourceTraits<R>::name, true));
+    }
+
     /// Seconds since the game started.
     [[nodiscard]] double elapsed() const { return api().time_elapsed(context().host); }
 
@@ -7833,6 +7885,24 @@ private:
     }
     [[nodiscard]] const AckeeApi& api() const { return *context().api; }
 
+    // ABI 1.52: a data component's handle and a pointer to one entity's value.
+    [[nodiscard]] std::uint32_t data_handle(std::string_view name) const {
+        return api().data_handle(context().host, AckeeStr{name.data(), name.size()});
+    }
+    [[nodiscard]] void* data_pointer(std::string_view name, Entity e, bool write) const {
+        if (api().abi_minor < ACKEE_DATA_SYSTEMS_MINOR) {
+            return nullptr;
+        }
+        return api().data_get(context().host, e.raw(), data_handle(name), write);
+    }
+    [[nodiscard]] void* resource_pointer(std::string_view name, bool write) const {
+        if (api().abi_minor < ACKEE_DATA_SYSTEMS_MINOR) {
+            return nullptr;
+        }
+        const std::uint32_t handle = api().resource_handle(context().host, AckeeStr{name.data(), name.size()});
+        return api().resource_get(context().host, handle, write);
+    }
+
     /// One clip event by index, asked for twice as every string this ABI returns is: once with no
     /// buffers for the lengths and once to fill them.
     [[nodiscard]] std::optional<AnimationEvent> animation_event(Entity e, std::uint32_t index) const {
@@ -8370,6 +8440,41 @@ const char* rpc_function_name(F function) {
 }
 
 /// The tests `ACKEE_TEST` registered (ABI 1.30), in registration order.
+/// A data component or module resource `ACKEE_DATA` or `ACKEE_RESOURCE` registered (ABI 1.52).
+struct DataEntry {
+    std::string name;
+    std::size_t size = 0;
+    std::size_t align = 1;
+    void (*collect)(std::vector<AckeeFieldInfo>&, std::vector<AckeeFieldExt>&, TypeRegistry&) = nullptr;
+    std::vector<unsigned char> (*defaults)() = nullptr;
+    std::uint32_t flags = 0;
+};
+
+/// A system `ACKEE_SYSTEM` registered (ABI 1.52).
+struct SystemEntry {
+    std::string name;
+    std::uint32_t stage = ACKEE_STAGE_UPDATE;
+    std::uint32_t flags = 0;
+    std::vector<std::string> before;
+    std::vector<std::string> after;
+    std::vector<std::vector<std::pair<std::string, std::uint32_t>>> queries;
+    std::vector<std::pair<std::string, bool>> resources;
+    AckeeStatus (*run)(const AckeeSystemContext*) noexcept = nullptr;
+};
+
+inline std::vector<DataEntry>& data_registry() {
+    static std::vector<DataEntry> entries;
+    return entries;
+}
+inline std::vector<DataEntry>& resource_registry() {
+    static std::vector<DataEntry> entries;
+    return entries;
+}
+inline std::vector<SystemEntry>& system_registry() {
+    static std::vector<SystemEntry> entries;
+    return entries;
+}
+
 inline std::vector<AckeeTestInfo>& test_registry() {
     static std::vector<AckeeTestInfo> tests;
     return tests;
@@ -8492,6 +8597,99 @@ struct TestRegistrar {
         ext.test_count = static_cast<std::uint32_t>(test_registry().size());
         ext.test_info_size = static_cast<std::uint32_t>(sizeof(AckeeTestInfo));
         ext.tests = test_registry().empty() ? nullptr : test_registry().data();
+
+        // ABI 1.52: data components, resources and systems.
+        struct DataTables {
+            std::vector<AckeeFieldInfo> fields;
+            std::vector<AckeeFieldExt> exts;
+            std::vector<unsigned char> defaults;
+        };
+        static std::deque<DataTables> data_tables;
+        static std::vector<AckeeDataInfo> data_infos;
+        static std::vector<AckeeDataInfo> resource_infos;
+        const auto describe = [&](const DataEntry& entry) {
+            DataTables& t = data_tables.emplace_back();
+            entry.collect(t.fields, t.exts, types);
+            t.defaults = entry.defaults();
+            return AckeeDataInfo{
+                entry.name.c_str(),
+                entry.size,
+                entry.align,
+                t.fields.data(),
+                static_cast<std::uint32_t>(t.fields.size()),
+                static_cast<std::uint32_t>(sizeof(AckeeFieldExt)),
+                t.exts.data(),
+                t.defaults.data(),
+                entry.flags,
+                0,
+            };
+        };
+        for (const DataEntry& entry : data_registry()) {
+            data_infos.push_back(describe(entry));
+        }
+        for (const DataEntry& entry : resource_registry()) {
+            resource_infos.push_back(describe(entry));
+        }
+        struct SystemTables {
+            std::vector<AckeeStr> before;
+            std::vector<AckeeStr> after;
+            std::deque<std::vector<AckeeTermInfo>> terms;
+            std::vector<AckeeQueryInfo> queries;
+            std::vector<AckeeResourceAccess> resources;
+        };
+        static std::deque<SystemTables> system_tables;
+        static std::vector<AckeeSystemInfo> system_infos;
+        const auto str = [](const std::string& text) { return AckeeStr{text.data(), text.size()}; };
+        for (const SystemEntry& entry : system_registry()) {
+            SystemTables& t = system_tables.emplace_back();
+            for (const std::string& label : entry.before) {
+                t.before.push_back(str(label));
+            }
+            for (const std::string& label : entry.after) {
+                t.after.push_back(str(label));
+            }
+            for (const auto& query : entry.queries) {
+                std::vector<AckeeTermInfo>& terms = t.terms.emplace_back();
+                for (const auto& [name, access] : query) {
+                    terms.push_back(AckeeTermInfo{str(name), access, 0});
+                }
+                t.queries.push_back(AckeeQueryInfo{terms.data(), static_cast<std::uint32_t>(terms.size()),
+                                                   static_cast<std::uint32_t>(sizeof(AckeeTermInfo))});
+            }
+            for (const auto& [name, write] : entry.resources) {
+                t.resources.push_back(AckeeResourceAccess{str(name), write ? 1u : 0u, 0});
+            }
+            system_infos.push_back(AckeeSystemInfo{
+                entry.name.c_str(),
+                entry.stage,
+                entry.flags,
+                t.before.data(),
+                static_cast<std::uint32_t>(t.before.size()),
+                static_cast<std::uint32_t>(t.after.size()),
+                t.after.data(),
+                t.queries.data(),
+                static_cast<std::uint32_t>(t.queries.size()),
+                static_cast<std::uint32_t>(sizeof(AckeeQueryInfo)),
+                t.resources.data(),
+                static_cast<std::uint32_t>(t.resources.size()),
+                static_cast<std::uint32_t>(sizeof(AckeeResourceAccess)),
+                entry.run,
+            });
+        }
+        ext.data_count = static_cast<std::uint32_t>(data_infos.size());
+        ext.data_info_size = static_cast<std::uint32_t>(sizeof(AckeeDataInfo));
+        ext.data = data_infos.empty() ? nullptr : data_infos.data();
+        ext.system_count = static_cast<std::uint32_t>(system_infos.size());
+        ext.system_info_size = static_cast<std::uint32_t>(sizeof(AckeeSystemInfo));
+        ext.systems = system_infos.empty() ? nullptr : system_infos.data();
+        ext.resource_count = static_cast<std::uint32_t>(resource_infos.size());
+        ext.resource_info_size = static_cast<std::uint32_t>(sizeof(AckeeDataInfo));
+        ext.resources = resource_infos.empty() ? nullptr : resource_infos.data();
+        // The enum and struct tables last: data fields add to them.
+        ext.enum_count = static_cast<std::uint32_t>(types.enums().size());
+        ext.enums = types.enums().data();
+        ext.struct_count = static_cast<std::uint32_t>(types.structs().size());
+        ext.structs = types.structs().data();
         desc = AckeeModuleDesc{
             ACKEE_API_VERSION_MAJOR,
             ACKEE_API_VERSION_MINOR,

@@ -435,6 +435,7 @@ dependencies = [
  "cpal",
  "exr",
  "image",
+ "libc",
  "pollster",
  "ron",
  "serde",
@@ -5444,6 +5445,10 @@ version = "0.1.0"
 
 [[package]]
 name = "probe_abi_1_51"
+version = "0.1.0"
+
+[[package]]
+name = "probe_abi_1_52"
 version = "0.1.0"
 
 [[package]]

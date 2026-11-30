@@ -74,6 +74,9 @@ using ackee::Sharing;
 
 // Preloading (ABI 1.23).
 using ackee::AssetState;
+// The wall clock (ABI 1.53).
+using ackee::Clock;
+using ackee::DateTime;
 using ackee::asset_done;
 
 // Positional sounds, fonts and debug lines (ABI 1.22), and easing.
@@ -174,6 +177,7 @@ using ackee::WindowState;
 using ackee::NavAgent;
 using ackee::NavHit;
 using ackee::NavLink;
+using ackee::NavLinkInfo;
 using ackee::NavLinkKind;
 using ackee::NavPath;
 using ackee::NavPoint;

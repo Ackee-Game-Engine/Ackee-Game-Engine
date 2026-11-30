@@ -480,6 +480,134 @@ public:
 };
 ACKEE_REGISTER(CppSurveyor);
 
+// Every ABI 1.53 call from gameplay code, like `Chronicler` in the Rust probe: the same link's
+// ends and the same clock read, in the same order, the same numbers reported.
+class CppChronicler : public ackee::Component {
+    ACKEE_COMPONENT(CppChronicler)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(bool, found) = false;
+    ACKEE_PROPERTY(float, start_x) = 0.0f;
+    ACKEE_PROPERTY(float, start_y) = 0.0f;
+    ACKEE_PROPERTY(float, start_z) = 0.0f;
+    ACKEE_PROPERTY(float, end_x) = 0.0f;
+    ACKEE_PROPERTY(float, end_y) = 0.0f;
+    ACKEE_PROPERTY(float, end_z) = 0.0f;
+    ACKEE_PROPERTY(float, span_y) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, kind) = 0;
+    ACKEE_PROPERTY(bool, bidirectional) = false;
+    ACKEE_PROPERTY(bool, enabled) = false;
+    ACKEE_PROPERTY(bool, joined) = false;
+    ACKEE_PROPERTY(float, radius) = 0.0f;
+    ACKEE_PROPERTY(float, cost) = 0.0f;
+    ACKEE_PROPERTY(bool, off) = false;
+    ACKEE_PROPERTY(bool, on_again) = false;
+    ACKEE_PROPERTY(bool, nobody) = false;
+    ACKEE_PROPERTY(bool, loose_found) = false;
+    ACKEE_PROPERTY(bool, loose_joined) = false;
+    ACKEE_PROPERTY(float, loose_end_y) = 0.0f;
+    ACKEE_PROPERTY(bool, clock_found) = false;
+    ACKEE_PROPERTY(bool, simulated) = false;
+    ACKEE_PROPERTY(std::int32_t, offset) = 0;
+    ACKEE_PROPERTY(std::int32_t, stamp_high) = 0;
+    ACKEE_PROPERTY(std::uint32_t, stamp_low) = 0;
+    ACKEE_PROPERTY(std::int32_t, year) = 0;
+    ACKEE_PROPERTY(std::int32_t, month) = 0;
+    ACKEE_PROPERTY(std::int32_t, day) = 0;
+    ACKEE_PROPERTY(std::int32_t, hour) = 0;
+    ACKEE_PROPERTY(std::int32_t, minute) = 0;
+    ACKEE_PROPERTY(std::int32_t, second) = 0;
+    ACKEE_PROPERTY(std::int32_t, weekday) = 0;
+    ACKEE_PROPERTY(std::int32_t, local_hour) = 0;
+    ACKEE_PROPERTY(std::int32_t, local_minute) = 0;
+    ACKEE_PROPERTY(std::int32_t, since) = 0;
+    ACKEE_PROPERTY(std::uint32_t, iso) = 0;
+
+    void survey(float fx, float fy, float fz, float tx, float ty, float tz) {
+        has = has_nav_link_ends() && has_clock();
+        const ackee::Vec3 from{fx, fy, fz};
+        const ackee::Vec3 to{tx, ty, tz};
+        // The link's entity is the one the path names.
+        std::optional<ackee::Entity> ladder;
+        if (const auto human = nav_agent("human")) {
+            if (const auto path = nav_path(*human, from, to)) {
+                for (const ackee::NavPoint& point : path->points) {
+                    if (point.link) {
+                        ladder = point.link->entity;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!ladder) {
+            return;
+        }
+        const auto link = nav_link(*ladder);
+        found = link.has_value();
+        if (link) {
+            start_x = link->start.x;
+            start_y = link->start.y;
+            start_z = link->start.z;
+            end_x = link->end.x;
+            end_y = link->end.y;
+            end_z = link->end.z;
+            span_y = link->span().y;
+            kind = static_cast<std::int32_t>(link->kind);
+            bidirectional = link->bidirectional;
+            enabled = link->enabled;
+            joined = link->joined;
+            radius = link->radius;
+            cost = link->cost;
+        }
+        const auto says_enabled = [&](bool wanted) {
+            const auto now = nav_link(*ladder);
+            return now.has_value() && now->enabled == wanted;
+        };
+        off = nav_set_link_enabled(*ladder, false) && says_enabled(false);
+        on_again = nav_set_link_enabled(*ladder, true) && says_enabled(true);
+        nobody = nav_link(ackee::Entity{AckeeEntity{0, 0}}).has_value();
+        const auto own = nav_link(entity());
+        loose_found = own.has_value();
+        loose_joined = own.has_value() && own->joined;
+        loose_end_y = own ? own->end.y : -1.0f;
+    }
+
+    void tell_time() {
+        const auto now = clock();
+        if (!now) {
+            return;
+        }
+        clock_found = true;
+        simulated = now->simulated;
+        offset = now->utc_offset_seconds;
+        stamp_high = static_cast<std::int32_t>(now->unix_seconds >> 32);
+        stamp_low = static_cast<std::uint32_t>(now->unix_seconds);
+        const ackee::DateTime utc = now->utc();
+        year = utc.year;
+        month = static_cast<std::int32_t>(utc.month);
+        day = static_cast<std::int32_t>(utc.day);
+        hour = static_cast<std::int32_t>(utc.hour);
+        minute = static_cast<std::int32_t>(utc.minute);
+        second = static_cast<std::int32_t>(utc.second);
+        weekday = static_cast<std::int32_t>(utc.weekday);
+        const ackee::DateTime local = now->local();
+        local_hour = static_cast<std::int32_t>(local.hour);
+        local_minute = static_cast<std::int32_t>(local.minute);
+        since = static_cast<std::int32_t>(now->seconds_since(now->unix_seconds - 180));
+        // FNV-1a over the text's bytes, as the Rust probe's `chronicler_hash`.
+        const std::string text = local.iso_date() + " " + local.iso_time();
+        std::uint32_t hash = 0x811c9dc5u;
+        for (const char c : text) {
+            hash = (hash ^ static_cast<std::uint8_t>(c)) * 0x01000193u;
+        }
+        iso = hash;
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(survey, ackee::params("fx", "fy", "fz", "tx", "ty", "tz")),
+                    ACKEE_FUNCTION(tell_time))
+};
+ACKEE_REGISTER(CppChronicler);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

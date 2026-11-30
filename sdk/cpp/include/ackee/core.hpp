@@ -256,6 +256,119 @@ struct NavLink {
     std::optional<Entity> entity;
 };
 
+/// A navigation link as the scene's navigation has it (`nav_link`, ABI 1.53): where it starts
+/// and ends in the world, as the navigation was last built with them, and what it is.
+struct NavLinkInfo {
+    /// Where the link starts: its entity's position.
+    Vec3 start;
+    /// Where it ends: the far end.
+    Vec3 end;
+    NavLinkKind kind = NavLinkKind::Jump;
+    /// It can be taken from its end to its start as well.
+    bool bidirectional = false;
+    /// It is switched on (`nav_set_link_enabled`).
+    bool enabled = false;
+    /// Both ends reached the navigation of some agent type, so paths can take it.
+    bool joined = false;
+    /// How far from each end the navigation looked for a floor to join it to, in metres.
+    float radius = 0.0f;
+    /// What a path pays to take the link, as a multiple of its length.
+    float cost = 0.0f;
+
+    /// From the start to the end: a ladder's rise, a jump's reach.
+    [[nodiscard]] Vec3 span() const { return Vec3{end.x - start.x, end.y - start.y, end.z - start.z}; }
+};
+
+/// A date and a time of day in the Gregorian calendar (ABI 1.53).
+struct DateTime {
+    std::int32_t year = 1970;
+    /// 1 to 12.
+    std::uint32_t month = 1;
+    /// 1 to 31.
+    std::uint32_t day = 1;
+    /// 0 to 23.
+    std::uint32_t hour = 0;
+    /// 0 to 59.
+    std::uint32_t minute = 0;
+    /// 0 to 59.
+    std::uint32_t second = 0;
+    /// The day of the week, 0 for Monday to 6 for Sunday.
+    std::uint32_t weekday = 3;
+
+    /// The date and time a count of seconds since 1970-01-01 00:00:00 is. Add a local offset to
+    /// the seconds first for local time (`Clock::local` does). Whole-number arithmetic only,
+    /// the Rust SDK's written out again, so both give the same date for the same seconds.
+    [[nodiscard]] static constexpr DateTime from_unix(std::int64_t seconds) noexcept {
+        // Division that rounds down and a remainder that is never negative, as Rust's
+        // `div_euclid` and `rem_euclid` are for a positive divisor.
+        const auto floor_div = [](std::int64_t a, std::int64_t b) constexpr noexcept {
+            return a / b - ((a % b != 0 && (a < 0) != (b < 0)) ? 1 : 0);
+        };
+        const auto floor_mod = [](std::int64_t a, std::int64_t b) constexpr noexcept {
+            const std::int64_t r = a % b;
+            return r < 0 ? r + b : r;
+        };
+        const std::int64_t days = floor_div(seconds, 86'400);
+        const std::int64_t of_day = floor_mod(seconds, 86'400);
+        // Howard Hinnant's civil_from_days: eras of 400 years, each starting on 1 March.
+        const std::int64_t z = days + 719'468;
+        const std::int64_t era = floor_div(z, 146'097);
+        const std::int64_t day_of_era = floor_mod(z, 146'097);
+        const std::int64_t year_of_era =
+            (day_of_era - day_of_era / 1'460 + day_of_era / 36'524 - day_of_era / 146'096) / 365;
+        const std::int64_t day_of_year =
+            day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        const std::int64_t shifted_month = (5 * day_of_year + 2) / 153;
+        const std::int64_t day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+        const std::int64_t month = shifted_month < 10 ? shifted_month + 3 : shifted_month - 9;
+        const std::int64_t year = year_of_era + era * 400 + (month <= 2 ? 1 : 0);
+        DateTime out;
+        out.year = static_cast<std::int32_t>(year);
+        out.month = static_cast<std::uint32_t>(month);
+        out.day = static_cast<std::uint32_t>(day);
+        out.hour = static_cast<std::uint32_t>(of_day / 3'600);
+        out.minute = static_cast<std::uint32_t>(of_day / 60 % 60);
+        out.second = static_cast<std::uint32_t>(of_day % 60);
+        // 1970-01-01 was a Thursday, day 3 of a week that starts on Monday.
+        out.weekday = static_cast<std::uint32_t>(floor_mod(days + 3, 7));
+        return out;
+    }
+
+    /// The date as `YYYY-MM-DD`: what a `{name:date}` argument of a localised string takes.
+    [[nodiscard]] std::string iso_date() const { return std::format("{:04}-{:02}-{:02}", year, month, day); }
+    /// The time of day as `HH:MM:SS`.
+    [[nodiscard]] std::string iso_time() const {
+        return std::format("{:02}:{:02}:{:02}", hour, minute, second);
+    }
+
+    friend constexpr bool operator==(const DateTime&, const DateTime&) noexcept = default;
+};
+
+/// The date and time (`clock`, ABI 1.53): for stamping a save and showing a clock, not for the
+/// simulation. Two machines in a network session read two clocks.
+struct Clock {
+    /// Seconds since 1970-01-01 00:00:00 UTC, leap seconds not counted: what to keep in a save.
+    std::int64_t unix_seconds = 0;
+    /// Local time less UTC, in seconds; 0 where the machine would not say.
+    std::int32_t utc_offset_seconds = 0;
+    /// Not the machine's clock: a run that takes no real time (it counts on from 2000-01-01 by
+    /// the time it has run), or a replay answering what its recording answered.
+    bool simulated = false;
+
+    /// The date and time in UTC.
+    [[nodiscard]] constexpr DateTime utc() const noexcept { return DateTime::from_unix(unix_seconds); }
+    /// The date and time where the player is.
+    [[nodiscard]] constexpr DateTime local() const noexcept {
+        return DateTime::from_unix(unix_seconds + static_cast<std::int64_t>(utc_offset_seconds));
+    }
+    /// Whole seconds from `earlier` (a stamp kept from an earlier read) to now.
+    [[nodiscard]] constexpr std::int64_t seconds_since(std::int64_t earlier) const noexcept {
+        return unix_seconds - earlier;
+    }
+
+    friend constexpr bool operator==(const Clock&, const Clock&) noexcept = default;
+};
+
 /// One corner of a path. A point with a link is where the link starts; the next point is
 /// where it lands.
 struct NavPoint {
@@ -2734,6 +2847,33 @@ protected:
     bool nav_set_link_enabled(Entity link, bool enabled) {
         return has_navigation() &&
                api().nav_set_link_enabled(context().host, link.raw(), enabled) == ACKEE_OK;
+    }
+    /// Whether the host hands back a link's ends (ABI 1.53).
+    [[nodiscard]] bool has_nav_link_ends() const {
+        return api().abi_minor >= ACKEE_NAV_LINK_ENDS_MINOR;
+    }
+    /// The navigation link of the entity `link` (the one with the scene's `nav_link` section):
+    /// where it starts and ends, its kind and whether it is switched on. Nothing where the
+    /// scene has no navigation or its navigation has no such link, and on a host older than
+    /// 1.53.
+    [[nodiscard]] std::optional<NavLinkInfo> nav_link(Entity link) const {
+        if (!has_nav_link_ends()) {
+            return std::nullopt;
+        }
+        AckeeNavLink raw{};
+        if (!api().nav_link(context().host, link.raw(), &raw)) {
+            return std::nullopt;
+        }
+        NavLinkInfo info;
+        info.start = Vec3{raw.start.x, raw.start.y, raw.start.z};
+        info.end = Vec3{raw.end.x, raw.end.y, raw.end.z};
+        info.kind = static_cast<NavLinkKind>(raw.kind);
+        info.bidirectional = (raw.flags & ACKEE_NAV_LINK_BIDIRECTIONAL) != 0;
+        info.enabled = (raw.flags & ACKEE_NAV_LINK_ENABLED) != 0;
+        info.joined = (raw.flags & ACKEE_NAV_LINK_JOINED) != 0;
+        info.radius = raw.radius;
+        info.cost = raw.cost;
+        return info;
     }
     /// Asks for the navigation in the box to be rebuilt from the scene as it is now (a gate
     /// despawned). Served after this frame's despawns, before the next frame.
@@ -6864,6 +7004,26 @@ protected:
     /// The real duration of the frame in seconds, whatever the pause and the scale say.
     [[nodiscard]] float real_dt() const {
         return has_time_control() ? api().time_real_delta(context().host) : 0.0f;
+    }
+
+    // ----- ABI 1.53: the wall clock -----------------------------------------------------------
+    //
+    // The date and time, for stamping a save and showing a clock. Every read in a frame gets
+    // one answer. A run that takes no real time and a replay are given answers that repeat
+    // (`Clock::simulated`). The Rust SDK's call, answer for answer; nothing on a host older
+    // than 1.53.
+
+    [[nodiscard]] bool has_clock() const { return api().abi_minor >= ACKEE_CLOCK_MINOR; }
+    /// The date and time.
+    [[nodiscard]] std::optional<Clock> clock() const {
+        if (!has_clock()) {
+            return std::nullopt;
+        }
+        AckeeClock raw{};
+        if (!api().clock_now(context().host, &raw)) {
+            return std::nullopt;
+        }
+        return Clock{raw.unix_seconds, raw.utc_offset_seconds, (raw.flags & ACKEE_CLOCK_SIMULATED) != 0};
     }
 
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }

@@ -387,6 +387,17 @@ pub struct PlatformEvent {
     pub value: PlatformValue,
 }
 
+/// What the wall clock said from a frame on (format 7, ADR 0153): what `clock_now` answered
+/// while the recording was made, each time the answer changed, so a replay answers the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockEvent {
+    pub frame: u64,
+    /// Seconds since 1970-01-01 00:00:00 UTC.
+    pub unix_seconds: i64,
+    /// Local time less UTC, in seconds.
+    pub utc_offset_seconds: i32,
+}
+
 /// A platform action's new state.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum PlatformValue {
@@ -395,11 +406,12 @@ pub enum PlatformValue {
 }
 
 /// The newest recording format; 2 added pads, 3 typed text, 4 the player's bindings, 5 a
-/// platform's actions and 6 the IME's composition. A file names its version only from 2 on,
+/// platform's actions, 6 the IME's composition and 7 the wall clock a game read. A file names
+/// its version only from 2 on,
 /// and only when it has what that version added in it (2 for pads, 3 for text, 4 for
 /// bindings, and so on), so that a recording without any is written exactly as version 1 wrote
 /// it, one with pads and no text exactly as version 2 did, and so on.
-pub const INPUT_RECORDING_VERSION: u32 = 6;
+pub const INPUT_RECORDING_VERSION: u32 = 7;
 
 /// What a recording file holds: the fields of [`InputRecording`] that are saved.
 #[derive(Default, Serialize, Deserialize)]
@@ -421,6 +433,8 @@ struct RecordingFile {
     platform: Vec<PlatformEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     composition: Vec<CompositionEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    clock: Vec<ClockEvent>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -430,7 +444,9 @@ fn is_zero(value: &u32) -> bool {
 impl From<InputRecording> for RecordingFile {
     fn from(recording: InputRecording) -> Self {
         Self {
-            version: if !recording.composition.is_empty() {
+            version: if !recording.clock.is_empty() {
+                7
+            } else if !recording.composition.is_empty() {
                 6
             } else if !recording.platform.is_empty() {
                 5
@@ -450,6 +466,7 @@ impl From<InputRecording> for RecordingFile {
             bindings: recording.bindings,
             platform: recording.platform,
             composition: recording.composition,
+            clock: recording.clock,
         }
     }
 }
@@ -473,6 +490,7 @@ impl TryFrom<RecordingFile> for InputRecording {
             bindings: file.bindings,
             platform: file.platform,
             composition: file.composition,
+            clock: file.clock,
             ..Default::default()
         })
     }
@@ -502,6 +520,10 @@ pub struct InputRecording {
     /// What the IME composed, each time it changed (format 6): left out of a file, there was
     /// no composing.
     pub composition: Vec<CompositionEvent>,
+    /// What the wall clock said, each time it changed, from the first frame the game read it
+    /// (format 7): left out of a file, the game never read the clock. A file with a clock in
+    /// it says `version: 7`.
+    pub clock: Vec<ClockEvent>,
     /// What was last recorded of the IME's composition. Like `last_cursor`, not part of what
     /// the recording says.
     #[doc(hidden)]
@@ -542,6 +564,7 @@ impl PartialEq for InputRecording {
             && self.bindings == other.bindings
             && self.platform == other.platform
             && self.composition == other.composition
+            && self.clock == other.clock
     }
 }
 
@@ -558,7 +581,32 @@ impl InputRecording {
         recording.text.sort_by_key(|e| e.frame);
         recording.platform.sort_by_key(|e| e.frame);
         recording.composition.sort_by_key(|e| e.frame);
+        recording.clock.sort_by_key(|e| e.frame);
         Ok(recording)
+    }
+
+    /// Records what the wall clock said on `frame`, if that is not what it last said: a clock
+    /// is recorded each time it changes, which is once a second.
+    pub fn record_clock(&mut self, frame: u64, unix_seconds: i64, utc_offset_seconds: i32) {
+        let same = self.clock.last().is_some_and(|last| {
+            (last.unix_seconds, last.utc_offset_seconds) == (unix_seconds, utc_offset_seconds)
+        });
+        if !same {
+            self.clock.push(ClockEvent {
+                frame,
+                unix_seconds,
+                utc_offset_seconds,
+            });
+        }
+    }
+
+    /// What the wall clock said on `frame` while the recording was made: the last change at
+    /// or before it, or the first there is for a frame before any (the clock is recorded from
+    /// the frame it was first read). `None` for a recording whose game never read the clock.
+    pub fn clock_at(&self, frame: u64) -> Option<(i64, i32)> {
+        let after = self.clock.partition_point(|event| event.frame <= frame);
+        let event = self.clock.get(after.saturating_sub(1))?;
+        Some((event.unix_seconds, event.utc_offset_seconds))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -1325,6 +1373,32 @@ mod tests {
             );
             replayed.end_frame();
         }
+    }
+
+    #[test]
+    fn a_recorded_clock_answers_what_it_answered() {
+        let mut recording = InputRecording::default();
+        assert_eq!(recording.clock_at(10), None, "never read");
+        // Read from frame 100 on; the second turns at frame 130 and again at 190.
+        for frame in 100..200u64 {
+            let seconds = 1_764_500_000 + i64::from(frame >= 130) + i64::from(frame >= 190);
+            recording.record_clock(frame, seconds, -18_000);
+        }
+        assert_eq!(recording.clock.len(), 3, "a change is an event");
+        assert_eq!(recording.clock_at(0), Some((1_764_500_000, -18_000)));
+        assert_eq!(recording.clock_at(129), Some((1_764_500_000, -18_000)));
+        assert_eq!(recording.clock_at(130), Some((1_764_500_001, -18_000)));
+        assert_eq!(recording.clock_at(5_000), Some((1_764_500_002, -18_000)));
+        let text = ron::ser::to_string(&recording).unwrap();
+        assert!(text.contains("version:7"), "{text}");
+        let back: InputRecording = ron::from_str(&text).unwrap();
+        assert_eq!(back, recording);
+        // A recording whose game never read the clock is written as it always was.
+        let plain = ron::ser::to_string(&InputRecording::default()).unwrap();
+        assert!(
+            !plain.contains("clock") && !plain.contains("version"),
+            "{plain}"
+        );
     }
 
     #[test]

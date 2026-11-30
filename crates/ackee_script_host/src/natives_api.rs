@@ -18,6 +18,10 @@ use ackee_script_api::{
     AckeeStr, AckeeTransform, AckeeVec2, AckeeVec3, AckeeVehicleInput, AckeeVehicleState,
     AckeeVehicleWheel, AckeeWeatherSample, AckeeWindowMode,
 };
+use ackee_script_api::{
+    ACKEE_CLOCK_SIMULATED, ACKEE_NAV_LINK_BIDIRECTIONAL, ACKEE_NAV_LINK_ENABLED,
+    ACKEE_NAV_LINK_JOINED, AckeeClock, AckeeNavLink,
+};
 use ackee_script_api::{ACKEE_MOVE2D_GROUNDED, ACKEE_MOVE2D_MOVED, ACKEE_NO_TILE};
 use ackee_script_api::{
     ACKEE_OBSERVE_ADDED, ACKEE_OBSERVE_CHANGED, ACKEE_OBSERVE_EVENT, ACKEE_OBSERVE_REMOVED,
@@ -1921,6 +1925,36 @@ fn time() -> Vec<Native> {
             },
         )
         .at("Time", &["time_real_delta"]),
+        context(
+            "clock",
+            PURE,
+            &[],
+            Some(crate::natives::outputs_struct(
+                "clock",
+                &[
+                    ("unix_seconds", TypeDesc::I64),
+                    ("utc_offset_seconds", TypeDesc::I32),
+                    ("simulated", TypeDesc::Bool),
+                ],
+            )),
+            |host, _, _| {
+                let mut clock = AckeeClock::default();
+                // SAFETY: context function contract; `clock` is a valid place to write one.
+                unsafe { (HOST_API.clock_now)(host, &mut clock) };
+                Ok(Some(results(vec![
+                    ("unix_seconds", PropertyValue::I64(clock.unix_seconds)),
+                    (
+                        "utc_offset_seconds",
+                        PropertyValue::I32(clock.utc_offset_seconds),
+                    ),
+                    (
+                        "simulated",
+                        PropertyValue::Bool(clock.flags & ACKEE_CLOCK_SIMULATED != 0),
+                    ),
+                ])))
+            },
+        )
+        .at("Time", &["clock_now"]),
         context("paused", PURE, &[], Some(TypeDesc::Bool), |host, _, _| {
             // SAFETY: context function contract.
             let paused = unsafe { (HOST_API.time_paused)(host) };
@@ -3543,6 +3577,39 @@ fn navigation() -> Vec<Native> {
             },
         )
         .at("Navigation", &["nav_set_link_enabled"]),
+        context(
+            "nav_link",
+            PURE,
+            &[("link", TypeDesc::Entity)],
+            Some(crate::natives::outputs_struct(
+                "nav_link",
+                &[
+                    ("found", TypeDesc::Bool),
+                    ("start", TypeDesc::Vec3),
+                    ("end", TypeDesc::Vec3),
+                    ("kind", TypeDesc::U32),
+                    ("bidirectional", TypeDesc::Bool),
+                    ("enabled", TypeDesc::Bool),
+                    ("joined", TypeDesc::Bool),
+                ],
+            )),
+            |host, me, args| {
+                let mut link = AckeeNavLink::default();
+                // SAFETY: context function contract; `link` is a valid place to write one.
+                let found = unsafe { (HOST_API.nav_link)(host, target(me, &args[0]), &mut link) };
+                let has = |flag| PropertyValue::Bool(found && link.flags & flag != 0);
+                Ok(Some(results(vec![
+                    ("found", PropertyValue::Bool(found)),
+                    ("start", out_v3(link.start)),
+                    ("end", out_v3(link.end)),
+                    ("kind", PropertyValue::U32(link.kind)),
+                    ("bidirectional", has(ACKEE_NAV_LINK_BIDIRECTIONAL)),
+                    ("enabled", has(ACKEE_NAV_LINK_ENABLED)),
+                    ("joined", has(ACKEE_NAV_LINK_JOINED)),
+                ])))
+            },
+        )
+        .at("Navigation", &["nav_link"]),
         context(
             "nav_rebuild",
             IMPURE,

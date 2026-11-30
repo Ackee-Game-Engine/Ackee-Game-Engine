@@ -1079,6 +1079,7 @@ ackee::module!(
         Weatherman,
         Gamer,
         Navigator,
+        Chronicler,
         Mixer,
         Screener,
         Steward,
@@ -1165,6 +1166,7 @@ ackee::module!(
         Weatherman,
         Gamer,
         Navigator,
+        Chronicler,
         Mixer,
         Screener,
         Steward,
@@ -1862,6 +1864,179 @@ impl Heard {
 }
 
 impl Behaviour for Heard {}
+
+/// FNV-1a over a text's bytes: how the 1.53 probes report a string as a number.
+fn chronicler_hash(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Every ABI 1.53 call from gameplay code: a navigation link's ends and the wall clock.
+/// `CppChronicler` in the C++ probe does exactly the same, in the same order, so the two read
+/// the same link and the same clock and report the same numbers.
+#[derive(Component, Debug, Default)]
+pub struct Chronicler {
+    /// Whether the host has both calls.
+    #[property]
+    has: bool,
+    /// The link a path took, as `nav_link` hands it back.
+    #[property]
+    found: bool,
+    #[property]
+    start_x: f32,
+    #[property]
+    start_y: f32,
+    #[property]
+    start_z: f32,
+    #[property]
+    end_x: f32,
+    #[property]
+    end_y: f32,
+    #[property]
+    end_z: f32,
+    #[property]
+    span_y: f32,
+    #[property]
+    kind: i32,
+    #[property]
+    bidirectional: bool,
+    #[property]
+    enabled: bool,
+    #[property]
+    joined: bool,
+    #[property]
+    radius: f32,
+    #[property]
+    cost: f32,
+    /// Switched off, it said so; switched on again, it said that.
+    #[property]
+    off: bool,
+    #[property]
+    on_again: bool,
+    /// Whether the null entity has a link (it has not).
+    #[property]
+    nobody: bool,
+    /// The probe's own entity's link: one no path goes through.
+    #[property]
+    loose_found: bool,
+    #[property]
+    loose_joined: bool,
+    #[property]
+    loose_end_y: f32,
+    /// The clock.
+    #[property]
+    clock_found: bool,
+    #[property]
+    simulated: bool,
+    #[property]
+    offset: i32,
+    #[property]
+    stamp_high: i32,
+    #[property]
+    stamp_low: u32,
+    #[property]
+    year: i32,
+    #[property]
+    month: i32,
+    #[property]
+    day: i32,
+    #[property]
+    hour: i32,
+    #[property]
+    minute: i32,
+    #[property]
+    second: i32,
+    #[property]
+    weekday: i32,
+    #[property]
+    local_hour: i32,
+    #[property]
+    local_minute: i32,
+    /// Seconds since a stamp three minutes before the clock's.
+    #[property]
+    since: i32,
+    /// The local date and time as text, hashed.
+    #[property]
+    iso: u32,
+}
+
+#[ackee::functions]
+impl Chronicler {
+    #[function]
+    #[allow(clippy::too_many_arguments)]
+    fn survey(
+        &mut self,
+        ctx: &mut Context<'_>,
+        fx: f32,
+        fy: f32,
+        fz: f32,
+        tx: f32,
+        ty: f32,
+        tz: f32,
+    ) {
+        self.has = ctx.has_nav_link_ends() && ctx.has_clock();
+        let (from, to) = (Vec3::new(fx, fy, fz), Vec3::new(tx, ty, tz));
+        // The link's entity is the one the path names.
+        let ladder = ctx
+            .nav_agent("human")
+            .and_then(|agent| ctx.nav_path(agent, from, to))
+            .and_then(|path| path.points.iter().find_map(|p| p.link))
+            .and_then(|(_, entity)| entity);
+        let Some(ladder) = ladder else {
+            return;
+        };
+        let link = ctx.nav_link(ladder);
+        self.found = link.is_some();
+        if let Some(link) = link {
+            (self.start_x, self.start_y, self.start_z) = (link.start.x, link.start.y, link.start.z);
+            (self.end_x, self.end_y, self.end_z) = (link.end.x, link.end.y, link.end.z);
+            self.span_y = link.span().y;
+            self.kind = link.kind as i32;
+            self.bidirectional = link.bidirectional;
+            self.enabled = link.enabled;
+            self.joined = link.joined;
+            self.radius = link.radius;
+            self.cost = link.cost;
+        }
+        self.off = ctx.nav_set_link_enabled(ladder, false)
+            && ctx.nav_link(ladder).is_some_and(|link| !link.enabled);
+        self.on_again = ctx.nav_set_link_enabled(ladder, true)
+            && ctx.nav_link(ladder).is_some_and(|link| link.enabled);
+        self.nobody = ctx.nav_link(Entity::default()).is_some();
+        let own = ctx.nav_link(ctx.entity());
+        self.loose_found = own.is_some();
+        self.loose_joined = own.is_some_and(|link| link.joined);
+        self.loose_end_y = own.map_or(-1.0, |link| link.end.y);
+    }
+
+    #[function]
+    fn tell_time(&mut self, ctx: &mut Context<'_>) {
+        let Some(clock) = ctx.clock() else {
+            return;
+        };
+        self.clock_found = true;
+        self.simulated = clock.simulated;
+        self.offset = clock.utc_offset_seconds;
+        self.stamp_high = (clock.unix_seconds >> 32) as i32;
+        self.stamp_low = clock.unix_seconds as u32;
+        let utc = clock.utc();
+        self.year = utc.year;
+        self.month = utc.month as i32;
+        self.day = utc.day as i32;
+        self.hour = utc.hour as i32;
+        self.minute = utc.minute as i32;
+        self.second = utc.second as i32;
+        self.weekday = utc.weekday as i32;
+        let local = clock.local();
+        self.local_hour = local.hour as i32;
+        self.local_minute = local.minute as i32;
+        self.since = clock.seconds_since(clock.unix_seconds - 180) as i32;
+        self.iso = chronicler_hash(&format!("{} {}", local.iso_date(), local.iso_time()));
+    }
+}
+
+impl Behaviour for Chronicler {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

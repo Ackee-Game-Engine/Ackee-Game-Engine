@@ -41,6 +41,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
+            "probe_rust.Chronicler",
             "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
@@ -490,6 +491,18 @@ fn front_of_house_from_gameplay_code() {
 /// ABI 1.23: the pause, the time scale, the real frame time and preloading from Rust gameplay
 /// code. The C++ half is `cpp_timekeeping_from_gameplay_code`, which compares its run with this
 /// one.
+/// ABI 1.53: a navigation link's ends and the wall clock from gameplay code, against a real
+/// navigation and a set clock.
+#[test]
+fn link_ends_and_the_clock_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_chronicler(&mut host, &mut world, "probe_rust.Chronicler");
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn timekeeping_from_gameplay_code() {
     let path = common::probe_rust("a");
@@ -1280,6 +1293,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
+            "probe_rust.Chronicler",
             "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
@@ -1683,6 +1697,49 @@ fn frozen_abi_1_50_module_still_loads() {
     assert_eq!(get("table_holds_1_50"), Some(PropertyValue::Bool(true)));
     assert_eq!(get("particles"), Some(PropertyValue::I32(0)), "no emitter");
     assert_eq!(get("dlc"), Some(PropertyValue::Bool(false)), "no store");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.52 loads on a host with ABI 1.53 (a navigation link's ends and
+/// the wall clock, ADR 0153) and runs unmodified: it reads only the table 1.52 laid out, and
+/// finds `data_handle` where 1.52 put it.
+#[test]
+fn frozen_abi_1_52_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_52())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_52");
+    let ty = "probe_abi_1_52.Keeper";
+    assert_eq!(host.type_abi_minor(ty), Some(52));
+    assert!(host.data_type_names().is_empty() && host.systems().is_empty());
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_52"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("dlc"), Some(PropertyValue::Bool(false)), "no store");
+    assert_eq!(
+        get("no_data"),
+        Some(PropertyValue::I32(0)),
+        "a data component nothing has"
+    );
+    assert_eq!(
+        get("transform_handle"),
+        Some(PropertyValue::Bool(true)),
+        "the engine's own component"
+    );
     host.unload_all(&mut world);
 }
 

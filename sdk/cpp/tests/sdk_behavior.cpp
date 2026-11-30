@@ -1663,6 +1663,14 @@ struct ReverbProbe : ackee::Component {
 };
 
 // ABI 1.18: every navigation wrapper.
+// ABI 1.53: a link's ends and the wall clock.
+struct LinkAndClockProbe : ackee::Component {
+    using ackee::Component::clock;
+    using ackee::Component::has_clock;
+    using ackee::Component::has_nav_link_ends;
+    using ackee::Component::nav_link;
+    using ackee::Component::nav_set_link_enabled;
+};
 struct NavProbe : ackee::Component {
     using ackee::Component::has_navigation;
     using ackee::Component::nav_agent;
@@ -4330,6 +4338,38 @@ bool fake_command_insert(void*, AckeeEntity, std::uint32_t, const void*) { retur
 bool fake_command_remove(void*, AckeeEntity, std::uint32_t) { return false; }
 bool fake_command_despawn(void*, AckeeEntity) { return false; }
 
+// ABI 1.53: a navigation link's ends and the wall clock. The fake scene has one link, on the
+// entity {9, 1}: the ladder the path above takes, eight metres up, two ways, joined, and
+// switched as `nav_set_link_enabled` left it.
+bool fake_nav_link(void*, AckeeEntity link, AckeeNavLink* out) {
+    if (link.index != 9 || link.generation != 1 || out == nullptr) {
+        return false;
+    }
+    out->start = AckeeVec3{4.0f, 0.0f, 0.0f};
+    out->end = AckeeVec3{4.0f, 8.0f, -0.5f};
+    out->kind = ACKEE_NAV_LINK_LADDER;
+    out->flags = ACKEE_NAV_LINK_BIDIRECTIONAL | ACKEE_NAV_LINK_JOINED |
+                 (g_nav.ladder_enabled ? ACKEE_NAV_LINK_ENABLED : 0u);
+    out->radius = 0.8f;
+    out->cost = 2.0f;
+    return true;
+}
+// 2024-02-29 12:34:56 UTC, five and a half hours ahead of it where the player is.
+struct FakeWallClock {
+    std::int64_t unix_seconds = 1'709'210'096;
+    std::int32_t utc_offset_seconds = 19'800;
+    bool simulated = false;
+} g_wall_clock;
+bool fake_clock_now(void*, AckeeClock* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    out->unix_seconds = g_wall_clock.unix_seconds;
+    out->utc_offset_seconds = g_wall_clock.utc_offset_seconds;
+    out->flags = g_wall_clock.simulated ? ACKEE_CLOCK_SIMULATED : 0u;
+    return true;
+}
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -4921,6 +4961,8 @@ const AckeeApi g_api{
     fake_command_insert,
     fake_command_remove,
     fake_command_despawn,
+    fake_nav_link,
+    fake_clock_now,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -7906,6 +7948,70 @@ int main() {
         check(!probe.has_foot_features() && !probe.set_foot_features(hero, {}, FootFeatures::all(), true) &&
                   !probe.foot_state(hero, "left_leg"),
               "an older host has none of the 1.24 calls");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.53: a navigation link's ends, and the wall clock.
+    {
+        LinkAndClockProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        const ackee::Entity ladder{AckeeEntity{9, 1}};
+        check(probe.has_nav_link_ends() && probe.has_clock(), "a 1.53 host has both");
+        g_nav.ladder_enabled = true;
+        const auto link = probe.nav_link(ladder);
+        check(link.has_value() && link->start.x == 4.0f && link->start.y == 0.0f && link->end.y == 8.0f &&
+                  link->end.z == -0.5f,
+              "a link's two ends");
+        check(link->kind == ackee::NavLinkKind::Ladder && link->bidirectional && link->enabled && link->joined &&
+                  link->radius == 0.8f && link->cost == 2.0f,
+              "its kind and what it says of itself");
+        check(link->span().y == 8.0f && link->span().z == -0.5f && link->span().x == 0.0f, "the span, end less start");
+        check(probe.nav_set_link_enabled(ladder, false) && !probe.nav_link(ladder)->enabled,
+              "switched off, it says so");
+        g_nav.ladder_enabled = true;
+        check(!probe.nav_link(ackee::Entity{AckeeEntity{8, 1}}).has_value(), "an entity with no link has no ends");
+
+        const auto clock = probe.clock();
+        check(clock.has_value() && clock->unix_seconds == 1'709'210'096 && clock->utc_offset_seconds == 19'800 &&
+                  !clock->simulated,
+              "the clock as the host has it");
+        const ackee::DateTime utc = clock->utc();
+        check(utc.year == 2024 && utc.month == 2 && utc.day == 29 && utc.hour == 12 && utc.minute == 34 &&
+                  utc.second == 56 && utc.weekday == 3,
+              "a leap day in UTC, a Thursday");
+        const ackee::DateTime local = clock->local();
+        check(local.hour == 18 && local.minute == 4 && local.day == 29, "and five and a half hours on");
+        check(utc.iso_date() == "2024-02-29" && utc.iso_time() == "12:34:56" && local.iso_time() == "18:04:56",
+              "ISO dates and times");
+        check(clock->seconds_since(1'709'210'096 - 180) == 180, "seconds since an earlier stamp");
+        g_wall_clock.simulated = true;
+        check(probe.clock()->simulated, "a clock that is not the machine's says so");
+        g_wall_clock.simulated = false;
+        // The Rust SDK's dates, value for value (its unit tests hold the same table).
+        const auto date = [](std::int64_t seconds) {
+            const ackee::DateTime d = ackee::DateTime::from_unix(seconds);
+            return std::array<std::int64_t, 7>{d.year, d.month, d.day, d.hour, d.minute, d.second, d.weekday};
+        };
+        check(date(0) == std::array<std::int64_t, 7>{1970, 1, 1, 0, 0, 0, 3} &&
+                  date(946'684'800) == std::array<std::int64_t, 7>{2000, 1, 1, 0, 0, 0, 5} &&
+                  date(1'767'225'599) == std::array<std::int64_t, 7>{2025, 12, 31, 23, 59, 59, 2} &&
+                  date(-1) == std::array<std::int64_t, 7>{1969, 12, 31, 23, 59, 59, 2} &&
+                  date(-31'622'400) == std::array<std::int64_t, 7>{1968, 12, 31, 0, 0, 0, 1},
+              "seconds are dates, before 1970 as after");
+        static_assert(ackee::DateTime::from_unix(1'796'081'400 + 9 * 3'600).day == 1, "past midnight, at compile time");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.53 has neither call; the SDK must not reach for them.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_CLOCK_MINOR - 1;
+        old_api.nav_link = nullptr;
+        old_api.clock_now = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_nav_link_ends() && !probe.has_clock() && !probe.nav_link(ladder).has_value() &&
+                  !probe.clock().has_value(),
+              "an older host has no link ends and no clock");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

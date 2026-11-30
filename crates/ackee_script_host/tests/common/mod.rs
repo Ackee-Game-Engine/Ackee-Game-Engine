@@ -4,6 +4,7 @@
 
 mod abi151;
 mod characters;
+mod chronicler;
 mod connection;
 mod crowd_agents;
 mod destruction;
@@ -28,6 +29,8 @@ mod world_origin;
 pub use abi151::*;
 #[allow(unused_imports)]
 pub use characters::{FeetRun, check_character, check_feet};
+#[allow(unused_imports)]
+pub use chronicler::check_chronicler;
 #[allow(unused_imports)]
 pub use connection::check_connection;
 #[allow(unused_imports)]
@@ -1991,6 +1994,28 @@ pub fn probe_abi_1_50() -> PathBuf {
         target_dir
             .join("debug")
             .join(library_file_name("probe_abi_1_50"))
+    })
+    .clone()
+}
+
+/// Builds the frozen ABI 1.52 probe module (ADR 0153) and returns its path.
+pub fn probe_abi_1_52() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let target_dir = workspace_root()
+            .join("target")
+            .join("ackee-test-modules")
+            .join("abi_1_52");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-p", "probe_abi_1_52", "--target-dir"])
+            .arg(&target_dir)
+            .current_dir(workspace_root())
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "building probe_abi_1_52 failed");
+        target_dir
+            .join("debug")
+            .join(library_file_name("probe_abi_1_52"))
     })
     .clone()
 }

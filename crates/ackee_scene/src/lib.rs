@@ -53,7 +53,9 @@ pub use reflected::{EngineComponent, EngineComponents};
 /// of `AckeeTransformData`, so the layout is pinned. glam's `Quat` is 16-byte aligned, so C's
 /// rules put four bytes of padding after the translation and four after the scale: 48 bytes,
 /// with the rotation at 16 and the scale at 32, which is what the layout had before it was
-/// pinned and what the assertions below hold it to.
+/// pinned and what the assertions below hold it to. On wasm32 without `simd128` glam's `Quat`
+/// is four plain floats, so the struct is 40 bytes there; no module is loaded on that target,
+/// so nothing reads it as a column.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
@@ -62,6 +64,7 @@ pub struct Transform {
     pub scale: Vec3,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const _: () = {
     assert!(size_of::<Transform>() == 48);
     assert!(align_of::<Transform>() == 16);

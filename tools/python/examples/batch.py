@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
+# Copyright (c) 2026 Ackee Technologies LLC. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """Batch actions from the command line (Phase 84c): rename by rule, resize, reimport.
 
     python -I tools/python/examples/batch.py PROJECT rename --types Texture --prefix T_

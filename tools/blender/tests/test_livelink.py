@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Ackee Engine
+# Copyright (C) 2026 Ackee Technologies LLC
 """Unit tests for the live link's side of the protocol, without Blender.
 
     python tools/blender/tests/test_livelink.py

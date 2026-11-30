@@ -51,7 +51,7 @@ bl_info = {
     "location": "View3D > Sidebar > Ackee",
     "description": "Export a character and its side-cars for the Ackee engine",
     "category": "Import-Export",
-    "doc_url": "https://github.com/OppositeMusical/ackee-game-engine",
+    "doc_url": "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine",
 }
 
 # ---------------------------------------------------------------------------

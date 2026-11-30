@@ -6,7 +6,7 @@
 > transport layer, running dedicated and listen servers, networked play in the editor and
 > security. The net arena sample ([The samples](samples.md#net-arena)) puts it all together
 > in both languages. What is left is in
-> [the roadmap](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
+> [the roadmap](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/ROADMAP.md).
 
 Ackee's networking lives in the `ackee_net` crate. Gameplay code will not talk to it
 directly: the engine replicates components and calls RPCs on its behalf, in both languages,
@@ -463,7 +463,7 @@ let client_id = join_udp(world, "192.168.1.20:7777".parse()?)?;
 
 ## Dedicated servers in production
 
-*(Phase 88, [ADR 0109](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0109-dedicated-servers-and-scale.md).)*
+*(Phase 88, [ADR 0109](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0109-dedicated-servers-and-scale.md).)*
 
 ```bash
 ackee_server --config server.toml --status 0.0.0.0:7778 --fleet agones --drain-seconds 30

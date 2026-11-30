@@ -3,6 +3,8 @@
 #
 # While the project has one maintainer, everything is the owner's. As maintainers are named
 # for parts of the engine, their lines go between the first one and the ones at the end.
+# A team of the organization can own a path too, as @Ackee-Game-Engine/<team>; the team needs
+# write access to the repository for its approval to count.
 *                           @OppositeMusical
 
 # These stay with the owner whoever else maintains the code around them: the licence and what

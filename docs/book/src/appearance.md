@@ -4,7 +4,7 @@ A model drawn differently for a while -- a ghost made of a creature's own materi
 the player in fog, a piece of a level dissolving out, an enemy tinted while a spell holds it --
 needs no second set of materials. Put an **`Appearance`** on the entity and the renderer draws
 it, and everything under it, with its own materials under a **tint** and at an **opacity**
-([ADR 0070](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0070-an-appearance-override.md)).
+([ADR 0070](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0070-an-appearance-override.md)).
 
 ```rust
 use ackee::{Color, Value};

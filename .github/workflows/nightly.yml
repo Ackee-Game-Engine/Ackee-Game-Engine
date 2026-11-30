@@ -26,7 +26,7 @@ concurrency:
 jobs:
   check:
     name: Has main moved?
-    if: github.repository == 'OppositeMusical/Ackee-Game-Engine'
+    if: github.repository == 'Ackee-Game-Engine/Ackee-Game-Engine'
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.moved.outputs.build }}

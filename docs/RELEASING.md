@@ -8,7 +8,7 @@ Ackee is published on two channels, both as GitHub releases built by workflows i
 | What it is | A version the maintainers chose to release | Whatever `main` held that night |
 | Version | `0.2.0` | `0.2.0-nightly.20261127` |
 | Git tag | `v0.2.0`, never moved | `nightly`, moved every night |
-| Where | [The latest release](https://github.com/OppositeMusical/Ackee-Game-Engine/releases/latest) | [The `nightly` pre-release](https://github.com/OppositeMusical/Ackee-Game-Engine/releases/tag/nightly) |
+| Where | [The latest release](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/latest) | [The `nightly` pre-release](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/releases/tag/nightly) |
 | Use it for | Making a game | Trying a fix or a feature before it is released, and reporting what breaks |
 
 `ackee --version` says which one a build is: `ackee 0.2.0 (stable 1a2b3c4d5 2026-12-01)`, or

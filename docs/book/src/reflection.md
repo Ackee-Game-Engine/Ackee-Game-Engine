@@ -188,7 +188,7 @@ fields) this way while one of its callbacks is running; call the method directly
 | `Animator` | `speed`, `playing` |
 | `Replicated` | `relevancy`, `distance`, `priority`, `interpolate`, `predict` |
 | `StreamingSource` | `collider_radius` |
-| `Visibility` | `visible`: the entity and everything under it drawn or not; every entity reads it, and writing it adds the component ([ADR 0062](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)) |
+| `Visibility` | `visible`: the entity and everything under it drawn or not; every entity reads it, and writing it adds the component ([ADR 0062](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0062-a-visibility-switch.md)) |
 | `Appearance` | `tint` (colour), `opacity` (`f32`), `dither` (`u32`): the entity and everything under it drawn with its own materials under a tint and at a dithered opacity; every entity reads it, and writing it adds the component ([Tints, fades and ghosts](appearance.md)) |
 | `RigidBody`, `Collider`, `CharacterController`, `Terrain` | Their scene settings; read-only |
 

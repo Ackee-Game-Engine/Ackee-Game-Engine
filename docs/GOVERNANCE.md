@@ -11,15 +11,16 @@ Three tiers, by what GitHub lets each do to `main`:
 
 | Tier | Who | What they can do |
 |---|---|---|
-| **Admin** | The owner, [@OppositeMusical](https://github.com/OppositeMusical) | Holds the copyright and the licence. Decides the roadmap, names maintainers, cuts releases, and has the last word where maintainers disagree. Code owner of everything no maintainer owns, and always of the files listed below. The only tier that can push to `main`, and that can merge without the approval and the checks. |
-| **Maintainer** | A collaborator with write access, named by the owner for a part of the engine and listed in `CODEOWNERS` | Reviews, approves and merges pull requests in their part. Triages issues. Runs CI for first-time contributors. Can push branches to the repository, but **not to `main`**: their own changes go through a pull request that another code owner approves. |
+| **Admin** | The organization's owners and anyone given the *Admin* role on the repository; today the founder, [@OppositeMusical](https://github.com/OppositeMusical) | Holds the licence on the Licensor's behalf. Decides the roadmap, names maintainers, cuts releases, and has the last word where maintainers disagree. The only tier that can push to `main`, and that can merge without the approval and the checks. |
+| **Maintainer** | A member given the *Write* or *Maintain* role, named by an admin for a part of the engine and listed in `CODEOWNERS` | Reviews, approves and merges pull requests in their part. Triages issues. Runs CI for first-time contributors. Can push branches to the repository, but **not to `main`**: their own changes go through a pull request that another code owner approves. |
 | **Contributor** | Anyone | Opens issues and pull requests from a fork, and has no write access to the repository at all. Reviews are welcome from anyone; only a code owner's approval counts toward merging. |
 
-Today the owner is the only admin and the only maintainer. The repository belongs to a
-personal account, where GitHub has exactly these levels: the owner is the one admin and every
-collaborator has write access. Naming a second admin, or finer roles (triage, maintain), means
-moving the repository to an organization; the ruleset's exception is written for the admin
-*role*, so it carries over unchanged.
+The repository belongs to the [Ackee-Game-Engine](https://github.com/Ackee-Game-Engine)
+organization, and the tiers are its repository roles: *Admin* is the admin tier, *Maintain*
+and *Write* are maintainers, and *Triage* is for people who sort issues without write access.
+Today the founder is the only admin and the only maintainer. "The owner" on this page and in
+`CONTRIBUTING.md` means the founder, who is the code owner of everything no maintainer owns
+and always of the files listed below.
 
 **Becoming a maintainer.** The owner invites a contributor who has had several substantial
 pull requests merged in one area, reviews others' work there with care, and has kept the
@@ -47,8 +48,8 @@ the first can be in force while CI is switched off.
    every supported compiler.
 5. **Merged by a maintainer,** as a squash or a merge commit.
 
-**The admin's exception.** Both rulesets list the repository's admin role under
-`bypass_actors`, so an admin can push to `main` and merge without the approval or the checks.
+**The admin's exception.** Both rulesets list the organization's owners and the repository's
+admin role under `bypass_actors`, so an admin can push to `main` and merge without the approval or the checks.
 It exists because, with one maintainer, nobody else can approve the owner's pull requests, and
 for repairs when CI itself is broken. It is a key to use sparingly: the owner's own changes
 still normally go through a pull request and its CI run, where everyone can read them.

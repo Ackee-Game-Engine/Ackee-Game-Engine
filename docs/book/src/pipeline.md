@@ -3,7 +3,7 @@
 Content teams automate the editor with scripts and keep their assets under version control.
 Ackee does both from outside the engine: scripts are Python programs that talk to the editor
 over [MCP](assistants.md), and source control is Git (with LFS) or Perforce, run through
-their own command lines. See [ADR 0113](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0113-pipeline-scripting-and-source-control.md)
+their own command lines. See [ADR 0113](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0113-pipeline-scripting-and-source-control.md)
 for why.
 
 ## Python scripts

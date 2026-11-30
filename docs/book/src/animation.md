@@ -82,7 +82,7 @@ same frame the leader is, after every leader has been sampled, whenever it was s
 piece swapped in the middle of a clip is never out of step. A follower with no animated
 ancestor plays its own clips. Only joint poses follow: morph weights stay each model's own.
 The field is also `follow` on the reflected `Animator`. See
-[ADR 0059](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0059-animators-that-follow.md).
+[ADR 0059](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0059-animators-that-follow.md).
 
 ## Layers, overrides and poses (engine code)
 

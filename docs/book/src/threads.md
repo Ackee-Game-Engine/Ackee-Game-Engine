@@ -259,7 +259,7 @@ world's shape. Graph components are always serial.
 Physics solves its islands on the engine's workers. It is bit-stable: the world hash after 3,600
 ticks is the same on one thread and on eight, so `[physics] deterministic` does not need to force
 anything. What it is worth depends on the scene — rapier splits *within* an island, so one large
-pile gains and many tiny ones do not. See [perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+pile gains and many tiny ones do not. See [perf.md](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md).
 
 `ackee cook` cooks files on the pool and writes them into the pack in the order the file list
 gives, so a pack is byte-identical however many threads cooked it. Light baking shares the same
@@ -272,6 +272,6 @@ own table in the editor's Profiler tab. See [Profiling](profiling.md).
 
 ## Further reading
 
-[ADR 0034](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0034-parallel-schedule.md)
+[ADR 0034](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0034-parallel-schedule.md)
 records why the design is what it is — in particular why change ticks are assigned before a
 stage starts, and why a parallel tick refuses by default.

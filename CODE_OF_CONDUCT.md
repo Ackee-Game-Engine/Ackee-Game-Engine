@@ -17,7 +17,7 @@ in full. In short:
 
 If someone's behaviour breaks this code, tell the maintainers privately. Until the project
 publishes an address for it, use the repository's private reporting form
-([Security › Report a vulnerability](https://github.com/OppositeMusical/Ackee-Game-Engine/security/advisories/new))
+([Security › Report a vulnerability](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/security/advisories/new))
 and say that it is a conduct report: only the maintainers can read it. Do not answer in kind
 in the thread.
 

@@ -1,7 +1,7 @@
 # Logs, crash reports and telemetry
 
 Every game the player runs keeps a log, and a game that crashes leaves a report behind
-([ADR 0074](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0074-crash-reports-and-telemetry.md)).
+([ADR 0074](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0074-crash-reports-and-telemetry.md)).
 A game with a crash service sends the reports there, on the next start and only with the
 player's consent; without one, a player can attach the files to a bug report.
 

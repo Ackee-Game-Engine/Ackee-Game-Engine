@@ -21,7 +21,7 @@ steam_app_id = 480
 ```
 
 **Steam** goes through `ackee_steam`, a small C shim loaded at run time, as DLSS goes through
-`ackee_ngx` ([ADR 0082](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0082-platform-services.md)).
+`ackee_ngx` ([ADR 0082](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0082-platform-services.md)).
 Nothing of Valve's is in the engine or its repository: the shim is built where `STEAMWORKS_SDK`
 names the Steamworks SDK (1.65 or later; `cargo build --release -p ackee_steam`), and Valve's
 `steam_api64.dll` (`libsteam_api.so`) goes beside the game from the SDK, under Valve's terms. A
@@ -33,7 +33,7 @@ INFO ackee_engine::platform_services: no platform services services=NullServices
 ```
 
 The shim and the engine speak an interface number (3 since DLC,
-[ADR 0103](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0103-dlc.md);
+[ADR 0103](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0103-dlc.md);
 4 since Phase 69's restart, leaderboard downloads, lobby search and auth tickets):
 a shim built from an older engine is refused, with the reason, rather than called for what it
 lacks, so rebuild `ackee_steam` with the engine.

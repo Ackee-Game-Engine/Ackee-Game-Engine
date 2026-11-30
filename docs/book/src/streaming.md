@@ -142,4 +142,4 @@ away again on the next frame.
 | `ctx.scene_change_progress()` | `scene_change_progress()` | Scene Change Progress | `scene_change_progress` |
 
 On an engine older than 1.29 the calls do nothing and answer `None`, `false` or
-`AddedScene::None`. See [ADR 0081](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0081-streaming-worlds.md) for why it works this way.
+`AddedScene::None`. See [ADR 0081](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0081-streaming-worlds.md) for why it works this way.

@@ -22,7 +22,7 @@ use crate::widgets::{self, ButtonKind};
 
 /// Where the book's sources are read online when it has not been built here.
 pub const BOOK_ONLINE: &str =
-    "https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/book/src/";
+    "https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/book/src/";
 
 /// A place in the book: a page under `docs/book/src`, and a heading's anchor on it (empty for
 /// the top of the page).

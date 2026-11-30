@@ -26,7 +26,7 @@ use crate::ImportError;
 
 /// What every request says it is, as Poly Haven's terms ask.
 pub const USER_AGENT: &str =
-    "AckeeEngineEditor/0.1 (+https://github.com/OppositeMusical/Ackee-Game-Engine)";
+    "AckeeEngineEditor/0.1 (+https://github.com/Ackee-Game-Engine/Ackee-Game-Engine)";
 
 /// Downloads larger than this are refused before they start: an 8K PNG set is about half a
 /// gigabyte, and anything past this is a mistake in the resolution picked.

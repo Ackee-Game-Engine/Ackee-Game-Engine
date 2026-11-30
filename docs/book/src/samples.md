@@ -559,7 +559,7 @@ target/debug/ackee run samples/villa_rust
 
 ![The villa](images/villa.png)
 
-Andrea Palladio's Villa Almerico Capra, "La Rotonda", as he printed it in *I quattro libri* (1570) and as Scamozzi finished its dome: a square block on a podium, a six-columned Ionic portico on each face reached by a full-width flight of steps, and a round hall thirty Vicentine feet across rising through the house to a frescoed dome with an oculus. Every model was made in Blender by the scripts in `tools/blender_art/villa` and brought in through `ackee import` (Phase 71); [`samples/villa_assets/reference/README.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/villa_assets/reference/README.md) says what it follows and where from.
+Andrea Palladio's Villa Almerico Capra, "La Rotonda", as he printed it in *I quattro libri* (1570) and as Scamozzi finished its dome: a square block on a podium, a six-columned Ionic portico on each face reached by a full-width flight of steps, and a round hall thirty Vicentine feet across rising through the house to a frescoed dome with an oculus. Every model was made in Blender by the scripts in `tools/blender_art/villa` and brought in through `ackee import` (Phase 71); [`samples/villa_assets/reference/README.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/samples/villa_assets/reference/README.md) says what it follows and where from.
 
 Nothing to press. The villa drives itself — the camera pulls focus from the table at the foot of the south steps to the portico, then climbs the steps on a curve, passes between the middle columns and goes in through the door; a visitor walks ahead of it into the hall; the armillary sphere on the table turns — and all of it is a function of the elapsed time, so every run is the same run. It is a sample to look at rather than to play, which is the point: everything in the frame is the renderer doing its work, and none of it is scripted.
 
@@ -573,7 +573,7 @@ What to look for, roughly in the order Phase 19 built it:
 - **The focus pull.** The camera is physical — a 28 mm lens at f/2 on a full frame — and `Photographer` calls `set_camera_focus` every tick with a number that moves.
 - **Levels of detail, made by the import.** The thirty-two Ionic columns, the twenty statues in three poses and the props have two generated levels each, and the visitor, baked in the character creator, has the two the bake makes.
 
-Nothing was downloaded and nothing is a photograph: the textures are painted by a Python script, the frescoes are painted for the sample rather than copied, and [`samples/villa_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/villa_assets/LICENSES.md) says where every file came from. `tools/blender_art/villa/README.md` makes all of it again.
+Nothing was downloaded and nothing is a photograph: the textures are painted by a Python script, the frescoes are painted for the sample rather than copied, and [`samples/villa_assets/LICENSES.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/samples/villa_assets/LICENSES.md) says where every file came from. `tools/blender_art/villa/README.md` makes all of it again.
 
 It is also the sample to render offline, since it is a shot rather than a game:
 
@@ -595,7 +595,7 @@ target/debug/ackee run samples/portrait_rust
 
 > **Work in progress.** Everything the sample exercises runs, is deterministic and is compared
 > between the C++ and Rust builds, but Ada does not yet look the way the phase wants her to. What
-> is known to be wrong is written down in [docs/perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md)
+> is known to be wrong is written down in [docs/perf.md](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md)
 > under "The portrait at 1080p": the skirt lets her thighs through when she walks, the hairline
 > is ragged, the face is soft because MakeHuman's CC0 skins paint the whole body into one 2048
 > atlas and the face gets a few hundred pixels of it, and the expression wrinkle maps are not
@@ -663,7 +663,7 @@ Nothing in it was scanned or bought: no Mixamo clip, no captured face, no HDRI a
 texture. Ada is baked from the creator's pack, which is MakeHuman's asset library -- released as
 CC0 in 2020 -- processed by this repository's own code; everything else here is written by that
 code and nothing else.
-[`samples/portrait_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/portrait_assets/LICENSES.md)
+[`samples/portrait_assets/LICENSES.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/samples/portrait_assets/LICENSES.md)
 says where each file came from, file by file.
 
 Components: `PortraitCamera`, `Performance`, `LookAt`, `Wardrobe`, `Knockdown`, `Stroll`,
@@ -719,14 +719,14 @@ What to look for, roughly in the order the phase built it:
 
 Everything in it is generated: the island, the hut, the pier, the banner, the plants, the ground
 textures, Isla herself, her graph and every wav. There is nothing to download.
-[`samples/seasons_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/seasons_assets/LICENSES.md)
+[`samples/seasons_assets/LICENSES.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/samples/seasons_assets/LICENSES.md)
 says where every file came from, which is: here, except for the CC0 MakeHuman library that Isla is
 baked out of.
 
 At 1920×1080 on an RTX 4070 the settled storm — the deck closed over the sun, the rain at 0.9 and
 twenty-two metres a second of wind — runs at a mean of **9.6 ms** a frame, of which the weather's
 own passes are at most 1.0 ms; the breakdown and the other two moments of the day are in
-[docs/perf.md](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/perf.md).
+[docs/perf.md](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/perf.md).
 
 Two things the sample does not do yet, written down rather than hidden:
 
@@ -796,7 +796,7 @@ cargo run --release -p ackee_import --example make_import_gallery_assets
 ```
 
 writes the sources and then imports them, the way a developer would with `ackee import --into`.
-[`samples/import_gallery_assets/LICENSES.md`](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/samples/import_gallery_assets/LICENSES.md)
+[`samples/import_gallery_assets/LICENSES.md`](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/samples/import_gallery_assets/LICENSES.md)
 lists every file, and `ackee import` on any of the models reports it as credited there.
 `cargo test -p ackee_import --test import_gallery` imports the committed sources again and
 requires every committed model, level, hull, texture and settings file to come out byte for

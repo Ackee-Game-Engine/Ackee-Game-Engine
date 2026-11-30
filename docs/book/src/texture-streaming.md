@@ -4,7 +4,7 @@ A game authored for its top preset has textures that do not fit a 4 or 6 GB card
 `texture_quality` makes every texture smaller everywhere; **texture streaming** keeps each
 texture at the size the frames actually draw it, under a memory budget: the levels a near wall
 needs are read in, and the levels nothing is close enough to need stay on disk
-([ADR 0068](https://github.com/OppositeMusical/Ackee-Game-Engine/blob/main/docs/adr/0068-texture-streaming.md)).
+([ADR 0068](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0068-texture-streaming.md)).
 
 ```rust
 // A 6 GB card's preset: material textures may take 1.5 GiB of video memory.

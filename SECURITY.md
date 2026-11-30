@@ -3,7 +3,7 @@
 ## Reporting a problem
 
 **Do not open a public issue for a security problem.** Report it privately through GitHub:
-[Report a vulnerability](https://github.com/OppositeMusical/Ackee-Game-Engine/security/advisories/new)
+[Report a vulnerability](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/security/advisories/new)
 (the repository's *Security* tab). Only the maintainers can read the report.
 
 Say what is affected, how to reproduce it (a file, a packet capture or a replay helps most),

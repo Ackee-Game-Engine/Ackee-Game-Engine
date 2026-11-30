@@ -2026,12 +2026,12 @@ fn save_player_settings(world: &mut World, assets: &GameAssets) {
     }
 }
 
-/// Applies [`EngineRequests`] made by gameplay code this frame.
 /// The prefab files gameplay's spawns have parsed, each kept until its file changes
 /// ([`ackee_scene::format::PrefabCache`]).
 #[derive(Debug, Default)]
 struct PrefabTemplates(ackee_scene::format::PrefabCache);
 
+/// Applies [`EngineRequests`] made by gameplay code this frame.
 pub fn process_requests(world: &mut World) {
     // The data layers gameplay switched this frame (ABI 1.51), first: what comes back joins
     // the world before the frame's prefabs and loads.

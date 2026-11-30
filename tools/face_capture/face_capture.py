@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Ackee Engine. Ackee Engine License; see /LICENSE at the repository root.
+# Copyright (c) 2026 Ackee Engine. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """Capture a facial performance to the CSV the Ackee engine reads.
 
     python face_capture.py --model face_landmarker.task --video clip.mp4 --out take01.csv

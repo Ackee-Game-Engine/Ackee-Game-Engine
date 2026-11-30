@@ -2154,7 +2154,7 @@ So two developers packaging the same project can ship two different games, and a
 
 What changes is Phase 22's "optional": it was opt-in at packaging and is now opt-out. This is an amendment to [ADR 0047](adr/0047-temporal-upscalers.md), written when the phase starts.
 
-**Blocked on:** the DLSS item in *Before a public release: what the engine redistributes*. Shipping NVIDIA's object code in every game by default turns that item's open questions into every game's obligations, so the grant, the flow-down terms in Ackee's `LICENSE`, the notice-before-release, and the trademark and branding terms are read and closed first.
+**Blocked on:** the DLSS item in *Before a public release: what the engine redistributes*. Shipping NVIDIA's object code in every game by default turns that item's open questions into every game's obligations, so the grant, the flow-down terms (each shipping developer's since the engine became MIT OR Apache-2.0 on 2026-11-19), the notice-before-release, and the trademark and branding terms are read and closed first.
 
 - [ ] **49a — The tools always have DLSS.**
   - A pinned DLSS SDK version, its download URL (NVIDIA's public `github.com/NVIDIA/DLSS`) and its SHA-256 are recorded in the repository.
@@ -3902,12 +3902,21 @@ Phases 45 and 54 built behaviour trees, perception, tags, attributes, effects, t
 ## Phase 89: A licence others can use. Milestone: "Open for Business"
 On 2026-10-09 `LICENSE` became the Ackee Engine License 1.0: free until a licensee's lifetime gross revenue from products made with Ackee passes US$1,000,000, then 0.5% of that revenue above US$1,000,000. It was drafted without a lawyer.
 
-- [ ] **89a — Legal review.** A lawyer reviews the licence: governing law and venue, the licensor's legal entity, the royalty and audit terms, and the flow-down and indemnity clauses for Microsoft's shader compiler and Agility SDK and NVIDIA's DLSS. This closes, or rewrites, the three items in *Before a public release*.
-- [ ] **89b — Reporting royalties.** A quarterly revenue report and how to pay, published in the book, with the address licensees use.
+*2026-11-19: the engine is open source, MIT OR Apache-2.0* (`LICENSE-MIT`, `LICENSE-APACHE`), at the owner's request, replacing the Ackee Engine License and its royalty.
+- **Why this pair:** it is the Rust ecosystem's own pairing, the one Rust, wgpu and Bevy use. Apache-2.0 carries an explicit patent grant and MIT stays compatible with GPL-2.0, and code moves freely between the engine and the crates it builds on.
+- **Every crate's `license`** is `MIT OR Apache-2.0`, and both notice files begin with the engine's own licence, so a packaged game carries it.
+- **Not covered:**
+  - the Blender add-on (GPL-3.0-or-later);
+  - the fonts and ported code listed in `THIRD-PARTY-NOTICES.md`;
+  - the optional NVIDIA and Microsoft libraries, which stay under their suppliers' terms.
+- **The suppliers' terms.** A permissive licence binds no one to further terms, so the flow-down and indemnity terms the old section 7 carried become the shipping developer's own, under the terms accepted when the library is fetched. `THIRD-PARTY-NOTICES.md` ("When a game ships them") sets out what they ask.
+
+- [ ] **89a — Legal review.** A lawyer reviews the licence: governing law and venue, the licensor's legal entity, the royalty and audit terms, and the flow-down and indemnity clauses for Microsoft's shader compiler and Agility SDK and NVIDIA's DLSS. *Since 2026-11-19 the licence is MIT OR Apache-2.0 and needs no drafting review. What is left to review: the copyright holder named in `LICENSE-MIT` ("Ackee Engine", not a legal entity), the guidance on suppliers' terms in `THIRD-PARTY-NOTICES.md`, and the player EULA template (89c).* This closes, or rewrites, the three items in *Before a public release*.
+- [x] **89b — Reporting royalties.** A quarterly revenue report and how to pay, published in the book, with the address licensees use. *Not needed since 2026-11-19: the engine has no royalty.*
 - [ ] **89c — A player EULA.** A template end-user licence that carries the flow-down terms, written into every package beside the notices, for games to adopt or extend.
 - [ ] **89d — Name and logo.** Rules for using "Ackee" and a "Made with Ackee" mark.
-- [ ] **89e — Contributions,** if outside contributions are accepted: the terms they come under.
-- [ ] **89f — Distribution.** How licensees get the source: access to a private repository, or a public one under the licence.
+- [x] **89e — Contributions,** if outside contributions are accepted: the terms they come under. *2026-11-19: the README's Contribution section takes contributions under the same dual licence (Apache-2.0's inbound-equals-outbound terms), as the Rust projects do. No contributor licence agreement is asked for.*
+- [ ] **89f — Distribution.** How licensees get the source: access to a private repository, or a public one under the licence. *Since 2026-11-19 the licence allows the repository to be public. It is still private; making it public is the owner's call.*
 
 ## Phase 90: Linux and the Steam Deck. Milestone: "Linux and Deck"
 Windows is the only verified platform. Linux builds and renders on a software renderer in CI but is not packaged, and the Deck has not been tried.
@@ -5568,7 +5577,7 @@ Phase 44 made a mod a pack in a load order, and 69e planned Steam Workshop witho
 - [ ] **111c — A mod kit.**
   - `ackee package --modkit` makes a download for modders: the editor in a mod mode, the game's schemas, and the assets the developer chose to share.
   - The editor's mod mode creates and packs only what the game allows.
-  - Whether the editor may be passed on to modders this way is a term the Ackee Engine License must state (Phase 89).
+  - Whether the editor may be passed on to modders this way: since 2026-11-19 the engine is MIT OR Apache-2.0, so its own code may be. The optional NVIDIA and Microsoft libraries stay under their suppliers' terms (Phase 89).
 
 - [ ] **111d — Mods in the game.**
   - A ready-made screen (a 82 layout a game can restyle): browse, subscribe, enable, order, and see conflicts.
@@ -6133,7 +6142,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 85 | Traces and console variables ([ADR 0106](adr/0106-traces-and-console-variables.md)) | One binary trace format for CPU, GPU, memory, loading and network; one registry of typed console variables replacing the `ACKEE_*` switches. |
 | 88 | A server without the renderer | Cargo features that keep wgpu out of `ackee_server`, reopening the Bevy review's rejection now that a dedicated server is planned. |
 | 83 | The Mix Desk ([ADR 0108](adr/0108-the-mix-desk.md)) | The audio debugger made from the record; Vorbis encoded at cook in pure Rust with EBU R128 loudness; a generated spherical-head HRTF and FFT rooms, deterministic in any buffer size; middleware through a run-time shim, outside the report; control buses as functions of the tick. |
-| 89 | The Ackee Engine License | Free below US$1,000,000 lifetime gross revenue from Ackee products, 0.5% above it; flow-down terms for redistributed third-party code. |
+| 89 | The engine's licence | MIT OR Apache-2.0 since 2026-11-19. It replaced the Ackee Engine License 1.0 of 2026-10-09, which was free below US$1,000,000 lifetime gross revenue and 0.5% above it. The suppliers' terms for fetched libraries are the shipping developer's, set out in `THIRD-PARTY-NOTICES.md`. |
 | 92 | WESL shaders ([ADR 0124](adr/0124-wesl-shader-modules.md)) | WESL as the shader language through the `wesl` crate, compiled to WGSL at run time with the renderer's defines as features, so nothing after the compiler changes; the engine's shaders moved with byte-identical frames; stable, versioned `ackee::post` and `ackee::surface` packages for game post effects and hand-written surface functions; naga_oil and Slang rejected. |
 | 93 | The Ackee Launcher ([ADR 0150](adr/0150-the-ackee-launcher.md)) | A separate program that asks each engine about itself through its `ackee` CLI and links none of them; a per-user registry of projects and engines that the CLI, the editor and the launcher all write; engines as source checkouts; `game.toml`'s module renamed to free the word "launcher". |
 | 94 | Ackee asset files (ADR 0127, planned) | `.ackasset`/`.acklevel`: header, ids, per-subsystem versions, deterministic text, split levels, bulk side-cars, cooked `ACKASSET`. |
@@ -6176,6 +6185,13 @@ components, meet any notice duties (such as NVIDIA's before a commercial release
 indemnify the licensor and the suppliers. It was drafted without a lawyer, so the items below
 stay open until Phase 89a's legal review confirms the clauses meet each supplier's terms.
 
+*2026-11-19:* the engine is MIT OR Apache-2.0 now, and section 7 went with the old licence. A
+permissive licence cannot bind anyone to further terms, so where the items below say Ackee's
+`LICENSE` has to carry flow-down terms, those terms are the shipping developer's instead, under
+the supplier's licence they accept when they fetch the library. `THIRD-PARTY-NOTICES.md` ("When
+a game ships them") sets out what each asks, and the player EULA template (Phase 89c) is where
+a game puts them. The items stay open until that guidance is reviewed (89a).
+
 - [ ] **The Microsoft DirectX shader compiler.** `ackee package` copies `dxcompiler.dll` and
   `dxil.dll` into every Windows game (Phase 16, [ADR 0033](adr/0033-ray-scene.md)), taken by `scripts/fetch-dxc.ps1`
   from one of two sources. Since 2026-10-03 the default is DXC 1.9 from NuGet (next bullet);
@@ -6194,7 +6210,8 @@ stay open until Phase 89a's legal review confirms the clauses meet each supplier
   - *Flow-down terms.* "Require distributors and external end users to agree to terms that
     protect it at least as much as this agreement." Games made with Ackee are distributed by
     their authors, so Ackee's `LICENSE` has to carry terms covering these files and bind the
-    people who ship games on to them. It does not today; that is the debt.
+    people who ship games on to them. It does not today; that is the debt. *(Since 2026-11-19
+    the debt is the shipping developer's; see the note above.)*
   - *Indemnity.* "Indemnify, defend, and hold harmless Microsoft from any claims, including
     attorneys fees, related to the distribution or use of your programs." Accepted the moment
     a packaged game leaves this machine, and worth being accepted knowingly.
@@ -6223,7 +6240,7 @@ stay open until Phase 89a's legal review confirms the clauses meet each supplier
   distributable list may ship inside an application with significant primary functionality of
   its own, on end-user terms at least as protective, with Microsoft indemnified, its notices kept
   and no Microsoft trademark used to suggest endorsement — **the same flow-down and indemnity
-  debt as DXC's**, owed by Ackee's `LICENSE` the same way. The debug layer,
+  debt as DXC's**, owed by Ackee's `LICENSE` the same way (the shipping developer's since 2026-11-19). The debug layer,
   `D3D12SDKLayers.dll`, is for developers' machines and is never packaged (`fetch-agility.ps1`
   copies it only with `-DebugLayer`, since 2026-11-11, because this runtime validates with no
   other layer and debug builds on it were running D3D12 unvalidated; `ackee package` does not
@@ -6244,7 +6261,7 @@ stay open until Phase 89a's legal review confirms the clauses meet each supplier
     `LICENSE.txt`, which lets them be distributed in object code as part of an application with
     material functionality of its own, on terms at least as protective as NVIDIA's. That is the
     same flow-down debt as DXC's: Ackee's `LICENSE` has to carry terms that bind the people who
-    ship games on to NVIDIA's.
+    ship games on to NVIDIA's. *(Since 2026-11-19 the debt is the shipping developer's; see the note above.)*
   - *Notice before a commercial release.* The licence's supplement asks for NVIDIA to be told
     before an application using DLSS is released commercially. That is each game's author's to
     do, and the book says so; whether the engine owes a notice of its own is a question for the

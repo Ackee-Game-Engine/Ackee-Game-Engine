@@ -269,4 +269,15 @@ scripts/ci-local.sh fmt clippy test
 ```
 
 ## License
-The Ackee Engine License 1.0 ([LICENSE](LICENSE)): free to use until your lifetime gross revenue from products made with Ackee passes US$1,000,000, then a royalty of 0.5% of that revenue above US$1,000,000. It is source-available, not open source. Copyright (c) 2026 Ackee Engine.
+The Ackee Engine is free and open source, licensed under either of
+
+- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>), or
+- the MIT License ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>),
+
+at your option. Copyright (c) 2026 Ackee Engine. No royalties are owed for games or anything else made with it.
+
+Some pieces are under licences of their own and are not covered by this: the Blender add-on in `tools/blender/` (GPL-3.0-or-later), the fonts and ported code listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and the optional NVIDIA and Microsoft libraries the fetch scripts download, which come under their suppliers' terms. THIRD-PARTY-NOTICES.md says what shipping each of those asks of you.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

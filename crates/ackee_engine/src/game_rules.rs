@@ -56,8 +56,44 @@ pub enum PersistentValue {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PersistentState(pub BTreeMap<String, PersistentValue>);
 
-/// Keeps a value across scene changes.
+fn to_host(value: &PersistentValue) -> ackee_script_host::PersistValue {
+    use ackee_script_host::PersistValue as P;
+    match value {
+        PersistentValue::Bool(v) => P::Bool(*v),
+        PersistentValue::Int(v) => P::Int(*v),
+        PersistentValue::Float(v) => P::Float(*v),
+        PersistentValue::Text(v) => P::Text(v.clone()),
+    }
+}
+
+fn from_host(value: ackee_script_host::PersistValue) -> PersistentValue {
+    use ackee_script_host::PersistValue as P;
+    match value {
+        P::Bool(v) => PersistentValue::Bool(v),
+        P::Int(v) => PersistentValue::Int(v),
+        P::Float(v) => PersistentValue::Float(v),
+        P::Text(v) => PersistentValue::Text(v),
+    }
+}
+
+/// Keeps a value across scene changes. A name that is a module resource's field
+/// (`Resource.field`, Phase 87d) sets that field instead, if the value fits its type: the
+/// named values are a convenience over a game's typed state, which is kept across scene changes
+/// when its resource is persistent.
 pub fn persist(world: &mut World, name: &str, value: PersistentValue) {
+    if world.resource::<ackee_script_host::ScriptHost>().is_some() {
+        let done = world.resource_scope::<ackee_script_host::ScriptHost, _>(|world, host| {
+            host.persist_to_resource(world, name, &to_host(&value))
+        });
+        match done {
+            Some(true) => return,
+            Some(false) => {
+                ackee_core::log::warn!(%name, "the value does not fit the resource field it names");
+                return;
+            }
+            None => {}
+        }
+    }
     if world.resource::<PersistentState>().is_none() {
         world.insert_resource(PersistentState::default());
     }
@@ -68,13 +104,26 @@ pub fn persist(world: &mut World, name: &str, value: PersistentValue) {
         .insert(name.to_owned(), value);
 }
 
-/// A value kept across scene changes.
+/// A value kept across scene changes, or a module resource's field (`Resource.field`).
 pub fn persisted(world: &World, name: &str) -> Option<PersistentValue> {
+    if let Some(value) = world
+        .resource::<ackee_script_host::ScriptHost>()
+        .and_then(|host| host.persisted_from_resource(world, name))
+    {
+        return value.map(from_host);
+    }
     world.resource::<PersistentState>()?.0.get(name).cloned()
 }
 
-/// Forgets a kept value. Whether it was there.
+/// Forgets a kept value. Whether it was there. A resource's field cannot be forgotten (it is
+/// always there): false.
 pub fn forget(world: &mut World, name: &str) -> bool {
+    if world
+        .resource::<ackee_script_host::ScriptHost>()
+        .is_some_and(|host| host.is_resource_field(name))
+    {
+        return false;
+    }
     world
         .resource_mut::<PersistentState>()
         .is_some_and(|state| state.0.remove(name).is_some())

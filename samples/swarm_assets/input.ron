@@ -1,0 +1,11 @@
+// Input map shared by swarm_rust and swarm_cpp.
+(
+    actions: {
+        // Widen the player's repeller: the swarm parts further and more of it is caught.
+        "Boost": [Key(Space)],
+    },
+    axes: {
+        "Strafe": (negative: [Key(KeyA)], positive: [Key(KeyD)]),
+        "Thrust": (negative: [Key(KeyS)], positive: [Key(KeyW)]),
+    },
+)

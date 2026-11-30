@@ -275,9 +275,12 @@ dependencies = [
  "ackee_engine",
  "ackee_gpu_jobs",
  "ackee_import",
+ "ackee_launcher",
+ "ackee_launcher_core",
  "ackee_mcp",
  "ackee_project",
  "exr",
+ "pollster",
  "serde",
  "serde_json",
 ]
@@ -334,8 +337,10 @@ dependencies = [
  "ackee_engine",
  "ackee_geometry",
  "ackee_import",
+ "ackee_launcher_core",
  "ackee_mcp",
  "ackee_project",
+ "ackee_ui_kit",
  "ackee_upscale",
  "egui",
  "egui-wgpu",
@@ -537,6 +542,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ackee_launcher"
+version = "0.1.0"
+dependencies = [
+ "ackee_launcher_core",
+ "ackee_project",
+ "ackee_ui_kit",
+ "egui",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ackee_launcher_core"
+version = "0.1.0"
+dependencies = [
+ "ackee_project",
+ "serde",
+ "serde_json",
+ "toml 1.1.6+spec-1.1.0",
+ "toml_edit",
+]
+
+[[package]]
 name = "ackee_macros"
 version = "0.1.0"
 dependencies = [
@@ -572,6 +599,7 @@ dependencies = [
  "ackee_engine",
  "ackee_gpu_jobs",
  "ackee_import",
+ "ackee_launcher_core",
  "ackee_project",
  "image",
  "pollster",
@@ -904,6 +932,21 @@ dependencies = [
  "ackee_vfs",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "ackee_ui_kit"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "png",
+ "pollster",
+ "tracing",
+ "tracing-subscriber",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]
@@ -2082,6 +2125,13 @@ name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
+name = "data_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
 
 [[package]]
 name = "debugid"
@@ -5393,6 +5443,10 @@ name = "probe_abi_1_50"
 version = "0.1.0"
 
 [[package]]
+name = "probe_abi_1_51"
+version = "0.1.0"
+
+[[package]]
 name = "probe_rust"
 version = "0.1.0"
 dependencies = [
@@ -6431,6 +6485,13 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "swarm_rust"
+version = "0.1.0"
+dependencies = [
+ "ackee",
+]
 
 [[package]]
 name = "symphonia"

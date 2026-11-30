@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. Ackee Engine License; see /LICENSE at the repository root.
+# Copyright (c) 2026 Ackee Engine. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """Renames the scene's crates in order and lines them up, as one undo step, then saves.
 
     python -I tools/python/examples/tidy_crates.py PROJECT [--live] [--no-save]

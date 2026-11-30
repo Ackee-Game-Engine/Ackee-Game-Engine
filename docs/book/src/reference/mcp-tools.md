@@ -41,6 +41,32 @@ Permission: `edit`
 
 Returns: the settings as they now stand, the same shape `project.info` reports them.
 
+## `launcher`
+
+### `launcher.projects`
+
+Lists the projects the Ackee Launcher knows, the most recently opened first.
+
+The list is the developer's, not this project's: `ackee new` and `ackee edit` add to it, and it lives in the per-user settings folder. Each project is read from its own `ackee.toml` as it is now, so one whose folder has gone is reported as `missing` and is still listed. Nothing is changed.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `projects`: for each, its `path`, `state` (`ok`, `missing` or `unreadable`, with `error` saying why), `name`, `title`, `description`, `language`, `engine_version` (the engine that last saved it), `engine_root` (the checkout it builds against) and `engine` (that checkout's id on the engines list, or null), `thumbnail`, `space` (`2d`, `3d` or null), `last_opened` (seconds since 1970) and `pinned`.
+
+### `launcher.engines`
+
+Lists the engines the Ackee Launcher knows, and which one new projects use.
+
+An engine is a source checkout and the folder its programs were built in. Its `state` is read from those folders without running anything: `ready`, `not_built` when `ackee` is not in the program folder, or `missing` when the checkout has gone. Nothing is changed.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `default` (an engine's id, or null) and `engines`: for each, its `id`, `label`, `root` (the checkout), `bin` (the program folder), `state` and whether it is the `default`.
+
 ## `assets`
 
 ### `assets.list`
@@ -785,6 +811,46 @@ Permission: `edit`
 | `transition` | number | optional | Seconds the change takes while playing; 0 is at once |
 
 Returns: the weather afterwards, in `scene.weather_get`'s shape.
+
+### `scene.resources`
+
+Lists the loaded modules' resources (Phase 26): each one's fields, types and live values, and the values the scene starts it at.
+
+A module resource is a plain-data singleton a module declares, read and written by its systems. Set the scene's starting values with `scene.set_resource`.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `resources`: an array of `{ name, replicated, fields: [{ name, type, value }], scene: { field: value } }`.
+
+### `scene.set_resource`
+
+Sets the value the scene starts a module resource's field at (Phase 26), undoably.
+
+The value is written as a scene file writes it: numbers, lists of numbers for vectors, names for enums, an entity's scene id.
+
+Permission: `edit`
+
+| Argument | Type | | Description |
+|---|---|---|---|
+| `resource` | string | required | The resource, `module.Name` |
+| `field` | string | required | The field's name |
+| `value` | any | required | The field's value |
+
+Returns: the scene's values for that resource.
+
+### `scene.schedule`
+
+Lists the game's schedule as it would run: every stage, its layers, and what each system declared, the modules' systems among the engine's (Phase 26).
+
+Systems in one layer run at the same time; an exclusive system has a layer of its own. `modules` is the loaded modules' systems with their layers.
+
+Permission: `read`
+
+Takes no arguments.
+
+Returns: `text`: the schedule as the engine describes it; `modules`: an array of `{ label, stage, layer, layers, parallel, main_thread, commands, predicted, queries, resources, after, before }`.
 
 ### `scene.set_globals`
 

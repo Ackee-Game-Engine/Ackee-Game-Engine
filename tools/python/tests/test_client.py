@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Ackee Engine. Ackee Engine License; see /LICENSE at the repository root.
+# Copyright (c) 2026 Ackee Engine. SPDX-License-Identifier: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE at the repository root).
 """The client against a fake server: framing, errors, notifications, the token, paging.
 
 These need nothing but the system Python:

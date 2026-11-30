@@ -1,0 +1,877 @@
+// Ackee C++ SDK — data components, module resources and systems (ABI 1.52, Phase 26).
+//
+// A data component is plain data the engine stores in its own columns; a system is a free
+// function whose parameters say what it reads and writes, run by the engine beside its own
+// systems a run of rows at a time.
+//
+//     struct Velocity { ackee::Vec3 value{}; };
+//     ACKEE_DATA(Velocity, value);
+//
+//     void integrate(ackee::SystemCtx& ctx,
+//                    ackee::Query<ackee::Write<ackee::TransformData>, ackee::Read<Velocity>> movers) {
+//         for (auto [transform, velocity] : movers) {
+//             transform.translation += velocity.value * ctx.delta_seconds();
+//         }
+//     }
+//     ACKEE_SYSTEM(integrate, ackee::fixed_update);
+//
+// What a system declares is generated from its signature, so the two cannot drift apart. A
+// `Read<T>` yields a `const T&`; casting the `const` away defeats the declaration, and nothing
+// at run time can see it.
+//
+// `ACKEE_DATA` and `ACKEE_RESOURCE` go at global namespace scope (as `ACKEE_ENUM` does), right
+// after their struct and before any system or component that names it: a term's type is
+// checked where it is used.
+#pragma once
+
+#include "core.hpp"
+
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace ackee {
+
+// ----- Engine components a query can name ---------------------------------------------------
+
+/// The engine's `Transform` as a query's column holds it: 48 bytes, the rotation at 16
+/// (`AckeeTransformData`). Write through `Write<TransformData>`.
+struct TransformData {
+    Vec3 translation{};
+    float pad0_ = 0.0f;
+    Quat rotation{};
+    Vec3 scale{1.0f, 1.0f, 1.0f};
+    float pad1_ = 0.0f;
+
+    [[nodiscard]] Transform transform() const noexcept { return Transform{translation, rotation, scale}; }
+    void set(const Transform& t) noexcept {
+        translation = t.translation;
+        rotation = t.rotation;
+        scale = t.scale;
+    }
+};
+static_assert(sizeof(TransformData) == sizeof(AckeeTransformData));
+static_assert(offsetof(TransformData, rotation) == offsetof(AckeeTransformData, rotation));
+static_assert(offsetof(TransformData, scale) == offsetof(AckeeTransformData, scale));
+
+/// The engine's world-space transform as of the last propagation (read only in a query).
+struct GlobalTransformData {
+    TransformData value{};
+};
+
+/// The entity an entity's transform is relative to (read only in a query).
+struct ParentData {
+    Entity parent{};
+};
+static_assert(sizeof(ParentData) == sizeof(AckeeEntity));
+
+template <>
+struct TermTraits<TransformData> {
+    static constexpr std::string_view name = "Transform";
+    static constexpr bool writable = true;
+};
+template <>
+struct TermTraits<GlobalTransformData> {
+    static constexpr std::string_view name = "GlobalTransform";
+    static constexpr bool writable = false;
+};
+template <>
+struct TermTraits<ParentData> {
+    static constexpr std::string_view name = "Parent";
+    static constexpr bool writable = false;
+};
+
+/// One agent of a crowd that walks, as the engine keeps it (Phase 67a): `AckeeCrowdAgentData`.
+/// Places are on the crowd entity's ground plane, x and z relative to it. Write `goal` (or
+/// `position`) and the crowd's next step takes it; the engine owns `crowd` and `slot` and
+/// rewrites `velocity`, `band` and `arrived`. Agents are made and removed with the crowd calls,
+/// never with `Commands`.
+struct CrowdAgentData {
+    Entity crowd{};
+    Vec2 position{};
+    Vec2 velocity{};
+    Vec2 goal{};
+    float radius = 0.0f;
+    std::uint32_t slot = 0;
+    /// 0 near, 1 mid, 2 far.
+    std::uint32_t band = 0;
+    /// 1 when within arrival distance of its goal.
+    std::uint32_t arrived = 0;
+};
+static_assert(sizeof(CrowdAgentData) == sizeof(AckeeCrowdAgentData));
+static_assert(offsetof(CrowdAgentData, position) == offsetof(AckeeCrowdAgentData, position));
+static_assert(offsetof(CrowdAgentData, goal) == offsetof(AckeeCrowdAgentData, goal));
+static_assert(offsetof(CrowdAgentData, arrived) == offsetof(AckeeCrowdAgentData, arrived));
+
+template <>
+struct TermTraits<CrowdAgentData> {
+    static constexpr std::string_view name = "CrowdAgent";
+    static constexpr bool writable = true;
+    /// The crowd calls make agents; a command cannot.
+    static constexpr bool insertable = false;
+};
+
+namespace detail {
+/// Whether a command may add a `T`: every writable term but the engine's that say otherwise.
+template <class T>
+consteval bool insertable_term() {
+    if constexpr (requires { TermTraits<T>::insertable; }) {
+        return TermTraits<T>::insertable;
+    } else {
+        return true;
+    }
+}
+} // namespace detail
+
+/// A type a query term can name: a data component (`ACKEE_DATA`) or one of the engine's.
+template <class T>
+concept Term = requires {
+    { TermTraits<T>::name } -> std::convertible_to<std::string_view>;
+    { TermTraits<T>::writable } -> std::convertible_to<bool>;
+} && std::is_trivially_copyable_v<T>;
+
+/// A module resource (`ACKEE_RESOURCE`).
+template <class R>
+concept Resource = requires {
+    { ResourceTraits<R>::name } -> std::convertible_to<std::string_view>;
+} && std::is_trivially_copyable_v<R>;
+
+// ----- Query terms -----------------------------------------------------------------------------
+
+/// The column of `T`, read: yields `const T&`.
+template <Term T>
+struct Read {
+    using type = T;
+};
+/// The column of `T`, written: yields `T&`, and every row is stamped changed.
+template <Term T>
+    requires(TermTraits<T>::writable)
+struct Write {
+    using type = T;
+};
+/// The column of `T`, written only where the system says so: yields a `Mut<T>`, whose row is
+/// stamped changed the first time it is written through, so `Changed<T>` sees only the rows a
+/// system actually changed.
+template <Term T>
+    requires(TermTraits<T>::writable)
+struct Marked {
+    using type = T;
+};
+
+/// One row of a `Marked<T>` term: reads freely, stamps its row changed on the first `write()`.
+template <class T>
+class Mut {
+public:
+    Mut(T* value, void* host, std::uint32_t query, std::uint32_t column, std::uint32_t row) noexcept
+        : value_(value), host_(host), query_(query), column_(column), row_(row) {}
+
+    [[nodiscard]] const T& get() const noexcept { return *value_; }
+    const T& operator*() const noexcept { return *value_; }
+    const T* operator->() const noexcept { return value_; }
+
+    /// The value to write, with its row stamped changed.
+    [[nodiscard]] T& write() noexcept {
+        if (!marked_) {
+            marked_ = true;
+            if (const AckeeApi* api = detail::api_storage(); api != nullptr) {
+                api->system_mark_changed(host_, query_, column_, row_, 1);
+            }
+        }
+        return *value_;
+    }
+
+private:
+    T* value_;
+    void* host_;
+    std::uint32_t query_;
+    std::uint32_t column_;
+    std::uint32_t row_;
+    bool marked_ = false;
+};
+
+/// Only entities that have `T`.
+template <Term T>
+struct With {};
+/// Only entities that do not have `T`.
+template <Term T>
+struct Without {};
+/// Only rows whose `T` was added since the system last ran.
+template <Term T>
+struct Added {};
+/// Only rows whose `T` was added or changed since the system last ran.
+template <Term T>
+struct Changed {};
+
+namespace detail {
+
+template <class T>
+struct term_info;
+template <class T>
+struct term_info<Read<T>> {
+    static constexpr bool fetches = true;
+    static constexpr bool writes = false;
+    static constexpr std::uint32_t access = ACKEE_TERM_READ;
+    using component = T;
+    using item = const T&;
+};
+template <class T>
+struct term_info<Write<T>> {
+    static constexpr bool fetches = true;
+    static constexpr bool writes = true;
+    static constexpr std::uint32_t access = ACKEE_TERM_WRITE;
+    using component = T;
+    using item = T&;
+};
+template <class T>
+struct term_info<Marked<T>> {
+    static constexpr bool fetches = true;
+    static constexpr bool writes = true;
+    static constexpr bool marked = true;
+    static constexpr std::uint32_t access = ACKEE_TERM_WRITE_MARKED;
+    using component = T;
+    using item = Mut<T>;
+};
+template <>
+struct term_info<Entity> {
+    static constexpr bool fetches = false;
+    static constexpr bool writes = false;
+    static constexpr bool is_entity = true;
+};
+#define ACKEE_DETAIL_FILTER_TERM(Filter, Access)                \
+    template <class T>                                          \
+    struct term_info<Filter<T>> {                               \
+        static constexpr bool fetches = false;                  \
+        static constexpr bool writes = false;                   \
+        static constexpr std::uint32_t access = Access;         \
+        using component = T;                                    \
+    };
+ACKEE_DETAIL_FILTER_TERM(With, ACKEE_TERM_WITH)
+ACKEE_DETAIL_FILTER_TERM(Without, ACKEE_TERM_WITHOUT)
+ACKEE_DETAIL_FILTER_TERM(Added, ACKEE_TERM_ADDED)
+ACKEE_DETAIL_FILTER_TERM(Changed, ACKEE_TERM_CHANGED)
+#undef ACKEE_DETAIL_FILTER_TERM
+
+template <class T>
+constexpr bool is_entity_term = std::is_same_v<T, Entity>;
+
+template <class T>
+constexpr bool is_marked = false;
+template <class T>
+constexpr bool is_marked<Marked<T>> = true;
+
+/// Whether the term yields something in a row's tuple.
+template <class T>
+constexpr bool yields = is_entity_term<T> || term_info<T>::fetches;
+
+/// The term's item, as a one-element tuple, or an empty one for a filter.
+template <class T, class = void>
+struct item_tuple_of {
+    using type = std::tuple<>;
+};
+template <class T>
+struct item_tuple_of<T, std::enable_if_t<term_info<T>::fetches>> {
+    using type = std::tuple<typename term_info<T>::item>;
+};
+template <>
+struct item_tuple_of<Entity, void> {
+    using type = std::tuple<Entity>;
+};
+template <class T>
+using item_tuple = typename item_tuple_of<T>::type;
+
+/// How many terms before `I` fetch a column.
+template <std::size_t I, class... Terms>
+constexpr std::size_t column_of() {
+    constexpr bool fetches[] = {false, (!is_entity_term<Terms> && term_info<Terms>::fetches)...};
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < I; ++i) {
+        n += fetches[i + 1] ? 1 : 0;
+    }
+    return n;
+}
+
+/// The component a term names, for the aliasing check (`void` for `Entity`).
+template <class T>
+struct component_of {
+    using type = typename term_info<T>::component;
+};
+template <>
+struct component_of<Entity> {
+    using type = void;
+};
+
+/// How many of `Terms` reach `C` with a column, and how many write it.
+template <class C, class... Terms>
+constexpr std::size_t fetches_of = (std::size_t{0} + ... +
+                                    ((!is_entity_term<Terms> && term_info<Terms>::fetches &&
+                                      std::is_same_v<typename component_of<Terms>::type, C>)
+                                         ? 1
+                                         : 0));
+template <class C, class... Terms>
+constexpr std::size_t writes_of =
+    (std::size_t{0} + ... +
+     ((!is_entity_term<Terms> && term_info<Terms>::writes && std::is_same_v<typename component_of<Terms>::type, C>)
+          ? 1
+          : 0));
+
+/// No component is written by one term and reached by another.
+template <class... Terms>
+constexpr bool no_aliasing() {
+    return ((is_entity_term<Terms> || !term_info<Terms>::writes ||
+             fetches_of<typename component_of<Terms>::type, Terms...> == 1) &&
+            ...);
+}
+
+} // namespace detail
+
+/// A run of rows, as the engine handed it over.
+struct Run {
+    AckeeChunk raw{};
+    void* host = nullptr;
+    std::uint32_t query = 0;
+
+    [[nodiscard]] std::size_t size() const noexcept { return raw.count; }
+    [[nodiscard]] std::span<const Entity> entities() const noexcept {
+        static_assert(sizeof(Entity) == sizeof(AckeeEntity));
+        return {reinterpret_cast<const Entity*>(raw.entities), raw.count};
+    }
+    /// Where the run's first row sits in the whole walk: the same at any thread count.
+    [[nodiscard]] std::uint64_t offset() const noexcept { return raw.offset; }
+    template <class T>
+    [[nodiscard]] T* column(std::size_t index) const noexcept {
+        return static_cast<T*>(raw.columns[index]);
+    }
+};
+
+class SystemCtx;
+
+/// A system's query: entities with the fetched terms' components that pass the filters.
+/// Iterate it with a range-for and structured bindings:
+///
+///     for (auto [entity, velocity] : query) { ... }
+template <class... Terms>
+class Query {
+    static_assert(detail::no_aliasing<Terms...>(),
+                  "a query may not write a component that another of its terms reaches");
+
+public:
+    using Row = decltype(std::tuple_cat(std::declval<detail::item_tuple<Terms>>()...));
+
+    Query(void* host, std::uint32_t index) noexcept : host_(host), index_(index) {}
+
+    class iterator {
+    public:
+        using value_type = Row;
+        using difference_type = std::ptrdiff_t;
+
+        iterator() = default;
+        iterator(void* host, std::uint32_t index) noexcept : host_(host), index_(index) { advance(); }
+
+        Row operator*() const { return row(std::index_sequence_for<Terms...>{}); }
+        iterator& operator++() {
+            ++row_;
+            if (row_ >= run_.size()) {
+                advance();
+            }
+            return *this;
+        }
+        void operator++(int) { ++*this; }
+        friend bool operator==(const iterator& a, std::default_sentinel_t) noexcept { return a.done_; }
+
+    private:
+        void advance() {
+            row_ = 0;
+            const AckeeApi* api = detail::api_storage();
+            if (api == nullptr || api->abi_minor < ACKEE_DATA_SYSTEMS_MINOR) {
+                done_ = true;
+                return;
+            }
+            AckeeChunk chunk{};
+            done_ = !api->system_query_next(host_, index_, &chunk) || chunk.count == 0;
+            run_ = Run{chunk, host_, index_};
+        }
+
+        template <std::size_t... I>
+        Row row(std::index_sequence<I...>) const {
+            return std::tuple_cat(item<I, Terms>()...);
+        }
+
+        template <std::size_t I, class T>
+        auto item() const {
+            if constexpr (detail::is_entity_term<T>) {
+                return std::tuple<Entity>{run_.entities()[row_]};
+            } else if constexpr (detail::is_marked<T>) {
+                using C = typename detail::term_info<T>::component;
+                constexpr std::size_t column = detail::column_of<I, Terms...>();
+                return std::tuple<Mut<C>>{Mut<C>{run_.template column<C>(column) + row_, host_, index_,
+                                                 static_cast<std::uint32_t>(column),
+                                                 static_cast<std::uint32_t>(row_)}};
+            } else if constexpr (detail::term_info<T>::fetches) {
+                using C = typename detail::term_info<T>::component;
+                constexpr std::size_t column = detail::column_of<I, Terms...>();
+                return std::tuple<typename detail::term_info<T>::item>{run_.template column<C>(column)[row_]};
+            } else {
+                return std::tuple<>{};
+            }
+        }
+
+        void* host_ = nullptr;
+        std::uint32_t index_ = 0;
+        Run run_{};
+        std::size_t row_ = 0;
+        bool done_ = true;
+    };
+
+    [[nodiscard]] iterator begin() { return iterator{host_, index_}; }
+    [[nodiscard]] std::default_sentinel_t end() const noexcept { return {}; }
+
+    /// Each run of rows in turn, for walking a run's columns as arrays.
+    template <class F>
+    void for_each_run(F&& f) {
+        const AckeeApi* api = detail::api_storage();
+        if (api == nullptr || api->abi_minor < ACKEE_DATA_SYSTEMS_MINOR) {
+            return;
+        }
+        AckeeChunk chunk{};
+        while (api->system_query_next(host_, index_, &chunk)) {
+            f(Run{chunk, host_, index_});
+        }
+    }
+
+    /// The terms as the engine reads them.
+    static void terms(std::vector<std::pair<std::string_view, std::uint32_t>>& out) {
+        (push_term<Terms>(out), ...);
+    }
+
+private:
+    template <class T>
+    static void push_term(std::vector<std::pair<std::string_view, std::uint32_t>>& out) {
+        if constexpr (!detail::is_entity_term<T>) {
+            out.emplace_back(TermTraits<typename detail::term_info<T>::component>::name, detail::term_info<T>::access);
+        }
+    }
+
+    void* host_;
+    std::uint32_t index_;
+};
+
+/// Read access to a module resource from a system; a resource with no value reads as its
+/// defaults.
+template <Resource R>
+class Res {
+public:
+    Res(void* host, std::uint32_t index) noexcept {
+        if (const AckeeApi* api = detail::api_storage(); api != nullptr && api->abi_minor >= ACKEE_DATA_SYSTEMS_MINOR) {
+            value_ = static_cast<const R*>(api->system_resource(host, index));
+        }
+    }
+    [[nodiscard]] const R& operator*() const noexcept { return value_ != nullptr ? *value_ : fallback_; }
+    [[nodiscard]] const R* operator->() const noexcept { return &**this; }
+
+private:
+    const R* value_ = nullptr;
+    R fallback_{};
+};
+
+/// Write access to a module resource from a system.
+template <Resource R>
+class ResMut {
+public:
+    ResMut(void* host, std::uint32_t index) noexcept {
+        if (const AckeeApi* api = detail::api_storage(); api != nullptr && api->abi_minor >= ACKEE_DATA_SYSTEMS_MINOR) {
+            value_ = static_cast<R*>(api->system_resource(host, index));
+        }
+    }
+    [[nodiscard]] R& operator*() noexcept { return value_ != nullptr ? *value_ : fallback_; }
+    [[nodiscard]] R* operator->() noexcept { return &**this; }
+
+private:
+    R* value_ = nullptr;
+    R fallback_{};
+};
+
+/// A value a command can carry: a data component or `TransformData`.
+template <class T>
+concept Spawnable = Term<T> && TermTraits<T>::writable && detail::insertable_term<T>();
+
+/// Structural changes queued by a system (or a component's callback), applied once its layer
+/// has finished, in the stage's serial order: spawned ids never depend on thread count.
+class Commands {
+public:
+    explicit Commands(void* host) noexcept : host_(host) {}
+
+    /// Queues spawning an entity with `values`. The entity returned is a placeholder until the
+    /// queue is applied: this queue's later commands, and entity fields of the values it
+    /// queues, may name it.
+    template <Spawnable... T>
+    Entity spawn(const T&... values) {
+        const AckeeApi* api = this->api();
+        if (api == nullptr) {
+            return Entity{};
+        }
+        const std::uint32_t handles[] = {handle(TermTraits<T>::name)..., 0};
+        const void* pointers[] = {static_cast<const void*>(&values)..., nullptr};
+        return Entity{api->command_spawn(host_, handles, pointers, static_cast<std::uint32_t>(sizeof...(T)))};
+    }
+
+    template <Spawnable T>
+    bool insert(Entity entity, const T& value) {
+        const AckeeApi* api = this->api();
+        return api != nullptr && api->command_insert(host_, entity.raw(), handle(TermTraits<T>::name), &value);
+    }
+
+    template <Term T>
+    bool remove(Entity entity) {
+        const AckeeApi* api = this->api();
+        return api != nullptr && api->command_remove(host_, entity.raw(), handle(TermTraits<T>::name));
+    }
+
+    bool despawn(Entity entity) {
+        const AckeeApi* api = this->api();
+        return api != nullptr && api->command_despawn(host_, entity.raw());
+    }
+
+private:
+    [[nodiscard]] static const AckeeApi* api() noexcept {
+        const AckeeApi* api = detail::api_storage();
+        return api != nullptr && api->abi_minor >= ACKEE_DATA_SYSTEMS_MINOR ? api : nullptr;
+    }
+
+    std::uint32_t handle(std::string_view name) {
+        for (const auto& [known, h] : handles_) {
+            if (known == name) {
+                return h;
+            }
+        }
+        const std::uint32_t h = api()->data_handle(host_, AckeeStr{name.data(), name.size()});
+        if (h != 0) {
+            handles_.emplace_back(name, h);
+        }
+        return h;
+    }
+
+    void* host_;
+    std::vector<std::pair<std::string_view, std::uint32_t>> handles_;
+};
+
+/// What a system's run is handed.
+class SystemCtx {
+public:
+    explicit SystemCtx(const AckeeSystemContext& raw) noexcept : raw_(raw) {}
+
+    /// The frame's time in seconds, or the fixed step's in a fixed-update system.
+    [[nodiscard]] float delta_seconds() const noexcept { return raw_.delta_seconds; }
+    /// A parallel system's piece of its first query, and how many pieces there are.
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> piece() const noexcept {
+        return {raw_.piece, raw_.piece_count};
+    }
+    /// Writes to the engine log.
+    void log(LogLevel level, std::string_view message) const {
+        raw_.api->log(raw_.host, static_cast<std::uint32_t>(level), message.data(), message.size());
+    }
+    /// Draws a line this frame (a main-thread system; any other's is refused), in linear RGBA.
+    void debug_line(Vec3 from, Vec3 to, Color color = Color::white(), bool on_top = false) const {
+        if (raw_.api->abi_minor < ACKEE_DEBUG_LINE_MINOR) {
+            return;
+        }
+        const AckeeVec3 raw_from{from.x, from.y, from.z};
+        const AckeeVec3 raw_to{to.x, to.y, to.z};
+        const AckeeColor raw_color = color.to_abi();
+        raw_.api->debug_line(raw_.host, &raw_from, &raw_to, &raw_color, on_top);
+    }
+    [[nodiscard]] void* host() const noexcept { return raw_.host; }
+
+private:
+    AckeeSystemContext raw_;
+};
+
+// ----- Declarations ---------------------------------------------------------------------------
+
+/// `ACKEE_SYSTEM` options.
+struct SystemStage {
+    std::uint32_t stage;
+};
+inline constexpr SystemStage pre_update{ACKEE_STAGE_PRE_UPDATE};
+inline constexpr SystemStage fixed_update{ACKEE_STAGE_FIXED_UPDATE};
+inline constexpr SystemStage update{ACKEE_STAGE_UPDATE};
+inline constexpr SystemStage post_update{ACKEE_STAGE_POST_UPDATE};
+
+struct SystemFlag {
+    std::uint32_t flag;
+};
+/// The first query's rows are split into pieces run at once on the engine's workers.
+inline constexpr SystemFlag parallel_system{ACKEE_SYSTEM_PARALLEL};
+/// The system runs alone on the main thread with the whole engine API.
+inline constexpr SystemFlag main_thread{ACKEE_SYSTEM_MAIN_THREAD};
+/// A fixed-update system that runs again in a client's re-simulation.
+inline constexpr SystemFlag predicted{ACKEE_SYSTEM_PREDICTED};
+
+struct SystemOrder {
+    bool before;
+    const char* label;
+};
+[[nodiscard]] constexpr SystemOrder before(const char* label) noexcept { return {true, label}; }
+[[nodiscard]] constexpr SystemOrder after(const char* label) noexcept { return {false, label}; }
+
+namespace detail {
+
+/// The name a type is addressed by: its last `::` segment.
+[[nodiscard]] constexpr std::string_view unqualified(std::string_view name) noexcept {
+    const std::size_t at = name.rfind("::");
+    return at == std::string_view::npos ? name : name.substr(at + 2);
+}
+
+struct SystemOptions {
+    std::uint32_t stage = ACKEE_STAGE_UPDATE;
+    std::uint32_t flags = 0;
+    std::vector<std::string> before;
+    std::vector<std::string> after;
+};
+
+inline void apply_system_option(SystemOptions& o, SystemStage s) { o.stage = s.stage; }
+inline void apply_system_option(SystemOptions& o, SystemFlag f) { o.flags |= f.flag; }
+inline void apply_system_option(SystemOptions& o, SystemOrder order) {
+    (order.before ? o.before : o.after).emplace_back(order.label);
+}
+
+template <class... Options>
+SystemOptions system_options(Options... options) {
+    SystemOptions o;
+    (apply_system_option(o, options), ...);
+    return o;
+}
+
+/// What a system parameter is.
+template <class A>
+struct system_param {
+    static constexpr bool known = false;
+};
+template <>
+struct system_param<SystemCtx&> {
+    static constexpr bool known = true;
+    static constexpr int kind = 0;
+};
+template <>
+struct system_param<const SystemCtx&> {
+    static constexpr bool known = true;
+    static constexpr int kind = 0;
+};
+template <class... Terms>
+struct system_param<Query<Terms...>> {
+    static constexpr bool known = true;
+    static constexpr int kind = 1;
+    using query = Query<Terms...>;
+};
+template <Resource R>
+struct system_param<Res<R>> {
+    static constexpr bool known = true;
+    static constexpr int kind = 2;
+    using resource = R;
+    static constexpr bool write = false;
+};
+template <Resource R>
+struct system_param<ResMut<R>> {
+    static constexpr bool known = true;
+    static constexpr int kind = 2;
+    using resource = R;
+    static constexpr bool write = true;
+};
+template <>
+struct system_param<Commands&> {
+    static constexpr bool known = true;
+    static constexpr int kind = 3;
+};
+
+template <std::size_t I, class... Args>
+constexpr std::uint32_t count_kind_before(int kind) {
+    constexpr int kinds[] = {-1, system_param<Args>::kind...};
+    std::uint32_t n = 0;
+    for (std::size_t i = 0; i < I; ++i) {
+        n += kinds[i + 1] == kind ? 1 : 0;
+    }
+    return n;
+}
+
+/// Every fetched term of every query a system takes, for the aliasing check across queries.
+template <class... Qs>
+struct all_terms;
+template <>
+struct all_terms<> {
+    template <class... Seen>
+    static constexpr bool ok = no_aliasing<Seen...>();
+};
+template <class... Terms, class... Rest>
+struct all_terms<Query<Terms...>, Rest...> {
+    template <class... Seen>
+    static constexpr bool ok = all_terms<Rest...>::template ok<Seen..., Terms...>;
+};
+
+template <class List, class... Args>
+struct collect_queries;
+template <class... Kept>
+struct collect_queries<std::tuple<Kept...>> {
+    static constexpr bool ok = all_terms<Kept...>::template ok<>;
+};
+template <class... Kept, class A, class... Rest>
+struct collect_queries<std::tuple<Kept...>, A, Rest...> {
+    static constexpr bool ok =
+        std::conditional_t<system_param<A>::kind == 1,
+                           collect_queries<std::tuple<Kept..., typename system_param<std::conditional_t<system_param<A>::kind == 1, A, Query<>>>::query>, Rest...>,
+                           collect_queries<std::tuple<Kept...>, Rest...>>::ok;
+};
+
+template <auto F>
+struct SystemRegistrar;
+
+template <class... Args, void (*F)(Args...)>
+struct SystemRegistrar<F> {
+    static_assert((system_param<Args>::known && ...),
+                  "a system's parameters are ackee::SystemCtx&, ackee::Query<...>, ackee::Res<R>, "
+                  "ackee::ResMut<R> and ackee::Commands&");
+    static_assert(collect_queries<std::tuple<>, Args...>::ok,
+                  "a system's queries may not write a component that another of its terms reaches");
+
+    SystemRegistrar(const char* name, SystemOptions options) {
+        SystemEntry entry;
+        entry.name = std::string(unqualified(name));
+        entry.stage = options.stage;
+        entry.flags = options.flags;
+        entry.before = std::move(options.before);
+        entry.after = std::move(options.after);
+        (declare<Args>(entry), ...);
+        entry.run = &run;
+        system_registry().push_back(std::move(entry));
+    }
+
+private:
+    template <class A>
+    static void declare(SystemEntry& entry) {
+        using P = system_param<A>;
+        if constexpr (P::kind == 1) {
+            std::vector<std::pair<std::string_view, std::uint32_t>> terms;
+            P::query::terms(terms);
+            auto& out = entry.queries.emplace_back();
+            for (const auto& [n, a] : terms) {
+                out.emplace_back(std::string(n), a);
+            }
+        } else if constexpr (P::kind == 2) {
+            entry.resources.emplace_back(std::string(ResourceTraits<typename P::resource>::name), P::write);
+        } else if constexpr (P::kind == 3) {
+            entry.flags |= ACKEE_SYSTEM_COMMANDS;
+        }
+    }
+
+    template <std::size_t I, class A>
+    static decltype(auto) argument(SystemCtx& ctx, Commands& commands) {
+        using P = system_param<A>;
+        if constexpr (P::kind == 0) {
+            return (ctx);
+        } else if constexpr (P::kind == 1) {
+            return typename P::query{ctx.host(), count_kind_before<I, Args...>(1)};
+        } else if constexpr (P::kind == 2) {
+            return std::remove_cvref_t<A>{ctx.host(), count_kind_before<I, Args...>(2)};
+        } else {
+            return (commands);
+        }
+    }
+
+    template <std::size_t... I>
+    static void call(SystemCtx& ctx, Commands& commands, std::index_sequence<I...>) {
+        F(argument<I, Args>(ctx, commands)...);
+    }
+
+    static AckeeStatus run(const AckeeSystemContext* raw) noexcept {
+        if (raw == nullptr) {
+            return ACKEE_ERROR;
+        }
+        try {
+            SystemCtx ctx{*raw};
+            Commands commands{raw->host};
+            call(ctx, commands, std::index_sequence_for<Args...>{});
+            return ACKEE_OK;
+        } catch (...) {
+            report_current_exception("system", "run");
+            return ACKEE_ERROR;
+        }
+    }
+};
+
+template <class T>
+void collect_data_fields(std::vector<AckeeFieldInfo>& fields, std::vector<AckeeFieldExt>& exts, TypeRegistry& types,
+                         void (*each)(FieldCollector&, const T&)) {
+    alignas(T) unsigned char buffer[sizeof(T)];
+    const T* prototype = ::new (buffer) T{};
+    FieldCollector collector{&fields, &exts, &types, reinterpret_cast<std::uintptr_t>(buffer), sizeof(T)};
+    each(collector, *prototype);
+}
+
+template <class T>
+std::vector<unsigned char> default_bytes() {
+    const T value{};
+    std::vector<unsigned char> bytes(sizeof(T));
+    std::memcpy(bytes.data(), &value, sizeof(T));
+    return bytes;
+}
+
+/// Options set on one data field with `ACKEE_DATA_FIELD`.
+template <class T>
+std::vector<std::pair<std::string_view, FieldMeta>>& data_field_options() {
+    static std::vector<std::pair<std::string_view, FieldMeta>> options;
+    return options;
+}
+
+template <class T>
+FieldMeta field_options_of(std::string_view field) {
+    for (const auto& [name, meta] : data_field_options<T>()) {
+        if (name == field) {
+            return meta;
+        }
+    }
+    return FieldMeta{};
+}
+
+template <class T>
+struct DataRegistrar {
+    static_assert(std::is_trivially_copyable_v<T>,
+                  "a data component is moved by copying its bytes: it must be trivially copyable "
+                  "(no std::string, std::vector or ackee::Property members)");
+    static_assert(std::is_standard_layout_v<T>, "a data component must be standard-layout");
+    static_assert(std::is_default_constructible_v<T>, "a data component needs a default value");
+
+    DataRegistrar(std::string_view name, void (*each)(FieldCollector&, const T&), bool resource,
+                  std::uint32_t flags) {
+        DataEntry entry;
+        entry.name = std::string(unqualified(name));
+        entry.size = sizeof(T);
+        entry.align = alignof(T);
+        entry.collect = [](std::vector<AckeeFieldInfo>& fields, std::vector<AckeeFieldExt>& exts, TypeRegistry& types) {
+            collect_data_fields<T>(fields, exts, types, registered_each());
+        };
+        entry.defaults = &default_bytes<T>;
+        entry.flags = flags;
+        registered_each() = each;
+        (resource ? resource_registry() : data_registry()).push_back(std::move(entry));
+    }
+
+    static void (*&registered_each())(FieldCollector&, const T&) {
+        static void (*each)(FieldCollector&, const T&) = nullptr;
+        return each;
+    }
+};
+
+template <class T>
+struct DataFieldRegistrar {
+    DataFieldRegistrar(std::string_view field, FieldMeta meta) { data_field_options<T>().emplace_back(field, meta); }
+};
+
+} // namespace detail
+} // namespace ackee
+
+// The declaration macros (`ACKEE_DATA`, `ACKEE_RESOURCE`, `ACKEE_DATA_FIELD`, `ACKEE_SYSTEM`) are in
+// <ackee/macros.hpp>, which modules include after `import ackee;`.
+#include "macros.hpp"

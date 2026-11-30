@@ -1214,3 +1214,14 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `net_connection_events` | a graph sees a connection come back or a host change by reading `net_reconnecting` and the session's state each frame; a frame's list of events does not fit one node's outputs |
 | `asset_read_text` | a graph reads a layout from the assets with `open_layout`, which also reloads it when its file changes; a graph has no layout code of its own to give a file's text or its generation to |
 | `asset_generation` | a graph reads a layout from the assets with `open_layout`, which also reloads it when its file changes; a graph has no layout code of its own to give a file's text or its generation to |
+| `system_query_next` | systems are written in Rust and C++ (Phase 26); a graph attaches to an      entity and has no queries to walk |
+| `system_mark_changed` | systems are written in Rust and C++ (Phase 26); a graph attaches to an      entity and has no queries to walk |
+| `system_resource` | systems are written in Rust and C++ (Phase 26); a graph attaches to an      entity and has no queries to walk |
+| `data_handle` | graphs read and write data components field by field with      `get.<Type>.<field>` and `set.<Type>.<field>` nodes, as they do behaviours'; a pointer to a      value is no use to them |
+| `resource_handle` | graphs read and write data components field by field with      `get.<Type>.<field>` and `set.<Type>.<field>` nodes, as they do behaviours'; a pointer to a      value is no use to them |
+| `data_get` | graphs read and write data components field by field with      `get.<Type>.<field>` and `set.<Type>.<field>` nodes, as they do behaviours'; a pointer to a      value is no use to them |
+| `resource_get` | graphs read and write data components field by field with      `get.<Type>.<field>` and `set.<Type>.<field>` nodes, as they do behaviours'; a pointer to a      value is no use to them |
+| `command_spawn` | a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build |
+| `command_insert` | a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build |
+| `command_remove` | a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build |
+| `command_despawn` | a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build |

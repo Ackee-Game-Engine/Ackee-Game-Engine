@@ -76,6 +76,7 @@ mod api_ui;
 mod api_ui_designer;
 pub use api_ui::CaptionRequests;
 pub use api_ui_designer::UiLayouts;
+mod api_data;
 mod api_far_field;
 mod api_vehicles;
 mod api_water;
@@ -83,11 +84,16 @@ mod api_weather;
 mod api_weather_map;
 mod api_world_origin;
 mod bindings;
+mod data;
 mod debug_shapes;
+mod host_data;
+pub use host_data::{EngineTerm, SystemSummary};
 mod error;
 mod graph;
 mod module;
+mod module_commands;
 mod natives;
+mod systems;
 pub use natives::{Coverage, graph_nodes_reference, graph_nodes_reference_path};
 pub use natives_api::shift_latent_moves;
 
@@ -166,6 +172,12 @@ pub struct ReloadReport {
     /// Component types that no longer exist; their instances were removed.
     pub types_removed: Vec<String>,
     pub types_added: Vec<String>,
+    /// Data component values moved into a changed layout (Phase 26).
+    pub data_migrated: usize,
+    /// Fields a reload added to data components (`module.Type.field`), which took their
+    /// defaults, and the ones it dropped.
+    pub fields_added: Vec<String>,
+    pub fields_dropped: Vec<String>,
 }
 
 struct Module {
@@ -213,6 +225,8 @@ pub struct ScriptHost {
     synth_api: Option<Box<dyn SynthApi>>,
     full_body_api: Option<Box<dyn FullBodyApi>>,
     reactivity_api: Option<Box<dyn ReactivityApi>>,
+    /// The engine components modules may name as query terms (Phase 26, 67a).
+    pub(crate) engine_terms: Vec<host_data::EngineTerm>,
     crowd_agents_api: Option<Box<dyn CrowdAgentsApi>>,
     world_partition_api: Option<Box<dyn WorldPartitionApi>>,
     text_api: Option<Box<dyn TextApi>>,
@@ -236,6 +250,14 @@ pub struct ScriptHost {
     bindings: Vec<EventBinding>,
     /// Calls those bindings queued, run at the start of the next update.
     bound_calls: Vec<bindings::BoundCall>,
+    /// Data components (ABI 1.52), live and retired; a retired one keeps its component id.
+    data_types: Vec<data::DataType>,
+    data_by_name: HashMap<String, usize>,
+    /// Module resources (ABI 1.52).
+    resource_types: Vec<data::ResourceType>,
+    resource_by_name: HashMap<String, usize>,
+    /// Module systems (ABI 1.52), in the order the schedule is given them.
+    systems: Vec<systems::ModuleSystem>,
 }
 
 /// Input for a script's entity from somewhere other than this machine's devices: on a
@@ -1522,6 +1544,7 @@ impl ScriptHost {
             synth_api: None,
             full_body_api: None,
             reactivity_api: None,
+            engine_terms: host_data::builtin_engine_terms(),
             crowd_agents_api: None,
             world_partition_api: None,
             text_api: None,
@@ -1536,6 +1559,11 @@ impl ScriptHost {
             warned_parallel: std::collections::HashSet::new(),
             bindings: Vec::new(),
             bound_calls: Vec::new(),
+            data_types: Vec::new(),
+            data_by_name: HashMap::new(),
+            resource_types: Vec::new(),
+            resource_by_name: HashMap::new(),
+            systems: Vec::new(),
         }
     }
 
@@ -1768,11 +1796,30 @@ impl ScriptHost {
     /// `AckeeModuleDesc::abi_minor`; the host's own for a graph component): the version whose
     /// answers its calls get where an answer changed (ABI 1.51's senses).
     pub fn type_abi_minor(&self, type_name: &str) -> Option<u32> {
+        if let Some(index) = self.data_index(type_name) {
+            return Some(self.data_types[index].abi_minor);
+        }
         let index = *self.type_by_name.get(type_name)?;
         Some(self.ty(index).abi_minor)
     }
 
+    /// The qualified names of every loaded component type, behaviours and data components
+    /// (Phase 26) alike, sorted: what scenes, prefabs, the inspector and the Add Component menu
+    /// name. [`ScriptHost::is_data_type`] tells them apart.
     pub fn type_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .type_by_name
+            .iter()
+            .filter(|&(_, &i)| self.ty(i).vtable.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.extend(self.data_type_names());
+        names.sort();
+        names
+    }
+
+    /// The behaviour types only: those with objects and callbacks.
+    pub fn behaviour_type_names(&self) -> Vec<String> {
         let mut names: Vec<_> = self
             .type_by_name
             .iter()
@@ -1784,6 +1831,9 @@ impl ScriptHost {
     }
 
     pub fn component_id(&self, type_name: &str) -> Option<ComponentId> {
+        if let Some(index) = self.data_index(type_name) {
+            return Some(self.data_types[index].component_id);
+        }
         self.type_by_name
             .get(type_name)
             .map(|&i| self.ty(i).component_id)
@@ -2107,6 +2157,48 @@ impl ScriptHost {
             types = def.components.len(),
             "loaded gameplay module"
         );
+        // Data components, resources and systems (ABI 1.52), after the behaviours so a system's
+        // checks see every type. A refusal takes the whole module back out.
+        let module_name = def.info.name.clone();
+        let registered = self
+            .register_data(world, module_index, &module_name, &def.data, def.abi_minor)
+            .and_then(|_| {
+                self.register_resources(world, module_index, &module_name, &def.resources)
+            })
+            .and_then(|_| {
+                self.register_systems(
+                    world,
+                    module_index,
+                    &module_name,
+                    &def.systems,
+                    def.abi_minor,
+                )
+            });
+        self.publish_data_defaults(world);
+        if let Err(error) = registered {
+            self.retire_data(world, module_index);
+            self.publish_data_defaults(world);
+            for system in &self.systems {
+                if system.module == module_index {
+                    system
+                        .runtime
+                        .alive
+                        .store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            self.systems.retain(|s| s.module != module_index);
+            self.publish_systems(world);
+            for index in type_indices {
+                let ty = self.types[index].as_ptr();
+                // SAFETY: no references to the record are alive, and no instances exist yet.
+                let name = unsafe {
+                    (*ty).vtable = None;
+                    (*ty).qualified_name.clone()
+                };
+                self.type_by_name.remove(&name);
+            }
+            return Err(error);
+        }
         // What its components require (ABI 1.49), met now that its types are registered, with
         // any earlier module's that were waiting for them.
         self.declare_requirements(module_index, &def.info.name.clone(), &def.components);
@@ -2174,13 +2266,17 @@ impl ScriptHost {
         entity: Entity,
         type_name: &str,
     ) -> Result<(), ScriptError> {
+        if !world.is_alive(entity) {
+            return Err(ScriptError::Ecs(ackee_ecs::EcsError::NoSuchEntity(entity)));
+        }
+        // A data component (Phase 26) starts as its defaults.
+        if let Some(index) = self.data_index(type_name) {
+            return self.insert_data_default(world, entity, index);
+        }
         let index = *self
             .type_by_name
             .get(type_name)
             .ok_or_else(|| ScriptError::UnknownType(type_name.into()))?;
-        if !world.is_alive(entity) {
-            return Err(ScriptError::Ecs(ackee_ecs::EcsError::NoSuchEntity(entity)));
-        }
         insert_script(world, entity, self.types[index])
     }
 
@@ -2224,11 +2320,8 @@ impl ScriptHost {
         entity: Entity,
         type_name: &str,
     ) -> Vec<(String, PropertyValue)> {
-        let Some(&index) = self.type_by_name.get(type_name) else {
-            return Vec::new();
-        };
-        self.ty(index)
-            .fields
+        // Behaviours' and data components' (Phase 26) alike.
+        self.fields(type_name)
             .iter()
             .filter_map(|f| {
                 Some((
@@ -2309,6 +2402,9 @@ impl ScriptHost {
 
     /// The reflected properties of a component type, with their types and metadata.
     pub fn fields(&self, type_name: &str) -> Vec<FieldDesc> {
+        if let Some(index) = self.data_index(type_name) {
+            return self.data_types[index].fields.clone();
+        }
         self.type_by_name
             .get(type_name)
             .map(|&i| self.ty(i).fields.clone())
@@ -2366,6 +2462,10 @@ impl ScriptHost {
                 type_name: type_name.into(),
                 property: property.into(),
             })?;
+        // A write to a data component is a change its systems' `Changed` terms see.
+        if let Some(index) = self.data_index(type_name) {
+            world.get_mut_by_id(entity, self.data_types[index].component_id);
+        }
         // SAFETY: the object is live and the field lies within it; strings and arrays in it
         // use the engine allocator.
         unsafe { ackee_reflect::write(&field.ty, object.add(field.offset), &value) }.map_err(
@@ -2758,6 +2858,13 @@ impl ScriptHost {
         }
         let requests = std::mem::take(&mut state.requests);
         self.apply_requests(world, requests);
+        // Data components added and removed, and entities spawned with them (ABI 1.52), in the
+        // order the callbacks queued them, before the despawns as the despawns come last.
+        for queue in state.take_module_commands() {
+            queue.apply(world, &mut |world, entity| {
+                self.despawn(world, entity);
+            });
+        }
         for entity in state.take_despawns() {
             self.despawn(world, entity);
         }
@@ -2795,6 +2902,10 @@ impl ScriptHost {
         type_name: &str,
         property: &str,
     ) -> Option<(*mut u8, &FieldDesc)> {
+        // A data component's fields are in its column (Phase 26).
+        if let Some(index) = self.data_index(type_name) {
+            return self.data_field(world, entity, index, property);
+        }
         let index = *self.type_by_name.get(type_name)?;
         let ty = self.ty(index);
         let field = ty.fields.iter().find(|f| f.name == property)?;
@@ -3234,8 +3345,8 @@ impl ScriptHost {
             worker.into_queues()
         });
 
-        for (despawns, events, refused) in chunks {
-            state.merge_from_chunk(despawns, events, refused);
+        for queues in chunks {
+            state.merge_from_chunk(queues);
         }
     }
 
@@ -3614,9 +3725,18 @@ impl ScriptHost {
                 }
             }
         }
+        // Its systems stop before the old code goes (a body the schedule still holds for the
+        // rest of a stage sees the flag and returns); the new ones are handed over below.
+        self.end_systems(world, module_index);
         let old_library = std::mem::replace(&mut self.modules[module_index].library, new_library);
         old_library.unload();
         self.modules[module_index].info = def.info.clone();
+        // Data components whose layout changed move into the new one by field name and type;
+        // resources too (Phase 26).
+        let reloaded = self.reload_data(world, module_index, &old_name, &def, &mut report);
+        self.publish_data_defaults(world);
+        reloaded?;
+        self.register_systems(world, module_index, &old_name, &def.systems, def.abi_minor)?;
 
         for component in &def.components {
             let qualified = format!("{old_name}.{}", component.name);
@@ -3673,6 +3793,12 @@ impl ScriptHost {
 
     /// Destroys every script instance in `world` and unloads all modules.
     pub fn unload_all(&mut self, world: &mut World) {
+        // Systems stop first, then data leaves its entities (Phase 26).
+        for index in 0..self.modules.len() {
+            self.end_systems(world, index);
+            self.retire_data(world, index);
+        }
+        self.publish_data_defaults(world);
         for &ty_ptr in &self.types {
             // SAFETY: type records are never freed.
             let component_id = unsafe { ty_ptr.as_ref().component_id };

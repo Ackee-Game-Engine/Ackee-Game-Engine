@@ -20,6 +20,8 @@ pub fn install(host: &mut ScriptHost) {
     if host.crowd_agents_api().is_none() {
         host.set_crowd_agents_api(Some(Box::new(EngineCrowdAgents)));
     }
+    // The agents as data (Phase 67a): module systems name `CrowdAgent` as a query term.
+    host.add_engine_term(crowds::engine_term());
 }
 
 fn ground([x, z]: [f32; 2]) -> Vec2 {

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! ackee new <name> [--lang cpp|rust|graph] [--template <name>] [--dir <parent>]
+//!           [--graphics <preset | name=value,...>]
 //! ackee build [project-dir]
 //! ackee run [project-dir] [--frames N] [--simulate]
 //!           [--screenshot out.png [--headless-size WxH]
@@ -26,10 +27,20 @@
 //! ackee trace info|export|compare <file.ackt>...
 //! ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network] [--module m]...
 //! ackee mcp --attach [project-dir]
+//! ackee projects list [--json] | add <project-dir> | remove <project-dir> | scan <dir>
+//! ackee engines list [--json] | add [checkout-dir] [--bin dir] [--label text] | remove <id>
+//!               | default [id]
+//! ackee launcher [--page name]
+//! ackee retarget [project-dir] [--engine checkout-dir]
+//! ackee samples [--json]
+//! ackee doctor [--json] [--skip id,id]
+//! ackee --version [--json]
 //! ```
 
+mod about;
 mod assets;
 mod builder;
+mod doctor;
 mod face;
 mod icon;
 mod launch;
@@ -40,6 +51,7 @@ mod parity;
 mod paths;
 mod pcg;
 mod perf;
+mod registry;
 mod server_package;
 mod shaders;
 mod static_player;
@@ -63,9 +75,12 @@ ackee — Ackee Engine command-line tool
 USAGE:
     ackee new <name> [--lang cpp|rust|graph] [--dir <parent-dir>]
               [--template fps|third_person|top_down|survival]
+              [--graphics performance|balanced|high | name=value,...]
         Create a gameplay module project (default language: cpp). --template starts from
         one of the starter games, with the starter pack in its assets; `ackee new
-        --templates` lists them.
+        --templates` lists them. --graphics writes the project's [graphics] switches, laid
+        over every scene: a preset, pairs such as anti_aliasing=taa,reflections=off, or a
+        preset and then pairs over it. Without it each scene draws as the template set it up.
     ackee build [project-dir]
         Build the project's module. Rust projects must use edition 2024 or newer.
     ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate]
@@ -278,7 +293,32 @@ USAGE:
         The same, but against the editor already open on the project (`ackee edit --mcp`):
         this passes stdin and stdout to it, so the assistant drives the window someone is
         looking at.
-    ackee --version";
+    ackee projects list [--json] | add <project-dir> | remove <project-dir>
+                   | scan <dir> [--depth N]
+        The Ackee Launcher's list of projects, kept per user: `ackee new` and `ackee edit`
+        add the project they touch. `remove` takes a project off the list and leaves its
+        files alone; `scan` adds every project under a folder.
+    ackee engines list [--json] | add [checkout-dir] [--bin <dir>] [--label <text>]
+                  | remove <id> | default [id]
+        The launcher's list of engines: source checkouts, each with the folder its programs
+        were built in. `add` without a folder lists the engine this `ackee` is from.
+    ackee launcher [--page projects|new|engines|samples|learn]
+        Open the Ackee Launcher: the window that lists projects, makes new ones, knows the
+        engines on this machine and opens the editor. It is `ackee_launcher`, beside `ackee`.
+    ackee retarget [project-dir] [--engine <checkout-dir>]
+        Point a project at this engine, or at the checkout --engine names: the SDK path in
+        its Cargo.toml or CMakeLists.txt and `[project] engine` are rewritten, and nothing
+        else. A file whose path cannot be recognised is left alone, with the line to change.
+    ackee samples [--json]
+        The samples this engine comes with, and the languages each is in.
+    ackee doctor [--json] [--skip <id,id,...>]
+        Check this machine for what the engine needs (Rust, the C++ build tools, CMake, the
+        engine's own programs, the optional libraries, the GPU, disk space) and say how to
+        fix what is missing. Nothing is installed. Non-zero when something needed is missing.
+    ackee --version [--json]
+        The engine's version. --json adds the scripting ABI, the commit and compiler it was
+        built with, and where its programs are; `ackee new --templates --json` and `ackee
+        samples --json` answer the same way. The Ackee Launcher reads these.";
 
 /// What `ackee --version` prints: `ackee 0.1.0` for a build from a checkout, and for a build
 /// from a release channel (scripts/release.py sets these when it compiles one) the channel's
@@ -341,6 +381,18 @@ fn run(args: &[String]) -> Result<(), String> {
         "test" => cmd_test(rest),
         "shaders" => shaders::cmd_shaders(rest),
         "mcp" => cmd_mcp(rest),
+        "projects" => registry::cmd_projects(rest),
+        "engines" => registry::cmd_engines(rest),
+        "retarget" => registry::cmd_retarget(rest),
+        "launcher" => registry::cmd_launcher(rest),
+        "samples" => about::cmd_samples(rest),
+        "doctor" => doctor::cmd_doctor(rest),
+        // An engine from before Phase 93 prints the plain line whatever follows, which is how
+        // the launcher knows it is one.
+        "--version" | "-V" if rest.iter().any(|arg| arg == "--json") => {
+            about::print_engine_info();
+            Ok(())
+        }
         "--version" | "-V" => {
             println!("{}", version_line());
             Ok(())
@@ -399,7 +451,7 @@ fn cmd_pcg(args: &[String]) -> Result<(), String> {
 }
 
 /// Splits `args` into positional values and `--flag value` / `--switch` options.
-struct Parsed {
+pub(crate) struct Parsed {
     positional: Vec<String>,
     options: Vec<(String, Option<String>)>,
 }
@@ -448,9 +500,23 @@ impl Parsed {
 }
 
 fn cmd_new(args: &[String]) -> Result<(), String> {
-    let parsed = parse(args, &["--templates"], &["--lang", "--dir", "--template"])?;
+    let parsed = parse(
+        args,
+        &["--templates", "--json"],
+        &["--lang", "--dir", "--template", "--graphics"],
+    )?;
+    // Read before anything is made, so a switch that is not one makes no project.
+    let graphics = parsed
+        .value("--graphics")
+        .map(ackee_project::graphics::GraphicsSection::parse_arg)
+        .transpose()?
+        .unwrap_or_default();
     if parsed.has("--templates") {
-        print_templates();
+        if parsed.has("--json") {
+            about::print_templates_json();
+        } else {
+            print_templates();
+        }
         return Ok(());
     }
     let [name] = parsed.positional.as_slice() else {
@@ -485,6 +551,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             &paths::engine_root()?,
         )?;
         let dir = created.dir;
+        write_graphics(&dir, &graphics)?;
         println!(
             "created {} {} project `{name}` in {} ({} files)",
             template.title().to_lowercase(),
@@ -493,6 +560,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             created.files.len()
         );
         write_launch_configurations(&Project::load(&dir)?);
+        registry::record(&dir);
         println!("next:  ackee run {}", dir.display());
         println!(
             "       then follow \"Your first game\" in the book (docs/book/src/{})",
@@ -501,14 +569,32 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let dir = templates::create(&parent, name, language, &paths::engine_root()?)?;
+    write_graphics(&dir, &graphics)?;
     println!(
         "created {} project `{name}` in {}",
         language.display_name(),
         dir.display()
     );
     write_launch_configurations(&Project::load(&dir)?);
+    registry::record(&dir);
     println!("next:  ackee run {}", dir.display());
     Ok(())
+}
+
+/// Writes a new project's `[graphics]` (`ackee new --graphics`) into its `ackee.toml`. A
+/// project asked for none is left exactly as its template made it.
+fn write_graphics(
+    dir: &Path,
+    graphics: &ackee_project::graphics::GraphicsSection,
+) -> Result<(), String> {
+    if graphics.is_empty() {
+        return Ok(());
+    }
+    let path = dir.join(ackee_project::MANIFEST_FILE);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    std::fs::write(&path, graphics.write_into(&text)?)
+        .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
 }
 
 /// `ackee new --templates`: the starter templates, each with what it is.
@@ -2060,7 +2146,23 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
+    // A project an editor already has open is brought forward, as the launcher does, rather
+    // than opened a second time. A screenshot is a tool's run and opens no window.
+    if parsed.value("--screenshot").is_none()
+        && ackee_launcher_core::editor_lock::editor_is_open(&project.dir)
+    {
+        ackee_launcher_core::editor_lock::request_focus(&project.dir)?;
+        println!(
+            "{} is already open in an editor: brought that window forward",
+            project.dir.display()
+        );
+        return Ok(());
+    }
     write_launch_configurations(&project);
+    // A screenshot is a tool's run, not the developer opening the project.
+    if parsed.value("--screenshot").is_none() {
+        registry::record(&project.dir);
+    }
     let module = builder::build(&project)?;
 
     let editor = paths::sibling_executable("ackee_editor")?;

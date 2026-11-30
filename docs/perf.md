@@ -415,6 +415,90 @@ Both numbers are honest and both are small next to a frame. It is on by default 
 case it costs is the cheap one — a scene whose islands are all tiny is a scene whose physics
 was never the problem — and the case it helps is the one that hurts.
 
+## Data and systems against behaviours (Phase 26)
+
+`crates/ackee_engine/examples/swarm_bench.rs` loads the `swarm` sample's Rust module and runs
+the same flocking twice over 50,000 agents, through the engine's `Schedule` with no window and
+no GPU:
+
+- **As data and systems:** `Transform` and `Boid` on each agent, moved by the module's `bin`
+  (sums the swarm into a 32 × 32 grid, serial), `steer` (parallel) and `fly` (parallel)
+  systems.
+- **As behaviours:** a `BoidBehaviour` on each agent, plus one `Flockmaster` that builds the
+  same grid through the engine API (`entities_with`, `transform_of` and `field` per agent).
+
+Both run the same `steer_one` function, so the difference is how gameplay reaches its data.
+
+```text
+cargo build --release -p swarm_rust
+cargo run --release -p ackee_engine --example swarm_bench
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example swarm_bench
+```
+
+Measured 2026-11-13 on the reference machine (Windows 11, Ryzen 5 7600, 6 cores and 12
+threads), release builds, on `phase-26-data-and-systems`. Each figure is the median of 120
+frames after 10 warm-up frames, at a fixed 1/60 s step. The "flocking step" is the three
+systems' own times added up, or the behaviours' whole update.
+
+| Threads | Systems: flocking step | Behaviours: flocking step | Behaviours ÷ systems |
+|---|---|---|---|
+| 1 | 2.08 ms (482 fps) | 63.17 ms (15.8 fps) | 30.4× |
+| 2 | 1.34 ms (747 fps) | 62.81 ms (15.9 fps) | 46.9× |
+| 4 | 0.82 ms (1,212 fps) | 62.49 ms (16.0 fps) | 75.8× |
+| 8 | 0.66 ms (1,504 fps) | 64.23 ms (15.6 fps) | 96.6× |
+| 11 (default) | 0.66 ms (1,514 fps) | 62.01 ms (16.1 fps) | 93.9× |
+
+The phase asked that the systems version take at most a fifth of the behaviours' time. It takes
+**a thirtieth on one thread and under a ninetieth on the default pool**. Each system's share:
+
+| Threads | `bin` (serial) | `steer` (parallel) | `fly` (parallel) | Whole Update stage |
+|---|---|---|---|---|
+| 1 | 0.31 ms (3,246 fps) | 1.58 ms (632 fps) | 0.18 ms (5,543 fps) | 2.20 ms (455 fps) |
+| 4 | 0.32 ms (3,163 fps) | 0.45 ms (2,235 fps) | 0.06 ms (17,361 fps) | 1.00 ms (1,000 fps) |
+| 8 | 0.32 ms (3,131 fps) | 0.29 ms (3,406 fps) | 0.05 ms (20,964 fps) | 0.85 ms (1,183 fps) |
+
+**It scales with threads.** `steer` is 5.4× faster on 8 threads than on 1, and `fly` is 3.6×
+faster. Each walks 49 pieces of 1,024 rows. Above 8 threads there is nothing left to gain: the
+machine has six cores, and `bin`, a serial sum over every agent, is half of what remains.
+
+**The behaviours do not scale at all.** A behaviour that reads a resource ticks on the main
+thread, because a parallel tick may not reach one. Each tick also costs a few calls through the
+API per agent, where a system walks a column. The 63 ms is about 1.25 µs an agent: what
+the old way charged for "touch every agent once a frame".
+
+The thread count changes nothing about the outcome: `swarm`'s parity row runs at
+`ACKEE_THREADS=1` and at the default and compares byte for byte, in Rust and C++, dynamic and
+packaged (3,600 hatched, 38 caught, 3,562 alive after 600 frames of `replays/flight.ron`).
+
+### The dynamic query's own cost
+
+`crates/ackee_ecs/benches/iteration.rs` (`cargo bench -p ackee_ecs --bench iteration`) is the
+baseline the query path was changed against: dense, fragmented and wide iteration, a `Changed`
+scan, spawn, insert and despawn, and command apply, each typed and dynamic. The dynamic walk a
+module system uses runs at the typed query's speed: 0.28 ms against 0.30 ms per 100,000
+entities (3,571 and 3,333 walks a second).
+
+`crates/ackee_engine/examples/archetype_report.rs` shows how a real scene lays out, which is
+what a query's cost depends on:
+
+```text
+cargo run --release -p ackee_engine --example archetype_report -- \
+    --assets samples/lights_assets --module target/release/lights_rust.dll
+```
+
+| Scene | Entities | Archetypes | Empty | One row | 2–15 rows | 16 or more |
+|---|---|---|---|---|---|---|
+| `swarm` after 600 frames | 3,608 | 16 | 10 | 4 | 1 | 1 (3,600 agents: `Boid`, `Transform`) |
+| Night market after 120 frames | 687 | 37 | 26 | 5 | 0 | 6 (the largest: 480 flickering point lights) |
+
+Most archetypes are **empty**. They are the steps a scene spawn passes through as it adds an
+entity's components one at a time (`Transform`, then `SceneEntity`, then `SceneId`, …), and they
+stay because archetypes are never removed. They cost a query nothing beyond the check: the
+query caches its matched archetypes and skips empty ones. Spawning a scene entity with all its
+components in one move (`spawn_by_ids`) would stop making them; it is not done, because nothing
+measured here shows they cost a frame. The rows themselves sit in a handful of full
+archetypes, so a query walks long runs, which is the case the dynamic walk is fast in.
+
 ## Ray-traced reflections at 1080p (Phase 16)
 
 Target: reflections at half resolution cost at most 2.5 ms a frame at 1920×1080 on the reference
@@ -4031,6 +4115,37 @@ as much as the simulation's. The square is 80 m across and the camera stands in 
 every agent is nearer than an impostor's distance. The market is not in budget at 60 fps on this
 machine: 12.9 ms over at 1080p, 32.0 ms over at 4K. The agents' step has to come down (Phase 67's
 simulation), and at 4K the lights' forward pass as well (Phase 56).
+## The crowd's step with agents as entities (Phase 67a)
+
+`crates/ackee_engine/examples/crowd_step_bench.rs` steps `crowd_bench --walk`'s crowd (10,000
+agents on a square, walking between two far corners, the camera at its front edge) two ways,
+with no renderer:
+- as an `ackee_crowd::Crowd` holding the agents in slots of its own, as the engine did before
+  Phase 67a;
+- as entities with a `CrowdAgent` each, as it does now.
+
+Both give the same bits (checked on every run).
+
+```text
+cargo run --release -p ackee_engine --example crowd_step_bench
+ACKEE_THREADS=1 cargo run --release -p ackee_engine --example crowd_step_bench
+```
+
+Measured 2026-11-15 on the reference machine (Ryzen 5 7600), release builds, the median of 300
+steps after ten, two runs each. **The machine was not quiet** (other builds were running), which
+moved both columns between runs. The difference within a run is the figure to read.
+
+| Threads | Agents in slots (before 67a) | Agents as entities (67a) | Difference |
+|---|---|---|---|
+| 1 | 30.91 ms (32.4 fps), 34.92 ms (28.6 fps) | 31.97 ms (31.3 fps), 36.17 ms (27.6 fps) | +1.1 to 1.3 ms |
+| 11 | 25.13 ms (39.8 fps), 25.44 ms (39.3 fps) | 26.13 ms (38.3 fps), 26.29 ms (38.0 fps) | +0.9 to 1.0 ms |
+
+Entities cost about 1 ms of the step: gathering the agents into slot order, matching rows to
+their crowd's slots, and writing them back. Each is one walk of the column, and the write-back
+runs on the pool. The first version, which looked each agent up by entity, cost about 2 ms; the
+walks halved that. The step is still the steering's and the serial pushes', which is why
+11 threads do only a little better than one.
+
 ## The voxel clipmap's settled layer and rows pass, on the gi sample (port of 7b0ce149e)
 
 Measured 2026-10-11 on the reference machine (Windows 11, Ryzen 5 7600, RTX 4070 with driver
@@ -5081,6 +5196,127 @@ python3 scripts/measure_editor_start.py --editor <target>/release/ackee_editor.e
     --project samples/villa_rust --assets samples/villa_assets \
     --module <target>/release/villa_rust.dll --mode warm --runs 5 --json warm.json
 # --mode cold [--empty-pipeline-cache] --cold-root <a directory on the disk to measure>
+```
+
+### The UI shell's start
+
+`ackee_ui_kit::shell` (Phase 93c) is the window the Ackee Launcher is built on: winit, egui and a
+small wgpu device, with no renderer. Its example, `shell_hello`, opens a 720×420 window of themed
+widgets; `--frames 3` closes it after three frames. The shell logs `shell start-up: first frame
+presented` once the first frame has been presented and the window shown, with `process_ms` (from
+the first line of `main`), `window_ms` and `device_ms` (the window, then the GPU device, its
+surface and egui's pipeline), the backend and the adapter. A script timed each launch from outside
+as well, from starting the process to reading that line, which adds loading the 14 MiB
+executable (17–28 ms).
+
+Release build, warm (one unrecorded launch first), each backend named with `WGPU_BACKEND`, five
+launches each, on the development machine (an RTX 4070 driving the 4K display the window opens
+on, and an AMD integrated GPU driving a second display). The machine was not quiet: other builds
+kept its processor between 30 % and 70 % busy, so read these as an upper bound.
+
+| Backend | Process to first frame, each launch | Median | Of which the device (`device_ms − window_ms`) |
+|---|---|---|---|
+| OpenGL | 716, 701, 694, 716, 710 ms | **710 ms** | 630–640 ms |
+| Vulkan | 1,045, 1,000, 985, 981, 1,012 ms | **1,000 ms** | 910–970 ms |
+| Direct3D 12 | 9,795, 9,809, 9,836, 9,611, 9,654 ms | **9,795 ms** | 9,530–9,760 ms |
+
+Ten more OpenGL launches gave 738, 997, 686, 703, 755, 700, 754, 685, 699 and 689 ms. A later
+set, taken while another build had every core busy, was about twice as slow on both OpenGL and
+Vulkan and is not in the table.
+
+- **What is the shell's own.** The window takes 21–28 ms, the first frame 7–11 ms and showing
+  the window about 20 ms. Everything else is the GPU driver and wgpu bringing a device up.
+- **Where each backend's time goes** (`RUST_LOG=ackee_ui_kit=debug`, one launch each):
+  - *OpenGL:* the instance, which makes a WGL context, 207–221 ms; opening the device 570–750 ms;
+    the surface 6 ms.
+  - *Vulkan:* the instance, 685–950 ms (the loader, two vendors' drivers and the overlay layers
+    installed on this machine); the adapter and the device 30–80 ms; the swapchain 220–235 ms.
+  - *Direct3D 12:* the instance 16–21 ms; then **9.5–9.8 s listing adapters**, where wgpu opens
+    a device on each one to read its features; the device 45–85 ms; the swapchain 4 ms. "The
+    editor's start" above measured this listing at about 2.8 s; it was three times that here,
+    on the same machine, and why was not traced.
+- **The default order is OpenGL, Vulkan, Direct3D 12** (`shell::DEFAULT_BACKENDS`), tried one at
+  a time, so the slower ones cost nothing where the first one opens.
+- **The adapter is the first the system lists,** not the one that draws least power. Asking for
+  least power picked the integrated GPU, which the window is not on: Vulkan then spent
+  **9.6–10.6 s making the swapchain** (three launches: 11.6, 11.3 and 10.5 s to the first
+  frame). The first adapter is the one the desktop is drawn on; on a laptop that is the
+  integrated one anyway. `WGPU_POWER_PREF=low` or `high` asks otherwise.
+- **OpenGL does not wait for the display here.** 600 frames of a continuous animation took
+  0.88 s on OpenGL (about 700 a second) and 4.35 s on Vulkan (138 a second, on a 144 Hz
+  display). The shell therefore paces OpenGL's animations itself, to one frame a refresh by
+  the event loop's timer, which came to roughly 60 frames a second in a run that also resized
+  and minimised the window. Pacing Vulkan the same way only slowed it to the same 60 or so, so
+  the other backends are left to their vertical sync.
+- **Idle.** `--exit-after 6` leaves the window alone for six seconds and has a worker thread
+  wake it to close: 5 frames were drawn in all, and from 1.5 s after the window appeared to
+  the exit the process used 31 ms of processor time on OpenGL and 47 ms on Vulkan, which
+  includes the wake, the last frames and tearing the device down.
+
+| Budget (the launcher's, Phase 93) | Measured | |
+|---|---|---|
+| First frame within 500 ms of process start, warm | 710 ms on OpenGL (worst 716 ms), 1,000 ms on Vulkan | **missed**; about 60 ms of it is the shell's |
+
+What would close the gap has not been built: a D3D12 path that opens only the default adapter
+(it needs a change to the vendored wgpu-hal, and would have to be measured), or a window drawn
+without a GPU device at all (it needs a crate the engine does not have yet).
+
+```bash
+cargo build --release -p ackee_ui_kit --example shell_hello
+WGPU_BACKEND=vulkan <target>/release/examples/shell_hello.exe --frames 3     # the start-up line
+RUST_LOG=ackee_ui_kit=debug <target>/release/examples/shell_hello.exe --frames 3
+<target>/release/examples/shell_hello.exe --exit-after 6                     # frames drawn: 5
+<target>/release/examples/shell_hello.exe --exercise     # resize, minimise, restore, by backend
+```
+
+### The launcher's start
+
+The Ackee Launcher (Phase 93d) on the UI kit's shell, release build, in its 1180×740 window on the
+RTX 4070, measured by `scripts/measure_launcher_start.py` on 2026-11-11 with no other build
+running. Each row is six launches: the first is left out and the median of the other five is
+given, with the worst of them. "To first frame" is `process_ms` on the shell's start-up line,
+counted from the first line of the launcher's `main`; timed from outside the process, which adds
+loading the executable, each is 15 to 25 ms more.
+
+| | To first frame | Of which the GPU device |
+|---|---|---|
+| **OpenGL** (the default), a list of 500 projects | **542 ms (worst 546)** | 518 ms |
+| OpenGL, an empty list | 538 ms (worst 680) | 516 ms |
+| Vulkan (`WGPU_BACKEND=vulkan`), 500 projects | 793 ms (worst 912) | 771 ms |
+| Direct3D 12 (`WGPU_BACKEND=dx12`), 500 projects, three launches | 8,638 ms (worst 8,648) | 8,614 ms |
+
+**The budget was a first frame within 500 ms, warm, and it is missed by 42 ms.** The launcher's
+own share of the start is about 24 ms: the window, the first frame, and showing it. The rest is
+wgpu and the driver opening a device, which the launcher cannot shorten; *The UI shell's start*
+above has where that time goes on each backend, and why OpenGL is tried first.
+
+A list of 500 projects adds about 4 ms. Reading the lists and every project's `ackee.toml`
+happens on a thread of its own that starts with `main`, so it overlaps opening the device
+instead of following it; before that change the same list added about 225 ms.
+
+**Left alone, the window draws nothing.** Ten seconds untouched: 4 or 5 frames in all (the first
+few, and the one that closes it), and 0.0% of one core over the quiet stretch. The count is the
+same after 5 seconds and after 25. With the pointer resting on a card a launch drew 27 frames
+in ten seconds, which is egui's hover animation, and still 0.0% of a core.
+
+**A list of 500 projects, scrolled.** Drawn without a window, the list moved a third of a card
+further every frame for 240 frames, timed from the start of one frame to the start of the next
+(laying the page out, turning it into triangles and drawing them):
+
+| | Median | Worst |
+|---|---|---|
+| OpenGL | 1.00 ms (1,000 fps) | 3.11 ms (322 fps) |
+| Vulkan | 0.40 ms (2,500 fps) | 0.76 ms (1,316 fps) |
+
+The budget is 16.6 ms a frame (60 fps). Only the cards on screen are drawn, so the time does
+not grow with the list: 50 projects scroll at 0.59 ms a frame on a debug build and 500 at
+1.04 ms.
+
+The release `ackee_launcher.exe` is 16.8 MB.
+
+```bash
+python3 scripts/measure_launcher_start.py --launcher <target>/release/ackee_launcher.exe \
+    --runs 6 --projects 500 --idle 10 [--backend vulkan]
 ```
 
 ### Binary and install sizes

@@ -423,3 +423,218 @@ fn the_downlevel_tier_is_untouched() {
         "the Downlevel frame is the same every time"
     );
 }
+
+/// A floor of `n` by `n` quads, `size` across and facing up: flat, and cut into many meshlets.
+fn grid(n: usize, size: f32) -> MeshData {
+    let mut mesh = MeshData::default();
+    for z in 0..=n {
+        for x in 0..=n {
+            let (u, v) = (x as f32 / n as f32, z as f32 / n as f32);
+            mesh.positions
+                .push([(u - 0.5) * size, 0.0, (v - 0.5) * size]);
+            mesh.normals.push([0.0, 1.0, 0.0]);
+            mesh.uvs.push([u, v]);
+        }
+    }
+    let row = (n + 1) as u32;
+    for z in 0..n as u32 {
+        for x in 0..n as u32 {
+            let a = z * row + x;
+            mesh.indices
+                .extend_from_slice(&[a, a + row, a + row + 1, a, a + row + 1, a + 1]);
+        }
+    }
+    mesh.generate_tangents();
+    mesh
+}
+
+/// A material bright enough that a pixel it covers cannot be taken for the clear colour,
+/// however the light falls on it.
+fn glowing(double_sided: bool) -> MaterialDesc {
+    MaterialDesc {
+        base_color: [0.9, 0.45, 0.1, 1.0],
+        emissive: [0.6, 0.3, 0.07],
+        roughness: 0.8,
+        double_sided,
+        ..Default::default()
+    }
+}
+
+/// One mesh, a sun, and a camera at `eye` looking along `forward`.
+fn one_mesh(eye: Vec3, forward: Vec3, renderer: MeshRenderer, at: Transform) -> World {
+    let mut world = World::new();
+    world.spawn_bundle((
+        Transform::from_translation(eye).looking_to(forward, Vec3::Y),
+        Camera {
+            far: 400.0,
+            ..Default::default()
+        },
+    ));
+    world.spawn_bundle((
+        Transform::default().looking_to(Vec3::new(-0.35, -1.0, -0.4), Vec3::Y),
+        DirectionalLight::default(),
+    ));
+    world.spawn_bundle((at, renderer));
+    world
+}
+
+/// The pixels a [`glowing`] mesh covers.
+fn covered(image: &ImageData) -> usize {
+    image
+        .rgba8
+        .chunks(4)
+        .filter(|p| p[0] > 90 || p[1] > 90)
+        .count()
+}
+
+/// Level, pitched `degrees` up from it (down where negative), looking along -Z.
+fn pitched(degrees: f32) -> Vec3 {
+    let pitch = degrees.to_radians();
+    Vec3::new(0.0, pitch.sin(), -pitch.cos())
+}
+
+/// What crosses the edge of the frame is drawn there, looking down above all.
+///
+/// The frustum's planes come out of the view-projection with normals up to a few units long:
+/// twice, for the top and bottom of a sixty degree view. A box test does not mind, both its
+/// sides scaling together, but a sphere's radius compared with a distance twice too large drops
+/// the sphere once its centre is half a radius outside. So a floor went when the camera looked
+/// down at it, whole where it was one object and in a strip along the bottom of the frame where
+/// it was many meshlets, and anything leaving the top of the frame left early.
+#[test]
+fn what_crosses_the_edge_of_the_frame_is_drawn() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: the meshlet path needs the Full tier");
+        return;
+    }
+    renderer.set_post_settings(without_pre_pass());
+    let material = renderer.create_material(glowing(false));
+    let eye = Vec3::new(0.0, 1.7, 0.0);
+    let pixels = (WIDTH * HEIGHT) as usize;
+
+    // One floor, twelve metres by a hundred and sixty, with the camera standing at one end of
+    // it: its centre is seventy-five metres ahead, far outside the top of a view pitched down,
+    // and the floor is under the camera all the same.
+    let long_floor = MeshRenderer {
+        mesh: renderer.upload_mesh(&MeshData::plane(1.0, 1.0)),
+        material,
+    };
+    let along = Transform::from_xyz(0.0, 0.0, -75.0).with_scale(Vec3::new(12.0, 1.0, 160.0));
+    // The same ground as 256 meshlets under the camera, which the test of the whole draw keeps
+    // and the test of each meshlet has to.
+    let cut_floor = MeshRenderer {
+        mesh: renderer.upload_mesh(&grid(96, 48.0)),
+        material,
+    };
+    for pitch in [-50.0, -65.0, -70.0, -80.0] {
+        for (name, file, floor, at) in [
+            ("one long floor", "long", long_floor, along),
+            (
+                "a floor of many meshlets",
+                "cut",
+                cut_floor,
+                Transform::default(),
+            ),
+        ] {
+            let frame = render(&mut renderer, &one_mesh(eye, pitched(pitch), floor, at), 3);
+            assert!(renderer.stats().gpu_driven, "the meshlet path drew it");
+            save(
+                &frame,
+                &format!("meshlets_edge_{file}_floor_{}.png", -pitch),
+            );
+            assert_eq!(
+                covered(&frame),
+                pixels,
+                "{name}, looking {} degrees down: the floor fills the frame",
+                -pitch
+            );
+        }
+    }
+
+    // A ball two metres in radius six metres ahead at eye height, with the camera pitched until
+    // its centre is 1.9 metres above the top of the frame: a tenth of a metre of it is still
+    // in view, a cap some hundreds of pixels wide.
+    let ball = MeshRenderer {
+        mesh: renderer.upload_mesh(&MeshData::sphere(1.0, 64, 48)),
+        material,
+    };
+    let ahead = Transform::from_xyz(0.0, 1.7, -6.0).with_scale(Vec3::splat(2.0));
+    let frame = render(
+        &mut renderer,
+        &one_mesh(eye, pitched(-48.0), ball, ahead),
+        3,
+    );
+    save(&frame, "meshlets_edge_ball.png");
+    assert!(
+        covered(&frame) > 50,
+        "the ball still reaches into the top of the frame, and {} pixels of it were drawn",
+        covered(&frame)
+    );
+}
+
+/// A stretched or mirrored model keeps every meshlet that faces the camera.
+///
+/// The normal cones are cooked in the mesh's own space, and that is where they have to be
+/// tested. Carried into the world by the model matrix, a stretched model's cone points along
+/// the wrong axis with the wrong spread, and the cull dropped meshlets on the near side of it.
+/// A two-sided material is never cone culled, so the same model drawn with one is the frame to
+/// agree with: the cones may only ever take what is hidden behind the model itself.
+#[test]
+fn a_stretched_model_keeps_what_faces_the_camera() {
+    let Some(mut renderer) = headless_renderer() else {
+        return;
+    };
+    if renderer.caps().tier != Tier::Full {
+        eprintln!("skipping: the meshlet path needs the Full tier");
+        return;
+    }
+    renderer.set_post_settings(without_pre_pass());
+    let mesh = renderer.upload_mesh(&MeshData::sphere(1.0, 64, 48));
+    let one_sided = MeshRenderer {
+        mesh,
+        material: renderer.create_material(glowing(false)),
+    };
+    let two_sided = MeshRenderer {
+        mesh,
+        material: renderer.create_material(glowing(true)),
+    };
+    for scale in [
+        Vec3::ONE,
+        Vec3::new(1.0, 1.0, 4.0),
+        Vec3::new(1.0, 4.0, 1.0),
+        Vec3::new(4.0, 1.0, 1.0),
+        Vec3::new(0.5, 3.0, 1.5),
+        // Mirrored: drawn inside out, as the vertex path draws it, and not culled away.
+        Vec3::new(-1.0, 1.0, 1.0),
+    ] {
+        let at = Transform::default().with_scale(scale);
+        for step in 0..8 {
+            let around = (45.0 * step as f32 + 30.0).to_radians();
+            let eye = Vec3::new(around.sin() * 14.0, 5.0, around.cos() * 14.0);
+            let whole = render(&mut renderer, &one_mesh(eye, -eye, two_sided, at), 2);
+            let culled = render(&mut renderer, &one_mesh(eye, -eye, one_sided, at), 2);
+            let (whole, culled) = (covered(&whole), covered(&culled));
+            assert!(whole > 200, "the model is in the frame ({whole} pixels)");
+            assert!(
+                whole.abs_diff(culled) <= 2,
+                "scale {scale:?} from {:.0} degrees around: {culled} pixels drawn of {whole}",
+                around.to_degrees()
+            );
+        }
+    }
+    // And the cones are still doing their work: the far side of a sphere is dropped.
+    let eye = Vec3::new(0.0, 5.0, 14.0);
+    let at = Transform::default().with_scale(Vec3::new(1.0, 1.0, 4.0));
+    let world = one_mesh(eye, -eye, one_sided, at);
+    render(&mut renderer, &world, 8);
+    let stats = renderer.stats();
+    assert!(
+        stats.meshlets_culled * 5 > stats.meshlets,
+        "the cones dropped {} of {} meshlets of a sphere, whose far half faces away",
+        stats.meshlets_culled,
+        stats.meshlets
+    );
+}

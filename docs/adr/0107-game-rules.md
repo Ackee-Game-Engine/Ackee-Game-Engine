@@ -122,3 +122,19 @@ by `tree_layout`, with the running branch lit.
   module built before 1.51 is still told sight or damage for a team sighting or a touch.)*
 - A state graph keeps no variables: its state is the blackboard, globals and components, as a
   behaviour tree's is.
+
+## Addendum: typed state across scene changes (2026-11-15, Phase 26)
+
+This record named Phase 26 as the way a game will keep typed state of its own. It is built.
+
+- **Persistent module resources.** A module resource declared persistent (`ACKEE_DATA_PERSISTENT`,
+  `#[resource(persistent)]`, `ACKEE_RESOURCE_PERSISTENT`) survives a scene change, as the match
+  and `PersistentState` do. Every other module resource is reset to its defaults by the change,
+  as the globals are cleared. A later scene's `resources` map does not overwrite a persistent
+  one, and a save sets it.
+- **The named values are a convenience over it.** A name that is a resource's field
+  (`Resource.field`, or qualified) reads and writes that field. `persist_set` and `persist_get`
+  in both SDKs and the graph nodes take the same names. Any other name is kept in
+  `PersistentState` as before. A field cannot be forgotten: `forget` answers false.
+- See [ADR 0151](0151-data-and-systems.md)'s addendum.
+

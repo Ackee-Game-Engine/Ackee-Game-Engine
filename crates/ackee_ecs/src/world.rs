@@ -19,6 +19,10 @@ use crate::error::EcsError;
 use crate::query::{Access, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
 use crate::system::SystemWorld;
 
+mod by_id;
+use by_id::DynamicResource;
+pub use by_id::{DynamicResourceId, MigrateFn};
+
 /// A resource, reachable mutably through a shared borrow of the world.
 ///
 /// The schedule runs systems in parallel only when their declared access says they cannot
@@ -117,7 +121,12 @@ pub struct World {
     components: Components,
     archetypes: Vec<Archetype>,
     archetype_ids: HashMap<Box<[ComponentId]>, ArchetypeId>,
+    /// The archetypes that have each component, by component index, in creation order.
+    archetypes_with: Vec<Vec<ArchetypeId>>,
     resources: HashMap<TypeId, ResourceCell>,
+    /// Resources described at run time and keyed by id (Phase 26's module resources).
+    dynamic_resources: Vec<Option<DynamicResource>>,
+    dynamic_resource_ids: HashMap<String, DynamicResourceId>,
     non_send: MainThreadOnly<HashMap<TypeId, Box<dyn Any>>>,
     /// The tick that additions and mutable access are stamped with.
     change_tick: u64,
@@ -195,7 +204,10 @@ impl World {
             components: Components::default(),
             archetypes: Vec::new(),
             archetype_ids: HashMap::new(),
+            archetypes_with: Vec::new(),
             resources: HashMap::new(),
+            dynamic_resources: Vec::new(),
+            dynamic_resource_ids: HashMap::new(),
             non_send: MainThreadOnly::new(HashMap::new()),
             change_tick: 1,
             last_change_tick: 0,
@@ -566,10 +578,32 @@ impl World {
     /// All live entities that have the component `id` (for runtime-typed code such as
     /// script dispatch, which cannot name the component type statically).
     pub fn entities_with(&self, id: ComponentId) -> Vec<Entity> {
+        // The index holds exactly the archetypes that have `id`, in creation order, which is
+        // the order a walk of every archetype would have found them in.
+        self.archetypes_with
+            .get(id.index() as usize)
+            .into_iter()
+            .flatten()
+            .flat_map(|archetype| self.archetypes[archetype.index()].entities.iter().copied())
+            .collect()
+    }
+
+    /// How many entities have the component `id`, without collecting them.
+    pub fn count_with(&self, id: ComponentId) -> usize {
+        self.archetypes_with
+            .get(id.index() as usize)
+            .into_iter()
+            .flatten()
+            .map(|archetype| self.archetypes[archetype.index()].len())
+            .sum()
+    }
+
+    /// How many archetypes the world has, and how many rows each holds, in creation order:
+    /// the evidence a query's cost is judged by (Phase 26's baseline).
+    pub fn archetype_rows(&self) -> Vec<(Vec<ComponentId>, usize)> {
         self.archetypes
             .iter()
-            .filter(|archetype| archetype.has(id))
-            .flat_map(|archetype| archetype.entities.iter().copied())
+            .map(|a| (a.components.to_vec(), a.len()))
             .collect()
     }
 
@@ -845,6 +879,13 @@ impl World {
         let id = ArchetypeId(u32::try_from(self.archetypes.len()).expect("too many archetypes"));
         self.archetypes.push(Archetype::new(sorted.into(), columns));
         self.archetype_ids.insert(sorted.into(), id);
+        for component in sorted {
+            let index = component.index() as usize;
+            if self.archetypes_with.len() <= index {
+                self.archetypes_with.resize_with(index + 1, Vec::new);
+            }
+            self.archetypes_with[index].push(id);
+        }
         id
     }
 

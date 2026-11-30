@@ -194,6 +194,10 @@ fn vg_projected_error(
 
 // Whether every triangle of a cluster faces away from `camera`, widened by the angle the
 // cluster's sphere subtends so a cluster with extent is never culled while a viewer can see it.
+//
+// In the model's own space, all of it: the cooked axis, cutoff and sphere, and the camera
+// brought there (`vg_local_camera`). A stretched model turns each normal by a different amount,
+// so a cone carried into the world by the model matrix is no longer the cone its normals have.
 fn vg_cone_culled(
     axis: vec3<f32>,
     cutoff: f32,
@@ -206,6 +210,28 @@ fn vg_cone_culled(
         return false;
     }
     return dot(to_cluster / distance, axis) > cutoff + sphere.w / distance;
+}
+
+// A world-space point in the model's own space. The object's normal matrix is the inverse
+// transpose of its model matrix, so its upper three by three, transposed, is the inverse; its
+// fourth row and column carry other things and are not read.
+fn vg_local_camera(
+    model: mat4x4<f32>,
+    normal_matrix: mat4x4<f32>,
+    camera: vec3<f32>,
+) -> vec3<f32> {
+    let from_origin = camera - model[3].xyz;
+    return vec3<f32>(
+        dot(normal_matrix[0].xyz, from_origin),
+        dot(normal_matrix[1].xyz, from_origin),
+        dot(normal_matrix[2].xyz, from_origin),
+    );
+}
+
+// Whether a model matrix mirrors what it places: its triangles then wind the other way on
+// screen, and the faces a cone calls hidden are the ones the rasterizer keeps.
+fn vg_mirrored(model: mat4x4<f32>) -> bool {
+    return determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz)) < 0.0;
 }
 
 // The screen-space radius of a world-space sphere, in pixels: what the two rasterizer bins are

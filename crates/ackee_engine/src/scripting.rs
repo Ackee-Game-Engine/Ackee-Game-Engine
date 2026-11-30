@@ -72,6 +72,7 @@ impl App {
         init: ackee_script_host::ffi::AckeeModuleInitFn,
     ) -> Result<ModuleId, ScriptError> {
         crate::character_api::ensure_script_host(self.world_mut());
+        self.schedule.publish_labels(&mut self.world);
         self.world_mut()
             .resource_scope::<ScriptHost, _>(|world, host| {
                 // SAFETY: forwarded caller contract.
@@ -82,6 +83,8 @@ impl App {
     /// Loads a gameplay module into the app's [`ScriptHost`] (adding the host if needed).
     pub fn load_module(&mut self, path: impl AsRef<Path>) -> Result<ModuleId, ScriptError> {
         crate::character_api::ensure_script_host(self.world_mut());
+        // A module's systems name the schedule's labels; the host checks them against these.
+        self.schedule.publish_labels(&mut self.world);
         self.world_mut()
             .resource_scope::<ScriptHost, _>(|world, host| host.load_module(world, path))
     }

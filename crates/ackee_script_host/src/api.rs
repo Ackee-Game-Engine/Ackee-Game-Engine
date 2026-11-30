@@ -25,6 +25,14 @@ pub(crate) enum HostRequest {
     Remove(Entity, String),
 }
 
+/// What one worker of a parallel tick queued.
+pub(crate) struct WorkerQueues {
+    pub(crate) despawns: Vec<Entity>,
+    pub(crate) events: Vec<ScriptEvent>,
+    pub(crate) refused: Vec<String>,
+    pub(crate) commands: Vec<crate::module_commands::ModuleCommands>,
+}
+
 /// State behind the opaque `host` pointer during script callbacks.
 pub(crate) struct HostState {
     /// Valid only while a callback runs (set by [`HostState::call_object`]).
@@ -64,6 +72,15 @@ pub(crate) struct HostState {
     /// (`AckeeModuleDesc::abi_minor`); the host's own for graphs and the engine's own calls.
     /// A call whose answers changed keeps the old ones for an older module.
     pub(crate) caller_minor: u32,
+    /// The module system whose `run` is calling (ABI 1.52), or null: what `system_query_next`
+    /// and its siblings walk. Valid only while that call runs.
+    pub(crate) system: *mut crate::systems::SystemRun<'static>,
+    /// The running system's label, for messages.
+    pub(crate) system_label: Option<String>,
+    /// What `command_spawn` to `command_despawn` queued (ABI 1.52), in order.
+    pub(crate) module_commands: crate::module_commands::ModuleCommands,
+    /// Other workers' queues, merged in chunk order, each applied after this state's own.
+    pub(crate) merged_commands: Vec<crate::module_commands::ModuleCommands>,
 }
 
 impl HostState {
@@ -83,7 +100,43 @@ impl HostState {
             current_type: None,
             ui_target: None,
             caller_minor: ACKEE_API_VERSION_MINOR,
+            system: std::ptr::null_mut(),
+            system_label: None,
+            module_commands: Default::default(),
+            merged_commands: Vec::new(),
         }
+    }
+
+    /// Points the state at a world for calls made outside `call_object` (a main-thread
+    /// system's), or at none.
+    pub(crate) fn set_world(&mut self, world: *mut World) {
+        self.world = world;
+    }
+
+    /// The running system's walk, inside a system's `run`.
+    pub(crate) fn system_run(&mut self) -> Option<&mut crate::systems::SystemRun<'static>> {
+        // SAFETY: set only for the duration of a `run` call, to a walk that outlives it.
+        unsafe { self.system.as_mut() }
+    }
+
+    /// What a system's run queued, its despawns among them, as one queue.
+    pub(crate) fn take_system_commands(&mut self) -> crate::module_commands::ModuleCommands {
+        let mut queue = std::mem::take(&mut self.module_commands);
+        for entity in std::mem::take(&mut self.despawns) {
+            queue.push(crate::module_commands::ModuleCommand::Despawn(
+                to_abi_entity(entity),
+            ));
+        }
+        queue
+    }
+
+    /// Every module command queue this state holds, its own first, then the merged ones in the
+    /// order they were merged.
+    pub(crate) fn take_module_commands(&mut self) -> Vec<crate::module_commands::ModuleCommands> {
+        let mut out = vec![std::mem::take(&mut self.module_commands)];
+        out.append(&mut self.merged_commands);
+        out.retain(|q| !q.is_empty());
+        out
     }
 
     /// A state for one worker running a chunk of a parallel type's entities.
@@ -167,21 +220,24 @@ impl HostState {
     }
 
     /// What this worker queued, for the caller to merge.
-    pub(crate) fn into_queues(mut self) -> (Vec<Entity>, Vec<ScriptEvent>, Vec<String>) {
-        (
-            std::mem::take(&mut self.despawns),
-            std::mem::take(&mut self.events),
-            std::mem::take(&mut self.refused),
-        )
+    pub(crate) fn into_queues(mut self) -> WorkerQueues {
+        WorkerQueues {
+            despawns: std::mem::take(&mut self.despawns),
+            events: std::mem::take(&mut self.events),
+            refused: std::mem::take(&mut self.refused),
+            commands: self.take_module_commands(),
+        }
     }
 
     /// Merges one worker's queues, keeping the order the chunks were produced in.
-    pub(crate) fn merge_from_chunk(
-        &mut self,
-        despawns: Vec<Entity>,
-        events: Vec<ScriptEvent>,
-        refused: Vec<String>,
-    ) {
+    pub(crate) fn merge_from_chunk(&mut self, queues: WorkerQueues) {
+        let WorkerQueues {
+            despawns,
+            events,
+            refused,
+            commands,
+        } = queues;
+        self.merged_commands.extend(commands);
         for entity in despawns {
             if !self.despawns.contains(&entity) {
                 self.despawns.push(entity);

@@ -423,6 +423,19 @@ pub(crate) fn persist_set(
     let Some(value) = persist_value(&value, text) else {
         return false;
     };
+    // A module resource's field (`Resource.field`, Phase 87d) is set where it is; a field is
+    // always there, so it cannot be forgotten.
+    if let Some(host) = state.script_host() {
+        match &value {
+            Some(value) => {
+                if let Some(done) = host.persist_to_resource(world, name, value) {
+                    return done;
+                }
+            }
+            None if host.is_resource_field(name) => return false,
+            None => {}
+        }
+    }
     !name.is_empty() && rules(state).is_some_and(|api| api.persist(world, name, value))
 }
 
@@ -433,7 +446,14 @@ pub(crate) fn persist_get(
     out: OptOut<'_, AckeePersistValue>,
     text: TextOut<'_>,
 ) -> i64 {
-    let Some(value) = rules(state).and_then(|api| api.persisted(world, name)) else {
+    let from_resource = state
+        .script_host()
+        .and_then(|host| host.persisted_from_resource(world, name));
+    let value = match from_resource {
+        Some(value) => value,
+        None => rules(state).and_then(|api| api.persisted(world, name)),
+    };
+    let Some(value) = value else {
         return -1;
     };
     let mut abi = AckeePersistValue::default();

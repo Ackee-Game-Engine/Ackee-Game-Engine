@@ -658,12 +658,9 @@ impl Fetch for HttpFetch {
 /// The folder downloads are cached in: per user, beside nothing in any project, so two
 /// projects share a download and none of them commits it.
 pub fn default_cache() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("Ackee").join("library")
+    ackee_project::user_dirs::user_cache_dir("Ackee")
+        .unwrap_or_else(|| std::env::temp_dir().join("Ackee"))
+        .join("library")
 }
 
 #[cfg(test)]

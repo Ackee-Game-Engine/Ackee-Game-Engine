@@ -451,8 +451,8 @@ mod tests {
         );
         let record = DecalRecord::new(&placed(transform));
         let inverse = transform.inverse();
-        for row in 0..3 {
-            assert_eq!(record.rows[row], inverse.row(row).to_array(), "row {row}");
+        for (row, recorded) in record.rows.iter().enumerate().take(3) {
+            assert_eq!(*recorded, inverse.row(row).to_array(), "row {row}");
         }
     }
 

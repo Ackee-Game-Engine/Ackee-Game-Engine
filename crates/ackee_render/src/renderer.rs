@@ -19400,8 +19400,11 @@ impl RenderFrame {
             // The cull wrote the arguments each cascade's meshlet draws are issued with.
             let reads: Vec<_> = visible_meshlets.into_iter().chain(posed_geometry).collect();
             graph.add_pass("shadow cascades", &reads, &[shadow_map], |ctx| {
-                for cascade in 0..cascade_passes {
-                    record_shadow_view(ctx.encoder, cascade, &shadow_maps.cascade_layers[cascade]);
+                for (cascade, layer) in shadow_maps.cascade_layers[..cascade_passes]
+                    .iter()
+                    .enumerate()
+                {
+                    record_shadow_view(ctx.encoder, cascade, layer);
                 }
             });
         }

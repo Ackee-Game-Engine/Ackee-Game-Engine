@@ -270,9 +270,9 @@ pub fn evaluate(program: &Program, context: &SampleContext, bindings: &Bindings)
                 let mut at = 0;
                 for p in parts {
                     let p = get(*p);
-                    for i in 0..p.width as usize {
+                    for &part in &p.v[..p.width as usize] {
                         if at < 4 {
-                            v[at] = p.v[i];
+                            v[at] = part;
                             at += 1;
                         }
                     }

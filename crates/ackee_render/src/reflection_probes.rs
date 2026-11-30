@@ -387,9 +387,7 @@ impl ReflectionProbes {
                 self.traced[slot] = false;
             }
         }
-        for slot in kept..MAX_REFLECTION_PROBES {
-            self.traced[slot] = false;
-        }
+        self.traced[kept..].fill(false);
         self.probes = slots;
         let mut boxes = [ProbeUniform::default(); MAX_REFLECTION_PROBES];
         for (slot, probe) in self.probes.iter().enumerate() {

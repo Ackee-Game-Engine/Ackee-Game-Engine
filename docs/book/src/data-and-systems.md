@@ -177,6 +177,12 @@ They share the engine's own layout byte for byte, so a query walks them in place
 still goes through the hierarchy calls. State that lives outside the ECS, such as a body's
 velocity inside the physics engine, stays behind its own calls.
 
+An engine built with the `deterministic` feature keeps its transforms in a narrower layout
+(its physics switches the maths library's SIMD off, and the rotation is no longer aligned to
+16 bytes), so that build offers no `Transform` or `GlobalTransform` term: a system that names
+one is refused when its module loads, with a message that says why. Behaviours'
+`transform()` calls work in every build.
+
 ### Stages and ordering
 
 `stage =` is `pre_update`, `fixed_update`, `update` or `post_update`. A fixed-update system runs

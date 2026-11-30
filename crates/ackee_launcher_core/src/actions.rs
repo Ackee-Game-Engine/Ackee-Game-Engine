@@ -334,8 +334,14 @@ mod tests {
 
     #[test]
     fn the_commands_that_show_and_open_name_their_target() {
-        let reveal = reveal_command(Path::new("D:/games/my_game"));
+        // A folder that is there: where the file manager cannot select (Linux), a path that
+        // is not a folder is shown by opening the folder it is in.
+        let games = std::env::temp_dir().join(format!("ackee-reveal-{}", std::process::id()));
+        let game = games.join("my_game");
+        std::fs::create_dir_all(&game).unwrap();
+        let reveal = reveal_command(&game);
         let shown = arguments(&reveal).join(" ");
+        let _ = std::fs::remove_dir_all(&games);
         assert!(shown.contains("my_game"), "{shown}");
         let open = open_command("https://example.invalid/page");
         assert!(

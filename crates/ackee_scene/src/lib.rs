@@ -53,9 +53,10 @@ pub use reflected::{EngineComponent, EngineComponents};
 /// of `AckeeTransformData`, so the layout is pinned. glam's `Quat` is 16-byte aligned, so C's
 /// rules put four bytes of padding after the translation and four after the scale: 48 bytes,
 /// with the rotation at 16 and the scale at 32, which is what the layout had before it was
-/// pinned and what the assertions below hold it to. On wasm32 without `simd128` glam's `Quat`
-/// is four plain floats, so the struct is 40 bytes there; no module is loaded on that target,
-/// so nothing reads it as a column.
+/// pinned and what [`TRANSFORM_HAS_C_LAYOUT`] says it has. Where glam's `Quat` is four plain
+/// floats the struct is 40 bytes with the rotation at 12: on wasm32 without `simd128`, and in
+/// a `deterministic` build, whose physics switches glam's SIMD off. The script host gives a
+/// module system no `Transform` column there, since the column would not be the C struct.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
@@ -64,13 +65,24 @@ pub struct Transform {
     pub scale: Vec3,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// Whether this build lays [`Transform`] out as `AckeeTransformData` is: 48 bytes aligned to 16,
+/// the rotation at 16 and the scale at 32. True wherever glam's `Quat` is a SIMD vector, which
+/// is every build a game ships from today; false on wasm32 without `simd128` and in a
+/// `deterministic` build.
+pub const TRANSFORM_HAS_C_LAYOUT: bool = size_of::<Transform>() == 48
+    && align_of::<Transform>() == 16
+    && std::mem::offset_of!(Transform, rotation) == 16
+    && std::mem::offset_of!(Transform, scale) == 32;
+
 const _: () = {
-    assert!(size_of::<Transform>() == 48);
-    assert!(align_of::<Transform>() == 16);
     assert!(std::mem::offset_of!(Transform, translation) == 0);
-    assert!(std::mem::offset_of!(Transform, rotation) == 16);
-    assert!(std::mem::offset_of!(Transform, scale) == 32);
+    // One of the two layouts glam's `Quat` gives, and never a third.
+    assert!(
+        TRANSFORM_HAS_C_LAYOUT
+            || (size_of::<Transform>() == 40
+                && std::mem::offset_of!(Transform, rotation) == 12
+                && std::mem::offset_of!(Transform, scale) == 28)
+    );
 };
 
 impl Component for Transform {}

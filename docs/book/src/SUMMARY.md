@@ -5,6 +5,7 @@
 # Getting started
 
 - [Installing and building](getting-started.md)
+- [The launcher](launcher.md)
 - [Your first game](first-game/index.md)
   - [The first-person shooter](first-game/fps.md)
   - [The third-person action game](first-game/third-person.md)
@@ -26,6 +27,7 @@
 - [Scenes and prefabs](scenes.md)
 - [The gameplay API](gameplay-api.md)
 - [Properties, functions and events](reflection.md)
+- [Data and systems](data-and-systems.md)
 - [Input](input.md)
 - [Physics](physics.md)
 - [Audio](audio.md)

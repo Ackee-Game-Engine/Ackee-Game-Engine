@@ -58,7 +58,10 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use ackee_core::{FixedTime, Time, tasks};
-use ackee_ecs::{Access, CommandQueue, ResourceGuard, SystemAccess, SystemWorld, Ticks, World};
+use ackee_ecs::{
+    Access, CommandQueue, ExternalBody, ExternalSystems, ResourceGuard, SystemAccess, SystemWorld,
+    Ticks, World,
+};
 
 /// A stage of the frame. See the [module docs](self).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -245,6 +248,9 @@ struct Entry {
     /// What an exclusive system may touch of the guarded resources, made when it first runs
     /// and handed to the world around each run (debug builds).
     guard: Option<ResourceGuard>,
+    /// Came from the world's [`ExternalSystems`] (a module's system, Phase 26), and goes when
+    /// that changes.
+    external: bool,
 }
 
 #[derive(Default)]
@@ -455,10 +461,12 @@ impl StageSystems {
                     let guard = entry.guard.take().unwrap_or_else(|| ResourceGuard {
                         system: entry.display.clone(),
                         guarded: guarded.to_vec(),
+                        // A module's main-thread system has the whole engine API, so it may
+                        // reach every guarded resource, as the scripts' own systems may.
                         declared: guarded
                             .iter()
                             .map(|(id, _)| *id)
-                            .filter(|id| entry.declared.declares_resource(*id))
+                            .filter(|id| entry.external || entry.declared.declares_resource(*id))
                             .collect(),
                     });
                     world.set_resource_guard(Some(guard))
@@ -560,6 +568,10 @@ pub struct Schedule {
     stages: [StageSystems; 4],
     /// The resources an exclusive system has to name before it touches them.
     guarded: Vec<(TypeId, &'static str)>,
+    /// The [`ExternalSystems`] version the stages hold the systems of.
+    external_version: u64,
+    /// Whether the schedule's own labels went to the world's [`ExternalSystems`].
+    labels_published: bool,
 }
 
 impl fmt::Debug for Schedule {
@@ -616,10 +628,143 @@ impl Schedule {
             display,
             memory,
             guard: None,
+            external: false,
         });
         systems.bodies.push(spec.body);
         systems.dirty = true;
         self
+    }
+
+    /// Takes in the world's [`ExternalSystems`] (Phase 26's module systems) if they changed since
+    /// the last stage: the old ones go, the new ones are added in the order given, keeping the
+    /// tick each last ran at when its label returns, and the stages are sorted again. Also
+    /// tells the resource the schedule's own labels, the first time, so a module's ordering
+    /// can be checked against them.
+    /// Tells the world's [`ExternalSystems`] (inserting it if missing) every label the schedule
+    /// has of its own, by stage, so a module loading now can have its systems' ordering checked
+    /// against them. The app does this before it loads a module.
+    pub fn publish_labels(&mut self, world: &mut World) {
+        if world.resource::<ExternalSystems>().is_none() {
+            world.insert_resource(ExternalSystems::default());
+        }
+        self.labels_published = false;
+        self.sync_external(world);
+    }
+
+    fn sync_external(&mut self, world: &mut World) {
+        let Some(external) = world.resource_mut::<ExternalSystems>() else {
+            return;
+        };
+        if !self.labels_published {
+            for stage in Stage::ALL {
+                let labels = self.stages[stage.index()]
+                    .entries
+                    .iter()
+                    .filter(|e| !e.external)
+                    .filter_map(|e| e.label.as_deref().map(str::to_owned))
+                    .collect();
+                external.set_labels(stage.index(), labels);
+            }
+            self.labels_published = true;
+        }
+        if external.version() == self.external_version {
+            return;
+        }
+        self.external_version = external.version();
+        let systems = external.systems().to_vec();
+        for stage in Stage::ALL {
+            let stage_systems = &mut self.stages[stage.index()];
+            let mut last_runs = std::collections::HashMap::new();
+            let mut index = 0;
+            while index < stage_systems.entries.len() {
+                if stage_systems.entries[index].external {
+                    let entry = stage_systems.entries.remove(index);
+                    stage_systems.bodies.remove(index);
+                    if let Some(label) = entry.label {
+                        last_runs.insert(label.to_string(), entry.last_run);
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+            let own_labels: Vec<String> = stage_systems
+                .entries
+                .iter()
+                .filter_map(|e| e.label.as_deref().map(str::to_owned))
+                .collect();
+            // Where systems that nothing orders go: straight after the system they follow by
+            // default (the stage's behaviours), in the order given, so they run where the
+            // behaviours' callbacks run (before physics in a fixed step) rather than at the
+            // stage's end; the serial order keeps insertion order wherever it is free to.
+            let mut inserted_after: std::collections::HashMap<String, usize> = Default::default();
+            for system in systems.iter().filter(|s| s.stage == stage.index()) {
+                let mut after = system.after.clone();
+                let mut place = None;
+                if system.before.is_empty() && system.after.is_empty() {
+                    for label in system
+                        .default_after
+                        .iter()
+                        .filter(|l| own_labels.contains(l))
+                    {
+                        after.push(label.clone());
+                        if place.is_none()
+                            && let Some(at) = stage_systems
+                                .entries
+                                .iter()
+                                .position(|e| e.label.as_deref() == Some(label.as_str()))
+                        {
+                            let count = inserted_after.entry(label.clone()).or_insert(0);
+                            place = Some(at + 1 + *count);
+                            *count += 1;
+                        }
+                    }
+                }
+                let (declared, body) = match &system.body {
+                    ExternalBody::Exclusive(run) => {
+                        let run = run.clone();
+                        (
+                            SystemAccess::new().exclusive(),
+                            SystemBody::Exclusive(Box::new(move |world: &mut World| run(world))),
+                        )
+                    }
+                    ExternalBody::Parallel(run) => {
+                        let run = run.clone();
+                        (
+                            SystemAccess::from_access(system.access.clone(), system.names.clone()),
+                            SystemBody::Parallel(Box::new(move |view: &mut SystemWorld<'_>| {
+                                run(view)
+                            })),
+                        )
+                    }
+                };
+                let memory = crate::memory_report::subsystem_tag(&system.label);
+                let entry = Entry {
+                    label: Some(Cow::Owned(system.label.clone())),
+                    before: system.before.iter().cloned().map(Cow::Owned).collect(),
+                    after: after.into_iter().map(Cow::Owned).collect(),
+                    declared,
+                    access: Access::exclusive(),
+                    last_run: last_runs.get(&system.label).copied().unwrap_or(0),
+                    this_run: 0,
+                    pending: CommandQueue::default(),
+                    display: system.label.clone(),
+                    memory,
+                    guard: None,
+                    external: true,
+                };
+                match place {
+                    Some(at) => {
+                        stage_systems.entries.insert(at, entry);
+                        stage_systems.bodies.insert(at, body);
+                    }
+                    None => {
+                        stage_systems.entries.push(entry);
+                        stage_systems.bodies.push(body);
+                    }
+                }
+            }
+            stage_systems.dirty = true;
+        }
     }
 
     /// Number of systems in a stage.
@@ -633,6 +778,7 @@ impl Schedule {
     /// Needs the world the stage will run against, because a declaration resolves to component
     /// ids that are that world's.
     pub fn run_order(&mut self, stage: Stage, world: &mut World) -> Vec<Vec<String>> {
+        self.sync_external(world);
         let systems = &mut self.stages[stage.index()];
         systems.sort(stage, world);
         systems
@@ -650,6 +796,7 @@ impl Schedule {
     /// The serial order of a stage: the order a single thread runs its systems in, which is
     /// also the order their commands are merged in.
     pub fn serial_order(&mut self, stage: Stage, world: &mut World) -> Vec<String> {
+        self.sync_external(world);
         let systems = &mut self.stages[stage.index()];
         systems.sort(stage, world);
         systems
@@ -662,6 +809,7 @@ impl Schedule {
     /// The whole schedule as text: every stage, its layers, and what each system declared.
     /// The book's "Threads" chapter is generated from this.
     pub fn describe(&mut self, world: &mut World) -> String {
+        self.sync_external(world);
         let mut out = String::new();
         for stage in Stage::ALL {
             let _ = writeln!(out, "{stage:?}");
@@ -686,7 +834,7 @@ impl Schedule {
                     } else {
                         let mut names = entry.declared.names();
                         if entry.access.uses_commands() {
-                            names.push("commands");
+                            names.push("commands".to_owned());
                         }
                         names.join(", ")
                     };
@@ -699,6 +847,7 @@ impl Schedule {
 
     /// Runs one stage once.
     pub fn run_stage(&mut self, stage: Stage, world: &mut World) {
+        self.sync_external(world);
         self.stages[stage.index()].run(stage, world, &self.guarded);
     }
 

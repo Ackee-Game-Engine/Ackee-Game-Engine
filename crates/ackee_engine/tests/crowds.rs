@@ -10,8 +10,8 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use ackee_engine::crowds::{
-    CrowdSim, NO_AGENT, activate_crowds, crowd_agent, crowd_agent_add, crowd_agent_count,
-    crowd_agent_set_goal, crowd_arrived_count, step_crowds,
+    CrowdAgent, CrowdSim, NO_AGENT, activate_crowds, crowd_agent, crowd_agent_add,
+    crowd_agent_count, crowd_agent_set_goal, crowd_agents, crowd_arrived_count, step_crowds,
 };
 use ackee_engine::game::{GameAssets, clear_scene, spawn_scene};
 use ackee_engine::prelude::*;
@@ -132,10 +132,8 @@ fn a_walking_crowd_spawns_heads_for_its_goals_and_repeats_to_the_bit() {
     // About 67 agents share each goal point and none overlaps another, so only the first one
     // or two are within the half metre that counts as arrived; the rest stand packed round it,
     // which 67 agents of 0.3 m do within about 2.6 m.
-    let sim = world.get::<CrowdSim>(market).unwrap();
-    let farthest = sim
-        .crowd
-        .agents()
+    let farthest = crowd_agents(&world, market)
+        .iter()
         .map(|(_, a)| a.position.distance(a.goal))
         .fold(0.0f32, f32::max);
     assert!(
@@ -245,6 +243,140 @@ fn stepping_a_crowd_keeps_its_sim_in_place() {
     let ticks = world.component_ticks::<CrowdSim>(market).unwrap();
     assert_eq!(ticks.added, added, "never added again");
     assert!(ticks.changed > added, "but changed");
+}
+
+/// Phase 67a: each agent is an entity of its own with a `CrowdAgent`, and the crowd stepped as
+/// entities is the same to the bit as an `ackee_crowd::Crowd` holding the same agents and
+/// stepped the same way, adds and removals included.
+#[test]
+fn agents_are_entities_and_step_as_a_plain_crowd_does() {
+    use ackee_engine::crowds::crowd_agent_remove;
+    let dir = assets_named("as_entities");
+    let mut world = World::new();
+    load(&mut world, &dir);
+    let market = support::named(&world, "Market");
+    let rows = |world: &World| world.query_ref::<&CrowdAgent>().count();
+    assert_eq!(rows(&world), 200, "one entity an agent");
+
+    // The same agents in a plain crowd, on the same ground.
+    let sim = world.get::<CrowdSim>(market).unwrap();
+    let mut plain = ackee_crowd::Crowd::new(*sim.settings(), sim.solver.walkable().clone());
+    for (_, agent) in crowd_agents(&world, market) {
+        plain.add(agent.position, agent.goal);
+    }
+    let step_secs = world
+        .resource::<ackee_engine::core::FixedTime>()
+        .map_or(1.0 / 60.0, |t| t.step_secs());
+    let engine_hash = |world: &World| {
+        let agents = crowd_agents(world, market);
+        ackee_crowd::hash_agents(agents.iter().map(|(id, a)| (*id, a)))
+    };
+    assert_eq!(engine_hash(&world), plain.hash());
+    for tick in 0..240 {
+        if tick == 60 {
+            assert!(crowd_agent_remove(&mut world, market, 17));
+            assert!(plain.remove(17));
+        }
+        if tick == 90 {
+            let goal = Vec2::new(0.0, -25.0);
+            assert_eq!(
+                crowd_agent_add(&mut world, market, Vec2::new(1.0, 2.0), goal),
+                17
+            );
+            assert_eq!(plain.add(Vec2::new(1.0, 2.0), goal), 17);
+        }
+        step_crowds(&mut world);
+        plain.step(step_secs, &[]);
+        assert_eq!(engine_hash(&world), plain.hash(), "tick {tick}");
+    }
+    assert_eq!(rows(&world), 200);
+}
+
+/// Phase 67a: gameplay writes an agent's goal as data and the next step takes it; an agent
+/// despawned by gameplay frees its slot and its member stands; a crowd's agents go with it.
+#[test]
+fn gameplay_reaches_agents_as_data() {
+    let dir = assets_named("as_data");
+    let mut world = World::new();
+    load(&mut world, &dir);
+    let market = support::named(&world, "Market");
+    let entity_of = |world: &World, agent: u32| {
+        world
+            .get::<CrowdSim>(market)
+            .unwrap()
+            .entity_of(agent)
+            .unwrap()
+    };
+    let zero = entity_of(&world, 0);
+    let row = world.get_mut::<CrowdAgent>(zero).unwrap();
+    assert_eq!((row.crowd, row.slot), (market, 0));
+    let goal = Vec2::new(-25.0, -25.0);
+    let before = row.position.distance(goal);
+    row.goal = goal;
+    step(&mut world, 120);
+    let agent = crowd_agent(&world, market, 0).unwrap();
+    assert_eq!(agent.goal, goal);
+    let after = agent.position.distance(goal);
+    assert!(
+        after < before - 2.0,
+        "heading for the new goal: {before} m, then {after} m"
+    );
+
+    // Despawned by gameplay: its slot is freed at the next step, and a new agent takes it.
+    let three = entity_of(&world, 3);
+    assert!(world.despawn(three));
+    step(&mut world, 1);
+    assert_eq!(crowd_agent(&world, market, 3), None);
+    assert_eq!(crowd_agent_count(&world, market), 199);
+    assert_eq!(
+        crowd_agent_add(&mut world, market, Vec2::ZERO, Vec2::ZERO),
+        3
+    );
+
+    // The crowd goes, and its agents with it.
+    assert!(ackee_engine::game::despawn_entity(&mut world, market));
+    assert_eq!(world.query_ref::<&CrowdAgent>().count(), 0);
+}
+
+/// Phase 67a: a module system (`data_rust`'s `regroup`) walks the market's agents as data in
+/// the game's schedule, and the crowd walks the even-numbered ones to the goal it gave them.
+#[test]
+fn a_module_system_steers_a_crowd() {
+    let dir = assets_named("module");
+    std::fs::write(dir.join("scene.ron"), SCENE).unwrap();
+    let mut app = ackee_engine::App::new();
+    app.load_module(support::rust_module("data_rust")).unwrap();
+    app.add_plugin(ackee_engine::game::GamePlugin {
+        assets: GameAssets {
+            root: dir.clone(),
+            scene: dir.join("scene.ron"),
+            save_dir: dir.join("saves"),
+        },
+        input_map: None,
+        audio_output: false,
+        hot_reload: false,
+        physics_layers: Default::default(),
+        net: Default::default(),
+    });
+    let mut sim = app.into_simulation().unwrap();
+    for _ in 0..30 {
+        sim.step().unwrap();
+    }
+    let world = sim.world();
+    let market = support::named(world, "Market");
+    assert_eq!(crowd_agent_count(world, market), 200, "the crowd is up");
+    assert_eq!(
+        crowd_agent(world, market, 0).unwrap().goal,
+        Vec2::new(0.0, 25.0)
+    );
+    assert_eq!(
+        crowd_agent(world, market, 2).unwrap().goal,
+        Vec2::new(0.0, 25.0)
+    );
+    assert_eq!(
+        crowd_agent(world, market, 1).unwrap().goal,
+        Vec2::new(-20.0, 0.0)
+    );
 }
 
 /// The members and agents of the market after two seconds, as text.

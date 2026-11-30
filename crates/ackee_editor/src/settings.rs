@@ -48,7 +48,8 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
         None,
         |_| {},
         |ui| {
-            if volumes == 0 {
+            // With no volume and no graphics switch, what is drawn is the scene as written.
+            if volumes == 0 && active.sources.is_empty() {
                 ui.label(
                     RichText::new("No render volumes: the scene's environment, as written.")
                         .small()
@@ -149,7 +150,69 @@ fn settings_in_force(ui: &mut egui::Ui, editor: &Editor) {
     );
 }
 
+/// Says, above the scene's own settings, which of them the project's Graphics switches lay
+/// over: the rows below are what the scene asks for, and with a switch set, not what is drawn.
+fn graphics_note(ui: &mut egui::Ui, editor: &Editor, state: &mut UiState) {
+    let graphics = editor.graphics();
+    if graphics.is_empty() {
+        return;
+    }
+    let set: Vec<String> = ackee_project::graphics::SWITCHES
+        .iter()
+        .filter_map(|switch| {
+            let value = graphics.get(switch.name)?;
+            Some(format!(
+                "{} {}",
+                switch.title,
+                match switch.value_name(value).as_str() {
+                    "on" | "off" => switch.value_name(value),
+                    choice => choice.to_uppercase(),
+                }
+            ))
+        })
+        .collect();
+    egui::Frame::new()
+        .fill(theme::ACCENT_TINT)
+        .stroke(egui::Stroke::new(1.0, theme::ACCENT_LINE))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                widgets::icon(ui, Icon::Spark, theme::ACCENT);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Graphics switches override this scene")
+                            .font(theme::semibold(12.5))
+                            .color(theme::TEXT),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "{}. The rows below are what the scene asks for; In force at the \
+                         camera, further down, is what is drawn.",
+                        set.join(", ")
+                    ))
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+                )
+                .wrap(),
+            );
+            if widgets::button(ui, Some(Icon::Spark), "Graphics…", ButtonKind::Normal)
+                .on_hover_text("Open the toolbar's Graphics menu")
+                .clicked()
+            {
+                state.open_graphics_menu = true;
+            }
+        });
+    ui.add_space(6.0);
+}
+
 pub fn scene_settings(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
+    graphics_note(ui, editor, state);
     let editing = editor.is_editing();
     ui.add_enabled_ui(editing, |ui| {
         let mut environment = editor.environment();

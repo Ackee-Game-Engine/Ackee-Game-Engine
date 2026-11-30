@@ -14,9 +14,9 @@ Phase 66 asked for two things.
   order (ADR 0034), so they never make a run depend on threads. Hook-maintained hierarchies stay
   rejected (ADR 0009). A despawn must fire remove observers before Phase 30a's cleanup.
 
-The roadmap also tied requirements to Phase 26's data components. Phase 26 is not built, so
-requirements apply to the components that exist: engine components and modules' behaviour
-components.
+The roadmap also tied requirements to Phase 26's data components. Phase 26 was not built yet, so
+requirements applied to the components that existed: engine components and modules' behaviour
+components. Data components joined on 2026-11-13 (see the last addendum).
 
 ## Decision
 
@@ -119,3 +119,20 @@ gameplay also asked for at run time), and a hot reload ends the module's and rea
 The SDKs declare them beside the type: `#[require(Other, "Transform")]` in Rust and
 `ACKEE_REQUIRE(Type, "Other")` in C++; a component graph lists them as `requires`. The run-time
 `component_require` stays.
+
+## Addendum: data components (2026-11-13, after Phase 26)
+
+Phase 26 built data components ([ADR 0151](0151-data-and-systems.md)): plain data in the ECS's
+own columns, inserted by id. Its by-id inserts and spawns already met requirements and fired
+observers like any other insert. Only the host's names did not reach them: `component_require`,
+declared requirements and `observer_add` resolved behaviours and engine components, so a data
+component's name was refused as unknown. The host now resolves data types too, after a qualified
+behaviour name and before the engine's names, short names included. A required data component is
+inserted with its type's defaults, read when the requirement runs from a world resource the host
+keeps current (`DataDefaults`). A requirement made before a hot reload therefore inserts the new
+layout's defaults. One whose type has gone, or whose layout does not match the world's, inserts
+nothing and is logged. A data component declares no requirements of its own in its module
+(`AckeeDataInfo` has no requirement table), so its requirements are made with
+`component_require`. Tests: `data_components_require_and_are_required`,
+`observers_watch_data_components` and the reload test in
+`ackee_script_host/tests/data_systems.rs`, in Rust and C++.

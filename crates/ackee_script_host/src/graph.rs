@@ -38,7 +38,8 @@ use ackee_reflect::{
 };
 use ackee_scene::EngineComponents;
 use ackee_script_api::{
-    ACKEE_ERROR, ACKEE_OK, AckeeContext, AckeeInvokeFn, AckeeStatus, AckeeStr, AckeeValue,
+    ACKEE_API_VERSION_MINOR, ACKEE_ERROR, ACKEE_OK, AckeeContext, AckeeInvokeFn, AckeeStatus,
+    AckeeStr, AckeeValue,
 };
 
 use crate::api::with_host;
@@ -428,7 +429,14 @@ pub(crate) fn load_module(
         tests: Vec::new(),
     };
     Ok(GraphModule {
-        def: ModuleDef { info, components },
+        def: ModuleDef {
+            info,
+            components,
+            data: Vec::new(),
+            resources: Vec::new(),
+            systems: Vec::new(),
+            abi_minor: ACKEE_API_VERSION_MINOR,
+        },
         libraries,
         assets: assets
             .into_iter()

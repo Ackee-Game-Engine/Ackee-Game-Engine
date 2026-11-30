@@ -1,0 +1,10 @@
+[project]
+name = "swarm_cpp"
+language = "cpp"
+
+[game]
+scene = "../swarm_assets/level.ron"
+input = "../swarm_assets/input.ron"
+
+[window]
+title = "Ackee Swarm (C++)"

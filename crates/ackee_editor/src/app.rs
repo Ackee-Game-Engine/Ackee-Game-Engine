@@ -57,6 +57,9 @@ pub enum Tab {
     Debugger,
     /// Compile problems in the open graphs, and the errors the log has seen.
     Problems,
+    /// The loaded modules' systems (Phase 26): stage, queries, resources, ordering, the layer
+    /// each runs in and its last run's time.
+    Systems,
     /// Poly Haven and ambientCG, searched and imported from (Phase 24i).
     Library,
     /// Batch actions, scripts and a source control summary (Phase 84).
@@ -94,7 +97,7 @@ pub enum Tab {
 
 impl Tab {
     /// The panels the Window menu opens (client views come and go with networked play).
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Viewport,
         Self::Hierarchy,
         Self::Place,
@@ -118,6 +121,7 @@ impl Tab {
         Self::History,
         Self::Debugger,
         Self::Problems,
+        Self::Systems,
         Self::FindInGraphs,
         Self::LevelDesign,
         Self::Pipeline,
@@ -154,6 +158,7 @@ impl Tab {
             Self::History => "History",
             Self::Debugger => "Debugger",
             Self::Problems => "Problems",
+            Self::Systems => "Systems",
             Self::Library => "Library",
             Self::Pipeline => "Pipeline",
             Self::SourceControl => "Source Control",
@@ -303,6 +308,11 @@ pub const PREVIEW_SECONDS: f32 = 3.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     SaveAs(String),
+    /// File > Open Project: the folder being typed, and why the last one would not do.
+    OpenProject {
+        folder: String,
+        problem: Option<String>,
+    },
     ConfirmDiscard(PendingAction),
     /// Closing a graph tab with unsaved changes.
     CloseGraph(u32),
@@ -529,8 +539,27 @@ pub struct UiState {
     pub library: crate::library::LibraryPanel,
     /// The Templates & Samples panel (Phase 91c).
     pub help: crate::help::HelpPanel,
+    /// A scene was saved: the next frame the scene view renders becomes the project's picture
+    /// for the launcher (Phase 93h).
+    pub project_picture_due: bool,
+    /// That picture, while it is being scaled, encoded and written.
+    pub project_picture: crate::project_picture::PictureJob,
+    /// File > Recent Projects, as the launcher's list last read, and when: the menu draws
+    /// every frame it is open, and the list is a file.
+    pub recent_projects: Option<(Instant, Vec<crate::launcher::RecentProject>)>,
     /// The Sky card's draft of the scene's sky asset, and the presets' thumbnails.
     pub sky: crate::sky::SkyPanel,
+    /// The editor is being drawn into a picture, without a window ([`crate::screenshot`]).
+    /// What a panel hands to a thread and shows when it arrives is waited for instead, so
+    /// the picture is the same picture every time it is taken.
+    pub offscreen: bool,
+    /// Open the toolbar's Graphics menu on the next frame (a command, a picture of it).
+    pub open_graphics_menu: bool,
+    /// A tab to scroll into view in its dock's tab bar, once its button has been laid out:
+    /// one just opened lands at the bar's end, which can be past its edge.
+    pub reveal_tab: Option<Tab>,
+    /// How far that tab's bar has to scroll to show it, measured as it was drawn.
+    reveal_scroll: Option<(Tab, f32)>,
     pub hierarchy_filter: String,
     /// The primary selection the hierarchy last scrolled to: when the selection changes
     /// (a click in the scene view), the hierarchy opens the entity's parents and shows it.
@@ -800,7 +829,14 @@ impl EditorApp {
                 asset: Default::default(),
                 library: Default::default(),
                 help: Default::default(),
+                project_picture_due: false,
+                project_picture: Default::default(),
+                recent_projects: None,
                 sky: Default::default(),
+                offscreen: false,
+                open_graphics_menu: false,
+                reveal_tab: None,
+                reveal_scroll: None,
                 hierarchy_filter: String::new(),
                 hierarchy_follow: None,
                 hierarchy_scroll: None,
@@ -1031,6 +1067,7 @@ impl EditorApp {
         if let Some(found) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(found);
         }
+        self.ui.reveal_tab = Some(tab);
     }
 
     /// Reopens the graph tabs the user file lists (once, at start), then keeps the list
@@ -1085,6 +1122,7 @@ impl EditorApp {
             let _ = self.dock.set_active_tab(found);
             self.dock.set_focused_node_and_surface(found.node_path());
         }
+        self.ui.reveal_tab = Some(tab);
         Some(id)
     }
 
@@ -1469,6 +1507,14 @@ impl EditorApp {
                     .show_leaf_collapse_buttons(false)
                     .show_inside(ui, &mut viewer);
             });
+        // A tab that was asked to be shown and was drawn past its bar's edge: its bar is
+        // scrolled by what it was short, and on the next frame it is in view.
+        if let Some((tab, delta)) = self.ui.reveal_scroll.take()
+            && let Some(found) = self.dock.find_tab(&tab)
+            && let Ok(leaf) = self.dock.leaf_mut(found.node_path())
+        {
+            leaf.scroll += delta;
+        }
 
         // While the game runs, the window wears the play color along its top edge.
         if !self.editor.is_editing() {
@@ -1672,6 +1718,9 @@ impl EditorApp {
         });
         if let Err(error) = result {
             self.ui.error(format!("rendering failed: {error}"));
+        } else if std::mem::take(&mut self.ui.project_picture_due) {
+            // The scene was saved since the last frame: this one is its picture.
+            self.keep_project_picture();
         }
         // Networked play: each client world renders its game camera into its own target.
         for index in 0..self.editor.play_clients() {
@@ -1735,8 +1784,65 @@ impl EditorApp {
             self.ui.dialog = Some(Dialog::SaveAs("level.ron".into()));
             return;
         }
+        // A prefab being edited is saved by the same call, and is not the scene.
+        let scene = self.editor.editing_prefab().is_none();
         if let Some(path) = self.ui.report(self.editor.save()) {
             self.ui.notify(format!("Saved {}", path.display()));
+            self.ui.project_picture_due = scene;
+        }
+    }
+
+    /// Keeps the scene view, as the frame just rendered left it, as the project's picture
+    /// (`.ackee/thumbnail.png`, which the launcher shows on the project's card). Reading it
+    /// back from the GPU happens here; the rest happens on a thread, so a save does not wait
+    /// for a PNG. Nothing is kept without a project.
+    fn keep_project_picture(&mut self) {
+        let Some(dir) = self.editor.project().map(|project| project.dir.clone()) else {
+            return;
+        };
+        let view = self
+            .editor
+            .world()
+            .resource::<Renderer>()
+            .map(Renderer::read_pixels);
+        match view {
+            Some(Ok(view)) => self.ui.project_picture.start(dir, view),
+            Some(Err(error)) => {
+                ackee_engine::core::log::warn!(%error, "the project's picture was not read back");
+            }
+            None => {}
+        }
+    }
+
+    /// Waits for the project's picture, if one is being written, and returns its file. The
+    /// editor does this as it closes; tests do it to read the file.
+    pub fn finish_project_picture(&mut self) -> Option<PathBuf> {
+        self.ui.project_picture.finish()
+    }
+
+    /// The projects File > Recent Projects lists: the launcher's list, read again no more
+    /// than every two seconds while the menu is open.
+    fn recent_projects(&mut self) -> Vec<crate::launcher::RecentProject> {
+        const FRESH: Duration = Duration::from_secs(2);
+        if let Some((read, projects)) = &self.ui.recent_projects
+            && read.elapsed() < FRESH
+        {
+            return projects.clone();
+        }
+        let current = self.editor.project().map(|project| project.dir.clone());
+        let projects = crate::launcher::recent_projects_now(current.as_deref());
+        self.ui.recent_projects = Some((Instant::now(), projects.clone()));
+        projects
+    }
+
+    /// Opens another project in an editor of its own, through `ackee edit`. The project in
+    /// this window stays as it is.
+    pub fn open_project(&mut self, dir: &std::path::Path) {
+        match crate::launcher::edit(dir) {
+            Ok(()) => self
+                .ui
+                .notify(format!("Opening {} in an editor of its own", dir.display())),
+            Err(error) => self.ui.error(error),
         }
     }
 
@@ -2270,6 +2376,47 @@ impl EditorApp {
                 self.guarded(PendingAction::RecoverAutosave(autosave));
             }
             ui.separator();
+            // Other projects open in editors of their own: this window keeps its project.
+            if ui
+                .button("Open Project...")
+                .on_hover_text("Open another project in an editor of its own")
+                .clicked()
+            {
+                self.ui.dialog = Some(Dialog::OpenProject {
+                    folder: String::new(),
+                    problem: None,
+                });
+                ui.close();
+            }
+            let recent = self.recent_projects();
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                ui.menu_button("Recent Projects", |ui| {
+                    for project in recent {
+                        if ui
+                            .button(&project.title)
+                            .on_hover_text(project.dir.display().to_string())
+                            .clicked()
+                        {
+                            self.open_project(&project.dir);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if ui
+                .button("Project Launcher")
+                .on_hover_text(
+                    "The Ackee Launcher: every project, new ones, and the engines on this machine",
+                )
+                .clicked()
+            {
+                match crate::launcher::open_launcher() {
+                    Ok(()) => self.ui.notify("Opened the Ackee Launcher"),
+                    Err(error) => self.ui.error(error),
+                }
+                ui.close();
+            }
+            ui.separator();
             if ui
                 .button("Import...")
                 .on_hover_text(
@@ -2629,6 +2776,7 @@ impl EditorApp {
         if let Some(found) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(found);
         }
+        self.ui.reveal_tab = Some(tab);
     }
 
     /// Does what a row of the command palette stands for.
@@ -3133,6 +3281,7 @@ impl EditorApp {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::graphics::menu_button(ui, &mut self.editor, &mut self.ui);
                 let building = self.ui.build.as_ref().is_some_and(|b| b.result().is_none());
                 if self.editor.project().is_some() {
                     let label = if building { "Building..." } else { "Build" };
@@ -3219,6 +3368,11 @@ impl EditorApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        /// A short rule between two things the bar says.
+        fn status_divider(ui: &mut egui::Ui) {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, theme::LINE);
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.style_mut().override_font_id = Some(egui::FontId::proportional(11.5));
@@ -3234,6 +3388,7 @@ impl EditorApp {
                     ui.label(RichText::new("Paused").color(theme::LIVE));
                 }
             }
+            status_divider(ui);
             let count = self.editor.selected().len();
             let selection = self
                 .editor
@@ -3260,13 +3415,17 @@ impl EditorApp {
                 ui.spacing_mut().item_spacing.x = 12.0;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // A frame's time, and the rate that is the same number the other way up.
                 let ms = self.ui.frame_time.as_secs_f32() * 1000.0;
+                let rate = if ms > 0.0 { 1000.0 / ms } else { 0.0 };
                 ui.label(
-                    RichText::new(format!("{ms:.1} ms"))
+                    RichText::new(format!("{ms:.1} ms · {rate:.0} fps"))
                         .monospace()
                         .size(10.5)
                         .color(theme::TEXT_SECONDARY),
-                );
+                )
+                .on_hover_text("The last frame: its time, and frames a second at that time");
+                status_divider(ui);
                 if let Some(renderer) = self.editor.world().resource::<Renderer>() {
                     let info = renderer.info();
                     // The backend too (Phase 28c), since D3D12 and Vulkan now both run.
@@ -3329,6 +3488,7 @@ impl EditorApp {
                             && let Some(path) = self.ui.report(self.editor.save_as(&name))
                         {
                             self.ui.notify(format!("Saved {}", path.display()));
+                            self.ui.project_picture_due = true;
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -3338,6 +3498,47 @@ impl EditorApp {
                 });
                 if !close {
                     self.ui.dialog = Some(Dialog::SaveAs(name));
+                }
+            }
+            Dialog::OpenProject {
+                mut folder,
+                mut problem,
+            } => {
+                egui::Modal::new(egui::Id::new("ackee_open_project")).show(ctx, |ui| {
+                    ui.set_width(460.0);
+                    ui.heading("Open Project");
+                    ui.label(
+                        "The project's folder: the one with `ackee.toml` in it. It opens in an \
+                         editor of its own, and this one keeps its project.",
+                    );
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut folder)
+                            .hint_text("D:/games/my_game")
+                            .desired_width(f32::INFINITY),
+                    );
+                    response.request_focus();
+                    if let Some(problem) = &problem {
+                        ui.colored_label(theme::ERROR, problem);
+                    }
+                    ui.horizontal(|ui| {
+                        let enter =
+                            response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Open").clicked() || enter {
+                            match crate::launcher::project_dir(&folder) {
+                                Ok(dir) => {
+                                    self.open_project(&dir);
+                                    close = true;
+                                }
+                                Err(why) => problem = Some(why),
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                if !close {
+                    self.ui.dialog = Some(Dialog::OpenProject { folder, problem });
                 }
             }
             Dialog::ConfirmDiscard(action) => {
@@ -3528,6 +3729,11 @@ impl TabViewer for Panels<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        // A slider's rail is a fixed hundred points unless told otherwise, which with a label
+        // before it and a number after it is wider than a narrow side panel has. In one, the
+        // rail gives way; in a panel with the room it is as long as it always was.
+        let seen = ui.available_width().min(ui.clip_rect().width());
+        ui.spacing_mut().slider_width = (seen - 190.0).clamp(40.0, 100.0);
         match tab {
             Tab::Viewport => crate::viewport::show(ui, self.editor, self.ui),
             Tab::Hierarchy => crate::hierarchy::show(ui, self.editor, self.ui),
@@ -3554,6 +3760,7 @@ impl TabViewer for Panels<'_> {
             Tab::History => crate::history::show(ui, self.editor, self.ui),
             Tab::Debugger => crate::debugger::show(ui, self.editor, self.ui),
             Tab::Problems => crate::problems::show(ui, self.editor, self.ui),
+            Tab::Systems => crate::systems_panel::show(ui, self.editor),
             Tab::Library => crate::library::show(ui, self.editor, self.ui),
             Tab::Pipeline => crate::pipeline::show(ui, self.editor, self.ui),
             Tab::SourceControl => crate::source_control::show(ui, self.editor, self.ui),
@@ -3574,6 +3781,24 @@ impl TabViewer for Panels<'_> {
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
         if let Some(hover) = crate::help::tab_hover(*tab) {
             response.clone().on_hover_text(hover);
+        }
+        // The tab to bring into view: how far its button runs past what the bar shows. Its
+        // whole rectangle against the part of it that can be clicked, which is the part
+        // inside the bar.
+        if self.ui.reveal_tab == Some(*tab) {
+            let (whole, seen) = (response.rect, response.interact_rect);
+            let delta = if whole.right() > seen.right() + 0.5 {
+                -(whole.right() - seen.right() + 8.0)
+            } else if whole.left() < seen.left() - 0.5 {
+                seen.left() - whole.left() + 8.0
+            } else {
+                0.0
+            };
+            if delta == 0.0 {
+                self.ui.reveal_tab = None;
+            } else {
+                self.ui.reveal_scroll = Some((*tab, delta));
+            }
         }
     }
 
@@ -3638,7 +3863,8 @@ impl TabViewer for Panels<'_> {
             | Tab::Library
             | Tab::FindInGraphs
             | Tab::SourceControl
-            | Tab::Problems => [false, false],
+            | Tab::Problems
+            | Tab::Systems => [false, false],
             _ => [true, true],
         }
     }

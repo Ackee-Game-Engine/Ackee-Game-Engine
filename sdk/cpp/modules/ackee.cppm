@@ -11,6 +11,7 @@ module;
 // ease.hpp and mathf.hpp leave out their GCC optimize pragmas here (see either header).
 #define ACKEE_BUILDING_MODULE
 #include <ackee/core.hpp>
+#include <ackee/data.hpp>
 #include <ackee/mathf.hpp>
 #include <ackee/strings.hpp>
 
@@ -302,8 +303,49 @@ using ackee::pure;
 using ackee::reliable;
 using ackee::server;
 
+// Data components, module resources and systems (ABI 1.52).
+using ackee::Added;
+using ackee::after;
+using ackee::before;
+using ackee::Changed;
+using ackee::Commands;
+using ackee::CrowdAgentData;
+using ackee::fixed_update;
+using ackee::GlobalTransformData;
+using ackee::main_thread;
+using ackee::Marked;
+using ackee::Mut;
+using ackee::parallel_system;
+using ackee::ParentData;
+using ackee::post_update;
+using ackee::pre_update;
+using ackee::predicted;
+using ackee::Query;
+using ackee::Read;
+using ackee::Res;
+using ackee::ResMut;
+using ackee::Resource;
+using ackee::ResourceTraits;
+using ackee::Run;
+using ackee::Spawnable;
+using ackee::SystemCtx;
+using ackee::Term;
+using ackee::TermTraits;
+using ackee::TransformData;
+using ackee::update;
+using ackee::With;
+using ackee::Without;
+using ackee::Write;
+
 // Used by the macros in <ackee/macros.hpp>.
 namespace detail {
+using ackee::detail::DataFieldRegistrar;
+using ackee::detail::DataRegistrar;
+using ackee::detail::field_options_of;
+using ackee::detail::FieldCollector;
+using ackee::detail::system_options;
+using ackee::detail::SystemRegistrar;
+using ackee::detail::unqualified;
 using ackee::detail::event_params;
 using ackee::detail::EventList;
 using ackee::detail::field_meta;

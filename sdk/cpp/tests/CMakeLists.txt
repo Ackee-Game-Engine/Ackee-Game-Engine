@@ -57,5 +57,20 @@ if(ackee_multi_config)
 endif()
 add_test(NAME ackee_rejects_cpp17
     COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ackee_cpp17_must_fail ${ackee_config_args})
+# Phase 26: what the data and system declarations refuse at compile time, each a target that
+# must fail to build with the SDK's own message.
+# Each must fail for its own reason: the build's output has to carry the message.
+set(ackee_fail_data_not_trivially_copyable "trivially copyable")
+set(ackee_fail_query_aliases_a_write "may not write a component")
+set(ackee_fail_write_read_only_term "constraints (are|were) not satisfied|writable")
+set(ackee_fail_res_of_data "constraints (are|were) not satisfied|ackee::Resource")
+foreach(case IN ITEMS data_not_trivially_copyable query_aliases_a_write write_read_only_term res_of_data)
+    add_executable(ackee_must_fail_${case} EXCLUDE_FROM_ALL "compile_fail/${case}.cpp")
+    target_link_libraries(ackee_must_fail_${case} PRIVATE ackee::sdk)
+    add_test(NAME ackee_rejects_${case}
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ackee_must_fail_${case} ${ackee_config_args})
+    set_tests_properties(ackee_rejects_${case} PROPERTIES PASS_REGULAR_EXPRESSION "${ackee_fail_${case}}")
+endforeach()
+
 set_tests_properties(ackee_rejects_cpp17 PROPERTIES
     PASS_REGULAR_EXPRESSION "requires C\\+\\+20 or newer")

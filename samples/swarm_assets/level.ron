@@ -1,0 +1,69 @@
+// Phase 26 swarm sample, shared by samples/swarm_rust and samples/swarm_cpp.
+//
+// A field 80 m across with four hives near its corners. Each hive hatches agents through
+// commands, a few a frame, until it has hatched its share; every agent is plain data (a
+// Transform and a Boid) moved by systems and drawn as a streak. The player (a behaviour, with a
+// Repeller data component on the same entity) flies through the swarm with WASD, holding Space
+// to widen its repeller; agents that get too close are caught and despawned.
+(
+    globals: { "alive": 0.0, "hatched": 0.0, "caught": 0.0 },
+    resources: {
+        "Flock": { "cohesion": 0.4, "alignment": 0.8, "separation": 2.0, "wander": 2.0, "max_speed": 7.0 },
+    },
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-60.0, 35.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.1, ambient: (0.2, 0.22, 0.28))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 62.0, 40.0), look_at: Some((0.0, 0.0, 4.0))),
+            camera: Some((fov_degrees: 55.0, clear_color: (0.08, 0.1, 0.14, 1.0))),
+        ),
+        (
+            name: Some("Field"),
+            mesh: Some(Plane(uv_repeat: 1.0)),
+            material: Some((base_color: (0.16, 0.2, 0.17, 1.0), roughness: 0.95)),
+            transform: (scale: (84.0, 1.0, 84.0)),
+        ),
+        (
+            name: Some("Player"),
+            transform: (translation: (0.0, 4.0, 0.0), scale: (1.2, 1.2, 1.2)),
+            mesh: Some(Sphere),
+            material: Some((base_color: (0.95, 0.55, 0.2, 1.0), roughness: 0.4)),
+            components: [
+                (type: "Pilot"),
+                (type: "Repeller", properties: { "radius": 4.0, "strength": 30.0 }),
+            ],
+        ),
+        (
+            name: Some("HiveNorthWest"),
+            transform: (translation: (-28.0, 3.0, -28.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.5, 0.42, 0.3, 1.0), roughness: 0.8)),
+            components: [(type: "Hive", properties: { "remaining": 900, "per_frame": 3 })],
+        ),
+        (
+            name: Some("HiveNorthEast"),
+            transform: (translation: (28.0, 3.0, -28.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.5, 0.42, 0.3, 1.0), roughness: 0.8)),
+            components: [(type: "Hive", properties: { "remaining": 900, "per_frame": 3 })],
+        ),
+        (
+            name: Some("HiveSouthWest"),
+            transform: (translation: (-28.0, 3.0, 28.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.5, 0.42, 0.3, 1.0), roughness: 0.8)),
+            components: [(type: "Hive", properties: { "remaining": 900, "per_frame": 3 })],
+        ),
+        (
+            name: Some("HiveSouthEast"),
+            transform: (translation: (28.0, 3.0, 28.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.5, 0.42, 0.3, 1.0), roughness: 0.8)),
+            components: [(type: "Hive", properties: { "remaining": 900, "per_frame": 3 })],
+        ),
+    ],
+)

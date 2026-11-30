@@ -4307,6 +4307,29 @@ bool fake_vehicle_wheel(void*, AckeeEntity entity, std::uint32_t wheel, AckeeVeh
     return true;
 }
 
+// The data and system calls (ABI 1.52). This fake host keeps no columns: every call answers as a
+// host with nothing registered does. What the calls do is checked against the real host, in the
+// engine's `data_systems` tests and the swarm sample's parity run.
+bool fake_system_query_next(void*, std::uint32_t, AckeeChunk*) { return false; }
+std::uint32_t fake_system_mark_changed(void*,
+                                       std::uint32_t,
+                                       std::uint32_t,
+                                       std::uint32_t,
+                                       std::uint32_t) {
+    return 0;
+}
+void* fake_system_resource(void*, std::uint32_t) { return nullptr; }
+std::uint32_t fake_data_handle(void*, AckeeStr) { return 0; }
+std::uint32_t fake_resource_handle(void*, AckeeStr) { return 0; }
+void* fake_data_get(void*, AckeeEntity, std::uint32_t, bool) { return nullptr; }
+void* fake_resource_get(void*, std::uint32_t, bool) { return nullptr; }
+AckeeEntity fake_command_spawn(void*, const std::uint32_t*, const void* const*, std::uint32_t) {
+    return AckeeEntity{};
+}
+bool fake_command_insert(void*, AckeeEntity, std::uint32_t, const void*) { return false; }
+bool fake_command_remove(void*, AckeeEntity, std::uint32_t) { return false; }
+bool fake_command_despawn(void*, AckeeEntity) { return false; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -4887,6 +4910,17 @@ const AckeeApi g_api{
     fake_low_latency_set,
     fake_low_latency_get,
     fake_latency_report,
+    fake_system_query_next,
+    fake_system_mark_changed,
+    fake_system_resource,
+    fake_data_handle,
+    fake_resource_handle,
+    fake_data_get,
+    fake_resource_get,
+    fake_command_spawn,
+    fake_command_insert,
+    fake_command_remove,
+    fake_command_despawn,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {

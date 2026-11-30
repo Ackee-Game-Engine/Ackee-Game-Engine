@@ -52,10 +52,10 @@ OUTPUTS = {
     },
     "engine-notices.txt": {
         "title": "Third-party notices for the Ackee Engine's programs",
-        "about": "The Ackee Engine's command line tool, editor, player and server contain the "
+        "about": "The Ackee Engine's command line tool, editor, launcher, player and server contain the "
         "pieces below, which are not Ackee's own and are used under the licences that follow "
         "them. A packaged game carries its own list, THIRD-PARTY-NOTICES.txt.",
-        "roots": ["ackee_cli", "ackee_editor", "ackee_player", "ackee_server", "ackee"],
+        "roots": ["ackee_cli", "ackee_editor", "ackee_launcher", "ackee_player", "ackee_server", "ackee"],
         "components": "engine",
     },
 }
@@ -107,17 +107,17 @@ COMPONENTS = [
     },
     {
         "name": "Hanken Grotesk (font)",
-        "where": "crates/ackee_editor/fonts: the editor's interface text",
+        "where": "crates/ackee_ui_kit/fonts: the interface text of the editor and the launcher",
         "in": {"engine"},
         "licence": "SIL Open Font License 1.1",
-        "text": "crates/ackee_editor/fonts/OFL-HankenGrotesk.txt",
+        "text": "crates/ackee_ui_kit/fonts/OFL-HankenGrotesk.txt",
     },
     {
         "name": "Azeret Mono (font)",
-        "where": "crates/ackee_editor/fonts: the editor's monospaced text",
+        "where": "crates/ackee_ui_kit/fonts: the monospaced text of the editor and the launcher",
         "in": {"engine"},
         "licence": "SIL Open Font License 1.1",
-        "text": "crates/ackee_editor/fonts/OFL-AzeretMono.txt",
+        "text": "crates/ackee_ui_kit/fonts/OFL-AzeretMono.txt",
     },
 ]
 

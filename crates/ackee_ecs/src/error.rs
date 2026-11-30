@@ -15,6 +15,12 @@ pub enum EcsError {
     /// A foreign component's size is not a multiple of its alignment, so rows after the first
     /// would be misaligned.
     ComponentLayoutUnpadded(String),
+    /// The same component was given twice to one spawn or insert.
+    DuplicateComponent(ComponentId),
+    /// A dynamic resource was replaced by a value of a different layout.
+    ResourceLayoutMismatch(String),
+    /// No dynamic resource has this id, or it holds no value.
+    NoSuchResource(u32),
 }
 
 impl fmt::Display for EcsError {
@@ -39,6 +45,16 @@ impl fmt::Display for EcsError {
                     "component `{name}` has a size that is not a multiple of its alignment"
                 )
             }
+            Self::DuplicateComponent(id) => {
+                write!(f, "component id {} was given twice", id.index())
+            }
+            Self::ResourceLayoutMismatch(name) => {
+                write!(
+                    f,
+                    "resource `{name}` was replaced by a value with a different memory layout"
+                )
+            }
+            Self::NoSuchResource(id) => write!(f, "resource id {id} holds no value"),
         }
     }
 }

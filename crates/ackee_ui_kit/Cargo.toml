@@ -1,0 +1,31 @@
+[package]
+name = "ackee_ui_kit"
+description = "The look the Ackee Editor and the Ackee Launcher share: the theme, fonts, icons and widgets, and a window that draws only UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+# No engine crate: the launcher links no engine, and starts in a fraction of the time one takes
+# to load. egui, winit and wgpu are at the editor's versions, so both programs build them once.
+[dependencies]
+egui = "0.36"
+egui-wgpu = { version = "0.36", default-features = false }
+# `accesskit`: the window for a screen reader, as the editor's is (Phase 59e).
+egui-winit = { version = "0.36", default-features = false, features = ["accesskit", "clipboard", "links", "wayland", "x11"] }
+# Pictures in and out: the window icon, a project's thumbnail, a screenshot test's image. The
+# decoder the `image` crate already builds, without the other formats.
+png = "0.18"
+pollster.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+# The example prints the shell's start-up line.
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

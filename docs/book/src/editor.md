@@ -6,7 +6,12 @@ target/debug/ackee edit samples/blaster_rust
 
 `ackee edit` builds the project's gameplay module and opens its startup scene in the Ackee
 Editor. It works the same for C++ and Rust projects: the editor sees reflected properties from
-either language.
+either language. **Open** on a project's card in [the launcher](launcher.md) does the same.
+
+The editor always has a project chosen for it. Started on its own with nothing to open
+(`ackee_editor`, with no `--project` and no `--scene`), it starts the launcher and exits, so
+that you choose one there. `ackee_editor --no-project` opens an empty scene instead, as it does
+on a machine where the launcher has not been built.
 
 ![The Ackee Editor](images/editor.png)
 
@@ -21,9 +26,10 @@ mistaken for the scene.
 
 Its colors are the Ackee mark's: seed black panels, the aril yellow for the selection and
 the active tool, Rust orange for play mode, and the C++ blue for prefabs and links. They
-live in one module, `ackee_editor::theme`, which every panel draws from. The interface is set
+live in one module, `ackee_ui_kit::theme`, which every panel draws from and the launcher
+wears too (the editor still calls it `ackee_editor::theme`). The interface is set
 in Hanken Grotesk, and numbers, paths and code in Azeret Mono, the face of the Ackee wordmark;
-both are bundled under the SIL Open Font License (`crates/ackee_editor/fonts/`).
+both are bundled under the SIL Open Font License (`crates/ackee_ui_kit/fonts/`).
 
 The bell at the right of the menu bar keeps every notice the status bar has shown (saves,
 builds, bakes, errors), newest first, with a dot while there are ones you have not seen; the
@@ -302,6 +308,34 @@ autosaved every five minutes (or as often as the preferences say; 0 turns it off
 scene opens the editor says so, and **File > Recover Autosave** brings the edits back as
 unsaved changes of that scene; saving keeps them.
 
+## Other projects and the launcher
+
+A window keeps the project it was opened on. Another project opens in an editor of its own,
+built first, exactly as `ackee edit` opens it from a terminal. Three entries of the **File**
+menu do that:
+
+- **Open Project...** asks for a folder: the one with `ackee.toml` in it. A folder that is not
+  a project is refused, with the reason.
+- **Recent Projects** lists up to ten projects from [the launcher's list](launcher.md#projects),
+  in the launcher's order: pinned first, then the most recently opened. The project open in
+  this window is left out, and so is one whose folder is gone.
+- **Project Launcher** opens the launcher, and leaves the editor as it is.
+
+The editor keeps the launcher's list up to date from its side:
+
+- Opening a project in a window puts it on the list as opened now, as `ackee edit` and the
+  launcher do. A screenshot run (`--screenshot`) and a measuring run (`--frames`) do not.
+- **Saving a scene writes the project's picture**, `<project>/.ackee/thumbnail.png`: the scene
+  view as it is at that moment, at most 640 pixels on its longer side. The launcher shows it on
+  the project's card. A `thumbnail.png` you put beside `ackee.toml` wins over it. The same
+  scene from the same camera gives the same file, byte for byte.
+- While a project is open in a window, the editor holds `<project>/.ackee/editor.lock`, which
+  is how the launcher knows the project is open and says so on its card. The lock is the
+  operating system's, so an editor that crashed leaves none. Clicking that card asks the
+  editor to come forward: the editor looks for the request about once a second, restores its
+  window if it is minimised, and takes the focus. A second editor on the same project still
+  opens; the launcher goes on meaning the first.
+
 ## Importing assets
 
 Models and images come into the project through the import dialog. Drag files from Explorer
@@ -470,7 +504,9 @@ they name is renamed. **Help > Getting Started** opens a panel that walks throug
 playing, changing and packaging a first game, a step at a time with its chapter. **Help >
 Templates & Samples** makes a project from a starter template (pick one, a language, a name and
 a folder, and **Make the Game**, then **Open It**) and lists the engine's samples, each opened in
-an editor of its own. **Help > The Ackee Book** opens the book: the built one
+an editor of its own. The game is made by `ackee new`, as the launcher's **New Project** makes
+one, so it is on the launcher's list at once, and anything `ackee new` refuses is said in its
+words; the samples are the list `ackee samples` prints. **Help > The Ackee Book** opens the book: the built one
 (`mdbook build docs/book`) when it is beside the engine, its sources online otherwise.
 
 ### The live link
@@ -543,6 +579,23 @@ the view went through in cyan: fly the camera through a building and watch what 
 Room to Children** (the command palette, Ctrl+K) gives the selected group a room that holds
 everything under it, which is how a level already divided into groups -- the ones a game
 switches off with the visibility switch -- becomes rooms.
+
+## Graphics
+
+The **Graphics** button at the right of the toolbar is what the project draws with: one
+switch each for anti-aliasing, ambient occlusion, bloom, reflections, ray-traced reflections,
+dynamic global illumination and motion blur. A switch set to **On** or **Off** is laid over
+every scene of the project, in the view from the next frame and in the game from its first;
+one left at **Scene** is whatever each scene's Scene Settings say. The chips at the top set
+all of them at once: **Scenes' own** hands every switch back, and **Performance**,
+**Balanced** and **High fidelity** are the presets the launcher offers when a project is
+made. The button names the preset in force.
+
+The switches are the project's `[graphics]` table in `ackee.toml`
+([`ackee new --graphics`](reference/cli.md#ackee-new) writes the same table), saved as they
+are changed. With no project open they last until the editor closes. They are the settings
+gameplay reads and writes by name, so a game's own options menu starts from them and has the
+last word.
 
 ## Upscaling
 
@@ -712,6 +765,8 @@ is CodeLLDB for Rust or GDB for C++. Files you have changed are never overwritte
 - **Ctrl+Z / Ctrl+Y** undo and redo every edit; drags merge into a single step.
 - **Ctrl+S** saves the scene; **Ctrl+Shift+S** saves it under a new name. Unsaved edits are
   autosaved too (see [Preferences, recent scenes and autosave](#preferences-recent-scenes-and-autosave)).
+  A save also keeps the scene view as the project's picture for the launcher
+  ([Other projects and the launcher](#other-projects-and-the-launcher)).
 - **Build** (toolbar, or Project > Build Gameplay Module) runs `ackee build`, and the editor
   hot-reloads the module when it finishes.
 - **Project > Bake Lighting** bakes the scene's light probe volumes as the scene is now, saved

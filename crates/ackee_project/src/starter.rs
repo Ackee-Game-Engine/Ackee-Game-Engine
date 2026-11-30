@@ -365,6 +365,7 @@ fn manifest_for(manifest: &str, sample: &str, name: &str, template: Template) ->
                 "dlss_project_id = \"{}\"\n",
                 new_dlss_project_id()
             ));
+            out.push_str(&crate::launcher_lines(name, template.description()));
         }
     }
     // The sample's own lines are its last, and leave no blank ones behind them.
@@ -463,6 +464,15 @@ mod tests {
         assert!(manifest.project.dlss_project_id.is_some());
         assert_eq!(manifest.game.unwrap().scene, "assets/fps.level.ron");
         assert_eq!(manifest.window.title.as_deref(), Some("my_game"));
+        assert_eq!(manifest.project.title.as_deref(), Some("my_game"));
+        assert_eq!(
+            manifest.project.description.as_deref(),
+            Some(Template::Fps.description())
+        );
+        assert_eq!(
+            manifest.project.engine.as_deref(),
+            Some(crate::ENGINE_VERSION)
+        );
         assert!(!made.contains("engine's tree"), "{made}");
         assert!(
             made.starts_with("# Made by `ackee new --template fps`"),

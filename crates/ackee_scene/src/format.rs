@@ -51,6 +51,11 @@ pub struct SceneFile {
     /// entities' positions are relative to it. Left out, the origin never moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_origin: Option<[f64; 3]>,
+    /// Module resources' values (Phase 26), by qualified name and field: what a save records,
+    /// and what a scene may start a resource as. A resource the scene does not name keeps its
+    /// defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: BTreeMap<String, BTreeMap<String, PropertyLiteral>>,
 }
 
 /// A sub-level of a persistent scene.
@@ -6367,6 +6372,7 @@ impl SceneFile {
             added_scenes: Vec::new(),
             sub_levels: self.sub_levels.clone(),
             world_origin: self.world_origin,
+            resources: self.resources.clone(),
         }
     }
 }

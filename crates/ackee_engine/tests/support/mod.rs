@@ -50,6 +50,34 @@ pub fn rust_module(package: &str) -> PathBuf {
         .clone()
 }
 
+/// Builds a test module whose variant is chosen by the environment variable `env` (as
+/// `data_rust`'s `ACKEE_DATA_VARIANT`) into `target/ackee-test-modules/<package>_<variant>`.
+pub fn rust_module_variant_env(package: &str, env: &str, variant: &str) -> PathBuf {
+    static BUILT: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    let mut built = BUILT.get_or_init(Default::default).lock().unwrap();
+    built
+        .entry(format!("{package}/{variant}"))
+        .or_insert_with(|| {
+            let target = root()
+                .join("target/ackee-test-modules")
+                .join(format!("{package}_{variant}"));
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "-p", package, "--target-dir"])
+                .arg(&target)
+                .env(env, variant)
+                .current_dir(root())
+                .status()
+                .unwrap();
+            assert!(status.success(), "building {package} ({variant}) failed");
+            target.join("debug").join(format!(
+                "{}{package}{}",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_SUFFIX
+            ))
+        })
+        .clone()
+}
+
 /// Builds a test module that takes a variant (`ACKEE_PROBE_VARIANT`, as
 /// `ackee_script_host`'s probes do) into `target/ackee-test-modules/<variant>`, the directory
 /// the script host's own tests build it in, once per test process.

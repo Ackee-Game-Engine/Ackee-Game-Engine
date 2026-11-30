@@ -34,6 +34,11 @@ pub mod cloth;
 pub mod connection_api;
 pub mod cook;
 pub mod data_layers;
+pub mod data_systems;
+/// The script host's types the editor and tools read (Phase 26's systems among them).
+pub mod scripting_host {
+    pub use ackee_script_host::SystemSummary;
+}
 pub mod destruction;
 pub mod destruction_api;
 pub mod dev_console;

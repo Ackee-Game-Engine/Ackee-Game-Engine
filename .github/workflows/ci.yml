@@ -38,6 +38,7 @@ jobs:
   lint:
     name: Clippy ${{ matrix.toolchain }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -85,6 +86,9 @@ jobs:
   test:
     name: Tests that need no GPU / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # A test that never returns holds a runner for six hours otherwise; a cold run takes about
+    # half an hour.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

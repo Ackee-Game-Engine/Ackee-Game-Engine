@@ -28,3 +28,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   Technologies LLC.
 - The repository is `Ackee-Game-Engine/Ackee-Game-Engine` on GitHub. Links to the old
   address redirect.
+
+### Fixed
+
+- Physics worlds stepped at once from several threads no longer wait for ever when there
+  are as many of them as the engine has workers: steps take turns in the pool. One world
+  stepped from one thread, which is every game, is unchanged. 2D physics was never affected.

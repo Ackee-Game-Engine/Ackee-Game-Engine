@@ -84,7 +84,7 @@ jobs:
           # unpacked tree and not the checkout this was built from.
           bin/ackee new smoke_game --lang rust --dir "$RUNNER_TEMP"
           grep -F "unpacked" "$RUNNER_TEMP/smoke_game/Cargo.toml"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ackee-${{ inputs.channel }}-${{ matrix.label }}
           path: |

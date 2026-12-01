@@ -14324,11 +14324,18 @@ impl Renderer {
         // A culled room's meshes stay for the sun's views, the ray scene and the clipmap,
         // where any of them could be drawn this frame; otherwise they are dropped.
         // (Probes carry them whether or not rays are traced, so the traced case needs only
-        // reflections.)
+        // reflections.) They stay for a mirror too (planar.rs): what it shows is in its own
+        // view, which the camera's rooms have nothing to say about, and a room the camera
+        // cannot see into can stand open behind it, in plain sight of the mirror.
+        let mirrors = self.assets.caps.tier == Tier::Full
+            && world
+                .query_ref::<(Entity, &crate::planar::PlanarReflection)>()
+                .any(|(e, _)| !self.assets.hidden.contains(&e));
         let carry_culled = light.shadows
             || (settings.ray_tracing && settings.post.reflections.is_some())
             || settings.voxels.enabled
             || settings.probes.enabled
+            || mirrors
             || settings.debug_view != DebugView::None;
         let mut room_members = self
             .assets

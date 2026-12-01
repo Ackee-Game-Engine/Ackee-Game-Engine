@@ -13,7 +13,7 @@ use ackee_core::math::Vec3;
 use ackee_ecs::{Entity, World};
 use ackee_render::{
     AntiAliasing, Camera, DirectionalLight, Exposure, MaterialDesc, MaterialTemplate, MeshRenderer,
-    PlanarReflection, PostSettings, RenderError, Renderer, Tier,
+    PlanarReflection, PostSettings, RenderError, Renderer, Room, Tier,
 };
 use ackee_scene::Transform;
 
@@ -315,6 +315,66 @@ fn a_mirror_is_drawn_only_where_it_can_be_seen_in() {
         blob_below(&rough, foot, is_red).0,
         0,
         "a floor rougher than the mirror takes shows no image"
+    );
+}
+
+/// A mirror shows what the camera's rooms cull. A yellow ball stands in a room with no door,
+/// which the camera, outside every room, cannot see into: the ball is left out of the frame,
+/// and is in the mirror all the same. Nothing else here keeps a culled room's meshes (no
+/// shadows, no probes, no rays), so it is the mirror that asks for them.
+#[test]
+fn a_mirror_shows_what_the_cameras_rooms_cull() {
+    let _guard = gpu_lock();
+    let Some(mut renderer) = headless_renderer(Tier::Full) else {
+        return;
+    };
+    let mut world = World::new();
+    let floor = stage(&mut renderer, &mut world);
+    let ball = renderer.upload_mesh(&MeshData::sphere(0.7, 32, 24));
+    let material = flat(&mut renderer, [1.0, 1.0, 0.0]);
+    // To the right of the red ball and clear of the floor, so the room holds the ball alone.
+    let at = Vec3::new(2.0, 1.0, 0.0);
+    world.spawn_bundle((
+        Transform::from_translation(at),
+        MeshRenderer {
+            mesh: ball,
+            material,
+        },
+    ));
+    world.spawn_bundle((
+        Transform::from_translation(at),
+        Room {
+            half_extents: Vec3::splat(0.85),
+            offset: Vec3::ZERO,
+        },
+    ));
+    let is_yellow = |p: [u8; 4]| p[0] > 170 && p[1] > 170 && p[2] < 90;
+
+    renderer.set_room_culling(false);
+    let (whole, ..) = blob(&render(&mut renderer, &world), is_yellow);
+    assert!(whole > 150, "without culling the ball is in the frame");
+    renderer.set_room_culling(true);
+    let culled = render(&mut renderer, &world);
+    assert_eq!(
+        blob(&culled, is_yellow).0,
+        0,
+        "its room hides it from the camera"
+    );
+
+    let _ = world.insert(
+        floor,
+        PlanarReflection {
+            half_size: [12.0, 12.0],
+            resolution: 1.0,
+            ..Default::default()
+        },
+    );
+    let mirrored = render(&mut renderer, &world);
+    save(&mirrored, "planar_culled_room.png");
+    let (image, ..) = blob(&mirrored, is_yellow);
+    assert!(
+        image * 2 > whole && image < whole * 2,
+        "the ball's image is about its size, though the ball is culled: {image} of {whole} pixels"
     );
 }
 

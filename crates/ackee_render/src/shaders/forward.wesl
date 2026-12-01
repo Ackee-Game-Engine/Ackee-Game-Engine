@@ -9,8 +9,8 @@
 // fs_masked.
 
 import package::common::object::{
-    SkinInfluences, morph_delta, object_appearance, object_coverage, object_fade, objects,
-    skin_deform, view_model_clip, wind_sway
+    SkinInfluences, morph_delta, object_appearance, object_coverage, object_fade,
+    object_handedness, objects, skin_deform, view_model_clip, wind_sway
 };
 import package::common::material;
 import package::common::lighting;
@@ -43,7 +43,10 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.world_position = world.xyz;
     out.world_normal = (object.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz;
     out.uv = in.uv;
-    out.world_tangent = vec4<f32>((object.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    out.world_tangent = vec4<f32>(
+        (object.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz,
+        in.tangent.w * object_handedness(object),
+    );
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
@@ -67,7 +70,7 @@ fn vs_skinned(
     out.world_normal = (object.normal_matrix * (deform * vec4<f32>(in.normal, 0.0))).xyz;
     out.uv = in.uv;
     let tangent = object.model * (deform * vec4<f32>(in.tangent.xyz, 0.0));
-    out.world_tangent = vec4<f32>(tangent.xyz, in.tangent.w);
+    out.world_tangent = vec4<f32>(tangent.xyz, in.tangent.w * object_handedness(object));
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
@@ -90,7 +93,10 @@ fn vs_morphed(in: VertexIn, @location(9) morph_row: u32) -> VertexOut {
     out.world_position = world.xyz;
     out.world_normal = (object.normal_matrix * vec4<f32>(in.normal + delta.normal, 0.0)).xyz;
     out.uv = in.uv;
-    out.world_tangent = vec4<f32>((object.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    out.world_tangent = vec4<f32>(
+        (object.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz,
+        in.tangent.w * object_handedness(object),
+    );
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);
@@ -120,7 +126,7 @@ fn vs_skinned_morphed(
         (object.normal_matrix * (deform * vec4<f32>(in.normal + delta.normal, 0.0))).xyz;
     out.uv = in.uv;
     let tangent = object.model * (deform * vec4<f32>(in.tangent.xyz, 0.0));
-    out.world_tangent = vec4<f32>(tangent.xyz, in.tangent.w);
+    out.world_tangent = vec4<f32>(tangent.xyz, in.tangent.w * object_handedness(object));
     out.uv1 = in.uv1;
     out.meshlet = MESHLET_NONE;
     out.fade = object_fade(object);

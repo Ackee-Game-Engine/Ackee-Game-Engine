@@ -1568,6 +1568,25 @@ struct PipelineKey {
     /// The material graph whose pipelines draw it (Phase 74, [`GraphId`]), or zero for a
     /// template material.
     graph: u16,
+    /// Whether the draw's model matrix mirrors the mesh (a negative determinant: a scale of
+    /// `(-1, 1, 1)`), which turns every triangle's winding round on screen. Its pipelines take
+    /// clockwise triangles as the front ones, so the faces culled and the faces lit are the
+    /// mesh's own ([ADR 0153](../../../docs/adr/0153-six-things-a-game-asked-for.md)).
+    mirrored: bool,
+}
+
+/// Which way round a front face winds on screen for a draw: counter-clockwise, and clockwise
+/// for one whose model matrix mirrors the mesh.
+pub(crate) fn front_face(mirrored: bool) -> wgpu::FrontFace {
+    match mirrored {
+        true => wgpu::FrontFace::Cw,
+        false => wgpu::FrontFace::Ccw,
+    }
+}
+
+/// Whether a model matrix mirrors what it places: a negative determinant of its linear part.
+pub(crate) fn mirrors(model: &Mat4) -> bool {
+    ackee_core::math::Mat3::from_mat4(*model).determinant() < 0.0
 }
 
 impl PipelineKey {
@@ -1583,15 +1602,19 @@ impl PipelineKey {
         ]
         .into_iter()
         .flat_map(|template| {
-            [(false, false), (false, true), (true, false), (true, true)].map(
-                |(skinned, double_sided)| Self {
-                    template,
-                    skinned,
-                    double_sided,
-                    morphing: false,
-                    graph: 0,
-                },
-            )
+            [(false, false), (false, true), (true, false), (true, true)]
+                .into_iter()
+                .flat_map(move |(skinned, double_sided)| {
+                    // And each again for a mirrored draw.
+                    [false, true].map(|mirrored| Self {
+                        template,
+                        skinned,
+                        double_sided,
+                        morphing: false,
+                        graph: 0,
+                        mirrored,
+                    })
+                })
         })
     }
 
@@ -1611,26 +1634,33 @@ impl PipelineKey {
             double_sided: true,
             morphing: false,
             graph: self.graph,
+            // Both faces are drawn, and which is the front still decides which way a normal
+            // points.
+            mirrored: self.mirrored,
         })
     }
 
     /// Opaque draws are sorted by this.
-    fn order(self) -> (u8, bool, bool, bool, u16) {
+    fn order(self) -> (u8, bool, bool, bool, u16, bool) {
         (
             self.template as u8,
             self.skinned,
             self.morphing,
             self.double_sided,
             self.graph,
+            self.mirrored,
         )
     }
 
     /// Whether the GPU-driven path can draw this key. Skinned meshes are posed rather than
     /// fetched, morphing ones carry a vertex buffer the arena knows nothing about, and
-    /// transparent ones have to be drawn back to front.
+    /// transparent ones have to be drawn back to front. A mirrored draw takes the vertex
+    /// path too: its front faces wind the other way, which is a pipeline's to say and a
+    /// bucket of many objects has one pipeline.
     fn takes_meshlets(self) -> bool {
         !self.skinned
             && !self.morphing
+            && !self.mirrored
             && self.graph == 0
             && matches!(
                 self.template,
@@ -16935,6 +16965,7 @@ impl RenderFrame {
                         None => desc.graph.map_or(0, |g| g.id.index()),
                         Some(_) => 0,
                     },
+                    mirrored: mirrors(model),
                 },
                 model: *model,
                 skin_offset: (skin.is_some() && !from_copy)
@@ -24088,6 +24119,7 @@ impl ScenePipelines {
                 buffers: &buffers[..2 + usize::from(key.skinned)],
             },
             primitive: wgpu::PrimitiveState {
+                front_face: front_face(key.mirrored),
                 cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
                 ..Default::default()
             },
@@ -24538,6 +24570,7 @@ fn create_scene_pipelines(
                 buffers,
             },
             primitive: wgpu::PrimitiveState {
+                front_face: front_face(key.mirrored),
                 cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
                 ..Default::default()
             },

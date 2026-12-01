@@ -155,9 +155,11 @@ fn meshlet_local_camera(
     );
 }
 
-// Whether a model matrix mirrors what it places. A mirrored model's triangles wind the other
-// way on screen, so the faces its cones call hidden are the ones the rasterizer keeps, and the
-// cone test is left out for it.
+// Whether a model matrix mirrors what it places. A mirrored model takes the vertex path,
+// through pipelines whose front face is clockwise (`PipelineKey::mirrored` in renderer.rs), so
+// none of its meshlets reaches the cull; should one ever, its triangles wind the other way on
+// screen, the faces its cones call hidden are the ones the rasterizer keeps, and the cone test
+// is left out for it.
 fn meshlet_mirrored(model: mat4x4<f32>) -> bool {
     return determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz)) < 0.0;
 }

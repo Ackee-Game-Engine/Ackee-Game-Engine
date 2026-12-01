@@ -21,8 +21,9 @@
 // there and 0 where none was drawn. Only an offline capture builds it.
 
 import package::common::object::{
-    Object, SkinInfluences, morph_delta, object_appearance, object_coverage, object_fade, objects,
-    previous_morph_delta, previous_skin_deform, skin_deform, view_model_clip, wind_sway
+    Object, SkinInfluences, morph_delta, object_appearance, object_coverage, object_fade,
+    object_handedness, objects, previous_morph_delta, previous_skin_deform, skin_deform,
+    view_model_clip, wind_sway
 };
 import package::common::material::{
     MAP_METALLIC_ROUGHNESS, MAP_NORMAL, SURFACE_STANDARD, material, material_albedo, material_f0,
@@ -123,8 +124,13 @@ fn motion_out(
     out.previous = view.previous * previous_world;
     out.uv = uv;
     out.uv1 = uv1;
-    out.normal = normal;
-    out.tangent = tangent;
+    // The pre-pass draws both faces through one set of pipelines, whose front face is
+    // counter-clockwise. A mirrored object's triangles wind the other way, so the fragment
+    // stage takes its front faces for back ones and turns the normal round: it is handed the
+    // normal already turned, and turns it back. The bitangent's sign goes with the mirror.
+    let handed = object_handedness(object);
+    out.normal = normal * handed;
+    out.tangent = vec4<f32>(tangent.xyz, tangent.w * handed);
     out.fade = fade;
     @if(MATERIAL_GRAPH)
     out.world_position = world.xyz;

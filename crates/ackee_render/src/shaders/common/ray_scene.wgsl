@@ -436,7 +436,19 @@ fn ray_hit_surface(hit: RayHit, direction: vec3<f32>, spread: f32) -> RaySurface
     ));
     let e1 = (hit.object_to_world * vec4<f32>(v1.position - v0.position, 0.0));
     let e2 = (hit.object_to_world * vec4<f32>(v2.position - v0.position, 0.0));
-    let face = cross(e1, e2);
+    // An instance whose transform mirrors the mesh (a negative determinant) winds its
+    // triangles the other way in the world: two edges' cross product points into the surface
+    // there, and the bitangent a tangent's `w` stands for points the other way too.
+    let handed = select(
+        1.0,
+        -1.0,
+        determinant(mat3x3<f32>(
+            hit.object_to_world[0],
+            hit.object_to_world[1],
+            hit.object_to_world[2],
+        )) < 0.0,
+    );
+    let face = cross(e1, e2) * handed;
     let world_area = length(face) * 0.5;
     var geometric = normalize(face);
     // A back face on a double-sided material shades with both normals flipped; on a
@@ -486,7 +498,7 @@ fn ray_hit_surface(hit: RayHit, direction: vec3<f32>, spread: f32) -> RaySurface
             * 2.0 - vec2<f32>(1.0);
         let scaled = sampled * material.params.z;
         let t = normalize(world_tangent - n * dot(n, world_tangent));
-        let b = cross(n, t) * tangent.w;
+        let b = cross(n, t) * tangent.w * handed;
         n = normalize(t * scaled.x + b * scaled.y + n * sqrt(max(1.0 - dot(scaled, scaled), 0.0)));
     }
     out.normal = n;

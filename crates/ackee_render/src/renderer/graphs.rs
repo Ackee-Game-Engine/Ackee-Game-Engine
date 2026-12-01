@@ -147,13 +147,17 @@ fn forward_keys(graph: u16, template: MaterialTemplate) -> Vec<PipelineKey> {
     let mut keys = Vec::new();
     for skinned in [false, true] {
         for double_sided in [false, true] {
-            keys.push(PipelineKey {
-                template,
-                skinned,
-                double_sided,
-                morphing: false,
-                graph,
-            });
+            // And each again for a draw whose model matrix mirrors the mesh.
+            for mirrored in [false, true] {
+                keys.push(PipelineKey {
+                    template,
+                    skinned,
+                    double_sided,
+                    morphing: false,
+                    graph,
+                    mirrored,
+                });
+            }
         }
     }
     keys
@@ -329,6 +333,7 @@ impl RenderFrame {
                         buffers: &buffers,
                     },
                     primitive: wgpu::PrimitiveState {
+                        front_face: super::front_face(key.mirrored),
                         cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
                         ..Default::default()
                     },
@@ -480,13 +485,14 @@ impl RenderFrame {
             meshlet: None,
         };
         let mut pipelines = Vec::new();
-        for skinned in [false, true] {
+        for (skinned, mirrored) in [(false, false), (false, true), (true, false), (true, true)] {
             let key = PipelineKey {
                 template,
                 skinned,
                 double_sided: true,
                 morphing: false,
                 graph,
+                mirrored,
             };
             pipelines.push((
                 key,

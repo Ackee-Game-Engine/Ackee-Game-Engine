@@ -3548,6 +3548,8 @@ impl Editor {
         if let Some(time) = self.world.resource_mut::<Time>() {
             time.update_with_delta(delta);
         }
+        // Play in the editor is played in real time: the game reads the machine's clock.
+        ackee_engine::wall_clock::advance(&mut self.world, false);
         // Graph components spawned since the last frame get their breakpoints before they run.
         if self.graph_debug.is_active() {
             self.graph_debug.apply(&mut self.world);

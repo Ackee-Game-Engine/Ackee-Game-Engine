@@ -215,6 +215,7 @@ fn get(world: &World, name: &str) -> f32 {
         "light_budget" => renderer.light_budget() as f32,
         "fog_beams" => renderer.scalability().fog_beams as f32,
         "shadow_filter" => renderer.scalability().shadow_filter as f32,
+        "particle_density" => renderer.scalability().particle_density,
         // Texture streaming (Phase 28i, ADR 0068): the budget streamed material textures are
         // held to, in MiB (0: off, every level loaded), as set; and read-only, what they take
         // on the GPU now, in MiB, and whether textures uploaded now stream (a budget set, on
@@ -508,7 +509,8 @@ fn set(world: &mut World, name: &str, value: f32) -> bool {
         // so a menu learns it asked for something that is not there.
         "texture_quality" | "mesh_quality" | "lod_bias" | "foliage_density"
         | "foliage_distance" | "shadow_resolution" | "shadow_distance" | "shadow_cascades"
-        | "light_budget" | "fog_beams" | "shadow_filter" | "texture_budget_mb" => {
+        | "light_budget" | "fog_beams" | "shadow_filter" | "texture_budget_mb"
+        | "particle_density" => {
             let Some(scalability) = scalability_with(renderer.scalability(), name, value) else {
                 return false;
             };
@@ -577,6 +579,9 @@ fn scalability_with(
         "light_budget" => out.light_budget = whole(0.0, budget)?,
         "fog_beams" => out.fog_beams = whole(0.0, budget)?,
         "shadow_filter" => out.shadow_filter = whole(0.0, 2.0)?,
+        "particle_density" => {
+            out.particle_density = (0.0..=1.0).contains(&value).then_some(value)?;
+        }
         "texture_budget_mb" => {
             out.texture_budget_mb =
                 whole(0.0, ackee_render::scalability::MAX_TEXTURE_BUDGET_MB as f32)?;
@@ -896,6 +901,7 @@ mod tests {
             ("light_budget", tier_budget),
             ("fog_beams", 4096.0),
             ("shadow_filter", 0.0),
+            ("particle_density", 1.0),
             ("texture_budget_mb", 0.0),
             ("texture_resident_mb", 0.0),
             ("texture_streaming_active", 0.0),
@@ -915,6 +921,7 @@ mod tests {
             ("light_budget", 48.0),
             ("fog_beams", 1.0),
             ("shadow_filter", 2.0),
+            ("particle_density", 0.25),
             ("texture_budget_mb", 3000.0),
         ] {
             assert!(set(&mut world, name, value), "{name} takes {value}");
@@ -934,6 +941,9 @@ mod tests {
             ("light_budget", -1.0),
             ("fog_beams", 0.5),
             ("shadow_filter", 3.0),
+            ("particle_density", 1.5),
+            ("particle_density", -0.1),
+            ("particle_density", f32::NAN),
             ("texture_budget_mb", -1.0),
             ("texture_budget_mb", 12.5),
             ("texture_resident_mb", 100.0),

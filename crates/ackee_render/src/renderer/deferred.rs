@@ -185,13 +185,15 @@ impl DeferredGpu {
             MaterialTemplate::Masked,
             MaterialTemplate::Unlit,
         ] {
-            for skinned in [false, true] {
+            for (skinned, mirrored) in [(false, false), (false, true), (true, false), (true, true)]
+            {
                 let key = PipelineKey {
                     template,
                     skinned,
                     double_sided: true,
                     morphing: false,
                     graph: 0,
+                    mirrored,
                 };
                 let entry = match (template, early_feedback) {
                     (MaterialTemplate::Masked, false) => "fs_gbuffer_masked",
@@ -226,7 +228,11 @@ impl DeferredGpu {
                         buffers: &buffers,
                     },
                     // Both faces, as the pre-pass drew them: its depth is what is tested.
-                    primitive: wgpu::PrimitiveState::default(),
+                    // Which of them is the front still says which way the normal points.
+                    primitive: wgpu::PrimitiveState {
+                        front_face: super::front_face(mirrored),
+                        ..Default::default()
+                    },
                     // The pre-pass's depth, not written. Less-or-equal rather than equal, as
                     // the forward pass's depth reuse tests: the pre-pass and this pass place
                     // their vertices with different shaders, which promise the same depth to
@@ -279,6 +285,8 @@ impl DeferredGpu {
             double_sided: true,
             morphing: false,
             graph: 0,
+            // A mirrored draw is never a meshlet bucket's.
+            mirrored: false,
         });
         let mut meshlet = HashMap::new();
         let mut meshlet_tasks = HashMap::new();
@@ -898,7 +906,10 @@ pub(super) fn gbuffer_pipeline(
             compilation_options: Default::default(),
             buffers: &buffers,
         },
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: wgpu::PrimitiveState {
+            front_face: super::front_face(key.mirrored),
+            ..Default::default()
+        },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(false),

@@ -4,6 +4,7 @@
 
 mod abi151;
 mod characters;
+mod chronicler;
 mod connection;
 mod crowd_agents;
 mod destruction;
@@ -28,6 +29,8 @@ mod world_origin;
 pub use abi151::*;
 #[allow(unused_imports)]
 pub use characters::{FeetRun, check_character, check_feet};
+#[allow(unused_imports)]
+pub use chronicler::check_chronicler;
 #[allow(unused_imports)]
 pub use connection::check_connection;
 #[allow(unused_imports)]

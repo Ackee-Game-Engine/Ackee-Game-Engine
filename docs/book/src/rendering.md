@@ -375,6 +375,17 @@ material: Some((
 `OPAQUE`, `MASK` and `BLEND` to `Lit`, `Masked` and `Transparent`. `normal_scale` and
 `occlusion_strength` (both default 1) scale the normal and occlusion maps.
 
+### Mirrored instances
+
+An entity scaled by `(-1, 1, 1)`, or by any scale with an odd number of negative axes, draws
+its mesh's mirror image: the same faces are its front, they are lit from the same side, and a
+normal map's bumps lean the way they lean in the mirror. A level can place the left-hand copy
+of a right-hand model without a second file ([ADR 0153](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0153-six-things-a-game-asked-for.md)).
+
+A mirrored instance is drawn by the vertex path rather than the GPU-driven one, so a great many
+of them cost more to cull than as many unmirrored. A physics `TriMesh` collider under a
+mirroring scale keeps its triangles' solid sides.
+
 ### Swaying in the wind
 
 `sway: true` leans the surface along the wind, further the higher a vertex is above the
@@ -1560,6 +1571,61 @@ your scene.
 
 [`samples/showroom_rust`](samples.md) is the sample for all of this: two mirrors facing each
 other, a chrome sphere between them, a robot walking past and puddles that fill and drain.
+
+### Planar reflections
+
+The screen can only reflect what it shows, and a probe what it was baked with. A mirror on a
+wall, a polished floor in a hall, a still lake under a hillside want the scene itself, the
+other way up. Give the surface's entity a **`planar_reflection`** and the renderer draws the
+scene a second time each frame, from the camera's mirror image in the entity's plane, and the
+surface shows it ([ADR 0153](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0153-six-things-a-game-asked-for.md)):
+
+```ron
+(
+    name: Some("Mere"),
+    transform: (translation: (0.0, 0.4, 0.0)),
+    mesh: Some(Plane(size: 60.0)),
+    material: Some((base_color: (0.02, 0.03, 0.04, 1.0), metallic: 0.0, roughness: 0.05)),
+    planar_reflection: Some((half_size: (30.0, 30.0))),
+),
+```
+
+The mirror is the entity's **local XZ plane, facing its local +Y**: a floor or a lake as it
+stands, a wall mirror turned to face the room.
+
+| Field | Default | What it does |
+|---|---|---|
+| `half_size` | `(5.0, 5.0)` | Half the mirror's width and depth along local X and Z, in metres before the entity's scale. It says when the mirror is in view, and so whether the frame draws the reflection at all; the reflection is not cut to it |
+| `resolution` | `0.5` | The reflection's size as a share of the frame's, 0.1 to 1: at 0.5 it is a quarter of the pixels |
+| `distance` | `0.25` | How far from the plane a surface can be and still take the reflection, in metres; it fades out over the last half. A lake's waves want more than a floor |
+| `strength` | `1.0` | How much of the reflection replaces what the surface would otherwise reflect |
+| `max_roughness` | `0.35` | The roughness past which a surface stops taking it, fading over the last fifth |
+
+**What takes it.** Any surface lying in the plane, facing the way the plane faces and smooth
+enough: there is no material flag. The mirror's own mesh takes it, and so does a water body or
+a second mesh laid in the same plane. The reflection goes in front of the screen-space and
+traced reflections in the chain, and where the mirror's view found nothing (the sky), the chain
+behind it answers as before.
+
+**What is in it.** The mirror's view is a reduced one, because the renderer's history, light
+clusters and froxels belong to the one camera:
+
+- opaque and masked meshes, skinned ones included, lit by the main light with its shadows, the
+  other directional lights, the sky and the probes, toon-shaded where the scene is;
+- **not** point, spot or area lights, fog or haze, ambient occlusion or contact shadows,
+  anything that blends (glass, particles, water), terrain, foliage, crowds, hair or virtual
+  geometry.
+
+Nothing behind the mirror is in it: the view's near plane lies on the mirror.
+
+**What it costs.** One more pass over the scene's opaque meshes, at `resolution` of the frame,
+while a mirror is in view and the camera is in front of it; nothing otherwise. One mirror a
+frame is drawn: the nearest in view. The Full tier; a WebGL2-class GPU keeps the reflections
+it had.
+
+From gameplay the settings are the engine component `PlanarReflection`
+(`set_field(mirror, "PlanarReflection", "strength", 0.5)`), for a mirror that fogs over or a
+lake that freezes.
 
 ### Reflection probes
 

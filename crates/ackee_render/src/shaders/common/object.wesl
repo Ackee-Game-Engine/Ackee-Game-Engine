@@ -16,6 +16,17 @@ struct Object {
     normal_matrix: mat4x4<f32>,
 };
 
+// 1, or -1 for an object whose model matrix mirrors its mesh: a negative determinant, as a
+// scale of (-1, 1, 1) has. A mirror turns the mesh's handedness round, so the bitangent a
+// tangent's `w` stands for points the other way (a vertex stage multiplies `w` by this), and
+// its triangles wind the other way on screen (the vertex path draws a mirrored object through
+// pipelines whose front face is clockwise, `PipelineKey::mirrored` in renderer.rs).
+fn object_handedness(object: Object) -> f32 {
+    let m = object.model;
+    let mirrored = determinant(mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz)) < 0.0;
+    return select(1.0, -1.0, mirrored);
+}
+
 // How much of an object's dither survives: 1 draws it whole.
 fn object_fade(object: Object) -> f32 {
     return object.normal_matrix[3].x;

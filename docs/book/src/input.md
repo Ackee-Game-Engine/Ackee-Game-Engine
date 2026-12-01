@@ -363,6 +363,12 @@ same code as live input. Triggers are recorded as axes.
 Typed text is format version 3: each frame's text, as `input_text` read it, so a replay types
 exactly what the player typed.
 
+The wall clock is format version 7: what `clock()` answered each time the answer changed, from
+the first frame the game read it (`clock: [(frame: 12, unix_seconds: 1796081400,
+utc_offset_seconds: -18000)]`), so a replay of a game that stamps its saves stamps them the
+same. A recording of a game that never reads the clock has none and is written as before
+([The gameplay API](gameplay-api.md#the-date-and-time)).
+
 ```ron
 (
     version: 3,

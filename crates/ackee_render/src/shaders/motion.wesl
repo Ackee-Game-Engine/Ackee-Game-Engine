@@ -21,8 +21,9 @@
 // there and 0 where none was drawn. Only an offline capture builds it.
 
 import package::common::object::{
-    Object, SkinInfluences, morph_delta, object_appearance, object_coverage, object_fade, objects,
-    previous_morph_delta, previous_skin_deform, skin_deform, view_model_clip, wind_sway
+    Object, SkinInfluences, morph_delta, object_appearance, object_coverage, object_fade,
+    object_handedness, objects, previous_morph_delta, previous_skin_deform, skin_deform,
+    view_model_clip, wind_sway
 };
 import package::common::material::{
     MAP_METALLIC_ROUGHNESS, MAP_NORMAL, SURFACE_STANDARD, material, material_albedo, material_f0,
@@ -123,8 +124,13 @@ fn motion_out(
     out.previous = view.previous * previous_world;
     out.uv = uv;
     out.uv1 = uv1;
-    out.normal = normal;
-    out.tangent = tangent;
+    // The pre-pass draws both faces through one set of pipelines, whose front face is
+    // counter-clockwise. A mirrored object's triangles wind the other way, so the fragment
+    // stage takes its front faces for back ones and turns the normal round: it is handed the
+    // normal already turned, and turns it back. The bitangent's sign goes with the mirror.
+    let handed = object_handedness(object);
+    out.normal = normal * handed;
+    out.tangent = vec4<f32>(tangent.xyz, tangent.w * handed);
     out.fade = fade;
     @if(MATERIAL_GRAPH)
     out.world_position = world.xyz;
@@ -470,6 +476,25 @@ fn fs_motion_masked(in: MotionOut, @builtin(front_facing) front_facing: bool) ->
         discard;
     }
     return motion_targets(in, front_facing);
+}
+
+// The highlight mask (highlight.rs): a highlighted entity's meshes drawn again through the
+// vertex stages above, once with no depth test and once over the pre-pass's depth. What is
+// written is the blend constant, the look's code, so the stage only says where the surface
+// is: everywhere a masked material keeps, and through an appearance override's dither, whose
+// gaps would otherwise ring every cell with a line.
+@fragment
+fn fs_highlight(in: MotionOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0);
+}
+
+@fragment
+fn fs_highlight_masked(in: MotionOut) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+        discard;
+    }
+    return vec4<f32>(1.0);
 }
 
 // The object id pass (Phase 81c): drawn over the pre-pass's depth with an equal-or-nearer test

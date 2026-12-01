@@ -41,6 +41,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
+            "probe_rust.Chronicler",
             "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
@@ -490,6 +491,18 @@ fn front_of_house_from_gameplay_code() {
 /// ABI 1.23: the pause, the time scale, the real frame time and preloading from Rust gameplay
 /// code. The C++ half is `cpp_timekeeping_from_gameplay_code`, which compares its run with this
 /// one.
+/// ABI 1.53: a navigation link's ends and the wall clock from gameplay code, against a real
+/// navigation and a set clock.
+#[test]
+fn link_ends_and_the_clock_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_chronicler(&mut host, &mut world, "probe_rust.Chronicler");
+    host.unload_all(&mut world);
+}
+
 #[test]
 fn timekeeping_from_gameplay_code() {
     let path = common::probe_rust("a");
@@ -1280,6 +1293,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Broadcaster",
             "probe_rust.Cartographer",
             "probe_rust.Choreographer",
+            "probe_rust.Chronicler",
             "probe_rust.Cinematographer",
             "probe_rust.Concierge",
             "probe_rust.Couch",
@@ -1686,8 +1700,9 @@ fn frozen_abi_1_50_module_still_loads() {
     host.unload_all(&mut world);
 }
 
-/// A module built against ABI 1.52 loads on a host with ABI 1.53 (`pad_steam_input`) and runs
-/// unmodified: it reads only the table 1.52 laid out, and finds `data_handle` where 1.52 put it.
+/// A module built against ABI 1.52 loads on a host with ABI 1.53 (`pad_steam_input`, a
+/// navigation link's ends and the wall clock) and runs unmodified: it reads only the table 1.52
+/// laid out, and finds `data_handle` where 1.52 put it.
 #[test]
 fn frozen_abi_1_52_module_still_loads() {
     let mut world = World::new();

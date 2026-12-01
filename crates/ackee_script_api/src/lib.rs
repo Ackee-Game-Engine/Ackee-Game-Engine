@@ -413,6 +413,24 @@ pub const ACKEE_DATA_SYSTEMS_MINOR: u32 = 52;
 /// rather than buttons and that Steam draws its prompts. Modules check
 /// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_STEAM_INPUT_MINOR: u32 = 53;
+/// The first minor version with a navigation link's ends ([`AckeeApi::nav_link`]): where a
+/// `nav_link` entity's link starts and ends, its kind and whether it is switched on, so a game
+/// that moves something along a link (a player up a ladder) need not keep the far end in a
+/// table of its own (ADR 0153).
+pub const ACKEE_NAV_LINK_ENDS_MINOR: u32 = 53;
+/// The first minor version with the wall clock ([`AckeeApi::clock_now`], ADR 0153).
+pub const ACKEE_CLOCK_MINOR: u32 = 53;
+/// [`AckeeNavLink::flags`]: the link can be taken from its end to its start as well.
+pub const ACKEE_NAV_LINK_BIDIRECTIONAL: u32 = 1;
+/// [`AckeeNavLink::flags`]: the link is switched on ([`AckeeApi::nav_set_link_enabled`]).
+pub const ACKEE_NAV_LINK_ENABLED: u32 = 2;
+/// [`AckeeNavLink::flags`]: both ends reached the navigation of at least one agent type, so
+/// paths can take the link. A link with an end too far from any floor is known and not joined.
+pub const ACKEE_NAV_LINK_JOINED: u32 = 4;
+/// [`AckeeClock::flags`]: the clock is not the machine's. A run that does not take real time
+/// (a headless simulation, a parity run, a test) counts on from a fixed moment by the frames
+/// it has run, and a replay answers what its recording answered, so both repeat exactly.
+pub const ACKEE_CLOCK_SIMULATED: u32 = 1;
 /// [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 pub const ACKEE_STAGE_PRE_UPDATE: u32 = 0;
 /// Once per fixed simulation step, before physics, beside `on_fixed_tick`.
@@ -5895,6 +5913,58 @@ pub struct AckeeApi {
     /// engine reads itself, for no such pad, and wherever the game runs without Steam Input
     /// (no Steam, `ackee run` without the shim, Steam Input off for the game).
     pub pad_steam_input: unsafe extern "C" fn(host: *mut c_void, pad: u32) -> bool,
+
+    // ----- ABI 1.53: a navigation link's ends and the wall clock (ADR 0153). ----------------
+    // `ACKEE_NAV_LINK_ENDS_MINOR` and `ACKEE_CLOCK_MINOR`. Added before 1.53 shipped, after
+    // `pad_steam_input`.
+    /// Fills `out` with the navigation link of the entity `link` (the one with the scene's
+    /// `nav_link` section): where it starts and ends in the world, its kind, its snap radius
+    /// and cost, and whether it goes both ways, is switched on and is joined to the navigation
+    /// (ABI 1.53). The ends are the link's own, as the scene placed them and as the navigation
+    /// was last built with them; a path through the link hands back the points on the floor
+    /// nearest them. False, leaving `out` alone, where the scene has no navigation or its
+    /// navigation has no such link: an entity without a `nav_link`, a link no walking agent may
+    /// use, or one generated from a ledge, which has no entity.
+    pub nav_link:
+        unsafe extern "C" fn(host: *mut c_void, link: AckeeEntity, out: *mut AckeeNavLink) -> bool,
+    /// Fills `out` with the date and time (ABI 1.53): seconds since 1970-01-01 00:00:00 UTC and
+    /// the machine's local offset from UTC. For stamping a save and showing a clock, not for
+    /// the simulation: two machines in a network session read two clocks. In a run that does
+    /// not take real time, and in a replay, the answer is one that repeats
+    /// ([`ACKEE_CLOCK_SIMULATED`]). False, leaving `out` alone, for a null `out`.
+    pub clock_now: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeClock) -> bool,
+}
+
+/// A navigation link, for [`AckeeApi::nav_link`] (ABI 1.53).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeNavLink {
+    /// Where the link starts, in the world: its entity's position when the navigation was
+    /// built.
+    pub start: AckeeVec3,
+    /// Where it ends, in the world: the far end.
+    pub end: AckeeVec3,
+    /// `ACKEE_NAV_LINK_JUMP` to `ACKEE_NAV_LINK_CUSTOM`.
+    pub kind: u32,
+    /// `ACKEE_NAV_LINK_BIDIRECTIONAL`, `ACKEE_NAV_LINK_ENABLED`, `ACKEE_NAV_LINK_JOINED`.
+    pub flags: u32,
+    /// How far from each end the navigation looked for a floor to join it to, in metres.
+    pub radius: f32,
+    /// What a path pays to take the link, as a multiple of its length.
+    pub cost: f32,
+}
+
+/// The date and time, for [`AckeeApi::clock_now`] (ABI 1.53).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AckeeClock {
+    /// Seconds since 1970-01-01 00:00:00 UTC, leap seconds not counted.
+    pub unix_seconds: i64,
+    /// Local time less UTC, in seconds: 3600 an hour east of Greenwich. 0 where the machine
+    /// would not say.
+    pub utc_offset_seconds: i32,
+    /// `ACKEE_CLOCK_SIMULATED`.
+    pub flags: u32,
 }
 
 /// The window's latest latency figures ([`AckeeApi::latency_report`], ABI 1.51), every time in
@@ -7120,9 +7190,18 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, data_handle) == ACKEE_API_1_51_SIZE + 3 * 8);
     assert!(std::mem::offset_of!(AckeeApi, command_spawn) == ACKEE_API_1_51_SIZE + 7 * 8);
     assert!(ACKEE_API_1_52_SIZE == ACKEE_API_1_51_SIZE + 11 * 8);
-    // ABI 1.53: `pad_steam_input`.
+    // ABI 1.53: three calls. `pad_steam_input`, then (ADR 0153) `nav_link` and `clock_now`.
     assert!(std::mem::offset_of!(AckeeApi, pad_steam_input) == ACKEE_API_1_52_SIZE);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_52_SIZE + 8);
+    assert!(std::mem::offset_of!(AckeeApi, nav_link) == ACKEE_API_1_52_SIZE + 8);
+    assert!(std::mem::offset_of!(AckeeApi, clock_now) == ACKEE_API_1_52_SIZE + 2 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_52_SIZE + 3 * 8);
+    assert!(size_of::<AckeeNavLink>() == 40);
+    assert!(std::mem::offset_of!(AckeeNavLink, end) == 12);
+    assert!(std::mem::offset_of!(AckeeNavLink, kind) == 24);
+    assert!(std::mem::offset_of!(AckeeNavLink, cost) == 36);
+    assert!(size_of::<AckeeClock>() == 16);
+    assert!(std::mem::offset_of!(AckeeClock, utc_offset_seconds) == 8);
+    assert!(std::mem::offset_of!(AckeeClock, flags) == 12);
     assert!(size_of::<AckeeChunk>() == 32);
     assert!(size_of::<AckeeSystemContext>() == 32);
     assert!(size_of::<AckeeSystemInfo>() == 80);

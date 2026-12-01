@@ -68,7 +68,12 @@ accesskit_winit = "0.32"
 # The monitors' own names and a display mode tested before exclusive fullscreen asks for it
 # (`display_windows.rs`, ABI 1.20). Already in the build for ackee_render.
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Devices_Display", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Devices_Display", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Time"] }
+
+# The machine's local offset from UTC, for the wall clock gameplay reads (`wall_clock.rs`,
+# ABI 1.53). Already in the build through winit, gilrs and the standard library's own users.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 default = ["audio-devices"]

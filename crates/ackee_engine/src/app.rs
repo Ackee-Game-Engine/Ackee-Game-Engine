@@ -547,8 +547,12 @@ impl App {
             Some(delta) => time.update_with_delta(delta),
             None => time.update(),
         }
-        ackee_core::profile::begin_frame(time.frame());
-        ackee_report::set_frame(time.frame());
+        let frame = time.frame();
+        // The date and time gameplay reads this frame (ADR 0153): the machine's in a run that
+        // takes real time, one that repeats in a run that does not.
+        crate::wall_clock::advance(&mut self.world, fixed_delta.is_some());
+        ackee_core::profile::begin_frame(frame);
+        ackee_report::set_frame(frame);
         ackee_report::telemetry_frame();
         let frame_scope = ackee_core::profile::scope("frame");
 

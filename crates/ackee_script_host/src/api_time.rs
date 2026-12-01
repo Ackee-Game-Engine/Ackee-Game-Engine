@@ -9,9 +9,32 @@
 use crate::api::HostState;
 use ackee_ecs::World;
 
-use ackee_core::Time;
+use ackee_abi_core::OptOut;
+use ackee_core::{Time, WallClock};
 use ackee_scene::{AssetPreloads, PreloadState};
 use ackee_script_api::*;
+
+/// The date and time (ABI 1.53, ADR 0153): the frame's one answer, which the engine keeps in
+/// [`WallClock`]. A world without one (the host on its own, without the engine's frame loop)
+/// has no clock to read, and answers the first moment of a run that takes no real time.
+pub(crate) fn clock_now(_: &mut HostState, world: &mut World, out: OptOut<'_, AckeeClock>) -> bool {
+    if !out.is_some() {
+        return false;
+    }
+    let reading = world.resource::<WallClock>().map_or_else(
+        || WallClock::simulated(std::time::Duration::ZERO),
+        WallClock::read,
+    );
+    out.set(AckeeClock {
+        unix_seconds: reading.unix_seconds,
+        utc_offset_seconds: reading.utc_offset_seconds,
+        flags: match reading.simulated {
+            true => ACKEE_CLOCK_SIMULATED,
+            false => 0,
+        },
+    });
+    true
+}
 
 pub(crate) fn time_set_paused(_: &mut HostState, world: &mut World, paused: bool) -> AckeeStatus {
     match ackee_net::role::set_time_paused(world, paused) {

@@ -914,6 +914,11 @@ struct FrameUniform {
     /// rgb: what the specular cube is multiplied by -- a sky asset's tint (Phase 50a), one
     /// through a blend, whose target has each sky's tint in it already.
     environment_tint: [f32; 4],
+    /// The frame's mirror ([`crate::planar`], ADR 0153): its plane, unit normal and offset...
+    planar_plane: [f32; 4],
+    /// ...and x how much of the reflection a surface in the plane takes (0: no mirror this
+    /// frame), y how far from the plane it still does, z the roughness past which it does not.
+    planar_params: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -1568,6 +1573,25 @@ struct PipelineKey {
     /// The material graph whose pipelines draw it (Phase 74, [`GraphId`]), or zero for a
     /// template material.
     graph: u16,
+    /// Whether the draw's model matrix mirrors the mesh (a negative determinant: a scale of
+    /// `(-1, 1, 1)`), which turns every triangle's winding round on screen. Its pipelines take
+    /// clockwise triangles as the front ones, so the faces culled and the faces lit are the
+    /// mesh's own ([ADR 0153](../../../docs/adr/0153-six-things-a-game-asked-for.md)).
+    mirrored: bool,
+}
+
+/// Which way round a front face winds on screen for a draw: counter-clockwise, and clockwise
+/// for one whose model matrix mirrors the mesh.
+pub(crate) fn front_face(mirrored: bool) -> wgpu::FrontFace {
+    match mirrored {
+        true => wgpu::FrontFace::Cw,
+        false => wgpu::FrontFace::Ccw,
+    }
+}
+
+/// Whether a model matrix mirrors what it places: a negative determinant of its linear part.
+pub(crate) fn mirrors(model: &Mat4) -> bool {
+    ackee_core::math::Mat3::from_mat4(*model).determinant() < 0.0
 }
 
 impl PipelineKey {
@@ -1583,15 +1607,19 @@ impl PipelineKey {
         ]
         .into_iter()
         .flat_map(|template| {
-            [(false, false), (false, true), (true, false), (true, true)].map(
-                |(skinned, double_sided)| Self {
-                    template,
-                    skinned,
-                    double_sided,
-                    morphing: false,
-                    graph: 0,
-                },
-            )
+            [(false, false), (false, true), (true, false), (true, true)]
+                .into_iter()
+                .flat_map(move |(skinned, double_sided)| {
+                    // And each again for a mirrored draw.
+                    [false, true].map(|mirrored| Self {
+                        template,
+                        skinned,
+                        double_sided,
+                        morphing: false,
+                        graph: 0,
+                        mirrored,
+                    })
+                })
         })
     }
 
@@ -1611,26 +1639,33 @@ impl PipelineKey {
             double_sided: true,
             morphing: false,
             graph: self.graph,
+            // Both faces are drawn, and which is the front still decides which way a normal
+            // points.
+            mirrored: self.mirrored,
         })
     }
 
     /// Opaque draws are sorted by this.
-    fn order(self) -> (u8, bool, bool, bool, u16) {
+    fn order(self) -> (u8, bool, bool, bool, u16, bool) {
         (
             self.template as u8,
             self.skinned,
             self.morphing,
             self.double_sided,
             self.graph,
+            self.mirrored,
         )
     }
 
     /// Whether the GPU-driven path can draw this key. Skinned meshes are posed rather than
     /// fetched, morphing ones carry a vertex buffer the arena knows nothing about, and
-    /// transparent ones have to be drawn back to front.
+    /// transparent ones have to be drawn back to front. A mirrored draw takes the vertex
+    /// path too: its front faces wind the other way, which is a pipeline's to say and a
+    /// bucket of many objects has one pipeline.
     fn takes_meshlets(self) -> bool {
         !self.skinned
             && !self.morphing
+            && !self.mirrored
             && self.graph == 0
             && matches!(
                 self.template,
@@ -1676,6 +1711,9 @@ struct Draw {
     /// The entity's appearance override ([`crate::Appearance`]) as the object buffer carries
     /// it: zero for none.
     appearance: crate::appearance::ObjectAppearance,
+    /// The entity's highlight ([`crate::Highlight`], ADR 0153), as its look's number in the
+    /// frame's list.
+    highlight: Option<u8>,
 }
 
 /// A static mesh's draw as extraction leaves it: entity, model, renderer, fade, and whether
@@ -1688,7 +1726,9 @@ const EXTRACT_CHUNK: usize = 256;
 impl Draw {
     /// Whether the material asks for something only the classic vertex path does: a sway, a
     /// mesh left out of the shadow views, or a view model's squeezed depth -- or the entity
-    /// has an appearance override, whose dither the shadow views need a fragment stage for.
+    /// has an appearance override, whose dither the shadow views need a fragment stage for,
+    /// or a highlight, whose mask is drawn from the vertex path's draws and has to reach a
+    /// mesh the GPU's own cull would call hidden.
     /// The GPU-driven path emits its vertices and picks its casters without a material to ask.
     fn needs_vertex_path(&self) -> bool {
         // A graph material's pipelines are the vertex path's (renderer/graphs.rs).
@@ -1697,6 +1737,7 @@ impl Draw {
             || !self.cast_shadows
             || self.view_model
             || self.appearance != crate::appearance::ObjectAppearance::default()
+            || self.highlight.is_some()
     }
 
     /// Which shadow pipeline the draw casts with: 0 opaque (depth only), 1 masked (the
@@ -2068,6 +2109,8 @@ pub(crate) struct FrameContent {
     impostors: Vec<crate::impostor::ImpostorBatch>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
+    /// Planar reflections ([`crate::planar`], ADR 0153), where their entities put them.
+    planar_mirrors: Vec<crate::planar::PlacedMirror>,
     /// The reflection probes with a captured cube (Phase 50f), in entity order: what the
     /// Downlevel tier lights a camera inside one's box with.
     captured_probes: Vec<(Entity, Vec3, Vec3)>,
@@ -2093,6 +2136,8 @@ pub(crate) struct FrameContent {
     /// every entity drawn with one. Shared with the assets half, which makes it again only
     /// when an override or the hierarchy changes.
     appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
+    /// The highlights ([`crate::highlight`], ADR 0153): every highlighted entity's look.
+    highlights: std::sync::Arc<crate::highlight::HighlightStyles>,
 }
 
 enum Target {
@@ -2143,6 +2188,8 @@ struct FrameTextures {
     traced_reflections: bool,
     /// The traced reflections' targets' generation.
     ray_generation: u64,
+    /// The planar reflection's targets' generation (planar.rs).
+    planar_generation: u64,
 }
 
 /// What an upscaled frame was drawn with. A frame that differs from the last in any of it
@@ -4130,6 +4177,11 @@ pub(crate) struct RenderAssets {
     appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
     /// The world's change tick when `appearances` was last made; `None` makes it again.
     appearance_tick: Option<u64>,
+    /// The highlights, resolved down the hierarchy and numbered by look
+    /// ([`crate::highlight`], ADR 0153): made again as `appearances` is.
+    highlights: std::sync::Arc<crate::highlight::HighlightStyles>,
+    /// The world's change tick when `highlights` was last made; `None` makes it again.
+    highlight_tick: Option<u64>,
     /// Whether rooms and portals cull what their walls hide ([`Renderer::set_room_culling`]).
     room_culling: bool,
     /// The player's colour-vision filter (Phase 59e), put on every grade.
@@ -4330,6 +4382,9 @@ pub(crate) struct RenderFrame {
     /// The outline pass, built the first frame that draws outlines and dropped whenever the
     /// shaders are rebuilt, so a renderer that never draws one never compiles it.
     outline_gpu: Option<crate::toon::OutlineGpu>,
+    /// The highlight pass over the frame (highlight.rs, ADR 0153), built the first frame an
+    /// entity is highlighted and dropped whenever the shaders are rebuilt.
+    highlight_gpu: Option<crate::highlight::HighlightGpu>,
     /// The deferred pipeline (ADR 0069): where this frame's choice comes from, and its GPU
     /// half, built the first frame that draws deferred and dropped whenever the shaders are
     /// rebuilt, so a renderer that never draws deferred never compiles it.
@@ -4361,6 +4416,12 @@ pub(crate) struct RenderFrame {
     stats: RenderStats,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+    /// The planar reflection's targets and its view's frame uniform (planar.rs, ADR 0153)...
+    planar: crate::planar::PlanarTargets,
+    /// ...and that view's frame bind group: the camera's resources under the mirror's
+    /// uniform. `None` until a frame draws a mirror, and on the Downlevel tier, which has
+    /// none.
+    planar_frame_bind_group: Option<wgpu::BindGroup>,
     /// The built-in white and soft-dot textures, by the assets half's handles: what a stale
     /// texture falls back on and what particles draw with.
     white_texture: Handle<GpuTexture>,
@@ -5458,6 +5519,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let planar = crate::planar::PlanarTargets::new(&device, size_of::<FrameUniform>() as u64);
         let clusters =
             ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters(), cache);
         let environment = crate::environment::EnvironmentGpu::new(
@@ -5719,6 +5781,7 @@ impl Renderer {
                     .map(|decals| (decals.albedo(), decals.normal())),
                 surface_state: surface_state.view(),
                 cloud_shadow: (caps.tier == Tier::Full).then(|| clouds.shadow_map()),
+                planar: (caps.tier == Tier::Full).then(|| planar.view()),
             },
         );
 
@@ -5892,6 +5955,8 @@ impl Renderer {
                 hidden_tick: None,
                 appearances: std::sync::Arc::default(),
                 appearance_tick: None,
+                highlights: std::sync::Arc::default(),
+                highlight_tick: None,
                 scene_shadows: shadow_settings,
                 room_culling: true,
                 color_vision: crate::color_vision::IDENTITY,
@@ -6023,6 +6088,7 @@ impl Renderer {
                 toon: None,
                 outline: None,
                 outline_gpu: None,
+                highlight_gpu: None,
                 pipeline_choice: Default::default(),
                 gbuffer_view: Default::default(),
                 deferred_gpu: None,
@@ -6041,6 +6107,8 @@ impl Renderer {
                 stats: RenderStats::default(),
                 frame_buffer,
                 frame_bind_group,
+                planar,
+                planar_frame_bind_group: None,
                 white_texture: Handle::from_raw_parts(u32::MAX, 0),
                 skin_layout,
                 skin_buffer,
@@ -6991,11 +7059,13 @@ impl RenderFrame {
             (Some(layout), true) => layout,
             _ => &self.frame_layout_downlevel,
         };
-        self.frame_bind_group = self.clusters.frame_bind_group(
-            &self.device,
-            frame_layout,
+        // The camera's group, and the mirror's (planar.rs): the same resources under the
+        // mirror's own frame uniform, with one empty texel where the reflection is bound,
+        // since that view draws into the reflection and cannot read it.
+        let resources = |frame, planar| -> FrameResources<'_> {
             FrameResources {
-                frame: &self.frame_buffer,
+                frame,
+                planar,
                 // The Downlevel layout has no probe bindings, so the group must not carry
                 // them either.
                 probes: self
@@ -7031,8 +7101,22 @@ impl RenderFrame {
                 decals: self.decal_resources(),
                 surface_state: self.surface_state.view(),
                 cloud_shadow: full.then(|| self.clouds.shadow_map()),
-            },
+            }
+        };
+        let camera_group = self.clusters.frame_bind_group(
+            &self.device,
+            frame_layout,
+            resources(&self.frame_buffer, full.then(|| self.planar.view())),
         );
+        let mirror_group = full.then(|| {
+            self.clusters.frame_bind_group(
+                &self.device,
+                frame_layout,
+                resources(&self.planar.frame_buffer, Some(self.planar.placeholder())),
+            )
+        });
+        self.frame_bind_group = camera_group;
+        self.planar_frame_bind_group = mirror_group;
         // The deck's own march reads the sky-view table for its ambient light, and this is
         // where the table can have been swapped out from under it: a scene that turns its
         // atmosphere off binds a 1x1 black in its place.
@@ -7488,6 +7572,31 @@ impl Renderer {
         self.assets.appearances = std::sync::Arc::new(resolved);
     }
 
+    /// Makes the highlights again ([`crate::Highlight`], ADR 0153), as the appearance
+    /// overrides are made: every frame while any entity is highlighted, and otherwise only
+    /// when one has changed since the last time, so a world with none costs a scan of an
+    /// empty query.
+    fn refresh_highlights(&mut self, world: &World) {
+        let now = world.change_tick();
+        if self.assets.highlights.is_empty()
+            && let Some(tick) = self.assets.highlight_tick.filter(|&tick| tick <= now)
+        {
+            let after = tick.saturating_sub(1);
+            let mut changed = world
+                .query_ref_filtered_since::<Entity, ackee_ecs::Changed<crate::Highlight>>(after);
+            if changed.next().is_none() {
+                return;
+            }
+        }
+        self.assets.highlight_tick = Some(now);
+        let resolved = crate::highlight::resolved(world);
+        if resolved.is_empty() && self.assets.highlights.is_empty() {
+            return;
+        }
+        self.assets.highlights =
+            std::sync::Arc::new(crate::highlight::HighlightStyles::new(&resolved));
+    }
+
     /// Draws the 3D camera orthographically, `half_height` metres above and below the middle
     /// of the view, as an editor's axis views do; `None` goes back to perspective. It sees
     /// what the 2D camera does: no local lights, depth of field or motion blur.
@@ -7578,6 +7687,7 @@ impl RenderFrame {
         // Built again from these sources, against this tier's frame layout, the next frame that
         // draws outlines.
         self.outline_gpu = None;
+        self.highlight_gpu = None;
         self.deferred_gpu = None;
         self.deferred_failed = false;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -8016,8 +8126,12 @@ impl RenderFrame {
                     decals: self.decal_resources(),
                     surface_state: self.surface_state.view(),
                     cloud_shadow: full.then(|| self.clouds.shadow_map()),
+                    planar: full.then(|| self.planar.view()),
                 },
             );
+            // The mirror's group was made of the old resources: the next frame with a mirror
+            // makes it again.
+            self.planar_frame_bind_group = None;
             self.clusters = clusters;
             self.shadow_maps = shadow_maps;
         }
@@ -9248,6 +9362,72 @@ impl RenderFrame {
     /// The deferred pipeline's GPU half (ADR 0069), built the first frame that asks for it, as
     /// the outline pass is. False where it cannot be built on this device, which is reported
     /// once; the frames that ask then draw forward.
+    /// The highlights for this frame (highlight.rs, ADR 0153): the mask's pipelines and target
+    /// and the pass over the frame the first time they are wanted, and this frame's looks,
+    /// their colours undone for the tonemapper as the ink's is.
+    fn prepare_highlights(&mut self, styles: &[crate::Highlight]) {
+        let defines = shader_defines(&self.caps);
+        let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+        let new_mask = match self.shader_sources.build("motion.wgsl", &defines) {
+            Ok(source) => self.screen_space.ensure_highlight_mask(
+                &self.device,
+                &source,
+                &self.material_layout,
+                &motion_vertex_layouts(),
+                cache,
+            ),
+            Err(error) => {
+                tracing::error!(%error, "the highlight mask does not build");
+                return;
+            }
+        };
+        if self.highlight_gpu.is_none() {
+            let source = match self.shader_sources.build("highlight.wgsl", &defines) {
+                Ok(source) => source,
+                Err(error) => {
+                    tracing::error!(%error, "the highlight shader does not build");
+                    return;
+                }
+            };
+            self.highlight_gpu = Some(crate::highlight::HighlightGpu::new(
+                &self.device,
+                &source,
+                cache,
+            ));
+        }
+        let post = &self.post;
+        let exposure = post
+            .settings
+            .exposure
+            .multiplier(self.frame_camera_physical.as_ref());
+        let uniform = crate::highlight::HighlightUniform::new(
+            styles,
+            |colour| {
+                crate::toon::ink_before_tonemap(colour, post.settings.tonemapping, &post.grading)
+            },
+            post.settings.exposure.is_metered(),
+            exposure,
+            (self.width, self.height),
+        );
+        let (Some(gpu), Some(mask)) = (
+            self.highlight_gpu.as_mut(),
+            self.screen_space.highlight_mask_view(),
+        ) else {
+            return;
+        };
+        if new_mask {
+            gpu.mask_changed();
+        }
+        gpu.prepare(
+            &self.device,
+            &self.queue,
+            &uniform,
+            (self.width, self.height),
+            mask,
+            &post.exposure.result_view,
+        );
+    }
+
     /// Builds the object id pass (Phase 81c) the first frame a capture asks for ids: the
     /// pre-pass's shader with `OBJECT_IDS`, and its target at the pre-pass's size.
     fn ensure_object_ids(&mut self) {
@@ -13566,6 +13746,7 @@ impl Renderer {
         let camera_pipeline = camera.and_then(|(_, camera)| camera.pipeline);
         self.refresh_hidden(world);
         self.refresh_appearances(world);
+        self.refresh_highlights(world);
         let extract_scope = ackee_core::profile::scope("render extract");
         let mut settings = self.take_frame_settings(frame_delta, frame_real_delta, physical_camera);
         settings.pipeline.camera = camera_pipeline;
@@ -14154,11 +14335,18 @@ impl Renderer {
         // A culled room's meshes stay for the sun's views, the ray scene and the clipmap,
         // where any of them could be drawn this frame; otherwise they are dropped.
         // (Probes carry them whether or not rays are traced, so the traced case needs only
-        // reflections.)
+        // reflections.) They stay for a mirror too (planar.rs): what it shows is in its own
+        // view, which the camera's rooms have nothing to say about, and a room the camera
+        // cannot see into can stand open behind it, in plain sight of the mirror.
+        let mirrors = self.assets.caps.tier == Tier::Full
+            && world
+                .query_ref::<(Entity, &crate::planar::PlanarReflection)>()
+                .any(|(e, _)| !self.assets.hidden.contains(&e));
         let carry_culled = light.shadows
             || (settings.ray_tracing && settings.post.reflections.is_some())
             || settings.voxels.enabled
             || settings.probes.enabled
+            || mirrors
             || settings.debug_view != DebugView::None;
         let mut room_members = self
             .assets
@@ -14345,6 +14533,7 @@ impl Renderer {
         );
         let walked: Vec<Walked> = {
             let (rooms, members, view) = (&rooms, &*room_members, &view);
+            let highlights = &*self.assets.highlights;
             let scalability = &settings.scalability;
             let mesh_pool = &self.assets.meshes;
             ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
@@ -14371,6 +14560,12 @@ impl Renderer {
                         let key =
                             r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
                         let (keeps, found) = rooms.look_up(graph, members, e, &model, key, bounds);
+                        // A highlighted entity is drawn wherever it is (ADR 0153): its line
+                        // shows through the walls the rooms would cull it behind, and its
+                        // mesh, not an impostor of it, is what the mask is drawn from.
+                        let highlighted = highlights.of.contains_key(&e);
+                        let keeps = keeps || highlighted;
+                        let impostor = impostor.filter(|_| !highlighted);
                         let mut behind = !keeps;
                         if behind && !carry_culled {
                             return (e, found, behind, Vec::new(), None);
@@ -14554,7 +14749,7 @@ impl Renderer {
             })
             .flat_map(|(emitter, mesh)| {
                 emitter
-                    .mesh_instances()
+                    .mesh_instances(&settings.scalability)
                     .into_iter()
                     .filter(|(_, look)| !look.is_invisible())
                     .map(move |(model, look)| (model, mesh, look))
@@ -14567,7 +14762,7 @@ impl Renderer {
             .filter(|(e, _)| !self.assets.hidden.contains(e))
         {
             for emitter in emitter.with_children() {
-                emitter.push_trails(&mut trails);
+                emitter.push_trails(&mut trails, &settings.scalability);
             }
         }
         for (_, renderer) in world
@@ -14601,6 +14796,7 @@ impl Renderer {
         let flares = self.extract_flares(world, alpha);
         let mut content = FrameContent {
             appearances: self.assets.appearances.clone(),
+            highlights: self.assets.highlights.clone(),
             meshes,
             virtual_meshes,
             virtual_room_culled,
@@ -14675,8 +14871,13 @@ impl Renderer {
                 .map(|(e, i, emitter)| {
                     let mut copy = emitter.without_children();
                     copy.owner = Some((e, i));
+                    // The `particle_density` setting: the frame's copy loses the share left
+                    // undrawn; the emitter the game steps and reads keeps every one.
+                    copy.thin(&settings.scalability);
                     copy
                 })
+                // An emitter thinned to nothing draws nothing, and takes no slot.
+                .filter(|copy| !copy.particles.is_empty())
                 .collect(),
             particle_meshes,
             trails,
@@ -14777,6 +14978,20 @@ impl Renderer {
                     );
                     culled.volumes += u32::from(!kept);
                     kept
+                })
+                .collect(),
+            planar_mirrors: world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::planar::PlanarReflection,
+                )>()
+                .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .map(|(_, t, g, i, mirror)| crate::planar::PlacedMirror {
+                    settings: *mirror,
+                    model: render_transform(t, g, i, alpha).matrix(),
                 })
                 .collect(),
             fog_volumes: world
@@ -15948,6 +16163,11 @@ impl RenderFrame {
         let outline_frame = self
             .outline
             .filter(|_| camera.perspective && self.debug_view == DebugView::None);
+        // Highlights (ADR 0153) are drawn from the pre-pass's vertex stages over its depth.
+        // Not in a debug view, whose colours are exact, and not under an orthographic camera.
+        let highlight_frame = !content.highlights.is_empty()
+            && camera.perspective
+            && self.debug_view == DebugView::None;
         // The deferred pipeline (ADR 0069), as far as it can be decided this early: what was
         // asked for, on a tier and a camera and in a view that can take it. A frame that asks
         // draws the pre-pass, whose depth the G-buffer is drawn over.
@@ -15986,6 +16206,7 @@ impl RenderFrame {
             || contact_shadows
             || generating
             || outline_frame.is_some()
+            || highlight_frame
             // Soft particles read the pre-pass's depth (Phase 41b), and so does the compute
             // pass's depth collision (Phase 41c).
             || content.particles.iter().any(|e| e.desc.soft > 0.0)
@@ -16005,6 +16226,11 @@ impl RenderFrame {
         // (Phase 81c). The Full tier's objects are one array, which the ids index.
         if pre_pass && self.capture_passes.object_ids && self.caps.tier == Tier::Full {
             self.ensure_object_ids();
+        }
+        // The highlight mask's pipelines and target and the pass over the frame, the first
+        // frame an entity is highlighted, and this frame's looks.
+        if highlight_frame {
+            self.prepare_highlights(&content.highlights.styles);
         }
         // Soft particles read the pre-pass's depth (Phase 41b); without one they are bound a
         // stand-in and the view uniform says they are not soft this frame.
@@ -16044,6 +16270,47 @@ impl RenderFrame {
                 .expect("ray tracing needs the reflection passes");
             traced.ensure_targets(&self.device, self.width, self.height, scale);
         }
+        // The frame's mirror (planar.rs, ADR 0153): the nearest planar reflection in view
+        // that the camera is in front of, and the view it is drawn from. The Full tier, under
+        // a perspective camera, and not in a debug view, whose colours are exact.
+        let mirror_view = (self.caps.tier == Tier::Full
+            && camera.perspective
+            && self.debug_view == DebugView::None)
+            .then(|| {
+                crate::planar::choose(&content.planar_mirrors, camera.position, |mirror| {
+                    let [x, z] = mirror.settings.half_size;
+                    let bounds = Aabb {
+                        min: Vec3::new(-x, -0.01, -z),
+                        max: Vec3::new(x, 0.01, z),
+                    };
+                    camera_frustum.intersects(&mirror.model, &bounds)
+                })
+            })
+            .flatten()
+            .and_then(|(placed, plane)| {
+                let view = camera.projection.inverse() * camera.view_proj;
+                crate::planar::MirrorView::new(
+                    plane,
+                    view,
+                    camera.projection,
+                    camera.position,
+                    camera.forward,
+                )
+                .map(|mirror| (placed, mirror))
+            });
+        if let Some((placed, _)) = &mirror_view {
+            let (width, height) = crate::planar::PlanarTargets::size(
+                self.width,
+                self.height,
+                placed.settings.sanitized().resolution,
+            );
+            self.planar.ensure(&self.device, width, height);
+        }
+        let (planar_plane, planar_params) = crate::planar::frame_params(
+            mirror_view
+                .as_ref()
+                .map(|(placed, mirror)| (&placed.settings, mirror.plane)),
+        );
         let frame_textures = FrameTextures {
             ambient_occlusion: ambient_occlusion.is_some(),
             contact_shadows,
@@ -16051,8 +16318,11 @@ impl RenderFrame {
             screen_generation: self.screen_space.generation,
             traced_reflections,
             ray_generation: self.ray_reflections.as_ref().map_or(0, |t| t.generation),
+            planar_generation: self.planar.generation(),
         };
-        if frame_textures != self.frame_textures {
+        if frame_textures != self.frame_textures
+            || (mirror_view.is_some() && self.planar_frame_bind_group.is_none())
+        {
             self.frame_textures = frame_textures;
             self.rebuild_frame_bind_group();
         }
@@ -16268,9 +16538,44 @@ impl RenderFrame {
                 let [r, g, b] = self.environment.shading_tint();
                 [r, g, b, 0.0]
             },
+            planar_plane,
+            planar_params,
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        // The mirror's view of the frame (planar.rs): the camera's uniform with the view
+        // replaced by its mirror image, and everything that belongs to the camera's own
+        // screen switched off, because none of it was made for this view.
+        if let Some((placed, mirror)) = &mirror_view {
+            let (width, height) = crate::planar::PlanarTargets::size(
+                self.width,
+                self.height,
+                placed.settings.sanitized().resolution,
+            );
+            let mut reflected = frame;
+            reflected.view_proj = mirror.view_proj.to_cols_array_2d();
+            reflected.camera_position = mirror.position.extend(1.0).to_array();
+            reflected.camera_forward = mirror.forward.extend(0.0).to_array();
+            // No ambient occlusion and no screen-space reflections: they are the camera's.
+            reflected.screen = [1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0];
+            // No traced reflections, and no contact march.
+            reflected.reflections[0] = 0.0;
+            reflected.soft_shadows[2] = 0.0;
+            // No local lights, decals or binned lists: the clusters are the camera's.
+            reflected.light_counts[1] = 0;
+            reflected.light_counts[2] = 0;
+            reflected.light_counts[3] = 0;
+            // No fog, whose froxels are the camera's, and the haze read at no distance: its
+            // first slice is clear air.
+            reflected.fog_albedo[3] = 0.0;
+            reflected.atmosphere[1] = 1.0e30;
+            // No debug view and no texture feedback from a view the streamer does not know.
+            reflected.debug = [0, frame.debug[1], 0, frame.debug[3]];
+            // And no mirror in the mirror.
+            reflected.planar_params = [0.0; 4];
+            self.queue
+                .write_buffer(&self.planar.frame_buffer, 0, bytemuck::bytes_of(&reflected));
+        }
         // The outline pass's uniform and bind group, over the pre-pass this frame draws, and its
         // pipeline the first time a frame asks for one.
         if let Some(settings) = outline_frame {
@@ -16583,6 +16888,12 @@ impl RenderFrame {
         let mut transparent = Vec::new();
         // Opaque meshes (with their bounds) that may cast shadows into some shadow view.
         let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
+        // What the frame's mirror shows (planar.rs, ADR 0153): the opaque and masked draws in
+        // its view, each through the vertex path whatever path the camera draws it by.
+        let mirror_frustum = mirror_view
+            .as_ref()
+            .map(|(_, mirror)| Frustum::new(&mirror.cull_view_proj));
+        let mut reflection_draws: Vec<Draw> = Vec::new();
         // Transparent casters, for the coloured shadow layer. They are gathered here rather
         // than taken from the forward list because a stained window can be off screen and
         // still colour the floor it lights: the camera's frustum has nothing to say about it.
@@ -16941,6 +17252,7 @@ impl RenderFrame {
                         None => desc.graph.map_or(0, |g| g.id.index()),
                         Some(_) => 0,
                     },
+                    mirrored: mirrors(model),
                 },
                 model: *model,
                 skin_offset: (skin.is_some() && !from_copy)
@@ -16960,6 +17272,7 @@ impl RenderFrame {
                     .or_else(|| entity.and_then(|e| content.appearances.get(&e)))
                     .map(crate::appearance::ObjectAppearance::new)
                     .unwrap_or_default(),
+                highlight: entity.and_then(|e| content.highlights.of.get(&e).copied()),
             };
             // An override at no opacity draws nothing, casts nothing and is in no bounce of
             // light: the draw stops here, after its cloth has been asked for, so a cape that
@@ -17041,6 +17354,25 @@ impl RenderFrame {
                     self.geometry.as_ref(),
                 );
             draw.driven = driven;
+            // In the mirror: anything opaque its view holds, the camera's rooms and frustum
+            // having nothing to say about what a mirror shows. Not a view model, which is the
+            // player's own hands; not a draw that morphs in the vertex shader or is shaded by
+            // a graph, whose pipelines are built for the frames that use them.
+            if let Some(frustum) = &mirror_frustum
+                && !transparent_template
+                && !desc.view_model
+                && !draw.key.morphing
+                && draw.key.graph == 0
+                && frustum.intersects(model, &bounds)
+            {
+                if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
+                    pass.request(key);
+                }
+                reflection_draws.push(Draw {
+                    driven: false,
+                    ..draw
+                });
+            }
             if !behind && camera_frustum.intersects(model, &bounds) {
                 receiver_floor = receiver_floor.min(world_lowest(model, &bounds));
             }
@@ -17087,6 +17419,7 @@ impl RenderFrame {
             (material.to_bits(), mesh.to_bits())
         };
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
+        reflection_draws.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
         drop(cpu_scope);
         cpu_scope = ackee_core::profile::scope("render shadow lists");
@@ -17618,7 +17951,15 @@ impl RenderFrame {
                 .chain(virtual_models.iter().zip(&virtual_appearances).map(
                     |(model, appearance)| ObjectUniform::drawn(model, 1.0, 0.0, false, appearance),
                 ))
+                // The mirror's draws (planar.rs), after everything else so that no other
+                // object's place moves in a frame with a mirror.
+                .chain(
+                    reflection_draws.iter().map(|d| {
+                        ObjectUniform::drawn(&d.model, d.fade, sway(d), false, &d.appearance)
+                    }),
+                )
                 .collect();
+        let reflection_base = (objects.len() - reflection_draws.len()) as u32;
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
             (Some(storage), Tier::Full) => storage,
             _ => &self.object_chunk_layout,
@@ -17773,6 +18114,33 @@ impl RenderFrame {
             forward[meshlet_count..].iter().map(item).collect();
         let forward_batches: Vec<Batch<ForwardBatchKey>> =
             batch(&forward_items, meshlet_count as u32, chunk);
+        // The mirror's batches (planar.rs), over the objects appended for them.
+        let reflection_items: Vec<DrawItem<ForwardBatchKey>> =
+            reflection_draws.iter().map(item).collect();
+        let reflection_batches: Vec<Batch<ForwardBatchKey>> =
+            batch(&reflection_items, reflection_base, chunk);
+        // The highlighted draws (ADR 0153): each one's batch, its place in the batch and its
+        // look, in the order the mask draws them. A later draw is written over an earlier
+        // one, so they go by look, and where two highlighted things overlap on screen it is
+        // always the same one that shows.
+        let highlight_marks: Vec<(usize, u32, u8)> = match highlight_frame {
+            true => {
+                let mut marks: Vec<(usize, u32, u8)> = forward_batches
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, b)| {
+                        let forward = &forward;
+                        (0..b.count).filter_map(move |k| {
+                            let draw = forward.get((b.first + k) as usize)?;
+                            draw.highlight.map(|look| (i, k, look))
+                        })
+                    })
+                    .collect();
+                marks.sort_by_key(|&(i, k, look)| (look, i, k));
+                marks
+            }
+            false => Vec::new(),
+        };
         // Where each batch's posed copy sat last frame, for the pre-pass. A posed copy is
         // geometry of its own and never shares a batch, so a batch has at most one.
         let previous_posed: Vec<Option<crate::skinning::PosedRange>> = forward_batches
@@ -18950,6 +19318,8 @@ impl RenderFrame {
             shadow_view_stride,
             ref scene,
             ref frame_bind_group,
+            ref planar,
+            ref planar_frame_bind_group,
             ref clusters,
             ref objects,
             ref virtual_culler,
@@ -18997,6 +19367,7 @@ impl RenderFrame {
             ref frame_generation,
             ref dynamic,
             ref outline_gpu,
+            ref highlight_gpu,
             ref deferred_gpu,
             ref material_graphs,
             ..
@@ -19568,6 +19939,60 @@ impl RenderFrame {
         forward_reads.extend(sky_blend);
         forward_reads.extend(cloud_shadow);
         forward_reads.extend(posed_geometry);
+        // The planar reflection (planar.rs, ADR 0153): the frame's mirror's view of the
+        // scene, drawn before anything that reads it. The opaque draws in its view through
+        // the forward pipelines, under the mirror's own frame group; what it leaves clear
+        // (alpha 0) is what the reflection chain behind it answers for. Not in the graph
+        // without a mirror in view.
+        if let (Some(_), Some((mirror_colour, mirror_depth)), Some(mirror_group)) = (
+            mirror_view.as_ref(),
+            planar.attachments(),
+            planar_frame_bind_group.as_ref(),
+        ) {
+            let reflection = graph.import("planar reflection", mirror_colour);
+            let reads = forward_reads.clone();
+            forward_reads.push(reflection);
+            let reflection_batches = &reflection_batches;
+            graph.add_pass("planar reflection", &reads, &[reflection], move |ctx| {
+                let mut pass = begin_forward_pass(
+                    ctx.encoder,
+                    "ackee planar reflection",
+                    mirror_colour,
+                    mirror_depth,
+                    Some(wgpu::Color::TRANSPARENT),
+                );
+                let mut current = None;
+                for b in reflection_batches {
+                    let (key, material, handle, skin, posed, _) = b.key;
+                    let (Some(pipeline), Some(mesh), Some(material)) = (
+                        scene.forward.get(&key),
+                        meshes.get(handle),
+                        materials.get(material),
+                    ) else {
+                        continue;
+                    };
+                    if current != Some(key) {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, mirror_group, &[]);
+                        current = Some(key);
+                    }
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    let (offset, instance) = objects.locate(b.first);
+                    pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                    if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                        continue;
+                    }
+                    if let Some(skin) = skin {
+                        let Some(skin_buffer) = mesh.skin_buffer.as_ref() else {
+                            continue;
+                        };
+                        pass.set_bind_group(3, skin_bind_group, &[skin]);
+                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                    }
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                }
+            });
+        }
         // The fog's froxels: what scatters in each one, then the march along the view. It
         // reads the shadow maps and the cluster lists through the frame group, which is why it
         // comes after them and before the forward pass.
@@ -19748,6 +20173,8 @@ impl RenderFrame {
         // The depth pyramid's node, where the pre-pass builds one: the lens flares read it too.
         let mut depth_pyramid = None;
         graph.begin_group(RecordingGroup::pool("record pre-pass"));
+        // The highlight mask's node, once its pass is in the graph (ADR 0153).
+        let mut highlight_mask = None;
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
             let previous_posed = &previous_posed;
@@ -20130,6 +20557,147 @@ impl RenderFrame {
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                     }
                 });
+            }
+            // The highlight mask (highlight.rs, ADR 0153): the highlighted draws again, through
+            // the pre-pass's vertex stages. Every one first with no depth test, writing its
+            // look's code for "hidden", then every one over the pre-pass's depth, writing
+            // "seen" where it is the nearest surface. Not in the graph without a highlight.
+            if let Some(mask_view) = screen_space
+                .highlight_mask_view()
+                .filter(|_| highlight_frame && !highlight_marks.is_empty())
+            {
+                let mask = graph.import("highlight mask", mask_view);
+                highlight_mask = Some(mask);
+                let mask_batches = &forward_batches;
+                let marks = &highlight_marks;
+                graph.add_pass(
+                    "highlight mask",
+                    &[scene_depth, velocity],
+                    &[mask],
+                    move |ctx| {
+                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee highlight mask"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: ctx.view(mask),
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: screen_space.depth_buffer_view(),
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        for visible in [false, true] {
+                            for &(i, offset, look) in marks {
+                                let b = &mask_batches[i];
+                                let (key, material, handle, skin, posed, morph) = b.key;
+                                let masked = key.template == MaterialTemplate::Masked;
+                                let path = match (key.skinned, key.morphing, posed.is_some()) {
+                                    (true, true, _) => {
+                                        crate::screen_space::MotionPath::MorphSkinned
+                                    }
+                                    (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                                    (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                                    (false, false, true) => crate::screen_space::MotionPath::Posed,
+                                    (false, false, false) => {
+                                        crate::screen_space::MotionPath::Static
+                                    }
+                                };
+                                let Some(pipeline) =
+                                    screen_space.highlight_pipeline(visible, masked, path)
+                                else {
+                                    continue;
+                                };
+                                pass.set_pipeline(pipeline);
+                                // What the fragment stage writes is this: the look's code.
+                                let code = crate::highlight::mask_code(look, visible);
+                                let code = f64::from(code) / 255.0;
+                                pass.set_blend_constant(wgpu::Color {
+                                    r: code,
+                                    g: code,
+                                    b: code,
+                                    a: code,
+                                });
+                                pass.set_bind_group(0, &screen_space.view_group, &[]);
+                                let Some(material) = materials.get(material) else {
+                                    continue;
+                                };
+                                pass.set_bind_group(1, &material.bind_group, &[]);
+                                let (group, offsets, instance) =
+                                    screen_space.object_group(objects, b.first);
+                                pass.set_bind_group(2, group, &offsets);
+                                let Some(mesh) = meshes.get(handle) else {
+                                    continue;
+                                };
+                                if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                                    continue;
+                                }
+                                if let Some(skin) = skin.filter(|_| !key.morphing) {
+                                    pass.set_bind_group(
+                                        3,
+                                        screen_space.skin_group(),
+                                        &[skin, skin],
+                                    );
+                                    let Some(skin_buffer) = mesh.skin_buffer.as_ref() else {
+                                        continue;
+                                    };
+                                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                                }
+                                if let (true, Some(group), Some(morph), Some(table)) = (
+                                    key.morphing,
+                                    screen_space.morph_group(handle.to_bits(), key.skinned),
+                                    morph,
+                                    mesh.vertex_morphs.as_ref(),
+                                ) {
+                                    match (key.skinned, skin) {
+                                        (true, Some(skin)) => {
+                                            pass.set_bind_group(
+                                                3,
+                                                group,
+                                                &[skin, skin, morph, morph],
+                                            );
+                                        }
+                                        _ => pass.set_bind_group(3, group, &[morph, morph]),
+                                    }
+                                    if key.skinned
+                                        && let Some(buffer) = mesh.skin_buffer.as_ref()
+                                    {
+                                        pass.set_vertex_buffer(1, buffer.slice(..));
+                                    }
+                                    pass.set_vertex_buffer(
+                                        morph_row_slot(key.skinned),
+                                        table.rows.slice(..),
+                                    );
+                                }
+                                if let (Some(range), Some(skinning)) = (previous_posed[i], skinning)
+                                {
+                                    let stride = crate::skinning::POSITION_STRIDE;
+                                    pass.set_vertex_buffer(
+                                        1,
+                                        skinning
+                                            .previous_positions(range.warm)
+                                            .slice(u64::from(range.current) * stride..),
+                                    );
+                                }
+                                let instance = instance + offset;
+                                pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+                            }
+                        }
+                    },
+                );
             }
             // In a deferred frame the traced and screen-space reflections run after the G-buffer's
             // decals and weather instead, reading its normals (D5, below).
@@ -21009,6 +21577,16 @@ impl RenderFrame {
                     hair.record_resolve(ctx.encoder, ctx.view(hdr));
                 },
             );
+        }
+        // Highlights (highlight.rs, ADR 0153): lines over the scene and everything that blends
+        // on it, so glass, smoke and rain do not hide a mark the game made, and before the
+        // masks below, which then call the line reactive (it is not part of the surface it
+        // is drawn over, and does not move with it), and before the temporal filter, which
+        // resolves it like any other edge.
+        if let (Some(highlight_gpu), Some(mask)) = (highlight_gpu.as_ref(), highlight_mask) {
+            graph.add_pass("highlights", &[hdr, mask], &[hdr], move |ctx| {
+                highlight_gpu.record(ctx.encoder, &post.hdr_view);
+            });
         }
         // The reactive and transparency masks, from what the transparent passes, the rain and
         // the hair strands did to the opaque scene. Here, before the subsurface blur and the
@@ -24094,6 +24672,7 @@ impl ScenePipelines {
                 buffers: &buffers[..2 + usize::from(key.skinned)],
             },
             primitive: wgpu::PrimitiveState {
+                front_face: front_face(key.mirrored),
                 cull_mode: (!key.double_sided).then_some(wgpu::Face::Back),
                 ..Default::default()
             },
@@ -24544,6 +25123,7 @@ fn create_scene_pipelines(
                 buffers,
             },
             primitive: wgpu::PrimitiveState {
+                front_face: front_face(key.mirrored),
                 cull_mode: (!key.double_sided && !reuse).then_some(wgpu::Face::Back),
                 ..Default::default()
             },

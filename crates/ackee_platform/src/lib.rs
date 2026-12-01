@@ -17,9 +17,9 @@ use std::collections::HashSet;
 
 use ackee_core::math::Vec2;
 pub use actions::{
-    AnalogBinding, AxisBinding, Binding, INPUT_RECORDING_VERSION, InputMap, InputRecording,
-    KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, PlatformEvent, PlatformValue, TextEvent,
-    WheelDirection,
+    AnalogBinding, AxisBinding, Binding, ClockEvent, INPUT_RECORDING_VERSION, InputMap,
+    InputRecording, KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, PlatformEvent,
+    PlatformValue, TextEvent, WheelDirection,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;

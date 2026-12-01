@@ -124,6 +124,98 @@ fn the_compute_simulation_draws_what_the_cpu_draws() {
     assert_eq!(differing, 0, "compute and CPU particles differ");
 }
 
+/// The `particle_density` graphics setting (ADR 0153) draws a share of an emitter's particles
+/// and steps every one: the frame has fewer, the emitter the game reads has them all, an
+/// emitter that says `keep_density` is drawn whole, and back at 1 the frame is the first one.
+#[test]
+fn the_particle_density_draws_a_share_and_leaves_the_emitter_whole() {
+    use ackee_render::Scalability;
+    let Some(mut renderer) = headless_renderer(160, 120) else {
+        return;
+    };
+    let tiers: &[Tier] = match renderer.caps().tier {
+        Tier::Full => &[Tier::Full, Tier::Downlevel],
+        Tier::Downlevel => &[Tier::Downlevel],
+    };
+    let at = |particle_density| Scalability {
+        particle_density,
+        ..Default::default()
+    };
+    // How much light the frame holds: the fountain blends over itself, so fewer particles
+    // show as a dimmer fountain before they show as a smaller one.
+    let lit = |image: &ImageData| {
+        image
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+            .sum::<u64>()
+    };
+    let differing = |a: &ImageData, b: &ImageData| {
+        a.rgba8
+            .iter()
+            .zip(&b.rgba8)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count()
+    };
+    for &tier in tiers {
+        renderer.set_tier(tier).unwrap();
+        quiet(&mut renderer);
+        let (world, entity) = scene(fountain(), 1.2);
+        let alive = world
+            .get::<ParticleEmitter>(entity)
+            .unwrap()
+            .particles
+            .len() as u32;
+        assert!(alive > 300, "{alive}");
+        renderer.set_scalability(at(1.0));
+        let whole = render(&mut renderer, &world);
+        assert_eq!(renderer.stats().particles, alive, "{tier:?}: every one");
+        renderer.set_scalability(at(0.25));
+        let thin = render(&mut renderer, &world);
+        let drawn = renderer.stats().particles;
+        let share = f64::from(drawn) / f64::from(alive);
+        assert!(
+            (0.17..0.33).contains(&share),
+            "{tier:?}: a quarter of the fountain: {drawn} of {alive}"
+        );
+        assert!(
+            lit(&thin) * 10 < lit(&whole) * 8,
+            "{tier:?}: a thinner fountain: {} of {} of light",
+            lit(&thin),
+            lit(&whole)
+        );
+        assert_eq!(
+            world
+                .get::<ParticleEmitter>(entity)
+                .unwrap()
+                .particles
+                .len() as u32,
+            alive,
+            "{tier:?}: the emitter the game steps and reads is whole"
+        );
+        // An emitter that must be seen whole is, at any density.
+        let (kept_world, _) = scene(
+            ParticlesDesc {
+                keep_density: true,
+                ..fountain()
+            },
+            1.2,
+        );
+        let kept = render(&mut renderer, &kept_world);
+        assert_eq!(renderer.stats().particles, alive, "{tier:?}: kept whole");
+        assert_eq!(differing(&kept, &whole), 0, "{tier:?}: and drawn as at 1");
+        renderer.set_scalability(at(0.0));
+        let none = render(&mut renderer, &world);
+        assert_eq!(renderer.stats().particles, 0, "{tier:?}: none at 0");
+        assert_eq!(lit(&none), 0, "{tier:?}: an empty frame");
+        renderer.set_scalability(at(1.0));
+        let again = render(&mut renderer, &world);
+        assert_eq!(differing(&again, &whole), 0, "{tier:?}: back at 1");
+    }
+}
+
 #[test]
 fn the_compute_simulation_handles_many_particles() {
     let Some(mut renderer) = headless_renderer(160, 120) else {

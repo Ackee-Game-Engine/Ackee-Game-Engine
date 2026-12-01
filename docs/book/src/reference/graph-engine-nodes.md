@@ -671,6 +671,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.nav_agent` (pure) | `name`: string | `Result`: i32 | `nav_agent` |
 | `native.nav_area` (pure) | `name`: string | `Result`: i32 | `nav_area` |
 | `native.nav_height` (pure) | `agent`: i32, `point`: vec3 | `found`: bool, `height`: f32 | `nav_height` |
+| `native.nav_link` (pure) | `link`: entity | `found`: bool, `start`: vec3, `end`: vec3, `kind`: u32, `bidirectional`: bool, `enabled`: bool, `joined`: bool | `nav_link` |
 | `native.nav_path_stale` (pure) | `agent`: i32, `points`: array<vec3>, `version`: u64 | `Result`: bool | `nav_path_stale` |
 | `native.nav_raycast` (pure) | `agent`: i32, `from`: vec3, `to`: vec3 | `blocked`: bool, `point`: vec3, `normal`: vec3, `fraction`: f32 | `nav_raycast` |
 | `native.nav_rebuild` | `min`: vec3, `max`: vec3 |  | `nav_rebuild` |
@@ -995,6 +996,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 
 | Node | Inputs | Outputs | ABI calls |
 |---|---|---|---|
+| `native.clock` (pure) |  | `unix_seconds`: i64, `utc_offset_seconds`: i32, `simulated`: bool | `clock_now` |
 | `native.elapsed` (pure) |  | `Result`: f64 | `time_elapsed` |
 | `native.fixed_step_seconds` (pure) |  | `Result`: f32 | `fixed_step_seconds` |
 | `native.fixed_tick` (pure) |  | `Result`: u64 | `fixed_tick` |

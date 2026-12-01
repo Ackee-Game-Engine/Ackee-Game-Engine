@@ -238,6 +238,28 @@ A prefab with a burst, a short duration and `despawn_when_done` is a fire-and-fo
 ctx.spawn_prefab("prefabs/explosion.ron", &Transform::from_xyz(x, y, 0.0));
 ```
 
+## Fewer particles on a slower card
+
+A game's graphics presets turn particles down with the `particle_density` graphics setting
+([Graphics presets](scalability.md)): `set_graphics("particle_density", 0.5)` draws half of
+every emitter's live particles. Which half is a stable hash of each particle's number in its
+emitter, so a particle is drawn for the whole of its life or not at all, and a lower setting
+keeps a subset of a higher one: a preset change thins a fire rather than reshuffling it. Trails
+and mesh particles are thinned with their particles.
+
+Only what is drawn changes. Every particle is still simulated, so replays, game reports,
+`particle_count` and physics collisions are the same at every density.
+
+Two kinds of emitter are left whole:
+
+- one whose description says `keep_density: true`, for an effect the game must show: a muzzle
+  flash of one particle, a hit marker, a pickup's sparkle;
+- one whose particles collide with the frame's depth (`collision: (depth: true)`), whose hits
+  come back into the simulation.
+
+An emitter's own cap and spawn box are fields too (`max_particles`, `area`), for a game that
+wants to scale one effect by hand; see *From code* below.
+
 ## From code
 
 ```rust

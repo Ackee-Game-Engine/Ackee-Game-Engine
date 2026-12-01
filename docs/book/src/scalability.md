@@ -37,6 +37,8 @@ const float bias = graphics("lod_bias");
 | `shadow_cascades` | 0 | how many cascades, 1 to 4; 0 keeps the scene's | at once |
 | `light_budget` | the tier's | the most local lights a view lists, nearest first (4,096 on the Full tier, 170 on Downlevel at most) | next frame |
 | `fog_beams` | 4096 | the most spot lights given a shaft through the fog, the camera's own lamp first | next frame |
+| `shadow_filter` | 0 | how the main light's shadow is filtered: 0 the scene's own, 1 no soft shadows, 2 no contact shadows either | at once |
+| `particle_density` | 1 | the share of every emitter's live particles drawn, 0 to 1, by a stable hash of each particle's number, so one is drawn for its whole life or not at all ([Particles](particles.md#fewer-particles-on-a-slower-card)) | next frame |
 | `texture_budget_mb` | 0 | the video memory streamed material textures may take, in MiB; 0 streams nothing ([Texture streaming](texture-streaming.md)) | on or off: next scene load; a new budget: next frame |
 
 `vram_gb` is read-only: the GPU's own memory in GiB (0 where the engine could not ask the driver),
@@ -65,7 +67,9 @@ replacing them: set `shadow_distance` back to 0 and the scene's distance is back
 ## What a preset does not need
 
 Nothing here turns on or needs ray tracing, and nothing changes a game's simulation, collisions
-or navigation: the settings are about pictures and memory. Ultra's assets are the assets as
+or navigation: the settings are about pictures and memory. `particle_density` is no exception:
+every particle is still simulated, so a replay, a report and what gameplay reads of an emitter
+(`particle_count`) are the same at every density; only the share drawn changes. Ultra's assets are the assets as
 authored — no setting raises a texture above its file or a level above the model — and Ultra at
 4K is reached at 60 frames a second with an upscaler ([Upscaling](upscaling.md)) rather than by
 cutting the assets.

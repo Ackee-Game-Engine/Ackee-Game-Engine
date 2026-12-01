@@ -233,8 +233,52 @@ pub(crate) struct HighlightUniform {
     /// x: the widest look's width in pixels, y: 1 when the exposure is metered, z: the
     /// exposure multiplier where it is not, w: how many looks there are
     pub frame: [f32; 4],
-    /// xy: the frame's size in pixels
+    /// xy: the frame's size in pixels, z: how many of `rings` there are
     pub size: [f32; 4],
+    /// The distances the lines are searched at, in pixels, nearest first
+    /// ([`search_rings`]).
+    pub rings: [[f32; 4]; MAX_HIGHLIGHT_RINGS / 4],
+}
+
+/// The most distances one frame's lines are searched at: room for every look's own width.
+pub(crate) const MAX_HIGHLIGHT_RINGS: usize = 16;
+
+/// How many distances a width is searched at when it has them all: its quarters.
+const RINGS_PER_WIDTH: u32 = 4;
+
+/// The most distances a frame is searched at while any of them is a width's inner quarter.
+/// Two widths have every quarter of both; a frame with more keeps each width's own distance
+/// and gives the quarters to the widest first.
+const INNER_RING_BUDGET: usize = 8;
+
+/// The distances from a pixel at which the pass looks for a silhouette, in pixels, nearest
+/// first, for looks of these widths (in this frame's pixels).
+///
+/// A pixel is on a look's line where a tap within that look's width of it lands on the look's
+/// silhouette, so every width needs a distance of its own: searched only at quarters of the
+/// widest, a look under a quarter as wide was never found and one exactly a quarter was found
+/// only on its fading edge. Each distinct width is here itself, and its three inner quarters
+/// with it while there is room, which find a silhouette too thin for the outer ring to land
+/// on. One width gives its four quarters.
+pub(crate) fn search_rings(widths: impl IntoIterator<Item = f32>) -> Vec<f32> {
+    let mut distinct: Vec<f32> = widths.into_iter().filter(|w| *w > 0.0).collect();
+    distinct.sort_by(|a, b| b.total_cmp(a));
+    distinct.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    distinct.truncate(MAX_HIGHLIGHT_RINGS);
+    let mut rings = distinct.clone();
+    'quarters: for width in &distinct {
+        for step in (1..RINGS_PER_WIDTH).rev() {
+            if rings.len() >= INNER_RING_BUDGET {
+                break 'quarters;
+            }
+            let ring = width * step as f32 / RINGS_PER_WIDTH as f32;
+            if !rings.iter().any(|r| r.to_bits() == ring.to_bits()) {
+                rings.push(ring);
+            }
+        }
+    }
+    rings.sort_by(f32::total_cmp);
+    rings
 }
 
 impl HighlightUniform {
@@ -263,6 +307,11 @@ impl HighlightUniform {
             looks[i] = [width, style.mode as u32 as f32, style.fill, 0.0];
             widest = widest.max(width);
         }
+        let found = search_rings(looks.iter().map(|look| look[0]));
+        let mut rings = [[0.0; 4]; MAX_HIGHLIGHT_RINGS / 4];
+        for (i, ring) in found.iter().enumerate() {
+            rings[i / 4][i % 4] = *ring;
+        }
         Self {
             colors,
             looks,
@@ -272,7 +321,8 @@ impl HighlightUniform {
                 exposure.max(1e-6),
                 styles.len().min(MAX_HIGHLIGHT_STYLES) as f32,
             ],
-            size: [size.0 as f32, size.1 as f32, 0.0, 0.0],
+            size: [size.0 as f32, size.1 as f32, found.len() as f32, 0.0],
+            rings,
         }
     }
 }
@@ -578,5 +628,51 @@ mod tests {
         assert_eq!(at(1080), 3.0);
         assert_eq!(at(2160), 6.0);
         assert_eq!(at(180), 1.0, "half a pixel asked for is one");
+    }
+
+    /// Whether a look of `width` is found at all: some ring is within its width.
+    fn reached(rings: &[f32], width: f32) -> bool {
+        rings.iter().any(|ring| *ring <= width)
+    }
+
+    #[test]
+    fn every_look_is_searched_at_its_own_width_whatever_else_is_on_screen() {
+        // One width: its four quarters, as a frame with one look always had.
+        assert_eq!(search_rings([8.0]), [2.0, 4.0, 6.0, 8.0]);
+        assert_eq!(search_rings([3.0, 3.0, 0.0]), [0.75, 1.5, 2.25, 3.0]);
+        assert!(
+            search_rings([0.0, 0.0]).is_empty(),
+            "no line, nothing to look for"
+        );
+        // A thin line beside a wide one: searched only at the wide one's quarters (2, 4, 6
+        // and 8) the thin one was never found. Both have every quarter of their own.
+        let pair = search_rings([8.0, 1.5]);
+        assert_eq!(pair, [0.375, 0.75, 1.125, 1.5, 2.0, 4.0, 6.0, 8.0]);
+        assert!(reached(&pair, 1.5) && pair.contains(&1.5) && pair.contains(&8.0));
+        // The default width beside the widest shares the ring at 2 and still has its own
+        // inner ones, so it is not found only on its fading edge.
+        let shared = search_rings([8.0, 2.0]);
+        assert_eq!(shared, [0.5, 1.0, 1.5, 2.0, 4.0, 6.0, 8.0]);
+        // More widths than the quarters have room for: each still has its own distance.
+        let widths: Vec<f32> = (0..MAX_HIGHLIGHT_STYLES).map(|i| 1.0 + i as f32).collect();
+        let many = search_rings(widths.iter().copied());
+        assert_eq!(many.len(), MAX_HIGHLIGHT_STYLES);
+        assert!(widths.iter().all(|w| many.contains(w)));
+        assert!(many.is_sorted(), "nearest first");
+        // And the uniform carries them, with their count.
+        let styles = [
+            Highlight {
+                width: 8.0,
+                ..red()
+            },
+            Highlight {
+                width: 1.5,
+                ..red()
+            },
+        ];
+        let uniform = HighlightUniform::new(&styles, |c| c, false, 1.0, (1920, 1080));
+        assert_eq!(uniform.size[2], 8.0);
+        assert_eq!(uniform.rings[0], [0.375, 0.75, 1.125, 1.5]);
+        assert_eq!(uniform.rings[1], [2.0, 4.0, 6.0, 8.0]);
     }
 }

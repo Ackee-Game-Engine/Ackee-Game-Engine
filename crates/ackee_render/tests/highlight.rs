@@ -39,7 +39,11 @@ fn post() -> PostSettings {
 }
 
 fn headless_renderer(tier: Tier) -> Option<Renderer> {
-    match pollster::block_on(Renderer::headless(SIZE, SIZE)) {
+    renderer_of(tier, SIZE, SIZE)
+}
+
+fn renderer_of(tier: Tier, width: u32, height: u32) -> Option<Renderer> {
+    match pollster::block_on(Renderer::headless(width, height)) {
         Ok(mut renderer) => {
             if renderer.caps().tier != tier
                 && let Err(message) = renderer.set_tier(tier)
@@ -313,6 +317,68 @@ fn a_highlight_reaches_what_is_under_it() {
         let _ = world.insert(block, Highlight::NONE);
         let (line, ..) = reds(&render(&mut renderer, &world), square, 5);
         assert_eq!(line, 0, "{tier:?}: a child that says none has none");
+    }
+}
+
+/// A thin line is drawn beside a wide one. Every line used to be looked for at quarters of
+/// the widest width on screen, so a look under a quarter as wide was never found. At 1080
+/// lines, where a width is that many pixels: a block lined at 1.5 has the same red pixels with
+/// another block lined at 8 above it as it has alone.
+#[test]
+fn a_thin_line_is_drawn_beside_a_wide_one() {
+    let _guard = gpu_lock();
+    const TALL: (u32, u32) = (480, 1080);
+    let count = |image: &ImageData, test: fn([u8; 4]) -> bool| {
+        (0..TALL.1)
+            .flat_map(|y| (0..TALL.0).map(move |x| (x, y)))
+            .filter(|&(x, y)| test(image.pixel(x, y)))
+            .count()
+    };
+    fn is_blue(p: [u8; 4]) -> bool {
+        p[2] > 170 && p[0] < 90 && p[1] < 90
+    }
+    for tier in TIERS {
+        let Some(mut renderer) = renderer_of(tier, TALL.0, TALL.1) else {
+            continue;
+        };
+        let mut world = World::new();
+        let block = stage(&mut renderer, &mut world, false);
+        let cube = renderer.upload_mesh(&MeshData::cube(1.0));
+        let grey = renderer.create_material(MaterialDesc {
+            template: MaterialTemplate::Unlit,
+            base_color: [0.25, 0.25, 0.25, 1.0],
+            ..Default::default()
+        });
+        // Above the block, well clear of it: the two lines never meet.
+        let other = world.spawn_bundle((
+            Transform::from_xyz(0.0, 2.4, 0.0),
+            MeshRenderer {
+                mesh: cube,
+                material: grey,
+            },
+        ));
+        let _ = world.insert(block, red(1.5, HighlightMode::Always, 0.0));
+        let alone = count(&render(&mut renderer, &world), is_red);
+        assert!(alone > 400, "{tier:?}: the thin line alone ({alone})");
+        let _ = world.insert(
+            other,
+            Highlight {
+                color: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                mode: HighlightMode::Always,
+                fill: 0.0,
+            },
+        );
+        let both = render(&mut renderer, &world);
+        assert!(
+            count(&both, is_blue) > alone,
+            "{tier:?}: the wide line is there"
+        );
+        assert_eq!(
+            count(&both, is_red),
+            alone,
+            "{tier:?}: and the thin one is what it was alone"
+        );
     }
 }
 

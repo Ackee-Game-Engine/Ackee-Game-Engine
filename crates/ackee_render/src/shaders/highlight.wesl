@@ -22,8 +22,10 @@ struct HighlightParams {
     // x: the widest look's width, y: 1 when the exposure is metered, z: the exposure where it
     // is not, w: how many looks there are
     frame: vec4<f32>,
-    // xy: the frame's size in pixels
+    // xy: the frame's size in pixels, z: how many of `rings` there are
     size: vec4<f32>,
+    // The distances a silhouette is looked for at, in pixels, nearest first.
+    rings: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> highlight: HighlightParams;
@@ -62,8 +64,11 @@ fn shows(look: u32, visible: bool) -> bool {
 // Sixteen directions round a circle, evenly: enough that a line an eighth of them apart has no
 // gaps at the widest width.
 const DIRECTIONS: u32 = 16u;
-// How many rings of taps the widest line is searched with.
-const RINGS: u32 = 4u;
+// The most rings of taps a frame's lines are searched with (`MAX_HIGHLIGHT_RINGS` in
+// highlight.rs). Their distances come with the frame: every look's own width and, while there
+// is room, its inner quarters (`search_rings`), so that a look's line is found at its own
+// width whatever other widths are on screen. A frame with one width has its four quarters.
+const MAX_RINGS: u32 = 16u;
 
 @fragment
 fn fs_highlight(in: HighlightOut) -> @location(0) vec4<f32> {
@@ -88,15 +93,16 @@ fn fs_highlight(in: HighlightOut) -> @location(0) vec4<f32> {
     if widest > 0.0 {
         var best = widest + 1.0;
         var best_code = 0u;
-        for (var ring = 1u; ring <= RINGS; ring++) {
-            let distance = widest * f32(ring) / f32(RINGS);
-            // No ring is nearer than the last one's hit.
+        let rings = min(u32(highlight.size.z + 0.5), MAX_RINGS);
+        for (var ring = 0u; ring < rings; ring++) {
+            let distance = highlight.rings[ring / 4u][ring % 4u];
+            // The rings come nearest first: none after this is nearer than the last one's hit.
             if distance >= best {
                 break;
             }
             for (var d = 0u; d < DIRECTIONS; d++) {
                 // Each ring turned half a step from the one inside it.
-                let angle = (f32(d) + 0.5 * f32(ring % 2u)) * 6.2831855 / f32(DIRECTIONS);
+                let angle = (f32(d) + 0.5 * f32((ring + 1u) % 2u)) * 6.2831855 / f32(DIRECTIONS);
                 let offset = vec2<f32>(cos(angle), sin(angle)) * distance;
                 let tap = code_at(centre + vec2<i32>(round(offset)));
                 if tap == 0u || tap / 2u == here_look {

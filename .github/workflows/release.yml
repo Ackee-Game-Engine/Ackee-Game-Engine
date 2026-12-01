@@ -23,7 +23,7 @@ jobs:
     outputs:
       date: ${{ steps.day.outputs.date }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: day
@@ -58,8 +58,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: ackee-stable-*
@@ -67,7 +67,7 @@ jobs:
       - name: Notes
         run: |
           {
-            python3 scripts/release.py notes "${GITHUB_REF_NAME#v}"
+            python3 scripts/release.py notes "${GITHUB_REF_NAME#v}" --links "https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
             echo
             echo "## Checksums (SHA-256)"
             echo '```'

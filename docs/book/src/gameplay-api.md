@@ -194,6 +194,20 @@ fall back to a default. The engine reads them from `player_settings.ron` in the 
 directory before the first frame and writes the file at the end of any frame that changed
 one; storing what is already there writes nothing.
 
+The file is written through `player_settings.ron.tmp` and renamed into place, so a crash or a
+power cut while writing leaves the last whole file. Each start that reads the file whole copies
+it to `player_settings.ron.bak`; a file that is there but does not parse gives way to that
+backup rather than to defaults.
+
+**Settings of the machine** are kept apart, in `device_settings.ron` beside it: the graphics
+settings made by name (`scalability.*`), the GPU backend (`ackee.backend`), and anything a game
+stores under a name starting `device.` (`device.mygame.window`, say). Gameplay reads and writes
+them with the same `setting` and `set_setting`; only the file differs. A store's cloud should
+sync `player_settings.ron` alone (on Steam, an Auto-Cloud pattern of exactly that name), so a
+player's progress and preferences follow them from a desktop to a handheld while each keeps its
+own resolution, upscaler and ray tracing. A `player_settings.ron` from before the split keeps
+its device settings on the first start, and the next write moves them out.
+
 **`reload_scene`** is for New Game and for going back to a title screen: everything the
 scene file has, where the file has it, whatever a fight has done to it since. The scripts go
 with the rest and begin play again, so the code that asks is not the code that wakes up.

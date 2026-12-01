@@ -100,6 +100,11 @@ fn every_target_takes_empty_extreme_and_oversized_inputs() {
         b"{".to_vec(),
         br#"{"jsonrpc":"2.0"}"#.to_vec(),
         br#"{"jsonrpc":"2.0","id":9999999999999999999999,"method":"ping"}"#.to_vec(),
+        // What the first nightly's fuzzing found (2026-11-30): a number too long to be an
+        // integer, which the JSON parser reads one unit in the last place away from where it
+        // reads the same number written back out.
+        br#"{"jsonrpc":"2.0","method":"notifiations/caneelled","params":{"reEuestId":9999999996999999999993}}"#
+            .to_vec(),
         br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"demo.slow","arguments":{"steps":999999999999}}}"#
             .to_vec(),
         // Deeply nested JSON, which the decoder must refuse rather than blow the stack on.

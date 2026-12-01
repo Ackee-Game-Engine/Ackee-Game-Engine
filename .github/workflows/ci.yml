@@ -51,7 +51,7 @@ jobs:
       # Overrides rust-toolchain.toml so the MSRV row really uses 1.97.1.
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Free disk space (preinstalled SDKs we don't use)
         if: runner.os == 'Linux'
         run: |
@@ -94,14 +94,14 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-24.04]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The samples' large assets are in Git LFS (.gitattributes). They are cached by their
       # object ids, so a run downloads only the ones that changed.
       - name: Git LFS object ids
         id: lfs
         shell: bash
         run: echo "id=$(git lfs ls-files -l | cut -d' ' -f1 | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .git/lfs
           key: lfs-${{ steps.lfs.outputs.id }}
@@ -134,12 +134,12 @@ jobs:
     name: Documentation book (mdBook)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook@0.4.52
       - run: mdbook build docs/book
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: book
           path: target/book
@@ -151,7 +151,7 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly
       MIRIFLAGS: -Zmiri-strict-provenance
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal --component miri
       - run: cargo miri test -p ackee_core -p ackee_ecs -p ackee_reflect -p ackee_abi_core
       # The scripting ABI's shim core under the other borrow model too (Phase 68f).
@@ -163,7 +163,7 @@ jobs:
     name: Unsafe blocks against the baseline (Phase 68f)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: No crate gains unsafe blocks without an allow-list entry naming why
         run: python3 scripts/count_unsafe.py
       - name: The counts, for the log
@@ -174,7 +174,7 @@ jobs:
     name: Rust edition guard
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: All crates use edition 2024+
         run: bash scripts/check-rust-editions.sh
       - name: Guard rejects an edition 2021 crate
@@ -190,7 +190,7 @@ jobs:
     name: Third-party notices match Cargo.lock
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: licenses/*-notices.txt are what scripts/third_party_notices.py writes
         run: python3 scripts/third_party_notices.py --check
 
@@ -213,7 +213,7 @@ jobs:
           - { name: msvc, os: windows-latest, cc: cl, cxx: cl, std: 20, modules: ON }
           - { name: msvc, os: windows-latest, cc: cl, cxx: cl, std: 23, modules: ON }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: lukka/get-cmake@latest
       - name: Install compilers
         if: runner.os == 'Linux'

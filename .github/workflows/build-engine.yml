@@ -36,7 +36,7 @@ jobs:
           - { os: windows-latest, label: windows-x86_64 }
           - { os: ubuntu-24.04, label: linux-x86_64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
       # The samples' large assets are in Git LFS and the archive carries their contents. They
@@ -45,7 +45,7 @@ jobs:
         id: lfs
         shell: bash
         run: echo "id=$(git lfs ls-files -l | cut -d' ' -f1 | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .git/lfs
           key: lfs-${{ steps.lfs.outputs.id }}
@@ -84,7 +84,7 @@ jobs:
           # unpacked tree and not the checkout this was built from.
           bin/ackee new smoke_game --lang rust --dir "$RUNNER_TEMP"
           grep -F "unpacked" "$RUNNER_TEMP/smoke_game/Cargo.toml"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ackee-${{ inputs.channel }}-${{ matrix.label }}
           path: |

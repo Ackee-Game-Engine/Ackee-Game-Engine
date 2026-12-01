@@ -34,7 +34,7 @@ jobs:
       date: ${{ steps.moved.outputs.date }}
       previous: ${{ steps.moved.outputs.previous }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
       - id: moved
@@ -72,7 +72,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.check.outputs.sha }}
       - name: Install ALSA headers (audio) and libudev (gamepads)
@@ -83,7 +83,7 @@ jobs:
       - run: bash scripts/fuzz.sh "${{ inputs.fuzz_seconds || '600' }}"
         env:
           ACKEE_FUZZ_ENGINE: builtin
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: fuzz-crashes
@@ -102,11 +102,11 @@ jobs:
       PREVIOUS: ${{ needs.check.outputs.previous }}
       DATE: ${{ needs.check.outputs.date }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.check.outputs.sha }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: ackee-nightly-*
@@ -126,7 +126,7 @@ jobs:
               echo
             fi
             echo "## Unreleased, from the changelog"
-            python3 scripts/release.py notes Unreleased
+            python3 scripts/release.py notes Unreleased --links "https://github.com/$GITHUB_REPOSITORY/blob/$SHA"
             echo
             echo "## Checksums (SHA-256)"
             echo '```'

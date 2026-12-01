@@ -63,6 +63,7 @@ mod overlay;
 mod parameters;
 pub mod particles;
 mod pipeline_cache;
+pub mod planar;
 mod post;
 pub mod post_effects;
 pub mod precipitation;
@@ -172,6 +173,7 @@ pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{CurveTables, Particle, ParticleDepthHit, ParticleEmitter, ParticleHit};
 pub use pipeline_cache::set_pipeline_cache_directory;
+pub use planar::PlanarReflection;
 pub use post::{
     AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,
     ReflectionMode, ReflectionResolution, Reflections,

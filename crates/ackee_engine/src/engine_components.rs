@@ -12,7 +12,7 @@ use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
     Appearance, Camera, Camera2d, DirectionalLight, Highlight, HighlightMode, MaterialParameter,
-    ParticleEmitter, PointLight, Portal, SpotLight, Sprite, Visibility,
+    ParticleEmitter, PlanarReflection, PointLight, Portal, SpotLight, Sprite, Visibility,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -52,6 +52,9 @@ pub fn engine_components() -> EngineComponents {
     registry.register(appearance());
     registry.register(highlight());
     registry.register(mirrored::<Portal, PortalFields>("Portal"));
+    registry.register(mirrored::<PlanarReflection, PlanarReflectionFields>(
+        "PlanarReflection",
+    ));
     registry.register(mirrored::<CineCamera, CineCameraFields>("CineCamera"));
     registry
 }
@@ -127,6 +130,52 @@ impl WritableMirror<Portal> for PortalFields {
     fn write(self, p: &mut Portal) {
         p.open = self.open;
         p.size = [self.size[0].abs(), self.size[1].abs()];
+    }
+}
+
+/// A mirror's settings (ADR 0153), for one that fogs over or a lake that freezes: how much of
+/// the reflection its surfaces take, and from how far and how rough.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct PlanarReflectionFields {
+    /// Half the mirror's width and depth, in metres before the entity's scale.
+    half_size: [f32; 2],
+    /// The reflection's size as a share of the frame's, 0.1 to 1.
+    #[reflect(range(0.1, 1.0))]
+    resolution: f32,
+    /// How far from the plane a surface still takes the reflection, in metres.
+    distance: f32,
+    /// How much of the reflection a surface takes, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    strength: f32,
+    /// The roughness past which a surface does not take it.
+    #[reflect(label = "Max roughness", range(0.0, 1.0))]
+    max_roughness: f32,
+}
+
+impl Mirror<PlanarReflection> for PlanarReflectionFields {
+    fn read(m: &PlanarReflection) -> Self {
+        Self {
+            half_size: m.half_size,
+            resolution: m.resolution,
+            distance: m.distance,
+            strength: m.strength,
+            max_roughness: m.max_roughness,
+        }
+    }
+}
+
+impl WritableMirror<PlanarReflection> for PlanarReflectionFields {
+    /// Every value is put in its range, so a slip of a number cannot ask for a reflection
+    /// bigger than the frame.
+    fn write(self, m: &mut PlanarReflection) {
+        *m = PlanarReflection {
+            half_size: self.half_size,
+            resolution: self.resolution,
+            distance: self.distance,
+            strength: self.strength,
+            max_roughness: self.max_roughness,
+        }
+        .sanitized();
     }
 }
 
@@ -901,6 +950,40 @@ mod tests {
             emitter.particles[64..]
                 .iter()
                 .any(|p| p.position.x.abs() > 0.5)
+        );
+    }
+
+    /// A mirror's strength can be turned down from gameplay, and a number out of range is put
+    /// back in it.
+    #[test]
+    fn a_planar_reflection_is_set_by_name() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let mirror = world.spawn_bundle((Transform::default(), PlanarReflection::default()));
+        registry
+            .set_field(
+                &mut world,
+                mirror,
+                "PlanarReflection",
+                "strength",
+                PropertyValue::F32(0.25),
+            )
+            .unwrap();
+        registry
+            .set_field(
+                &mut world,
+                mirror,
+                "PlanarReflection",
+                "resolution",
+                PropertyValue::F32(40.0),
+            )
+            .unwrap();
+        let written = world.get::<PlanarReflection>(mirror).copied().unwrap();
+        assert_eq!(written.strength, 0.25);
+        assert_eq!(written.resolution, 1.0);
+        assert_eq!(
+            registry.get_field(&world, mirror, "PlanarReflection", "distance"),
+            Some(PropertyValue::F32(0.25))
         );
     }
 

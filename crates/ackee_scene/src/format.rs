@@ -1232,6 +1232,10 @@ pub struct EntityDesc {
     /// What smooth surfaces around the entity reflect (see the rendering chapter).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reflection_probe: Option<ReflectionProbeDesc>,
+    /// The entity's local XZ plane as a mirror that shows the scene itself (see the rendering
+    /// chapter's "Planar reflections").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planar_reflection: Option<PlanarReflectionDesc>,
     /// Overrides of the scene-wide rendering settings, in force where the camera is inside
     /// the volume (see [`crate::volume`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3483,6 +3487,43 @@ impl Default for ReflectionProbeDesc {
             size: [10.0, 6.0, 10.0],
             blend: 1.0,
             captured: None,
+        }
+    }
+}
+
+/// A planar reflection (ADR 0153): the entity's local XZ plane, facing its local +Y, is a
+/// mirror. The renderer draws the scene again from the camera's mirror image in it, and any
+/// smooth surface lying in the plane shows that: a lake, a polished floor, a mirror on a wall.
+/// One mirror a frame, the nearest in view; the Full tier only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(default)]
+pub struct PlanarReflectionDesc {
+    /// Half the mirror's width and depth along the entity's local X and Z, in metres before
+    /// its scale. It says when the mirror is in view; the reflection is not cut to it.
+    #[reflect(step = 0.5)]
+    pub half_size: [f32; 2],
+    /// The reflection's size as a share of the frame's: 0.5 is a quarter of the pixels.
+    #[reflect(step = 0.05, range(0.1, 1.0))]
+    pub resolution: f32,
+    /// How far from the plane a surface can be and still take the reflection, in metres.
+    #[reflect(step = 0.05, range(0.0, 100.0))]
+    pub distance: f32,
+    /// How much of the reflection replaces what the surface would otherwise reflect.
+    #[reflect(step = 0.05, range(0.0, 1.0))]
+    pub strength: f32,
+    /// The roughness past which a surface stops taking it.
+    #[reflect(label = "Max roughness", step = 0.05, range(0.0, 1.0))]
+    pub max_roughness: f32,
+}
+
+impl Default for PlanarReflectionDesc {
+    fn default() -> Self {
+        Self {
+            half_size: [5.0, 5.0],
+            resolution: 0.5,
+            distance: 0.25,
+            strength: 1.0,
+            max_roughness: 0.35,
         }
     }
 }
@@ -6569,6 +6610,7 @@ pub fn merge_prefab(template: EntityDesc, instance: &EntityDesc) -> EntityDesc {
         disc_light,
         light_probes,
         reflection_probe,
+        planar_reflection,
         render_volume,
         sky_atmosphere,
         fog_volume,
@@ -8071,6 +8113,7 @@ mod tests {
             rect_light: Some(RectLightDesc::default()),
             disc_light: Some(DiscLightDesc::default()),
             render_volume: Some(crate::volume::RenderVolumeDesc::default()),
+            planar_reflection: Some(PlanarReflectionDesc::default()),
             sky_atmosphere: Some(AtmosphereDesc::default()),
             fog_volume: Some(FogVolumeDesc::default()),
             decal: Some(DecalDesc::default()),

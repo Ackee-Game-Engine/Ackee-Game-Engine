@@ -1017,6 +1017,7 @@ fn the_sections_are_every_field_of_an_entity_but_its_own_tools() {
         disc_light,
         light_probes,
         reflection_probe,
+        planar_reflection,
         render_volume,
         sky_atmosphere,
         fog_volume,

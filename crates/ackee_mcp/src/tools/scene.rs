@@ -57,6 +57,7 @@ pub const SECTIONS: &[&str] = &[
     "disc_light",
     "light_probes",
     "reflection_probe",
+    "planar_reflection",
     "render_volume",
     "sky_atmosphere",
     "fog_volume",

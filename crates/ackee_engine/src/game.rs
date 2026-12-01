@@ -3892,6 +3892,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     if let Some(portal) = &desc.portal {
         let _ = world.insert(entity, ackee_render::Portal::from_desc(portal));
     }
+    if let Some(mirror) = &desc.planar_reflection {
+        let _ = world.insert(entity, ackee_render::PlanarReflection::from_desc(mirror));
+    }
     if let Some(sky) = &desc.sky_atmosphere {
         // The night is drawn from it too (Phase 50e), in a system of its own.
         world.insert_resource(crate::sky::SceneAtmosphere(*sky));

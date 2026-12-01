@@ -914,6 +914,11 @@ struct FrameUniform {
     /// rgb: what the specular cube is multiplied by -- a sky asset's tint (Phase 50a), one
     /// through a blend, whose target has each sky's tint in it already.
     environment_tint: [f32; 4],
+    /// The frame's mirror ([`crate::planar`], ADR 0153): its plane, unit normal and offset...
+    planar_plane: [f32; 4],
+    /// ...and x how much of the reflection a surface in the plane takes (0: no mirror this
+    /// frame), y how far from the plane it still does, z the roughness past which it does not.
+    planar_params: [f32; 4],
 }
 
 /// A shadow view's uniform (`shadow.wgsl`): the light's view-projection, and the wind beside
@@ -2104,6 +2109,8 @@ pub(crate) struct FrameContent {
     impostors: Vec<crate::impostor::ImpostorBatch>,
     /// Reflection probes, at the positions their entities give them.
     reflection_probes: Vec<PlacedProbe>,
+    /// Planar reflections ([`crate::planar`], ADR 0153), where their entities put them.
+    planar_mirrors: Vec<crate::planar::PlacedMirror>,
     /// The reflection probes with a captured cube (Phase 50f), in entity order: what the
     /// Downlevel tier lights a camera inside one's box with.
     captured_probes: Vec<(Entity, Vec3, Vec3)>,
@@ -2181,6 +2188,8 @@ struct FrameTextures {
     traced_reflections: bool,
     /// The traced reflections' targets' generation.
     ray_generation: u64,
+    /// The planar reflection's targets' generation (planar.rs).
+    planar_generation: u64,
 }
 
 /// What an upscaled frame was drawn with. A frame that differs from the last in any of it
@@ -4407,6 +4416,12 @@ pub(crate) struct RenderFrame {
     stats: RenderStats,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+    /// The planar reflection's targets and its view's frame uniform (planar.rs, ADR 0153)...
+    planar: crate::planar::PlanarTargets,
+    /// ...and that view's frame bind group: the camera's resources under the mirror's
+    /// uniform. `None` until a frame draws a mirror, and on the Downlevel tier, which has
+    /// none.
+    planar_frame_bind_group: Option<wgpu::BindGroup>,
     /// The built-in white and soft-dot textures, by the assets half's handles: what a stale
     /// texture falls back on and what particles draw with.
     white_texture: Handle<GpuTexture>,
@@ -5494,6 +5509,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let planar = crate::planar::PlanarTargets::new(&device, size_of::<FrameUniform>() as u64);
         let clusters =
             ClusterData::new(&device, caps.tier == Tier::Full, &shaders.clusters(), cache);
         let environment = crate::environment::EnvironmentGpu::new(
@@ -5754,6 +5770,7 @@ impl Renderer {
                     .map(|decals| (decals.albedo(), decals.normal())),
                 surface_state: surface_state.view(),
                 cloud_shadow: (caps.tier == Tier::Full).then(|| clouds.shadow_map()),
+                planar: (caps.tier == Tier::Full).then(|| planar.view()),
             },
         );
 
@@ -6079,6 +6096,8 @@ impl Renderer {
                 stats: RenderStats::default(),
                 frame_buffer,
                 frame_bind_group,
+                planar,
+                planar_frame_bind_group: None,
                 white_texture: Handle::from_raw_parts(u32::MAX, 0),
                 skin_layout,
                 skin_buffer,
@@ -7029,11 +7048,13 @@ impl RenderFrame {
             (Some(layout), true) => layout,
             _ => &self.frame_layout_downlevel,
         };
-        self.frame_bind_group = self.clusters.frame_bind_group(
-            &self.device,
-            frame_layout,
+        // The camera's group, and the mirror's (planar.rs): the same resources under the
+        // mirror's own frame uniform, with one empty texel where the reflection is bound,
+        // since that view draws into the reflection and cannot read it.
+        let resources = |frame, planar| -> FrameResources<'_> {
             FrameResources {
-                frame: &self.frame_buffer,
+                frame,
+                planar,
                 // The Downlevel layout has no probe bindings, so the group must not carry
                 // them either.
                 probes: self
@@ -7069,8 +7090,22 @@ impl RenderFrame {
                 decals: self.decal_resources(),
                 surface_state: self.surface_state.view(),
                 cloud_shadow: full.then(|| self.clouds.shadow_map()),
-            },
+            }
+        };
+        let camera_group = self.clusters.frame_bind_group(
+            &self.device,
+            frame_layout,
+            resources(&self.frame_buffer, full.then(|| self.planar.view())),
         );
+        let mirror_group = full.then(|| {
+            self.clusters.frame_bind_group(
+                &self.device,
+                frame_layout,
+                resources(&self.planar.frame_buffer, Some(self.planar.placeholder())),
+            )
+        });
+        self.frame_bind_group = camera_group;
+        self.planar_frame_bind_group = mirror_group;
         // The deck's own march reads the sky-view table for its ambient light, and this is
         // where the table can have been swapped out from under it: a scene that turns its
         // atmosphere off binds a 1x1 black in its place.
@@ -8080,8 +8115,12 @@ impl RenderFrame {
                     decals: self.decal_resources(),
                     surface_state: self.surface_state.view(),
                     cloud_shadow: full.then(|| self.clouds.shadow_map()),
+                    planar: full.then(|| self.planar.view()),
                 },
             );
+            // The mirror's group was made of the old resources: the next frame with a mirror
+            // makes it again.
+            self.planar_frame_bind_group = None;
             self.clusters = clusters;
             self.shadow_maps = shadow_maps;
         }
@@ -14923,6 +14962,20 @@ impl Renderer {
                     kept
                 })
                 .collect(),
+            planar_mirrors: world
+                .query_ref::<(
+                    Entity,
+                    &Transform,
+                    Option<&GlobalTransform>,
+                    Option<&Interpolated>,
+                    &crate::planar::PlanarReflection,
+                )>()
+                .filter(|(e, ..)| !self.assets.hidden.contains(e))
+                .map(|(_, t, g, i, mirror)| crate::planar::PlacedMirror {
+                    settings: *mirror,
+                    model: render_transform(t, g, i, alpha).matrix(),
+                })
+                .collect(),
             fog_volumes: world
                 .query_ref::<(
                     &Transform,
@@ -16199,6 +16252,47 @@ impl RenderFrame {
                 .expect("ray tracing needs the reflection passes");
             traced.ensure_targets(&self.device, self.width, self.height, scale);
         }
+        // The frame's mirror (planar.rs, ADR 0153): the nearest planar reflection in view
+        // that the camera is in front of, and the view it is drawn from. The Full tier, under
+        // a perspective camera, and not in a debug view, whose colours are exact.
+        let mirror_view = (self.caps.tier == Tier::Full
+            && camera.perspective
+            && self.debug_view == DebugView::None)
+            .then(|| {
+                crate::planar::choose(&content.planar_mirrors, camera.position, |mirror| {
+                    let [x, z] = mirror.settings.half_size;
+                    let bounds = Aabb {
+                        min: Vec3::new(-x, -0.01, -z),
+                        max: Vec3::new(x, 0.01, z),
+                    };
+                    camera_frustum.intersects(&mirror.model, &bounds)
+                })
+            })
+            .flatten()
+            .and_then(|(placed, plane)| {
+                let view = camera.projection.inverse() * camera.view_proj;
+                crate::planar::MirrorView::new(
+                    plane,
+                    view,
+                    camera.projection,
+                    camera.position,
+                    camera.forward,
+                )
+                .map(|mirror| (placed, mirror))
+            });
+        if let Some((placed, _)) = &mirror_view {
+            let (width, height) = crate::planar::PlanarTargets::size(
+                self.width,
+                self.height,
+                placed.settings.sanitized().resolution,
+            );
+            self.planar.ensure(&self.device, width, height);
+        }
+        let (planar_plane, planar_params) = crate::planar::frame_params(
+            mirror_view
+                .as_ref()
+                .map(|(placed, mirror)| (&placed.settings, mirror.plane)),
+        );
         let frame_textures = FrameTextures {
             ambient_occlusion: ambient_occlusion.is_some(),
             contact_shadows,
@@ -16206,8 +16300,11 @@ impl RenderFrame {
             screen_generation: self.screen_space.generation,
             traced_reflections,
             ray_generation: self.ray_reflections.as_ref().map_or(0, |t| t.generation),
+            planar_generation: self.planar.generation(),
         };
-        if frame_textures != self.frame_textures {
+        if frame_textures != self.frame_textures
+            || (mirror_view.is_some() && self.planar_frame_bind_group.is_none())
+        {
             self.frame_textures = frame_textures;
             self.rebuild_frame_bind_group();
         }
@@ -16423,9 +16520,44 @@ impl RenderFrame {
                 let [r, g, b] = self.environment.shading_tint();
                 [r, g, b, 0.0]
             },
+            planar_plane,
+            planar_params,
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        // The mirror's view of the frame (planar.rs): the camera's uniform with the view
+        // replaced by its mirror image, and everything that belongs to the camera's own
+        // screen switched off, because none of it was made for this view.
+        if let Some((placed, mirror)) = &mirror_view {
+            let (width, height) = crate::planar::PlanarTargets::size(
+                self.width,
+                self.height,
+                placed.settings.sanitized().resolution,
+            );
+            let mut reflected = frame;
+            reflected.view_proj = mirror.view_proj.to_cols_array_2d();
+            reflected.camera_position = mirror.position.extend(1.0).to_array();
+            reflected.camera_forward = mirror.forward.extend(0.0).to_array();
+            // No ambient occlusion and no screen-space reflections: they are the camera's.
+            reflected.screen = [1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0];
+            // No traced reflections, and no contact march.
+            reflected.reflections[0] = 0.0;
+            reflected.soft_shadows[2] = 0.0;
+            // No local lights, decals or binned lists: the clusters are the camera's.
+            reflected.light_counts[1] = 0;
+            reflected.light_counts[2] = 0;
+            reflected.light_counts[3] = 0;
+            // No fog, whose froxels are the camera's, and the haze read at no distance: its
+            // first slice is clear air.
+            reflected.fog_albedo[3] = 0.0;
+            reflected.atmosphere[1] = 1.0e30;
+            // No debug view and no texture feedback from a view the streamer does not know.
+            reflected.debug = [0, frame.debug[1], 0, frame.debug[3]];
+            // And no mirror in the mirror.
+            reflected.planar_params = [0.0; 4];
+            self.queue
+                .write_buffer(&self.planar.frame_buffer, 0, bytemuck::bytes_of(&reflected));
+        }
         // The outline pass's uniform and bind group, over the pre-pass this frame draws, and its
         // pipeline the first time a frame asks for one.
         if let Some(settings) = outline_frame {
@@ -16738,6 +16870,12 @@ impl RenderFrame {
         let mut transparent = Vec::new();
         // Opaque meshes (with their bounds) that may cast shadows into some shadow view.
         let mut shadow_candidates: Vec<(Draw, Aabb)> = Vec::new();
+        // What the frame's mirror shows (planar.rs, ADR 0153): the opaque and masked draws in
+        // its view, each through the vertex path whatever path the camera draws it by.
+        let mirror_frustum = mirror_view
+            .as_ref()
+            .map(|(_, mirror)| Frustum::new(&mirror.cull_view_proj));
+        let mut reflection_draws: Vec<Draw> = Vec::new();
         // Transparent casters, for the coloured shadow layer. They are gathered here rather
         // than taken from the forward list because a stained window can be off screen and
         // still colour the floor it lights: the camera's frustum has nothing to say about it.
@@ -17198,6 +17336,25 @@ impl RenderFrame {
                     self.geometry.as_ref(),
                 );
             draw.driven = driven;
+            // In the mirror: anything opaque its view holds, the camera's rooms and frustum
+            // having nothing to say about what a mirror shows. Not a view model, which is the
+            // player's own hands; not a draw that morphs in the vertex shader or is shaded by
+            // a graph, whose pipelines are built for the frames that use them.
+            if let Some(frustum) = &mirror_frustum
+                && !transparent_template
+                && !desc.view_model
+                && !draw.key.morphing
+                && draw.key.graph == 0
+                && frustum.intersects(model, &bounds)
+            {
+                if let (Some(key), Some(pass)) = (posed_key, self.skinning.as_mut()) {
+                    pass.request(key);
+                }
+                reflection_draws.push(Draw {
+                    driven: false,
+                    ..draw
+                });
+            }
             if !behind && camera_frustum.intersects(model, &bounds) {
                 receiver_floor = receiver_floor.min(world_lowest(model, &bounds));
             }
@@ -17244,6 +17401,7 @@ impl RenderFrame {
             (material.to_bits(), mesh.to_bits())
         };
         opaque.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
+        reflection_draws.sort_by_key(|d| (d.key.order(), handle_order(d.material, d.mesh)));
         transparent.sort_by(|a, b| b.0.total_cmp(&a.0));
         drop(cpu_scope);
         cpu_scope = ackee_core::profile::scope("render shadow lists");
@@ -17775,7 +17933,15 @@ impl RenderFrame {
                 .chain(virtual_models.iter().zip(&virtual_appearances).map(
                     |(model, appearance)| ObjectUniform::drawn(model, 1.0, 0.0, false, appearance),
                 ))
+                // The mirror's draws (planar.rs), after everything else so that no other
+                // object's place moves in a frame with a mirror.
+                .chain(
+                    reflection_draws.iter().map(|d| {
+                        ObjectUniform::drawn(&d.model, d.fade, sway(d), false, &d.appearance)
+                    }),
+                )
                 .collect();
+        let reflection_base = (objects.len() - reflection_draws.len()) as u32;
         let object_layout = match (&self.object_storage_layout, self.caps.tier) {
             (Some(storage), Tier::Full) => storage,
             _ => &self.object_chunk_layout,
@@ -17930,6 +18096,11 @@ impl RenderFrame {
             forward[meshlet_count..].iter().map(item).collect();
         let forward_batches: Vec<Batch<ForwardBatchKey>> =
             batch(&forward_items, meshlet_count as u32, chunk);
+        // The mirror's batches (planar.rs), over the objects appended for them.
+        let reflection_items: Vec<DrawItem<ForwardBatchKey>> =
+            reflection_draws.iter().map(item).collect();
+        let reflection_batches: Vec<Batch<ForwardBatchKey>> =
+            batch(&reflection_items, reflection_base, chunk);
         // The highlighted draws (ADR 0153): each one's batch, its place in the batch and its
         // look, in the order the mask draws them. A later draw is written over an earlier
         // one, so they go by look, and where two highlighted things overlap on screen it is
@@ -19129,6 +19300,8 @@ impl RenderFrame {
             shadow_view_stride,
             ref scene,
             ref frame_bind_group,
+            ref planar,
+            ref planar_frame_bind_group,
             ref clusters,
             ref objects,
             ref virtual_culler,
@@ -19748,6 +19921,60 @@ impl RenderFrame {
         forward_reads.extend(sky_blend);
         forward_reads.extend(cloud_shadow);
         forward_reads.extend(posed_geometry);
+        // The planar reflection (planar.rs, ADR 0153): the frame's mirror's view of the
+        // scene, drawn before anything that reads it. The opaque draws in its view through
+        // the forward pipelines, under the mirror's own frame group; what it leaves clear
+        // (alpha 0) is what the reflection chain behind it answers for. Not in the graph
+        // without a mirror in view.
+        if let (Some(_), Some((mirror_colour, mirror_depth)), Some(mirror_group)) = (
+            mirror_view.as_ref(),
+            planar.attachments(),
+            planar_frame_bind_group.as_ref(),
+        ) {
+            let reflection = graph.import("planar reflection", mirror_colour);
+            let reads = forward_reads.clone();
+            forward_reads.push(reflection);
+            let reflection_batches = &reflection_batches;
+            graph.add_pass("planar reflection", &reads, &[reflection], move |ctx| {
+                let mut pass = begin_forward_pass(
+                    ctx.encoder,
+                    "ackee planar reflection",
+                    mirror_colour,
+                    mirror_depth,
+                    Some(wgpu::Color::TRANSPARENT),
+                );
+                let mut current = None;
+                for b in reflection_batches {
+                    let (key, material, handle, skin, posed, _) = b.key;
+                    let (Some(pipeline), Some(mesh), Some(material)) = (
+                        scene.forward.get(&key),
+                        meshes.get(handle),
+                        materials.get(material),
+                    ) else {
+                        continue;
+                    };
+                    if current != Some(key) {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, mirror_group, &[]);
+                        current = Some(key);
+                    }
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    let (offset, instance) = objects.locate(b.first);
+                    pass.set_bind_group(2, &objects.bind_group, offset.as_slice());
+                    if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                        continue;
+                    }
+                    if let Some(skin) = skin {
+                        let Some(skin_buffer) = mesh.skin_buffer.as_ref() else {
+                            continue;
+                        };
+                        pass.set_bind_group(3, skin_bind_group, &[skin]);
+                        pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                    }
+                    pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
+                }
+            });
+        }
         // The fog's froxels: what scatters in each one, then the march along the view. It
         // reads the shadow maps and the cluster lists through the frame group, which is why it
         // comes after them and before the forward pass.

@@ -1307,8 +1307,8 @@ mod tests {
         );
         assert!(ron::from_str::<InputRecording>("(version: 1, events: [])").is_ok());
         // A format from a newer engine is refused rather than half read.
-        let newer = ron::from_str::<InputRecording>("(version: 7, events: [])");
-        assert!(newer.unwrap_err().to_string().contains("version 7"));
+        let newer = ron::from_str::<InputRecording>("(version: 8, events: [])");
+        assert!(newer.unwrap_err().to_string().contains("version 8"));
         // Version 2 files, with pads, still load.
         let pads: InputRecording = ron::from_str(
             "(version: 2, events: [], pads: [(frame: 1, pad: 0, input: Connected(family: Xbox, rumble: true))])",

@@ -16,6 +16,10 @@
 //!
 //! On an engine older than 1.41 nobody joins, pads have no extras, and the game is not on a
 //! Steam Deck.
+//!
+//! Since 1.53 a game can ask whether Steam Input reads a pad ([`Context::pad_steam_input`]):
+//! such a pad hands the game the input map's actions, bound in Steam, and no buttons, and Steam
+//! draws its prompts. On an older engine no pad is Steam's.
 
 use ackee_script_api::*;
 
@@ -333,5 +337,21 @@ impl Context<'_> {
     pub fn on_steam_deck(&self) -> bool {
         // SAFETY: a plain call.
         self.has_local_players() && unsafe { (self.api().steam_deck)(self.raw.host) }
+    }
+
+    /// Whether the engine says which pads Steam Input reads (ABI 1.53).
+    pub fn has_pad_steam_input(&self) -> bool {
+        self.api().abi_minor >= ACKEE_STEAM_INPUT_MINOR
+    }
+
+    /// Whether Steam Input reads the pad: its buttons and sticks reach the game only as the
+    /// input map's actions, as the player bound them in Steam, so a game shows Steam's glyphs
+    /// for it (rich text's `[icon=...]` does) and leaves its bindings to Steam. Known from the
+    /// frame the pad connects, before anything on it is pressed; [`Pad::PLAYER`] asks about
+    /// the player's pad. False for a pad the engine reads itself, for no such pad, without
+    /// Steam Input (no Steam, `ackee run` without the Steam shim, Steam Input off for the
+    /// game) and on an engine older than 1.53.
+    pub fn pad_steam_input(&self, pad: Pad) -> bool {
+        self.has_pad_steam_input() && host_call!(self, pad_steam_input, pad.raw())
     }
 }

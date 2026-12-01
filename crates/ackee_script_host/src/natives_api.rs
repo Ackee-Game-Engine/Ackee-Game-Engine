@@ -6769,6 +6769,21 @@ fn local_players() -> Vec<Native> {
             },
         )
         .at("Input|Gamepad", &["steam_deck"]),
+        // ABI 1.53, through the row's own mode as ABI 1.51's nodes call (no `unsafe`).
+        context(
+            "pad_steam_input",
+            PURE,
+            &[pad()],
+            Some(TypeDesc::Bool),
+            |host, _, args| {
+                let pad = unsigned(&args[0]);
+                let steam = crate::natives_abi151::parallel(host, false, |state, world| {
+                    crate::api_players::pad_steam_input(state, world, pad)
+                });
+                Ok(Some(PropertyValue::Bool(steam)))
+            },
+        )
+        .at("Input|Gamepad", &["pad_steam_input"]),
     ]
 }
 

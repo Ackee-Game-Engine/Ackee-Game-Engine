@@ -1,13 +1,13 @@
-//! A gameplay module built the way a module compiled against ABI 1.52 is laid out (ADR 0153's
-//! check that modules built before ABI 1.53 load and run unmodified).
+//! A gameplay module built the way a module compiled against ABI 1.52 is laid out (the check
+//! that modules built before ABI 1.53 load and run unmodified).
 //!
-//! Like `probe_abi_1_52` and the older probes, it deliberately doesn't use the SDK or
+//! Like `probe_abi_1_51` and the older probes, it deliberately doesn't use the SDK or
 //! `ackee_script_api`: what a 1.52 module knows is frozen here and must never change. It knows
 //! the API table as 1.52 laid it out — 4,688 bytes on a 64-bit target, ending with
 //! `command_despawn` — and reads only inside that; it describes itself as ABI 1.52 with the 1.3
 //! extension pointer left null (so no test table and no data, system or resource tables). A
 //! newer host must load it, hand it a table at least that long, and answer the calls where
-//! 1.50 to 1.52 put them, `data_handle` among them (ADR 0001, ADR 0011, ADR 0151, ADR 0153).
+//! 1.50 to 1.52 put them, `data_handle` among them (ADR 0001, ADR 0011, ADR 0151).
 #![expect(
     unsafe_code,
     reason = "a module written by hand against ABI 1.52, as a module built then would be"

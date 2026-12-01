@@ -1998,7 +1998,7 @@ pub fn probe_abi_1_50() -> PathBuf {
     .clone()
 }
 
-/// Builds the frozen ABI 1.52 probe module (ADR 0153) and returns its path.
+/// Builds the frozen ABI 1.52 probe module and returns its path.
 pub fn probe_abi_1_52() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {

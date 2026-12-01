@@ -465,6 +465,12 @@
 // [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_DATA_SYSTEMS_MINOR 52
 
+// The first minor version with [`AckeeApi::pad_steam_input`]: whether a pad is one Steam
+// Input reads, so a game knows from the moment the pad connects that it gets named actions
+// rather than buttons and that Steam draws its prompts. Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_STEAM_INPUT_MINOR 53
+
 // The first minor version with a navigation link's ends ([`AckeeApi::nav_link`]): where a
 // `nav_link` entity's link starts and ends, its kind and whether it is switched on, so a game
 // that moves something along a link (a player up a ladder) need not keep the far end in a
@@ -5471,6 +5477,14 @@ typedef struct {
     // Queues despawning `entity` (and, as every despawn does, its children), ending the play
     // of its behaviours.
     bool (*command_despawn)(void *host, AckeeEntity entity);
+    // Whether a pad (`pad` as the pad calls take it: 0 the player's pad, 1 to 8 a slot) is
+    // one Steam Input reads (Phase 60b): its buttons and sticks reach the game only as the
+    // input map's actions, bound in Steam, and `[icon=...]` shows Steam's glyphs for it. True
+    // from the frame the pad connects, before anything on it is pressed (a replay, which
+    // keeps only the actions, from the pad's first recorded action). False for a pad the
+    // engine reads itself, for no such pad, and wherever the game runs without Steam Input
+    // (no Steam, `ackee run` without the shim, Steam Input off for the game).
+    bool (*pad_steam_input)(void *host, uint32_t pad);
     // Fills `out` with the navigation link of the entity `link` (the one with the scene's
     // `nav_link` section): where it starts and ends in the world, its kind, its snap radius
     // and cost, and whether it goes both ways, is switched on and is joined to the navigation

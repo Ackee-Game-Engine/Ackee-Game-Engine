@@ -166,6 +166,15 @@ contexts. A controller a local player plays on follows that player's own context
 whether the game runs on a Steam Deck, and the Steam Controller and the Deck report the `Steam`
 pad family.
 
+`pad_steam_input(pad)` (ABI 1.53) says whether Steam Input reads a pad, `Pad::PLAYER` for the
+player's. It is true from the frame the controller connects, before the player presses
+anything, so a game can choose its prompts at once: Steam's glyphs for a Steam pad, and its
+own for a pad it reads itself. A settings screen can leave a Steam pad's bindings to Steam
+(the player changes them in Steam's controller configuration) rather than offering button
+rebinding that would not reach it. Without Steam, in `ackee run` without the shim, and with
+Steam Input off for the game, it is false for every pad. A replay keeps only a Steam pad's
+actions, so it knows the pad as Steam's from its first recorded action.
+
 While Steam Input has the controllers the engine does not read pads through gilrs, which would
 see the same pads again. Without Steam, or with Steam Input off for the game, Steam hands every
 controller over as an **Xbox pad** through XInput, and gilrs reads it as before.

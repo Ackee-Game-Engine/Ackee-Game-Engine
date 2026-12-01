@@ -44,7 +44,7 @@ reason = "the frozen ABI 1.51 probe (ADR 0151): a module written by hand against
 [[allow]]
 crate = "crates/ackee_script_host/test_modules/probe_abi_1_52"
 extra = 2
-reason = "the frozen ABI 1.52 probe (ADR 0153): a module written by hand against the raw table, as every frozen probe is, to prove a 1.52 module still loads under 1.53"
+reason = "the frozen ABI 1.52 probe: a module written by hand against the raw table, as every frozen probe is, to prove a 1.52 module still loads under 1.53"
 
 [[allow]]
 crate = "crates/ackee_engine"

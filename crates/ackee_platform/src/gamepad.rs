@@ -970,6 +970,15 @@ impl Input {
         self.pads.platform.get(slot)?.as_ref()
     }
 
+    /// Whether Steam Input reads the pad in `slot` (Phase 60b): it is connected and its
+    /// presses reach the game as the input map's actions, by Steam's bindings, rather than as
+    /// buttons. True from the frame the pad connects, before anything on it is pressed. Steam
+    /// Input is the only platform controller layer there is, so this is whether a platform
+    /// reads the pad.
+    pub fn pad_steam_input(&self, slot: usize) -> bool {
+        self.pad(slot).is_some_and(PadState::connected) && self.platform_actions(slot).is_some()
+    }
+
     /// The player's pad's platform actions, if a platform reads it.
     pub fn active_platform_actions(&self) -> Option<&PlatformActions> {
         self.platform_actions(self.active_pad()?)
@@ -1085,6 +1094,24 @@ mod tests {
         assert!(input.pad(2).unwrap().button_released(PadButton::North));
         assert_eq!(input.active_pad(), Some(5));
         assert_eq!(input.pad_count(), 1);
+    }
+
+    #[test]
+    fn a_pad_steam_input_reads_is_known_before_anything_is_pressed() {
+        let mut input = Input::default();
+        // A pad the engine reads itself (gilrs) in slot 0, a Steam Input one in slot 7.
+        input.connect_pad(0, PadFamily::PlayStation, true);
+        input.connect_pad_identified(7, PadFamily::Xbox, true, Some(42));
+        input.set_platform_actions(7, Default::default(), Default::default());
+        assert!(!input.pad_steam_input(0));
+        assert!(input.pad_steam_input(7), "nothing pressed yet");
+        assert!(!input.pad_steam_input(3), "no pad there");
+        assert!(!input.pad_steam_input(99));
+        // Gone, it is no longer Steam's; a pad the engine reads that lands in the slot isn't.
+        input.disconnect_pad(7);
+        assert!(!input.pad_steam_input(7));
+        input.connect_pad(7, PadFamily::Xbox, true);
+        assert!(!input.pad_steam_input(7));
     }
 
     #[test]

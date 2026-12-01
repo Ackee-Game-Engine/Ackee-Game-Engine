@@ -213,7 +213,9 @@ without changing how a mirror is asked for.
 
 ## Consequences
 
-- **ABI 1.53**, two calls (586 in all), `ACKEE_NAV_LINK_ENDS_MINOR` and `ACKEE_CLOCK_MINOR`.
+- **ABI 1.53**, two calls, `ACKEE_NAV_LINK_ENDS_MINOR` and `ACKEE_CLOCK_MINOR`. They share the
+  minor with `pad_steam_input`, which reached `main` first and has the table's first 1.53 entry;
+  these two follow it (587 calls in all), added before 1.53 shipped.
   `probe_abi_1_52`, written by hand against the 1.52 table, still loads and finds `data_handle`
   where 1.52 put it. The probes `Chronicler` and `CppChronicler` read the same link and the
   same clock and agree to the bit.

@@ -1024,6 +1024,7 @@ ackee_abi_core::abi_table! {
     command_insert(); manual => crate::api_data::command_insert;
     command_remove(); manual => crate::api_data::command_remove;
     command_despawn(); manual => crate::api_data::command_despawn;
+    pad_steam_input(pad: u32) -> bool = false; parallel => crate::api_players::pad_steam_input;
     nav_link(link: AckeeEntity, out: OptOut<AckeeNavLink>) -> bool = false; parallel =>
         crate::api_nav::nav_link;
     clock_now(out: OptOut<AckeeClock>) -> bool = false; parallel => crate::api_time::clock_now;

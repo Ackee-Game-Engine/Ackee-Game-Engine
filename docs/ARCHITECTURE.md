@@ -95,7 +95,7 @@ C++ component types aren't known when the engine is compiled. The ECS therefore 
 ### 2. Stable C ABI instead of `cxx`/`autocxx` ([ADR 0001](adr/0001-c-abi-over-cxx.md))
 - The engine passes a versioned function table (`AckeeApiV1`) to each module's `ackee_module_init`. The module registers its component types in return.
 - Major version must match. The host's minor version must be at least the module's.
-- Minors only append to the end of the table: 586 calls at ABI 1.53. Since 1.51 each area of calls has its own `ACKEE_<AREA>_MINOR`, which the SDKs' `has_*` checks read, a struct that may grow starts with `struct_size`, and no text goes inside one ([ADR 0125](adr/0125-abi-1-51.md)).
+- Minors only append to the end of the table: 587 calls at ABI 1.53. Since 1.51 each area of calls has its own `ACKEE_<AREA>_MINOR`, which the SDKs' `has_*` checks read, a struct that may grow starts with `struct_size`, and no text goes inside one ([ADR 0125](adr/0125-abi-1-51.md)).
 - Handles cross the boundary instead of raw pointers. Entities and assets are generational indices, checked on every call.
 - Rust panics are caught with `catch_unwind` at the boundary, and the C++ SDK stops exceptions from crossing it. A bug in gameplay code is logged and doesn't corrupt the engine.
 

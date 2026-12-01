@@ -41,9 +41,12 @@ pub mod graphics;
 pub mod layers;
 pub mod parity;
 pub mod samples;
+pub mod splash;
 pub mod starter;
 pub mod texture_groups;
 pub mod user_dirs;
+
+pub use splash::{SplashColor, SplashSection};
 
 use std::path::{Path, PathBuf};
 
@@ -1370,6 +1373,10 @@ pub struct WindowSection {
     /// The monitor the window opens on, as a place in the platform's list from 0. Left out, or
     /// a monitor that is not there, is wherever the platform puts a new window.
     pub monitor: Option<u32>,
+    /// `[window.splash]`: a picture and a progress bar on the window while the renderer builds
+    /// its pipelines, until the game's first frame. Left out, the window shows nothing until
+    /// then. Only the windowed player shows it.
+    pub splash: Option<SplashSection>,
 }
 
 impl Default for WindowSection {
@@ -1388,6 +1395,7 @@ impl Default for WindowSection {
             backend: GraphicsBackend::Auto,
             mode: WindowModeSetting::Windowed,
             monitor: None,
+            splash: None,
         }
     }
 }
@@ -1737,6 +1745,9 @@ impl Manifest {
                  digits; a new one would be `{}`",
                 new_dlss_project_id()
             ));
+        }
+        if let Some(splash) = &manifest.window.splash {
+            splash.validate()?;
         }
         manifest.net.validate()?;
         texture_groups::validate(&manifest.texture_groups)?;

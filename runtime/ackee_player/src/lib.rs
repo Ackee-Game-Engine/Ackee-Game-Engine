@@ -11,6 +11,8 @@
 //!              [--backend auto|vulkan|dx12]   (the window only: its GPU backend)
 //!              [--window-mode windowed|borderless_window|borderless_fullscreen|fullscreen]
 //!              [--monitor N]          (the window only: how it covers the screen, and where)
+//!              [--splash background=#rrggbb,track=#rrggbb,fill=#rrggbb,progress_end=N,image=PATH]
+//!                                      (the window only: shown while the renderer builds)
 //!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
@@ -74,7 +76,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
                      [--capture dir [--capture-samples N] [--capture-exr half|float] [--capture-passes depth,normals,motion,id]
                       [--capture-burn-in TITLE] [--capture-fps FPS] [--capture-from FRAME]]   (ackee render)
@@ -184,6 +186,9 @@ struct Args {
     /// `--monitor`; otherwise `game.toml`'s `[window] monitor`, and the platform's choice
     /// without one.
     monitor: Option<u32>,
+    /// `--splash`; otherwise `game.toml`'s `[window.splash]`, its image a pack name inside a
+    /// pack. Shown while the renderer builds.
+    splash: Option<ackee_project::SplashSection>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     /// Serve the profiler's stream on this localhost port (Phase 47d).
@@ -431,6 +436,9 @@ fn parse_args() -> Result<Args, String> {
                     format!("--monitor expects a monitor's number from 0, got `{text}`")
                 })?);
             }
+            "--splash" => {
+                args.splash = Some(ackee_project::SplashSection::from_arg(&value("--splash")?)?);
+            }
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -662,6 +670,10 @@ fn apply_game_file(args: &mut Args, path: &Path) -> Result<(), String> {
     }
     if args.monitor.is_none() {
         args.monitor = config.window.monitor;
+    }
+    if args.splash.is_none() {
+        // Its image and font are names in the asset directory, found once it is known.
+        args.splash.clone_from(&config.window.splash);
     }
     let dynamic = config.window.dynamic_resolution;
     args.dynamic_resolution
@@ -987,6 +999,91 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         monitor: args.monitor,
         render_pipeline: args.render_pipeline.clone(),
         ..defaults
+    }
+}
+
+/// The renderer's startup splash for `[window.splash]`: its text looked up in the game's
+/// string tables under `root` in the language the run starts in, and drawn in the splash's
+/// font, then the `[ui.locale_fonts]` for that language and the `[ui] fonts`. Its image and
+/// fonts are found in the asset directory by `in_assets` (a path `ackee run` made absolute
+/// stays as it is). An image or a font that cannot be read is warned about and
+/// left out, so the rest still shows.
+fn startup_splash(
+    splash: &ackee_project::SplashSection,
+    root: &Path,
+    save_dir: &Path,
+    ui: Option<&ackee_project::UiSection>,
+    in_assets: impl Fn(&str) -> PathBuf,
+) -> ackee_engine::render::StartupSplash {
+    let image = splash.image.as_deref().map(&in_assets).and_then(|path| {
+        match ackee_engine::asset::load_image(&path) {
+            Ok(image) => Some(image),
+            Err(error) => {
+                eprintln!(
+                    "warning: the splash image `{}` cannot be read: {error}",
+                    path.display()
+                );
+                None
+            }
+        }
+    });
+    let text = splash
+        .text
+        .as_deref()
+        .map(|key| ackee_engine::strings::startup_text(root, Some(save_dir), key));
+    let read = |path: &Path| match vfs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            eprintln!(
+                "warning: the splash font `{}` cannot be read: {error}",
+                path.display()
+            );
+            None
+        }
+    };
+    let mut fonts: Vec<Vec<u8>> = Vec::new();
+    if text.is_some() {
+        fonts.extend(
+            splash
+                .font
+                .as_deref()
+                .map(&in_assets)
+                .and_then(|p| read(&p)),
+        );
+        if let Some(ui) = ui {
+            // The locale's own fonts first, so Han characters take its shapes.
+            let locale = ackee_engine::strings::startup_locale(Some(save_dir)).unwrap_or_default();
+            let language = ackee_engine::scene::strings::language_of(&locale);
+            let mut by_locale: Vec<_> = ui.locale_fonts.iter().collect();
+            by_locale.sort_by_key(|(tag, _)| {
+                let tag = ackee_engine::scene::strings::normalize_locale(tag);
+                match (
+                    tag == locale,
+                    ackee_engine::scene::strings::language_of(&tag) == language,
+                ) {
+                    (true, _) => 0,
+                    (false, true) => 1,
+                    _ => 2,
+                }
+            });
+            let named = by_locale
+                .into_iter()
+                .flat_map(|(_, files)| files.iter())
+                .chain(ui.fonts.iter());
+            for name in named {
+                fonts.extend(read(&in_assets(name)));
+            }
+        }
+    }
+    ackee_engine::render::StartupSplash {
+        image,
+        background: splash.background.0,
+        track: splash.track.0,
+        fill: splash.fill.0,
+        progress_end: splash.progress_end,
+        text,
+        text_color: splash.text_color.0,
+        fonts,
     }
 }
 
@@ -1516,6 +1613,17 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
             });
             let root = scene.parent().map(PathBuf::from).unwrap_or_default();
             let save_dir = args.save_dir.clone().unwrap_or_else(|| root.join("saves"));
+            // What the window shows while the renderer builds, read now that the packs are
+            // mounted: its text in the game's strings, its fonts the game's.
+            if !headless {
+                let in_assets = |path: &str| match &content {
+                    Some(content) => in_content(content, Path::new(path)),
+                    None => root.join(path),
+                };
+                ackee_engine::render::set_startup_splash(args.splash.as_ref().map(|splash| {
+                    startup_splash(splash, &root, &save_dir, args.ui.as_ref(), in_assets)
+                }));
+            }
             let services_save_dir = save_dir.clone();
             let layers = &args.physics_layers;
             let physics_layers =

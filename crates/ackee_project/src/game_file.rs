@@ -23,6 +23,13 @@
 //! mode = "borderless_fullscreen"   # only where not "windowed"
 //! monitor = 1               # only where the project names one
 //!
+//! [window.splash]          # only where the project has one; the image is a pack name
+//! image = "ui/splash.png"
+//! background = "#1f2a17"
+//! track = "#3b4a2c"
+//! fill = "#f2d88b"
+//! progress_end = 0.7
+//!
 //! [render]                 # only where the project says deferred
 //! pipeline = "deferred"
 //!
@@ -224,6 +231,10 @@ pub struct GameFileWindow {
     /// project names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<u32>,
+    /// What the window shows while the renderer builds (`[window.splash]`), its image a name
+    /// inside the pack; left out of the file where the project has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splash: Option<crate::SplashSection>,
 }
 
 impl Default for GameFileWindow {
@@ -242,6 +253,7 @@ impl Default for GameFileWindow {
             backend: crate::GraphicsBackend::Auto,
             mode: crate::WindowModeSetting::Windowed,
             monitor: None,
+            splash: None,
         }
     }
 }
@@ -482,6 +494,22 @@ r.ray_tracing = \"off\"
         assert!(text.contains("mode = \"borderless_fullscreen\""), "{text}");
         assert!(text.contains("monitor = 1"), "{text}");
         assert_eq!(GameFile::parse(&text).unwrap(), fullscreen);
+
+        // The startup splash is left out without one, and read back with its image's pack name.
+        assert!(!config.to_toml().contains("splash"));
+        let mut splashed = config.clone();
+        splashed.window.splash = Some(crate::SplashSection {
+            image: Some("ui/splash.png".into()),
+            background: crate::SplashColor([0x1f, 0x2a, 0x17]),
+            progress_end: 0.6,
+            text: Some("Preparing shaders...".into()),
+            font: Some("fonts/Title.ttf".into()),
+            ..crate::SplashSection::default()
+        });
+        let text = splashed.to_toml();
+        assert!(text.contains("[window.splash]"), "{text}");
+        assert!(text.contains("background = \"#1f2a17\""), "{text}");
+        assert_eq!(GameFile::parse(&text).unwrap(), splashed);
 
         // The render thread is left out while on, the default, and read back where off.
         assert!(config.window.pipelined_rendering);

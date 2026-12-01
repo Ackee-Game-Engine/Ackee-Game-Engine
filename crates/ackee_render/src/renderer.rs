@@ -4775,11 +4775,15 @@ impl Renderer {
         // relies on it: a generating frame acquires and presents twice, and the second acquire
         // must not wait for the first present to reach the display.
         config.desired_maximum_frame_latency = 2;
+        // The startup splash copies its picture into the swapchain image.
+        crate::splash::prepare(&mut config, &caps);
         surface.configure(&device, &config);
         let surface = std::sync::Arc::new(surface);
         // The driver's low latency mode, where it was asked for and the window has one
         // (NVIDIA Reflex, ADR 0126); it takes the swapchain just configured.
         let low_latency = crate::low_latency::LowLatency::for_window(&adapter, &device, &surface);
+        // Shown from now until the game's first frame: the build below is most of a cold start.
+        crate::splash::begin(&surface, &device, &queue, &config);
 
         let color_format = config.format;
         let health = crate::device_health::DeviceHealth::watch(&device);
@@ -4799,6 +4803,7 @@ impl Renderer {
         renderer.assets.low_latency = low_latency;
         renderer.frame.sync_mut().present_modes = caps.present_modes;
         renderer.assets.backend_outcome = backend_outcome;
+        crate::splash::end();
         Ok(renderer)
     }
 
@@ -5086,6 +5091,8 @@ impl Renderer {
         let shader_sources = ShaderSources::Builtin;
         let shaders =
             BuiltShaders::build(&shader_sources, &caps).expect("the built-in shaders preprocess");
+        // How far each group of pipelines takes the splash's bar: each group's share of the build, measured on a cold start (an RTX 4070 on Vulkan, 836 ms in all).
+        crate::splash::progress(0.03);
 
         let uniform_entry = |binding, visibility, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
@@ -5234,6 +5241,7 @@ impl Renderer {
         // waited for -- eight megabytes of Perlin-Worley on the GPU at startup rather than a
         // cooked file on disk.
         let clouds = crate::clouds::Clouds::new(&device, &queue, &caps, &shaders.clouds(), cache);
+        crate::splash::progress(0.12);
         let atmosphere = crate::atmosphere::AtmosphereGpu::new(
             &device,
             &queue,
@@ -5321,6 +5329,7 @@ impl Renderer {
         };
         // Built side by side, as the scene's pipelines and the groups below are (Phase 33b).
         let (virtual_rasterer, virtual_software) = build_both(build_rasterer, build_software);
+        crate::splash::progress(0.26);
         let meshlet_shaders = meshlet_modules(&device);
         // Virtual geometry needs compute, storage buffers and indirect draws, which is what
         // `gpu_driven` is. Built up front and left empty: a scene without a virtual model
@@ -5437,6 +5446,7 @@ impl Renderer {
                 (water, sky_events, flares),
             ),
         ) = build_both(build_scene, build_overlays);
+        crate::splash::progress(0.63);
         // The clipmap follows the adapter, not the tier, so that forcing the Downlevel tier
         // and back doesn't have to rebuild it (or the mesh buffers it reads).
         let mesh_storage = caps.compute_shaders && caps.storage_buffers;
@@ -5637,6 +5647,7 @@ impl Renderer {
             },
             || build_both(build_terrain, build_foliage),
         );
+        crate::splash::progress(0.97);
         terrain.set_pipelines(terrain_pipelines);
         foliage.set_pipelines(foliage_pipelines);
         let mut vat = crate::vat::VatGpu::new(&device);

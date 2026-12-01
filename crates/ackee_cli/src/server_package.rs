@@ -183,6 +183,8 @@ pub fn package_linux_server(
             packs: Vec::new(),
             scene,
             input,
+            // A server has no window.
+            splash: None,
             build_id: inputs.build_id.clone(),
         },
     );

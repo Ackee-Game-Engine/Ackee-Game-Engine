@@ -744,6 +744,14 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(monitor) = window.monitor {
         command.args(["--monitor", &monitor.to_string()]);
     }
+    // The startup splash (`[window.splash]`), its image found from the project's directory.
+    if let Some(splash) = &window.splash {
+        let mut splash = splash.clone();
+        let found = |path: String| project.dir.join(path).display().to_string();
+        splash.image = splash.image.map(found);
+        splash.font = splash.font.map(found);
+        command.args(["--splash", &splash.to_arg()]);
+    }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }

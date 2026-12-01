@@ -23,6 +23,10 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - ABI 1.53: `pad_steam_input(pad)` in both SDKs and as a graph node says whether Steam Input
   reads a pad, from the frame it connects, so a game can pick Steam's button prompts and leave
   that pad's bindings to Steam ([Input](docs/book/src/input.md#steam)).
+- `[window.splash]` in `ackee.toml`: a picture, a line of text in the player's language and a
+  progress bar on the window while the renderer builds its pipelines, from the moment the GPU is up until the game's first frame, so a
+  slow first start no longer shows a blank window
+  ([The startup splash](docs/book/src/rendering.md#the-startup-splash)).
 
 ### Changed
 

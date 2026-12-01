@@ -275,7 +275,7 @@ impl ParticleEmitter {
     }
 
     /// Whether the `particle_density` setting leaves some of this emitter's particles undrawn
-    /// under `scalability` ([ADR 0152](../../../docs/adr/0153-six-things-a-game-asked-for.md)).
+    /// under `scalability` ([ADR 0153](../../../docs/adr/0153-six-things-a-game-asked-for.md)).
     /// Not an emitter that says `keep_density`, and not one whose particles collide with the
     /// frame's depth: those hits come back into the simulation, which a graphics preset must
     /// not change.

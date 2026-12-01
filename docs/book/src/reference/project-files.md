@@ -145,7 +145,8 @@ The types are the content browser's in lower case with underscores: `texture`, `
 
 ```toml
 [package]
-icon = "art/game.ico"        # written into the Windows executable by `ackee package`
+icon = "art/game.ico"        # written into the Windows executable by `ackee package`, and
+                             # the running window's icon in the taskbar (`ackee run` too)
 [[package.chunk]]            # `ackee package --chunk`: content split into packs of its own
 name = "music"
 files = ["music/**"]

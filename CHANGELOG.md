@@ -23,6 +23,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - ABI 1.53: `pad_steam_input(pad)` in both SDKs and as a graph node says whether Steam Input
   reads a pad, from the frame it connects, so a game can pick Steam's button prompts and leave
   that pad's bindings to Steam ([Input](docs/book/src/input.md#steam)).
+- A game's window shows its `[package] icon` in the taskbar, the title bar and Alt+Tab while it
+  runs, from a package and from `ackee run`, where it showed Windows' generic program icon
+  ([Packaging](docs/book/src/packaging.md)).
 
 ### Changed
 

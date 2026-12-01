@@ -12,6 +12,7 @@ pub mod display;
 mod gamepad;
 pub mod players;
 pub mod text_input;
+pub mod window_icon;
 
 use std::collections::HashSet;
 
@@ -38,6 +39,7 @@ pub use gamepad::{
 };
 pub use players::{LocalPlayer, LocalPlayers, MAX_LOCAL_PLAYERS, PlayerDevice, PlayerEvent};
 pub use text_input::{Composition, KeyboardLayout, TextCapture};
+pub use window_icon::WindowIcon;
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
 pub use winit::keyboard::KeyCode;
@@ -91,6 +93,10 @@ pub struct WindowConfig {
     /// camera and the `render_pipeline` graphics setting go over. `None` is forward. Every
     /// renderer an app makes takes it, headless and windowed alike.
     pub render_pipeline: Option<String>,
+    /// The window's icon where the executable has none of its own (`ackee run`'s player, a
+    /// Linux build): what `ackee run` reads from `[package] icon`. On Windows the executable's
+    /// icon, which `ackee package` writes, comes first ([`window_icon`]).
+    pub icon: Option<WindowIcon>,
 }
 
 /// The window's dynamic resolution: the GPU time a frame may take and the render scales
@@ -132,6 +138,7 @@ impl Default for WindowConfig {
             mode: WindowMode::Windowed,
             monitor: None,
             render_pipeline: None,
+            icon: None,
         }
     }
 }

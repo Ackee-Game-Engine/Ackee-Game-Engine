@@ -478,6 +478,25 @@ fn fs_motion_masked(in: MotionOut, @builtin(front_facing) front_facing: bool) ->
     return motion_targets(in, front_facing);
 }
 
+// The highlight mask (highlight.rs): a highlighted entity's meshes drawn again through the
+// vertex stages above, once with no depth test and once over the pre-pass's depth. What is
+// written is the blend constant, the look's code, so the stage only says where the surface
+// is: everywhere a masked material keeps, and through an appearance override's dither, whose
+// gaps would otherwise ring every cell with a line.
+@fragment
+fn fs_highlight(in: MotionOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0);
+}
+
+@fragment
+fn fs_highlight_masked(in: MotionOut) -> @location(0) vec4<f32> {
+    material_screen_gradients(in.uv, in.uv1);
+    if material_albedo(in.uv, in.uv1).a < material.alpha.x {
+        discard;
+    }
+    return vec4<f32>(1.0);
+}
+
 // The object id pass (Phase 81c): drawn over the pre-pass's depth with an equal-or-nearer test
 // and no depth write, discarding what the pre-pass discarded, so the id is the surface's the
 // pre-pass kept.

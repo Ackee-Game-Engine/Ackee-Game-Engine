@@ -50,6 +50,7 @@ pub mod grading;
 pub mod graph;
 pub mod hair;
 mod hair_pass;
+pub mod highlight;
 pub mod impostor;
 pub mod low_latency;
 pub mod mega_geometry;
@@ -160,6 +161,7 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
+pub use highlight::{Highlight, HighlightMode};
 pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor, view_axes};
 pub use low_latency::{
     LatencyMarker, LatencyReport, LatencyTechnology, LowLatency, LowLatencyMode, allow_low_latency,

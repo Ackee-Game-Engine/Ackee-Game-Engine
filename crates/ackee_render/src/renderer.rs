@@ -1706,6 +1706,9 @@ struct Draw {
     /// The entity's appearance override ([`crate::Appearance`]) as the object buffer carries
     /// it: zero for none.
     appearance: crate::appearance::ObjectAppearance,
+    /// The entity's highlight ([`crate::Highlight`], ADR 0153), as its look's number in the
+    /// frame's list.
+    highlight: Option<u8>,
 }
 
 /// A static mesh's draw as extraction leaves it: entity, model, renderer, fade, and whether
@@ -1718,7 +1721,9 @@ const EXTRACT_CHUNK: usize = 256;
 impl Draw {
     /// Whether the material asks for something only the classic vertex path does: a sway, a
     /// mesh left out of the shadow views, or a view model's squeezed depth -- or the entity
-    /// has an appearance override, whose dither the shadow views need a fragment stage for.
+    /// has an appearance override, whose dither the shadow views need a fragment stage for,
+    /// or a highlight, whose mask is drawn from the vertex path's draws and has to reach a
+    /// mesh the GPU's own cull would call hidden.
     /// The GPU-driven path emits its vertices and picks its casters without a material to ask.
     fn needs_vertex_path(&self) -> bool {
         // A graph material's pipelines are the vertex path's (renderer/graphs.rs).
@@ -1727,6 +1732,7 @@ impl Draw {
             || !self.cast_shadows
             || self.view_model
             || self.appearance != crate::appearance::ObjectAppearance::default()
+            || self.highlight.is_some()
     }
 
     /// Which shadow pipeline the draw casts with: 0 opaque (depth only), 1 masked (the
@@ -2123,6 +2129,8 @@ pub(crate) struct FrameContent {
     /// every entity drawn with one. Shared with the assets half, which makes it again only
     /// when an override or the hierarchy changes.
     appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
+    /// The highlights ([`crate::highlight`], ADR 0153): every highlighted entity's look.
+    highlights: std::sync::Arc<crate::highlight::HighlightStyles>,
 }
 
 enum Target {
@@ -4160,6 +4168,11 @@ pub(crate) struct RenderAssets {
     appearances: std::sync::Arc<std::collections::HashMap<Entity, crate::Appearance>>,
     /// The world's change tick when `appearances` was last made; `None` makes it again.
     appearance_tick: Option<u64>,
+    /// The highlights, resolved down the hierarchy and numbered by look
+    /// ([`crate::highlight`], ADR 0153): made again as `appearances` is.
+    highlights: std::sync::Arc<crate::highlight::HighlightStyles>,
+    /// The world's change tick when `highlights` was last made; `None` makes it again.
+    highlight_tick: Option<u64>,
     /// Whether rooms and portals cull what their walls hide ([`Renderer::set_room_culling`]).
     room_culling: bool,
     /// The player's colour-vision filter (Phase 59e), put on every grade.
@@ -4360,6 +4373,9 @@ pub(crate) struct RenderFrame {
     /// The outline pass, built the first frame that draws outlines and dropped whenever the
     /// shaders are rebuilt, so a renderer that never draws one never compiles it.
     outline_gpu: Option<crate::toon::OutlineGpu>,
+    /// The highlight pass over the frame (highlight.rs, ADR 0153), built the first frame an
+    /// entity is highlighted and dropped whenever the shaders are rebuilt.
+    highlight_gpu: Option<crate::highlight::HighlightGpu>,
     /// The deferred pipeline (ADR 0069): where this frame's choice comes from, and its GPU
     /// half, built the first frame that draws deferred and dropped whenever the shaders are
     /// rebuilt, so a renderer that never draws deferred never compiles it.
@@ -5911,6 +5927,8 @@ impl Renderer {
                 hidden_tick: None,
                 appearances: std::sync::Arc::default(),
                 appearance_tick: None,
+                highlights: std::sync::Arc::default(),
+                highlight_tick: None,
                 scene_shadows: shadow_settings,
                 room_culling: true,
                 color_vision: crate::color_vision::IDENTITY,
@@ -6042,6 +6060,7 @@ impl Renderer {
                 toon: None,
                 outline: None,
                 outline_gpu: None,
+                highlight_gpu: None,
                 pipeline_choice: Default::default(),
                 gbuffer_view: Default::default(),
                 deferred_gpu: None,
@@ -7507,6 +7526,31 @@ impl Renderer {
         self.assets.appearances = std::sync::Arc::new(resolved);
     }
 
+    /// Makes the highlights again ([`crate::Highlight`], ADR 0153), as the appearance
+    /// overrides are made: every frame while any entity is highlighted, and otherwise only
+    /// when one has changed since the last time, so a world with none costs a scan of an
+    /// empty query.
+    fn refresh_highlights(&mut self, world: &World) {
+        let now = world.change_tick();
+        if self.assets.highlights.is_empty()
+            && let Some(tick) = self.assets.highlight_tick.filter(|&tick| tick <= now)
+        {
+            let after = tick.saturating_sub(1);
+            let mut changed = world
+                .query_ref_filtered_since::<Entity, ackee_ecs::Changed<crate::Highlight>>(after);
+            if changed.next().is_none() {
+                return;
+            }
+        }
+        self.assets.highlight_tick = Some(now);
+        let resolved = crate::highlight::resolved(world);
+        if resolved.is_empty() && self.assets.highlights.is_empty() {
+            return;
+        }
+        self.assets.highlights =
+            std::sync::Arc::new(crate::highlight::HighlightStyles::new(&resolved));
+    }
+
     /// Draws the 3D camera orthographically, `half_height` metres above and below the middle
     /// of the view, as an editor's axis views do; `None` goes back to perspective. It sees
     /// what the 2D camera does: no local lights, depth of field or motion blur.
@@ -7597,6 +7641,7 @@ impl RenderFrame {
         // Built again from these sources, against this tier's frame layout, the next frame that
         // draws outlines.
         self.outline_gpu = None;
+        self.highlight_gpu = None;
         self.deferred_gpu = None;
         self.deferred_failed = false;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -9267,6 +9312,72 @@ impl RenderFrame {
     /// The deferred pipeline's GPU half (ADR 0069), built the first frame that asks for it, as
     /// the outline pass is. False where it cannot be built on this device, which is reported
     /// once; the frames that ask then draw forward.
+    /// The highlights for this frame (highlight.rs, ADR 0153): the mask's pipelines and target
+    /// and the pass over the frame the first time they are wanted, and this frame's looks,
+    /// their colours undone for the tonemapper as the ink's is.
+    fn prepare_highlights(&mut self, styles: &[crate::Highlight]) {
+        let defines = shader_defines(&self.caps);
+        let cache = self.pipeline_cache.as_ref().map(|file| &file.cache);
+        let new_mask = match self.shader_sources.build("motion.wgsl", &defines) {
+            Ok(source) => self.screen_space.ensure_highlight_mask(
+                &self.device,
+                &source,
+                &self.material_layout,
+                &motion_vertex_layouts(),
+                cache,
+            ),
+            Err(error) => {
+                tracing::error!(%error, "the highlight mask does not build");
+                return;
+            }
+        };
+        if self.highlight_gpu.is_none() {
+            let source = match self.shader_sources.build("highlight.wgsl", &defines) {
+                Ok(source) => source,
+                Err(error) => {
+                    tracing::error!(%error, "the highlight shader does not build");
+                    return;
+                }
+            };
+            self.highlight_gpu = Some(crate::highlight::HighlightGpu::new(
+                &self.device,
+                &source,
+                cache,
+            ));
+        }
+        let post = &self.post;
+        let exposure = post
+            .settings
+            .exposure
+            .multiplier(self.frame_camera_physical.as_ref());
+        let uniform = crate::highlight::HighlightUniform::new(
+            styles,
+            |colour| {
+                crate::toon::ink_before_tonemap(colour, post.settings.tonemapping, &post.grading)
+            },
+            post.settings.exposure.is_metered(),
+            exposure,
+            (self.width, self.height),
+        );
+        let (Some(gpu), Some(mask)) = (
+            self.highlight_gpu.as_mut(),
+            self.screen_space.highlight_mask_view(),
+        ) else {
+            return;
+        };
+        if new_mask {
+            gpu.mask_changed();
+        }
+        gpu.prepare(
+            &self.device,
+            &self.queue,
+            &uniform,
+            (self.width, self.height),
+            mask,
+            &post.exposure.result_view,
+        );
+    }
+
     /// Builds the object id pass (Phase 81c) the first frame a capture asks for ids: the
     /// pre-pass's shader with `OBJECT_IDS`, and its target at the pre-pass's size.
     fn ensure_object_ids(&mut self) {
@@ -13585,6 +13696,7 @@ impl Renderer {
         let camera_pipeline = camera.and_then(|(_, camera)| camera.pipeline);
         self.refresh_hidden(world);
         self.refresh_appearances(world);
+        self.refresh_highlights(world);
         let extract_scope = ackee_core::profile::scope("render extract");
         let mut settings = self.take_frame_settings(frame_delta, frame_real_delta, physical_camera);
         settings.pipeline.camera = camera_pipeline;
@@ -14364,6 +14476,7 @@ impl Renderer {
         );
         let walked: Vec<Walked> = {
             let (rooms, members, view) = (&rooms, &*room_members, &view);
+            let highlights = &*self.assets.highlights;
             let scalability = &settings.scalability;
             let mesh_pool = &self.assets.meshes;
             ackee_core::tasks::par_chunks_here(&rows, EXTRACT_CHUNK, |_, chunk| {
@@ -14390,6 +14503,12 @@ impl Renderer {
                         let key =
                             r.mesh.to_bits() ^ parts.map_or(0, |p| p.parts.len() as u64) << 48;
                         let (keeps, found) = rooms.look_up(graph, members, e, &model, key, bounds);
+                        // A highlighted entity is drawn wherever it is (ADR 0153): its line
+                        // shows through the walls the rooms would cull it behind, and its
+                        // mesh, not an impostor of it, is what the mask is drawn from.
+                        let highlighted = highlights.of.contains_key(&e);
+                        let keeps = keeps || highlighted;
+                        let impostor = impostor.filter(|_| !highlighted);
                         let mut behind = !keeps;
                         if behind && !carry_culled {
                             return (e, found, behind, Vec::new(), None);
@@ -14620,6 +14739,7 @@ impl Renderer {
         let flares = self.extract_flares(world, alpha);
         let mut content = FrameContent {
             appearances: self.assets.appearances.clone(),
+            highlights: self.assets.highlights.clone(),
             meshes,
             virtual_meshes,
             virtual_room_culled,
@@ -15972,6 +16092,11 @@ impl RenderFrame {
         let outline_frame = self
             .outline
             .filter(|_| camera.perspective && self.debug_view == DebugView::None);
+        // Highlights (ADR 0153) are drawn from the pre-pass's vertex stages over its depth.
+        // Not in a debug view, whose colours are exact, and not under an orthographic camera.
+        let highlight_frame = !content.highlights.is_empty()
+            && camera.perspective
+            && self.debug_view == DebugView::None;
         // The deferred pipeline (ADR 0069), as far as it can be decided this early: what was
         // asked for, on a tier and a camera and in a view that can take it. A frame that asks
         // draws the pre-pass, whose depth the G-buffer is drawn over.
@@ -16010,6 +16135,7 @@ impl RenderFrame {
             || contact_shadows
             || generating
             || outline_frame.is_some()
+            || highlight_frame
             // Soft particles read the pre-pass's depth (Phase 41b), and so does the compute
             // pass's depth collision (Phase 41c).
             || content.particles.iter().any(|e| e.desc.soft > 0.0)
@@ -16029,6 +16155,11 @@ impl RenderFrame {
         // (Phase 81c). The Full tier's objects are one array, which the ids index.
         if pre_pass && self.capture_passes.object_ids && self.caps.tier == Tier::Full {
             self.ensure_object_ids();
+        }
+        // The highlight mask's pipelines and target and the pass over the frame, the first
+        // frame an entity is highlighted, and this frame's looks.
+        if highlight_frame {
+            self.prepare_highlights(&content.highlights.styles);
         }
         // Soft particles read the pre-pass's depth (Phase 41b); without one they are bound a
         // stand-in and the view uniform says they are not soft this frame.
@@ -16985,6 +17116,7 @@ impl RenderFrame {
                     .or_else(|| entity.and_then(|e| content.appearances.get(&e)))
                     .map(crate::appearance::ObjectAppearance::new)
                     .unwrap_or_default(),
+                highlight: entity.and_then(|e| content.highlights.of.get(&e).copied()),
             };
             // An override at no opacity draws nothing, casts nothing and is in no bounce of
             // light: the draw stops here, after its cloth has been asked for, so a cape that
@@ -17798,6 +17930,28 @@ impl RenderFrame {
             forward[meshlet_count..].iter().map(item).collect();
         let forward_batches: Vec<Batch<ForwardBatchKey>> =
             batch(&forward_items, meshlet_count as u32, chunk);
+        // The highlighted draws (ADR 0153): each one's batch, its place in the batch and its
+        // look, in the order the mask draws them. A later draw is written over an earlier
+        // one, so they go by look, and where two highlighted things overlap on screen it is
+        // always the same one that shows.
+        let highlight_marks: Vec<(usize, u32, u8)> = match highlight_frame {
+            true => {
+                let mut marks: Vec<(usize, u32, u8)> = forward_batches
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, b)| {
+                        let forward = &forward;
+                        (0..b.count).filter_map(move |k| {
+                            let draw = forward.get((b.first + k) as usize)?;
+                            draw.highlight.map(|look| (i, k, look))
+                        })
+                    })
+                    .collect();
+                marks.sort_by_key(|&(i, k, look)| (look, i, k));
+                marks
+            }
+            false => Vec::new(),
+        };
         // Where each batch's posed copy sat last frame, for the pre-pass. A posed copy is
         // geometry of its own and never shares a batch, so a batch has at most one.
         let previous_posed: Vec<Option<crate::skinning::PosedRange>> = forward_batches
@@ -19022,6 +19176,7 @@ impl RenderFrame {
             ref frame_generation,
             ref dynamic,
             ref outline_gpu,
+            ref highlight_gpu,
             ref deferred_gpu,
             ref material_graphs,
             ..
@@ -19773,6 +19928,8 @@ impl RenderFrame {
         // The depth pyramid's node, where the pre-pass builds one: the lens flares read it too.
         let mut depth_pyramid = None;
         graph.begin_group(RecordingGroup::pool("record pre-pass"));
+        // The highlight mask's node, once its pass is in the graph (ADR 0153).
+        let mut highlight_mask = None;
         if let Some((scene_depth, velocity, normals, scatter)) = motion_targets {
             let motion_batches = &forward_batches;
             let previous_posed = &previous_posed;
@@ -20155,6 +20312,147 @@ impl RenderFrame {
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + b.count);
                     }
                 });
+            }
+            // The highlight mask (highlight.rs, ADR 0153): the highlighted draws again, through
+            // the pre-pass's vertex stages. Every one first with no depth test, writing its
+            // look's code for "hidden", then every one over the pre-pass's depth, writing
+            // "seen" where it is the nearest surface. Not in the graph without a highlight.
+            if let Some(mask_view) = screen_space
+                .highlight_mask_view()
+                .filter(|_| highlight_frame && !highlight_marks.is_empty())
+            {
+                let mask = graph.import("highlight mask", mask_view);
+                highlight_mask = Some(mask);
+                let mask_batches = &forward_batches;
+                let marks = &highlight_marks;
+                graph.add_pass(
+                    "highlight mask",
+                    &[scene_depth, velocity],
+                    &[mask],
+                    move |ctx| {
+                        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("ackee highlight mask"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: ctx.view(mask),
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: screen_space.depth_buffer_view(),
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        for visible in [false, true] {
+                            for &(i, offset, look) in marks {
+                                let b = &mask_batches[i];
+                                let (key, material, handle, skin, posed, morph) = b.key;
+                                let masked = key.template == MaterialTemplate::Masked;
+                                let path = match (key.skinned, key.morphing, posed.is_some()) {
+                                    (true, true, _) => {
+                                        crate::screen_space::MotionPath::MorphSkinned
+                                    }
+                                    (false, true, _) => crate::screen_space::MotionPath::Morphed,
+                                    (true, false, _) => crate::screen_space::MotionPath::Skinned,
+                                    (false, false, true) => crate::screen_space::MotionPath::Posed,
+                                    (false, false, false) => {
+                                        crate::screen_space::MotionPath::Static
+                                    }
+                                };
+                                let Some(pipeline) =
+                                    screen_space.highlight_pipeline(visible, masked, path)
+                                else {
+                                    continue;
+                                };
+                                pass.set_pipeline(pipeline);
+                                // What the fragment stage writes is this: the look's code.
+                                let code = crate::highlight::mask_code(look, visible);
+                                let code = f64::from(code) / 255.0;
+                                pass.set_blend_constant(wgpu::Color {
+                                    r: code,
+                                    g: code,
+                                    b: code,
+                                    a: code,
+                                });
+                                pass.set_bind_group(0, &screen_space.view_group, &[]);
+                                let Some(material) = materials.get(material) else {
+                                    continue;
+                                };
+                                pass.set_bind_group(1, &material.bind_group, &[]);
+                                let (group, offsets, instance) =
+                                    screen_space.object_group(objects, b.first);
+                                pass.set_bind_group(2, group, &offsets);
+                                let Some(mesh) = meshes.get(handle) else {
+                                    continue;
+                                };
+                                if !bind_draw_geometry(&mut pass, handle, mesh, posed, arena) {
+                                    continue;
+                                }
+                                if let Some(skin) = skin.filter(|_| !key.morphing) {
+                                    pass.set_bind_group(
+                                        3,
+                                        screen_space.skin_group(),
+                                        &[skin, skin],
+                                    );
+                                    let Some(skin_buffer) = mesh.skin_buffer.as_ref() else {
+                                        continue;
+                                    };
+                                    pass.set_vertex_buffer(1, skin_buffer.slice(..));
+                                }
+                                if let (true, Some(group), Some(morph), Some(table)) = (
+                                    key.morphing,
+                                    screen_space.morph_group(handle.to_bits(), key.skinned),
+                                    morph,
+                                    mesh.vertex_morphs.as_ref(),
+                                ) {
+                                    match (key.skinned, skin) {
+                                        (true, Some(skin)) => {
+                                            pass.set_bind_group(
+                                                3,
+                                                group,
+                                                &[skin, skin, morph, morph],
+                                            );
+                                        }
+                                        _ => pass.set_bind_group(3, group, &[morph, morph]),
+                                    }
+                                    if key.skinned
+                                        && let Some(buffer) = mesh.skin_buffer.as_ref()
+                                    {
+                                        pass.set_vertex_buffer(1, buffer.slice(..));
+                                    }
+                                    pass.set_vertex_buffer(
+                                        morph_row_slot(key.skinned),
+                                        table.rows.slice(..),
+                                    );
+                                }
+                                if let (Some(range), Some(skinning)) = (previous_posed[i], skinning)
+                                {
+                                    let stride = crate::skinning::POSITION_STRIDE;
+                                    pass.set_vertex_buffer(
+                                        1,
+                                        skinning
+                                            .previous_positions(range.warm)
+                                            .slice(u64::from(range.current) * stride..),
+                                    );
+                                }
+                                let instance = instance + offset;
+                                pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+                            }
+                        }
+                    },
+                );
             }
             // In a deferred frame the traced and screen-space reflections run after the G-buffer's
             // decals and weather instead, reading its normals (D5, below).
@@ -21034,6 +21332,16 @@ impl RenderFrame {
                     hair.record_resolve(ctx.encoder, ctx.view(hdr));
                 },
             );
+        }
+        // Highlights (highlight.rs, ADR 0153): lines over the scene and everything that blends
+        // on it, so glass, smoke and rain do not hide a mark the game made, and before the
+        // masks below, which then call the line reactive (it is not part of the surface it
+        // is drawn over, and does not move with it), and before the temporal filter, which
+        // resolves it like any other edge.
+        if let (Some(highlight_gpu), Some(mask)) = (highlight_gpu.as_ref(), highlight_mask) {
+            graph.add_pass("highlights", &[hdr, mask], &[hdr], move |ctx| {
+                highlight_gpu.record(ctx.encoder, &post.hdr_view);
+            });
         }
         // The reactive and transparency masks, from what the transparent passes, the rain and
         // the hair strands did to the opaque scene. Here, before the subsurface blur and the

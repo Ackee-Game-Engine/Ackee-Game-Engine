@@ -5651,6 +5651,16 @@ protected:
     }
     /// Whether the game runs on a Steam Deck.
     [[nodiscard]] bool on_steam_deck() const { return has_local_players() && api().steam_deck(context().host); }
+    /// Whether the host says which pads Steam Input reads (ABI 1.53).
+    [[nodiscard]] bool has_pad_steam_input() const { return api().abi_minor >= ACKEE_STEAM_INPUT_MINOR; }
+    /// Whether Steam Input reads the pad: its buttons and sticks reach the game only as the input
+    /// map's actions, as the player bound them in Steam, so a game shows Steam's glyphs for it and
+    /// leaves its bindings to Steam. Known from the frame the pad connects; the player's pad
+    /// without one named. False for a pad the engine reads itself, for no such pad, without Steam
+    /// Input and on a host older than 1.53: as the Rust SDK.
+    [[nodiscard]] bool pad_steam_input(Pad pad = Pad::player()) const {
+        return has_pad_steam_input() && api().pad_steam_input(context().host, pad.raw());
+    }
 
     // ----- ABI 1.40: UI and accessibility ---------------------------------------------------
     //

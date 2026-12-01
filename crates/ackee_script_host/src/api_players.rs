@@ -323,3 +323,13 @@ pub(crate) fn pad_haptic(
 pub(crate) fn steam_deck(_: &mut HostState, world: &mut World) -> bool {
     world.resource::<Input>().is_some_and(Input::steam_deck)
 }
+
+/// ABI 1.53: whether Steam Input reads the pad, its actions coming from Steam rather than its
+/// buttons.
+pub(crate) fn pad_steam_input(_: &mut HostState, world: &mut World, pad: u32) -> bool {
+    world.resource::<Input>().is_some_and(|input| {
+        input
+            .resolve_pad(pad)
+            .is_some_and(|slot| input.pad_steam_input(slot))
+    })
+}

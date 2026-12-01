@@ -3825,7 +3825,9 @@ bool fake_net_reconnecting(void*) { return true; }
 struct PlayersProbe : ackee::Component {
     using ackee::Component::haptic_pulse;
     using ackee::Component::has_local_players;
+    using ackee::Component::has_pad_steam_input;
     using ackee::Component::on_steam_deck;
+    using ackee::Component::pad_steam_input;
     using ackee::Component::pad_capabilities;
     using ackee::Component::pad_motion;
     using ackee::Component::player_action_down;
@@ -4329,6 +4331,9 @@ AckeeEntity fake_command_spawn(void*, const std::uint32_t*, const void* const*, 
 bool fake_command_insert(void*, AckeeEntity, std::uint32_t, const void*) { return false; }
 bool fake_command_remove(void*, AckeeEntity, std::uint32_t) { return false; }
 bool fake_command_despawn(void*, AckeeEntity) { return false; }
+
+// ABI 1.53: Steam Input reads the pad in slot 7 (pad 8) and no other.
+bool fake_pad_steam_input(void*, std::uint32_t pad) { return pad == 8; }
 
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
@@ -4921,6 +4926,7 @@ const AckeeApi g_api{
     fake_command_insert,
     fake_command_remove,
     fake_command_despawn,
+    fake_pad_steam_input,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -7146,13 +7152,29 @@ int main() {
               "trigger effects, haptics and the deck");
         check(g_player_calls == "push 1 Driving;pop 1 Driving;rebind 0 /Jump;rumble 1 0.5;trigger 4 true 2 0.6;haptic 4 false 0.5;",
               std::format("the calls: {}", g_player_calls));
+        // ABI 1.53: which pad Steam Input reads.
+        check(probe.has_pad_steam_input() && probe.pad_steam_input(ackee::Pad::slot(7)) && !probe.pad_steam_input(pad) &&
+                  !probe.pad_steam_input(),
+              "Steam Input reads slot 7, not slot 3 or the player's pad");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        {
+            // A 1.52 host has no `pad_steam_input`; the SDK must not reach for it.
+            AckeeApi api_1_52 = g_api;
+            api_1_52.abi_minor = ACKEE_STEAM_INPUT_MINOR - 1;
+            api_1_52.pad_steam_input = nullptr;
+            AckeeContext ctx_1_52{&api_1_52, &g_engine, AckeeEntity{7, 3}};
+            ackee::detail::ComponentAccess::set_context(probe, &ctx_1_52);
+            check(!probe.has_pad_steam_input() && !probe.pad_steam_input(ackee::Pad::slot(7)),
+                  "a 1.52 host's pads are none of them Steam's");
+            ackee::detail::ComponentAccess::set_context(probe, nullptr);
+        }
         AckeeApi old_api = g_api;
         old_api.abi_minor = ACKEE_LOCAL_PLAYERS_MINOR - 1;
         old_api.player_count = nullptr;
         old_api.player_info = nullptr;
         old_api.pad_capabilities = nullptr;
         old_api.steam_deck = nullptr;
+        old_api.pad_steam_input = nullptr;
         AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
         ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
         check(!probe.has_local_players() && probe.player_count() == 0 && !probe.player_info(0) &&

@@ -16,7 +16,7 @@
 #define ACKEE_API_VERSION_MAJOR 1
 
 // Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-#define ACKEE_API_VERSION_MINOR 52
+#define ACKEE_API_VERSION_MINOR 53
 
 // The first minor version with [`AckeeApi::scene_load`].
 #define ACKEE_SCENE_LOAD_MINOR 16
@@ -464,6 +464,12 @@
 // and [`AckeeApi::system_query_next`] to [`AckeeApi::command_despawn`]. Modules check
 // [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_DATA_SYSTEMS_MINOR 52
+
+// The first minor version with [`AckeeApi::pad_steam_input`]: whether a pad is one Steam
+// Input reads, so a game knows from the moment the pad connects that it gets named actions
+// rather than buttons and that Steam draws its prompts. Modules check
+// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+#define ACKEE_STEAM_INPUT_MINOR 53
 
 // [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 #define ACKEE_STAGE_PRE_UPDATE 0
@@ -1606,6 +1612,9 @@
 
 // The size of [`AckeeApi`] as ABI 1.51 laid it out, which is where the 1.52 entries begin.
 #define ACKEE_API_1_51_SIZE 4600
+
+// The size of [`AckeeApi`] as ABI 1.52 laid it out, which is where the 1.53 entries begin.
+#define ACKEE_API_1_52_SIZE 4688
 
 typedef int32_t AckeeStatus;
 
@@ -5416,6 +5425,14 @@ typedef struct {
     // Queues despawning `entity` (and, as every despawn does, its children), ending the play
     // of its behaviours.
     bool (*command_despawn)(void *host, AckeeEntity entity);
+    // Whether a pad (`pad` as the pad calls take it: 0 the player's pad, 1 to 8 a slot) is
+    // one Steam Input reads (Phase 60b): its buttons and sticks reach the game only as the
+    // input map's actions, bound in Steam, and `[icon=...]` shows Steam's glyphs for it. True
+    // from the frame the pad connects, before anything on it is pressed (a replay, which
+    // keeps only the actions, from the pad's first recorded action). False for a pad the
+    // engine reads itself, for no such pad, and wherever the game runs without Steam Input
+    // (no Steam, `ackee run` without the shim, Steam Input off for the game).
+    bool (*pad_steam_input)(void *host, uint32_t pad);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

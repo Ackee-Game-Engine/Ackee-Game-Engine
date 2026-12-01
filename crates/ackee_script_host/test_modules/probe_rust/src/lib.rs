@@ -5165,6 +5165,12 @@ pub struct Couch {
     #[property]
     deck: bool,
     #[property]
+    steam_pad: bool,
+    #[property]
+    player_pad_steam: bool,
+    #[property]
+    empty_slot_steam: bool,
+    #[property]
     events: i32,
     #[property]
     rebound: bool,
@@ -5217,6 +5223,10 @@ impl Couch {
         );
         self.haptic = ctx.haptic_pulse(pad, false, 1.0, 0.1);
         self.deck = ctx.on_steam_deck();
+        // ABI 1.53: Steam Input reads slot 7, and nothing on it has been pressed.
+        self.steam_pad = ctx.pad_steam_input(Pad::slot(7));
+        self.player_pad_steam = ctx.pad_steam_input(Pad::PLAYER);
+        self.empty_slot_steam = ctx.pad_steam_input(Pad::slot(4));
         self.events = ctx.player_events().len() as i32;
         // The keyboard pressed D this frame: Jump is D for player 0 now. The pad pressed
         // nothing new, so player 1 has nothing to rebind to.

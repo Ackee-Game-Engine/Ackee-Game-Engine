@@ -1,6 +1,7 @@
 //! The ABI 1.41 check both probes run (Phase 60): a keyboard player and a PlayStation pad
 //! player, the pad with motion and adaptive triggers and no haptics. Every 1.41 call is made
-//! and its answer checked, the per-player rebind, context pop and vector included.
+//! and its answer checked, the per-player rebind, context pop and vector included. Since 1.53
+//! a third pad, in slot 7, is one Steam Input reads, which nobody has pressed anything on.
 
 use ackee_ecs::World;
 use ackee_platform::{
@@ -26,6 +27,10 @@ pub fn check_players(host: &mut ScriptHost, world: &mut World, type_name: &str) 
     let mut input = Input::default();
     input.connect_pad(0, PadFamily::Xbox, true);
     input.connect_pad(1, PadFamily::PlayStation, true);
+    // A pad Steam Input reads, as `update_platform_controllers` connects one: from the last
+    // slot down, with the actions it answered (none held).
+    input.connect_pad_identified(7, PadFamily::Xbox, true, Some(77));
+    input.set_platform_actions(7, Default::default(), Default::default());
     input.set_pad_capabilities(
         1,
         PadCapabilities {
@@ -78,6 +83,9 @@ pub fn check_players(host: &mut ScriptHost, world: &mut World, type_name: &str) 
         ("trigger_set", PropertyValue::Bool(true)),
         ("haptic", PropertyValue::Bool(false)),
         ("deck", PropertyValue::Bool(false)),
+        ("steam_pad", PropertyValue::Bool(true)),
+        ("player_pad_steam", PropertyValue::Bool(false)),
+        ("empty_slot_steam", PropertyValue::Bool(false)),
         ("events", PropertyValue::I32(0)),
         ("rebound", PropertyValue::Bool(true)),
         ("pad_rebound", PropertyValue::Bool(false)),

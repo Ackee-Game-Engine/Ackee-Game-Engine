@@ -222,6 +222,37 @@ fn steam_input_controllers_are_pads_whose_actions_are_the_maps() {
     assert!(!world.resource::<PlatformControllers>().unwrap().active());
 }
 
+/// ABI 1.53's `pad_steam_input`: a controller Steam Input has is known as Steam's from the frame
+/// it connects, before anything on it is pressed, and is the player's pad while it is the only
+/// one. Without the layer (no Steam, `ackee run` without the shim) a pad is never Steam's.
+#[test]
+fn a_steam_input_pad_is_known_before_anything_is_pressed() {
+    let shared = Shared::default();
+    shared.0.lock().unwrap().controllers.push(Controller {
+        handle: 9,
+        kind: ControllerKind::Xbox,
+    });
+    let mut world = world(&shared);
+    update_platform_controllers(&mut world);
+    let input = world.resource::<Input>().unwrap();
+    assert!(
+        input.pad_steam_input(7),
+        "nothing pressed, and already Steam's"
+    );
+    assert_eq!(input.active_pad(), Some(7), "the player's pad");
+    assert!(!input.pad_steam_input(0), "no pad in slot 0");
+
+    // Without a controller layer, a pad the engine reads itself.
+    let mut plain = World::new();
+    let mut input = Input::default();
+    input.connect_pad(0, PadFamily::Xbox, true);
+    plain.insert_resource(input);
+    plain.insert_resource(ron::from_str::<InputMap>(MAP).unwrap());
+    update_platform_controllers(&mut plain);
+    let input = plain.resource::<Input>().unwrap();
+    assert!(input.pad(0).unwrap().connected() && !input.pad_steam_input(0));
+}
+
 #[test]
 fn a_pushed_context_is_the_controllers_action_set() {
     let shared = Shared::default();

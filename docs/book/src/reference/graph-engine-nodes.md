@@ -603,6 +603,7 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.pad_haptic` | `pad`: i32, `right`: bool, `strength`: f32, `seconds`: f32 | `Result`: bool | `pad_haptic` |
 | `native.pad_motion` (pure) | `pad`: i32 | `found`: bool, `gyro`: vec3, `accel`: vec3 | `pad_motion` |
 | `native.pad_rumble` | `pad`: i32, `strong`: f32, `weak`: f32, `seconds`: f32 | `Result`: bool | `pad_rumble` |
+| `native.pad_steam_input` (pure) | `pad`: i32 | `Result`: bool | `pad_steam_input` |
 | `native.pad_stick` (pure) | `pad`: i32, `stick`: i32 | `Result`: vec2 | `pad_stick` |
 | `native.pad_trigger_effect` | `pad`: i32, `right`: bool, `kind`: i32, `start`: f32, `end`: f32, `strength`: f32, `frequency`: f32 | `Result`: bool | `pad_trigger_effect` |
 | `native.set_pad_deadzones` | `stick_deadzone`: f32, `trigger_threshold`: f32 |  | `pad_set_deadzones` |

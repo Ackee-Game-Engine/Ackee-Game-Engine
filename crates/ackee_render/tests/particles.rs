@@ -146,7 +146,9 @@ fn the_particle_density_draws_a_share_and_leaves_the_emitter_whole() {
     let lit = |image: &ImageData| {
         image
             .rgba8
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
             .sum::<u64>()
     };

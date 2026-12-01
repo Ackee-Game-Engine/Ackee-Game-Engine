@@ -321,8 +321,8 @@ Every field this chapter describes is one **built-in module**:
   `InheritWind`, `Duration`, `StartStopped` and `DespawnWhenDone`;
 - update: `Gravity`, `Drag`, `SpeedOverLife`, `DragOverLife`, `Collision` and `SubEmitter`;
 - render: `Size`, `SizeOverLife`, `Color`, `ColorOverLife`, `AlphaOverLife`,
-  `RotationOverLife`, `Texture`, `Additive`, `Lit`, `Flipbook`, `Soft`, `Mesh`, `Stretch` and
-  `Trail`.
+  `RotationOverLife`, `Texture`, `Additive`, `Lit`, `KeepDensity`, `Flipbook`, `Soft`, `Mesh`,
+  `Stretch` and `Trail`.
 
 A curve module takes `Linear` keys or a `Smooth` curve with tangents (the sequencer's curve
 type). An emitter's stacks **lower** to the particle settings above, so an effect runs on the same

@@ -276,6 +276,8 @@ pub enum Module {
     Additive(bool),
     /// Shaded by the scene's lights and probes.
     Lit,
+    /// Drawn whole whatever the `particle_density` graphics setting says (ADR 0153).
+    KeepDensity,
     Flipbook(FlipbookDesc),
     /// Metres of soft fade into the scene behind.
     Soft(f32),
@@ -322,6 +324,7 @@ impl Module {
             | Texture(_)
             | Additive(_)
             | Lit
+            | KeepDensity
             | Flipbook(_)
             | Soft(_)
             | Mesh(_)
@@ -366,6 +369,7 @@ impl Module {
             Texture(_) => "Texture",
             Additive(_) => "Additive",
             Lit => "Lit",
+            KeepDensity => "KeepDensity",
             Flipbook(_) => "Flipbook",
             Soft(_) => "Soft",
             Mesh(_) => "Mesh",
@@ -416,6 +420,7 @@ pub const BUILT_IN_MODULES: &[(&str, Stage)] = &[
     ("Texture", Stage::Render),
     ("Additive", Stage::Render),
     ("Lit", Stage::Render),
+    ("KeepDensity", Stage::Render),
     ("Flipbook", Stage::Render),
     ("Soft", Stage::Render),
     ("Mesh", Stage::Render),
@@ -634,6 +639,9 @@ pub fn from_particles(name: &str, desc: &ParticlesDesc) -> EmitterDesc {
     if desc.lit {
         render.push(Module::Lit);
     }
+    if desc.keep_density {
+        render.push(Module::KeepDensity);
+    }
     if let Some(book) = &desc.flipbook {
         render.push(Module::Flipbook(*book));
     }
@@ -703,6 +711,7 @@ pub fn lower(emitter: &EmitterDesc, tier: Tier) -> LoweredEmitter {
             Module::Texture(file) => desc.texture = Some(file.clone()),
             Module::Additive(additive) => desc.additive = *additive,
             Module::Lit => desc.lit = true,
+            Module::KeepDensity => desc.keep_density = true,
             Module::Flipbook(book) => desc.flipbook = Some(*book),
             Module::Soft(soft) => desc.soft = *soft,
             Module::Mesh(mesh) => desc.mesh = Some((**mesh).clone()),
@@ -872,6 +881,7 @@ mod tests {
             mesh: None,
             stretch: 0.1,
             trail: Some(TrailDesc::default()),
+            keep_density: true,
         };
         let stack = from_particles("all", &desc);
         assert_eq!(lower(&stack, Tier::Full).particles, desc);

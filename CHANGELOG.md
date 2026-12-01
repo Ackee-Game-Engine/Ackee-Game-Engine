@@ -20,6 +20,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - `ackee --version` names the channel, commit and day of a released build.
 - `ackee` from a downloaded build finds the engine in the directory above its `bin/`, without
   `ACKEE_ENGINE_ROOT`.
+- ABI 1.53: `pad_steam_input(pad)` in both SDKs and as a graph node says whether Steam Input
+  reads a pad, from the frame it connects, so a game can pick Steam's button prompts and leave
+  that pad's bindings to Steam ([Input](docs/book/src/input.md#steam)).
 
 ### Changed
 

@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 52;
+pub const ACKEE_API_VERSION_MINOR: u32 = 53;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -408,6 +408,11 @@ pub const ACKEE_GAME_RULES_MINOR: u32 = 51;
 /// and [`AckeeApi::system_query_next`] to [`AckeeApi::command_despawn`]. Modules check
 /// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 pub const ACKEE_DATA_SYSTEMS_MINOR: u32 = 52;
+/// The first minor version with [`AckeeApi::pad_steam_input`]: whether a pad is one Steam
+/// Input reads, so a game knows from the moment the pad connects that it gets named actions
+/// rather than buttons and that Steam draws its prompts. Modules check
+/// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_STEAM_INPUT_MINOR: u32 = 53;
 /// [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 pub const ACKEE_STAGE_PRE_UPDATE: u32 = 0;
 /// Once per fixed simulation step, before physics, beside `on_fixed_tick`.
@@ -5879,6 +5884,17 @@ pub struct AckeeApi {
     /// Queues despawning `entity` (and, as every despawn does, its children), ending the play
     /// of its behaviours.
     pub command_despawn: unsafe extern "C" fn(host: *mut c_void, entity: AckeeEntity) -> bool,
+
+    // ----- ABI 1.53: Steam Input pads. ----------------------------------------------------
+    // `ACKEE_STEAM_INPUT_MINOR`.
+    /// Whether a pad (`pad` as the pad calls take it: 0 the player's pad, 1 to 8 a slot) is
+    /// one Steam Input reads (Phase 60b): its buttons and sticks reach the game only as the
+    /// input map's actions, bound in Steam, and `[icon=...]` shows Steam's glyphs for it. True
+    /// from the frame the pad connects, before anything on it is pressed (a replay, which
+    /// keeps only the actions, from the pad's first recorded action). False for a pad the
+    /// engine reads itself, for no such pad, and wherever the game runs without Steam Input
+    /// (no Steam, `ackee run` without the shim, Steam Input off for the game).
+    pub pad_steam_input: unsafe extern "C" fn(host: *mut c_void, pad: u32) -> bool,
 }
 
 /// The window's latest latency figures ([`AckeeApi::latency_report`], ABI 1.51), every time in
@@ -7103,7 +7119,10 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, system_query_next) == ACKEE_API_1_51_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, data_handle) == ACKEE_API_1_51_SIZE + 3 * 8);
     assert!(std::mem::offset_of!(AckeeApi, command_spawn) == ACKEE_API_1_51_SIZE + 7 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_51_SIZE + 11 * 8);
+    assert!(ACKEE_API_1_52_SIZE == ACKEE_API_1_51_SIZE + 11 * 8);
+    // ABI 1.53: `pad_steam_input`.
+    assert!(std::mem::offset_of!(AckeeApi, pad_steam_input) == ACKEE_API_1_52_SIZE);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_52_SIZE + 8);
     assert!(size_of::<AckeeChunk>() == 32);
     assert!(size_of::<AckeeSystemContext>() == 32);
     assert!(size_of::<AckeeSystemInfo>() == 80);
@@ -7308,6 +7327,10 @@ pub const ACKEE_MODULE_EXT_1_51_SIZE: usize = 64;
 /// The size of [`AckeeApi`] as ABI 1.51 laid it out, which is where the 1.52 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_51_SIZE: usize = 4600;
+
+/// The size of [`AckeeApi`] as ABI 1.52 laid it out, which is where the 1.53 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_52_SIZE: usize = 4688;
 
 #[cfg(test)]
 mod tests {

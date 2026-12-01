@@ -2361,6 +2361,9 @@ public:
     ACKEE_PROPERTY(bool, trigger_set) = false;
     ACKEE_PROPERTY(bool, haptic) = false;
     ACKEE_PROPERTY(bool, deck) = false;
+    ACKEE_PROPERTY(bool, steam_pad) = false;
+    ACKEE_PROPERTY(bool, player_pad_steam) = false;
+    ACKEE_PROPERTY(bool, empty_slot_steam) = false;
     ACKEE_PROPERTY(std::int32_t, events) = 0;
     ACKEE_PROPERTY(bool, rebound) = false;
     ACKEE_PROPERTY(bool, pad_rebound) = false;
@@ -2393,6 +2396,10 @@ public:
         trigger_set = set_trigger_effect(pad, true, ackee::TriggerEffect{ackee::TriggerEffect::Kind::Feedback, 0.3f, 0.0f, 0.7f});
         haptic = haptic_pulse(pad, false, 1.0f, 0.1f);
         deck = on_steam_deck();
+        // ABI 1.53: Steam Input reads slot 7, and nothing on it has been pressed.
+        steam_pad = pad_steam_input(ackee::Pad::slot(7));
+        player_pad_steam = pad_steam_input();
+        empty_slot_steam = pad_steam_input(ackee::Pad::slot(4));
         events = static_cast<std::int32_t>(player_events().size());
         // The keyboard pressed D this frame: Jump is D for player 0 now. The pad pressed
         // nothing new, so player 1 has nothing to rebind to.

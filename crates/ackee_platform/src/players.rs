@@ -576,6 +576,7 @@ mod tests {
                 map.action_pressed(&replay, "Jump"),
                 map.axis(&replay, "MoveRight"),
             ));
+            assert!(replay.pad_steam_input(2), "the replay's pad is Steam's too");
             replay.end_frame();
         }
         assert_eq!(again, said);

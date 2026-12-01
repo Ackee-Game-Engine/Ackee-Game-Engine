@@ -1,5 +1,6 @@
 //! `[package] icon` in `ackee.toml`: the `.ico` `ackee package` writes into a Windows game's
-//! executable, so Explorer, the taskbar and a desktop shortcut show the game's own icon.
+//! executable, so Explorer and a desktop shortcut show the game's own icon. The running window
+//! loads it from there for the taskbar (`ackee_platform::window_icon`).
 //!
 //! The player is built once for every game, so the icon goes in afterwards, into the copy the
 //! package holds: each image of the `.ico` becomes an `RT_ICON` resource and the directory of

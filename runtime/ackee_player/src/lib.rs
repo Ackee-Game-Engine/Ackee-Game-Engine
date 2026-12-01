@@ -13,6 +13,8 @@
 //!              [--monitor N]          (the window only: how it covers the screen, and where)
 //!              [--splash background=#rrggbb,track=#rrggbb,fill=#rrggbb,progress_end=N,image=PATH]
 //!                                      (the window only: shown while the renderer builds)
+//!              [--window-icon icon.ico|icon.png]   (the window only, where the executable
+//!                                      has no icon of its own)
 //!              [--frame-rate-limit FPS]   (the window only: rendered frames a second, 0 for none)
 //!              [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution]
 //!                                      (the window only, and not while replaying)
@@ -76,7 +78,7 @@ pub struct StaticModule {
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
                      [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
-                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
+                     [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--window-icon FILE] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
                      [--capture dir [--capture-samples N] [--capture-exr half|float] [--capture-passes depth,normals,motion,id]
                       [--capture-burn-in TITLE] [--capture-fps FPS] [--capture-from FRAME]]   (ackee render)
@@ -189,6 +191,9 @@ struct Args {
     /// `--splash`; otherwise `game.toml`'s `[window.splash]`, its image a pack name inside a
     /// pack. Shown while the renderer builds.
     splash: Option<ackee_project::SplashSection>,
+    /// `--window-icon`: an `.ico` or an image, the window's icon where the executable has
+    /// none of its own (`ackee run` passes `[package] icon`).
+    window_icon: Option<PathBuf>,
     close_on_escape: bool,
     profile: Option<PathBuf>,
     /// Serve the profiler's stream on this localhost port (Phase 47d).
@@ -439,6 +444,7 @@ fn parse_args() -> Result<Args, String> {
             "--splash" => {
                 args.splash = Some(ackee_project::SplashSection::from_arg(&value("--splash")?)?);
             }
+            "--window-icon" => args.window_icon = Some(value("--window-icon")?.into()),
             // A game with a pause menu of its own wants the key.
             "--keep-open-on-escape" => args.close_on_escape = false,
             "--physics-debug" => args.physics_debug = true,
@@ -998,6 +1004,7 @@ fn window_config(args: &Args, default_title: String) -> WindowConfig {
         mode: args.window_mode.unwrap_or(defaults.mode),
         monitor: args.monitor,
         render_pipeline: args.render_pipeline.clone(),
+        icon: args.window_icon.as_deref().and_then(window_icon),
         ..defaults
     }
 }
@@ -1085,6 +1092,40 @@ fn startup_splash(
         text_color: splash.text_color.0,
         fonts,
     }
+}
+
+/// `--window-icon`'s file as the window takes it: an `.ico`'s largest PNG image, or an image
+/// file. One that cannot be read is warned about and left out.
+fn window_icon(path: &Path) -> Option<ackee_engine::platform::WindowIcon> {
+    let warn = |error: &dyn std::fmt::Display| {
+        eprintln!(
+            "warning: the window icon `{}` is not used: {error}",
+            path.display()
+        );
+    };
+    let bytes = std::fs::read(path).inspect_err(|e| warn(e)).ok()?;
+    let ico = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ico"));
+    // An .ico's image is decoded as the PNG it is, any other file by its own name.
+    let (name, image) = match ico {
+        true => match ackee_engine::platform::window_icon::largest_png_in_ico(&bytes) {
+            Some(png) => (Path::new("icon.png"), png),
+            None => {
+                warn(&"the .ico has no PNG image");
+                return None;
+            }
+        },
+        false => (path, bytes.as_slice()),
+    };
+    let decoded = ackee_engine::asset::decode_image(name, image)
+        .inspect_err(|e| warn(e))
+        .ok()?;
+    Some(ackee_engine::platform::WindowIcon {
+        width: decoded.width,
+        height: decoded.height,
+        rgba: decoded.rgba8,
+    })
 }
 
 /// `--frame-rate-limit FPS`: 0 for none, or a rate the `frame_rate_limit` name would take.

@@ -296,9 +296,21 @@ pub(crate) fn frame_layout_entries(
         };
         entries.push(froxels(25));
         entries.push(froxels(27));
+        // The planar reflection (planar.rs, ADR 0153): what the frame's mirror shows, or one
+        // empty texel. Binding 28, which held the decals as a uniform array when a frame had
+        // sixteen.
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 28,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
         // The two arrays the decals' images live in. The decals themselves ride in the lights
-        // buffer, binding 3, and their lists in the cluster lists (decals.rs); binding 28,
-        // which held them as a uniform array when a frame had sixteen, is free.
+        // buffer, binding 3, and their lists in the cluster lists (decals.rs).
         let decal_array = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: fragment,
@@ -381,6 +393,9 @@ pub(crate) struct FrameResources<'a> {
     /// The two arrays the decals' images live in, albedo and normal. The Full tier only;
     /// `None` leaves bindings 29 and 30 out. The decals themselves are in the lights buffer.
     pub decals: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
+    /// The planar reflection (planar.rs), or the one empty texel that stands for none. The
+    /// Full tier only; `None` leaves binding 28 out, as the Downlevel layout does.
+    pub planar: Option<&'a wgpu::TextureView>,
 }
 
 /// What a Full-tier frame bins into the cluster grid besides its lights.
@@ -627,6 +642,7 @@ impl ClusterData {
             decals,
             surface_state,
             cloud_shadow,
+            planar,
         } = resources;
         let views;
         let cluster_entries: [wgpu::BindingResource<'_>; 3] = match self {
@@ -792,6 +808,12 @@ impl ClusterData {
             entries.push(wgpu::BindGroupEntry {
                 binding: 32,
                 resource: wgpu::BindingResource::TextureView(cloud_shadow),
+            });
+        }
+        if let Some(planar) = planar {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 28,
+                resource: wgpu::BindingResource::TextureView(planar),
             });
         }
         if let Some((probe_frame, atlases)) = probes {

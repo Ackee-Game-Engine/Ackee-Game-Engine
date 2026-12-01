@@ -116,6 +116,36 @@ before can be checked with `nav_path_stale`, which is true only when a tile unde
 A lift whose car is on another floor is a link switched off (`nav_set_link_enabled`), not a
 rebuild.
 
+## A link's two ends
+
+A path through a link hands back the point on the floor where the link starts and, as its next
+point, the point on the floor where it lands. A game that moves something along the link
+itself wants the link's own ends: a player climbing a ladder goes from its foot to its top,
+whichever way a path would have crossed it. `nav_link` gives them (ABI 1.53):
+
+```rust
+if let Some(ladder) = ctx.nav_link(ladder_entity) {
+    // Where it starts and ends in the world, as the navigation was built with them.
+    let rise = ladder.span();          // end - start
+    let climbable = ladder.enabled && ladder.joined;
+    let both_ways = ladder.bidirectional;
+}
+```
+
+```cpp
+if (const auto ladder = nav_link(ladder_entity)) {
+    const ackee::Vec3 rise = ladder->span();
+    const bool climbable = ladder->enabled && ladder->joined;
+}
+```
+
+`start` is the entity's position and `end` the far end, the `nav_link` section's `end` carried
+into the world; `kind`, `radius` and `cost` are the section's; `enabled` follows
+`nav_set_link_enabled`; `joined` says both ends reached some agent's navigation, so paths can
+take the link (a link with an end too far from any floor is known, and not joined). The answer
+is nothing where the scene has no navigation, for an entity without a `nav_link`, for a link no
+walking agent may use, and on an engine older than 1.53.
+
 ## Flyers
 
 An agent type with `fly: true` gets a coarse 3D grid of free space instead of a mesh: the scene

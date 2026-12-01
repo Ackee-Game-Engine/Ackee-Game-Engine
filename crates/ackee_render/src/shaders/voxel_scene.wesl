@@ -142,7 +142,12 @@ fn footprint_of(triangle: u32) -> Footprint {
     result.a = a;
     result.b = b;
     result.c = c;
-    result.normal = normal;
+    // The side the triangle faces in the world. Under a model matrix that mirrors the mesh
+    // (a negative determinant) its corners wind the other way, and so does their cross
+    // product; the plane it lies in is the same either way.
+    let m = object.model;
+    let mirrored = determinant(mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz)) < 0.0;
+    result.normal = select(normal, -normal, mirrored);
     result.plane_normal = project(normal, axis);
     result.axis = axis;
     result.low = max(bounds_low, vec3<f32>(0.0));

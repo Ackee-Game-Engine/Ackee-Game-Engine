@@ -471,6 +471,30 @@
 // [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
 #define ACKEE_STEAM_INPUT_MINOR 53
 
+// The first minor version with a navigation link's ends ([`AckeeApi::nav_link`]): where a
+// `nav_link` entity's link starts and ends, its kind and whether it is switched on, so a game
+// that moves something along a link (a player up a ladder) need not keep the far end in a
+// table of its own (ADR 0153).
+#define ACKEE_NAV_LINK_ENDS_MINOR 53
+
+// The first minor version with the wall clock ([`AckeeApi::clock_now`], ADR 0153).
+#define ACKEE_CLOCK_MINOR 53
+
+// [`AckeeNavLink::flags`]: the link can be taken from its end to its start as well.
+#define ACKEE_NAV_LINK_BIDIRECTIONAL 1
+
+// [`AckeeNavLink::flags`]: the link is switched on ([`AckeeApi::nav_set_link_enabled`]).
+#define ACKEE_NAV_LINK_ENABLED 2
+
+// [`AckeeNavLink::flags`]: both ends reached the navigation of at least one agent type, so
+// paths can take the link. A link with an end too far from any floor is known and not joined.
+#define ACKEE_NAV_LINK_JOINED 4
+
+// [`AckeeClock::flags`]: the clock is not the machine's. A run that does not take real time
+// (a headless simulation, a parity run, a test) counts on from a fixed moment by the frames
+// it has run, and a replay answers what its recording answered, so both repeat exactly.
+#define ACKEE_CLOCK_SIMULATED 1
+
 // [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 #define ACKEE_STAGE_PRE_UPDATE 0
 
@@ -2474,6 +2498,34 @@ typedef struct {
     // count, for seeds.
     uint64_t offset;
 } AckeeChunk;
+
+// A navigation link, for [`AckeeApi::nav_link`] (ABI 1.53).
+typedef struct {
+    // Where the link starts, in the world: its entity's position when the navigation was
+    // built.
+    AckeeVec3 start;
+    // Where it ends, in the world: the far end.
+    AckeeVec3 end;
+    // `ACKEE_NAV_LINK_JUMP` to `ACKEE_NAV_LINK_CUSTOM`.
+    uint32_t kind;
+    // `ACKEE_NAV_LINK_BIDIRECTIONAL`, `ACKEE_NAV_LINK_ENABLED`, `ACKEE_NAV_LINK_JOINED`.
+    uint32_t flags;
+    // How far from each end the navigation looked for a floor to join it to, in metres.
+    float radius;
+    // What a path pays to take the link, as a multiple of its length.
+    float cost;
+} AckeeNavLink;
+
+// The date and time, for [`AckeeApi::clock_now`] (ABI 1.53).
+typedef struct {
+    // Seconds since 1970-01-01 00:00:00 UTC, leap seconds not counted.
+    int64_t unix_seconds;
+    // Local time less UTC, in seconds: 3600 an hour east of Greenwich. 0 where the machine
+    // would not say.
+    int32_t utc_offset_seconds;
+    // `ACKEE_CLOCK_SIMULATED`.
+    uint32_t flags;
+} AckeeClock;
 
 // Engine functions available to modules. Append-only; see the crate docs.
 //
@@ -5433,6 +5485,21 @@ typedef struct {
     // engine reads itself, for no such pad, and wherever the game runs without Steam Input
     // (no Steam, `ackee run` without the shim, Steam Input off for the game).
     bool (*pad_steam_input)(void *host, uint32_t pad);
+    // Fills `out` with the navigation link of the entity `link` (the one with the scene's
+    // `nav_link` section): where it starts and ends in the world, its kind, its snap radius
+    // and cost, and whether it goes both ways, is switched on and is joined to the navigation
+    // (ABI 1.53). The ends are the link's own, as the scene placed them and as the navigation
+    // was last built with them; a path through the link hands back the points on the floor
+    // nearest them. False, leaving `out` alone, where the scene has no navigation or its
+    // navigation has no such link: an entity without a `nav_link`, a link no walking agent may
+    // use, or one generated from a ledge, which has no entity.
+    bool (*nav_link)(void *host, AckeeEntity link, AckeeNavLink *out);
+    // Fills `out` with the date and time (ABI 1.53): seconds since 1970-01-01 00:00:00 UTC and
+    // the machine's local offset from UTC. For stamping a save and showing a clock, not for
+    // the simulation: two machines in a network session read two clocks. In a run that does
+    // not take real time, and in a replay, the answer is one that repeats
+    // ([`ACKEE_CLOCK_SIMULATED`]). False, leaving `out` alone, for a null `out`.
+    bool (*clock_now)(void *host, AckeeClock *out);
 } AckeeApi;
 
 // Per-call context handed to component callbacks.

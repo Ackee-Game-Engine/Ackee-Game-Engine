@@ -92,6 +92,7 @@ recorded input plays out the same way every time, in both languages.
 | `ctx.set_paused(true)` / `ctx.paused()` | `set_paused(true)` / `paused()` | Stops the game's clock from the next frame on, and starts it again (ABI 1.23) |
 | `ctx.set_time_scale(0.5)` / `ctx.time_scale()` | `set_time_scale(0.5f)` / `time_scale()` | Runs the game's clock at a multiple of real time, in [0, 100] (ABI 1.23) |
 | `ctx.real_dt()` | `real_dt()` | The frame's real duration in seconds, paused or not (ABI 1.23) |
+| `ctx.clock()` | `clock()` | The date and time: seconds since 1970 in UTC and the local offset, with `utc()` and `local()` as a `DateTime` (ABI 1.53; see *The date and time* below) |
 | `ctx.preload(&["prefabs/boss.ron"])` | `preload({"prefabs/boss.ron"})` | Decodes assets and what they name on the engine's I/O workers; returns how many it took (ABI 1.23) |
 | `ctx.asset_state(path)` / `ctx.preload_progress(&paths)` | `asset_state(path)` / `preload_progress(paths)` | How far a preload got (`AssetState::None`, `Loading`, `Ready`, `Failed`), and how much of a list is done, 0 to 1 (ABI 1.23) |
 
@@ -312,6 +313,44 @@ what `WGPU_BACKEND` and wgpu's defaults give them.
 
 See [Input](input.md).
 
+## The date and time
+
+`clock()` is the wall clock (ABI 1.53), for stamping a save and showing a clock:
+
+```rust
+if let Some(clock) = ctx.clock() {
+    ctx.set_global("save_time", clock.unix_seconds as f64);   // what to keep
+    let at = clock.local();                                    // what to show
+    let label = format!("{} {:02}:{:02}", at.iso_date(), at.hour, at.minute);
+}
+// Later: how long ago was that?
+let ago = ctx.clock().map(|now| now.seconds_since(saved_at));
+```
+
+```cpp
+if (const auto now = clock()) {
+    set_global("save_time", static_cast<double>(now->unix_seconds));
+    const ackee::DateTime at = now->local();
+    const std::string label = std::format("{} {:02}:{:02}", at.iso_date(), at.hour, at.minute);
+}
+```
+
+`unix_seconds` counts from 1970-01-01 00:00:00 UTC; `utc_offset_seconds` is local time less
+UTC. `DateTime` has the year, month, day, hour, minute, second and weekday (0 for Monday), and
+`iso_date()` is what a `{name:date}` argument of a localised string takes ([UI](ui.md)). Both
+languages work a date out with the same whole-number arithmetic and give the same one.
+
+The clock is for people, not for the simulation:
+
+- every read in a frame gets the same answer;
+- a run that takes no real time (a headless simulation, a parity run, a test: anything with a
+  fixed step) is given a clock that starts at 2000-01-01 00:00:00 UTC and counts on by the
+  time the run has run, so two runs say the same; `simulated` is then true;
+- a replay answers what the clock answered while its recording was made (input recording
+  format 7, written only for a game that read the clock);
+- two machines in a network session read two clocks, so nothing that must agree between them
+  may depend on it.
+
 ## Navigation
 
 A scene with an `environment.navigation` section has a navigation mesh for each agent type it
@@ -326,6 +365,7 @@ names (ABI 1.18; see [Navigation](navigation.md)).
 | `ctx.nav_raycast(agent, from, to)` | `nav_raycast(agent, from, to)` | The wall a walk along the floor meets |
 | `ctx.nav_area("water")` / `ctx.nav_set_area_cost(agent, area, Some(4.0))` | `nav_area("water")` / `nav_set_area_cost(agent, area, 4.0f)` | Costs per agent; no cost keeps it out |
 | `ctx.nav_set_link_enabled(e, false)` | `nav_set_link_enabled(e, false)` | A `nav_link` switched off (a lift that has left) |
+| `ctx.nav_link(e)` | `nav_link(e)` | A `nav_link`'s two ends in the world, its kind and whether it is switched on and joined (`NavLinkInfo`, ABI 1.53) |
 | `ctx.nav_rebuild(min, max)` | `nav_rebuild(min, max)` | Rebuild a box after a gate opens, before the next frame |
 | `ctx.nav_version()` / `ctx.nav_path_stale(agent, &path)` | `nav_version()` / `nav_path_stale(agent, path)` | Whether a path crossed a rebuilt tile |
 

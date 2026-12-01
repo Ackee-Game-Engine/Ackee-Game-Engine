@@ -279,6 +279,13 @@ pub(crate) struct ScreenSpace {
     object_id_pipelines: Option<[[wgpu::RenderPipeline; 5]; 2]>,
     /// The object id target and its size, made with the pipelines.
     object_id_target: Option<(u32, u32, wgpu::TextureView)>,
+    /// The highlight mask's pipelines (highlight.rs, ADR 0153): the pre-pass's vertex stages
+    /// into one R8 target, `[through, visible]` × `[opaque, masked]` × [`MotionPath`]. Made
+    /// the first frame an entity is highlighted ([`ScreenSpace::ensure_highlight_mask`]),
+    /// dropped on a rebuild.
+    highlight_pipelines: Option<[[[wgpu::RenderPipeline; 5]; 2]; 2]>,
+    /// The highlight mask and its size, made with the pipelines.
+    highlight_target: Option<(u32, u32, wgpu::TextureView)>,
     ao: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -569,6 +576,8 @@ impl ScreenSpace {
             guide_motion: None,
             object_id_pipelines: None,
             object_id_target: None,
+            highlight_pipelines: None,
+            highlight_target: None,
             ao: pipelines.ao,
             contact: pipelines.contact,
             blur: pipelines.blur,
@@ -631,6 +640,7 @@ impl ScreenSpace {
         // Built from the old shaders; the next frame that wants them builds them from these.
         self.guide_motion = None;
         self.object_id_pipelines = None;
+        self.highlight_pipelines = None;
         self.ao = pipelines.ao;
         self.blur = pipelines.blur;
         self.taa = pipelines.taa;
@@ -1237,6 +1247,111 @@ impl ScreenSpace {
         self.object_id_target = Some((width, height, view));
     }
 
+    /// Builds the highlight mask's pipelines from `source` (`motion.wgsl` as the pre-pass has
+    /// it) and its target at the pre-pass's size, unless they are already there. Says whether
+    /// the target is a new one, which the pass that reads it has to be told.
+    pub fn ensure_highlight_mask(
+        &mut self,
+        device: &wgpu::Device,
+        source: &str,
+        material_layout: &wgpu::BindGroupLayout,
+        vertex: &MotionVertexLayouts<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> bool {
+        if self.highlight_pipelines.is_none() {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ackee highlight mask shader"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            });
+            // The fragment stage writes one; what lands in the mask is the blend constant,
+            // which the pass sets to each draw's code.
+            let constant = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Constant,
+                dst_factor: wgpu::BlendFactor::Zero,
+                operation: wgpu::BlendOperation::Add,
+            };
+            let targets = [Some(wgpu::ColorTargetState {
+                format: crate::highlight::HIGHLIGHT_MASK_FORMAT,
+                blend: Some(wgpu::BlendState {
+                    color: constant,
+                    alpha: constant,
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })];
+            let layouts = [
+                &self.view_layout,
+                material_layout,
+                &self.object_layout,
+                &self.skin_layout,
+            ];
+            let build = |kind| {
+                motion_like_pipelines(
+                    device,
+                    &module,
+                    layouts,
+                    &self.morph_layouts,
+                    vertex,
+                    &targets,
+                    kind,
+                    cache,
+                )
+            };
+            self.highlight_pipelines = Some([
+                build(MotionPipelineKind::HighlightThrough),
+                build(MotionPipelineKind::HighlightVisible),
+            ]);
+        }
+        let Some((width, height)) = self.target_size() else {
+            return false;
+        };
+        if self
+            .highlight_target
+            .as_ref()
+            .is_some_and(|(w, h, _)| (*w, *h) == (width, height))
+        {
+            return false;
+        }
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("ackee highlight mask"),
+                size: wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::highlight::HIGHLIGHT_MASK_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        self.highlight_target = Some((width, height, view));
+        true
+    }
+
+    /// The highlight mask's pipeline for a draw: the one with no depth test, or (`visible`)
+    /// the one over the pre-pass's depth. Once [`ScreenSpace::ensure_highlight_mask`] has
+    /// built them.
+    pub fn highlight_pipeline(
+        &self,
+        visible: bool,
+        masked: bool,
+        path: MotionPath,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.highlight_pipelines
+            .as_ref()
+            .map(|pipelines| &pipelines[usize::from(visible)][usize::from(masked)][path as usize])
+    }
+
+    /// The highlight mask, where it is made at the pre-pass's size.
+    pub fn highlight_mask_view(&self) -> Option<&wgpu::TextureView> {
+        let (width, height, view) = self.highlight_target.as_ref()?;
+        (self.target_size() == Some((*width, *height))).then_some(view)
+    }
+
     /// The object id pass's pipeline for a draw, once [`ScreenSpace::ensure_object_ids`] has
     /// built it.
     pub fn object_id_pipeline(
@@ -1817,6 +1932,11 @@ pub(crate) enum MotionPipelineKind {
     /// The object id pass (Phase 81c): its own fragment stages, over the pre-pass's depth
     /// without writing it.
     ObjectIds,
+    /// The highlight mask where a highlighted mesh is at all (highlight.rs): no depth test.
+    HighlightThrough,
+    /// The highlight mask where it is the nearest surface: over the pre-pass's depth, without
+    /// writing it.
+    HighlightVisible,
 }
 
 #[allow(
@@ -1955,7 +2075,10 @@ pub(crate) fn motion_pipeline_set(
                 depth_write_enabled: Some(kind == MotionPipelineKind::Motion),
                 depth_compare: Some(match kind {
                     MotionPipelineKind::Motion => wgpu::CompareFunction::Less,
-                    MotionPipelineKind::ObjectIds => wgpu::CompareFunction::LessEqual,
+                    MotionPipelineKind::ObjectIds | MotionPipelineKind::HighlightVisible => {
+                        wgpu::CompareFunction::LessEqual
+                    }
+                    MotionPipelineKind::HighlightThrough => wgpu::CompareFunction::Always,
                 }),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -1968,6 +2091,14 @@ pub(crate) fn motion_pipeline_set(
                     (MotionPipelineKind::Motion, false) => "fs_motion",
                     (MotionPipelineKind::ObjectIds, true) => "fs_object_id_masked",
                     (MotionPipelineKind::ObjectIds, false) => "fs_object_id",
+                    (
+                        MotionPipelineKind::HighlightThrough | MotionPipelineKind::HighlightVisible,
+                        true,
+                    ) => "fs_highlight_masked",
+                    (
+                        MotionPipelineKind::HighlightThrough | MotionPipelineKind::HighlightVisible,
+                        false,
+                    ) => "fs_highlight",
                 }),
                 compilation_options: Default::default(),
                 targets,

@@ -23,6 +23,17 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - ABI 1.53: `pad_steam_input(pad)` in both SDKs and as a graph node says whether Steam Input
   reads a pad, from the frame it connects, so a game can pick Steam's button prompts and leave
   that pad's bindings to Steam ([Input](docs/book/src/input.md#steam)).
+- `nav_link(entity)` (ABI 1.53): a navigation link's two ends in the world, its kind, and
+  whether it is switched on and joined to the navigation.
+- `clock()` (ABI 1.53): the date and time, with `Clock` and `DateTime` in both SDKs. A run
+  with a fixed step and a replay are given clocks that repeat.
+- The `particle_density` graphics setting: a preset draws a share of every emitter's
+  particles without changing the simulation; `keep_density` on an emitter keeps it whole.
+  `ParticleEmitter`'s `max_particles` and `area` can be set with `set_field`.
+- `Highlight`: an outline round an entity and everything under it that can show through
+  walls, set by name like `Appearance` (`color`, `width`, `mode`, `fill`).
+- `planar_reflection`: an entity whose plane mirrors the scene itself, for lakes, polished
+  floors and mirrors (the Full tier).
 - A game's window shows its `[package] icon` in the taskbar, the title bar and Alt+Tab while it
   runs, from a package and from `ackee run`, where it showed Windows' generic program icon
   ([Packaging](docs/book/src/packaging.md)).
@@ -36,6 +47,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   address redirect.
 
 ### Fixed
+
+- An entity whose scale mirrors its mesh (a negative determinant, such as `(-1, 1, 1)`) draws
+  as the mesh's mirror image rather than inside out: the same faces are culled, lit and
+  normal-mapped, in every draw path, in ray-traced hits and in the voxel clipmap, and a
+  physics triangle mesh keeps its solid side.
 
 - Physics worlds stepped at once from several threads no longer wait for ever when there
   are as many of them as the engine has workers: steps take turns in the pool. One world

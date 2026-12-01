@@ -28,6 +28,13 @@ import package::common::surface_state;
 @if(TIER_FULL)
 @group(0) @binding(32) var cloud_shadow_map: texture_2d<f32>;
 
+// The planar reflection (planar.rs, ADR 0153): what the frame's mirror shows, drawn from the
+// camera's mirror image and flipped left to right. Alpha is 1 where the mirror's view drew
+// something and 0 where it did not, and the whole of it is one empty texel in a frame with no
+// mirror. The Full tier's alone, like the map above.
+@if(TIER_FULL)
+@group(0) @binding(28) var planar_reflection_map: texture_2d<f32>;
+
 // The surface state around the camera and what wet, puddled and snowy do to a surface. It
 // needs the frame uniform above it and the environment sampler it is read with, so it is
 // pasted here rather than at the top.
@@ -1481,7 +1488,53 @@ fn ambient_specular(frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v:
     // The fallback chain, nearest answer first: what a ray of this frame actually found, then
     // what the screen can show, then the probes and the sky already folded into `reflected`.
     let traced = traced_reflection(reflected * occluded, frag_coord, n, v, roughness, f0);
-    return screen_reflection(traced, frag_coord, n, v, roughness, f0);
+    let on_screen = screen_reflection(traced, frag_coord, n, v, roughness, f0);
+    // And in front of them all, for a surface lying in the frame's mirror: the scene itself.
+    return planar_reflection(on_screen, frag_coord, position, n, v, roughness, f0);
+}
+
+// The frame's mirror, for a surface lying in its plane (planar.rs): within the mirror's reach
+// of the plane, facing the way it faces, and smooth enough. Where the mirror's view drew
+// nothing (the sky, or what it leaves out) the answer the chain already had stands.
+@if(TIER_FULL)
+fn planar_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let strength = frame.planar_params.x;
+    if strength <= 0.0 {
+        return environment;
+    }
+    let plane = frame.planar_plane;
+    let reach = frame.planar_params.y;
+    let height = abs(dot(plane.xyz, position) + plane.w);
+    let near = 1.0 - smoothstep(reach * 0.5, reach, height);
+    // A ripple leans off the plane's normal and still reflects; a wall standing in the
+    // plane's reach does not.
+    let facing = smoothstep(0.5, 0.85, dot(n, plane.xyz));
+    let cut = frame.planar_params.z;
+    let smooth_enough = clamp((cut - roughness) / max(0.2 * cut, 1e-4), 0.0, 1.0);
+    let weight = strength * near * facing * smooth_enough;
+    if weight <= 0.0 {
+        return environment;
+    }
+    var uv = frag_coord.xy * frame.screen.xy;
+    // A normal leaning off the plane's moves what it reflects: by how far it leans, as the
+    // screen sees the lean.
+    let lean = n - plane.xyz * dot(n, plane.xyz);
+    let leant = frame.view_proj * vec4<f32>(lean, 0.0);
+    uv += vec2<f32>(leant.x, -leant.y) * 0.04;
+    // The mirror's picture is flipped left to right.
+    uv.x = 1.0 - uv.x;
+    let seen = textureSampleLevel(planar_reflection_map, sky_sampler, uv, 0.0);
+    if seen.a <= 0.0 {
+        return environment;
+    }
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let brdf = textureSampleLevel(brdf_lut, environment_sampler, vec2<f32>(n_dot_v, roughness), 0.0).rg;
+    return mix(environment, seen.rgb * (f0 * brdf.x + brdf.y), weight * seen.a);
+}
+
+@if(!TIER_FULL)
+fn planar_reflection(environment: vec3<f32>, frag_coord: vec4<f32>, position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    return environment;
 }
 
 // The traced reflections under a pixel: the radiance in rgb and how much of it was traced in

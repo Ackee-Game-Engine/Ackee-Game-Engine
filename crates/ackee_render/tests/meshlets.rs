@@ -607,7 +607,7 @@ fn a_stretched_model_keeps_what_faces_the_camera() {
         Vec3::new(1.0, 4.0, 1.0),
         Vec3::new(4.0, 1.0, 1.0),
         Vec3::new(0.5, 3.0, 1.5),
-        // Mirrored: drawn inside out, as the vertex path draws it, and not culled away.
+        // Mirrored: drawn by the vertex path, as its mirror image (tests/mirrored.rs).
         Vec3::new(-1.0, 1.0, 1.0),
     ] {
         let at = Transform::default().with_scale(scale);

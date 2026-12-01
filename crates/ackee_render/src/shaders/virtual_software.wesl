@@ -36,7 +36,7 @@
 
 import package::common::virtual_geometry::{
     Cluster, VG_PAGE_WORDS, VG_VERTEX_FLOATS, VirtualInstance, VirtualObject, VirtualPair,
-    vg_local_index, vg_pack_id, vg_slot, vg_slot_has, vg_sway, vg_sway_factor
+    vg_local_index, vg_mirrored, vg_pack_id, vg_slot, vg_slot_has, vg_sway, vg_sway_factor
 };
 
 // What a software raster pass is told. Must match `SoftwareUniform` in virtual_software.rs.
@@ -156,6 +156,12 @@ fn vs_project(entry: u32, triangle: u32) -> VsTriangle {
     out.a = screen[0];
     out.b = screen[1];
     out.c = screen[2];
+    // A model matrix that mirrors the mesh winds its triangles the other way: taken the other
+    // way round, the back-face test below keeps the faces the hardware bin keeps.
+    if vg_mirrored(model) {
+        out.b = screen[2];
+        out.c = screen[1];
+    }
     out.ok = true;
     return out;
 }

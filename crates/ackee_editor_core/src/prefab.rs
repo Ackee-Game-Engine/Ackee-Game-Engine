@@ -104,6 +104,7 @@ pub fn instance_overrides(template: &EntityDesc, prefab: &str, edited: &EntityDe
         disc_light: differs(&template.disc_light, &edited.disc_light),
         light_probes: differs(&template.light_probes, &edited.light_probes),
         reflection_probe: differs(&template.reflection_probe, &edited.reflection_probe),
+        planar_reflection: differs(&template.planar_reflection, &edited.planar_reflection),
         render_volume: differs(&template.render_volume, &edited.render_volume),
         sky_atmosphere: differs(&template.sky_atmosphere, &edited.sky_atmosphere),
         fog_volume: differs(&template.fog_volume, &edited.fog_volume),

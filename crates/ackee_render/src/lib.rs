@@ -50,6 +50,7 @@ pub mod grading;
 pub mod graph;
 pub mod hair;
 mod hair_pass;
+pub mod highlight;
 pub mod impostor;
 pub mod low_latency;
 pub mod mega_geometry;
@@ -62,6 +63,7 @@ mod overlay;
 mod parameters;
 pub mod particles;
 mod pipeline_cache;
+pub mod planar;
 mod post;
 pub mod post_effects;
 pub mod precipitation;
@@ -160,6 +162,7 @@ pub use hair::{
     HairCardVertex, HairMaterial, HairPhysics, HairRenderer, HairRoot, HairSettings, HairStats,
     MAX_CHILDREN, MAX_HAIR_CAPSULES, build_groom,
 };
+pub use highlight::{Highlight, HighlightMode};
 pub use impostor::{GpuImpostor, ImpostorInstance, ImpostorSettings, MeshImpostor, view_axes};
 pub use low_latency::{
     LatencyMarker, LatencyReport, LatencyTechnology, LowLatency, LowLatencyMode, allow_low_latency,
@@ -170,6 +173,7 @@ pub use opacity_micromap::{OpacityMicromapBinding, allow_opacity_micromaps};
 pub use parameters::{MAX_MATERIAL_PARAMETERS, WIND_PARAMETER};
 pub use particles::{CurveTables, Particle, ParticleDepthHit, ParticleEmitter, ParticleHit};
 pub use pipeline_cache::set_pipeline_cache_directory;
+pub use planar::PlanarReflection;
 pub use post::{
     AmbientOcclusion, AntiAliasing, DEFAULT_SHARPNESS, PostSettings, RAY_TRACED_MAX_ROUGHNESS,
     ReflectionMode, ReflectionResolution, Reflections,

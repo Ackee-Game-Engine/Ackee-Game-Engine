@@ -196,6 +196,19 @@ pub fn show(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
                 );
                 optional(
                     ui,
+                    "Planar Reflection",
+                    &mut desc.planar_reflection,
+                    !inherited(|t| t.planar_reflection.is_some()),
+                    |ui, mirror| {
+                        with_baseline(
+                            ui,
+                            template.as_ref().and_then(|t| t.planar_reflection.as_ref()),
+                        );
+                        reflected_ui(ui, "planar reflection", mirror, editor.asset_root())
+                    },
+                );
+                optional(
+                    ui,
                     "Sky Atmosphere",
                     &mut desc.sky_atmosphere,
                     !inherited(|t| t.sky_atmosphere.is_some()),
@@ -3448,7 +3461,7 @@ fn add_component_menu(
     egui::Popup::menu(&add).show(|ui| {
         ui.label(RichText::new("Engine").weak());
         type AddComponent = fn(&mut EntityDesc);
-        let engine: [(&str, bool, AddComponent); 53] = [
+        let engine: [(&str, bool, AddComponent); 54] = [
             ("Mesh", desc.mesh.is_some(), |d| {
                 d.mesh = Some(MeshDesc::Cube)
             }),
@@ -3478,6 +3491,10 @@ fn add_component_menu(
             }),
             ("Reflection Probe", desc.reflection_probe.is_some(), |d| {
                 d.reflection_probe = Some(ReflectionProbeDesc::default());
+            }),
+            ("Planar Reflection", desc.planar_reflection.is_some(), |d| {
+                d.planar_reflection =
+                    Some(ackee_engine::scene::format::PlanarReflectionDesc::default());
             }),
             ("Sky Atmosphere", desc.sky_atmosphere.is_some(), |d| {
                 d.sky_atmosphere = Some(AtmosphereDesc::default());

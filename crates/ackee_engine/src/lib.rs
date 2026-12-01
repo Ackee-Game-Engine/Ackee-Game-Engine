@@ -131,6 +131,7 @@ pub mod two_d;
 pub mod typed_saves;
 pub mod ui_assets;
 pub mod voice_chat;
+pub mod wall_clock;
 pub mod water;
 pub mod weather;
 pub mod weather_map;

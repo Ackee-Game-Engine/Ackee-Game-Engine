@@ -351,8 +351,7 @@ impl Context<'_> {
             return None;
         }
         let mut raw = AckeeNavLink::default();
-        // SAFETY: `raw` is a valid place for the engine to write one link.
-        unsafe { (self.api().nav_link)(self.raw.host, link.0, &mut raw) }.then(|| NavLinkInfo {
+        host_call!(self, nav_link, link.0, &mut raw).then(|| NavLinkInfo {
             start: vec(raw.start),
             end: vec(raw.end),
             kind: NavLinkKind::from_raw(raw.kind),

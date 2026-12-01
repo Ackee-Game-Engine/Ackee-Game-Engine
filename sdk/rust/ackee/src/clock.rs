@@ -135,8 +135,7 @@ impl Context<'_> {
             return None;
         }
         let mut raw = AckeeClock::default();
-        // SAFETY: `raw` is a valid place for the engine to write one clock.
-        unsafe { (self.api().clock_now)(self.raw.host, &mut raw) }.then_some(Clock {
+        host_call!(self, clock_now, &mut raw).then_some(Clock {
             unix_seconds: raw.unix_seconds,
             utc_offset_seconds: raw.utc_offset_seconds,
             simulated: raw.flags & ACKEE_CLOCK_SIMULATED != 0,

@@ -1939,8 +1939,14 @@ fn time() -> Vec<Native> {
             )),
             |host, _, _| {
                 let mut clock = AckeeClock::default();
-                // SAFETY: context function contract; `clock` is a valid place to write one.
-                unsafe { (HOST_API.clock_now)(host, &mut clock) };
+                // The engine function behind the row, through the row's mode (ADR 0125).
+                crate::natives_abi151::parallel(host, false, |state, world| {
+                    crate::api_time::clock_now(
+                        state,
+                        world,
+                        ackee_abi_core::OptOut::to(Some(&mut clock)),
+                    )
+                });
                 Ok(Some(results(vec![
                     ("unix_seconds", PropertyValue::I64(clock.unix_seconds)),
                     (
@@ -3595,8 +3601,16 @@ fn navigation() -> Vec<Native> {
             )),
             |host, me, args| {
                 let mut link = AckeeNavLink::default();
-                // SAFETY: context function contract; `link` is a valid place to write one.
-                let found = unsafe { (HOST_API.nav_link)(host, target(me, &args[0]), &mut link) };
+                let who = target(me, &args[0]);
+                // The engine function behind the row, through the row's mode (ADR 0125).
+                let found = crate::natives_abi151::parallel(host, false, |state, world| {
+                    crate::api_nav::nav_link(
+                        state,
+                        world,
+                        who,
+                        ackee_abi_core::OptOut::to(Some(&mut link)),
+                    )
+                });
                 let has = |flag| PropertyValue::Bool(found && link.flags & flag != 0);
                 Ok(Some(results(vec![
                     ("found", PropertyValue::Bool(found)),

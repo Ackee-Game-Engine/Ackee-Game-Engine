@@ -65,6 +65,7 @@ mod animators;
 mod audio;
 mod characters;
 mod cinematics;
+mod clock;
 mod connection;
 mod context;
 mod crowd_agents;
@@ -137,6 +138,7 @@ pub use characters::{
     AnimationEvent, AnimationParameter, FootFeatures, FootState, IntoAnimationParameter,
 };
 pub use cinematics::CineControl;
+pub use clock::{Clock, DateTime};
 pub use connection::{ConnectionEvent, TalkMode};
 pub use context::{CharacterMove, Context, Entity, LogLevel, RayHit, TransformMut, log};
 pub use crowd_agents::CrowdAgent;
@@ -163,7 +165,7 @@ pub use latency::{DriverLatency, LatencyReport, LatencyTechnology, LowLatencyMod
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
 pub use mix_desk::SoundShape;
 pub use music::{BusId, EqBand, Quantize};
-pub use nav::{NavAgent, NavHit, NavLinkKind, NavPath, NavPoint};
+pub use nav::{NavAgent, NavHit, NavLinkInfo, NavLinkKind, NavPath, NavPoint};
 pub use net::{NetMode, NetOwner};
 pub use online::{
     LeaderboardEntry, LobbyComparison, LobbyDistance, LobbyFilter, LobbyListing, LobbyQuery,
@@ -211,11 +213,12 @@ pub mod prelude {
         AArray, AString, Align, AnimationParameter, AssetPath, AssetState, Behaviour, Bus,
         CharacterMove, Color, Component, Consent, Context, DisplayMode, Ease, Entity, Font,
         FootFeatures, FootState, InputDevice, IntoAnimationParameter, JointAxis, Key, LayerMask,
-        LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkKind, NavPath, NavPoint,
-        NetMode, NetOwner, Observe, Pad, PadAxis, PadButton, PadFamily, PadStick, Precipitation,
-        Quat, RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing, Sound, Spatial,
-        SynthHandle, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4, VehicleInput, VehicleState,
-        VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode, WindowState,
+        LogLevel, Mat4, Monitor, MouseButton, NavAgent, NavHit, NavLinkInfo, NavLinkKind, NavPath,
+        NavPoint, NetMode, NetOwner, Observe, Pad, PadAxis, PadButton, PadFamily, PadStick,
+        Precipitation, Quat, RagdollMode, RayHit, Rect, Reverb, Rolloff, Shape, ShapeHit, Sharing,
+        Sound, Spatial, SynthHandle, TerrainLayer, Transform, Value, Vec2, Vec3, Vec4,
+        VehicleInput, VehicleState, VehicleWheel, Weather, WeatherEvent, WeatherSample, WindowMode,
+        WindowState,
     };
     pub use crate::{
         Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,

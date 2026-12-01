@@ -1124,9 +1124,18 @@ impl Physics {
                     Err(format!("`{file}` has vertices that aren't finite"))
                 } else {
                     let vertices = mesh.vertices.iter().map(|v| *v * scale).collect();
+                    // A scale that mirrors the mesh (an odd number of negative axes) turns
+                    // every triangle's winding round; turned back, each still faces the way
+                    // it faced, which is what a triangle's solid side is told by.
+                    let mut indices = mesh.indices.clone();
+                    if scale.x * scale.y * scale.z < 0.0 {
+                        for triangle in &mut indices {
+                            triangle.swap(1, 2);
+                        }
+                    }
                     ColliderBuilder::trimesh_with_flags(
                         vertices,
-                        mesh.indices.clone(),
+                        indices,
                         TriMeshFlags::FIX_INTERNAL_EDGES,
                     )
                     .map_err(|e| format!("`{file}` is not a valid triangle mesh: {e}"))

@@ -244,6 +244,43 @@ pub(crate) fn nav_set_link_enabled(
     if known { ACKEE_OK } else { ACKEE_ERROR }
 }
 
+pub(crate) fn nav_link(
+    _: &mut HostState,
+    world: &mut World,
+    link: AckeeEntity,
+    out: OptOut<'_, AckeeNavLink>,
+) -> bool {
+    let id = crate::from_abi_entity(link).to_bits();
+    let found = query(world, None, |nav| {
+        let (link, joined) = nav.link(id)?;
+        let mut flags = 0;
+        if link.bidirectional {
+            flags |= ACKEE_NAV_LINK_BIDIRECTIONAL;
+        }
+        if link.enabled {
+            flags |= ACKEE_NAV_LINK_ENABLED;
+        }
+        if joined {
+            flags |= ACKEE_NAV_LINK_JOINED;
+        }
+        Some(AckeeNavLink {
+            start: abi(link.start),
+            end: abi(link.end),
+            kind: link.kind as u32,
+            flags,
+            radius: link.radius,
+            cost: link.cost,
+        })
+    });
+    match found {
+        Some(link) => {
+            out.set(link);
+            true
+        }
+        None => false,
+    }
+}
+
 pub(crate) fn nav_rebuild(
     _: &mut HostState,
     world: &mut World,

@@ -120,7 +120,7 @@ fn vg_mesh_emit(
         vg_mesh_out.vertices[lane].coverage = coverage;
     }
     for (var t = lane; t < triangles; t += VG_MESH_LANES) {
-        vg_mesh_out.primitives[t].indices = vg_triangle(base, cluster, t);
+        vg_mesh_out.primitives[t].indices = vg_triangle_placed(base, cluster, t, object.model);
         vg_mesh_out.primitives[t].id = vg_pack_id(pair.y, t);
     }
 }
@@ -345,7 +345,8 @@ fn vg_material_emit(group: vec3<u32>, lane: u32, view_proj: mat4x4<f32>, phase: 
         vg_material_out.vertices[lane].world_position = world.xyz;
     }
     for (var t = lane; t < triangles; t += VG_MESH_LANES) {
-        vg_material_out.primitives[t].indices = vg_triangle(base, cluster, t);
+        vg_material_out.primitives[t].indices =
+            vg_triangle_placed(base, cluster, t, object.model);
         vg_material_out.primitives[t].id = vg_pack_id(pair.y, t);
     }
 }

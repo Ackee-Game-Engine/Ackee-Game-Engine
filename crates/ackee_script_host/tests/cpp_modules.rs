@@ -44,6 +44,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp20.CppBroadcaster",
             "probe_cpp20.CppCartographer",
             "probe_cpp20.CppChoreographer",
+            "probe_cpp20.CppChronicler",
             "probe_cpp20.CppCinematographer",
             "probe_cpp20.CppConcierge",
             "probe_cpp20.CppCouch",
@@ -117,6 +118,7 @@ fn cpp20_and_cpp23_modules_run_side_by_side() {
             "probe_cpp23.CppBroadcaster",
             "probe_cpp23.CppCartographer",
             "probe_cpp23.CppChoreographer",
+            "probe_cpp23.CppChronicler",
             "probe_cpp23.CppCinematographer",
             "probe_cpp23.CppConcierge",
             "probe_cpp23.CppCouch",
@@ -429,6 +431,40 @@ fn cpp_timekeeping_from_gameplay_code() {
         assert_eq!(cpp.scale.to_bits(), rust.scale.to_bits(), "{target}");
         assert_eq!(cpp.requests, rust.requests, "{target}");
         for ((name, a), (_, b)) in cpp.properties.iter().zip(&rust.properties) {
+            match (a, b) {
+                (PropertyValue::F32(a), PropertyValue::F32(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")
+                }
+                _ => assert_eq!(a, b, "{target}.{name}"),
+            }
+        }
+        host.unload_all(&mut world);
+    }
+}
+
+/// ABI 1.53: a navigation link's ends and the wall clock from C++ gameplay code, through the
+/// check the Rust probe runs, and every number the two report the same to the bit.
+#[test]
+fn cpp_link_ends_and_the_clock_from_gameplay_code() {
+    let Some(bin) = probe_cpp_bin() else { return };
+    let rust = {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, common::probe_rust("a"))
+            .unwrap();
+        let run = common::check_chronicler(&mut host, &mut world, "probe_rust.Chronicler");
+        host.unload_all(&mut world);
+        run
+    };
+    for target in ["probe_cpp20", "probe_cpp23"] {
+        let mut world = World::new();
+        let mut host = ScriptHost::new();
+        host.load_module(&mut world, module_path(&bin, target))
+            .unwrap();
+        let cpp =
+            common::check_chronicler(&mut host, &mut world, &format!("{target}.CppChronicler"));
+        assert_eq!(cpp.len(), rust.len(), "{target}");
+        for ((name, a), (_, b)) in cpp.iter().zip(&rust) {
             match (a, b) {
                 (PropertyValue::F32(a), PropertyValue::F32(b)) => {
                     assert_eq!(a.to_bits(), b.to_bits(), "{target}.{name}")

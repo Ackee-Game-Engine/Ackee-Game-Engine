@@ -11,8 +11,8 @@ use ackee_physics::{CharacterController, Collider, RigidBody};
 use ackee_reflect::{PropertyValue, Reflect};
 use ackee_render::animation::Animator;
 use ackee_render::{
-    Appearance, Camera, Camera2d, DirectionalLight, MaterialParameter, ParticleEmitter, PointLight,
-    Portal, SpotLight, Sprite, Visibility,
+    Appearance, Camera, Camera2d, DirectionalLight, Highlight, HighlightMode, MaterialParameter,
+    ParticleEmitter, PlanarReflection, PointLight, Portal, SpotLight, Sprite, Visibility,
 };
 use ackee_scene::format::{CharacterControllerDesc, ParticlesDesc, ReplicatedDesc, RigidBodyDesc};
 use ackee_scene::{EngineComponent, EngineComponents};
@@ -50,7 +50,11 @@ pub fn engine_components() -> EngineComponents {
     ));
     registry.register(visibility());
     registry.register(appearance());
+    registry.register(highlight());
     registry.register(mirrored::<Portal, PortalFields>("Portal"));
+    registry.register(mirrored::<PlanarReflection, PlanarReflectionFields>(
+        "PlanarReflection",
+    ));
     registry.register(mirrored::<CineCamera, CineCameraFields>("CineCamera"));
     registry
 }
@@ -126,6 +130,52 @@ impl WritableMirror<Portal> for PortalFields {
     fn write(self, p: &mut Portal) {
         p.open = self.open;
         p.size = [self.size[0].abs(), self.size[1].abs()];
+    }
+}
+
+/// A mirror's settings (ADR 0153), for one that fogs over or a lake that freezes: how much of
+/// the reflection its surfaces take, and from how far and how rough.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct PlanarReflectionFields {
+    /// Half the mirror's width and depth, in metres before the entity's scale.
+    half_size: [f32; 2],
+    /// The reflection's size as a share of the frame's, 0.1 to 1.
+    #[reflect(range(0.1, 1.0))]
+    resolution: f32,
+    /// How far from the plane a surface still takes the reflection, in metres.
+    distance: f32,
+    /// How much of the reflection a surface takes, 0 to 1.
+    #[reflect(range(0.0, 1.0))]
+    strength: f32,
+    /// The roughness past which a surface does not take it.
+    #[reflect(label = "Max roughness", range(0.0, 1.0))]
+    max_roughness: f32,
+}
+
+impl Mirror<PlanarReflection> for PlanarReflectionFields {
+    fn read(m: &PlanarReflection) -> Self {
+        Self {
+            half_size: m.half_size,
+            resolution: m.resolution,
+            distance: m.distance,
+            strength: m.strength,
+            max_roughness: m.max_roughness,
+        }
+    }
+}
+
+impl WritableMirror<PlanarReflection> for PlanarReflectionFields {
+    /// Every value is put in its range, so a slip of a number cannot ask for a reflection
+    /// bigger than the frame.
+    fn write(self, m: &mut PlanarReflection) {
+        *m = PlanarReflection {
+            half_size: self.half_size,
+            resolution: self.resolution,
+            distance: self.distance,
+            strength: self.strength,
+            max_roughness: self.max_roughness,
+        }
+        .sanitized();
     }
 }
 
@@ -236,6 +286,77 @@ fn appearance() -> EngineComponent {
     EngineComponent {
         name: "Appearance",
         ty: AppearanceFields::type_desc(),
+        get,
+        set: Some(set),
+    }
+}
+
+/// The highlight ([`Highlight`], ADR 0153), as gameplay sets it: an outline round the entity
+/// and everything under it, which can show through whatever is in front of it. A field of
+/// every entity: one that has never had one reads as none (a white line at no alpha), and
+/// writing any field adds the component.
+#[derive(Debug, Clone, Default, PartialEq, Reflect)]
+struct HighlightFields {
+    /// The line's colour as the screen shows it; an alpha of 0 is no highlight.
+    #[reflect(color)]
+    color: [f32; 4],
+    /// The line's width in pixels at 1080 lines, 0 to 8.
+    width: f32,
+    /// Where it shows: 0 where the entity is seen and where it is hidden, 1 only where it is
+    /// seen, 2 only where something is in front of it.
+    mode: u32,
+    /// How much of the colour fills the silhouette where it is hidden, 0 to 1.
+    fill: f32,
+}
+
+impl HighlightFields {
+    fn of(highlight: &Highlight) -> Self {
+        Self {
+            color: highlight.color,
+            width: highlight.width,
+            mode: highlight.mode as u32,
+            fill: highlight.fill,
+        }
+    }
+}
+
+fn highlight() -> EngineComponent {
+    fn get(world: &World, entity: Entity) -> Option<PropertyValue> {
+        world.is_alive(entity).then(|| {
+            let highlight = world.get::<Highlight>(entity).copied().unwrap_or_default();
+            HighlightFields::of(&highlight).to_value()
+        })
+    }
+    fn set(world: &mut World, entity: Entity, value: &PropertyValue) -> Result<(), String> {
+        if !world.is_alive(entity) {
+            return Err("no such entity".into());
+        }
+        let current = world.get::<Highlight>(entity).copied().unwrap_or_default();
+        let mut fields = HighlightFields::of(&current);
+        fields.apply(value).map_err(|e| e.to_string())?;
+        let written = Highlight {
+            color: fields.color,
+            width: fields.width,
+            mode: HighlightMode::from_raw(fields.mode),
+            fill: fields.fill,
+        }
+        .sanitized();
+        // Written only when it differs, as an appearance override is: a game that sets the
+        // same highlight every frame does not have the renderer resolve them every frame.
+        if world.get::<Highlight>(entity) == Some(&written) {
+            return Ok(());
+        }
+        match world.get_mut::<Highlight>(entity) {
+            Some(highlight) => *highlight = written,
+            None => {
+                let _ = world.insert(entity, written);
+            }
+        }
+        Ok(())
+    }
+    EngineComponent {
+        name: "Highlight",
+        ty: HighlightFields::type_desc(),
         get,
         set: Some(set),
     }
@@ -617,7 +738,16 @@ struct EmitterFields {
     color_start: [f32; 4],
     #[reflect(color)]
     color_end: [f32; 4],
+    /// The most particles alive at once. Lowering it under what is alive stops new ones until
+    /// enough have died; none is taken away.
+    max_particles: u32,
+    /// Half extents of the local box particles are born in.
+    area: [f32; 3],
 }
+
+/// The most `max_particles` can be set to through the mirror: an emitter's particles are a
+/// growing list, so a slip of a number must not be able to ask for all of memory.
+const MAX_EMITTER_PARTICLES: u32 = 1 << 20;
 
 impl Mirror<ParticleEmitter> for EmitterFields {
     fn read(e: &ParticleEmitter) -> Self {
@@ -634,6 +764,8 @@ impl Mirror<ParticleEmitter> for EmitterFields {
             size: d.size,
             color_start: d.color_start,
             color_end: d.color_end,
+            max_particles: d.max_particles,
+            area: d.area,
         }
     }
 }
@@ -652,6 +784,12 @@ impl WritableMirror<ParticleEmitter> for EmitterFields {
             size: self.size,
             color_start: self.color_start,
             color_end: self.color_end,
+            max_particles: self.max_particles.min(MAX_EMITTER_PARTICLES),
+            // A half extent has no sign, and one that is not a number is no box at all.
+            area: self.area.map(|half| match half.is_finite() {
+                true => half.abs(),
+                false => 0.0,
+            }),
             ..e.desc.clone()
         };
     }
@@ -736,6 +874,118 @@ impl Mirror<RigidBody> for RigidBodyDesc {
 mod tests {
     use super::*;
     use ackee_scene::Transform;
+
+    /// A game's graphics presets scale an emitter by its cap and its box as well as its rate
+    /// (what Fogbound's motes wanted): both are fields, kept in range, and the emitter obeys
+    /// them from the next update.
+    #[test]
+    fn an_emitters_cap_and_spawn_box_are_fields() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let desc = ParticlesDesc {
+            rate: 6_000.0,
+            burst: 0,
+            max_particles: 64,
+            lifetime: [10.0, 10.0],
+            speed: [0.0, 0.0],
+            ..Default::default()
+        };
+        let entity =
+            world.spawn_bundle((Transform::default(), ParticleEmitter::new(desc, None, 7)));
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "max_particles"),
+            Some(PropertyValue::U32(64))
+        );
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "area"),
+            Some(PropertyValue::Vec3([0.0; 3]))
+        );
+        let step = |world: &mut World| {
+            world
+                .get_mut::<ParticleEmitter>(entity)
+                .unwrap()
+                .update(1.0 / 60.0, &Transform::default());
+            world
+                .get::<ParticleEmitter>(entity)
+                .unwrap()
+                .particles
+                .len()
+        };
+        assert_eq!(step(&mut world), 64, "the authored cap");
+        for (field, value) in [
+            ("max_particles", PropertyValue::U32(16)),
+            ("area", PropertyValue::Vec3([-2.0, f32::NAN, 0.5])),
+        ] {
+            registry
+                .set_field(&mut world, entity, "ParticleEmitter", field, value)
+                .unwrap();
+        }
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "area"),
+            Some(PropertyValue::Vec3([2.0, 0.0, 0.5])),
+            "half extents are sizes"
+        );
+        assert_eq!(step(&mut world), 64, "a lower cap takes none away");
+        // A higher cap lets the emitter fill it, each new particle born inside the new box.
+        registry
+            .set_field(
+                &mut world,
+                entity,
+                "ParticleEmitter",
+                "max_particles",
+                PropertyValue::U32(u32::MAX),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.get_field(&world, entity, "ParticleEmitter", "max_particles"),
+            Some(PropertyValue::U32(MAX_EMITTER_PARTICLES))
+        );
+        assert_eq!(step(&mut world), 164, "a hundred more at 6000 a second");
+        let emitter = world.get::<ParticleEmitter>(entity).unwrap();
+        let born_in_the_box = emitter.particles[64..]
+            .iter()
+            .all(|p| p.position.x.abs() <= 2.0 && p.position.y == 0.0 && p.position.z.abs() <= 0.5);
+        assert!(born_in_the_box);
+        assert!(
+            emitter.particles[64..]
+                .iter()
+                .any(|p| p.position.x.abs() > 0.5)
+        );
+    }
+
+    /// A mirror's strength can be turned down from gameplay, and a number out of range is put
+    /// back in it.
+    #[test]
+    fn a_planar_reflection_is_set_by_name() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let mirror = world.spawn_bundle((Transform::default(), PlanarReflection::default()));
+        registry
+            .set_field(
+                &mut world,
+                mirror,
+                "PlanarReflection",
+                "strength",
+                PropertyValue::F32(0.25),
+            )
+            .unwrap();
+        registry
+            .set_field(
+                &mut world,
+                mirror,
+                "PlanarReflection",
+                "resolution",
+                PropertyValue::F32(40.0),
+            )
+            .unwrap();
+        let written = world.get::<PlanarReflection>(mirror).copied().unwrap();
+        assert_eq!(written.strength, 0.25);
+        assert_eq!(written.resolution, 1.0);
+        assert_eq!(
+            registry.get_field(&world, mirror, "PlanarReflection", "distance"),
+            Some(PropertyValue::F32(0.25))
+        );
+    }
 
     #[test]
     fn rendering_components_are_writable_and_physics_read_only() {
@@ -910,6 +1160,92 @@ mod tests {
 
     /// Any live entity reads the plain appearance, and writing a field adds the component with
     /// the others as they were; the override reaches the entity's subtree.
+    #[test]
+    fn highlight_is_a_field_of_every_entity() {
+        let registry = engine_components();
+        let mut world = World::new();
+        let group = world.spawn_bundle((Transform::default(),));
+        let piece = world.spawn_bundle((Transform::default(),));
+        ackee_scene::hierarchy::set_parent(&mut world, piece, Some(group), false).unwrap();
+        let field =
+            |world: &World, entity, name| registry.get_field(world, entity, "Highlight", name);
+        // Never set, it reads as none, and nothing is highlighted.
+        assert_eq!(
+            field(&world, group, "color"),
+            Some(PropertyValue::Color([1.0, 1.0, 1.0, 0.0]))
+        );
+        assert_eq!(field(&world, group, "width"), Some(PropertyValue::F32(2.0)));
+        assert_eq!(field(&world, group, "mode"), Some(PropertyValue::U32(0)));
+        assert_eq!(field(&world, group, "fill"), Some(PropertyValue::F32(0.0)));
+        assert!(
+            world.get::<Highlight>(group).is_none(),
+            "reading adds nothing"
+        );
+        assert!(ackee_render::highlight::resolved(&world).is_empty());
+        for (name, value) in [
+            ("color", PropertyValue::Color([1.0, 0.2, 0.1, 1.0])),
+            ("width", PropertyValue::F32(40.0)),
+            ("mode", PropertyValue::U32(2)),
+            ("fill", PropertyValue::F32(-3.0)),
+        ] {
+            registry
+                .set_field(&mut world, group, "Highlight", name, value)
+                .unwrap();
+        }
+        let written = world.get::<Highlight>(group).copied().unwrap();
+        assert_eq!(written.color, [1.0, 0.2, 0.1, 1.0]);
+        assert_eq!(
+            written.width,
+            ackee_render::highlight::MAX_HIGHLIGHT_WIDTH,
+            "held to the widest line"
+        );
+        assert_eq!(written.mode, HighlightMode::Hidden);
+        assert_eq!(written.fill, 0.0, "a fill is a share");
+        // It reaches what is under the entity, and a mode that is not one is the first.
+        let resolved = ackee_render::highlight::resolved(&world);
+        assert_eq!(resolved.get(&piece), Some(&written));
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Highlight",
+                "mode",
+                PropertyValue::U32(77),
+            )
+            .unwrap();
+        assert_eq!(
+            world.get::<Highlight>(group).unwrap().mode,
+            HighlightMode::Always
+        );
+        // The same value written again changes nothing, so the renderer has nothing to redo.
+        let tick = world.change_tick();
+        registry
+            .set_field(
+                &mut world,
+                group,
+                "Highlight",
+                "width",
+                PropertyValue::F32(40.0),
+            )
+            .unwrap();
+        let changed = world
+            .query_ref_filtered_since::<Entity, ackee_ecs::Changed<Highlight>>(tick)
+            .count();
+        assert_eq!(changed, 0, "an unchanged write is no change");
+        assert!(
+            registry
+                .set_field(
+                    &mut world,
+                    Entity::from_bits(u64::MAX),
+                    "Highlight",
+                    "fill",
+                    PropertyValue::F32(1.0)
+                )
+                .is_err(),
+            "an entity that is not there"
+        );
+    }
+
     #[test]
     fn appearance_is_a_field_of_every_entity() {
         let registry = engine_components();

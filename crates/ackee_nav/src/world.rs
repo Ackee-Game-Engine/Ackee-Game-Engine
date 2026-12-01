@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use glam::Vec3;
 
 use crate::bake::{AgentNav, NavData};
-use crate::config::{MAX_AREAS, NavInput, QueryFilter};
+use crate::config::{LinkDesc, MAX_AREAS, NavInput, QueryFilter};
 use crate::query::{NavQuery, Path, RaycastHit};
 
 /// A scene's navigation, as a world resource.
@@ -175,6 +175,34 @@ impl NavWorld {
             }
             AgentNav::Fly(grid) => grid.floor_height(p),
         }
+    }
+
+    /// The link with that id (its entity's bits) as the navigation has it, and whether both its
+    /// ends were joined to some walking agent's navigation, so that paths can take it. `None`
+    /// when no walking agent type has a link with that id, and for 0, which every link the
+    /// bake generated from a ledge carries.
+    pub fn link(&self, id: u64) -> Option<(&LinkDesc, bool)> {
+        if id == 0 {
+            return None;
+        }
+        let mut found = None;
+        for nav in &self.data.navs {
+            let AgentNav::Walk(mesh) = nav else {
+                continue;
+            };
+            let Some(index) = mesh.links.iter().position(|l| l.id == id) else {
+                continue;
+            };
+            let joined = mesh.conns.iter().any(|c| c.link as usize == index);
+            match found {
+                // The first agent type that knows it says where it is; any that joined it
+                // says it is joined.
+                None => found = Some((&mesh.links[index], joined)),
+                Some((link, false)) if joined => found = Some((link, true)),
+                Some(_) => {}
+            }
+        }
+        found
     }
 
     /// Switches a link on or off by its id. False when no agent type has a link with that id.

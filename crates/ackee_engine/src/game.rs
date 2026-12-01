@@ -3303,6 +3303,7 @@ fn restore_scalability(world: &mut World) {
             "fog_beams" => scalability.fog_beams = value as u32,
             "shadow_filter" => scalability.shadow_filter = value as u32,
             "texture_budget_mb" => scalability.texture_budget_mb = value as u32,
+            "particle_density" => scalability.particle_density = value,
             _ => {}
         }
     }
@@ -4028,6 +4029,9 @@ pub fn attach_entity(world: &mut World, entity: Entity, desc: &EntityDesc, asset
     }
     if let Some(portal) = &desc.portal {
         let _ = world.insert(entity, ackee_render::Portal::from_desc(portal));
+    }
+    if let Some(mirror) = &desc.planar_reflection {
+        let _ = world.insert(entity, ackee_render::PlanarReflection::from_desc(mirror));
     }
     if let Some(sky) = &desc.sky_atmosphere {
         // The night is drawn from it too (Phase 50e), in a system of its own.

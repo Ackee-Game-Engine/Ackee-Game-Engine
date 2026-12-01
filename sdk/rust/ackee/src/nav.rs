@@ -68,6 +68,34 @@ impl NavLinkKind {
     }
 }
 
+/// A navigation link as the scene's navigation has it ([`Context::nav_link`], ABI 1.53).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NavLinkInfo {
+    /// Where the link starts, in the world: its entity's position when the navigation was
+    /// built.
+    pub start: Vec3,
+    /// Where it ends, in the world: the far end.
+    pub end: Vec3,
+    pub kind: NavLinkKind,
+    /// It can be taken from its end to its start as well.
+    pub bidirectional: bool,
+    /// It is switched on ([`Context::nav_set_link_enabled`]).
+    pub enabled: bool,
+    /// Both ends reached the navigation of some agent type, so paths can take it.
+    pub joined: bool,
+    /// How far from each end the navigation looked for a floor to join it to, in metres.
+    pub radius: f32,
+    /// What a path pays to take the link, as a multiple of its length.
+    pub cost: f32,
+}
+
+impl NavLinkInfo {
+    /// From the start to the end: a ladder's rise, a jump's reach.
+    pub fn span(&self) -> Vec3 {
+        self.end - self.start
+    }
+}
+
 /// One corner of a path.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavPoint {
@@ -303,6 +331,36 @@ impl Context<'_> {
         }
         // SAFETY: plain values.
         unsafe { (self.api().nav_set_link_enabled)(self.raw.host, link.0, enabled) == ACKEE_OK }
+    }
+
+    /// Whether the engine hands back a link's ends (ABI 1.53).
+    pub fn has_nav_link_ends(&self) -> bool {
+        self.api().abi_minor >= ACKEE_NAV_LINK_ENDS_MINOR
+    }
+
+    /// The navigation link of the entity `link` (the one with the scene's `nav_link` section):
+    /// where it starts and ends, its kind and whether it is switched on. The ends are the
+    /// link's own, as the navigation was last built with them; a path through the link hands
+    /// back the points on the floor nearest them.
+    ///
+    /// `None` where the scene has no navigation or its navigation has no such link (an entity
+    /// without a `nav_link`, a link no walking agent may use), and on an engine older than
+    /// 1.53.
+    pub fn nav_link(&self, link: Entity) -> Option<NavLinkInfo> {
+        if !self.has_nav_link_ends() {
+            return None;
+        }
+        let mut raw = AckeeNavLink::default();
+        host_call!(self, nav_link, link.0, &mut raw).then(|| NavLinkInfo {
+            start: vec(raw.start),
+            end: vec(raw.end),
+            kind: NavLinkKind::from_raw(raw.kind),
+            bidirectional: raw.flags & ACKEE_NAV_LINK_BIDIRECTIONAL != 0,
+            enabled: raw.flags & ACKEE_NAV_LINK_ENABLED != 0,
+            joined: raw.flags & ACKEE_NAV_LINK_JOINED != 0,
+            radius: raw.radius,
+            cost: raw.cost,
+        })
     }
 
     /// Asks for the navigation in the box to be rebuilt from the scene as it is now (a gate

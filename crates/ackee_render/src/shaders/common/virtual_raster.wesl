@@ -13,7 +13,7 @@ import package::common::material::{material, material_screen_gradients};
 @if(MATERIAL_GRAPH) import package::common::material_graph_prelude::gm_context;
 import package::common::virtual_geometry::{
     Cluster, VG_PAGE_WORDS, VG_VERTEX_FLOATS, VgVertex, VirtualInstance, VirtualObject,
-    VirtualPair, vg_local_index, vg_slot, vg_slot_has, vg_sway, vg_sway_factor
+    VirtualPair, vg_local_index, vg_mirrored, vg_slot, vg_slot_has, vg_sway, vg_sway_factor
 };
 
 struct VirtualRaster {
@@ -159,6 +159,24 @@ fn vg_triangle(base: u32, cluster: Cluster, triangle: u32) -> vec3<u32> {
         let at = first + corner;
         let word = vg_pages[base + cluster.triangle_offset + at / 4u];
         corners[corner] = vg_local_index(word, at);
+    }
+    return corners;
+}
+
+// A triangle's corners in the order an object placed by `model` draws them: as the page has
+// them, and the other way round for a model matrix that mirrors the mesh (a negative
+// determinant), whose triangles would otherwise wind backwards on screen and be culled, and
+// lit, as their own far sides. Every raster of the visibility buffer and every reader of it
+// takes its corners here, so they agree which way a triangle faces.
+fn vg_triangle_placed(
+    base: u32,
+    cluster: Cluster,
+    triangle: u32,
+    model: mat4x4<f32>,
+) -> vec3<u32> {
+    let corners = vg_triangle(base, cluster, triangle);
+    if vg_mirrored(model) {
+        return corners.xzy;
     }
     return corners;
 }

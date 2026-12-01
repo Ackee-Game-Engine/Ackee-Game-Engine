@@ -55,7 +55,7 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
 | `seed` | `1` | Seed of the gameplay random generator |
 
-An entity can also carry `reflection_probe: Some((size: (10.0, 6.0, 10.0), blend: 1.0))`: smooth surfaces in that box reflect the room around the probe rather than the sky ([Rendering](rendering.md#reflection-probes)).
+An entity can also carry `reflection_probe: Some((size: (10.0, 6.0, 10.0), blend: 1.0))`: smooth surfaces in that box reflect the room around the probe rather than the sky ([Rendering](rendering.md#reflection-probes)). And `planar_reflection: Some((half_size: (30.0, 30.0)))` makes its local XZ plane a mirror that shows the scene itself: a lake, a polished floor, a mirror on a wall ([Rendering](rendering.md#planar-reflections)).
 
 Every one of these can be overridden inside a box or a sphere by a [render volume](rendering.md#volumes-and-profiles), which is how a scene changes its look when the camera walks indoors.
 

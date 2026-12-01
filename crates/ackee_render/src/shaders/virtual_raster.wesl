@@ -31,14 +31,15 @@ import package::common::material::{
 import package::common::lighting;
 import package::common::forward_shading::{VertexOut, shade_lit};
 import package::common::virtual_geometry::{
-    VirtualObject, vg_bucket, vg_object_appearance, vg_object_coverage, vg_pack_id, vg_slot,
-    vg_slot_has, vg_unpack_cluster, vg_unpack_triangle
+    VirtualObject, vg_bucket, vg_mirrored, vg_object_appearance, vg_object_coverage,
+    vg_pack_id, vg_slot, vg_slot_has, vg_unpack_cluster, vg_unpack_triangle
 };
 import package::common::depth::pack_depth;
 import package::common::octahedral::octahedral_encode;
 import package::common::virtual_raster::{
     vg_clip, vg_clusters, vg_covers, vg_dither_keeps, vg_instances, vg_lists, vg_objects,
-    vg_page_base, vg_page_table, vg_raster, vg_sways, vg_triangle, vg_vertex, vg_world
+    vg_page_base, vg_page_table, vg_raster, vg_sways, vg_triangle, vg_triangle_placed,
+    vg_vertex, vg_world
 };
 import package::common::frame::{frame, screen_occlusion};
 import package::common::appearance::{coverage_keeps, ordered_dither};
@@ -87,10 +88,10 @@ fn vs_vg_raster(
         return vg_degenerate();
     }
     let base = vg_page_base(cluster);
-    let corners = vg_triangle(base, cluster, triangle);
-    let v = vg_vertex(base, cluster, corners[vertex % 3u]);
     let instance = vg_instances[pair.x];
     let object = vg_objects[instance.data.x];
+    let corners = vg_triangle_placed(base, cluster, triangle, object.model);
+    let v = vg_vertex(base, cluster, corners[vertex % 3u]);
 
     var out: RasterOut;
     out.clip_position = vg_clip(
@@ -191,7 +192,8 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     let object = vg_objects[instance.data.x];
 
     let base = vg_page_base(cluster);
-    let corners = vg_triangle(base, cluster, vg_unpack_triangle(seen.x));
+    let corners =
+        vg_triangle_placed(base, cluster, vg_unpack_triangle(seen.x), object.model);
     let v0 = vg_vertex(base, cluster, corners[0]);
     let v1 = vg_vertex(base, cluster, corners[1]);
     let v2 = vg_vertex(base, cluster, corners[2]);
@@ -249,7 +251,7 @@ fn fs_vg_resolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     let tangent = here.x * v0.tangent + here.y * v1.tangent + here.z * v2.tangent;
     out.world_tangent = vec4<f32>(
         (object.model * vec4<f32>(tangent.xyz, 0.0)).xyz,
-        v0.tangent.w,
+        v0.tangent.w * select(1.0, -1.0, vg_mirrored(object.model)),
     );
     out.uv1 = uv1;
     // The cluster, so the Meshlets debug view gives a cluster one colour. It is the arena-wide
@@ -318,7 +320,8 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
     let object = vg_objects[instance.data.x];
 
     let base = vg_page_base(cluster);
-    let corners = vg_triangle(base, cluster, vg_unpack_triangle(seen.x));
+    let corners =
+        vg_triangle_placed(base, cluster, vg_unpack_triangle(seen.x), object.model);
     let v0 = vg_vertex(base, cluster, corners[0]);
     let v1 = vg_vertex(base, cluster, corners[1]);
     let v2 = vg_vertex(base, cluster, corners[2]);
@@ -395,7 +398,7 @@ fn fs_vg_motion(@builtin(position) position: vec4<f32>) -> VgMotionTargets {
             - vec2<f32>(1.0);
         let scaled = sampled * material.params.z;
         let t = normalize(world_tangent - n * dot(n, world_tangent));
-        let bt = cross(n, t) * v0.tangent.w;
+        let bt = cross(n, t) * v0.tangent.w * select(1.0, -1.0, vg_mirrored(object.model));
         n = normalize(t * scaled.x + bt * scaled.y + n * sqrt(max(1.0 - dot(scaled, scaled), 0.0)));
     }
     // The map is white where the material has none, so this is the factor either way.
@@ -532,9 +535,9 @@ fn vg_material_vertex(vertex: u32, slot: u32, view_proj: mat4x4<f32>, phase: f32
         return vg_material_degenerate();
     }
     let base = vg_page_base(cluster);
-    let corners = vg_triangle(base, cluster, triangle);
-    let v = vg_vertex(base, cluster, corners[vertex % 3u]);
     let object = vg_objects[instance.data.x];
+    let corners = vg_triangle_placed(base, cluster, triangle, object.model);
+    let v = vg_vertex(base, cluster, corners[vertex % 3u]);
     let world = vg_world(
         object,
         vg_slot_has(instance.slots.z, material_slot),

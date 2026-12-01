@@ -94,6 +94,13 @@ struct Frame {
     // rgb: what the specular cube is multiplied by (a sky asset's tint, Phase 50a; one through a
     // blend, whose cube has each sky's tint in it already). The harmonics come tinted.
     environment_tint: vec4<f32>,
+    // The frame's mirror (planar.rs): xyz its plane's unit normal, w its offset, so a point
+    // is on it where `dot(xyz, point) + w` is zero and in front of it where that is positive.
+    planar_plane: vec4<f32>,
+    // x: how much of the planar reflection a surface in the plane takes (0: no mirror this
+    // frame), y: how far from the plane it still does, in metres, z: the roughness past which
+    // it does not
+    planar_params: vec4<f32>,
 };
 
 // A point, spot or area light.

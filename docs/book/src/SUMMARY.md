@@ -33,6 +33,7 @@
 - [Audio](audio.md)
 - [3D rendering](rendering.md)
 - [Tints, fades and ghosts](appearance.md)
+- [Highlights](highlights.md)
 - [Graphics presets](scalability.md)
 - [Texture streaming](texture-streaming.md)
 - [Textures and meshes for small cards](small-cards.md)

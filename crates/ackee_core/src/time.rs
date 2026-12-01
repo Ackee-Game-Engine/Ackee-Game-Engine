@@ -334,6 +334,103 @@ impl FixedTime {
     }
 }
 
+/// What the wall clock says: the date and time, for a game's saves and its menus (ADR 0153).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClockReading {
+    /// Seconds since 1970-01-01 00:00:00 UTC, leap seconds not counted.
+    pub unix_seconds: i64,
+    /// Local time less UTC, in seconds.
+    pub utc_offset_seconds: i32,
+    /// Not the machine's clock: a run that takes no real time counting on from
+    /// [`WallClock::SIMULATED_EPOCH`], or a replay answering what its recording answered.
+    pub simulated: bool,
+}
+
+/// The date and time as gameplay reads it this frame (ADR 0153): set once a frame by the
+/// engine, so every read in a frame gets one answer, and so a run that must repeat (a fixed
+/// step, a replay) is given an answer that repeats.
+#[derive(Debug, Default)]
+pub struct WallClock {
+    now: ClockReading,
+    /// What it said the frame before, which is what a read on that frame got.
+    previous: ClockReading,
+    /// Set by the first read and never cleared: a recording keeps the clock from then on.
+    read: std::sync::atomic::AtomicBool,
+}
+
+impl WallClock {
+    /// Where a run that takes no real time counts from: 2000-01-01 00:00:00 UTC.
+    pub const SIMULATED_EPOCH: i64 = 946_684_800;
+
+    /// What a run that takes no real time says after `elapsed` of it: the epoch plus the whole
+    /// seconds run, in UTC.
+    pub fn simulated(elapsed: Duration) -> ClockReading {
+        ClockReading {
+            unix_seconds: Self::SIMULATED_EPOCH + elapsed.as_secs() as i64,
+            utc_offset_seconds: 0,
+            simulated: true,
+        }
+    }
+
+    /// This frame's answer, marking the clock as one the game reads. Any thread may ask.
+    pub fn read(&self) -> ClockReading {
+        self.read.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.now
+    }
+
+    /// This frame's answer, without marking it read: for the engine.
+    pub fn peek(&self) -> ClockReading {
+        self.now
+    }
+
+    /// What the clock said the frame before.
+    pub fn previous(&self) -> ClockReading {
+        self.previous
+    }
+
+    /// Whether the game has ever read the clock.
+    pub fn was_read(&self) -> bool {
+        self.read.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Sets the new frame's answer; the engine's, at the start of a frame.
+    pub fn set(&mut self, now: ClockReading) {
+        self.previous = self.now;
+        self.now = now;
+    }
+}
+
+/// The date and time a count of seconds since 1970-01-01 is, in the proleptic Gregorian
+/// calendar: `(year, month 1-12, day 1-31, hour, minute, second)`. Add a local offset to the
+/// seconds first for local time.
+pub fn civil_from_unix(seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = seconds.div_euclid(86_400);
+    let of_day = seconds.rem_euclid(86_400) as u32;
+    // Howard Hinnant's civil_from_days, with the era starting on 0000-03-01.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    } as u32;
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (
+        year,
+        month,
+        day,
+        of_day / 3_600,
+        of_day / 60 % 60,
+        of_day % 60,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,6 +573,40 @@ mod tests {
         time.reset_scale_and_pause();
         assert!(!time.paused());
         assert_eq!(time.scale(), 1.0);
+    }
+
+    #[test]
+    fn the_wall_clock_keeps_one_answer_a_frame_and_remembers_being_read() {
+        let mut clock = WallClock::default();
+        assert!(!clock.was_read());
+        let first = WallClock::simulated(Duration::from_millis(1_999));
+        assert_eq!(first.unix_seconds, WallClock::SIMULATED_EPOCH + 1);
+        assert!(first.simulated);
+        clock.set(first);
+        assert_eq!(clock.peek(), first);
+        assert!(
+            !clock.was_read(),
+            "the engine looking is not the game reading"
+        );
+        assert_eq!(clock.read(), first);
+        assert!(clock.was_read());
+        clock.set(WallClock::simulated(Duration::from_secs(5)));
+        assert_eq!(clock.previous(), first);
+        assert_eq!(clock.read().unix_seconds, WallClock::SIMULATED_EPOCH + 5);
+    }
+
+    #[test]
+    fn seconds_since_1970_are_dates() {
+        assert_eq!(civil_from_unix(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(
+            civil_from_unix(WallClock::SIMULATED_EPOCH),
+            (2000, 1, 1, 0, 0, 0)
+        );
+        // A leap day, the second before a year turns, and times before 1970.
+        assert_eq!(civil_from_unix(1_709_210_096), (2024, 2, 29, 12, 34, 56));
+        assert_eq!(civil_from_unix(1_767_225_599), (2025, 12, 31, 23, 59, 59));
+        assert_eq!(civil_from_unix(-1), (1969, 12, 31, 23, 59, 59));
+        assert_eq!(civil_from_unix(-31_622_400), (1968, 12, 31, 0, 0, 0));
     }
 
     #[test]

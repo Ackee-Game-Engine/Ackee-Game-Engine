@@ -207,11 +207,15 @@ fn the_players_settings_are_in_force_before_the_first_load() {
         .values
         .insert("scalability.texture_quality".into(), 3.0);
     settings.values.insert("scalability.lod_bias".into(), 1.5);
+    settings
+        .values
+        .insert("scalability.particle_density".into(), 0.5);
     world.insert_resource(settings);
     load(&mut world, &dir);
     let renderer = world.resource::<Renderer>().unwrap();
     assert_eq!(renderer.scalability().texture_quality, 3);
     assert_eq!(renderer.scalability().lod_bias, 1.5);
+    assert_eq!(renderer.scalability().particle_density, 0.5);
     assert_eq!(
         rock_state(&world).2,
         (512, 512),

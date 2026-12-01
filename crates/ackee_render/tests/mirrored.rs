@@ -106,7 +106,7 @@ fn mirrored_by_hand(mesh: &MeshData) -> MeshData {
         tangent[0] = -tangent[0];
         tangent[3] = -tangent[3];
     }
-    for triangle in mirror.indices.chunks_exact_mut(3) {
+    for triangle in mirror.indices.as_chunks_mut::<3>().0 {
         triangle.swap(1, 2);
     }
     mirror

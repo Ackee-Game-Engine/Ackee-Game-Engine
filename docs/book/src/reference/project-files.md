@@ -49,6 +49,22 @@ mode = "windowed"          # or "borderless_window" (no borders, at width x heig
                            # a game changes it while it runs with set_window_mode (ABI 1.20)
 monitor = 0                # the monitor it opens on, from 0; left out, the platform's choice
 
+[window.splash]            # optional: what the window shows while the renderer builds its
+                           # pipelines, until the game's first frame (the windowed player only)
+image = "../blaster_assets/ui/splash.png"   # relative to this file, inside the scene's
+                           # directory so that it is packaged; left out, the background and bar
+background = "#000000"     # the window behind everything, #rrggbb in sRGB
+track = "#303030"          # the progress bar's empty track
+fill = "#e6e6e6"           # the bar's filled part
+progress_end = 1.0         # how far along the bar the renderer's build takes it, 0 to 1. A game
+                           # that loads on behind a copy of the splash fills the rest; see
+                           # "The startup splash" in the rendering chapter
+text = "Preparing shaders..."   # the line above the bar: a key in strings/<locale>.ron, in the
+                           # language the game was last in; left out, no line
+font = "../blaster_assets/fonts/Title.ttf"   # what it is drawn in, found as the image is; the
+                           # [ui] fonts stand behind it for the letters it lacks
+text_color = "#e6e6e6"
+
 [engine]
 threads = 8                # engine worker threads; omitted, available parallelism minus one.
                            # ACKEE_THREADS overrides it; 1 runs the engine single-threaded.
@@ -313,6 +329,16 @@ low_latency = "on"                    # copied from ackee.toml, only where it is
 backend = "dx12"                      # copied from ackee.toml, only where it is not auto
 mode = "borderless_fullscreen"        # copied from ackee.toml, only where it is not windowed
 monitor = 1                           # copied from ackee.toml, only where it names one
+
+[window.splash]                       # copied from ackee.toml, only where it has one; the
+image = "ui/splash.png"               # image is a name inside the pack, as the scene is
+background = "#000000"
+track = "#303030"
+fill = "#e6e6e6"
+progress_end = 1.0
+text = "Preparing shaders..."
+font = "fonts/Title.ttf"              # a name inside the pack, as the image is
+text_color = "#e6e6e6"
 
 [physics.layers]                      # copied from ackee.toml, when the project has layers
 names = ["ship", "rock"]

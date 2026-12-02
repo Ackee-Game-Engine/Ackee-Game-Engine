@@ -84,6 +84,7 @@ pub mod shadows;
 mod shared_pool;
 mod skinning;
 pub mod sky_events;
+pub mod splash;
 mod subsurface;
 pub mod surface_state;
 pub mod terrain;
@@ -208,6 +209,7 @@ pub use renderer::{GRAPH_GLOBALS, GRAPH_PARAMETERS, GraphId, GraphMaterial, Grap
 pub use rooms::{Portal, Room, RoomReport};
 pub use scalability::{Scalability, TextureGroupLimits};
 pub use skinning::{MORPH_WEIGHT_SLOTS, SkinningMode};
+pub use splash::{StartupSplash, set_startup_splash};
 pub use subsurface::{DiffusionProfile, MAX_DIFFUSION_PROFILES};
 pub use surface_state::{
     DOWNLEVEL_SURFACE_STEP, SURFACE_LAYERS, SURFACE_RESOLUTION, SURFACE_UPLOAD_PERIOD,

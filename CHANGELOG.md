@@ -37,6 +37,10 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - A game's window shows its `[package] icon` in the taskbar, the title bar and Alt+Tab while it
   runs, from a package and from `ackee run`, where it showed Windows' generic program icon
   ([Packaging](docs/book/src/packaging.md)).
+- `[window.splash]` in `ackee.toml`: a picture, a line of text in the player's language and a
+  progress bar on the window while the renderer builds its pipelines, from the moment the GPU is up until the game's first frame, so a
+  slow first start no longer shows a blank window
+  ([The startup splash](docs/book/src/rendering.md#the-startup-splash)).
 
 ### Changed
 

@@ -2755,6 +2755,61 @@ server's `render.stats` returns the same as `native`. On an RTX 4070 both backen
 DirectX 12 Ultimate feature set. It is information only: no feature switches on it, and the
 DirectX 12 Ultimate logo is Microsoft's, used only under a licence from Microsoft.
 
+### The startup splash
+
+Building the pipelines is most of a cold start, and it all happens before the game's first frame.
+On a slow GPU, on a first D3D12 start, or on the first start after a driver update has emptied the
+pipeline cache, that can take many seconds. A window that shows nothing for that long looks hung.
+`[window.splash]` puts a picture, a line saying what is happening and a progress bar on the
+window for that time:
+
+```toml
+[window.splash]
+image = "../my_assets/ui/splash.png"   # relative to ackee.toml, inside the scene's directory
+background = "#1f2a17"
+track = "#3b4a2c"
+fill = "#f2d88b"
+progress_end = 1.0
+text = "Preparing shaders..."          # a key in the game's string tables
+font = "../my_assets/fonts/Title.ttf"  # found as the image is
+text_color = "#f2d88b"
+```
+
+**The line is in the player's language.** `text` is a key in the game's string tables
+(`strings/<locale>.ron`, as [Accessibility and localisation](accessibility.md) has them), looked up before any
+gameplay runs. Its language is `core.locale` or `--locale` where one is given. Otherwise it is
+the language gameplay last switched to on this machine, which the engine keeps in
+`last_locale.txt` beside the saves, so a player who picked a language in the game's options sees
+the splash in it. Failing both, it is Steam's `-language` or the system's. A key no table has is
+shown as written. The text is drawn in `font`, then in the `[ui.locale_fonts]` for that language,
+then in the `[ui] fonts`, a character at a time, so a game's fallbacks for scripts its own font
+lacks cover the splash too.
+
+The window shows it from the moment the GPU device is up. The bar moves on as each group of
+pipelines is built, and the picture stays on screen until the game's first frame replaces it,
+through the startup scene's spawn and the first `on_begin_play` too. Creating the device comes
+before that and is not covered: from a fraction of a second to about two on a desktop GPU.
+
+The splash is drawn on the CPU and copied into the swapchain image, so it needs no pipeline of
+its own, and it costs a few milliseconds a step. A surface that takes no copies, or an HDR one,
+shows the background colour alone. Only the windowed player shows it. Headless runs, replays,
+screenshots, parity and the editor never do, so none of their output changes.
+
+**Carrying it on in the game.** A game that does more loading over its first frames can draw
+the same picture with its UI and fill the rest of the bar itself, so the two read as one screen.
+Set `progress_end` to the share of the bar the engine's start should fill. The layout is fixed,
+in fractions of the window (`ackee_render::splash`):
+
+- the background covers the window;
+- the image keeps its aspect and is as large as fits in 60% of the width and 50% of the height,
+  centred across at 44% of the height;
+- the bar is 36% of the width and 1.2% of the height, centred across, with its top at 80% of the
+  height. Its track is drawn in full and its fill from the left;
+- the text is 3.2% of the height (its font's em), centred across, with its baseline 2.2% of the
+  height above the bar's top.
+
+Within a UI that is 720 units tall, those are the same fractions of `ui_screen_size()`.
+
 ### DirectX 12 Ultimate, feature by feature
 
 What each part of the feature set does in Ackee, on each backend, and what a GPU without it

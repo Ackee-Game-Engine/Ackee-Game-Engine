@@ -264,6 +264,7 @@ pub fn package_layered(
             })
         })
         .transpose()?;
+    let splash = splash_in_pack(project, &files)?;
 
     prepare_output(out)?;
     // Cook first: broken assets fail in seconds, before the release build.
@@ -335,6 +336,7 @@ pub fn package_layered(
             packs,
             scene: scene_name,
             input: input_name,
+            splash,
             build_id: layering.build_id.clone(),
         },
     );
@@ -406,7 +408,44 @@ pub(crate) struct GameParts {
     pub(crate) packs: Vec<String>,
     pub(crate) scene: String,
     pub(crate) input: Option<String>,
+    /// `[window.splash]` with its image named inside the pack ([`splash_in_pack`]).
+    pub(crate) splash: Option<ackee_project::SplashSection>,
     pub(crate) build_id: Option<String>,
+}
+
+/// The project's `[window.splash]` as a packaged game reads it: its image and its font, which
+/// must be in the scene's directory, named inside the pack.
+fn splash_in_pack(
+    project: &Project,
+    files: &GameFiles,
+) -> Result<Option<ackee_project::SplashSection>, String> {
+    let Some(splash) = &project.manifest.window.splash else {
+        return Ok(None);
+    };
+    let in_pack = |what: &str, file: &str| -> Result<String, String> {
+        let path = project.dir.join(file);
+        if !path.is_file() {
+            return Err(format!(
+                "[window.splash] {what} `{}` not found (it is relative to ackee.toml)",
+                path.display()
+            ));
+        }
+        let path = normalize(&path).map_err(|e| format!("splash `{}`: {e}", path.display()))?;
+        relative_to(&path, &files.root).ok_or_else(|| {
+            format!(
+                "the splash {what} `{}` must be in the scene's directory `{}` to be packaged",
+                path.display(),
+                files.root.display()
+            )
+        })
+    };
+    let mut splash = splash.clone();
+    splash.image = splash
+        .image
+        .map(|image| in_pack("image", &image))
+        .transpose()?;
+    splash.font = splash.font.map(|font| in_pack("font", &font)).transpose()?;
+    Ok(Some(splash))
 }
 
 /// `game.toml` for a package of `project` holding `parts`.
@@ -451,6 +490,7 @@ pub(crate) fn game_file(project: &Project, parts: GameParts) -> GameFile {
             backend: window.backend,
             mode: window.mode,
             monitor: window.monitor,
+            splash: parts.splash,
         },
         physics: GameFilePhysics {
             layers: project.manifest.physics.layers.clone(),

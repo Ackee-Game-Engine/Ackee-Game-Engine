@@ -20,12 +20,15 @@ use serde_json::{Value, json};
 pub enum TargetOs {
     Windows,
     Linux,
+    MacOs,
 }
 
 impl TargetOs {
     pub fn host() -> Self {
         if cfg!(windows) {
             Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
         } else {
             Self::Linux
         }
@@ -34,7 +37,7 @@ impl TargetOs {
     fn exe(self, name: &str) -> String {
         match self {
             Self::Windows => format!("{name}.exe"),
-            Self::Linux => name.to_owned(),
+            Self::Linux | Self::MacOs => name.to_owned(),
         }
     }
 }
@@ -77,7 +80,9 @@ pub fn module_path(target: &LaunchTarget<'_>, os: TargetOs) -> Option<String> {
         (Language::Rust, TargetOs::Windows) => Some(format!("{cargo}/debug/{name}.dll")),
         (Language::Rust, TargetOs::Linux) => Some(format!("{cargo}/debug/lib{name}.so")),
         (Language::Cpp, TargetOs::Windows) => Some(format!("build/bin/{name}.dll")),
+        (Language::Rust, TargetOs::MacOs) => Some(format!("{cargo}/debug/lib{name}.dylib")),
         (Language::Cpp, TargetOs::Linux) => Some(format!("build/bin/{name}.so")),
+        (Language::Cpp, TargetOs::MacOs) => Some(format!("build/bin/{name}.dylib")),
         (Language::Graph, _) => None,
     }
 }
@@ -139,7 +144,11 @@ pub fn vscode_launch(target: &LaunchTarget<'_>, os: TargetOs, bin_dir: &Path) ->
                 fields.insert("type".into(), json!("cppdbg"));
                 fields.insert("MIMode".into(), json!("gdb"));
             }
-            (TargetOs::Linux, _) => {
+            (TargetOs::MacOs, Language::Cpp) => {
+                fields.insert("type".into(), json!("cppdbg"));
+                fields.insert("MIMode".into(), json!("lldb"));
+            }
+            (TargetOs::Linux | TargetOs::MacOs, _) => {
                 fields.insert("type".into(), json!("lldb"));
             }
         }
@@ -308,6 +317,11 @@ mod tests {
                 "/opt/ackee/bin/ackee_editor",
                 "/opt/ackee/bin/ackee_player",
             ),
+            (
+                TargetOs::MacOs,
+                "/opt/ackee/bin/ackee_editor",
+                "/opt/ackee/bin/ackee_player",
+            ),
         ] {
             for language in [Language::Rust, Language::Cpp] {
                 let target = target(language);
@@ -332,7 +346,7 @@ mod tests {
                 let debugger = configs[0]["type"].as_str().unwrap();
                 let expected = match (os, language) {
                     (TargetOs::Windows, _) => "cppvsdbg",
-                    (TargetOs::Linux, Language::Cpp) => "cppdbg",
+                    (TargetOs::Linux | TargetOs::MacOs, Language::Cpp) => "cppdbg",
                     _ => "lldb",
                 };
                 assert_eq!(debugger, expected);
@@ -358,6 +372,14 @@ mod tests {
         assert_eq!(
             module_path(&rust, TargetOs::Windows).unwrap(),
             "target/debug/crates_game.dll"
+        );
+        assert_eq!(
+            module_path(&rust, TargetOs::MacOs).unwrap(),
+            "target/debug/libcrates_game.dylib"
+        );
+        assert_eq!(
+            module_path(&target(Language::Cpp), TargetOs::MacOs).unwrap(),
+            "build/bin/crates_game.dylib"
         );
         assert_eq!(
             module_path(&rust, TargetOs::Linux).unwrap(),

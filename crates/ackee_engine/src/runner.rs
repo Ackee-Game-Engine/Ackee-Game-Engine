@@ -443,6 +443,8 @@ impl ApplicationHandler for Runner {
         {
             self.screen_reader = Some(crate::screen_reader::ScreenReader::new(event_loop, &window));
         }
+        // The taskbar's and the title bar's icon, before the window is first shown.
+        ackee_platform::window_icon::apply(&window, config.icon.as_ref());
         self.hidden = showing == Showing::Hidden;
         if !self.hidden {
             window.set_visible(true);

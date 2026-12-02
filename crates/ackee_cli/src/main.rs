@@ -744,6 +744,11 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if let Some(monitor) = window.monitor {
         command.args(["--monitor", &monitor.to_string()]);
     }
+    // The window's icon: the player has none of its own, where a package's executable has
+    // `[package] icon` written into it.
+    if let Some(icon) = &project.manifest.package.icon {
+        command.arg("--window-icon").arg(project.dir.join(icon));
+    }
     if project.manifest.physics.deterministic {
         command.arg("--require-deterministic");
     }

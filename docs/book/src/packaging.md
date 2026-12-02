@@ -92,6 +92,13 @@ resource updater, after the player is copied in; the player itself is the same b
 game. Packaging on Linux leaves the icon out (a Linux desktop takes its icon from a `.desktop`
 file), and Steam shows the icons uploaded to Steamworks, not this one.
 
+**The running window has it too.** The taskbar, the title bar and Alt+Tab show the window's own
+icon, not the executable's, so the player gives its window the icon written into it, loaded at
+the sizes the window's display scale wants. `ackee run`'s player has no icon of its own, so it
+is given `[package] icon` instead (its largest PNG image), and the game is told apart in the
+taskbar while it is being made too. On X11 the window shows the same; Wayland has no window
+icons.
+
 For a networked game, `ackee package --server` adds the dedicated server to the same folder:
 
 ```text

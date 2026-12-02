@@ -15,6 +15,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- macOS (Apple silicon only; there is no Intel or universal build): `ackee package` on a Mac makes `<name>.app`, with an `Info.plist`, an `.icns` from
+  `[package] icon`, the module in `Contents/Frameworks` and the content in
+  `Contents/Resources`, signed ad hoc, or with `--sign <identity>` (and `--entitlements`) for a
+  Developer ID and notarization. `[package] bundle_id` and `version` name it
+  ([Packaging](docs/book/src/packaging.md#on-macos-an-app-bundle)).
+- macOS: a game's saves, caches and settings go in `~/Library/Application Support` and
+  `~/Library/Caches`, and the editor's menus show shortcuts as ⌘, ⇧ and ⌥.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.
@@ -52,6 +59,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- macOS (Metal): lit surfaces no longer draw black. wgpu's Metal mesh shaders lose what the
+  fragment stage reads, so Metal draws meshlets through the compute cull instead.
 - An entity whose scale mirrors its mesh (a negative determinant, such as `(-1, 1, 1)`) draws
   as the mesh's mirror image rather than inside out: the same faces are culled, lit and
   normal-mapped, in every draw path, in ray-traced hits and in the voxel clipmap, and a

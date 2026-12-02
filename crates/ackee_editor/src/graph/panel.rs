@@ -88,7 +88,7 @@ fn header(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
     });
     ui.horizontal(|ui| {
         if widgets::button(ui, None, "Save", ButtonKind::Normal)
-            .on_hover_text("Ctrl+S")
+            .on_hover_text(crate::keymap::platform_text("Ctrl+S"))
             .clicked()
         {
             let result = tab.doc.save();

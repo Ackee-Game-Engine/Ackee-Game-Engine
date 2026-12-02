@@ -298,8 +298,15 @@ pub struct PackageSection {
     /// when none does.
     pub chunk: Vec<ChunkRule>,
     /// `icon = "art/game.ico"`: the `.ico` `ackee package` writes into the Windows executable,
-    /// relative to `ackee.toml`.
+    /// relative to `ackee.toml`. On macOS its PNG images become the app bundle's `.icns`; a
+    /// `.png` of one of the sizes macOS icons have works there too.
     pub icon: Option<String>,
+    /// `bundle_id = "com.studio.game"`: the macOS app bundle's identifier. Without one it is
+    /// `games.ackee.<name>`, which is fine for a build that stays on the developer's Mac and
+    /// should be replaced by the studio's own before a game is notarized.
+    pub bundle_id: Option<String>,
+    /// `version = "1.2.0"`: the version the macOS app bundle shows ("1.0.0" without one).
+    pub version: Option<String>,
 }
 
 /// One chunk of a packaged game's content.

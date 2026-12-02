@@ -307,7 +307,9 @@ fn keymap_ui(ui: &mut egui::Ui, prefs: &mut Preferences) {
                 .num_columns(2)
                 .show(ui, |ui| {
                     for (keys, what) in FIXED {
-                        ui.label(egui::RichText::new(*keys).monospace());
+                        ui.label(
+                            egui::RichText::new(crate::keymap::platform_text(keys)).monospace(),
+                        );
                         ui.label(*what);
                         ui.end_row();
                     }

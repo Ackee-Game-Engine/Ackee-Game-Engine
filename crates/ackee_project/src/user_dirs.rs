@@ -1,10 +1,10 @@
 //! The per-user folders Ackee's programs use, in one place.
 //!
-//! | What | Windows | Elsewhere |
-//! |---|---|---|
-//! | a game's saves | `%APPDATA%\<name>\saves` | `$XDG_DATA_HOME/<name>/saves` |
-//! | rebuildable caches | `%LOCALAPPDATA%\<name>` | `$XDG_CACHE_HOME/<name>` |
-//! | settings | `%APPDATA%\<name>` | `$XDG_CONFIG_HOME/<name>` |
+//! | What | Windows | macOS | Elsewhere |
+//! |---|---|---|---|
+//! | a game's saves | `%APPDATA%\<name>\saves` | `~/Library/Application Support/<name>/saves` | `$XDG_DATA_HOME/<name>/saves` |
+//! | rebuildable caches | `%LOCALAPPDATA%\<name>` | `~/Library/Caches/<name>` | `$XDG_CACHE_HOME/<name>` |
+//! | settings | `%APPDATA%\<name>` | `~/Library/Application Support/<name>` | `$XDG_CONFIG_HOME/<name>` |
 //!
 //! The tools' own settings (the launcher's lists of projects and engines) live in
 //! [`ackee_settings_dir`], which `ACKEE_USER_DIR` moves: tests and CI set it, so a run never
@@ -28,10 +28,13 @@ fn home(rest: &str) -> Option<PathBuf> {
 }
 
 /// Where a game keeps its save files: `%APPDATA%\<name>\saves` on Windows,
-/// `$XDG_DATA_HOME/<name>/saves` (or `~/.local/share/<name>/saves`) elsewhere.
+/// `~/Library/Application Support/<name>/saves` on macOS, and `$XDG_DATA_HOME/<name>/saves`
+/// (or `~/.local/share/<name>/saves`) elsewhere.
 pub fn user_save_dir(name: &str) -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home("Library/Application Support")
     } else {
         env_dir("XDG_DATA_HOME").or_else(|| home(".local/share"))
     }?;
@@ -39,11 +42,13 @@ pub fn user_save_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// Where the engine keeps rebuildable caches (compiled pipelines, downloads):
-/// `%LOCALAPPDATA%\<name>` on Windows, `$XDG_CACHE_HOME/<name>` (or `~/.cache/<name>`)
-/// elsewhere.
+/// `%LOCALAPPDATA%\<name>` on Windows, `~/Library/Caches/<name>` on macOS, and
+/// `$XDG_CACHE_HOME/<name>` (or `~/.cache/<name>`) elsewhere.
 pub fn user_cache_dir(name: &str) -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home("Library/Caches")
     } else {
         env_dir("XDG_CACHE_HOME").or_else(|| home(".cache"))
     }?;
@@ -51,10 +56,13 @@ pub fn user_cache_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// Where a program keeps settings the user chose: `%APPDATA%\<name>` on Windows,
-/// `$XDG_CONFIG_HOME/<name>` (or `~/.config/<name>`) elsewhere.
+/// `~/Library/Application Support/<name>` on macOS, and `$XDG_CONFIG_HOME/<name>` (or
+/// `~/.config/<name>`) elsewhere.
 pub fn user_config_dir(name: &str) -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home("Library/Application Support")
     } else {
         env_dir("XDG_CONFIG_HOME").or_else(|| home(".config"))
     }?;
@@ -63,9 +71,15 @@ pub fn user_config_dir(name: &str) -> Option<PathBuf> {
 
 /// Where Ackee's own tools keep what is the user's and not a project's: the launcher's lists of
 /// projects and engines, and its settings. `ACKEE_USER_DIR` where that is set, and otherwise
-/// `%APPDATA%\Ackee` on Windows and `$XDG_CONFIG_HOME/ackee` (or `~/.config/ackee`) elsewhere.
+/// `%APPDATA%\Ackee` on Windows, `~/Library/Application Support/Ackee` on macOS, and
+/// `$XDG_CONFIG_HOME/ackee` (or `~/.config/ackee`) elsewhere.
 pub fn ackee_settings_dir() -> Option<PathBuf> {
-    env_dir(USER_DIR_ENV).or_else(|| user_config_dir(if cfg!(windows) { "Ackee" } else { "ackee" }))
+    let name = if cfg!(any(windows, target_os = "macos")) {
+        "Ackee"
+    } else {
+        "ackee"
+    };
+    env_dir(USER_DIR_ENV).or_else(|| user_config_dir(name))
 }
 
 #[cfg(test)]
@@ -88,5 +102,15 @@ mod tests {
         {
             assert!(dir.ends_with("my_game"), "{}", dir.display());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_folders_are_in_the_library() {
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME is set on macOS"));
+        let support = home.join("Library/Application Support");
+        assert_eq!(user_save_dir("g"), Some(support.join("g/saves")));
+        assert_eq!(user_config_dir("g"), Some(support.join("g")));
+        assert_eq!(user_cache_dir("g"), Some(home.join("Library/Caches/g")));
     }
 }

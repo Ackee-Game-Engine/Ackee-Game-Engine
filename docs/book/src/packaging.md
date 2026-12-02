@@ -139,6 +139,53 @@ terminal by hand, the terminal does not wait for it and shows nothing, so read t
 redirect its output (`my_game.exe --report r.json > out.txt`). Debug builds stay console
 programs.
 
+## On macOS: an app bundle
+
+On a Mac, `ackee package` wraps the game in `<name>.app` inside the output folder, which is
+what Finder opens and the Dock shows:
+
+```text
+dist/blaster_rust/blaster_rust.app/Contents/
+  Info.plist                          name, bundle id, version, icon, Retina support
+  MacOS/blaster_rust                  the player (and blaster_rust_server with --server)
+  Frameworks/libblaster_rust.dylib    the gameplay module (none with --static)
+  Resources/game.toml                 modules are `../Frameworks/...`, relative to it
+  Resources/blaster_rust.ackpak       the content, graphs/, the notices and the chunks
+  Resources/blaster_rust.icns         from `[package] icon`
+```
+
+The player finds `game.toml` in `Contents/Resources` when it runs from `Contents/MacOS`. The
+bundle takes three settings from `ackee.toml`:
+
+```toml
+[package]
+icon = "art/game.ico"        # its PNG images (16 to 1024 pixels) become the .icns; a .png works too
+bundle_id = "com.studio.blaster"   # without one, games.ackee.<name>
+version = "1.2.0"            # CFBundleShortVersionString; "1.0.0" without one
+```
+
+The bundle is signed when everything is in it. By default the signature is ad hoc, which is
+what Apple silicon needs to run the game on the Mac that built it. To give the game to anyone
+else, sign it with your Developer ID; `--sign` turns on the hardened runtime and a secure
+timestamp, which notarization requires:
+
+```bash
+ackee package --sign "Developer ID Application: Studio Name (TEAMID)" [--entitlements game.entitlements]
+cd dist/blaster_rust
+ditto -c -k --keepParent blaster_rust.app blaster_rust.zip
+xcrun notarytool submit blaster_rust.zip --keychain-profile <profile> --wait
+xcrun stapler staple blaster_rust.app
+```
+
+`notarytool` reads your Apple ID credentials from the keychain profile you made with `xcrun
+notarytool store-credentials`; Ackee never sees them. A package made with `--static` links the
+module into the player, so the hardened runtime needs no library-validation exception; the
+stock player loads `Frameworks/` with the same team's signature, which needs none either.
+
+macOS packages are for Apple silicon only: there is no Intel or universal build. Not built for
+macOS yet: the debug symbols `ackee package` keeps for crash reports are PDBs, so on a Mac none
+are kept (a `.dSYM` would be), and Steam's libraries are packaged for Windows and Linux only.
+
 ## Linking the module into the executable
 
 ```bash
@@ -321,8 +368,9 @@ map, texture, model or sound, goes through Ackee's virtual file system. It looks
 packs first and falls back to the disk, so gameplay code uses the same relative paths
 (`"prefabs/laser.ron"`) in development and in the shipped game.
 
-Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows and
-`$XDG_DATA_HOME/<name>/saves` (usually `~/.local/share/<name>/saves`) on Linux.
+Save games are written to a per-user directory: `%APPDATA%\<name>\saves` on Windows,
+`~/Library/Application Support/<name>/saves` on macOS, and `$XDG_DATA_HOME/<name>/saves`
+(usually `~/.local/share/<name>/saves`) on Linux.
 
 You can run any pack directly with the player:
 

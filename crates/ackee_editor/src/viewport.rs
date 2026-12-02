@@ -532,7 +532,9 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         let bookmarks = editor.bookmarks();
         ui.menu_button("Go to Bookmark", |ui| {
             if bookmarks.is_empty() {
-                ui.label("Ctrl+1 to Ctrl+9 save the view");
+                ui.label(crate::keymap::platform_text(
+                    "Ctrl+1 to Ctrl+9 save the view",
+                ));
             }
             for slot in &bookmarks {
                 if ui
@@ -556,7 +558,10 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     format!("Bookmark {slot}")
                 };
                 if ui
-                    .add(egui::Button::new(label).shortcut_text(format!("Ctrl+{slot}")))
+                    .add(
+                        egui::Button::new(label)
+                            .shortcut_text(crate::keymap::platform_text(&format!("Ctrl+{slot}"))),
+                    )
                     .clicked()
                 {
                     editor.set_bookmark(slot);
@@ -586,7 +591,7 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 } else {
                     "Pilot Selection"
                 })
-                .shortcut_text("Ctrl+Shift+P"),
+                .shortcut_text(crate::keymap::platform_text("Ctrl+Shift+P")),
             )
             .on_hover_text("Look through the selected entity; moving the view moves it")
             .clicked()
@@ -1230,7 +1235,8 @@ fn context_menu(
         if ui
             .add_enabled(
                 editing && selected,
-                egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+                egui::Button::new("Duplicate")
+                    .shortcut_text(crate::keymap::platform_text("Ctrl+D")),
             )
             .clicked()
         {

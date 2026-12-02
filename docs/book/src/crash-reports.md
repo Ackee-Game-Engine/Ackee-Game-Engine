@@ -13,8 +13,8 @@ player's consent; without one, a player can attach the files to a bug report.
 | A loose run (`ackee run`) | `<save directory>\logs\` | `<save directory>\crashes\` |
 
 A packaged game keeps them beside its save directory rather than in it, because Steam Cloud and
-its like sync the save directory whole. On Linux `%APPDATA%` is `$XDG_DATA_HOME` (or
-`~/.local/share`).
+its like sync the save directory whole. On macOS `%APPDATA%` is `~/Library/Application
+Support`, and on Linux `$XDG_DATA_HOME` (or `~/.local/share`).
 
 ## Logs
 A windowed run writes its log to `<start time, UTC>.log` as well as to the console, and the ten

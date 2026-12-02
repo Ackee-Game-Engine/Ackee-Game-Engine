@@ -1077,7 +1077,7 @@ fn context_menu(
     if ui
         .add_enabled(
             clipboard.is_some(),
-            egui::Button::new("Paste").shortcut_text("Ctrl+V"),
+            egui::Button::new("Paste").shortcut_text(crate::keymap::platform_text("Ctrl+V")),
         )
         .clicked()
     {
@@ -1100,7 +1100,7 @@ fn context_menu(
     }
     ui.separator();
     if ui
-        .add(egui::Button::new("Duplicate").shortcut_text("Ctrl+D"))
+        .add(egui::Button::new("Duplicate").shortcut_text(crate::keymap::platform_text("Ctrl+D")))
         .clicked()
     {
         let result = tab.doc.duplicate(&section, &selected_nodes(tab));
@@ -1135,7 +1135,7 @@ fn context_menu(
         }
     });
     if ui
-        .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+        .add(egui::Button::new("Copy").shortcut_text(crate::keymap::platform_text("Ctrl+C")))
         .clicked()
     {
         copy_selection(tab, ui, clipboard);

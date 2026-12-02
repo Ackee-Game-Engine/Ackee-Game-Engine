@@ -18,6 +18,7 @@
 //! ackee cook [project-dir] [--out game.ackpak]
 //! ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
 //!               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+//!               [--sign identity [--entitlements file]]   (macOS)
 //! ackee package [project-dir] --server --target linux [--server-exe path]
 //!               [--server-module lib.so] [--out dir] [--build-id ID]
 //! ackee token new-key <file>
@@ -44,6 +45,7 @@ mod doctor;
 mod face;
 mod icon;
 mod launch;
+mod macos_bundle;
 mod mcp;
 mod nav;
 mod package;
@@ -229,6 +231,9 @@ USAGE:
         [platform] steam_app_id; [steam] depot_id and branch); every package's game.toml is
         stamped with a build id crash reports carry. --upload-symbols sends the build's PDBs to
         [crash] symbols_url (symbols_org, symbols_project) with SENTRY_AUTH_TOKEN.
+        On macOS the game is <name>.app in the output folder, signed ad hoc; --sign names a
+        Developer ID identity (with the hardened runtime, for notarization) and
+        --entitlements a plist to sign with.
     ackee package [project-dir] --server --target linux [--server-exe path]
                   [--server-module lib.so] [--out dir] [--build-id ID]
         The dedicated server alone for Linux (Phase 88b): the server, the module, the pack,
@@ -1692,8 +1697,20 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             "--target",
             "--server-exe",
             "--server-module",
+            "--sign",
+            "--entitlements",
         ],
     )?;
+    if !cfg!(target_os = "macos")
+        && (parsed.value("--sign").is_some() || parsed.value("--entitlements").is_some())
+    {
+        return Err("--sign and --entitlements sign a macOS app bundle; package on a Mac".into());
+    }
+    if parsed.value("--entitlements").is_some() && parsed.value("--sign").is_none() {
+        return Err(
+            "--entitlements needs --sign <identity>: an ad hoc signature takes none".into(),
+        );
+    }
     if let Some(target) = parsed.value("--target") {
         return package_for_target(&parsed, target);
     }
@@ -1756,7 +1773,10 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             patch.dir.display()
         );
     }
-    println!("run it:  {}", packaged.executable.display());
+    match &packaged.bundle {
+        Some(bundle) => println!("run it:  open {}", bundle.app.display()),
+        None => println!("run it:  {}", packaged.executable.display()),
+    }
     if let Some(icon) = &packaged.icon {
         println!("  with the icon {}", icon.display());
     }
@@ -1817,6 +1837,30 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     if parsed.has("--server") {
         let server = package::add_server(&project, &packaged, &paths::server_executable()?)?;
         println!("server:  {}", server.display());
+    }
+    // A bundle is signed once everything is in it (Phase 11).
+    if let Some(bundle) = &packaged.bundle {
+        let signing = macos_bundle::Signing {
+            identity: parsed.value("--sign").map(str::to_owned),
+            entitlements: parsed.value("--entitlements").map(PathBuf::from),
+        };
+        macos_bundle::sign(bundle, &signing)?;
+        match &signing.identity {
+            Some(identity) => println!(
+                "  signed by {identity} with the hardened runtime; notarize it with \
+                 `xcrun notarytool submit` (see the book's packaging chapter)"
+            ),
+            None => println!(
+                "  signed ad hoc: it runs on this Mac; give --sign a Developer ID to ship it"
+            ),
+        }
+        if project.manifest.package.bundle_id.is_none() {
+            println!(
+                "note: `ackee.toml` has no `[package] bundle_id`, so the bundle is `{}`; give it \
+                 the studio's own before shipping",
+                macos_bundle::bundle_id(&project)
+            );
+        }
     }
     // SteamPipe's scripts (Phase 69d), written after everything that goes into the depot.
     if parsed.has("--steam") {

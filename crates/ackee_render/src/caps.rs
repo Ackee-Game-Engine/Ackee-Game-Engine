@@ -469,6 +469,12 @@ impl RenderCaps {
         if forced_off {
             return Some("ACKEE_MESH_SHADERS or ACKEE_GPU_DRIVEN asks for the fallback");
         }
+        if Self::mesh_shaders_broken_on(backend) {
+            return Some(concat!(
+                "wgpu's Metal mesh shaders place the meshlets but lose what the fragment stage ",
+                "reads (every lit surface comes out black), so Metal uses the compute cull",
+            ));
+        }
         if features.contains(Self::MESH_SHADER_FEATURES) {
             return (!Self::mesh_shader_limits(limits))
                 .then_some("the adapter's mesh shader limits are below the renderer's floor");
@@ -480,6 +486,15 @@ impl RenderCaps {
             ));
         }
         Some("the adapter does not offer mesh shaders")
+    }
+
+    /// Backends whose mesh shaders the renderer leaves alone even where the adapter offers
+    /// them. Metal (wgpu 30 on an Apple M2, Phase 11): the meshlets land where they should and
+    /// every attribute the fragment stage reads arrives as zero, so lit surfaces draw black
+    /// while emissive ones still glow. The compute cull writing indirect arguments draws the
+    /// same frame correctly there, so Metal takes it until wgpu's Metal mesh shaders do.
+    pub fn mesh_shaders_broken_on(backend: wgpu::Backend) -> bool {
+        backend == wgpu::Backend::Metal
     }
 
     /// The capabilities of an adapter, honouring `ACKEE_RENDER_TIER` and `ACKEE_RAY_TRACING`.
@@ -585,7 +600,8 @@ impl RenderCaps {
                 && storage_buffers
                 && indirect_draws
                 && features.contains(Self::MESH_SHADER_FEATURES)
-                && Self::mesh_shader_limits(limits),
+                && Self::mesh_shader_limits(limits)
+                && !Self::mesh_shaders_broken_on(backend),
             wide_atomics: full
                 && compute_shaders
                 && storage_buffers
@@ -754,6 +770,15 @@ mod tests {
             None,
         );
         assert!(!webgl2.gpu_driven && !webgl2.mesh_shaders);
+
+        // Metal offers them and draws lit surfaces black through them, so it takes the
+        // compute cull: still GPU-driven, without mesh shaders.
+        let metal = RenderCaps::from_parts(&downlevel, &big, mesh, wgpu::Backend::Metal, None);
+        assert!(metal.gpu_driven && !metal.mesh_shaders);
+        let why =
+            RenderCaps::why_no_mesh_shaders_from_parts(mesh, &big, wgpu::Backend::Metal, false)
+                .expect("an explanation");
+        assert!(why.contains("Metal"), "{why}");
     }
 
     /// A D3D12 adapter without ray queries is usually a missing compiler rather than a card

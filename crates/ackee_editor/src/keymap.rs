@@ -62,6 +62,30 @@ impl Binding {
         text
     }
 
+    /// The binding as this platform writes it: [`Binding::text`] elsewhere, and on macOS the
+    /// symbols its menus use, in their order (⌥⇧⌘K), since the editor's Ctrl is ⌘ there.
+    pub fn label(&self) -> String {
+        if !cfg!(target_os = "macos") {
+            return self.text();
+        }
+        let mut text = String::new();
+        if self.alt {
+            text.push('⌥');
+        }
+        if self.shift {
+            text.push('⇧');
+        }
+        if self.ctrl {
+            text.push('⌘');
+        }
+        text.push_str(match self.key {
+            Key::Delete => "⌫",
+            Key::Escape => "Esc",
+            key => key.name(),
+        });
+        text
+    }
+
     pub fn modifiers(&self) -> Modifiers {
         let mut modifiers = Modifiers::NONE;
         if self.ctrl {
@@ -102,7 +126,25 @@ pub fn binding(keys: &BTreeMap<String, String>, command: Command) -> Option<Bind
 
 /// What a command's shortcut says, for a menu or the palette ("" without one).
 pub fn shown(keys: &BTreeMap<String, String>, command: Command) -> String {
-    binding(keys, command).map(|b| b.text()).unwrap_or_default()
+    binding(keys, command)
+        .map(|b| b.label())
+        .unwrap_or_default()
+}
+
+/// A shortcut written the Windows way ("Ctrl+Shift+S", "Ctrl+1..9", "Ctrl (held)") as this
+/// platform writes it: unchanged elsewhere, and with ⌘, ⇧ and ⌥ on macOS.
+pub fn platform_text(text: &str) -> String {
+    if !cfg!(target_os = "macos") {
+        return text.to_owned();
+    }
+    if let Some(binding) = Binding::parse(text) {
+        return binding.label();
+    }
+    text.replace("Ctrl+", "⌘")
+        .replace("Shift+", "⇧")
+        .replace("Alt+", "⌥")
+        .replace("Ctrl ", "⌘ ")
+        .replace("Alt ", "⌥ ")
 }
 
 /// Every command with a binding, the ones with more modifiers first (so Ctrl+Shift+G is
@@ -178,6 +220,7 @@ mod tests {
         ] {
             let binding = Binding::parse(text).unwrap_or_else(|| panic!("{text}"));
             assert_eq!(binding.text(), text);
+            assert_eq!(Binding::parse(&binding.text()), Some(binding));
         }
         assert!(Binding::parse("Ctrl+").is_none());
     }
@@ -185,10 +228,10 @@ mod tests {
     #[test]
     fn a_key_given_to_one_command_is_taken_from_another() {
         let mut keys = BTreeMap::new();
-        assert_eq!(shown(&keys, Command::Group), "Ctrl+G");
+        assert_eq!(shown(&keys, Command::Group), platform_text("Ctrl+G"));
         let taken = assign(&mut keys, Command::Measure, Binding::parse("Ctrl+G"));
         assert_eq!(taken, ["Group Selection"]);
-        assert_eq!(shown(&keys, Command::Measure), "Ctrl+G");
+        assert_eq!(shown(&keys, Command::Measure), platform_text("Ctrl+G"));
         assert_eq!(shown(&keys, Command::Group), "");
         // Back to the default is no override at all.
         assign(&mut keys, Command::Measure, Binding::parse("M"));
@@ -203,5 +246,21 @@ mod tests {
             .position(|(c, _)| *c == Command::MoveTool)
             .unwrap();
         assert!(group < tool, "more modifiers first");
+    }
+
+    #[test]
+    fn labels_follow_the_platform() {
+        let binding = Binding::parse("Ctrl+Shift+G").unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(binding.label(), "⇧⌘G");
+            assert_eq!(platform_text("Ctrl+Shift+S"), "⇧⌘S");
+            assert_eq!(platform_text("Ctrl+1..9 / 1..9"), "⌘1..9 / 1..9");
+            assert_eq!(platform_text("Alt+drag gizmo"), "⌥drag gizmo");
+        } else {
+            assert_eq!(binding.label(), "Ctrl+Shift+G");
+            assert_eq!(platform_text("Ctrl+Shift+S"), "Ctrl+Shift+S");
+        }
+        // What is stored stays the same everywhere, so preferences travel between machines.
+        assert_eq!(binding.text(), "Ctrl+Shift+G");
     }
 }

@@ -58,6 +58,27 @@ pub const GAME_FILE: &str = "game.toml";
 /// The dedicated server's game file, beside the server executable.
 pub const SERVER_FILE: &str = "server.toml";
 
+/// Where a packaged executable's game file `name` ([`GAME_FILE`] or [`SERVER_FILE`]) is: beside
+/// the executable, or, for one inside a macOS app bundle (`<Game>.app/Contents/MacOS/`), in the
+/// bundle's `Contents/Resources/`, where `ackee package` puts everything that is not code.
+pub fn beside_executable(executable: &Path, name: &str) -> PathBuf {
+    if let Some(contents) = bundle_contents(executable) {
+        return contents.join("Resources").join(name);
+    }
+    executable.with_file_name(name)
+}
+
+/// The `Contents` folder of the app bundle `executable` is the program of, if it is in one.
+fn bundle_contents(executable: &Path) -> Option<&Path> {
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension().is_some_and(|ext| ext == "app");
+    is_bundle.then_some(contents)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameFile {
     pub game: GameFileGame,
@@ -667,5 +688,25 @@ profile = "low"
         for bad in ["doors", "doors=", "=dir", "bad-name=dir"] {
             assert!(parse_graph_argument(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn game_files_are_found_beside_the_executable_or_in_the_bundle() {
+        assert_eq!(
+            beside_executable(Path::new("/games/demo/demo"), GAME_FILE),
+            Path::new("/games/demo/game.toml")
+        );
+        assert_eq!(
+            beside_executable(
+                Path::new("/Applications/Demo.app/Contents/MacOS/demo"),
+                GAME_FILE
+            ),
+            Path::new("/Applications/Demo.app/Contents/Resources/game.toml")
+        );
+        // A folder called MacOS that is not in a bundle is just a folder.
+        assert_eq!(
+            beside_executable(Path::new("/x/Contents/MacOS/demo"), SERVER_FILE),
+            Path::new("/x/Contents/MacOS/server.toml")
+        );
     }
 }

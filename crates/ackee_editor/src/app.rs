@@ -2429,7 +2429,10 @@ impl EditorApp {
             }
             ui.separator();
             if ui
-                .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
+                .add_enabled(
+                    editing,
+                    egui::Button::new("Save").shortcut_text(crate::keymap::platform_text("Ctrl+S")),
+                )
                 .clicked()
             {
                 self.save();
@@ -2437,7 +2440,8 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing,
-                    egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S"),
+                    egui::Button::new("Save As...")
+                        .shortcut_text(crate::keymap::platform_text("Ctrl+Shift+S")),
                 )
                 .clicked()
             {
@@ -2458,7 +2462,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && undo.is_some(),
                     egui::Button::new(undo.unwrap_or_else(|| "Undo".into()))
-                        .shortcut_text("Ctrl+Z"),
+                        .shortcut_text(crate::keymap::platform_text("Ctrl+Z")),
                 )
                 .clicked()
             {
@@ -2474,7 +2478,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && redo.is_some(),
                     egui::Button::new(redo.unwrap_or_else(|| "Redo".into()))
-                        .shortcut_text("Ctrl+Y"),
+                        .shortcut_text(crate::keymap::platform_text("Ctrl+Y")),
                 )
                 .clicked()
             {
@@ -2488,7 +2492,8 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing && selection.is_some(),
-                    egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+                    egui::Button::new("Duplicate")
+                        .shortcut_text(crate::keymap::platform_text("Ctrl+D")),
                 )
                 .clicked()
             {

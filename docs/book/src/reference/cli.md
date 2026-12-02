@@ -406,7 +406,8 @@ ackee engines default [id]
 
 The Ackee Launcher's two lists (Phase 93a): the projects on this machine, and the engines.
 They are yours and not any project's, so they live in your settings folder: `%APPDATA%\Ackee`
-on Windows, and `$XDG_CONFIG_HOME/ackee` (or `~/.config/ackee`) elsewhere, as `projects.toml`
+on Windows, `~/Library/Application Support/Ackee` on macOS, and `$XDG_CONFIG_HOME/ackee` (or
+`~/.config/ackee`) elsewhere, as `projects.toml`
 and `engines.toml`. The launcher, `ackee` and the editor all write them, one at a time under a
 lock, and each keeps any key it does not know.
 

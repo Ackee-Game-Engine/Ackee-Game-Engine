@@ -198,8 +198,21 @@ pub struct Packaged {
     pub chunks: Vec<PathBuf>,
     /// What `--patch` wrote.
     pub patch: Option<PatchWritten>,
-    /// The `[package] icon` written into the executable (Windows only).
+    /// The `[package] icon` written into the executable (Windows), or the `.icns` made from
+    /// it (macOS).
     pub icon: Option<PathBuf>,
+    /// The app bundle the game was wrapped in, on macOS (see [`crate::macos_bundle`]); it is
+    /// signed once everything is in it, by [`crate::macos_bundle::sign`].
+    pub bundle: Option<crate::macos_bundle::Bundle>,
+}
+
+impl Packaged {
+    /// The folder `game.toml` is in: the package's, or its bundle's `Contents/Resources`.
+    pub fn config_dir(&self) -> &Path {
+        self.bundle
+            .as_ref()
+            .map_or(&self.dir, |bundle| &bundle.resources)
+    }
 }
 
 /// How [`package_layered`] lays the content out (Phase 44a).
@@ -349,6 +362,20 @@ pub fn package_layered(
         .map(|old| write_patch(project, &config, out, old))
         .transpose()?;
 
+    // On macOS the game is an app bundle (Phase 11).
+    let (executable, pack, chunks, icon, bundle) = if cfg!(target_os = "macos") {
+        let wrapped = crate::macos_bundle::wrap(project, out, &executable, &pack, &chunks)?;
+        (
+            wrapped.executable,
+            wrapped.pack,
+            wrapped.chunks,
+            wrapped.icon,
+            Some(wrapped.bundle),
+        )
+    } else {
+        (executable, pack, chunks, icon, None)
+    };
+
     Ok(Packaged {
         dir: out.to_owned(),
         executable,
@@ -363,6 +390,7 @@ pub fn package_layered(
         chunks,
         patch,
         icon,
+        bundle,
     })
 }
 
@@ -595,6 +623,7 @@ fn write_patch(
     out: &Path,
     old: &Path,
 ) -> Result<PatchWritten, String> {
+    let old = &crate::macos_bundle::config_dir(old);
     let old_config = GameFile::load(&old.join(GAME_FILE))?;
     if old_config.game.name != config.game.name {
         return Err(format!(
@@ -893,16 +922,22 @@ pub fn add_server(
     packaged: &Packaged,
     server: &Path,
 ) -> Result<PathBuf, String> {
-    let game = GameFile::load(&packaged.dir.join(GAME_FILE))?;
+    let game = GameFile::load(&packaged.config_dir().join(GAME_FILE))?;
     if !game.game.linked.is_empty() {
         return Err(
             "the dedicated server loads the module as a library; package without --static".into(),
         );
     }
     let name = &project.manifest.project.name;
-    let executable = packaged
-        .dir
-        .join(format!("{name}_server{}", std::env::consts::EXE_SUFFIX));
+    let (executable, path) = match &packaged.bundle {
+        Some(bundle) => crate::macos_bundle::server_paths(bundle, name),
+        None => (
+            packaged
+                .dir
+                .join(format!("{name}_server{}", std::env::consts::EXE_SUFFIX)),
+            packaged.dir.join(SERVER_FILE),
+        ),
+    };
     copy(server, &executable)?;
     let config = GameFile {
         window: GameFileWindow::default(),
@@ -913,7 +948,6 @@ pub fn add_server(
         }),
         ..game
     };
-    let path = packaged.dir.join(SERVER_FILE);
     std::fs::write(&path, config.to_toml())
         .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
     Ok(executable)

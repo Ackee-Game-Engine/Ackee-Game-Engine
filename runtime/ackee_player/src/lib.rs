@@ -562,7 +562,8 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
     if !args.modules.is_empty() || !args.graphs.is_empty() {
         return None;
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(GAME_FILE);
+    let beside =
+        ackee_project::game_file::beside_executable(&std::env::current_exe().ok()?, GAME_FILE);
     beside.is_file().then_some(beside)
 }
 
@@ -572,7 +573,7 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
 fn shipped_beside() -> Result<Option<ackee_project::DebugSection>, String> {
     let Some(beside) = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name(GAME_FILE))
+        .map(|exe| ackee_project::game_file::beside_executable(&exe, GAME_FILE))
         .filter(|path| path.is_file())
     else {
         return Ok(None);

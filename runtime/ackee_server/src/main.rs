@@ -241,7 +241,8 @@ fn config_path(args: &Args) -> Option<PathBuf> {
     if !args.modules.is_empty() || !args.graphs.is_empty() || args.scene.is_some() {
         return None;
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(SERVER_FILE);
+    let beside =
+        ackee_project::game_file::beside_executable(&std::env::current_exe().ok()?, SERVER_FILE);
     beside.is_file().then_some(beside)
 }
 

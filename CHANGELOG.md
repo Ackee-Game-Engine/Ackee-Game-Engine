@@ -103,6 +103,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 ### Fixed
 
 - C++ SDK: `ackee/data.hpp` includes `<iterator>`, so modules build with Apple clang's libc++.
+- C++ SDK: `ackee::strings::parse_float` builds with libc++ before 20 (Homebrew's LLVM 18),
+  which has no floating-point `std::from_chars`, by parsing with `strtof_l` in the C locale.
 - macOS: Cmd+Q closes the window instead of ending the process, so the editor asks about
   unsaved changes and a game hears it as the close button.
 - macOS: hot-reloaded modules are signed again ad hoc after they are copied, so a rebuilt

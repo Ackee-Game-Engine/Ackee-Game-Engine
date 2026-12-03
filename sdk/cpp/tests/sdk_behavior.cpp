@@ -8069,6 +8069,18 @@ int main() {
         check(ackee::strings::format("{0} scored {1}", {"Ada", "12"}) == "Ada scored 12" &&
                   ackee::strings::parse_int("+7") == 7 && !ackee::strings::parse_float("inf").has_value(),
               "format and parse");
+        // As Rust's `str::parse::<f32>`, whichever library parses: correctly rounded, an
+        // infinity past the largest float, a subnormal or zero below the smallest.
+        const auto parsed = [](std::string_view text) { return ackee::strings::parse_float(text).value_or(-1.0f); };
+        check(parsed("0.1") == 0.1f && parsed("-2.5e3") == -2500.0f && parsed("3.4028235e38") == 3.4028235e38f,
+              "floats parse correctly rounded");
+        check(parsed("1e39") == std::numeric_limits<float>::infinity() &&
+                  parsed("-1e39") == -std::numeric_limits<float>::infinity(),
+              "a float too large is an infinity");
+        check(parsed("1e-40") > 0.0f && parsed("1e-40") < std::numeric_limits<float>::min() && parsed("1e-60") == 0.0f,
+              "a float too small is a subnormal or zero");
+        check(!ackee::strings::parse_float("1.5x").has_value() && !ackee::strings::parse_float("nan").has_value(),
+              "only decimal numbers parse");
     }
 
     ackee::log_info("{} + {} = {}", 1, 2, 3);

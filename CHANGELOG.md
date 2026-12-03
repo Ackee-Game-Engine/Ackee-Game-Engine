@@ -41,6 +41,12 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   haptics, permissions and whether the app is in front, in both SDKs and as graph nodes under
   Input / Touch and Platform / Mobile. On a desktop they answer as a desktop. The SDKs'
   `InputDevice` has `Touch`.
+- The editor's device preview (Phase 100A18): Show → Device plays the Game view inside an
+  iPhone, an iPad or an Android phone or tablet, with its notch and safe area drawn, the mouse
+  as a finger (Option for two, to pinch and turn) and the device turned within the game's lock.
+- The book's "Apple and Android" part, with a chapter on phones and tablets, and the frame-time,
+  memory and size budgets for the iPhone 14, the iPad Pro and the MacBook Pro in `docs/perf.md`
+  (Phase 100A28, ADR 0138).
 - On-screen controls (Phase 100A15): virtual sticks (fixed or floating), buttons and swipe
   areas, each keeping its own finger, a stick reading as a gamepad stick does.
 - Phone and tablet screens (Phase 100A16): sizes, densities and safe areas of reference

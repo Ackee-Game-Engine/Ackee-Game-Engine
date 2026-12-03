@@ -6242,7 +6242,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 100A/100B | Touch and the phone as a platform ([ADR 0135](adr/0135-touch-and-the-phone.md)) | Touch, on-screen controls, safe areas, sensors, permissions. |
 | 100A/100B | The dev loop on a device (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
 | 100A | macOS, iOS and iPadOS (ADR 0137, planned) | The macOS runtime and `.app`, iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
-| 100A/100B | Store readiness (ADR 0138, planned) | Store shims, app assets, parity and budgets on devices. |
+| 100A/100B | Store readiness ([ADR 0138](adr/0138-store-readiness.md)) | Store shims, app assets, parity and budgets on devices. |
 | 106 | Motion from intent (ADR 0139, planned) | Intent prediction on the controller's model, self-preparing motion sets and coverage, adaptation for small sets, the Locomotion node, the open schema. |
 | 107 | Video playback (ADR 0140, planned) | Video: free formats only, a video as a texture, the sound clock, position as game state. |
 | 108 | Photo mode and a benchmark (ADR 0141, planned) | Photo mode's rules, the benchmark's report, first-run settings. |

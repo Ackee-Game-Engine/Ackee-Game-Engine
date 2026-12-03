@@ -5525,3 +5525,45 @@ off, 80.7 frames a second (12.39 ms), 24.65 ms and 47.36 ms; on, 79.0 (12.66 ms)
   from a run that showed none of it. The lost devices were not reproduced with their
   cause printed; the likeliest is wgpu-hal's swapchain acquire, which waits one second for an
   image and takes that wait running out for an unexpected driver error.
+
+## Phones, tablets and the Mac (Phase 100A28)
+
+The budgets Part A holds each reference device to. They are targets, set before the devices
+are measured: Phase 100A23 adds the measured rows beside them, taken with the release player
+on the device for ten minutes at a time, and a row is only met when it holds for the whole
+run without the heat controller stepping the preset down.
+
+### Frame time
+
+| Device | Sample, tier, preset | Budget | Measured |
+|---|---|---|---|
+| iPhone 14 (A15, 6 GB) | The platformer, Downlevel, Mobile Low | 16.67 ms (60 fps) | not yet (100A23) |
+| iPad Pro 11-inch (M2, 8 GB) | The villa, Full, Mobile High | 33.3 ms (30 fps) | not yet (100A23) |
+| MacBook Pro (Apple silicon, 8 GB) | The villa at 1080p, Full, High | 16.67 ms (60 fps) | not yet (100A23) |
+| MacBook Pro (Apple silicon, 8 GB) | Dynamic GI (Phase 13) at 1080p, its passes alone | 6 ms | not yet (100A23) |
+
+The frame budget is the whole frame at the preset's target rate, as the player's report
+counts it, with the render scale the preset starts at (0.75 on Mobile Low). The 6 ms is the
+share of a frame the Phase 11 plan gave dynamic GI on Apple's M-series GPUs. The roadmap names
+the MacBook Pro's chip as an M1; the one these phases were built on reports an Apple M2, so the
+measured row says which it was taken on.
+
+### Memory
+
+| Device | Budget | Why |
+|---|---|---|
+| iPhone 14 | 1.5 GB resident | iOS ends an app above roughly 3 GB on a 6 GB phone; half of that leaves the system and the GPU driver room. Mobile Low's texture budget is 384 MB of it. |
+| iPad Pro 11-inch (M2) | 3 GB resident | The same share of 8 GB; Mobile High's texture budget is 1.5 GB of it. |
+| MacBook Pro (Apple silicon, 8 GB) | 4 GB resident | Unified memory: what the game takes the editor, Xcode and the build cannot have. |
+
+Resident is the process's physical footprint, as Xcode's memory gauge and the player's report
+give it, the GPU's allocations included (on Apple silicon they are the same memory).
+
+### Size and the edit loop
+
+| What | Budget | Why |
+|---|---|---|
+| The platformer's IPA | 200 MB | Above it the App Store asks before downloading over a phone's data. |
+| The villa's IPA, installed | 4 GB, the rest as on-demand resources | The App Store's limit for the app itself; `ackee package --chunk` (100A24) moves the rest to on-demand packs. |
+| The platformer's `.app`, notarized | 200 MB | The same game as the IPA; Metal shaders and the player are the same. |
+| An asset or graph edit, saved to shown on the iPhone | 2 s | Part A's "done" for the live link (100A21). |

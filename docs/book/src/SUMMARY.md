@@ -90,7 +90,6 @@
 - [Editor extensions](editor-extensions.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
-- [macOS, iPhone and iPad](macos.md)
 - [GPU tools](gpu-tools.md)
 - [Testing a game](testing.md)
 - [Behaviour trees and perception](behaviour.md)
@@ -98,6 +97,11 @@
 - [Logs, crash reports and telemetry](crash-reports.md)
 - [AI assistants](assistants.md)
 - [Pipeline scripting and source control](pipeline.md)
+
+# Apple and Android
+
+- [macOS, iPhone and iPad](macos.md)
+- [Phones and tablets](mobile.md)
 
 # Reference
 

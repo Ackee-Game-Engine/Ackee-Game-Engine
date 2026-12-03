@@ -46,7 +46,7 @@ pub use gltf_export::export_glb;
 pub use gltf_import::{load_gltf, load_gltf_slice};
 pub use loader::{AssetLoader, Decode, LoadState};
 pub use source_image::{SourceImage, SourceTexels};
-pub use tangents::generate_tangents;
+pub use tangents::{fast_tangents, generate_tangents};
 pub use texture::{
     ChannelSource, ColorSpace, MipFilter, TEXTURE_EXTENSIONS, TextureCompression,
     TextureProcessing, is_texture_file, mip_level_count,

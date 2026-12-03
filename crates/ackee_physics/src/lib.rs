@@ -1182,6 +1182,15 @@ impl Physics {
         Some(builder)
     }
 
+    /// Forgets `entity`'s body or collider, so the next sync makes it again from the entity's
+    /// components as they are then: a collider whose [`ColliderMesh`] was replaced, or none
+    /// where the entity no longer has a [`Collider`]. Nothing for an entity physics never made
+    /// anything of.
+    pub fn forget(&mut self, entity: Entity) {
+        self.remove(entity);
+        self.invalid.remove(&entity);
+    }
+
     fn remove(&mut self, entity: Entity) {
         if let Some(record) = self.records.remove(&entity) {
             // Removing the body removes its attached colliders too.

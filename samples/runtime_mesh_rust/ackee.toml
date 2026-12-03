@@ -1,0 +1,9 @@
+[project]
+name = "runtime_mesh_rust"
+language = "rust"
+
+[game]
+scene = "../runtime_mesh_assets/level.ron"
+
+[window]
+title = "Ackee Runtime Mesh (Rust)"

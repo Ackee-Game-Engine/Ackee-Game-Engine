@@ -15,6 +15,13 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- Runtime meshes (ABI 1.54): gameplay builds, updates and removes mesh geometry while the game
+  runs (`create_mesh`, `update_mesh`, `destroy_mesh`), with submeshes that each wear a
+  material slot, materials from a file or from a few numbers with a tiling texture
+  (`material_asset`, `create_material`), and entities that wear them (`spawn_mesh`,
+  `set_mesh_of`), optionally with a triangle collider. They are drawn, shadowed and culled as
+  imported models are. `samples/runtime_mesh_rust` builds a curved road strip
+  ([The gameplay API](docs/book/src/gameplay-api.md#runtime-meshes)).
 - macOS (Apple silicon only; there is no Intel or universal build): `ackee package` on a Mac makes `<name>.app`, with an `Info.plist`, an `.icns` from
   `[package] icon`, the module in `Contents/Frameworks` and the content in
   `Contents/Resources`, signed ad hoc, or with `--sign <identity>` (and `--entitlements`) for a
@@ -76,6 +83,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- A transform set on a spawned prefab in the frame it was spawned now takes. It used to be
+  replaced by the spawn's own transform when the prefab was attached at the end of the frame.
 - macOS (Metal): lit surfaces no longer draw black. wgpu's Metal mesh shaders lose what the
   fragment stage reads, so Metal draws meshlets through the compute cull instead.
 - An entity whose scale mirrors its mesh (a negative determinant, such as `(-1, 1, 1)`) draws

@@ -109,6 +109,7 @@ pub mod reverb_zones;
 pub mod rigs;
 pub mod rollback;
 mod runner;
+pub mod runtime_meshes;
 pub mod scene_change;
 pub mod schedule;
 #[cfg(not(target_arch = "wasm32"))]

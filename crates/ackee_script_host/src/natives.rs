@@ -367,7 +367,20 @@ pub(crate) const NOT_FOR_GRAPHS: &[(&str, &str)] = &[
     ("command_insert", COMMANDS),
     ("command_remove", COMMANDS),
     ("command_despawn", COMMANDS),
+    ("mesh_create", RUNTIME_MESHES),
+    ("mesh_update", RUNTIME_MESHES),
+    ("mesh_destroy", RUNTIME_MESHES),
+    ("material_create", RUNTIME_MESHES),
+    ("material_load", RUNTIME_MESHES),
+    ("material_destroy", RUNTIME_MESHES),
+    ("mesh_spawn", RUNTIME_MESHES),
+    ("mesh_set_of", RUNTIME_MESHES),
 ];
+
+/// Why the ABI 1.54 runtime mesh calls have no node.
+const RUNTIME_MESHES: &str = "a runtime mesh is vertex and index arrays built in a loop, which \
+     Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry \
+     with prefabs";
 
 /// Why the ABI 1.52 system calls have no node.
 const SYSTEMS: &str = "systems are written in Rust and C++ (Phase 26); a graph attaches to an      entity and has no queries to walk";

@@ -27,7 +27,7 @@ use crate::{AssetApi, ScriptHost};
 // ----- Text assets ------------------------------------------------------------------------------
 
 /// A path the asset calls take: not empty, relative, and going nowhere up.
-fn plain_path(path: &str) -> bool {
+pub(crate) fn plain_path(path: &str) -> bool {
     !path.is_empty()
         && Path::new(path)
             .components()

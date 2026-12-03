@@ -276,6 +276,8 @@ pub mod labels {
     /// Update: gives new scene entities their network ids.
     pub const NET_IDS: &str = "net ids";
     pub const PROCEDURAL: &str = "procedural";
+    /// Update: uploads the runtime meshes gameplay made or changed and dresses their entities.
+    pub const RUNTIME_MESHES: &str = "runtime meshes";
     /// Update: skeletal animation, sprite animation and particles.
     pub const ANIMATION: &str = "animation and particles";
     /// Update, after the animation: puts socketed children on their parents' joints.
@@ -1033,6 +1035,16 @@ pub fn add_game_systems(schedule: &mut Schedule, hot_reload: bool) {
             system(process_requests)
                 .label(ENGINE_REQUESTS)
                 .after(PRELOADS)
+                .resource_mut::<Renderer>(),
+        )
+        .add_system(
+            Stage::Update,
+            // Runtime meshes gameplay made or changed this frame are uploaded, every one at
+            // once, and the entities wearing them dressed (ABI 1.54): after the requests, so a
+            // mesh made beside a prefab spawn is drawn in the same frame as it.
+            system(crate::runtime_meshes::update_runtime_meshes)
+                .label(RUNTIME_MESHES)
+                .after(ENGINE_REQUESTS)
                 .resource_mut::<Renderer>(),
         )
         .add_system(
@@ -2242,9 +2254,15 @@ pub fn process_requests(world: &mut World) {
         // A prefab still preloading is waited for rather than decoded a second time, so what
         // this frame spawns never depends on how fast the disk was (Phase 32b).
         crate::preload::wait_for(world, &prefab.path);
+        // Where the entity stands now: a transform gameplay set after the spawn, in the same
+        // frame, takes, rather than the one it was spawned with coming back.
+        let transform = world
+            .get::<Transform>(prefab.entity)
+            .copied()
+            .unwrap_or(prefab.transform);
         let desc = EntityDesc {
             prefab: Some(prefab.path.clone()),
-            transform: TransformDesc::from_transform(&prefab.transform),
+            transform: TransformDesc::from_transform(&transform),
             ..Default::default()
         };
         let single = SceneFile {
@@ -3560,6 +3578,8 @@ pub fn release_entity(world: &mut World, member: Entity) {
     world.notify_despawn(member);
     // A crowd's agents are entities of their own (Phase 67a), and go with it.
     crate::crowds::release_agents(world, member);
+    // A runtime mesh's materials are the runtime meshes', not the entity's (ABI 1.54).
+    crate::runtime_meshes::release(world, member);
     // An entity with material parameters of its own (Phase 74c) wears its shared materials
     // again, so they are given back below, and its copies are freed.
     crate::entity_materials::release(world, member);
@@ -3673,7 +3693,7 @@ fn lod_is_model(levels: &[ackee_render::LodLevel]) -> Vec<bool> {
 /// renderer are needed at once; it goes back before this returns. Callers that already hold the
 /// cache out of the world must use [`release_shared_material`] instead and hand it theirs --
 /// releasing against a cache that is not there frees every handle, whatever its share count.
-fn release_material(world: &mut World, material: Handle<Material>) {
+pub(crate) fn release_material(world: &mut World, material: Handle<Material>) {
     let mut cache = world.remove_resource::<RenderAssetCache>();
     release_shared_material(cache.as_mut(), world.resource_mut::<Renderer>(), material);
     if let Some(cache) = cache {
@@ -4716,7 +4736,7 @@ type ContentTextures = HashMap<(u64, ColorSpace), Vec<((PathBuf, usize), Handle<
 
 /// Uploaded meshes and textures, shared by entities that use the same asset.
 #[derive(Debug, Default)]
-struct RenderAssetCache {
+pub(crate) struct RenderAssetCache {
     meshes: HashMap<String, Handle<GpuMesh>>,
     /// Image files used by sprites and the UI (one level).
     textures: HashMap<PathBuf, Handle<GpuTexture>>,
@@ -6689,7 +6709,7 @@ fn ragdoll_component(
 /// has; a character's further primitives each name their own, because the eyes are not made
 /// of the same thing as the coat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ModelMaterial {
+pub(crate) enum ModelMaterial {
     /// The material the model's first primitive wears.
     First,
     /// A material by index into the model's materials. `None` is glTF's default material,
@@ -6834,7 +6854,7 @@ fn shared_material(
 /// Renderer parameters for a material: a graph material's where the scene material is an
 /// instance of a material graph (Phase 74), else the template's ([`build_template_desc`]),
 /// drawn through its graph where `ACKEE_MATERIALS_AS_GRAPHS=1` asks.
-fn build_material_desc(
+pub(crate) fn build_material_desc(
     cache: &mut RenderAssetCache,
     renderer: &mut Renderer,
     asset_root: &Path,

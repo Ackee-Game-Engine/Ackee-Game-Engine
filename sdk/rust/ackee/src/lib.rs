@@ -88,6 +88,7 @@ mod latency;
 pub mod layout;
 pub mod mathf;
 mod media;
+mod meshes;
 mod mix_desk;
 mod music;
 mod nav;
@@ -163,6 +164,7 @@ pub use instruments::{CvarDef, CvarKind};
 pub use key::Key;
 pub use latency::{DriverLatency, LatencyReport, LatencyTechnology, LowLatencyMode};
 pub use media::{Align, Color, MouseButton, ProfileScope, Rect, text_width};
+pub use meshes::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
 pub use mix_desk::SoundShape;
 pub use music::{BusId, EqBand, Quantize};
 pub use nav::{NavAgent, NavHit, NavLinkInfo, NavLinkKind, NavPath, NavPoint};
@@ -224,6 +226,7 @@ pub mod prelude {
         Added, Changed, Commands, CrowdAgentData, Data, GlobalTransform, Marked, Mut, Parent,
         Query, Res, ResMut, Resource, SystemCtx, With, Without, system,
     };
+    pub use crate::{MaterialRef, MeshData, MeshFlags, MeshHandle, RuntimeMaterial, Submesh};
 }
 
 /// A component type that can be attached to entities. Derive it with `#[derive(Component)]`.

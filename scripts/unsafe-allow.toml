@@ -70,3 +70,8 @@ reason = "macOS keyboard labels (Phase 11, src/key_labels_macos.rs): the Text In
 crate = "crates/ackee_platform"
 extra = 5
 reason = "macOS (Phase 11): ⌘Q routed to the window's close through applicationShouldTerminate: added to winit's delegate with class_addMethod, and its main-thread marker (2, src/macos_quit.rs); the Dock icon's NSBitmapImageRep over the icon's pixels (3, src/window_icon.rs); each with its safety comment"
+
+[[allow]]
+crate = "crates/ackee_abi_core"
+extra = 1
+reason = "runtime meshes (ABI 1.54, ADR 0154): `AckeeMaterialDesc` is a versioned struct, so `Versioned` for it, with its safety comment, beside the others in src/args.rs"

@@ -11681,6 +11681,30 @@ impl Renderer {
         mesh: &MeshData,
         morph_names: &[String],
     ) -> Handle<GpuMesh> {
+        self.upload_mesh_as(mesh, morph_names, true)
+    }
+
+    /// Uploads a mesh that will change often (gameplay's runtime meshes, ABI 1.54): drawn on
+    /// the vertex path, the way a skinned mesh is, so no meshlets are cut for it. Cutting them
+    /// costs tens of milliseconds on a mesh of 20,000 vertices, which a mesh rebuilt as the
+    /// player drags it pays every frame. Give it tangents where it can: generating them here
+    /// costs more again.
+    pub fn upload_dynamic_mesh(&mut self, mesh: &MeshData) -> Handle<GpuMesh> {
+        self.upload_mesh_as(mesh, &[], false)
+    }
+
+    /// Replaces a mesh uploaded with [`Renderer::upload_dynamic_mesh`] in place, as
+    /// [`Renderer::replace_mesh`] does.
+    pub fn replace_dynamic_mesh(&mut self, handle: Handle<GpuMesh>, mesh: &MeshData) -> bool {
+        self.replace_mesh_as(handle, mesh, false)
+    }
+
+    fn upload_mesh_as(
+        &mut self,
+        mesh: &MeshData,
+        morph_names: &[String],
+        clusters: bool,
+    ) -> Handle<GpuMesh> {
         let generated;
         let tangents = if mesh.has_tangents() {
             &mesh.tangents
@@ -11733,7 +11757,7 @@ impl Renderer {
         // file already carries them; one a game built itself is cut here, which costs a
         // millisecond on a mesh of any size worth drawing this way.
         let arena_copy = self.assets.arena.then(|| {
-            let meshlets = match self.assets.caps.gpu_driven {
+            let meshlets = match self.assets.caps.gpu_driven && clusters {
                 true => mesh
                     .meshlets
                     .clone()
@@ -13605,10 +13629,19 @@ impl Renderer {
 
     /// Replaces a mesh's data in place (hot reload); existing handles see the new mesh.
     pub fn replace_mesh(&mut self, handle: Handle<GpuMesh>, mesh: &MeshData) -> bool {
+        self.replace_mesh_as(handle, mesh, true)
+    }
+
+    fn replace_mesh_as(
+        &mut self,
+        handle: Handle<GpuMesh>,
+        mesh: &MeshData,
+        clusters: bool,
+    ) -> bool {
         if !self.assets.meshes.contains(handle) {
             return false;
         }
-        let uploaded = self.upload_mesh(mesh);
+        let uploaded = self.upload_mesh_as(mesh, &[], clusters);
         let new_mesh = self.assets.meshes.remove(uploaded).expect("just uploaded");
         let replaced = self
             .assets

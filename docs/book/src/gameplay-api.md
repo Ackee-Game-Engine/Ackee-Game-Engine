@@ -53,6 +53,62 @@ See [Properties, functions and events](reflection.md).
 
 A focus pull is `set_camera_focus` called every tick with a number that moves; a street getting wet is one material parameter changing, which every material that names it follows on the next frame without any of them being rebuilt. See [Volumes and profiles](rendering.md#volumes-and-profiles) for setting the same things from the scene instead, and [Global material parameters](rendering.md#global-material-parameters) for how a material names one.
 
+## Runtime meshes
+
+Geometry made while the game runs (ABI 1.54, [ADR 0154](https://github.com/Ackee-Game-Engine/Ackee-Game-Engine/blob/main/docs/adr/0154-runtime-meshes.md)): a road laid along a curve, a fence the player drags out, a mesh rebuilt as it is edited. A runtime mesh is worn by an ordinary entity. It is drawn, lit and shadowed as an imported model is, and culled by its own bounds, which are recomputed whenever it changes.
+
+| Rust | C++ | |
+|---|---|---|
+| `ctx.has_runtime_meshes()` | `has_runtime_meshes()` | Whether the host has these calls (ABI 1.54) |
+| `ctx.create_mesh(&data)` | `create_mesh(data)` | Makes a mesh of a `MeshData`; `None` for data refused |
+| `ctx.update_mesh(mesh, &data)` | `update_mesh(mesh, data)` | Replaces its geometry in place; every entity wearing it follows |
+| `ctx.destroy_mesh(mesh)` | `destroy_mesh(mesh)` | Frees it; the entities wearing it stay, drawn with nothing |
+| `ctx.material_asset("road/asphalt.material.ron")` | `material_asset(path)` | A material file as a `MaterialRef`, the same one each time |
+| `ctx.create_material(&RuntimeMaterial { .. })` | `create_material(material)` | A material from a base colour, roughness, metallic, emissive and alpha, with an optional tiling texture and UV scale |
+| `ctx.destroy_material(m)` | `destroy_material(m)` | Frees it; its wearers draw with the default material |
+| `ctx.spawn_mesh(mesh, &[asphalt, paint], &t, MeshFlags::NONE)` | `spawn_mesh(mesh, materials, t, flags)` | Spawns an entity wearing it: submesh slot `i` wears `materials[i]` |
+| `ctx.set_mesh_of(e, Some(mesh), &materials, flags)` | `set_mesh_of(e, mesh, materials, flags)` | Dresses an entity that is already there (`None` takes it off again) |
+
+A `MeshData` holds `positions` and `normals` (one per vertex), `uvs` and `colors` (one per vertex, or none), `indices` (a triangle list, counter-clockwise front faces) and `submeshes`. Each submesh is a run of the indices with the material slot it wears. With no submeshes the whole mesh is one, wearing slot 0. `push_vertex`, `push_triangle` and `end_submesh` build one up, and `clear` empties it while keeping its memory for the next build. The host refuses data with no vertices, lists of different lengths, an index past the vertices, indices that are not whole triangles, a submesh outside the indices, or a value that is not finite.
+
+A road segment is one mesh with a submesh per material:
+
+```rust
+let mut road = MeshData::default();
+// ... asphalt triangles ...
+road.end_submesh(0);
+// ... lane dashes and edge lines, lifted a centimetre ...
+road.end_submesh(1);
+// ... kerbs and the raised sidewalk ...
+road.end_submesh(2);
+let mesh = ctx.create_mesh(&road)?;
+let asphalt = ctx.create_material(&RuntimeMaterial {
+    base_color: Color::rgb(0.08, 0.08, 0.085),
+    roughness: 0.9,
+    texture: Some("textures/asphalt.png".into()),
+    uv_scale: [0.25, 0.25],
+    ..Default::default()
+})?;
+let paint = ctx.create_material(&RuntimeMaterial {
+    base_color: Color::rgb(0.9, 0.9, 0.85),
+    roughness: 0.6,
+    cast_shadows: false,
+    ..Default::default()
+})?;
+let concrete = ctx.material_asset("materials/concrete.material.ron")?;
+let entity = ctx.spawn_mesh(mesh, &[asphalt, paint, concrete], &Transform::default(), MeshFlags::COLLIDER);
+```
+
+When the player drags the road, rebuild that segment's `MeshData` and call `update_mesh`. The entity, its transform and its materials stay as they are.
+
+- **When it shows.** What a frame makes or changes is uploaded at the end of that frame, all at once, after the frame's prefab spawns. Updating a mesh several times in one frame uploads it once. The data is copied when the call is made, so the `MeshData` can be reused straight away.
+- **The entity.** A spawned entity is an ordinary one: `set_transform_of` works, including in the frame it was spawned, and `despawn` removes it. Meshes and materials belong to the world, not to the entities wearing them. They last until destroyed, whatever happens to those entities.
+- **Colliders.** With `MeshFlags::COLLIDER` the entity also gets a fixed triangle collider of the mesh, so `raycast` and bodies hit it. The collider is made again whenever the mesh changes. A mesh keeps its triangles on the CPU only once an entity has asked for a collider of it.
+- **Headless runs.** In a run without a renderer nothing is drawn, but colliders are made all the same. Screenshot and replay runs have a renderer, so they show runtime meshes.
+- **Graphs.** Graphs have no nodes for these calls. A mesh is arrays built in a loop, which is code's work.
+
+A sample that builds a curved, textured strip, rebuilds it every frame and removes it again is in `samples/runtime_mesh_rust`, with its scene in `samples/runtime_mesh_assets`.
+
 ## Game state
 
 | Rust | C++ | |

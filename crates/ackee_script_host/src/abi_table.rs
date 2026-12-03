@@ -1028,4 +1028,17 @@ ackee_abi_core::abi_table! {
     nav_link(link: AckeeEntity, out: OptOut<AckeeNavLink>) -> bool = false; parallel =>
         crate::api_nav::nav_link;
     clock_now(out: OptOut<AckeeClock>) -> bool = false; parallel => crate::api_time::clock_now;
+    mesh_create(positions: StrictSlice<AckeeVec3, u32>, normals: StrictSlice<AckeeVec3, u32>, uvs: StrictSlice<AckeeVec2, u32>, colors: StrictSlice<AckeeColor, u32>, indices: StrictSlice<u32, u32>, submeshes: StrictSlice<AckeeSubmesh, u32>) -> u32 = 0;
+        host => crate::api_meshes::mesh_create;
+    mesh_update(mesh: u32, positions: StrictSlice<AckeeVec3, u32>, normals: StrictSlice<AckeeVec3, u32>, uvs: StrictSlice<AckeeVec2, u32>, colors: StrictSlice<AckeeColor, u32>, indices: StrictSlice<u32, u32>, submeshes: StrictSlice<AckeeSubmesh, u32>) -> bool = false;
+        host => crate::api_meshes::mesh_update;
+    mesh_destroy(mesh: u32) -> bool = false; host => crate::api_meshes::mesh_destroy;
+    material_create(desc: SizedIn<AckeeMaterialDesc>, texture: OptStr) -> u32 = 0;
+        host => crate::api_meshes::material_create;
+    material_load(path: Str) -> u32 = 0; host => crate::api_meshes::material_load;
+    material_destroy(material: u32) -> bool = false; host => crate::api_meshes::material_destroy;
+    mesh_spawn(mesh: u32, materials: StrictSlice<u32, u32>, transform: OptIn<AckeeTransform>, flags: u32) -> AckeeEntity = AckeeEntity::default();
+        host => crate::api_meshes::mesh_spawn;
+    mesh_set_of(entity: AckeeEntity, mesh: u32, materials: StrictSlice<u32, u32>, flags: u32) -> bool = false;
+        host => crate::api_meshes::mesh_set_of;
 }

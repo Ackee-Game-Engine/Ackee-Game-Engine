@@ -1304,6 +1304,60 @@ struct SplineFrame {
     friend bool operator==(const SplineFrame&, const SplineFrame&) = default;
 };
 
+/// A runtime mesh the engine holds (ABI 1.54, `Component::create_mesh`).
+struct MeshHandle {
+    std::uint32_t id = 0;
+    friend bool operator==(const MeshHandle&, const MeshHandle&) = default;
+};
+
+/// A material a runtime mesh's submesh wears: a material file (`Component::material_asset`) or
+/// a runtime material (`Component::create_material`).
+struct MaterialRef {
+    std::uint32_t id = 0;
+    friend bool operator==(const MaterialRef&, const MaterialRef&) = default;
+};
+
+/// A run of a runtime mesh's indices and the material slot it wears.
+struct Submesh {
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+    std::uint32_t material_slot = 0;
+    friend bool operator==(const Submesh&, const Submesh&) = default;
+};
+
+/// A runtime mesh's geometry (ABI 1.54), as the Rust SDK's `MeshData`: one position and normal
+/// per vertex, one UV and colour per vertex or none, a triangle list (counter-clockwise front
+/// faces) and the submeshes it is split into (none: one of every index, slot 0).
+struct MeshData {
+    std::vector<Vec3> positions;
+    std::vector<Vec3> normals;
+    std::vector<Vec2> uvs;
+    std::vector<Color> colors;
+    std::vector<std::uint32_t> indices;
+    std::vector<Submesh> submeshes;
+};
+
+/// What an entity wearing a runtime mesh gets beside its drawing.
+enum class MeshFlags : std::uint32_t {
+    None = 0,
+    /// A fixed triangle collider of the mesh, made again whenever it changes.
+    Collider = ACKEE_MESH_COLLIDER,
+};
+
+/// A material made from numbers (ABI 1.54, `Component::create_material`): lit, and blended
+/// where `base_color`'s alpha is below 1.
+struct RuntimeMaterial {
+    Color base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    float roughness = 0.5f;
+    float metallic = 0.0f;
+    Vec3 emissive{};
+    /// An sRGB image relative to the asset directory, tiled by `uv_scale`; empty for none.
+    std::string texture;
+    Vec2 uv_scale{1.0f, 1.0f};
+    bool double_sided = false;
+    bool cast_shadows = true;
+};
+
 /// What a graph's first motion-matching node chose on its last tick (ABI 1.51,
 /// `Component::motion_match_state`).
 struct MatchState {
@@ -7036,6 +7090,106 @@ protected:
         return Clock{raw.unix_seconds, raw.utc_offset_seconds, (raw.flags & ACKEE_CLOCK_SIMULATED) != 0};
     }
 
+    // ----- ABI 1.54: runtime meshes (ADR 0154) -----------------------------------------------
+    //
+    // Geometry and materials made while the game runs, worn by ordinary entities. What a frame
+    // makes or changes is uploaded at the end of it. The Rust SDK's calls, answer for answer;
+    // nothing on a host older than 1.54.
+
+    [[nodiscard]] bool has_runtime_meshes() const { return api().abi_minor >= ACKEE_RUNTIME_MESHES_MINOR; }
+    /// Makes a mesh of `data`; `std::nullopt` for data the host refuses.
+    std::optional<MeshHandle> create_mesh(const MeshData& data) {
+        if (!has_runtime_meshes()) {
+            return std::nullopt;
+        }
+        const RawMesh raw(data);
+        const std::uint32_t id = api().mesh_create(context().host, raw.positions.data(), count(raw.positions),
+            raw.normals.data(), count(raw.normals), raw.uvs.data(), count(raw.uvs), raw.colors.data(),
+            count(raw.colors), data.indices.data(), count(data.indices), raw.submeshes.data(),
+            count(raw.submeshes));
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return MeshHandle{id};
+    }
+    /// Replaces `mesh`'s geometry; its entities draw the new one from the end of the frame.
+    bool update_mesh(MeshHandle mesh, const MeshData& data) {
+        if (!has_runtime_meshes()) {
+            return false;
+        }
+        const RawMesh raw(data);
+        return api().mesh_update(context().host, mesh.id, raw.positions.data(), count(raw.positions),
+            raw.normals.data(), count(raw.normals), raw.uvs.data(), count(raw.uvs), raw.colors.data(),
+            count(raw.colors), data.indices.data(), count(data.indices), raw.submeshes.data(),
+            count(raw.submeshes));
+    }
+    /// Frees `mesh`; the entities wearing it stay, drawn with nothing.
+    bool destroy_mesh(MeshHandle mesh) {
+        return has_runtime_meshes() && api().mesh_destroy(context().host, mesh.id);
+    }
+    /// The material file `path`, the same reference each time it is asked for.
+    std::optional<MaterialRef> material_asset(std::string_view path) {
+        if (!has_runtime_meshes()) {
+            return std::nullopt;
+        }
+        const std::uint32_t id = api().material_load(context().host, path.data(), path.size());
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return MaterialRef{id};
+    }
+    /// Makes a material of `material`'s numbers (and texture).
+    std::optional<MaterialRef> create_material(const RuntimeMaterial& material) {
+        if (!has_runtime_meshes()) {
+            return std::nullopt;
+        }
+        std::uint32_t flags = 0;
+        if (material.double_sided) {
+            flags |= ACKEE_MATERIAL_DOUBLE_SIDED;
+        }
+        if (!material.cast_shadows) {
+            flags |= ACKEE_MATERIAL_NO_SHADOWS;
+        }
+        const AckeeMaterialDesc desc{static_cast<std::uint32_t>(sizeof(AckeeMaterialDesc)), flags,
+            material.base_color.to_abi(), AckeeVec3{material.emissive.x, material.emissive.y, material.emissive.z},
+            material.roughness, material.metallic, AckeeVec2{material.uv_scale.x, material.uv_scale.y}};
+        const std::uint32_t id =
+            api().material_create(context().host, &desc, material.texture.data(), material.texture.size());
+        if (id == 0) {
+            return std::nullopt;
+        }
+        return MaterialRef{id};
+    }
+    /// Frees `material`; its wearers draw with the default material.
+    bool destroy_material(MaterialRef material) {
+        return has_runtime_meshes() && api().material_destroy(context().host, material.id);
+    }
+    /// Spawns an entity at `transform` wearing `mesh`, submesh slot `i` in `materials[i]`.
+    std::optional<Entity> spawn_mesh(MeshHandle mesh, std::span<const MaterialRef> materials,
+                                     const Transform& transform, MeshFlags flags = MeshFlags::None) {
+        if (!has_runtime_meshes()) {
+            return std::nullopt;
+        }
+        const std::vector<std::uint32_t> ids = material_ids(materials);
+        const AckeeTransform raw = transform.to_abi();
+        const Entity entity{api().mesh_spawn(context().host, mesh.id, ids.data(), count(ids), &raw,
+                                             static_cast<std::uint32_t>(flags))};
+        if (entity == Entity{}) {
+            return std::nullopt;
+        }
+        return entity;
+    }
+    /// Dresses `entity` in `mesh` (none: takes the runtime mesh it wears off).
+    bool set_mesh_of(Entity entity, std::optional<MeshHandle> mesh, std::span<const MaterialRef> materials,
+                     MeshFlags flags = MeshFlags::None) {
+        if (!has_runtime_meshes()) {
+            return false;
+        }
+        const std::vector<std::uint32_t> ids = material_ids(materials);
+        return api().mesh_set_of(context().host, entity.raw(), mesh ? mesh->id : 0, ids.data(), count(ids),
+                                 static_cast<std::uint32_t>(flags));
+    }
+
     [[nodiscard]] bool has_preload() const { return api().abi_minor >= ACKEE_PRELOAD_MINOR; }
     /// Asks the engine to preload each of `paths` (relative to the asset directory) on its I/O
     /// workers. Returns how many it took; a path already asked for counts.
@@ -8054,6 +8208,52 @@ private:
         return *ctx_;
     }
     [[nodiscard]] const AckeeApi& api() const { return *context().api; }
+
+    // ABI 1.54: a runtime mesh's lists as the ABI carries them.
+    struct RawMesh {
+        std::vector<AckeeVec3> positions;
+        std::vector<AckeeVec3> normals;
+        std::vector<AckeeVec2> uvs;
+        std::vector<AckeeColor> colors;
+        std::vector<AckeeSubmesh> submeshes;
+
+        explicit RawMesh(const MeshData& data) {
+            positions.reserve(data.positions.size());
+            for (const Vec3& p : data.positions) {
+                positions.push_back(AckeeVec3{p.x, p.y, p.z});
+            }
+            normals.reserve(data.normals.size());
+            for (const Vec3& n : data.normals) {
+                normals.push_back(AckeeVec3{n.x, n.y, n.z});
+            }
+            uvs.reserve(data.uvs.size());
+            for (const Vec2& uv : data.uvs) {
+                uvs.push_back(AckeeVec2{uv.x, uv.y});
+            }
+            colors.reserve(data.colors.size());
+            for (const Color& c : data.colors) {
+                colors.push_back(c.to_abi());
+            }
+            submeshes.reserve(data.submeshes.size());
+            for (const Submesh& s : data.submeshes) {
+                submeshes.push_back(AckeeSubmesh{s.first_index, s.index_count, s.material_slot});
+            }
+        }
+    };
+    template <typename T>
+    [[nodiscard]] static std::uint32_t count(const std::vector<T>& list) {
+        return list.size() > std::numeric_limits<std::uint32_t>::max()
+                   ? std::numeric_limits<std::uint32_t>::max()
+                   : static_cast<std::uint32_t>(list.size());
+    }
+    [[nodiscard]] static std::vector<std::uint32_t> material_ids(std::span<const MaterialRef> materials) {
+        std::vector<std::uint32_t> ids;
+        ids.reserve(materials.size());
+        for (const MaterialRef& m : materials) {
+            ids.push_back(m.id);
+        }
+        return ids;
+    }
 
     // ABI 1.52: a data component's handle and a pointer to one entity's value.
     [[nodiscard]] std::uint32_t data_handle(std::string_view name) const {

@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 53;
+pub const ACKEE_API_VERSION_MINOR: u32 = 54;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -431,6 +431,17 @@ pub const ACKEE_NAV_LINK_JOINED: u32 = 4;
 /// (a headless simulation, a parity run, a test) counts on from a fixed moment by the frames
 /// it has run, and a replay answers what its recording answered, so both repeat exactly.
 pub const ACKEE_CLOCK_SIMULATED: u32 = 1;
+/// The first minor version with runtime meshes ([`AckeeApi::mesh_create`] to
+/// [`AckeeApi::mesh_set_of`], ADR 0154): geometry and materials gameplay makes while the game
+/// runs, worn by ordinary entities, drawn, shadowed and culled as an imported mesh is.
+pub const ACKEE_RUNTIME_MESHES_MINOR: u32 = 54;
+/// [`AckeeApi::mesh_spawn`] and [`AckeeApi::mesh_set_of`]: the entity gets a fixed triangle
+/// collider of the mesh too, so raycasts and bodies hit it; made again when the mesh changes.
+pub const ACKEE_MESH_COLLIDER: u32 = 1;
+/// [`AckeeMaterialDesc::flags`]: back faces are drawn too.
+pub const ACKEE_MATERIAL_DOUBLE_SIDED: u32 = 1;
+/// [`AckeeMaterialDesc::flags`]: the surface casts no shadow (paint on a road, a decal).
+pub const ACKEE_MATERIAL_NO_SHADOWS: u32 = 2;
 /// [`AckeeSystemInfo::stage`]: input and per-frame setup, before the fixed steps.
 pub const ACKEE_STAGE_PRE_UPDATE: u32 = 0;
 /// Once per fixed simulation step, before physics, beside `on_fixed_tick`.
@@ -5933,6 +5944,137 @@ pub struct AckeeApi {
     /// not take real time, and in a replay, the answer is one that repeats
     /// ([`ACKEE_CLOCK_SIMULATED`]). False, leaving `out` alone, for a null `out`.
     pub clock_now: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeClock) -> bool,
+
+    // ----- ABI 1.54: runtime meshes (ADR 0154). -------------------------------------------
+    // `ACKEE_RUNTIME_MESHES_MINOR`. Geometry gameplay builds while the game runs: a road
+    // along a curve, a fence the player drags out, a mesh it edits.
+    /// Makes a mesh from vertex data (ABI 1.54) and answers its handle, 0 when refused.
+    /// `positions` and `normals` are one per vertex (`normal_count` equal to
+    /// `position_count`); `uvs` and `colors` are one per vertex too, or none (count 0: UVs of
+    /// zero, colours of white). `indices` are a triangle list, counter-clockwise front faces,
+    /// each below `position_count`. `submeshes` split `indices` into runs, each worn with the
+    /// material in its `material_slot`; none is one submesh of every index in slot 0. Refused
+    /// for no vertices, a count that does not match, an index count not a multiple of three,
+    /// an index past the vertices, a submesh outside `indices` or not whole triangles, and a
+    /// value that is not finite. The mesh is uploaded at the end of the frame; its bounds are
+    /// its vertices'.
+    pub mesh_create: unsafe extern "C" fn(
+        host: *mut c_void,
+        positions: *const AckeeVec3,
+        position_count: u32,
+        normals: *const AckeeVec3,
+        normal_count: u32,
+        uvs: *const AckeeVec2,
+        uv_count: u32,
+        colors: *const AckeeColor,
+        color_count: u32,
+        indices: *const u32,
+        index_count: u32,
+        submeshes: *const AckeeSubmesh,
+        submesh_count: u32,
+    ) -> u32,
+    /// Replaces mesh `mesh`'s geometry with the data given, checked as [`AckeeApi::mesh_create`]
+    /// checks it (ABI 1.54). Every entity wearing it is drawn with the new geometry, and new
+    /// bounds, from the end of the frame; a collider made from it is made again. False for a
+    /// mesh that is not there and for data refused.
+    pub mesh_update: unsafe extern "C" fn(
+        host: *mut c_void,
+        mesh: u32,
+        positions: *const AckeeVec3,
+        position_count: u32,
+        normals: *const AckeeVec3,
+        normal_count: u32,
+        uvs: *const AckeeVec2,
+        uv_count: u32,
+        colors: *const AckeeColor,
+        color_count: u32,
+        indices: *const u32,
+        index_count: u32,
+        submeshes: *const AckeeSubmesh,
+        submesh_count: u32,
+    ) -> bool,
+    /// Frees mesh `mesh` (ABI 1.54). Entities wearing it stop being drawn with it (and lose
+    /// its collider) at the end of the frame, and stay alive. False for a mesh that is not
+    /// there.
+    pub mesh_destroy: unsafe extern "C" fn(host: *mut c_void, mesh: u32) -> bool,
+    /// Makes a material from parameters (ABI 1.54) and answers its handle, 0 when refused:
+    /// lit, and blended where the base colour's alpha is below 1. `texture` (UTF-8, not
+    /// terminated, relative to the asset directory; empty for none) is an sRGB image the base
+    /// colour multiplies, tiled by `uv_scale`. Refused for a value that is not finite and a
+    /// path that leaves the asset directory.
+    pub material_create: unsafe extern "C" fn(
+        host: *mut c_void,
+        desc: *const AckeeMaterialDesc,
+        texture: *const c_char,
+        texture_len: usize,
+    ) -> u32,
+    /// The handle of the material file `path` (`*.material.ron`, relative to the asset
+    /// directory; UTF-8, not terminated), loaded the first time it is asked for and the same
+    /// handle after (ABI 1.54). 0 for an empty path and one leaving the asset directory; a
+    /// file that will not load draws as the default material, as a scene's would.
+    pub material_load:
+        unsafe extern "C" fn(host: *mut c_void, path: *const c_char, path_len: usize) -> u32,
+    /// Frees material `material` (ABI 1.54); entities wearing it draw with the default
+    /// material from the end of the frame. False for a material that is not there.
+    pub material_destroy: unsafe extern "C" fn(host: *mut c_void, material: u32) -> bool,
+    /// Spawns an entity at `transform` (null: the identity) wearing mesh `mesh`, submesh slot
+    /// `i` in `materials[i]` (a slot past the list, or a material 0, wears the default
+    /// material) (ABI 1.54). `flags`: `ACKEE_MESH_COLLIDER`. The entity is an ordinary one:
+    /// `set_transform` in the same frame takes, and `despawn` removes it. The null entity for
+    /// a mesh that is not there.
+    pub mesh_spawn: unsafe extern "C" fn(
+        host: *mut c_void,
+        mesh: u32,
+        materials: *const u32,
+        material_count: u32,
+        transform: *const AckeeTransform,
+        flags: u32,
+    ) -> AckeeEntity,
+    /// Gives `entity` mesh `mesh` to wear, with `materials` and `flags` as
+    /// [`AckeeApi::mesh_spawn`] takes them, in place of any mesh it wore (ABI 1.54). Mesh 0
+    /// takes the runtime mesh it wears off. False for a dead entity and a mesh that is not
+    /// there.
+    pub mesh_set_of: unsafe extern "C" fn(
+        host: *mut c_void,
+        entity: AckeeEntity,
+        mesh: u32,
+        materials: *const u32,
+        material_count: u32,
+        flags: u32,
+    ) -> bool,
+}
+
+/// A run of a runtime mesh's indices and the material slot it wears ([`AckeeApi::mesh_create`],
+/// ABI 1.54).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AckeeSubmesh {
+    /// The first index of the run, into the mesh's `indices`.
+    pub first_index: u32,
+    /// How many indices: a multiple of three.
+    pub index_count: u32,
+    /// Which of an entity's materials this run wears.
+    pub material_slot: u32,
+}
+
+/// A runtime material's parameters ([`AckeeApi::material_create`], ABI 1.54). A versioned
+/// struct, so set `struct_size` to `sizeof(AckeeMaterialDesc)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AckeeMaterialDesc {
+    pub struct_size: u32,
+    /// `ACKEE_MATERIAL_DOUBLE_SIDED`, `ACKEE_MATERIAL_NO_SHADOWS`.
+    pub flags: u32,
+    /// Linear RGBA. An alpha below 1 blends.
+    pub base_color: AckeeColor,
+    /// Linear RGB, added on top of the lighting.
+    pub emissive: AckeeVec3,
+    /// 0 (mirror) to 1 (chalk).
+    pub roughness: f32,
+    /// 0 (paint, stone) to 1 (bare metal).
+    pub metallic: f32,
+    /// How many times the texture repeats per UV unit, in U and V; 0 is 1.
+    pub uv_scale: AckeeVec2,
 }
 
 /// A navigation link, for [`AckeeApi::nav_link`] (ABI 1.53).
@@ -7194,7 +7336,15 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, pad_steam_input) == ACKEE_API_1_52_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, nav_link) == ACKEE_API_1_52_SIZE + 8);
     assert!(std::mem::offset_of!(AckeeApi, clock_now) == ACKEE_API_1_52_SIZE + 2 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_52_SIZE + 3 * 8);
+    assert!(ACKEE_API_1_53_SIZE == ACKEE_API_1_52_SIZE + 3 * 8);
+    // ABI 1.54 (ADR 0154): eight runtime mesh calls, from `mesh_create` to `mesh_set_of`.
+    assert!(std::mem::offset_of!(AckeeApi, mesh_create) == ACKEE_API_1_53_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, mesh_set_of) == ACKEE_API_1_53_SIZE + 7 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_53_SIZE + 8 * 8);
+    assert!(size_of::<AckeeSubmesh>() == 12);
+    assert!(size_of::<AckeeMaterialDesc>() == 52);
+    assert!(std::mem::offset_of!(AckeeMaterialDesc, emissive) == 24);
+    assert!(std::mem::offset_of!(AckeeMaterialDesc, uv_scale) == 44);
     assert!(size_of::<AckeeNavLink>() == 40);
     assert!(std::mem::offset_of!(AckeeNavLink, end) == 12);
     assert!(std::mem::offset_of!(AckeeNavLink, kind) == 24);
@@ -7410,6 +7560,10 @@ pub const ACKEE_API_1_51_SIZE: usize = 4600;
 /// The size of [`AckeeApi`] as ABI 1.52 laid it out, which is where the 1.53 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_52_SIZE: usize = 4688;
+
+/// The size of [`AckeeApi`] as ABI 1.53 laid it out, which is where the 1.54 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_53_SIZE: usize = 4712;
 
 #[cfg(test)]
 mod tests {

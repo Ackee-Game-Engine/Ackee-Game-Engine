@@ -1,0 +1,36 @@
+// The runtime mesh sample (ABI 1.54), for samples/runtime_mesh_rust.
+//
+// A ground, a sun and a camera; the road is not in the scene. The `RoadBuilder` makes it while
+// the game runs: a strip along a Bézier curve whose middle control point sways, asphalt with a
+// tiling texture and a painted centre line as two submeshes, rebuilt every frame. Every
+// `lifetime` seconds it destroys the mesh and despawns the road, and a second later makes it
+// again, so making, updating and removing all run.
+(
+    environment: (
+        exposure: 1.0,
+        ambient_occlusion: Some((radius: 0.4, intensity: 1.0)),
+        seed: 154,
+    ),
+    entities: [
+        (
+            name: Some("Sun"),
+            transform: (rotation: (-50.0, 30.0, 0.0)),
+            directional_light: Some((color: (1.0, 0.96, 0.9), intensity: 1.1, ambient: (0.06, 0.065, 0.08))),
+        ),
+        (
+            name: Some("Camera"),
+            transform: (translation: (0.0, 9.0, 13.0), look_at: Some((0.0, 0.0, 0.0))),
+            camera: Some((fov_degrees: 55.0, far: 120.0, clear_color: (0.42, 0.55, 0.7, 1.0))),
+        ),
+        (
+            name: Some("Ground"),
+            transform: (translation: (0.0, -0.1, 0.0), scale: (40.0, 0.2, 40.0)),
+            mesh: Some(Cube),
+            material: Some((base_color: (0.24, 0.32, 0.18, 1.0), roughness: 0.9)),
+        ),
+        (
+            name: Some("Road builder"),
+            components: [(type: "RoadBuilder", properties: {"length": 16.0, "width": 3.0, "sway": 3.0, "lifetime": 8.0})],
+        ),
+    ],
+)

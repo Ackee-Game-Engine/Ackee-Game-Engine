@@ -54,12 +54,17 @@ mod api_ragdoll;
 mod api_reactivity;
 pub use api_reactivity::{ObserverCall, PendingObserverCalls, ScriptObserver, ScriptObservers};
 mod api_cinematics;
+mod api_meshes;
 mod api_reflect;
 mod api_render_extras;
 mod api_scenes;
 mod api_servers;
 mod api_spawn_with;
 mod api_splines;
+pub use api_meshes::{
+    RuntimeMaterial, RuntimeMaterialSource, RuntimeMesh, RuntimeMeshData, RuntimeMeshOf,
+    RuntimeMeshes, RuntimeSubmesh, check_mesh, undress as undress_runtime_mesh,
+};
 pub use api_spawn_with::{FieldOverride, PrefabOverrides};
 mod api_storefront;
 mod api_synth;

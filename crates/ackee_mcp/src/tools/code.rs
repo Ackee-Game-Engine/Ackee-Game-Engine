@@ -206,8 +206,9 @@ pub const TOOLS: &[ToolDesc] = &[
     ToolDesc {
         name: "api.reference",
         title: "Gameplay API",
-        summary: "What gameplay code can reach: every loaded component type and every \
-                  engine function a graph can call.",
+        summary: "What gameplay code can reach: every loaded component type, every \
+                  engine function a graph can call, and the ABI calls only the Rust and C++ \
+                  SDKs make (runtime meshes among them).",
         details: "Each component carries its language, its reflected properties with their \
                   types and metadata, its functions and its events — the same view the \
                   inspector and the graph editor work from. The book's \"Gameplay API\" \
@@ -221,12 +222,13 @@ pub const TOOLS: &[ToolDesc] = &[
             ),
             Param::optional(
                 "what",
-                ParamType::Enum(&["all", "components", "natives"]),
-                "Which half to return; both by default",
+                ParamType::Enum(&["all", "components", "natives", "sdk"]),
+                "Which part to return; all of them by default",
             ),
         ],
         result: "the component types and the engine functions, each with what it takes and \
-                 what it gives back.",
+                 what it gives back, and the SDK-only ABI calls with why a graph has no node \
+                 for each (the SDK wrappers are in the `ackee://docs/gameplay-api` chapter).",
         read_only: true,
         long_running: false,
     },
@@ -848,11 +850,24 @@ fn reference(session: &mut Session, args: &Args) -> Result<ToolOutput, ToolError
     let search = args.opt_text("search")?.map(str::to_ascii_lowercase);
     let what = args.opt_text("what")?.unwrap_or("all");
     let components = (what != "natives").then(|| components(session, search.as_deref()));
-    let natives = (what != "components").then(|| natives(session, search.as_deref()));
+    let natives = matches!(what, "all" | "natives").then(|| natives(session, search.as_deref()));
+    let sdk = matches!(what, "all" | "sdk").then(|| sdk_only(search.as_deref()));
+    let components = components.filter(|_| what != "sdk");
     Ok(ToolOutput::json(compact([
         ("components", maybe(components.map(Value::from))),
         ("natives", maybe(natives.map(Value::from))),
+        ("sdk_only", maybe(sdk.map(Value::from))),
     ])))
+}
+
+/// The ABI calls a graph has no node for, which only the SDKs make: each with why.
+fn sdk_only(search: Option<&str>) -> Vec<Value> {
+    ackee_engine::script_host::graph_coverage()
+        .into_iter()
+        .filter_map(|c| Some((c.call, c.excluded?)))
+        .filter(|(call, why)| matches(search, &[call, why]))
+        .map(|(call, why)| json!({ "call": call, "why_no_node": why }))
+        .collect()
 }
 
 /// Every loaded component type, as the inspector and the graph editor see it.

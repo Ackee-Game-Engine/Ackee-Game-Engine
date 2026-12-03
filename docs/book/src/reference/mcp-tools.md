@@ -1661,7 +1661,7 @@ Returns: one report per module that reloaded: how many instances migrated, how m
 
 ### `api.reference`
 
-What gameplay code can reach: every loaded component type and every engine function a graph can call.
+What gameplay code can reach: every loaded component type, every engine function a graph can call, and the ABI calls only the Rust and C++ SDKs make (runtime meshes among them).
 
 Each component carries its language, its reflected properties with their types and metadata, its functions and its events — the same view the inspector and the graph editor work from. The book's "Gameplay API" chapter is at `ackee://docs/gameplay-api`.
 
@@ -1670,9 +1670,9 @@ Permission: `read`
 | Argument | Type | | Description |
 |---|---|---|---|
 | `search` | string | optional | Only entries whose name or category contains this |
-| `what` | all \| components \| natives | optional | Which half to return; both by default |
+| `what` | all \| components \| natives \| sdk | optional | Which part to return; all of them by default |
 
-Returns: the component types and the engine functions, each with what it takes and what it gives back.
+Returns: the component types and the engine functions, each with what it takes and what it gives back, and the SDK-only ABI calls with why a graph has no node for each (the SDK wrappers are in the `ackee://docs/gameplay-api` chapter).
 
 ## `graph`
 

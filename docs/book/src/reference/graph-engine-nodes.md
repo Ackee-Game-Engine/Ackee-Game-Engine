@@ -1228,3 +1228,11 @@ Every other call of the scripting ABI is reached another way, or is not for grap
 | `command_insert` | a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build |
 | `command_remove` | a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build |
 | `command_despawn` | a graph adds and removes data components with `add_component` and      `remove_component` and spawns with prefabs; the commands carry raw values a graph cannot      build |
+| `mesh_create` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |
+| `mesh_update` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |
+| `mesh_destroy` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |
+| `material_create` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |
+| `material_load` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |
+| `material_destroy` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |
+| `mesh_spawn` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |
+| `mesh_set_of` | a runtime mesh is vertex and index arrays built in a loop, which Rust and C++ write and a graph has no arrays of vectors to hold; a graph places geometry with prefabs |

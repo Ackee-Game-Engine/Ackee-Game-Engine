@@ -78,7 +78,7 @@ use std::ffi::{c_char, c_void};
 /// Major ABI version. Bumped only for breaking changes.
 pub const ACKEE_API_VERSION_MAJOR: u32 = 1;
 /// Minor ABI version. Bumped when functions are appended to [`AckeeApi`].
-pub const ACKEE_API_VERSION_MINOR: u32 = 53;
+pub const ACKEE_API_VERSION_MINOR: u32 = 54;
 /// The first minor version with [`AckeeApi::scene_load`].
 pub const ACKEE_SCENE_LOAD_MINOR: u32 = 16;
 /// The first minor version with the gamepad calls ([`AckeeApi::pad_count`] to
@@ -438,6 +438,61 @@ pub const ACKEE_STEAM_INPUT_MINOR: u32 = 53;
 pub const ACKEE_NAV_LINK_ENDS_MINOR: u32 = 53;
 /// The first minor version with the wall clock ([`AckeeApi::clock_now`], ADR 0153).
 pub const ACKEE_CLOCK_MINOR: u32 = 53;
+/// The first minor version with touch and the phone as a platform (Phase 100A20, ADR 0135):
+/// [`AckeeApi::touch_count`] to [`AckeeApi::app_lifecycle_state`], gesture bindings
+/// ([`ACKEE_BINDING_GESTURE`]) and [`ACKEE_INPUT_DEVICE_TOUCH`]. Modules check
+/// [`AckeeApi::abi_minor`] against it; the SDKs do it for you.
+pub const ACKEE_MOBILE_MINOR: u32 = 54;
+/// [`AckeeApi::orientation`]: held upright.
+pub const ACKEE_ORIENTATION_PORTRAIT: u32 = 0;
+/// Upside down.
+pub const ACKEE_ORIENTATION_PORTRAIT_UPSIDE_DOWN: u32 = 1;
+/// Turned anticlockwise from upright: the top of the device on the left.
+pub const ACKEE_ORIENTATION_LANDSCAPE_LEFT: u32 = 2;
+/// Turned clockwise: the top of the device on the right.
+pub const ACKEE_ORIENTATION_LANDSCAPE_RIGHT: u32 = 3;
+/// [`AckeeApi::set_orientation`]: any way up the game allows.
+pub const ACKEE_ORIENTATION_LOCK_FREE: u32 = 0;
+/// Upright (or upside down where the device turns that way).
+pub const ACKEE_ORIENTATION_LOCK_PORTRAIT: u32 = 1;
+/// Either landscape.
+pub const ACKEE_ORIENTATION_LOCK_LANDSCAPE: u32 = 2;
+/// [`AckeeApi::sensor_read`]: acceleration in metres a second squared, gravity included, in the
+/// device's frame (x right, y up, z out of the screen).
+pub const ACKEE_SENSOR_ACCELEROMETER: u32 = 0;
+/// Turn rates in radians a second, in the same frame.
+pub const ACKEE_SENSOR_GYROSCOPE: u32 = 1;
+/// [`AckeeApi::haptic_play`]: a light, medium or heavy impact.
+pub const ACKEE_HAPTIC_LIGHT: u32 = 0;
+pub const ACKEE_HAPTIC_MEDIUM: u32 = 1;
+pub const ACKEE_HAPTIC_HEAVY: u32 = 2;
+/// A notification's success, warning or error pattern.
+pub const ACKEE_HAPTIC_SUCCESS: u32 = 3;
+pub const ACKEE_HAPTIC_WARNING: u32 = 4;
+pub const ACKEE_HAPTIC_ERROR: u32 = 5;
+/// The tick of a selection changing (a picker's wheel).
+pub const ACKEE_HAPTIC_SELECTION: u32 = 6;
+/// [`AckeeApi::permission_request`]: the microphone (voice chat, recording).
+pub const ACKEE_PERMISSION_MICROPHONE: u32 = 0;
+pub const ACKEE_PERMISSION_CAMERA: u32 = 1;
+pub const ACKEE_PERMISSION_NOTIFICATIONS: u32 = 2;
+/// A permission's state: the player has not been asked.
+pub const ACKEE_PERMISSION_NOT_ASKED: u32 = 0;
+/// The system's prompt is up; the answer comes on a later frame.
+pub const ACKEE_PERMISSION_ASKING: u32 = 1;
+pub const ACKEE_PERMISSION_GRANTED: u32 = 2;
+/// The player said no, here or in the system's settings: the game is not asked again.
+pub const ACKEE_PERMISSION_DENIED: u32 = 3;
+/// Not the player's to give (parental controls, a managed device).
+pub const ACKEE_PERMISSION_RESTRICTED: u32 = 4;
+/// No such thing on the device, or `[permissions]` in `ackee.toml` gives no reason for it.
+pub const ACKEE_PERMISSION_UNAVAILABLE: u32 = 5;
+/// [`AckeeApi::app_lifecycle_state`]: in front, and taking input.
+pub const ACKEE_LIFECYCLE_ACTIVE: u32 = 0;
+/// On screen but not taking input (a call, the app switcher, a system sheet over it).
+pub const ACKEE_LIFECYCLE_INACTIVE: u32 = 1;
+/// Off screen: drawing nothing, its sound stopped, its state saved.
+pub const ACKEE_LIFECYCLE_BACKGROUND: u32 = 2;
 /// [`AckeeNavLink::flags`]: the link can be taken from its end to its start as well.
 pub const ACKEE_NAV_LINK_BIDIRECTIONAL: u32 = 1;
 /// [`AckeeNavLink::flags`]: the link is switched on ([`AckeeApi::nav_set_link_enabled`]).
@@ -1098,6 +1153,9 @@ pub const ACKEE_PAD_FAMILY_STEAM: u32 = 5;
 pub const ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE: u32 = 0;
 /// [`AckeeApi::last_input_device`]: a gamepad.
 pub const ACKEE_INPUT_DEVICE_GAMEPAD: u32 = 1;
+/// [`AckeeApi::last_input_device`]: a touchscreen (ABI 1.54; an older host answers the keyboard
+/// and mouse).
+pub const ACKEE_INPUT_DEVICE_TOUCH: u32 = 2;
 
 pub const ACKEE_ALIGN_LEFT: u32 = 0;
 pub const ACKEE_ALIGN_CENTER: u32 = 1;
@@ -5951,6 +6009,85 @@ pub struct AckeeApi {
     /// not take real time, and in a replay, the answer is one that repeats
     /// ([`ACKEE_CLOCK_SIMULATED`]). False, leaving `out` alone, for a null `out`.
     pub clock_now: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeClock) -> bool,
+
+    // ----- ABI 1.54: touch and the phone as a platform (Phase 100A20, ADR 0135). ----------
+    // `ACKEE_MOBILE_MINOR`. Positions are UI units, as the mouse's are.
+    /// The fingers on the screen this frame.
+    pub touch_count: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// The `index`th finger down, in the order they touched. False, leaving `out` alone, past
+    /// the last one.
+    pub touch: unsafe extern "C" fn(host: *mut c_void, index: u32, out: *mut AckeeTouch) -> bool,
+    /// The `index`th gesture recognized this frame: call with 0, 1, 2 and so on until it answers
+    /// false. Gestures are timed by the frame clock, so a replay recognizes the same ones.
+    pub gesture_next:
+        unsafe extern "C" fn(host: *mut c_void, index: u32, out: *mut AckeeGesture) -> bool,
+    /// The part of the screen the notch, the rounded corners and the home indicator leave, as
+    /// insets from each edge in UI units; all zero on a screen without them. False, leaving
+    /// `out` alone, for a null `out`.
+    pub safe_area: unsafe extern "C" fn(host: *mut c_void, out: *mut AckeeInsets) -> bool,
+    /// Which way up the device is held (`ACKEE_ORIENTATION_*`); on a desktop, landscape left
+    /// for a window at least as wide as it is tall and portrait otherwise.
+    pub orientation: unsafe extern "C" fn(host: *mut c_void) -> u32,
+    /// Restricts the ways the game turns to (`ACKEE_ORIENTATION_LOCK_*`), within what
+    /// `[ios] orientation` allows. False for a lock there is not.
+    pub set_orientation: unsafe extern "C" fn(host: *mut c_void, lock: u32) -> bool,
+    /// A motion sensor of the device itself (`ACKEE_SENSOR_*`; a pad's are
+    /// [`AckeeApi::pad_motion`]'s). False, leaving `out` alone, where the device has none.
+    pub sensor_read:
+        unsafe extern "C" fn(host: *mut c_void, sensor: u32, out: *mut AckeeVec3) -> bool,
+    /// Plays a haptic (`ACKEE_HAPTIC_*`) on the device at `intensity` 0 to 1. False where the
+    /// device has no haptics, which is every desktop: a pad's are [`AckeeApi::pad_haptic`]'s.
+    pub haptic_play: unsafe extern "C" fn(host: *mut c_void, kind: u32, intensity: f32) -> bool,
+    /// Asks for a permission (`ACKEE_PERMISSION_*` of the kinds), putting up the system's
+    /// prompt only if the player has never been asked, and returns where it stands
+    /// (`ACKEE_PERMISSION_*` of the states). Asking again after a refusal answers
+    /// `ACKEE_PERMISSION_DENIED` without a prompt. On a desktop everything is granted.
+    pub permission_request: unsafe extern "C" fn(host: *mut c_void, permission: u32) -> u32,
+    /// Where a permission stands, without asking.
+    pub permission_state: unsafe extern "C" fn(host: *mut c_void, permission: u32) -> u32,
+    /// Whether the app is in front (`ACKEE_LIFECYCLE_*`). A phone's game pauses itself when
+    /// inactive; in the background it is drawing nothing and has been saved.
+    pub app_lifecycle_state: unsafe extern "C" fn(host: *mut c_void) -> u32,
+}
+
+/// Insets from each edge of the screen ([`AckeeApi::safe_area`], ABI 1.54), in UI units.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeInsets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// A finger on the screen ([`AckeeApi::touch`], ABI 1.54), in UI units.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeTouch {
+    /// Unique while the finger is down.
+    pub id: u64,
+    pub position: AckeeVec2,
+    /// Where it touched down.
+    pub start: AckeeVec2,
+    /// 0 to 1 where the screen measures it; -1 where it does not.
+    pub pressure: f32,
+    pub reserved: u32,
+}
+
+/// A gesture recognized this frame ([`AckeeApi::gesture_next`], ABI 1.54), in UI units.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AckeeGesture {
+    /// `ACKEE_GESTURE_*`.
+    pub kind: u32,
+    /// A tap's, double tap's or long press's place; a swipe's start; a pinch's or rotation's
+    /// centre.
+    pub position: AckeeVec2,
+    /// A swipe's direction, a unit vector; zero for the others.
+    pub direction: AckeeVec2,
+    /// A swipe's length in UI units; a pinch's scale since the last report (above 1 apart); a
+    /// rotation's angle in radians, clockwise on screen; zero for the others.
+    pub value: f32,
 }
 
 /// A navigation link, for [`AckeeApi::nav_link`] (ABI 1.53).
@@ -7212,7 +7349,13 @@ const _: () = {
     assert!(std::mem::offset_of!(AckeeApi, pad_steam_input) == ACKEE_API_1_52_SIZE);
     assert!(std::mem::offset_of!(AckeeApi, nav_link) == ACKEE_API_1_52_SIZE + 8);
     assert!(std::mem::offset_of!(AckeeApi, clock_now) == ACKEE_API_1_52_SIZE + 2 * 8);
-    assert!(size_of::<AckeeApi>() == ACKEE_API_1_52_SIZE + 3 * 8);
+    assert!(ACKEE_API_1_53_SIZE == ACKEE_API_1_52_SIZE + 3 * 8);
+    // ABI 1.54: touch and the phone, `touch_count` to `app_lifecycle_state`.
+    assert!(std::mem::offset_of!(AckeeApi, touch_count) == ACKEE_API_1_53_SIZE);
+    assert!(std::mem::offset_of!(AckeeApi, app_lifecycle_state) == ACKEE_API_1_53_SIZE + 10 * 8);
+    assert!(size_of::<AckeeApi>() == ACKEE_API_1_53_SIZE + 11 * 8);
+    assert!(size_of::<AckeeTouch>() == 32);
+    assert!(size_of::<AckeeGesture>() == 24);
     assert!(size_of::<AckeeNavLink>() == 40);
     assert!(std::mem::offset_of!(AckeeNavLink, end) == 12);
     assert!(std::mem::offset_of!(AckeeNavLink, kind) == 24);
@@ -7428,6 +7571,10 @@ pub const ACKEE_API_1_51_SIZE: usize = 4600;
 /// The size of [`AckeeApi`] as ABI 1.52 laid it out, which is where the 1.53 entries begin.
 #[cfg(target_pointer_width = "64")]
 pub const ACKEE_API_1_52_SIZE: usize = 4688;
+
+/// The size of [`AckeeApi`] as ABI 1.53 laid it out, which is where the 1.54 entries begin.
+#[cfg(target_pointer_width = "64")]
+pub const ACKEE_API_1_53_SIZE: usize = 4712;
 
 #[cfg(test)]
 mod tests {

@@ -608,6 +608,76 @@ public:
 };
 ACKEE_REGISTER(CppChronicler);
 
+// Every ABI 1.54 call from gameplay code, like `Handheld` in the Rust probe: the same calls in
+// the same order, the same numbers reported.
+class CppHandheld : public ackee::Component {
+    ACKEE_COMPONENT(CppHandheld)
+public:
+    ACKEE_PROPERTY(bool, has) = false;
+    ACKEE_PROPERTY(std::int32_t, touches) = 0;
+    ACKEE_PROPERTY(std::int32_t, touch_id) = 0;
+    ACKEE_PROPERTY(float, touch_x) = 0.0f;
+    ACKEE_PROPERTY(float, touch_y) = 0.0f;
+    ACKEE_PROPERTY(float, start_x) = 0.0f;
+    ACKEE_PROPERTY(float, start_y) = 0.0f;
+    ACKEE_PROPERTY(float, pressure) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, gestures) = 0;
+    ACKEE_PROPERTY(std::int32_t, gesture_kind) = 0;
+    ACKEE_PROPERTY(float, gesture_x) = 0.0f;
+    ACKEE_PROPERTY(float, gesture_y) = 0.0f;
+    ACKEE_PROPERTY(float, inset_top) = 0.0f;
+    ACKEE_PROPERTY(float, inset_bottom) = 0.0f;
+    ACKEE_PROPERTY(std::int32_t, orientation) = 0;
+    ACKEE_PROPERTY(bool, locked) = false;
+    ACKEE_PROPERTY(bool, accelerometer) = false;
+    ACKEE_PROPERTY(float, accelerometer_y) = 0.0f;
+    ACKEE_PROPERTY(bool, gyroscope) = false;
+    ACKEE_PROPERTY(bool, buzzed) = false;
+    ACKEE_PROPERTY(std::int32_t, microphone) = 0;
+    ACKEE_PROPERTY(std::int32_t, camera) = 0;
+    ACKEE_PROPERTY(std::int32_t, lifecycle) = 0;
+    ACKEE_PROPERTY(std::int32_t, device) = 0;
+
+    void feel() {
+        has = has_mobile();
+        const auto fingers = Component::touches();
+        touches = static_cast<std::int32_t>(fingers.size());
+        if (!fingers.empty()) {
+            const auto& touch = fingers.front();
+            touch_id = static_cast<std::int32_t>(touch.id);
+            touch_x = touch.position.x;
+            touch_y = touch.position.y;
+            start_x = touch.start.x;
+            start_y = touch.start.y;
+            pressure = touch.pressure.value_or(-1.0f);
+        }
+        const auto made = Component::gestures();
+        gestures = static_cast<std::int32_t>(made.size());
+        if (!made.empty()) {
+            gesture_kind = static_cast<std::int32_t>(made.front().kind);
+            gesture_x = made.front().position.x;
+            gesture_y = made.front().position.y;
+        }
+        const auto insets = safe_area();
+        inset_top = insets.top;
+        inset_bottom = insets.bottom;
+        orientation = static_cast<std::int32_t>(Component::orientation());
+        locked = set_orientation(ackee::OrientationLock::Landscape);
+        const auto acceleration = sensor(ackee::Sensor::Accelerometer);
+        accelerometer = acceleration.has_value();
+        accelerometer_y = acceleration ? acceleration->y : 0.0f;
+        gyroscope = sensor(ackee::Sensor::Gyroscope).has_value();
+        buzzed = haptic(ackee::Haptic::Medium, 0.5f);
+        microphone = static_cast<std::int32_t>(request_permission(ackee::Permission::Microphone));
+        camera = static_cast<std::int32_t>(permission(ackee::Permission::Camera));
+        lifecycle = static_cast<std::int32_t>(Component::lifecycle());
+        device = static_cast<std::int32_t>(last_input_device());
+    }
+
+    ACKEE_FUNCTIONS(ACKEE_FUNCTION(feel))
+};
+ACKEE_REGISTER(CppHandheld);
+
 // Every ABI 1.18 navigation call from gameplay code, like `Navigator` in the Rust probe. Must
 // give the same report as it does on the same mesh, in the same order.
 class CppNavigator : public ackee::Component {

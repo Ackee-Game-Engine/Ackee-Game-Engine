@@ -221,6 +221,46 @@ Recordings (format 8) keep every finger's events in UI units, as they keep the c
 replay touches the same places in a window of another size, and gestures and on-screen
 controls come out the same.
 
+### From gameplay code
+
+Gameplay reads the fingers and gestures in UI units, as it reads the mouse (ABI 1.54):
+
+```rust
+// Rust
+for gesture in ctx.gestures() {
+    if let ackee::Gesture::Swipe { direction, .. } = gesture {
+        dash(direction);
+    }
+}
+if let Some(finger) = ctx.touches().first() {
+    aim_at(finger.position);
+}
+```
+
+```cpp
+// C++
+for (const ackee::Gesture& gesture : gestures()) {
+    if (gesture.is_swipe()) {
+        dash(gesture.direction);
+    }
+}
+```
+
+The same version brings what else a phone has. Each answers on a desktop as a desktop is: no
+insets, no sensors, no haptics, everything granted, always in front.
+
+| Call | What it says |
+|---|---|
+| `safe_area()` | What the notch, the rounded corners and the home indicator leave, as insets from each edge in UI units. Keep buttons and text inside it. |
+| `orientation()`, `set_orientation(lock)` | Which way up the device is held; free, portrait or landscape, within what `[ios] orientation` allows. On a desktop, the window's shape. |
+| `sensor(Sensor::Accelerometer)`, `sensor(Sensor::Gyroscope)` | The device's own motion, in g and radians a second (a pad's is `pad_motion`). |
+| `haptic(kind, intensity)` | Light, medium or heavy impacts; success, warning and error; and a selection tick. |
+| `request_permission(p)`, `permission(p)` | The microphone, the camera and notifications. The system's prompt goes up only for a permission never asked, so a game can ask where the player reaches what needs it; asking again after a no answers `Denied`. A permission `ackee.toml` gives no reason for in `[permissions]` is `Unavailable`. |
+| `lifecycle()` | `Active`, `Inactive` (a call or the app switcher over the game: pause it) or `Background`. |
+
+`last_input_device()` answers `Touch` after a finger touches down. Graphs have the same as nodes
+under **Input / Touch** and **Platform / Mobile**.
+
 ## Local players
 
 Up to four people can play at one machine, each on their own device: the keyboard and mouse

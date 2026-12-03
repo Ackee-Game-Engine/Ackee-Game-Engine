@@ -36,6 +36,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   double tap, long press, swipe, pinch and rotate gestures read from it.
 - Touch in the input map (Phase 100A14): `Gesture(...)` bindings, on-screen controls that a
   map's pad bindings read, `InputDevice::Touch`, and touches in input recordings (format 8).
+- ABI 1.54 (Phase 100A20, ADR 0135): touch and the phone from gameplay code. The fingers and
+  gestures in UI units, the safe area, orientation and its lock, the accelerometer and gyroscope,
+  haptics, permissions and whether the app is in front, in both SDKs and as graph nodes under
+  Input / Touch and Platform / Mobile. On a desktop they answer as a desktop. The SDKs'
+  `InputDevice` has `Touch`.
 - On-screen controls (Phase 100A15): virtual sticks (fixed or floating), buttons and swipe
   areas, each keeping its own finger, a stick reading as a gamepad stick does.
 - Phone and tablet screens (Phase 100A16): sizes, densities and safe areas of reference

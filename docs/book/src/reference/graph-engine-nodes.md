@@ -656,6 +656,14 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_clipboard` | `text`: string |  | `clipboard_set` |
 | `native.set_ime_area` | `area`: vec4 |  | `input_ime_area` |
 
+## Input / Touch
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.gesture` (pure) | `index`: i32 | `found`: bool, `kind`: i32, `position`: vec2, `direction`: vec2, `value`: f32 | `gesture_next` |
+| `native.touch` (pure) | `index`: i32 | `found`: bool, `id`: i64, `position`: vec2, `start`: vec2, `pressure`: f32 | `touch` |
+| `native.touch_count` (pure) |  | `Result`: i32 | `touch_count` |
+
 ## Math / Random
 
 | Node | Inputs | Outputs | ABI calls |
@@ -832,6 +840,19 @@ of 0 means every layer. A **latent** node waits: execution leaves by `Completed`
 | `native.set_vehicle_input` | `entity`: entity, `throttle`: f32, `brake`: f32, `steer`: f32, `handbrake`: bool | `Result`: bool | `vehicle_set_input` |
 | `native.vehicle_state` (pure) | `entity`: entity | `found`: bool, `gear`: i32, `rpm`: f32, `speed`: f32, `steer`: f32, `wheels_on_ground`: i32 | `vehicle_state` |
 | `native.vehicle_wheel` (pure) | `entity`: entity, `wheel`: i32 | `found`: bool, `location`: vec3, `rotation`: quat, `contact`: bool, `sliding`: bool, `slip`: f32, `load`: f32 | `vehicle_wheel` |
+
+## Platform / Mobile
+
+| Node | Inputs | Outputs | ABI calls |
+|---|---|---|---|
+| `native.app_lifecycle` (pure) |  | `Result`: i32 | `app_lifecycle_state` |
+| `native.device_orientation` (pure) |  | `Result`: i32 | `orientation` |
+| `native.haptic` | `kind`: i32, `intensity`: f32 | `Result`: bool | `haptic_play` |
+| `native.permission_state` (pure) | `permission`: i32 | `Result`: i32 | `permission_state` |
+| `native.request_permission` | `permission`: i32 | `Result`: i32 | `permission_request` |
+| `native.safe_area` (pure) |  | `left`: f32, `top`: f32, `right`: f32, `bottom`: f32 | `safe_area` |
+| `native.sensor` (pure) | `sensor`: i32 | `found`: bool, `value`: vec3 | `sensor_read` |
+| `native.set_orientation` | `lock`: i32 | `Result`: bool | `set_orientation` |
 
 ## Rendering / Camera
 

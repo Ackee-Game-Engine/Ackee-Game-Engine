@@ -9,6 +9,7 @@ pub mod app_menu;
 mod backend;
 pub mod clipboard;
 pub mod contexts;
+pub mod device;
 pub mod display;
 mod gamepad;
 pub mod onscreen;

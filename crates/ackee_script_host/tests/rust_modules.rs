@@ -59,6 +59,7 @@ fn loads_module_and_runs_lifecycle() {
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
             "probe_rust.Groundskeeper",
+            "probe_rust.Handheld",
             "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Layouts",
@@ -500,6 +501,18 @@ fn link_ends_and_the_clock_from_gameplay_code() {
     let mut host = ScriptHost::new();
     host.load_module(&mut world, &path).unwrap();
     common::check_chronicler(&mut host, &mut world, "probe_rust.Chronicler");
+    host.unload_all(&mut world);
+}
+
+/// ABI 1.54 from gameplay code: the fingers and a tap in UI units, a phone's safe area,
+/// orientation, sensors, haptics, permissions and lifecycle (Phase 100A20).
+#[test]
+fn touch_and_the_phone_from_gameplay_code() {
+    let path = common::probe_rust("a");
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    host.load_module(&mut world, &path).unwrap();
+    common::check_handheld(&mut host, &mut world, "probe_rust.Handheld");
     host.unload_all(&mut world);
 }
 
@@ -1310,6 +1323,7 @@ fn hot_reload_swaps_code_and_preserves_properties() {
             "probe_rust.Forecaster",
             "probe_rust.Gamer",
             "probe_rust.Groundskeeper",
+            "probe_rust.Handheld",
             "probe_rust.Heard",
             "probe_rust.Inventory",
             "probe_rust.Layouts",
@@ -1697,6 +1711,44 @@ fn frozen_abi_1_50_module_still_loads() {
     assert_eq!(get("table_holds_1_50"), Some(PropertyValue::Bool(true)));
     assert_eq!(get("particles"), Some(PropertyValue::I32(0)), "no emitter");
     assert_eq!(get("dlc"), Some(PropertyValue::Bool(false)), "no store");
+    host.unload_all(&mut world);
+}
+
+/// A module built against ABI 1.53 loads on a host with ABI 1.54 (touch and the phone as a
+/// platform) and runs unmodified: it reads only the table 1.53 laid out, and finds `clock_now`
+/// where 1.53 put it.
+#[test]
+fn frozen_abi_1_53_module_still_loads() {
+    let mut world = World::new();
+    let mut host = ScriptHost::new();
+    let id = host
+        .load_module(&mut world, common::probe_abi_1_53())
+        .unwrap();
+    let (_, info) = host.modules().find(|(m, _)| *m == id).unwrap();
+    assert_eq!(info.name, "probe_abi_1_53");
+    let ty = "probe_abi_1_53.Keeper";
+    assert_eq!(host.type_abi_minor(ty), Some(53));
+    let entity = world.spawn_bundle(Transform::from_xyz(0.0, 2.0, 0.0));
+    host.add_script(&mut world, entity, ty).unwrap();
+    for _ in 0..3 {
+        host.update(&mut world, 0.1);
+    }
+    let get = |name| host.get_property(&world, entity, ty, name);
+    assert_eq!(get("ticks"), Some(PropertyValue::I32(3)));
+    assert_eq!(get("table_holds_1_53"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("host_minor"),
+        Some(PropertyValue::I32(
+            ackee_script_api::ACKEE_API_VERSION_MINOR as i32
+        ))
+    );
+    assert_eq!(get("no_data"), Some(PropertyValue::I32(0)));
+    assert_eq!(get("transform_handle"), Some(PropertyValue::Bool(true)));
+    assert_eq!(
+        get("clock_simulated"),
+        Some(PropertyValue::Bool(true)),
+        "no frame loop, so no machine clock"
+    );
     host.unload_all(&mut world);
 }
 

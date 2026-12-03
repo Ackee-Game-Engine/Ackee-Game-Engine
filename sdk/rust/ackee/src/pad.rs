@@ -116,6 +116,8 @@ pub enum InputDevice {
     #[default]
     KeyboardMouse,
     Gamepad,
+    /// A finger on the screen (ABI 1.54).
+    Touch,
 }
 
 impl InputDevice {
@@ -123,6 +125,7 @@ impl InputDevice {
         match self {
             Self::KeyboardMouse => ACKEE_INPUT_DEVICE_KEYBOARD_MOUSE,
             Self::Gamepad => ACKEE_INPUT_DEVICE_GAMEPAD,
+            Self::Touch => ACKEE_INPUT_DEVICE_TOUCH,
         }
     }
 }
@@ -228,6 +231,7 @@ impl Context<'_> {
         // SAFETY: no pointers.
         match unsafe { (self.api().last_input_device)(self.raw.host) } {
             ACKEE_INPUT_DEVICE_GAMEPAD => InputDevice::Gamepad,
+            ACKEE_INPUT_DEVICE_TOUCH => InputDevice::Touch,
             _ => InputDevice::KeyboardMouse,
         }
     }

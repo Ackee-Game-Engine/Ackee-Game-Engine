@@ -6239,7 +6239,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 99 | 2D rendering, effects and light (ADR 0132, planned) | Sprite materials, effect layers, the 2D distance field, 2D particles, radiance-cascade GI. |
 | 100B | Android builds (ADR 0133, planned) | Android: one static library, GameActivity, Gradle, signing, lifecycle, ARM parity. |
 | 100A/100B | Mobile rendering and the cook (ADR 0134, planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
-| 100A/100B | Touch and the phone as a platform (ADR 0135, planned) | Touch, on-screen controls, safe areas, sensors, permissions. |
+| 100A/100B | Touch and the phone as a platform ([ADR 0135](adr/0135-touch-and-the-phone.md)) | Touch, on-screen controls, safe areas, sensors, permissions. |
 | 100A/100B | The dev loop on a device (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
 | 100A | macOS, iOS and iPadOS (ADR 0137, planned) | The macOS runtime and `.app`, iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
 | 100A/100B | Store readiness (ADR 0138, planned) | Store shims, app assets, parity and budgets on devices. |

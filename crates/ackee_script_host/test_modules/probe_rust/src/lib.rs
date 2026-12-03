@@ -1080,6 +1080,7 @@ ackee::module!(
         Gamer,
         Navigator,
         Chronicler,
+        Handheld,
         Mixer,
         Screener,
         Steward,
@@ -1167,6 +1168,7 @@ ackee::module!(
         Gamer,
         Navigator,
         Chronicler,
+        Handheld,
         Mixer,
         Screener,
         Steward,
@@ -2037,6 +2039,118 @@ impl Chronicler {
 }
 
 impl Behaviour for Chronicler {}
+
+/// Every ABI 1.54 call from gameplay code: the fingers and their gestures, the safe area, which
+/// way up, sensors, haptics, permissions and whether the app is in front. `CppHandheld` in the
+/// C++ probe does exactly the same, in the same order, and reports the same numbers.
+#[derive(Component, Debug, Default)]
+pub struct Handheld {
+    #[property]
+    has: bool,
+    #[property]
+    touches: i32,
+    #[property]
+    touch_id: i32,
+    #[property]
+    touch_x: f32,
+    #[property]
+    touch_y: f32,
+    #[property]
+    start_x: f32,
+    #[property]
+    start_y: f32,
+    /// -1 where the screen does not measure it.
+    #[property]
+    pressure: f32,
+    #[property]
+    gestures: i32,
+    #[property]
+    gesture_kind: i32,
+    #[property]
+    gesture_x: f32,
+    #[property]
+    gesture_y: f32,
+    #[property]
+    inset_top: f32,
+    #[property]
+    inset_bottom: f32,
+    #[property]
+    orientation: i32,
+    #[property]
+    locked: bool,
+    #[property]
+    accelerometer: bool,
+    #[property]
+    accelerometer_y: f32,
+    #[property]
+    gyroscope: bool,
+    #[property]
+    buzzed: bool,
+    #[property]
+    microphone: i32,
+    #[property]
+    camera: i32,
+    #[property]
+    lifecycle: i32,
+    #[property]
+    device: i32,
+}
+
+#[ackee::functions]
+impl Handheld {
+    #[function]
+    fn feel(&mut self, ctx: &mut Context<'_>) {
+        use ackee::{Gesture, Haptic, OrientationLock, Permission, Sensor};
+        self.has = ctx.has_mobile();
+        let touches = ctx.touches();
+        self.touches = touches.len() as i32;
+        if let Some(touch) = touches.first() {
+            self.touch_id = touch.id as i32;
+            (self.touch_x, self.touch_y) = (touch.position.x, touch.position.y);
+            (self.start_x, self.start_y) = (touch.start.x, touch.start.y);
+            self.pressure = touch.pressure.unwrap_or(-1.0);
+        }
+        let gestures = ctx.gestures();
+        self.gestures = gestures.len() as i32;
+        if let Some(gesture) = gestures.first() {
+            let (kind, at) = match *gesture {
+                Gesture::Tap { position } => (0, position),
+                Gesture::DoubleTap { position } => (1, position),
+                Gesture::LongPress { position } => (2, position),
+                Gesture::Swipe {
+                    start, direction, ..
+                } => {
+                    let kind = match direction.x.abs() >= direction.y.abs() {
+                        true if direction.x < 0.0 => 3,
+                        true => 4,
+                        false if direction.y < 0.0 => 5,
+                        false => 6,
+                    };
+                    (kind, start)
+                }
+                Gesture::Pinch { center, .. } => (7, center),
+                Gesture::Rotate { center, .. } => (8, center),
+            };
+            self.gesture_kind = kind;
+            (self.gesture_x, self.gesture_y) = (at.x, at.y);
+        }
+        let insets = ctx.safe_area();
+        (self.inset_top, self.inset_bottom) = (insets.top, insets.bottom);
+        self.orientation = ctx.orientation() as i32;
+        self.locked = ctx.set_orientation(OrientationLock::Landscape);
+        let accelerometer = ctx.sensor(Sensor::Accelerometer);
+        self.accelerometer = accelerometer.is_some();
+        self.accelerometer_y = accelerometer.map_or(0.0, |a| a.y);
+        self.gyroscope = ctx.sensor(Sensor::Gyroscope).is_some();
+        self.buzzed = ctx.haptic(Haptic::Medium, 0.5);
+        self.microphone = ctx.request_permission(Permission::Microphone) as i32;
+        self.camera = ctx.permission(Permission::Camera) as i32;
+        self.lifecycle = ctx.lifecycle() as i32;
+        self.device = ctx.last_input_device() as i32;
+    }
+}
+
+impl Behaviour for Handheld {}
 
 /// Every ABI 1.18 navigation call from gameplay code. `CppNavigator` in the C++ probe does
 /// exactly the same, in the same order, so the two report the same numbers on the same mesh.

@@ -1671,6 +1671,21 @@ struct LinkAndClockProbe : ackee::Component {
     using ackee::Component::nav_link;
     using ackee::Component::nav_set_link_enabled;
 };
+// ABI 1.54: touch and the phone as a platform.
+struct HandheldProbe : ackee::Component {
+    using ackee::Component::gestures;
+    using ackee::Component::has_mobile;
+    using ackee::Component::haptic;
+    using ackee::Component::last_input_device;
+    using ackee::Component::lifecycle;
+    using ackee::Component::orientation;
+    using ackee::Component::permission;
+    using ackee::Component::request_permission;
+    using ackee::Component::safe_area;
+    using ackee::Component::sensor;
+    using ackee::Component::set_orientation;
+    using ackee::Component::touches;
+};
 struct NavProbe : ackee::Component {
     using ackee::Component::has_navigation;
     using ackee::Component::nav_agent;
@@ -4374,6 +4389,75 @@ bool fake_clock_now(void*, AckeeClock* out) {
     return true;
 }
 
+// ABI 1.54: a phone held landscape right with one finger down, which tapped once; a camera
+// asked for once, the prompt still up.
+struct FakePhone {
+    std::uint32_t lock = ACKEE_ORIENTATION_LOCK_FREE;
+    std::uint32_t haptic = 99;
+    float intensity = 0.0f;
+    bool camera_asked = false;
+} g_phone;
+std::uint32_t fake_touch_count(void*) { return 1; }
+bool fake_touch(void*, std::uint32_t index, AckeeTouch* out) {
+    if (index != 0 || out == nullptr) {
+        return false;
+    }
+    *out = AckeeTouch{7, AckeeVec2{100.0f, 200.0f}, AckeeVec2{90.0f, 210.0f}, -1.0f, 0};
+    return true;
+}
+bool fake_gesture_next(void*, std::uint32_t index, AckeeGesture* out) {
+    if (out == nullptr || index > 1) {
+        return false;
+    }
+    *out = index == 0 ? AckeeGesture{ACKEE_GESTURE_TAP, AckeeVec2{300.0f, 100.0f}, AckeeVec2{}, 0.0f}
+                      : AckeeGesture{ACKEE_GESTURE_SWIPE_LEFT, AckeeVec2{50.0f, 60.0f}, AckeeVec2{-1.0f, 0.0f}, 80.0f};
+    return true;
+}
+bool fake_safe_area(void*, AckeeInsets* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    *out = AckeeInsets{0.0f, 47.0f, 0.0f, 34.0f};
+    return true;
+}
+std::uint32_t fake_orientation(void*) { return ACKEE_ORIENTATION_LANDSCAPE_RIGHT; }
+bool fake_set_orientation(void*, std::uint32_t lock) {
+    if (lock > ACKEE_ORIENTATION_LOCK_LANDSCAPE) {
+        return false;
+    }
+    g_phone.lock = lock;
+    return true;
+}
+bool fake_sensor_read(void*, std::uint32_t sensor, AckeeVec3* out) {
+    if (sensor != ACKEE_SENSOR_ACCELEROMETER || out == nullptr) {
+        return false;
+    }
+    *out = AckeeVec3{0.0f, -1.0f, 0.0f};
+    return true;
+}
+bool fake_haptic_play(void*, std::uint32_t kind, float intensity) {
+    g_phone.haptic = kind;
+    g_phone.intensity = intensity;
+    return true;
+}
+std::uint32_t fake_permission_state(void*, std::uint32_t permission) {
+    switch (permission) {
+    case ACKEE_PERMISSION_MICROPHONE:
+        return ACKEE_PERMISSION_GRANTED;
+    case ACKEE_PERMISSION_CAMERA:
+        return g_phone.camera_asked ? ACKEE_PERMISSION_ASKING : ACKEE_PERMISSION_NOT_ASKED;
+    default:
+        return ACKEE_PERMISSION_UNAVAILABLE;
+    }
+}
+std::uint32_t fake_permission_request(void* host, std::uint32_t permission) {
+    if (permission == ACKEE_PERMISSION_CAMERA) {
+        g_phone.camera_asked = true;
+    }
+    return fake_permission_state(host, permission);
+}
+std::uint32_t fake_app_lifecycle_state(void*) { return ACKEE_LIFECYCLE_INACTIVE; }
+
 const AckeeApi g_api{
     ACKEE_API_VERSION_MAJOR,
     ACKEE_API_VERSION_MINOR,
@@ -4968,6 +5052,17 @@ const AckeeApi g_api{
     fake_pad_steam_input,
     fake_nav_link,
     fake_clock_now,
+    fake_touch_count,
+    fake_touch,
+    fake_gesture_next,
+    fake_safe_area,
+    fake_orientation,
+    fake_set_orientation,
+    fake_sensor_read,
+    fake_haptic_play,
+    fake_permission_request,
+    fake_permission_state,
+    fake_app_lifecycle_state,
 };
 
 const AckeeComponentInfo* find(const AckeeModuleDesc& desc, std::string_view name) {
@@ -8033,6 +8128,65 @@ int main() {
         check(!probe.has_nav_link_ends() && !probe.has_clock() && !probe.nav_link(ladder).has_value() &&
                   !probe.clock().has_value(),
               "an older host has no link ends and no clock");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+    }
+
+    // ABI 1.54: touch and the phone as a platform.
+    {
+        HandheldProbe probe;
+        AckeeContext probe_ctx{&g_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &probe_ctx);
+        check(probe.has_mobile(), "a 1.54 host has the phone calls");
+        const auto fingers = probe.touches();
+        check(fingers.size() == 1 && fingers[0].id == 7 && fingers[0].position == ackee::Vec2{100.0f, 200.0f} &&
+                  fingers[0].start == ackee::Vec2{90.0f, 210.0f} && !fingers[0].pressure.has_value(),
+              "a finger, its pressure unmeasured");
+        const auto made = probe.gestures();
+        check(made.size() == 2 && made[0].kind == ackee::GestureKind::Tap && made[0].position == ackee::Vec2{300.0f, 100.0f} &&
+                  !made[0].is_swipe(),
+              "a tap, read until the host says there are no more");
+        check(made[1].is_swipe() && made[1].direction == ackee::Vec2{-1.0f, 0.0f} && made[1].value == 80.0f,
+              "and a swipe left, its length");
+        check(probe.safe_area() == ackee::Insets{0.0f, 47.0f, 0.0f, 34.0f}, "the safe area");
+        check(probe.orientation() == ackee::Orientation::LandscapeRight, "held landscape right");
+        check(probe.set_orientation(ackee::OrientationLock::Portrait) && g_phone.lock == ACKEE_ORIENTATION_LOCK_PORTRAIT,
+              "locked to portrait");
+        const auto acceleration = probe.sensor(ackee::Sensor::Accelerometer);
+        check(acceleration.has_value() && acceleration->y == -1.0f && !probe.sensor(ackee::Sensor::Gyroscope).has_value(),
+              "an accelerometer and no gyroscope");
+        check(probe.haptic(ackee::Haptic::Success) && g_phone.haptic == ACKEE_HAPTIC_SUCCESS && g_phone.intensity == 1.0f,
+              "a haptic, at full strength by default");
+        check(probe.permission(ackee::Permission::Camera) == ackee::PermissionState::NotAsked &&
+                  probe.request_permission(ackee::Permission::Camera) == ackee::PermissionState::Asking &&
+                  probe.permission(ackee::Permission::Microphone) == ackee::PermissionState::Granted &&
+                  probe.permission(static_cast<ackee::Permission>(42)) == ackee::PermissionState::Unavailable,
+              "permissions as the host has them");
+        check(probe.lifecycle() == ackee::Lifecycle::Inactive, "not in front");
+        ackee::detail::ComponentAccess::set_context(probe, nullptr);
+
+        // A host from before 1.54 has none of them, and the SDK answers as a desktop does.
+        AckeeApi old_api = g_api;
+        old_api.abi_minor = ACKEE_MOBILE_MINOR - 1;
+        old_api.touch_count = nullptr;
+        old_api.touch = nullptr;
+        old_api.gesture_next = nullptr;
+        old_api.safe_area = nullptr;
+        old_api.orientation = nullptr;
+        old_api.set_orientation = nullptr;
+        old_api.sensor_read = nullptr;
+        old_api.haptic_play = nullptr;
+        old_api.permission_request = nullptr;
+        old_api.permission_state = nullptr;
+        old_api.app_lifecycle_state = nullptr;
+        AckeeContext old_ctx{&old_api, &g_engine, AckeeEntity{7, 3}};
+        ackee::detail::ComponentAccess::set_context(probe, &old_ctx);
+        check(!probe.has_mobile() && probe.touches().empty() && probe.gestures().empty() &&
+                  probe.safe_area() == ackee::Insets{} && probe.orientation() == ackee::Orientation::LandscapeLeft &&
+                  !probe.set_orientation(ackee::OrientationLock::Free) &&
+                  !probe.sensor(ackee::Sensor::Accelerometer).has_value() && !probe.haptic(ackee::Haptic::Light) &&
+                  probe.request_permission(ackee::Permission::Camera) == ackee::PermissionState::Granted &&
+                  probe.lifecycle() == ackee::Lifecycle::Active,
+              "an older host answers as a desktop");
         ackee::detail::ComponentAccess::set_context(probe, nullptr);
     }
 

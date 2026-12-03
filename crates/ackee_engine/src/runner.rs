@@ -156,6 +156,9 @@ struct Runner {
 
 pub(crate) fn run_windowed(app: App) -> Result<(), EngineError> {
     let event_loop = EventLoop::new().map_err(EngineError::EventLoop)?;
+    // ⌘Q closes the window as its close button does (see `macos_quit`).
+    #[cfg(target_os = "macos")]
+    ackee_platform::macos_quit::route_quit_to_close();
     let mut runner = Runner {
         app,
         window: None,
@@ -458,13 +461,17 @@ impl ApplicationHandler for Runner {
         }
         // What the player's keyboard prints on its keys, for prompts (ABI 1.22); the IME stays
         // off until a text field asks for it.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(layout) = self
             .app
             .world
             .resource_mut::<ackee_platform::KeyboardLayout>()
         {
-            for (key, label) in crate::key_labels_windows::layout_labels() {
+            #[cfg(windows)]
+            let labels = crate::key_labels_windows::layout_labels();
+            #[cfg(target_os = "macos")]
+            let labels = crate::key_labels_macos::layout_labels();
+            for (key, label) in labels {
                 layout.set(key, label);
             }
         }

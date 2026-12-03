@@ -182,9 +182,11 @@ notarytool store-credentials`; Ackee never sees them. A package made with `--sta
 module into the player, so the hardened runtime needs no library-validation exception; the
 stock player loads `Frameworks/` with the same team's signature, which needs none either.
 
-macOS packages are for Apple silicon only: there is no Intel or universal build. Not built for
-macOS yet: the debug symbols `ackee package` keeps for crash reports are PDBs, so on a Mac none
-are kept (a `.dSYM` would be), and Steam's libraries are packaged for Windows and Linux only.
+macOS packages are for Apple silicon only: there is no Intel or universal build. A game with
+`[platform] steam_app_id` gets Steam's shim and Valve's `libsteam_api.dylib` (from the
+Steamworks SDK's `redistributable_bin/osx`) in `Contents/MacOS`, beside the player, and the
+crash reports' symbols are the binaries themselves (see
+[Crash reports](crash-reports.md#debug-symbols)).
 
 ## Linking the module into the executable
 

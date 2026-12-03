@@ -21,5 +21,11 @@ gilrs.workspace = true
 # The system clipboard (ABI 1.51); already in the build through the editor's egui-winit.
 arboard = { workspace = true }
 
+# A loose run's Dock icon (`window_icon.rs`, Phase 11). Already in the build through winit.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSArray"] }
+
 [lints]
 workspace = true

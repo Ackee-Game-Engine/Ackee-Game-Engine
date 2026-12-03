@@ -7,6 +7,8 @@
 //!     Info.plist             the bundle's name, id, version and icon (see [`info_plist`])
 //!     MacOS/blaster_rust     the player, renamed after the project
 //!     MacOS/blaster_rust_server   with --server: the dedicated server
+//!     MacOS/libackee_steam.dylib, libsteam_api.dylib   for a game with `[platform]
+//!                            steam_app_id`, where this installation has them
 //!     Frameworks/libblaster_rust.dylib   the gameplay module (none with --static)
 //!     Resources/game.toml    how the player starts the game; its modules are
 //!                            `../Frameworks/...`, since they are relative to it
@@ -143,7 +145,15 @@ pub fn wrap(
         if path == bundle.app || entry.file_name() == "patch" {
             continue;
         }
-        rename(&path, &bundle.resources.join(entry.file_name()))?;
+        // Libraries the player loads from beside itself (Steam's shim and Valve's library) go
+        // with it into `MacOS`; everything else is a resource.
+        let library = path.extension().is_some_and(|ext| ext == "dylib");
+        let dir = if library {
+            &bundle.macos
+        } else {
+            &bundle.resources
+        };
+        rename(&path, &dir.join(entry.file_name()))?;
     }
 
     let icon = match &project.manifest.package.icon {

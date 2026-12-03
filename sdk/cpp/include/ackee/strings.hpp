@@ -27,6 +27,11 @@
 #include <system_error>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <cstdlib>
+#include <xlocale.h>
+#endif
+
 namespace ackee {
 namespace strings {
 
@@ -269,6 +274,24 @@ namespace detail {
     if (text[0] == '+' || text[0] == '-') {
         text.remove_prefix(1);
     }
+#if defined(__APPLE__)
+    // Apple's libc++ has no floating-point `from_chars` before Xcode 16.3, so the C library's
+    // parser does it, in the "C" locale so the decimal point is always `.`. Apple's `strtof` is
+    // correctly rounded and, like Rust, gives an infinity on overflow and zero or a subnormal
+    // on underflow. It reads up to a NUL, which a string view need not end in: hence the copy.
+    static const locale_t c_locale = newlocale(LC_ALL_MASK, "C", nullptr);
+    std::string copy;
+    try {
+        copy.assign(text);
+    } catch (...) {
+        return std::nullopt;
+    }
+    char* end = nullptr;
+    const float value = strtof_l(copy.c_str(), &end, c_locale);
+    if (end != copy.c_str() + copy.size()) {
+        return std::nullopt;
+    }
+#else
     float value = 0.0f;
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
     if (result.ec == std::errc::result_out_of_range) {
@@ -285,6 +308,7 @@ namespace detail {
     } else if (result.ec != std::errc{}) {
         return std::nullopt;
     }
+#endif
     return negative ? -value : value;
 }
 

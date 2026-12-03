@@ -105,6 +105,9 @@ pub fn run_with_launch(
     let event_loop = EventLoop::<egui_winit::accesskit_winit::Event>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
+    // ⌘Q asks about unsaved changes, as closing the window does.
+    #[cfg(target_os = "macos")]
+    ackee_engine::platform::macos_quit::route_quit_to_close();
     let mut shell = Shell {
         launched: Instant::now(),
         proxy: event_loop.create_proxy(),

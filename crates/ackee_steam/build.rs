@@ -12,7 +12,8 @@
 //! with their warnings off, so the shim's own code builds at `/W4`. On Windows `steam_api64.dll`
 //! is delay-loaded: the shim loads without it and its init says it is missing, where an import
 //! would have failed the load with "module not found". On Linux the shim finds
-//! `libsteam_api.so` beside itself through `$ORIGIN`.
+//! `libsteam_api.so` beside itself through `$ORIGIN`, and on macOS `libsteam_api.dylib`
+//! (`redistributable_bin/osx`) through `@loader_path`.
 
 use std::env;
 use std::path::PathBuf;
@@ -37,6 +38,8 @@ fn main() {
     ) {
         ("windows", "x86_64", "msvc") => ("win64", "steam_api64"),
         ("linux", "x86_64", _) => ("linux64", "steam_api"),
+        // One universal library for both Mac architectures; packages are Apple silicon's.
+        ("macos", "aarch64" | "x86_64", _) => ("osx", "steam_api"),
         _ => {
             println!(
                 "cargo::warning=STEAMWORKS_SDK is set but the target is {target_arch}-{target_os}-{target_env}; \
@@ -77,6 +80,9 @@ fn main() {
     if target_os == "windows" {
         println!("cargo::rustc-link-arg=/DELAYLOAD:steam_api64.dll");
         println!("cargo::rustc-link-lib=delayimp");
+    } else if target_os == "macos" {
+        // The shim finds libsteam_api.dylib beside itself, as `$ORIGIN` does on Linux.
+        println!("cargo::rustc-link-arg=-Wl,-rpath,@loader_path");
     } else {
         println!("cargo::rustc-link-arg=-Wl,-rpath,$ORIGIN");
     }

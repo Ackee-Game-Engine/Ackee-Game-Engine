@@ -56,19 +56,16 @@ pub(crate) struct Displays {
     alt: bool,
 }
 
-/// What winit's monitor is, as gameplay reads it. `names` are the monitors' own names by the
-/// platform's device name, where the platform has them.
+/// What winit's monitor is, as gameplay reads it. `names` are the monitors' own names, where
+/// the platform has them (see [`MonitorNames`]).
 fn monitor_info(
     monitor: &MonitorHandle,
     primary: bool,
-    names: &std::collections::HashMap<String, String>,
+    names: &MonitorNames,
     index: usize,
 ) -> MonitorInfo {
-    let device = monitor.name();
-    let name = device
-        .as_ref()
-        .and_then(|device| names.get(device).cloned())
-        .or(device)
+    let name = own_name(monitor, names)
+        .or_else(|| monitor.name())
         .unwrap_or_else(|| format!("Monitor {}", index + 1));
     let position = monitor.position();
     let size = monitor.size();
@@ -86,15 +83,42 @@ fn monitor_info(
     }
 }
 
+/// The monitors' own names: by Windows' GDI device name (`\\.\DISPLAY2`), and on macOS by the
+/// Core Graphics display id, since winit's name for a Mac monitor is its model number and two of
+/// one model share it.
+#[cfg(not(target_os = "macos"))]
+type MonitorNames = std::collections::HashMap<String, String>;
+#[cfg(target_os = "macos")]
+type MonitorNames = std::collections::HashMap<u32, String>;
+
 /// The monitors' own names, where the platform has them.
-fn monitor_names() -> std::collections::HashMap<String, String> {
+fn monitor_names() -> MonitorNames {
     #[cfg(windows)]
     {
         crate::display_windows::monitor_names()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        std::collections::HashMap::new()
+        crate::display_macos::monitor_names()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        MonitorNames::new()
+    }
+}
+
+/// `monitor`'s own name in `names`.
+fn own_name(monitor: &MonitorHandle, names: &MonitorNames) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::MonitorHandleExtMacOS;
+        names.get(&monitor.native_id()).cloned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        monitor
+            .name()
+            .and_then(|device| names.get(&device).cloned())
     }
 }
 
@@ -165,6 +189,10 @@ impl Displays {
                 monitor_info(monitor, primary.as_ref() == Some(monitor), &names, index)
             })
             .collect();
+        ackee_core::log::debug!(
+            monitors = ?self.monitors.iter().map(|monitor| &monitor.name).collect::<Vec<_>>(),
+            "monitors"
+        );
     }
 
     /// Which of the monitors the window is on.

@@ -70,6 +70,13 @@ accesskit_winit = "0.32"
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Devices_Display", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Time"] }
 
+# The monitors' own names (`display_macos.rs`, Phase 11). Already in the build through winit
+# and wgpu's Metal backend.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSDictionary", "NSValue", "NSArray"] }
+
 # The machine's local offset from UTC, for the wall clock gameplay reads (`wall_clock.rs`,
 # ABI 1.53). Already in the build through winit, gilrs and the standard library's own users.
 [target.'cfg(unix)'.dependencies]

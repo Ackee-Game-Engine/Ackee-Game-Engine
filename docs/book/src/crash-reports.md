@@ -138,6 +138,12 @@ symbols_project = "my-game"
 
 Keep them for as long as that build is played: a later build's symbols do not match.
 
+On macOS there are no PDBs. A release build keeps its symbol table, and a minidump names each
+Mac module by its Mach-O UUID, so `ackee package` keeps the player and the module themselves,
+and `--upload-symbols` sends those, named by their UUIDs. A crash's report names the Mach
+exception (`Mach exception 1 (EXC_BAD_ACCESS)`) where Windows names its exception code and Linux
+its signal.
+
 **The build id.** Every package's `game.toml` is stamped with a `build_id` (`<game>-<time>`, or
 `--build-id`), which every crash report carries (`game.build`) and which Sentry shows as the
 event's *dist* and a `build` tag; `ackee package --steam` writes it into the Steam build's

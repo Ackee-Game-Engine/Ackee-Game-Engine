@@ -11,8 +11,17 @@
 //! - otherwise, or where the executable has none (`ackee run`'s player), the image in
 //!   [`WindowConfig::icon`](crate::WindowConfig::icon), which `ackee run` reads from `[package]
 //!   icon`. X11 shows it too; Wayland has no window icons, and takes a desktop file's.
+//!
+//! A Mac window has no icon of its own: the Dock shows the application's. A packaged game's is
+//! the `.icns` in its app bundle; a loose run (`ackee run`'s player, outside a bundle) gets the
+//! fallback image as its Dock icon instead (see `dock_icon`).
 
-use winit::window::{Icon, Window};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+
+#[cfg(not(target_os = "macos"))]
+use winit::window::Icon;
+use winit::window::Window;
 
 /// An icon image: RGBA8, `width` by `height`, rows from the top.
 #[derive(Clone, PartialEq, Eq)]
@@ -56,6 +65,14 @@ pub fn apply(window: &Window, fallback: Option<&WindowIcon>) {
             return;
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        if let Some(icon) = fallback.filter(|_| !in_app_bundle()) {
+            dock_icon(icon);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
     let Some(icon) = fallback.and_then(to_winit) else {
         return;
     };
@@ -64,9 +81,85 @@ pub fn apply(window: &Window, fallback: Option<&WindowIcon>) {
         use winit::platform::windows::WindowExtWindows;
         window.set_taskbar_icon(Some(icon.clone()));
     }
+    #[cfg(not(target_os = "macos"))]
     window.set_window_icon(Some(icon));
 }
 
+/// Whether this program runs from an app bundle (`<Game>.app/Contents/MacOS/`), whose
+/// `Info.plist` already names its icon.
+#[cfg(target_os = "macos")]
+fn in_app_bundle() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        exe.parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .is_some_and(|bundle| bundle.extension().is_some_and(|ext| ext == "app"))
+    })
+}
+
+/// Makes `icon` the application's Dock icon. Nothing off the main thread, where AppKit may not
+/// be asked, or for an image AppKit will not take.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "NSBitmapImageRep is made over a buffer it allocates and this fills"
+)]
+fn dock_icon(icon: &WindowIcon) {
+    use objc2::AllocAnyThread;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSBitmapImageRep, NSDeviceRGBColorSpace, NSImage};
+    use objc2_foundation::NSSize;
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let (Ok(width), Ok(height)) = (isize::try_from(icon.width), isize::try_from(icon.height))
+    else {
+        return;
+    };
+    let row = width * 4;
+    if icon.rgba.len() != (row * height) as usize {
+        return;
+    }
+    // SAFETY: null planes ask the representation to allocate its own buffer, of `row * height`
+    // bytes for 8-bit RGBA (four samples with alpha, meshed); the colour space is AppKit's own
+    // constant.
+    let Some(bitmap) = (unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            width,
+            height,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            row,
+            32,
+        )
+    }) else {
+        return;
+    };
+    // SAFETY: the buffer the representation allocated above is `row * height` bytes, which the
+    // check above made the image's length, and nothing else holds it while it is filled.
+    unsafe {
+        let data = bitmap.bitmapData();
+        if data.is_null() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(icon.rgba.as_ptr(), data, icon.rgba.len());
+    }
+    let image = NSImage::initWithSize(
+        NSImage::alloc(),
+        NSSize::new(icon.width as f64, icon.height as f64),
+    );
+    image.addRepresentation(&bitmap);
+    // SAFETY: setting the Dock icon takes the image, which AppKit retains.
+    unsafe { NSApplication::sharedApplication(main_thread).setApplicationIconImage(Some(&image)) };
+}
+
+#[cfg(not(target_os = "macos"))]
 fn to_winit(icon: &WindowIcon) -> Option<Icon> {
     Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height)
         .inspect_err(|error| ackee_core::log::warn!(%error, "the window icon is not used"))

@@ -22,6 +22,14 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   ([Packaging](docs/book/src/packaging.md#on-macos-an-app-bundle)).
 - macOS: a game's saves, caches and settings go in `~/Library/Application Support` and
   `~/Library/Caches`, and the editor's menus show shortcuts as ⌘, ⇧ and ⌥.
+- macOS: ⌘Q (and Quit from the Dock) closes the window as its close button does, so the editor
+  asks about unsaved changes first; the Dock shows `[package] icon` while `ackee run` runs a
+  game; display settings name a monitor as System Settings does ("Built-in Retina Display");
+  key prompts follow the keyboard layout (`Z` at `KeyW` on AZERTY); a crash report names its
+  Mach exception (`EXC_BAD_ACCESS`), and `ackee package` keeps the binaries as its symbols,
+  which `--upload-symbols` sends under their Mach-O UUIDs; a Steam game's `libsteam_api.dylib` goes in
+  `Contents/MacOS`; the launcher's Stop ends what a build started; the C++ SDK builds with
+  Apple Clang.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.

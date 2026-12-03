@@ -674,11 +674,26 @@ fn write_patch(
 /// `target/symbols/<game>/<time>/`, since a build's symbols match only its own binaries;
 /// the binaries are kept beside them, which unwinding a minidump also reads.
 fn keep_symbols(project: &Project, binaries: &[PathBuf]) -> Result<Option<PathBuf>, String> {
-    let found: Vec<(&PathBuf, PathBuf)> = binaries
-        .iter()
-        .map(|binary| (binary, binary.with_extension("pdb")))
-        .filter(|(_, pdb)| pdb.is_file())
-        .collect();
+    // On macOS a release binary keeps its symbol table and is named by its Mach-O UUID, so the
+    // binaries are the symbols (`ackee_engine::report::symbols::macho_uuid`); elsewhere each
+    // binary's PDB.
+    let found: Vec<(&PathBuf, Option<PathBuf>)> = if cfg!(target_os = "macos") {
+        binaries
+            .iter()
+            .filter(|binary| {
+                std::fs::read(binary)
+                    .is_ok_and(|data| ackee_engine::report::symbols::macho_uuid(&data).is_some())
+            })
+            .map(|binary| (binary, None))
+            .collect()
+    } else {
+        binaries
+            .iter()
+            .map(|binary| (binary, binary.with_extension("pdb")))
+            .filter(|(_, pdb)| pdb.is_file())
+            .map(|(binary, pdb)| (binary, Some(pdb)))
+            .collect()
+    };
     if found.is_empty() {
         return Ok(None);
     }
@@ -706,7 +721,7 @@ fn keep_symbols(project: &Project, binaries: &[PathBuf]) -> Result<Option<PathBu
         }
     }
     for (binary, pdb) in found {
-        for file in [binary, &pdb] {
+        for file in std::iter::once(binary).chain(pdb.as_ref()) {
             let name = file.file_name().ok_or("a binary path has no file name")?;
             copy(file, &dir.join(name))?;
         }

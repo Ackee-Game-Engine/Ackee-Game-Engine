@@ -43,6 +43,8 @@ pub mod destruction;
 pub mod destruction_api;
 pub mod dev_console;
 mod display;
+#[cfg(target_os = "macos")]
+mod display_macos;
 #[cfg(windows)]
 mod display_windows;
 pub mod effects;
@@ -69,6 +71,10 @@ pub mod hair;
 pub mod impact_sounds;
 pub mod import_report;
 pub mod impostors;
+#[cfg(any(windows, target_os = "macos"))]
+mod key_labels;
+#[cfg(target_os = "macos")]
+mod key_labels_macos;
 #[cfg(windows)]
 mod key_labels_windows;
 pub mod level_streaming;

@@ -67,6 +67,9 @@ impl Job {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::probe::hide_console(&mut command);
+        // A group of its own, which `kill_tree` ends whole.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(|e| {
             format!(
                 "cannot start `{}`: {e}",
@@ -209,8 +212,19 @@ fn kill_tree(pid: u32) {
     let _ = command.status();
 }
 
-/// Elsewhere the children of a build end with the pipes they write to.
-#[cfg(not(windows))]
+/// Stops the process group `pid` leads ([`Job::start`] gives each job its own), so the
+/// compilers and linkers a build started stop with it rather than when their pipes close.
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-TERM", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(windows, unix)))]
 fn kill_tree(_pid: u32) {}
 
 #[cfg(test)]
@@ -318,6 +332,41 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(30),
             "cancelling does not wait for the program"
+        );
+    }
+
+    /// A build is a tree: cargo starts rustc, which starts the linker. Stopping the job stops a
+    /// grandchild too, which on Unix would otherwise outlive it.
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_stops_what_the_job_started() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 300 & echo grandchild $!; wait"]);
+        let job = Job::start("Tree", command, Arc::new(|| {})).unwrap();
+        wait_until(&job, |job| job.text().contains("grandchild "));
+        let pid: u32 = job
+            .text()
+            .split_whitespace()
+            .skip_while(|word| *word != "grandchild")
+            .nth(1)
+            .and_then(|pid| pid.parse().ok())
+            .expect("the shell printed its child's id");
+        let alive = |pid: u32| {
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        assert!(alive(pid));
+        job.cancel();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !alive(pid),
+            "the grandchild {pid} outlived the cancelled job"
         );
     }
 }

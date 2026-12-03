@@ -120,6 +120,15 @@ mod imp {
             let _ = crashes.send_message(EXCEPTION, context.exception_code.to_le_bytes());
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let _ = crashes.send_message(EXCEPTION, context.siginfo.ssi_signo.to_le_bytes());
+            // The Mach exception's kind (`EXC_BAD_ACCESS`...), or 0 where there is none.
+            #[cfg(target_os = "macos")]
+            let _ = crashes.send_message(
+                EXCEPTION,
+                context
+                    .exception
+                    .map_or(0, |exception| exception.kind)
+                    .to_le_bytes(),
+            );
             let _ = crashes.ping();
             crash_handler::CrashEventResult::Handled(crashes.request_dump(context).is_ok())
         };
@@ -268,6 +277,24 @@ mod imp {
         let Some(code) = code else {
             return "a native crash".to_owned();
         };
+        if cfg!(target_os = "macos") {
+            // Mach exception kinds, from <mach/exception_types.h>.
+            let name = match code {
+                1 => Some("EXC_BAD_ACCESS"),
+                2 => Some("EXC_BAD_INSTRUCTION"),
+                3 => Some("EXC_ARITHMETIC"),
+                5 => Some("EXC_SOFTWARE"),
+                6 => Some("EXC_BREAKPOINT"),
+                10 => Some("EXC_CRASH"),
+                11 => Some("EXC_RESOURCE"),
+                12 => Some("EXC_GUARD"),
+                _ => None,
+            };
+            return match name {
+                Some(name) => format!("Mach exception {code} ({name})"),
+                None => format!("Mach exception {code}"),
+            };
+        }
         let meaning = if cfg!(windows) {
             match code {
                 0xC000_0005 => Some("access violation"),
@@ -333,6 +360,9 @@ mod imp {
                     "exception 0xC0000005 (access violation)"
                 );
                 assert_eq!(describe(Some(0x1234)), "exception 0x00001234");
+            } else if cfg!(target_os = "macos") {
+                assert_eq!(describe(Some(1)), "Mach exception 1 (EXC_BAD_ACCESS)");
+                assert_eq!(describe(Some(99)), "Mach exception 99");
             } else {
                 assert_eq!(describe(Some(11)), "signal 11 (SIGSEGV)");
             }

@@ -361,6 +361,55 @@ pub fn debug_id(guid: &[u8; 16], age: u32) -> String {
     )
 }
 
+// ----- Mach-O (macOS) ----------------------------------------------------------------------
+
+/// A 64-bit little-endian Mach-O file's magic number (`MH_MAGIC_64`): every Apple silicon
+/// executable and library.
+const MH_MAGIC_64: u32 = 0xFEED_FACF;
+/// The load command that carries the binary's UUID.
+const LC_UUID: u32 = 0x1B;
+
+/// The debug id of a Mach-O binary, which is how a minidump names a macOS module and how Sentry
+/// matches the file that symbolicates it: the `LC_UUID` load command's UUID, written as one.
+/// A release build keeps its symbol table, so the binary itself is the Mac's counterpart of a
+/// PDB with its public symbols. `None` for anything else.
+pub fn macho_uuid(data: &[u8]) -> Option<String> {
+    let u32_at = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    if u32_at(0)? != MH_MAGIC_64 {
+        return None;
+    }
+    let commands = u32_at(16)?;
+    // The 64-bit header is 32 bytes; the load commands follow it.
+    let mut at = 32usize;
+    for _ in 0..commands {
+        let (cmd, size) = (u32_at(at)?, u32_at(at + 4)? as usize);
+        if cmd == LC_UUID {
+            let uuid = data.get(at + 8..at + 24)?;
+            return Some(format!(
+                "{}-{}-{}-{}-{}",
+                hex(&uuid[0..4]),
+                hex(&uuid[4..6]),
+                hex(&uuid[6..8]),
+                hex(&uuid[8..10]),
+                hex(&uuid[10..16])
+            ));
+        }
+        if size < 8 {
+            return None;
+        }
+        at = at.checked_add(size)?;
+    }
+    None
+}
+
+/// The debug id of a debug file of either kind: a PDB's GUID and age, or a Mach-O's UUID.
+pub fn debug_file_id(data: &[u8]) -> Result<String, String> {
+    match macho_uuid(data) {
+        Some(id) => Ok(id),
+        None => Pdb::parse(data).map(|pdb| pdb.debug_id()),
+    }
+}
+
 // ----- Uploading ---------------------------------------------------------------------------
 
 /// Where a game's symbols go: a Sentry or GlitchTip, its organization and project, and a token
@@ -451,9 +500,7 @@ pub fn upload(server: &SymbolServer, pdbs: &[PathBuf]) -> Result<Uploaded, Strin
     for path in pdbs {
         let data =
             std::fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-        let id = Pdb::parse(&data)
-            .map_err(|e| format!("`{}`: {e}", path.display()))?
-            .debug_id();
+        let id = debug_file_id(&data).map_err(|e| format!("`{}`: {e}", path.display()))?;
         let chunks: Vec<&[u8]> = data.chunks(options.chunk_size).collect();
         let checksums: Vec<String> = chunks.iter().map(|chunk| hex(&sha1(chunk))).collect();
         let checksum = hex(&sha1(&data));
@@ -562,6 +609,13 @@ pub fn pdbs_in(dir: &Path) -> Result<BTreeMap<PathBuf, String>, String> {
         {
             let id = Pdb::read(&path)?.debug_id();
             found.insert(path, id);
+        } else if cfg!(target_os = "macos") && path.is_file() {
+            // On macOS the kept binaries are the debug files (see [`macho_uuid`]).
+            let data = std::fs::read(&path)
+                .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+            if let Some(id) = macho_uuid(&data) {
+                found.insert(path, id);
+            }
         }
     }
     Ok(found)
@@ -570,6 +624,38 @@ pub fn pdbs_in(dir: &Path) -> Result<BTreeMap<PathBuf, String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Mach-O header with two load commands, the second the UUID.
+    #[test]
+    fn a_mach_o_binary_is_named_by_its_uuid() {
+        let mut data = Vec::new();
+        for word in [MH_MAGIC_64, 0x0100_000C, 0, 6, 2, 40, 0, 0] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        // Some other command of 16 bytes, then LC_UUID of 24.
+        for word in [0x32u32, 16, 0, 0] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        data.extend_from_slice(&LC_UUID.to_le_bytes());
+        data.extend_from_slice(&24u32.to_le_bytes());
+        data.extend_from_slice(&[
+            0x6F, 0xAE, 0x9C, 0xD9, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x01, 0x02,
+            0x03, 0x04,
+        ]);
+        assert_eq!(
+            macho_uuid(&data).as_deref(),
+            Some("6fae9cd9-1234-5678-9abc-def001020304")
+        );
+        assert_eq!(
+            debug_file_id(&data).unwrap(),
+            "6fae9cd9-1234-5678-9abc-def001020304"
+        );
+        assert_eq!(macho_uuid(b"MZ not a mach-o file"), None);
+        // A command that claims to be shorter than its own header ends the walk.
+        let mut broken = data.clone();
+        broken[36..40].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(macho_uuid(&broken), None);
+    }
 
     #[test]
     fn sha1_matches_the_standards_vectors() {

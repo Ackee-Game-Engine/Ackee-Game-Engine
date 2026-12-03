@@ -34,6 +34,7 @@ import json
 import os
 import queue
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -149,7 +150,9 @@ def main():
         player = subprocess.Popen(
             [args.ackee, 'run', args.project, '--mute'],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
+            creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0),
+            # Elsewhere a session of its own, so the player `ackee run` starts ends with it.
+            start_new_session=os.name != 'nt')
         lines = queue.Queue()
         threading.Thread(target=reader, args=(player.stdout, lines), daemon=True).start()
         with open(log_path, 'w', encoding='utf-8') as log:
@@ -183,8 +186,11 @@ def main():
             f.write(original)
         if player is not None:
             # `ackee run` waits on the player it started; end both.
-            subprocess.run(['taskkill', '/PID', str(player.pid), '/T', '/F'],
-                           capture_output=True)
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(player.pid), '/T', '/F'],
+                               capture_output=True)
+            else:
+                os.killpg(player.pid, signal.SIGTERM)
             player.wait()
         # Leave the module built from the restored source, as it was.
         if results:

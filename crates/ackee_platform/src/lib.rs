@@ -10,6 +10,8 @@ pub mod clipboard;
 pub mod contexts;
 pub mod display;
 mod gamepad;
+#[cfg(target_os = "macos")]
+pub mod macos_quit;
 pub mod players;
 pub mod text_input;
 pub mod window_icon;

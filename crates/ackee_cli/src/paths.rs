@@ -173,9 +173,11 @@ pub fn steam_libraries() -> Result<[PathBuf; 2], String> {
     let valve = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "steam_api64.dll",
         ("linux", "x86_64") => "libsteam_api.so",
+        ("macos", "aarch64") => "libsteam_api.dylib",
         (os, arch) => {
             return Err(format!(
-                "Steam's libraries are packaged for 64-bit Windows and Linux, not {arch} {os}"
+                "Steam's libraries are packaged for 64-bit Windows and Linux and Apple silicon \
+                 Macs, not {arch} {os}"
             ));
         }
     };
@@ -200,6 +202,8 @@ pub fn steam_libraries() -> Result<[PathBuf; 2], String> {
     }
     let platform = if valve.ends_with(".dll") {
         "win64"
+    } else if valve.ends_with(".dylib") {
+        "osx"
     } else {
         "linux64"
     };

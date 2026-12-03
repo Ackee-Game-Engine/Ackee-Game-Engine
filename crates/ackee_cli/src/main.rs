@@ -229,8 +229,9 @@ USAGE:
                   [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
         --steam writes SteamPipe's app and depot build scripts beside the package (needs
         [platform] steam_app_id; [steam] depot_id and branch); every package's game.toml is
-        stamped with a build id crash reports carry. --upload-symbols sends the build's PDBs to
-        [crash] symbols_url (symbols_org, symbols_project) with SENTRY_AUTH_TOKEN.
+        stamped with a build id crash reports carry. --upload-symbols sends the build's PDBs
+        (on macOS, its binaries) to [crash] symbols_url (symbols_org, symbols_project) with
+        SENTRY_AUTH_TOKEN.
         On macOS the game is <name>.app in the output folder, signed ad hoc; --sign names a
         Developer ID identity (with the hardened runtime, for notarization) and
         --entitlements a plist to sign with.
@@ -1898,7 +1899,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
     if let Some(server) = &symbol_server {
         let Some(dir) = &packaged.symbols else {
             return Err(
-                "--upload-symbols: this build left no PDBs to upload (a release build with debug info keeps them)"
+                "--upload-symbols: this build left no debug files to upload (PDBs on Windows, the binaries on macOS)"
                     .into(),
             );
         };

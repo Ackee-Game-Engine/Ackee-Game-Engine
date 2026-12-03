@@ -4988,7 +4988,7 @@ The numbers 101 to 105 are retired and not reused, so a note, commit or pull req
 - The 2D showcase (99g) joins 100A27's and 100B14's samples when Phase 99 lands; the platformer's pixel-perfect scaling (100A7) needs Phase 98's camera, and until then uses whole-number scaling of its own.
 - Recording the microphone (Phase 95) uses the permissions of 100A19 when it lands.
 
-**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 13 (Ventura) is proposed as the desktop minimum, to be confirmed by the owner when Part A starts.
+**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 26 is the desktop minimum (the owner, 2026-12-03, replacing the proposed macOS 13): `ackee_project::MACOS_MINIMUM`, set as the deployment target of every Mac build and written into a packaged `.app`.
 
 ### Part A: macOS, iOS and iPadOS (100A)
 Ackee follows Unreal and Unity: everything up to the Xcode project is made on Windows, and compiling and signing run on a Mac reached over SSH or on a cloud macOS runner. Apple requires macOS and Xcode to compile and sign, and since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26 SDK.

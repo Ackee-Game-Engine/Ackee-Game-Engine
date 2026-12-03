@@ -45,7 +45,9 @@ pub fn check_graphs(project: &Project) -> Result<(), String> {
 }
 
 fn cargo() -> Command {
-    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    for_macos_minimum(&mut command);
+    command
 }
 
 #[derive(Deserialize)]
@@ -296,6 +298,7 @@ pub fn build_cpp_static(project: &Project, build_dir: &std::path::Path) -> Resul
 }
 
 fn run(command: &mut Command, what: &str) -> Result<(), String> {
+    for_macos_minimum(command);
     let status = command
         .status()
         .map_err(|e| format!("failed to run {what}: {e} (is CMake installed?)"))?;
@@ -303,5 +306,14 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{what} failed"))
+    }
+}
+
+/// Builds a game's code for the oldest macOS Ackee supports, unless the developer set a
+/// deployment target of their own. Cargo, rustc and CMake all read the variable; it means
+/// nothing to a build for another platform.
+pub(crate) fn for_macos_minimum(command: &mut Command) {
+    if std::env::var_os("MACOSX_DEPLOYMENT_TARGET").is_none() {
+        command.env("MACOSX_DEPLOYMENT_TARGET", ackee_project::MACOS_MINIMUM);
     }
 }

@@ -849,6 +849,12 @@ pub struct ProjectSection {
 /// This engine's version, as `[project] engine` records it and `ackee --version` prints it.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The oldest macOS a build of Ackee or of a game runs on (the owner, 2026-12-03). Every Mac
+/// build is made with `MACOSX_DEPLOYMENT_TARGET` set to it: the engine's own through
+/// `.cargo/config.toml`, the C++ SDK's through its `CMakeLists.txt`, and a game's through the
+/// `ackee` tool, which also writes it into a packaged `.app`'s `LSMinimumSystemVersion`.
+pub const MACOS_MINIMUM: &str = "26.0";
+
 /// The lines `ackee new` adds to a new project's `[project]` section for the launcher: the
 /// title (the name, until the developer writes a better one), a description and the engine
 /// that made it.

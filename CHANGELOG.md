@@ -19,6 +19,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   Quit, Minimize, full screen), and the editor's menus and hints name shortcuts as a Mac does
   ("Cmd+Shift+S"); preferences still store "Ctrl+", so they move between machines unchanged.
   Show All is Option+H on a Mac, where Cmd+H hides the application.
+- macOS 26 is the oldest macOS supported: the engine, the C++ SDK and the games `ackee`
+  builds all target it.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.

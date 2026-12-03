@@ -8,6 +8,7 @@
 | C++ gameplay | CMake 3.28+ and MSVC 19.38+ (Visual Studio 2022 17.8), Clang 17+ or GCC 13+ |
 | `import ackee;` (C++ modules, optional) | Ninja or Visual Studio 17.8+, and GCC 14+ on Linux |
 | Linux | Vulkan drivers and the ALSA development headers (`libasound2-dev`) |
+| macOS (in progress, Phase 100) | macOS 26 or newer on Apple silicon, Xcode 26 or its command-line tools (Apple clang for C++), and Homebrew's `cmake` and `git-lfs` |
 
 ## Download a build
 

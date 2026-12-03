@@ -48,6 +48,7 @@ pub mod anti_cheat;
 pub mod capture;
 pub mod controllers;
 pub mod eos;
+pub mod purchases;
 pub mod steam;
 
 use std::collections::{BTreeMap, BTreeSet};

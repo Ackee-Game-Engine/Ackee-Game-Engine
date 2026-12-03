@@ -258,6 +258,48 @@ struct Pass<'a> {
     writes: Vec<TextureId>,
     group: usize,
     run: PassFn<'a>,
+    /// What the pass does with each attachment as it begins and ends, where it says
+    /// ([`RenderGraph::set_attachments`]), for [`RenderGraph::tile_audit`].
+    attachments: Vec<Attachment>,
+}
+
+/// What a render pass does with an attachment's contents as it begins (Phase 100A10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentLoad {
+    /// Cleared to a value: costs nothing on a tile GPU.
+    Clear,
+    /// Whatever was there is not needed: costs nothing either.
+    DontCare,
+    /// Read from memory into the tile: costs bandwidth, worth it only for what an earlier pass
+    /// wrote this frame (or a long-lived texture).
+    Load,
+}
+
+/// What a render pass does with an attachment's contents as it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentStore {
+    /// Written back to memory: worth it only when something reads it later.
+    Store,
+    /// Thrown away with the tile: depth and MSAA samples nothing reads again.
+    Discard,
+}
+
+/// An attachment of a pass, with its load and store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attachment {
+    pub texture: TextureId,
+    pub load: AttachmentLoad,
+    pub store: AttachmentStore,
+}
+
+/// What [`RenderGraph::tile_audit`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TileWarning {
+    /// A pass stores an attachment no later pass reads: the bandwidth is wasted.
+    StoresUnread { pass: &'static str, texture: String },
+    /// A pass loads an attachment nothing wrote this frame: it reads undefined contents and
+    /// pays the bandwidth for it. Clear or don't-care is what it means.
+    LoadsUnwritten { pass: &'static str, texture: String },
 }
 
 /// What a pass closure gets: the command encoder and its textures' views.
@@ -594,7 +636,62 @@ impl<'a> RenderGraph<'a> {
             writes: writes.to_vec(),
             group: self.groups.len() - 1,
             run: Box::new(run),
+            attachments: Vec::new(),
         });
+    }
+
+    /// Says what the pass added last does with its attachments (Phase 100A10). A pass that
+    /// says nothing is left out of [`RenderGraph::tile_audit`].
+    pub fn set_attachments(&mut self, attachments: &[Attachment]) {
+        if let Some(pass) = self.passes.last_mut() {
+            pass.attachments = attachments.to_vec();
+        }
+    }
+
+    /// Checks the kept passes' loads and stores against the frame's data flow: what tile-based
+    /// GPUs (every Apple GPU, Mali, Adreno) pay for in memory bandwidth. Long-lived (imported)
+    /// textures are outside it: what they hold lives past the frame.
+    pub fn tile_audit(&self, compiled: &CompiledGraph) -> Vec<TileWarning> {
+        let transient = |t: TextureId| matches!(self.textures[t.0], Texture::Transient(_));
+        let mut warnings = Vec::new();
+        for (step, &index) in compiled.order.iter().enumerate() {
+            let pass = &self.passes[index];
+            for attachment in &pass.attachments {
+                let texture = attachment.texture;
+                if !transient(texture) {
+                    continue;
+                }
+                let name = || self.textures[texture.0].name().to_owned();
+                if attachment.load == AttachmentLoad::Load {
+                    let written_before = compiled.order[..step]
+                        .iter()
+                        .any(|&earlier| self.passes[earlier].writes.contains(&texture));
+                    if !written_before {
+                        warnings.push(TileWarning::LoadsUnwritten {
+                            pass: pass.name,
+                            texture: name(),
+                        });
+                    }
+                }
+                if attachment.store == AttachmentStore::Store {
+                    let read_after = compiled.order[step + 1..].iter().any(|&later| {
+                        let later = &self.passes[later];
+                        later.reads.contains(&texture)
+                            || later
+                                .attachments
+                                .iter()
+                                .any(|a| a.texture == texture && a.load == AttachmentLoad::Load)
+                    });
+                    if !read_after {
+                        warnings.push(TileWarning::StoresUnread {
+                            pass: pass.name,
+                            texture: name(),
+                        });
+                    }
+                }
+            }
+        }
+        warnings
     }
 
     /// Checks the data flow, culls unused passes and assigns pool slots.
@@ -1259,6 +1356,83 @@ mod tests {
         assert_ne!(
             compiled.slots[hdr.0], compiled.slots[depth.0],
             "used at the same time"
+        );
+    }
+
+    #[test]
+    fn the_tile_audit_catches_a_stored_attachment_nobody_reads() {
+        use AttachmentLoad::*;
+        use AttachmentStore::*;
+        let mut graph = RenderGraph::new();
+        let out = graph.import_unbound("output");
+        let hdr = graph.create(desc("hdr", 8));
+        let depth = graph.create(desc("depth", 8));
+        graph.add_pass("forward", &[], &[hdr, depth], |_| {});
+        // The depth is stored, and nothing after reads it.
+        graph.set_attachments(&[
+            Attachment {
+                texture: hdr,
+                load: Clear,
+                store: Store,
+            },
+            Attachment {
+                texture: depth,
+                load: Clear,
+                store: Store,
+            },
+        ]);
+        graph.add_pass("post", &[hdr], &[out], |_| {});
+        graph.set_attachments(&[Attachment {
+            texture: out,
+            load: DontCare,
+            store: Store,
+        }]);
+        let compiled = graph.compile().unwrap();
+        assert_eq!(
+            graph.tile_audit(&compiled),
+            [TileWarning::StoresUnread {
+                pass: "forward",
+                texture: "depth".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn the_tile_audit_catches_a_load_of_nothing_and_passes_a_tile_friendly_frame() {
+        use AttachmentLoad::*;
+        use AttachmentStore::*;
+        let mut graph = RenderGraph::new();
+        let out = graph.import_unbound("output");
+        let hdr = graph.create(desc("hdr", 8));
+        let depth = graph.create(desc("depth", 8));
+        graph.add_pass("forward", &[], &[hdr, depth], |_| {});
+        graph.set_attachments(&[
+            Attachment {
+                texture: hdr,
+                load: Load,
+                store: Store,
+            },
+            Attachment {
+                texture: depth,
+                load: Clear,
+                store: Discard,
+            },
+        ]);
+        // Drawing over what the forward pass left: a load that is worth it.
+        graph.add_pass("transparent", &[], &[hdr], |_| {});
+        graph.set_attachments(&[Attachment {
+            texture: hdr,
+            load: Load,
+            store: Store,
+        }]);
+        graph.add_pass("post", &[hdr], &[out], |_| {});
+        let compiled = graph.compile().unwrap();
+        assert_eq!(
+            graph.tile_audit(&compiled),
+            [TileWarning::LoadsUnwritten {
+                pass: "forward",
+                texture: "hdr".into()
+            }]
         );
     }
 

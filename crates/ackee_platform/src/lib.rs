@@ -11,8 +11,11 @@ pub mod clipboard;
 pub mod contexts;
 pub mod display;
 mod gamepad;
+pub mod onscreen;
+pub mod permissions;
 pub mod players;
 pub mod text_input;
+pub mod touch;
 pub mod window_icon;
 
 use std::collections::HashSet;
@@ -173,9 +176,23 @@ pub struct Input {
     /// What the IME is composing and has not committed (Phase 70d): held from frame to frame
     /// until the IME changes it, commits it or is turned off.
     composition: Option<Composition>,
+    /// Fingers on a touchscreen and their gestures (Phase 100A14).
+    touches: touch::Touches,
 }
 
 impl Input {
+    /// The fingers on the screen and this frame's gestures.
+    pub fn touches(&self) -> &touch::Touches {
+        &self.touches
+    }
+
+    /// Moves the touch clock on by the frame's time (the engine's, so a replay sees the same
+    /// gestures), reporting a long press that has come due. The engine calls it once a frame,
+    /// before gameplay runs.
+    pub fn advance_touch(&mut self, seconds: f64) {
+        self.touches.advance(seconds);
+    }
+
     /// Is the key currently held?
     pub fn key_down(&self, key: KeyCode) -> bool {
         self.keys_down.contains(&key)
@@ -245,6 +262,7 @@ impl Input {
     /// Tells the input the window's scale factor, which pixel scrolling is divided by.
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
         self.scale_factor = scale_factor;
+        self.touches.set_scale_factor(scale_factor);
     }
 
     /// Mouse buttons pressed this frame, in a stable order.
@@ -376,6 +394,15 @@ impl Input {
                 self.cursor_position = Some(position);
             }
             WindowEvent::CursorLeft { .. } => self.cursor_position = None,
+            WindowEvent::Touch(touch) => {
+                let pressure = touch.force.map(|force| force.normalized() as f32);
+                self.touches.handle(
+                    touch.id,
+                    touch.phase.into(),
+                    Vec2::new(touch.location.x as f32, touch.location.y as f32),
+                    pressure,
+                );
+            }
             WindowEvent::Resized(size) => {
                 self.window_size = Some(Vec2::new(size.width as f32, size.height as f32));
             }
@@ -407,6 +434,8 @@ impl Input {
                 // A pad is not the window's, but a game in the background should not be
                 // played by it either; the backend ignores pads until focus comes back.
                 self.release_pads();
+                // A finger on the screen of a window in the background is no longer ours.
+                self.touches.cancel_all();
             }
             _ => {}
         }
@@ -422,6 +451,7 @@ impl Input {
         self.mouse_motion = Vec2::ZERO;
         self.scroll_delta = Vec2::ZERO;
         self.text.clear();
+        self.touches.end_frame();
         self.end_pad_frame();
     }
 

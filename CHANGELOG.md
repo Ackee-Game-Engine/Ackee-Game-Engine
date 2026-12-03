@@ -21,6 +21,23 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   Show All is Option+H on a Mac, where Cmd+H hides the application.
 - macOS 26 is the oldest macOS supported: the engine, the C++ SDK and the games `ackee`
   builds all target it.
+- Touch (Phase 100A14): multi-touch with pressure through `ackee_platform`, and the tap,
+  double tap, long press, swipe, pinch and rotate gestures read from it.
+- On-screen controls (Phase 100A15): virtual sticks (fixed or floating), buttons and swipe
+  areas, each keeping its own finger, a stick reading as a gamepad stick does.
+- Phone and tablet screens (Phase 100A16): sizes, densities and safe areas of reference
+  iPhones, iPads and Android devices in every orientation, and orientation locks.
+- Runtime permissions (Phase 100A19): the microphone, camera and notifications asked for
+  through one API, never prompting twice, refused before the platform sees a request that
+  `[permissions]` in `ackee.toml` gives no reason for.
+- Heat and battery (Phase 100A12): a controller that lowers the render scale, then the mobile
+  preset, then the frame rate as a device warms, and steps back with hysteresis; battery
+  saver and a 30 fps mode.
+- In-app purchases (Phase 100A25): one `Purchases` trait, a null store and an in-memory test
+  store for a game's purchase flow.
+- Render graph attachments (Phase 100A10): a pass declares its loads and stores, and
+  `tile_audit` reports a store nobody reads or a load of something never written, the costs
+  of a tile-based mobile GPU.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.

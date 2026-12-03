@@ -391,16 +391,26 @@ impl Running {
         }
 
         let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Success(frame) => Some(frame),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 self.surface.configure(self.painter.device(), &self.config);
-                frame
+                Some(frame)
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(self.painter.device(), &self.config);
-                return;
+                None
             }
-            _ => return,
+            // Hidden, or the system is busy (Metal has no image for a window that is still
+            // being shown): nothing to draw to this time.
+            _ => None,
+        };
+        let Some(frame) = frame else {
+            // The frame still happened: its textures are kept and its input ends with it.
+            self.painter.keep_textures(output);
+            self.app.editor.end_frame();
+            drop(frame_scope);
+            ackee_engine::core::profile::end_frame();
+            return;
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.config.format),

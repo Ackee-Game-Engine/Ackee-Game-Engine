@@ -127,6 +127,23 @@ impl UiPainter {
         }
     }
 
+    /// Takes a frame's texture changes without drawing it: a frame the window had no image
+    /// for (on macOS, often while it is shown or resized). egui insists the changes are
+    /// applied before they are dropped, and the next frame draws with them.
+    pub fn keep_textures(&mut self, mut output: egui::FullOutput) {
+        let mut textures = std::mem::take(&mut output.textures_delta);
+        for (id, deltas) in &textures.set {
+            for delta in deltas {
+                self.renderer
+                    .update_texture(&self.device, &self.queue, *id, delta);
+            }
+        }
+        for id in &textures.free {
+            self.renderer.free_texture(id);
+        }
+        textures.clear();
+    }
+
     /// Uploads egui's textures and draws its shapes into `target`.
     pub fn paint(
         &mut self,

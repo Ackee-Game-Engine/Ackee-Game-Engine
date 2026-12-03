@@ -77,6 +77,7 @@ mod ray_scene;
 pub mod reflection_probes;
 mod renderer;
 pub mod rooms;
+pub mod mobile;
 pub mod scalability;
 mod screen_space;
 pub mod shader;

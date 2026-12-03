@@ -1,0 +1,46 @@
+// The engine's device profiles (Phase 100A9): which mobile preset and tier a phone or tablet
+// starts on. Rules match the GPU's name (case ignored, anywhere in it) and the device's
+// memory; the first that matches wins, so specific families come before general ones. A game
+// puts its own rules in front with a `devices.ron` of its own. After Phase 94 this file is
+// `devices.ackasset`.
+(
+    rules: [
+        // Apple. M-class iPads and Macs, then the A-series by generation.
+        (gpu: "Apple M", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Apple M", preset: Mid, tier: Full),
+        (gpu: "Apple A18", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Apple A17", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Apple A16", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Apple A15", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Apple A15", preset: Low, tier: Full),
+        (gpu: "Apple A14", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Apple", preset: Low, tier: Full),
+
+        // Qualcomm Adreno: 7xx is current, 6xx the last generations.
+        (gpu: "Adreno (TM) 8", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Adreno (TM) 7", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Adreno (TM) 7", preset: Mid, tier: Full),
+        (gpu: "Adreno (TM) 66", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Adreno (TM) 65", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Adreno", preset: Low, tier: Full),
+
+        // Arm Mali: the G715 and G720 (5th-gen Valhall and newer) and Immortalis lead. A
+        // rule's name matches anywhere in the GPU's, so the longer names come first.
+        (gpu: "Immortalis", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Mali-G720", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Mali-G715", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Mali-G710", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Mali-G78", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Mali-G77", min_memory_gb: 6.0, preset: Mid, tier: Full),
+        (gpu: "Mali", preset: Low, tier: Full),
+
+        // Samsung Xclipse (RDNA): the 940 and later are High, the 920 and 930 Mid.
+        (gpu: "Xclipse 92", preset: Mid, tier: Full),
+        (gpu: "Xclipse 93", preset: Mid, tier: Full),
+        (gpu: "Xclipse 9", min_memory_gb: 8.0, preset: High, tier: Full),
+        (gpu: "Xclipse", preset: Mid, tier: Full),
+    ],
+    // Anything else (PowerVR, an unknown GPU) starts low.
+    fallback: Low,
+    fallback_tier: Full,
+)

@@ -85,12 +85,23 @@ pub(crate) fn command_table() -> &'static [(Command, &'static str, &'static str,
     &COMMANDS
 }
 
-/// A command's name and default shortcut.
+/// A command's name and default shortcut, on the platform the editor runs on.
 pub(crate) fn command_names(command: Command) -> Option<(&'static str, &'static str)> {
-    COMMANDS
+    names_on(command, cfg!(target_os = "macos"))
+}
+
+/// Defaults a Mac takes in place of the table's, where the table's is a key macOS keeps for
+/// itself: Cmd+H hides the application, so Show All is Option+H there (Blender's key for
+/// showing everything again).
+const MAC_DEFAULTS: [(Command, &str); 1] = [(Command::ShowAll, "Alt+H")];
+
+fn names_on(command: Command, mac: bool) -> Option<(&'static str, &'static str)> {
+    let (_, label, shortcut, _) = COMMANDS.iter().find(|(c, ..)| *c == command)?;
+    let mac_default = MAC_DEFAULTS
         .iter()
-        .find(|(c, ..)| *c == command)
-        .map(|(_, label, shortcut, _)| (*label, *shortcut))
+        .find(|(c, _)| mac && *c == command)
+        .map(|(_, key)| *key);
+    Some((*label, mac_default.unwrap_or(shortcut)))
 }
 
 /// Every command: its name as typed, its default shortcut, and its icon.
@@ -789,6 +800,31 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_mac_leaves_cmd_h_to_the_system() {
+        assert_eq!(
+            names_on(Command::ShowAll, false),
+            Some(("Show All", "Ctrl+H"))
+        );
+        assert_eq!(
+            names_on(Command::ShowAll, true),
+            Some(("Show All", "Alt+H"))
+        );
+        // No Mac default takes a key another command already has, nor a key macOS keeps:
+        // Cmd+H, Cmd+Option+H, Cmd+M, Cmd+Q.
+        let reserved = ["Ctrl+H", "Ctrl+Alt+H", "Ctrl+M", "Ctrl+Q"];
+        let mut seen = std::collections::BTreeSet::new();
+        for &(command, ..) in COMMANDS.iter() {
+            let (_, key) = names_on(command, true).unwrap();
+            assert!(
+                !reserved.contains(&key),
+                "{command:?} takes {key}, which macOS keeps"
+            );
+            assert!(key.is_empty() || seen.insert(key), "{key} is given twice");
+        }
+    }
+
     use super::*;
 
     #[test]

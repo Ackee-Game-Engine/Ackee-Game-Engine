@@ -276,7 +276,7 @@ the command palette too.
 |---|---|
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut and paste entities (with their children). The clipboard is text, so entities paste into another scene or another editor. Pasted copies get fresh names and ids and land where the originals were; **Paste Here** puts them under the cursor. |
 | Ctrl+A, Ctrl+I, Esc | Select everything, the inverse, nothing. **Select > Select Children**, **Select All Descendants** and **Select Parent** walk the tree; **Select Matching** picks every entity of the same kind, prefab, mesh or material as the primary one. |
-| H, Shift+H, Ctrl+H | Hide the selection in the scene view, show only the selection, show everything again. Hidden entities aren't drawn, picked or selected by Ctrl+A; the game still has them. |
+| H, Shift+H, Ctrl+H | Hide the selection in the scene view, show only the selection, show everything again. Hidden entities aren't drawn, picked or selected by Ctrl+A; the game still has them. On a Mac, showing everything again is Option+H, since Cmd+H hides the application. |
 | Ctrl+L | Lock the selection, or unlock it: the scene view won't pick a locked entity and the gizmo won't move it, though the hierarchy still selects it. |
 | End | Snap the selection to the floor: each entity drops until the bottom of its bounds rests on what is under it (another entity or a terrain). |
 | Ctrl+G, Ctrl+Shift+G | Group the selection under a new entity, "Group", at the bottom of their bounds; take groups apart again. Each is one undo step. |

@@ -18,6 +18,7 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - macOS (Phase 100A1): the player and the editor have a Mac application menu (About, Hide,
   Quit, Minimize, full screen), and the editor's menus and hints name shortcuts as a Mac does
   ("Cmd+Shift+S"); preferences still store "Ctrl+", so they move between machines unchanged.
+  Show All is Option+H on a Mac, where Cmd+H hides the application.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.

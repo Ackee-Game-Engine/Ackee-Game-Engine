@@ -532,7 +532,12 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
         let bookmarks = editor.bookmarks();
         ui.menu_button("Go to Bookmark", |ui| {
             if bookmarks.is_empty() {
-                ui.label("Ctrl+1 to Ctrl+9 save the view");
+                let modifier = if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Ctrl"
+                };
+                ui.label(format!("{modifier}+1 to {modifier}+9 save the view"));
             }
             for slot in &bookmarks {
                 if ui
@@ -556,7 +561,10 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                     format!("Bookmark {slot}")
                 };
                 if ui
-                    .add(egui::Button::new(label).shortcut_text(format!("Ctrl+{slot}")))
+                    .add(
+                        egui::Button::new(label)
+                            .shortcut_text(crate::keymap::label(&format!("Ctrl+{slot}"))),
+                    )
                     .clicked()
                 {
                     editor.set_bookmark(slot);
@@ -586,7 +594,7 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
                 } else {
                     "Pilot Selection"
                 })
-                .shortcut_text("Ctrl+Shift+P"),
+                .shortcut_text(crate::keymap::label("Ctrl+Shift+P")),
             )
             .on_hover_text("Look through the selected entity; moving the view moves it")
             .clicked()
@@ -902,7 +910,8 @@ fn pilot(
         .description(entity)
         .and_then(|d| d.name)
         .unwrap_or_else(|| "entity".into());
-    let text = format!("Piloting {name}    Ctrl+Shift+P stops");
+    let stop = crate::keymap::label("Ctrl+Shift+P");
+    let text = format!("Piloting {name}    {stop} stops");
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), theme::TEXT);
     let pill = Rect::from_center_size(
         egui::pos2(rect.center().x, rect.top() + 22.0),
@@ -1230,7 +1239,7 @@ fn context_menu(
         if ui
             .add_enabled(
                 editing && selected,
-                egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+                egui::Button::new("Duplicate").shortcut_text(crate::keymap::label("Ctrl+D")),
             )
             .clicked()
         {

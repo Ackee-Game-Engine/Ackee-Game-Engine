@@ -21,6 +21,7 @@ ackee_import.workspace = true
 # The launcher's lists and a project's editor lock (Phase 93h): the editor records the project
 # it opens, holds the lock while it is open, and comes forward when the launcher asks.
 ackee_launcher_core.workspace = true
+ackee_platform.workspace = true
 ackee_project.workspace = true
 # The theme, fonts, icons, widgets and window icon, shared with the Ackee Launcher (Phase 93c)
 # and re-exported under their old paths.

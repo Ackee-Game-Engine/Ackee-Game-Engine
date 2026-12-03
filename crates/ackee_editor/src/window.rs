@@ -263,7 +263,11 @@ impl ApplicationHandler<egui_winit::accesskit_winit::Event> for Shell {
             return;
         }
         match self.start(event_loop) {
-            Ok(running) => self.running = Some(running),
+            Ok(running) => {
+                // Cmd+Q closes the window, so it asks about unsaved changes as closing does.
+                ackee_platform::app_menu::install("Ackee Editor");
+                self.running = Some(running);
+            }
             Err(error) => {
                 self.error = Some(error);
                 event_loop.exit();

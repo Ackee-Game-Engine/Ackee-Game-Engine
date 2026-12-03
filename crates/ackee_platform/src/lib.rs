@@ -4,6 +4,7 @@
 //! turns platform events into an [`Input`] resource that gameplay code reads.
 
 mod actions;
+pub mod app_menu;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
 pub mod clipboard;

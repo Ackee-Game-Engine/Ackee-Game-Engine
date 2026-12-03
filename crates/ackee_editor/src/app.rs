@@ -2261,8 +2261,10 @@ impl EditorApp {
                 self.editor.set_bookmark(slot);
                 self.ui.notify(format!("Saved the view as bookmark {slot}"));
             } else if key(number) && !self.editor.recall_bookmark(slot) {
-                self.ui
-                    .notify(format!("No view saved as {slot}: Ctrl+{slot} saves one"));
+                self.ui.notify(format!(
+                    "No view saved as {slot}: {} saves one",
+                    crate::keymap::label(&format!("Ctrl+{slot}"))
+                ));
             }
         }
     }
@@ -2429,7 +2431,10 @@ impl EditorApp {
             }
             ui.separator();
             if ui
-                .add_enabled(editing, egui::Button::new("Save").shortcut_text("Ctrl+S"))
+                .add_enabled(
+                    editing,
+                    egui::Button::new("Save").shortcut_text(crate::keymap::label("Ctrl+S")),
+                )
                 .clicked()
             {
                 self.save();
@@ -2437,7 +2442,8 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing,
-                    egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S"),
+                    egui::Button::new("Save As...")
+                        .shortcut_text(crate::keymap::label("Ctrl+Shift+S")),
                 )
                 .clicked()
             {
@@ -2458,7 +2464,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && undo.is_some(),
                     egui::Button::new(undo.unwrap_or_else(|| "Undo".into()))
-                        .shortcut_text("Ctrl+Z"),
+                        .shortcut_text(crate::keymap::label("Ctrl+Z")),
                 )
                 .clicked()
             {
@@ -2474,7 +2480,7 @@ impl EditorApp {
                 .add_enabled(
                     editing && redo.is_some(),
                     egui::Button::new(redo.unwrap_or_else(|| "Redo".into()))
-                        .shortcut_text("Ctrl+Y"),
+                        .shortcut_text(crate::keymap::label("Ctrl+Y")),
                 )
                 .clicked()
             {
@@ -2488,7 +2494,7 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing && selection.is_some(),
-                    egui::Button::new("Duplicate").shortcut_text("Ctrl+D"),
+                    egui::Button::new("Duplicate").shortcut_text(crate::keymap::label("Ctrl+D")),
                 )
                 .clicked()
             {
@@ -2695,7 +2701,7 @@ impl EditorApp {
             if crate::widgets::button(
                 ui,
                 Some(crate::icons::Icon::Search),
-                "Search or run    Ctrl+K",
+                &format!("Search or run    {}", crate::keymap::label("Ctrl+K")),
                 crate::widgets::ButtonKind::Normal,
             )
             .on_hover_text("Run any command, create, select an entity, open an asset or a panel")
@@ -3345,7 +3351,10 @@ impl EditorApp {
         };
         let icon = if editing { Icon::Play } else { Icon::Stop };
         if widgets::button(ui, Some(icon), &play_label, kind)
-            .on_hover_text("Play the scene in the editor (Ctrl+P)")
+            .on_hover_text(format!(
+                "Play the scene in the editor ({})",
+                crate::keymap::label("Ctrl+P")
+            ))
             .clicked()
         {
             self.toggle_play();

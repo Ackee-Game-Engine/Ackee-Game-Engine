@@ -15,6 +15,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Added
 
+- macOS (Phase 100A1): the player and the editor have a Mac application menu (About, Hide,
+  Quit, Minimize, full screen), and the editor's menus and hints name shortcuts as a Mac does
+  ("Cmd+Shift+S"); preferences still store "Ctrl+", so they move between machines unchanged.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.
@@ -61,6 +64,10 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- macOS: Cmd+Q closes the window instead of ending the process, so the editor asks about
+  unsaved changes and a game hears it as the close button.
+- macOS: hot-reloaded modules are signed again ad hoc after they are copied, so a rebuilt
+  library no longer kills the player on Apple silicon at load.
 - An entity whose scale mirrors its mesh (a negative determinant, such as `(-1, 1, 1)`) draws
   as the mesh's mirror image rather than inside out: the same faces are culled, lit and
   normal-mapped, in every draw path, in ray-traced hits and in the voxel clipmap, and a

@@ -329,7 +329,40 @@ fn shadow_copy(path: &Path) -> Result<PathBuf, ScriptError> {
         path: path.to_owned(),
         source,
     })?;
+    if cfg!(target_os = "macos")
+        && let Err(message) = sign_ad_hoc(&shadow)
+    {
+        let _ = std::fs::remove_file(&shadow);
+        return Err(ScriptError::LoadFailed {
+            path: path.to_owned(),
+            message,
+        });
+    }
     Ok(shadow)
+}
+
+/// Signs a shadow copy ad hoc (`codesign -s - -f`), as Apple silicon needs before it maps
+/// a library's code.
+///
+/// The linker signs what it writes, but a rebuild writes over the same file while a player
+/// still has an older copy loaded, and the copy can carry a signature its bytes no longer
+/// match; macOS then kills the process at `dlopen` with no error to report. Signing the copy
+/// again makes every load valid, and a library that cannot be signed is refused with the
+/// reason `codesign` gives rather than taking the player down.
+fn sign_ad_hoc(library: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/codesign")
+        .args(["--sign", "-", "--force"])
+        .arg(library)
+        .output()
+        .map_err(|error| format!("could not run codesign to sign the copy: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "codesign could not sign the copy: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
 }
 
 /// # Safety
@@ -708,6 +741,41 @@ mod tests {
             component_count: 0,
             ext,
         }
+    }
+
+    /// A library rebuilt over its old file keeps a signature its bytes no longer match; its
+    /// shadow copy is signed again, so `dlopen` on Apple silicon maps it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shadow_copies_are_signed_again_on_macos() {
+        let verify = |path: &Path| {
+            std::process::Command::new("/usr/bin/codesign")
+                .args(["--verify", "--strict"])
+                .arg(path)
+                .output()
+                .expect("codesign runs")
+                .status
+                .success()
+        };
+        let dir = std::env::temp_dir().join(format!("ackee-sign-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Any signed Mach-O will do: this test's own executable, with bytes written over its
+        // code after it was signed, as an incremental link does.
+        let stale = dir.join("libstale.dylib");
+        let mut bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xff;
+        std::fs::write(&stale, &bytes).unwrap();
+        assert!(
+            !verify(&stale),
+            "the stale copy's signature no longer matches"
+        );
+
+        let shadow = shadow_copy(&stale).expect("the copy is made and signed");
+        assert!(verify(&shadow), "the shadow copy carries a valid signature");
+        let _ = std::fs::remove_file(&shadow);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

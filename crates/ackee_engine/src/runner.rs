@@ -421,6 +421,8 @@ impl ApplicationHandler for Runner {
             return;
         }
         let config = &self.app.window;
+        // Cmd+Q closes the window, so the game hears it as the close button.
+        ackee_platform::app_menu::install(&config.title);
         let showing = Showing::of(
             self.app.hidden_window,
             std::env::var("ACKEE_WINDOW").ok().as_deref(),

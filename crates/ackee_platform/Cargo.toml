@@ -21,5 +21,12 @@ gilrs.workspace = true
 # The system clipboard (ABI 1.51); already in the build through the editor's egui-winit.
 arboard = { workspace = true }
 
+# The application menu (Phase 100A1): AppKit's menu classes, through the same objc2 crates
+# winit and wgpu already build on a Mac.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder"] }
+
 [lints]
 workspace = true

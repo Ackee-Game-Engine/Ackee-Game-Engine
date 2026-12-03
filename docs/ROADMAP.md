@@ -2,6 +2,8 @@
 
 Language baselines apply to every phase: **C++20 or newer** and **Rust edition 2024 or newer**. Every scripting sample ships in both Rust and C++.
 
+**Next up:** [Phase 100, Apple and Android](#phase-100-apple-and-android-milestone-everywhere-you-go--next-merged-and-moved-to-the-front-on-2026-12-03) (the owner, 2026-12-03): macOS, iOS, iPadOS and Android support in one phase, split into Part A (macOS, iOS and iPadOS) and Part B (Android). It merges the former Phases 100–105 and the macOS half of Phase 11, and is worked on before any other phase.
+
 ## Phase 0: Foundation
 - [x] Architecture doc, roadmap, and first ADRs
 - [x] Cargo workspace (edition 2024, rust-version 1.89) with crate skeletons
@@ -103,7 +105,7 @@ The demo is a small third-person physics game: move and jump, push crates, colle
 - [x] The book covers getting started, every engine feature in both languages, the tools and the file formats.
 
 ## Beyond Phase 5: plan overview
-Phases 6–27 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, advanced physics and ragdolls, an MCP server for AI assistants, parallel execution, ray-traced reflections, mesh shaders and virtual geometry, photorealistic rendering, digital humans, weather, upscaling and frame generation (FSR and DLSS), pipelined rendering with a deferred pipeline beside the forward one, an import pipeline with editor tools for developers' own assets, raising the engine's fixed limits (joints, influences, ray-traced instances, bindless textures) to what the hardware allows, gameplay written as ECS data and systems in both languages, and navigation meshes for agents that walk, climb and fly. Phase 28, DirectX 12 Ultimate, follows them: it makes Direct3D 12 a backend the engine tests and measures as it does Vulkan, and adds what wgpu does not yet reach of that feature set — variable-rate shading, mesh shaders for virtual geometry, opacity micromaps in the ray scene, and texture streaming with sampler feedback — on both backends wherever Vulkan has the equivalent, most of it after Phase 23's renderer split; 28a to 28d, which make Direct3D 12 a tested backend, are built. Between Phases 28 and 29 the engine took a run of features Fogbound needed (toon shading, gamepads, frame pacing, bus reverb, the visibility switch, scalability presets, window modes; see "Engine work for Fogbound"). Phases 29 to 33 come from a review of the engine against Bevy (2026-10-03), each item checked against the code and the games before it was kept: crash reports and opt-in telemetry, fixes and checks, the player-facing services games cannot write for themselves, pausing and preloading, and video memory. macOS and Web (Phase 11) is deferred while development focuses on Windows; its plan is kept at the end of the roadmap. Phases 68–91 come from a comparison with Unreal Engine 5.8 (2026-10-09): verifying and merging the branch work, Steam, text for every language, the showcase samples remade with Blender art, the deferred pipeline, and thirteen phases of content tooling (asset database, material and effect graphs, long views, level design, procedural worlds, animation, cinematics, UI, audio and pipeline tools, starter games), with tracing, virtual geometry, gameplay systems, servers, the licence and Linux. Phase 92, WESL shaders, was planned the same day on its own and follows them.
+Phases 6–27 turn the former stretch list into scheduled work: networking and replication, visual scripting, terrain, clustered lighting and GI, advanced physics and ragdolls, an MCP server for AI assistants, parallel execution, ray-traced reflections, mesh shaders and virtual geometry, photorealistic rendering, digital humans, weather, upscaling and frame generation (FSR and DLSS), pipelined rendering with a deferred pipeline beside the forward one, an import pipeline with editor tools for developers' own assets, raising the engine's fixed limits (joints, influences, ray-traced instances, bindless textures) to what the hardware allows, gameplay written as ECS data and systems in both languages, and navigation meshes for agents that walk, climb and fly. Phase 28, DirectX 12 Ultimate, follows them: it makes Direct3D 12 a backend the engine tests and measures as it does Vulkan, and adds what wgpu does not yet reach of that feature set — variable-rate shading, mesh shaders for virtual geometry, opacity micromaps in the ray scene, and texture streaming with sampler feedback — on both backends wherever Vulkan has the equivalent, most of it after Phase 23's renderer split; 28a to 28d, which make Direct3D 12 a tested backend, are built. Between Phases 28 and 29 the engine took a run of features Fogbound needed (toon shading, gamepads, frame pacing, bus reverb, the visibility switch, scalability presets, window modes; see "Engine work for Fogbound"). Phases 29 to 33 come from a review of the engine against Bevy (2026-10-03), each item checked against the code and the games before it was kept: crash reports and opt-in telemetry, fixes and checks, the player-facing services games cannot write for themselves, pausing and preloading, and video memory. The Web half of Phase 11 is deferred and its plan is kept at the end of the roadmap; its macOS half moved into Phase 100, Apple and Android, which is the next phase worked on (2026-12-03). Phases 68–91 come from a comparison with Unreal Engine 5.8 (2026-10-09): verifying and merging the branch work, Steam, text for every language, the showcase samples remade with Blender art, the deferred pipeline, and thirteen phases of content tooling (asset database, material and effect graphs, long views, level design, procedural worlds, animation, cinematics, UI, audio and pipeline tools, starter games), with tracing, virtual geometry, gameplay systems, servers, the licence and Linux. Phase 92, WESL shaders, was planned the same day on its own and follows them.
 
 They build on what Phase 5 shipped:
 - skeletal animation (`Animator` with cross-fades, GPU skinning up to 256 joints since Phase 20 and 65,536 since Phase 25)
@@ -184,7 +186,7 @@ Phases that run in parallel take the next free minor when they merge, so the num
 | 1.52 | 26 (done) | ECS scripting: data component, system and resource extension tables, chunked query iteration, per-system commands, module resources, typed data access and run-time insert and remove for behaviours, `Transform` as a query term with a C layout ([ADR 0151](adr/0151-data-and-systems.md)) |
 | 1.53 | — (done) | Whether Steam Input reads a pad (`pad_steam_input`); a navigation link's two ends, and the wall clock (the engine work for Fogbound's upgrade, [ADR 0153](adr/0153-six-things-a-game-asked-for.md)) |
 | later | 93–117 | One step per track (shared, 2D, mobile, motion) and one for the additions that need calls; the calls are listed under *ABI for Phases 93–117* |
-| later | 11 (deferred) | Platform queries, save-store access |
+| later | 100 (was 11) | Platform queries, save-store access (the `SaveStore` of 100A7), with Phase 100's mobile calls |
 
 ### Dependencies
 ```mermaid
@@ -3215,7 +3217,7 @@ Nothing else in that section is reopened. Several cameras and render targets, a 
 | 16 | No audio debugger, cook-time encoding, HRTF or middleware | 83 *(content)* |
 | 17 | Dedicated servers link the renderer, have no Linux package, replays or anti-cheat | 88 |
 | 18 | No licence anyone outside the repository can use | 89 (the licence itself was written on 2026-10-09) |
-| 19 | Windows is the only verified platform | 90, then Phase 11 |
+| 19 | Windows is the only verified platform | 100 (macOS, iOS, iPadOS, Android), 90 (Linux), then Phase 11 (Web) |
 | 20 | No starter games, tutorials or in-editor help | 91 |
 
 Content beyond those twenty: the four showcase samples remade with Blender art (71), which puts the pipeline through what a studio does with it; and from the same comparison, textures and meshes for small cards (75), blockout and level-design tools (78), procedural worlds beyond terrain (79), cinematics (81), a UI designer (82) and pipeline scripting with source control (84).
@@ -3941,7 +3943,7 @@ Windows is the only verified platform. Linux builds and renders on a software re
 
 *Hardware (2026-11-11).* The owner's Lenovo Legion Go on SteamOS is the Linux and SteamOS test device (see *Test hardware* under Phases 93–117), so 90a and the Proton and native runs of 90b no longer wait for a machine. It is not a Steam Deck: the Deck Verified checklist and the Deck preset's figures still need a Deck. Phase 109 extends this phase to the Steam Machine.
 
-**Then:** Phase 11 (macOS and Web) as planned. Consoles need the platform holders' agreements and a renderer backend wgpu does not have, so they wait for a partner or revenue to pay for them.
+**Then:** Phase 11 (Web) as planned; macOS moved into Phase 100 on 2026-12-03. Consoles need the platform holders' agreements and a renderer backend wgpu does not have, so they wait for a partner or revenue to pay for them.
 
 ## Phase 91: Starter games and learning. Milestone: "Starter Games" *(content)*
 Ackee's samples are well engineered and tested on every run, but they are thin as starting points: Unreal ships Lyra, the Game Animation Sample and a template per genre.
@@ -4044,6 +4046,8 @@ This phase reopens one item of *Reviewed against Bevy and not planned* in the fo
 
 **Phase 93, the Ackee Launcher, was added later on 2026-11-11 at the owner's request and placed first.** The phases planned as 93–116 each moved up by one to make room, so they are now 94–117, and their items moved with them (the old 93a is 94a). A note, commit or pull request written before that names each of them one lower. Their design records keep the numbers they were given.
 
+**Phases 100–105 and the macOS half of Phase 11 became one phase on 2026-12-03,** at the owner's request: Phase 100, "Apple and Android", in two parts (macOS, iOS and iPadOS; Android). It is the next phase worked on, before every other phase in this plan. The numbers 101–105 are retired; see Phase 100 for where each of their items went.
+
 **Phase 118, linking Rust gameplay directly, was added on 2026-11-15 at the owner's request.** It is one more addition with a track of its own, listed with them and bound by the same rules. Its design record is ADR 0152, the next free number after Phase 26's 0151.
 
 Each phase keeps the rules for Phase 6 onward, and the rules below are added to them.
@@ -4082,11 +4086,11 @@ The five requests:
 | Motion | Unreal's Pose Search, Choosers, trajectory component and Game Animation Sample (over 500 clips, and paired-character interactions since 5.8); Ubisoft's motion matching (*For Honor*) and learned motion matching; Gears of War's inertialization. Unity 6 and Godot 4 have no built-in motion matching, only community plugins |
 
 ### Order and dependencies
-These are three tracks after a shared start: the 2D track (96–99), the mobile track (100–105) and the motion track (106). They are built in parallel, as Phases 68–92 were (decided 2026-11-11). Phases 107–118 are separate additions, each a small track of its own, built in whatever order their dependencies allow.
+**Phase 100 comes first** (the owner, 2026-12-03): it is the next phase worked on, and the other tracks start after it. After it come three tracks after a shared start: the 2D track (96–99), the platform track (100, done first) and the motion track (106). They are built in parallel, as Phases 68–92 were (decided 2026-11-11). Phases 107–118 are separate additions, each a small track of its own, built in whatever order their dependencies allow.
 
 Phase 93, the launcher, is a tools track of its own. It touches the CLI, the editor's look and a new program, and no other track waits for it. Its one point of contact is 93c, which moves the editor's theme into a shared crate: that step lands before the 2D editor (96) starts adding panels, or is rebased over it.
 
-**What the hardware does to the mobile track's order.** The Apple devices are here and the Android phone is not (see "Test hardware"). So Android is still built first, on the emulator, because it needs nothing but Windows. The first measurements on real hardware are then taken on the iPhone and the iPad, which means 104a–104c start as soon as 100–102 give them something to build. The Android device figures are filled in when the phone arrives.
+**What the hardware does to Phase 100's order.** The Apple devices are here and the Android phone is not (see "Test hardware"). So the phase is split in two parts that run side by side: Part A (macOS, iOS and iPadOS) takes the first measurements on real hardware, on the MacBook Pro, the iPhone and the iPad, and builds the work both parts share; Part B (Android) is built on the emulator, which needs nothing but Windows, and its device figures are filled in when the phone arrives.
 
 | Phase | Milestone | Track | Depends on |
 |---|---|---|---|
@@ -4097,12 +4101,8 @@ Phase 93, the launcher, is a tools track of its own. It touches the CLI, the edi
 | 97 | Flipbook: sprites and 2D animation | 2D | 96 |
 | 98 | Tile and Scroll: 2D worlds and cameras | 2D | 96 |
 | 99 | Lanterns: 2D rendering, effects and GI | 2D | 96 |
-| 100 | Pocket: Android builds | mobile | — (94 is nice to have) |
-| 101 | Small Screens: mobile rendering and cook | mobile | 100 |
-| 102 | Fingertips: touch and the phone as a platform | mobile | 100 |
-| 103 | On Device: the dev loop and profiling on phones | mobile | 100–102 |
-| 104 | Orchard: iOS and iPadOS through a Mac | mobile | 100–102; the owner's MacBook Pro, iPhone and iPad |
-| 105 | Both Stores: store readiness and mobile samples | mobile | 101–104 |
+| 100 | Everywhere You Go: Apple and Android (**next**) | platforms | — (Part A: the owner's MacBook Pro, iPhone and iPad; 94, 95, 98 and 99 are nice to have) |
+| 101–105 | retired: merged into 100 on 2026-12-03 | — | — |
 | 106 | Second Nature: motion from intent | motion | — (builds on 35 and 80, which are done; 94 is nice to have) |
 | 107 | Picture House: video playback | additions | 95 (shares its formats) |
 | 108 | Show and Tell: photo mode and a benchmark | additions | — |
@@ -4146,15 +4146,15 @@ The plan was drafted with seven open questions. All seven are answered, and the 
 | 1 | Extensions | `.ackasset` and `.acklevel`, matching `.ackpak`, `.ackgeo` and the `ACK…` magics already in use | 94a |
 | 2 | Text or binary source | Text (RON) for every authored file, so it diffs and merges in git. Binary only in `.ackbulk` side-cars and in the cook | 94a, 94d |
 | 3 | The old `*.<kind>.ron` files | Convert every sample, and keep reading the old suffixes for one release | 94e |
-| 4 | Test hardware and the Apple account | An M1 MacBook Pro (8 GB), an iPad Pro (M2) and an iPhone 14; the owner has an Apple Developer Program account. An Android phone comes later (below) | 100–105 |
-| 5 | Minimum OS | Android 10 (API 29) as the minimum, targeting API 36 (Google Play's rule since 31 Aug 2026); iOS 16 | 100a, 100c, 104a |
+| 4 | Test hardware and the Apple account | An M1 MacBook Pro (8 GB), an iPad Pro (M2) and an iPhone 14; the owner has an Apple Developer Program account. An Android phone comes later (below) | 100 |
+| 5 | Minimum OS | Android 10 (API 29) as the minimum, targeting API 36 (Google Play's rule since 31 Aug 2026); iOS 16 | 100B1, 100B3, 100A5 |
 | 6 | Video in recordings | Yes. WebM (AV1 + Opus) is built in and is the default. A developer can choose their own ffmpeg instead; the default stays WebM. Free and open-source technology only | 95c |
-| 7 | Order | The 2D track and the mobile track run in parallel | Order |
+| 7 | Order | The 2D track and the mobile track run in parallel (changed 2026-12-03: Phase 100 comes first) | Order |
 
 ### Test hardware (the owner, 2026-11-11)
 | Device | What it is | What it is for |
 |---|---|---|
-| MacBook Pro, M1, 8 GB | Apple silicon Mac | The build machine for 104b: Xcode compiles and signs on it, reached from Windows over SSH. Also runs the iOS simulator |
+| MacBook Pro, M1, 8 GB | Apple silicon Mac | The build machine for 100A6 and the reference Mac for 100A1–100A4: Xcode compiles and signs on it, reached from Windows over SSH. Also runs the iOS simulator |
 | iPhone 14 | A15 Bionic, 6 GB, 60 Hz | The reference phone: every iOS frame time, memory and heat figure, and the TestFlight install |
 | iPad Pro, M2 | M2, 120 Hz ProMotion | The reference tablet: large and resizable screens, 120 Hz pacing, pointer and keyboard |
 | Android phone | not bought yet | The reference Android phone, later |
@@ -4162,13 +4162,13 @@ The plan was drafted with seven open questions. All seven are answered, and the 
 | Lenovo Legion Go on SteamOS | A handheld PC with an AMD GPU, running Valve's SteamOS | The SteamOS and Linux test device for Phases 90 and 109, the handheld that Phase 112's lighter lighting is measured on, and the first AMD GPU in hand |
 
 What follows from it:
-- **Phase 104 is no longer hardware-blocked.** The Mac, both devices and the account are in hand.
-- **iPadOS is part of Phase 104,** since there is an iPad to test on: one app for iPhone and iPad.
-- **8 GB is little for building a Rust engine.** 104b limits parallel compile jobs on the Mac, measures the build time and memory, and keeps the cloud macOS runner as the fallback.
+- **Phase 100's Part A is not hardware-blocked.** The Mac, both devices and the account are in hand.
+- **iPadOS is part of Phase 100's Part A,** since there is an iPad to test on: one app for iPhone and iPad.
+- **8 GB is little for building a Rust engine.** 100A6 limits parallel compile jobs on the Mac, measures the build time and memory, and keeps the cloud macOS runner as the fallback.
 - **Phase 113 (VR) is no longer hardware-blocked.** The Quest 3 covers PC VR and a standalone headset. It has no eye tracking, so foveation that follows the eye stays untested.
 - **Linux on a real GPU is in hand.** The Legion Go on SteamOS can run the native Linux build and Proton, which unblocks most of Phase 90 and all of Phase 109 except the Steam Deck's and Steam Machine's own figures. It is not a Steam Deck: its screen and chip differ, so Deck Verified numbers still need a Deck or Valve's review.
-- **The Quest 3 is also an Android device,** so it can exercise Phase 100's Android build before a phone is bought. It does not stand in for a phone's screen, touch or heat.
-- **Android waits for a phone only where a phone is needed.** Building, lifecycle, parity and the dev loop are tested on the emulator. Whatever needs real hardware (heat, pacing, GPU drivers, the budgets in 105d) stays unticked on the Android side until there is one.
+- **The Quest 3 is also an Android device,** so it can exercise Phase 100's Android build (Part B) before a phone is bought. It does not stand in for a phone's screen, touch or heat.
+- **Android waits for a phone only where a phone is needed.** Building, lifecycle, parity and the dev loop are tested on the emulator. Whatever needs real hardware (heat, pacing, GPU drivers, the budgets in 100B14) stays unticked on the Android side until there is one.
 
 ### Still open
 **The Android phone.** When it is bought, the choice matters: the engine learns most from a low-end GLES or Mali device, because a recent Vulkan flagship hides the problems cheaper phones have. Ideally there would be one of each. Until then no Android figure is published.
@@ -4179,17 +4179,17 @@ What follows from it:
 | Tools (93) | None. The launcher talks to an engine through its `ackee` program and never loads a module |
 | Shared (94–95) | `audio_record_start`, `audio_record_stop`, `audio_record_state` (94 needs none: scripts keep loading by path) |
 | 2D (96–99) | `sprite_set_sort`; pixels-per-unit queries; `clip2d_play`, `clip2d_state`, `clip2d_set_speed`, `skin2d_set`, `sprite_swap`, `ik2d_set_target`, `tile_data`, `camera2d_follow`, `camera2d_set_bounds`, `camera2d_shake`, `parallax_set`, `path_follow`, `sprite_set_material_param`, `particles2d_burst`, `gi2d_set`, `mask2d_set` |
-| Mobile (100–105) | `touch_count`, `touch`, `gesture_next`, `safe_area`, `orientation`, `set_orientation`, `sensor_read`, `haptic_play`, `permission_request`, `permission_state`, `app_lifecycle_state`, and the store shim's calls |
+| Platforms (100) | `touch_count`, `touch`, `gesture_next`, `safe_area`, `orientation`, `set_orientation`, `sensor_read`, `haptic_play`, `permission_request`, `permission_state`, `app_lifecycle_state`, and the store shim's calls |
 | Motion (106) | `locomotion_set_intent`, `locomotion_set_path`, `locomotion_set_stance`, `locomotion_set_preset`, `locomotion_set_dial`, `locomotion_state`, `locomotion_predicted_path`, `motion_set_swap`, `animation_match_start` |
 | Additions (107–117) | Video: `video_play`, `video_pause`, `video_seek`, `video_state`, `video_set_loop`. Photo and benchmark: `photo_mode_set`, `photo_mode_state`, `benchmark_run`, `benchmark_result`. Mods: `mods_list`, `mod_enable`, `mods_apply`, `mod_state`. VR: `xr_state`, `xr_pose`, `xr_recenter`, `xr_haptic`, `xr_set_comfort`. Terrain: `terrain_dig`, `terrain_fill`, `terrain_volume_sample`. Splats, lighting, MaterialX and DLSS 4.5 use settings and assets and need no calls; editing together is an editor feature |
 
 ### Risks
-- **Google Play's yearly target-API rise.** The 16 KB page rule blocks non-compliant updates from 1 Feb 2027; 100a and 100b check it.
+- **Google Play's yearly target-API rise.** The 16 KB page rule blocks non-compliant updates from 1 Feb 2027; 100B1 and 100B2 check it.
 - **wgpu on phones.** GLES drivers on low-end Mali and Adreno phones are uneven, and the Metal backend is unverified for Ackee's passes. Fixes go into the vendored patches.
 - **A pure-Rust ASTC encoder may not exist at the quality needed.** The fallback is encoding at import time.
 - **iOS depends on a Mac.** Remote builds break when Xcode updates. The Mac, the devices and the Apple account are in hand.
-- **The Mac has 8 GB.** Compiling the engine there may be slow or run out of memory. 104b limits the jobs and measures it; if it is not workable, a cloud macOS runner does the builds and the MacBook stays for the simulator and for installing on devices.
-- **Phone tests need real hardware.** Emulators cover lifecycle and parity but not heat, pacing or GPU drivers. There is no Android phone yet, so the Android side of 101, 103 and 105 cannot be closed until there is one, and every phone figure before then is an Apple one.
+- **The Mac has 8 GB.** Compiling the engine there may be slow or run out of memory. 100A6 limits the jobs and measures it; if it is not workable, a cloud macOS runner does the builds and the MacBook stays for the simulator and for installing on devices.
+- **Phone tests need real hardware.** Emulators cover lifecycle and parity but not heat, pacing or GPU drivers. There is no Android phone yet, so Part B of Phase 100 cannot be closed until there is one, and every phone figure before then is an Apple one.
 - **One iPhone and one iPad are both fast devices.** Neither stands in for a low-end phone; that is the Android phone's job when it is chosen.
 - **Recording video adds a large encoder dependency** (`rav1e`, 95c). It is approved when the phase starts, its build time and size are measured, and it stays a feature of the tools that a packaged game carries only by asking.
 - **`rav1e` is slow next to hardware encoders.** That is why video comes from offline renders. Its speed is measured and published, and a developer who wants another encoder has the ffmpeg route.
@@ -4267,7 +4267,7 @@ The program a developer opens first: it lists their projects, makes new ones fro
     - the GPU, its driver and the backend the engine would choose;
     - free space where build output goes.
   - Each finding is ok, a warning or missing, with one line on how to fix it.
-  - Later phases add their own checks here: the Linux packages (90), the Android SDK, NDK and JDK (100), and Xcode on the Mac (104).
+  - Later phases add their own checks here: the Linux packages (90), the Android SDK, NDK and JDK (100B1), and Xcode on the Mac (100A6).
   - **Tests:**
     - a `PATH` with no CMake, and one with an old Rust, each give the named finding and a non-zero exit;
     - the JSON of each command is held by a schema test;
@@ -4424,7 +4424,7 @@ The program a developer opens first: it lists their projects, makes new ones fro
 
 **2D.** Nothing in the launcher is 3D only. A card says whether a project is 2D or 3D, and a 2D project's picture is its 2D viewport. The wizard shows 2D templates as soon as the 2D phases (96–99) add them, with no change to the launcher, because the list comes from the engine.
 
-**Mobile.** The launcher is a desktop program. Phases 100 and 104 add their toolchain checks to `ackee doctor`, and the launcher shows them.
+**Mobile.** The launcher is a desktop program. Phase 100 adds its toolchain checks to `ackee doctor`, and the launcher shows them.
 
 **Not in this phase:**
 - prebuilt engine downloads, the launcher updating itself or an engine, an installer, code signing and a Start menu entry. They wait for 89f and for *Before a public release*; the Engines page is built so that a downloaded engine is one more kind of entry;
@@ -4628,7 +4628,7 @@ Determinism is the Ackee part: the same replay records the same bytes in C++ and
 - [ ] **95d — Microphone and line-in.**
   - An editor **Window ▸ Recorder** that records the chosen input device into the project as a WAV with an `.ackasset` (94), keeping its takes: name, trim, normalise to the project's loudness target (Phase 83 LUFS) and pick a take.
   - It is for scratch dialogue, foley and voice lines.
-  - In a game, recording the microphone goes through the same taps, with the permission prompts that 102 and 104 add on phones.
+  - In a game, recording the microphone goes through the same taps, with the permission prompts that Phase 100 adds on phones (100A19, 100B10).
   - **Tests:**
     - a recorded take is trimmed and normalised as asked;
     - recording with no input device reports why.
@@ -4953,81 +4953,130 @@ How 2D games look, plus one feature neither Unity nor Godot has: 2D global illum
 - its frames match on both tiers where the tier supports the feature;
 - its parity row is identical in both languages.
 
-## Phase 100: Android builds. Milestone: "Pocket"
-Ackee builds, signs, installs and runs a game on an Android phone, entirely from Windows.
+## Phase 100: Apple and Android. Milestone: "Everywhere You Go" ← *next* (merged and moved to the front on 2026-12-03)
+Ackee builds, runs and ships games on macOS, iOS, iPadOS and Android, all started from Windows.
 
-The model:
-- Bevy's current path (cargo-ndk and GameActivity);
-- Unreal's Turnkey, which checks the SDK and NDK;
-- Godot's one-click deploy.
+**This is the next phase to be worked on** (the owner, 2026-12-03). It comes before every other phase not yet started or finished, the Phases 93–118 tracks included, and nothing else is started until it is done or the owner says otherwise.
 
-The game ships as one native library: the player plus statically linked modules (ADR 0016), as the web plan already requires.
+**What it merges.** On 2026-12-03, at the owner's request, the six mobile phases planned on 2026-11-11 and the macOS half of the deferred Phase 11 became this one phase:
 
-- [ ] **100a — The toolchain check.**
-  - `ackee doctor android` finds the Android SDK, the NDK (r28 or newer, which aligns to 16 KB by default), JDK 17 and the build tools.
-  - It reports versions and prints what is missing, with links.
-  - The API levels are decided (2026-11-11): Android 10 (API 29) is the minimum, and builds target API 36, Google Play's rule since 31 Aug 2026.
-  - It never downloads or installs, and never accepts Google's licence for the developer.
-  - The required versions live in one table, so next year's target-API rise is a one-line change.
-  - **Tests:** a fake SDK tree with each piece missing reports each one.
+| Was | Milestone | Now |
+|---|---|---|
+| Phase 11 (macOS part) | Everywhere: the macOS runtime, packaging and CI | Part A, 100A1–100A4 |
+| Phase 100 | Pocket: Android builds | Part B, 100B1–100B6 (and 100A8 for the iOS side of running on a device) |
+| Phase 101 | Small Screens: mobile rendering and the cook | 100A9–100A13, 100A24, 100B7–100B9 |
+| Phase 102 | Fingertips: touch and the phone as a platform | 100A14–100A20, 100B10 |
+| Phase 103 | On Device: the dev loop on a phone | 100A21–100A23, 100B11, 100B12, 100B14 |
+| Phase 104 | Orchard: iOS and iPadOS | 100A2, 100A5–100A7, 100A24 |
+| Phase 105 | Both Stores: store readiness and mobile samples | 100A25–100A28, 100B13–100B14 |
 
-- [ ] **100b — Cross-compiling.**
-  - **Rust:** the player and gameplay crates for `aarch64-linux-android` (and `x86_64-linux-android` for the emulator).
-  - **C++:** modules through the NDK's clang with a CMake toolchain file (C++20 and C++23), linked whole-archive as on desktop.
-  - **Graph modules** run unchanged, since the VM is interpreted.
-  - **Dependencies:** every native dependency the player links is checked for 16 KB alignment (`llvm-readelf`); a check failing at build time names the library.
+The numbers 101 to 105 are retired and not reused, so a note, commit or pull request that names them still points here. Old item ids map as the table and the *Was* note on each item say (the old 104c is now 100A2, the old 100a is now 100B1). The web half of Phase 11 stays deferred. The design records keep the numbers they were planned with (ADRs 0133 to 0138).
+
+**Two parts.** The work is split by platform family, and each part has its own *Done when*:
+- **Part A, macOS, iOS and iPadOS (100A).** Everything that runs on Apple hardware: desktop macOS, Metal, the Xcode project and remote builds, iOS and iPadOS as platforms, TestFlight and the App Store.
+- **Part B, Android (100B).** Everything that runs on Android: the toolchain, the Gradle app, the phone's lifecycle, ARM parity, ETC2, Android's pacing and heat, Play Asset Delivery, native hot reload, Google Play.
+
+**Work both parts share is built once, in Part A.** Mobile presets, tile-friendly passes, ASTC, pipeline warming, touch, on-screen controls, safe areas, the permissions API, the editor's device preview, the ABI, live link, the store shim and the book are written for both platforms. They sit in Part A because the Apple hardware is in hand and every first figure on real hardware is an Apple one. Part B picks each one up as it lands and adds only the Android side (Choreographer instead of CADisplayLink, Play Billing instead of StoreKit).
+
+**Order inside the phase.** The two parts run in parallel:
+- Part A starts with desktop macOS (100A1–100A4). The M1 MacBook Pro is both the build machine and the first Metal device, so Metal is verified there before it is verified on the iPhone and the iPad. iOS (100A5–100A8) follows, then the shared work, then shipping.
+- Part B starts with what needs nothing from Part A (100B1–100B6: the toolchain, cross-compiling, the app, the lifecycle, running on the device, ARM parity) and needs only Windows and the emulator. Its later items wait for the shared work they extend.
+- Part B's figures on real hardware wait for the Android phone (see *Test hardware*). The Quest 3 can run its builds before then. It does not stand in for a phone's screen, touch or heat.
+
+**Dependencies on unfinished phases.** None blocks this phase:
+- Device profiles are written as `devices.ron` until Phase 94's `.ackasset` lands, and are converted with every other file in 94e.
+- The 2D showcase (99g) joins 100A27's and 100B14's samples when Phase 99 lands; the platformer's pixel-perfect scaling (100A7) needs Phase 98's camera, and until then uses whole-number scaling of its own.
+- Recording the microphone (Phase 95) uses the permissions of 100A19 when it lands.
+
+**The minimum OS versions** are those decided on 2026-11-11: Android 10 (API 29), targeting API 36; iOS 16 and iPadOS 16. macOS 13 (Ventura) is proposed as the desktop minimum, to be confirmed by the owner when Part A starts.
+
+### Part A: macOS, iOS and iPadOS (100A)
+Ackee follows Unreal and Unity: everything up to the Xcode project is made on Windows, and compiling and signing run on a Mac reached over SSH or on a cloud macOS runner. Apple requires macOS and Xcode to compile and sign, and since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26 SDK.
+
+**The hardware is in hand (2026-11-11):** the owner's M1 MacBook Pro (8 GB) builds and signs and is the reference Mac, the iPhone 14 and the iPad Pro (M2) are the test devices, and the owner has an Apple Developer Program account.
+
+#### Desktop macOS
+- [ ] **100A1 — The macOS runtime.** *(Was Phase 11's "macOS runtime".)*
+  - The player and the editor run natively on Apple silicon (`aarch64-apple-darwin`), with `x86_64-apple-darwin` built but not tested on hardware.
+  - Shadow-copied `.dylib`s are re-signed ad hoc (`codesign -s - -f`) so hot reload works on Apple silicon.
+  - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
+  - C++ modules build with Apple clang (C++20 and C++23, modules off) and Homebrew LLVM 18 (modules on).
+  - **Tests:** the Rust test suite on the Mac; a C++ and a Rust module hot-reload in a running player and keep their state as on Windows.
+
+- [ ] **100A2 — Metal.** *(Was 104c, with the Mac added.)*
+  - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:
+    - every Full pass that the GPU supports;
+    - Downlevel everywhere.
+  - Fixes go into the vendored wgpu patches (never upstream).
+  - Verified on the three GPUs in hand, in this order: the MacBook Pro's M1, the iPhone 14's A15 and the iPad Pro's M2. What each supports of the Full tier is recorded, pass by pass.
+  - **Tests:** reference frames on the Mac, the iPhone 14, the iPad Pro and the simulator within the tiers' tolerances; spinner and demo parity (C++ against Rust) on the Mac.
+
+- [ ] **100A3 — macOS packaging:** `ackee package --target macos`. *(Was Phase 11's "macOS packaging".)*
+  - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`. Optional universal2 build via `lipo`.
+  - Saves go to `~/Library/Application Support/<game>`, next to the existing `%APPDATA%` and `$XDG_DATA_HOME` locations.
+  - Shipped builds link modules statically (Phase 6), so the hardened runtime needs no library-validation exceptions.
+  - `--sign <identity> --entitlements <file>`; notarization with `notarytool` is documented, with the user supplying credentials.
+  - Built locally on the Mac, or from Windows through the remote builds of 100A6.
+  - **Tests:** the `.app` starts from a double-click and plays the recorded Blaster session with the same report as on Windows.
+
+- [ ] **100A4 — macOS CI.** *(Was Phase 11's "macOS CI".)*
+  - A macOS job: the Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots, the C++ SDK with Apple clang and Homebrew LLVM 18, and a `.app` smoke run.
+  - Run on the MacBook Pro through `scripts/ci-local.sh macos` until GitHub Actions is on for the repository, and on a cloud macOS runner after.
+
+#### iOS and iPadOS
+- [ ] **100A5 — The Xcode project.** *(Was 104a.)*
+  - `ackee package --target ios` generates an Xcode project around a static library: the player and statically linked modules for `aarch64-apple-ios` (and the simulator).
+  - One app for iPhone and iPad (a universal target), with both device families' icons and launch screens.
+  - C++ modules are compiled with Apple clang (C++20 and C++23).
+  - Info.plist, icons, the launch screen, orientation, permission strings and the deployment target (iOS 16 by default, and the lowest accepted) come from `ackee.toml`'s `[ios]`.
+  - **Tests:** the project's files against a recorded set; it builds for the simulator on a macOS runner.
+
+- [ ] **100A6 — Remote builds.** *(Was 104b; now also for macOS.)*
+  - `ackee package --target ios --remote <mac>` and `--target macos --remote <mac>` copy the project to a Mac over SSH, run `xcodebuild` (or `cargo` for a `.app`) and bring back the `.ipa` or `.app` and the log.
+  - The same command runs on a cloud macOS runner.
+  - The Mac must have Xcode installed. Certificates and provisioning profiles from the developer's Apple account stay on the Mac and are never read by Ackee; Ackee never signs in to an Apple account.
+  - `ackee doctor ios --remote <mac>` (and `doctor macos`) reports what the Mac has before a build is tried: the macOS and Xcode versions (Xcode 26 or newer for uploads), the iOS SDK, the Rust targets, free disk space and memory. It installs nothing.
+  - **A small Mac is the reference build machine** (the owner's has 8 GB):
+    - parallel compile jobs on the Mac are limited by its memory (`[ios] remote_jobs`, chosen from the Mac's memory when unset);
+    - debug information is line tables only, as in the engine's CI;
+    - build products stay on the Mac between builds, so a second build compiles only what changed;
+    - the build's time and peak memory go into `docs/perf.md`, for a first build and for a one-file change.
   - **Tests:**
-    - spinner, demo and the platformer build for Android in both languages;
-    - the alignment check passes and catches a deliberately 4 KB-aligned library.
+    - a remote build of the spinner from Windows produces an `.ipa` and a `.app`;
+    - the villa builds on the 8 GB Mac without running out of memory;
+    - `doctor` on a fake Mac missing each piece reports each one.
 
-- [ ] **100c — The app.**
-  - **Generated project:** a Gradle project (GameActivity through `android-activity`, which winit 0.30 uses) under `<project>/build-android/`.
-  - **Formats:**
-    - an APK for development;
-    - an AAB for Google Play, with the pack inside or as Play Asset Delivery packs (101e).
-  - **Signing:**
-    - a debug keystore made automatically;
-    - a release keystore the developer creates, its passwords read from the environment, never stored in the project.
-  - **Settings from `ackee.toml`'s `[android]`:** application id, version code and name, minimum and target API (29 and 36 by default; a minimum below 29 is refused), orientation and icon.
-  - **Packaging:** `ackee package --target android [--aab]`.
+- [ ] **100A7 — iOS and iPadOS as platforms.** *(Was 104d.)*
+  - Lifecycle: the surface is created on resume and dropped on suspend; the game pauses, audio stops and the game saves in the background.
+  - The audio session (categories, interruptions, the microphone permission), safe areas, haptics and GameController.
+  - Saves in the app container, through the `SaveStore` trait (written here for every platform, from the Phase 11 plan).
+  - **App Store rule 2.5.2:**
+    - code and graphs ship inside the app;
+    - no downloaded modules or graphs;
+    - mods and DLC on iOS are data only.
+  - The graph VM is an interpreter, so the no-JIT rule is already met.
+  - **iPad:**
+    - the window can be resized and shared with another app, so the game follows a size change as a desktop window does (100A16's safe areas and UI scaling included);
+    - 120 Hz ProMotion: pacing holds 8.33 ms (120 fps) where the game asks for it, and 16.67 ms (60 fps) or 33.3 ms (30 fps) otherwise;
+    - a pointer, a keyboard and a trackpad arrive as the desktop's mouse and keyboard input do.
+  - **2D.** The platformer is the first sample on both devices; its pixel-perfect camera (Phase 98, once it lands) keeps whole-number scaling on the iPhone's and the iPad's screen sizes.
   - **Tests:**
-    - the APK installs and starts on the emulator in CI;
-    - the AAB passes `bundletool validate`;
-    - the version code rises on each release build when asked.
-
-- [ ] **100d — Life on a phone.**
-  - The surface is created on resume and dropped on suspend, as wgpu and Android require.
-  - The game pauses, audio stops and the game saves when sent to the background, and everything comes back on return.
-  - Saves and caches live in the app's internal storage (`SaveStore`, from the Phase 11 plan).
-  - The VFS reads the pack from the APK's assets.
-  - Logs go to logcat. Crash reports use the existing Sentry-protocol path.
-  - **Tests:**
-    - a scripted pause/resume cycle on the emulator keeps the world state and does not leak the surface;
+    - resizing the iPad window keeps the world state and redraws at the new size;
+    - a 120 Hz run on the iPad Pro holds its frame time for ten minutes, in ms and fps;
+    - an interruption (a call) pauses and resumes audio;
+    - a pack with a graph mod is refused on iOS with a clear reason;
     - a save made before a kill loads after restart.
 
-- [ ] **100e — Run on the device.**
-  - `ackee run --device [serial]` and the editor's **Play on Device**: build, `adb install`, launch, and stream logcat into the editor's console, filtered to the game.
-  - A device picker lists connected phones and emulators.
-  - **Tests:** `run --device` on the emulator reaches the game's first frame and returns its log.
+- [ ] **100A8 — Run on the device.** *(New; the iOS side of the old 100e.)*
+  - `ackee run --device` and the editor's **Play on Device** install a development build on a connected iPhone or iPad through the Mac (`xcrun devicectl`), launch it and stream its log into the editor's console.
+  - The device picker of 100B5 lists Apple devices beside Android ones.
+  - **Tests:** `run --device` on the simulator reaches the game's first frame and returns its log.
 
-- [ ] **100f — Parity on ARM.**
-  - Simulated runs of the parity rows on an Android device or emulator in deterministic mode.
-  - The physics hash and reports must equal the desktop ones, which proves the engine is deterministic across x86-64 and arm64.
-  - **ADR 0133.**
-  - **Tests:** demo, platformer and net_arena reports on arm64 equal the Windows reports byte for byte.
-
-**Done when:**
-- a developer with the Android SDK installed runs a sample on a phone from the editor in one click;
-- an AAB of it passes validation;
-- the parity reports on arm64 match the desktop.
-
-## Phase 101: Mobile rendering and the cook. Milestone: "Small Screens"
-Making the two existing tiers fit phones. A phone's GPU is tile-based with little bandwidth, its heat limits its speed, and the store wants ASTC or ETC2 textures. This follows the practice of Unreal's mobile renderer, Unity's Adaptive Performance and Android's game kit.
-
-- [ ] **101a — Mobile presets.**
+#### Shared work, built on Apple first
+- [ ] **100A9 — Mobile presets.** *(Was 101a.)*
   - **Device tiers:**
     - GLES 3.x phones run Downlevel;
-    - Vulkan phones run Full.
+    - Vulkan phones and Apple GPUs run Full.
   - **Presets:** each runs under Mobile Low, Mid or High scalability presets (ADR 0071).
   - **Every feature states its mobile behaviour**, for example:
     - forward lighting only;
@@ -5036,65 +5085,47 @@ Making the two existing tiers fit phones. A phone's GPU is tile-based with littl
     - ray tracing off;
     - smaller shadow maps and fewer cascades;
     - fewer 2D lights.
-  - **Device profiles:** a data table (`devices.ackasset`) maps GPU families and memory to a preset, as Unreal's DeviceProfiles do. Overridable per game.
+  - **Device profiles:** a data table (`devices.ron`, `devices.ackasset` after Phase 94) maps GPU families and memory to a preset, as Unreal's DeviceProfiles do. Overridable per game. It lists the Apple GPUs and the common Adreno, Mali and Xclipse families from the start.
   - **Tests:**
     - each preset's settings against a recorded table;
     - a frame from each preset on Full and Downlevel on the desktop as references;
     - the device table picks the expected preset for listed GPUs.
 
-- [ ] **101b — Tile-friendly passes.**
+- [ ] **100A10 — Tile-friendly passes.** *(Was 101b.)*
   - An audit of every pass's load and store operations:
     - clear or don't-care on load;
     - depth and transient attachments not stored;
     - MSAA resolved inside the pass.
   - The render graph checks them and warns on a pass that loads what it never reads.
+  - Apple GPUs are the first tile-based GPUs measured; Mali and Adreno follow in Part B.
   - **Tests:**
     - the render graph test fails on a pass that stores an unread attachment;
     - frames are unchanged on the desktop.
 
-- [ ] **101c — ASTC and ETC2 in the cook.**
+- [ ] **100A11 — ASTC in the cook.** *(Was 101c's ASTC half; ETC2 is 100B7.)*
   - The cook encodes per target:
-    - BC as today on desktop;
-    - ASTC (4×4 to 8×8 by texture kind) and ETC2 on Android;
-    - ASTC on iOS.
-  - The cook stays pure Rust, which means a pure-Rust encoder: written for Ackee or adopted after licence review. The alternative is encoding at import time (where C/C++ is allowed) and caching the result. This is a decision for the phase's ADR.
+    - BC as today on Windows, Linux and macOS;
+    - ASTC (4×4 to 8×8 by texture kind) on iOS and Android.
+  - The cook stays pure Rust, which means a pure-Rust encoder: written for Ackee or adopted after licence review. The alternative is encoding at import time (where C/C++ is allowed) and caching the result. This is a decision for ADR 0134.
   - **Tests:**
     - each format decodes back within its error budget (PSNR per texture kind);
     - the cook's output is byte-identical in every run;
     - a desktop cook is unchanged.
 
-- [ ] **101d — Heat, pacing and resolution.**
-  - **Frame pacing** to the display through Android's Choreographer (Swappy or Ackee's own), and to CADisplayLink on iOS.
-  - **Thermal headroom** comes from Android's performance hint and thermal APIs (ADPF) and from iOS thermal state. It drives Phase 22's dynamic resolution and then the preset.
+- [ ] **100A12 — Heat, pacing and resolution.** *(Was 101d's shared and iOS half; Android's is 100B8.)*
+  - **Frame pacing** to the display through CADisplayLink on iOS and macOS.
+  - **Thermal headroom** comes from iOS's and macOS's thermal state. It drives Phase 22's dynamic resolution and then the preset, through one controller that 100B8 feeds from Android's APIs.
   - **Battery:** a 30 fps mode and a "battery saver" preset.
   - **Tests:**
     - simulated thermal events step resolution and preset down and back with hysteresis;
-    - pacing holds 16.67 ms (60 fps) or 33.3 ms (30 fps) frames without bunching on a reference device.
+    - pacing holds 16.67 ms (60 fps) or 33.3 ms (30 fps) frames without bunching on the iPhone 14.
 
-- [ ] **101e — Packs on the store.**
-  - `ackee package --chunk` maps to Play Asset Delivery packs: install-time, fast-follow and on-demand.
-  - Texture-format targeting in the AAB.
-  - On iOS, on-demand resources.
-  - A size report against the store limits.
-  - **Tests:**
-    - an AAB with three pack kinds validates;
-    - a game loads an on-demand pack after download in the emulator;
-    - the size report matches `bundletool`'s.
-
-- [ ] **101f — Pipelines warmed before play.**
+- [ ] **100A13 — Pipelines warmed before play.** *(Was 101f.)*
   - Pipelines used by a level are recorded on a test run and compiled at load (wgpu's pipeline cache where the backend has one), so the first explosion does not hitch.
   - Phase 92's precompiled shaders cover the text side.
-  - **ADR 0134.**
   - **Tests:** a recorded level's first frames create no pipelines after load.
 
-**Done when:**
-- the villa (Full, Mobile High) and the platformer (Downlevel, Mobile Low) run on the reference phones at 33.3 ms (30 fps) and 16.67 ms (60 fps) respectively for ten minutes without thermal collapse;
-- their packs are ASTC or ETC2.
-
-## Phase 102: Touch and the phone as a platform. Milestone: "Fingertips"
-Input and services a phone game needs. Inspired by Godot's and Unity's touch input, Unreal's virtual joysticks and Apple's safe areas.
-
-- [ ] **102a — Touch.**
+- [ ] **100A14 — Touch.** *(Was 102a.)*
   - Multi-touch events through `ackee_platform` (winit's touch events), with pressure where the device reports it.
   - Gestures: tap, double tap, long press, swipe, pinch and rotate.
   - Touch maps into the existing input actions, so a game written for gamepads gets touch through its action map.
@@ -5103,37 +5134,36 @@ Input and services a phone game needs. Inspired by Godot's and Unity's touch inp
     - scripted touch sequences produce the expected gestures and actions;
     - a touch replay plays back identically in both languages.
 
-- [ ] **102b — On-screen controls.**
+- [ ] **100A15 — On-screen controls.** *(Was 102b.)*
   - Virtual sticks (fixed and floating), buttons and swipe areas as widgets in UI layouts (ABI 1.51's layouts).
   - Bound to input actions, with opacity, size and placement the player can change.
   - **Tests:**
     - a virtual stick drives an action's axis exactly as a gamepad stick would;
     - layout positions respect safe areas.
 
-- [ ] **102c — Screens.**
+- [ ] **100A16 — Screens.** *(Was 102c.)*
   - Safe areas and notches as UI anchors.
   - Orientation (locked or free), with resize handled.
   - Display cut-outs, the device's pixel density and its refresh rate.
   - **Tests:** UI anchored to the safe area stays inside it at every orientation in the editor's device preview.
 
-- [ ] **102d — Sensors, haptics and text.**
-  - Gyroscope, accelerometer and orientation sensors.
-  - Haptics: vibration patterns on Android, Core Haptics on iOS.
+- [ ] **100A17 — Sensors, haptics and text.** *(Was 102d's shared and Apple half; Android's is 100B10.)*
+  - Gyroscope, accelerometer and orientation sensors, through Core Motion on iOS.
+  - Haptics through Core Haptics.
   - The on-screen keyboard with IME for text fields.
-  - Android's back button as an action.
-  - Gamepads through Android's input devices and Apple's GameController framework, since gilrs covers neither.
+  - Gamepads through Apple's GameController framework on iOS and macOS, since gilrs does not cover iOS.
   - **Tests:** sensor and haptic calls against a mock platform; the keyboard opens and closes with a focused field.
 
-- [ ] **102e — Permissions.**
-  - The microphone (voice chat, 95's recording), notifications and other runtime permissions.
-  - Requested through one API, with the reason text from `ackee.toml`.
-  - **Tests:** a refused permission is reported to the game and never retried in a loop.
-
-- [ ] **102f — The editor's device preview.**
-  - Play in the editor inside a phone frame: resolution and density presets, the notch and safe area drawn, touch simulated with the mouse (two-finger gestures with a modifier), and orientation flips.
+- [ ] **100A18 — The editor's device preview.** *(Was 102f.)*
+  - Play in the editor inside a phone frame: resolution and density presets for the iPhone 14, the iPad Pro and common Android sizes, the notch and safe area drawn, touch simulated with the mouse (two-finger gestures with a modifier), and orientation flips.
   - **Tests:** editor-core tests of simulated gestures and of the preview's safe area.
 
-- [ ] **102g — ABI and graphs.**
+- [ ] **100A19 — Permissions.** *(Was 102e's API and iOS half; Android's is 100B10.)*
+  - The microphone (voice chat, Phase 95's recording), notifications and other runtime permissions.
+  - Requested through one API, with the reason text from `ackee.toml`, written into Info.plist on iOS and the manifest on Android.
+  - **Tests:** a refused permission is reported to the game and never retried in a loop.
+
+- [ ] **100A20 — ABI and graphs.** *(Was 102g.)*
   - **ABI:**
     - `touch_count` and `touch`;
     - `gesture_next`;
@@ -5146,135 +5176,184 @@ Input and services a phone game needs. Inspired by Godot's and Unity's touch inp
   - Graph nodes under Input|Touch and Platform|Mobile.
   - **ADR 0135.**
 
-**Done when:**
-- the platformer and a 3D starter template play on a phone with on-screen controls built from their existing action maps, in both languages.
-
-## Phase 103: The dev loop on a phone. Milestone: "On Device"
-Fast iteration on a real phone, like Godot's one-click deploy and remote debugging, and Unreal's on-device profiling.
-
-- [ ] **103a — Live link.**
-  - The editor connects to a development build on a phone over USB (`adb reverse`) or Wi-Fi.
-  - Asset changes, graph edits and tuning values stream to the phone and hot-reload there.
-  - The MCP live tools work against the phone.
+- [ ] **100A21 — Live link.** *(Was 103a.)*
+  - The editor connects to a development build on a phone or tablet over Wi-Fi or USB (through the Mac for Apple devices, `adb reverse` for Android in 100B11).
+  - Asset changes, graph edits and tuning values stream to the device and hot-reload there.
+  - The MCP live tools work against the device.
+  - Native hot reload is not allowed on iOS; it is Android's alone (100B11).
   - **Tests:**
-    - an edited material and an edited graph take effect on the emulator without a reinstall;
+    - an edited material and an edited graph take effect on the iOS simulator without a reinstall;
     - the link drops and reconnects cleanly.
 
-- [ ] **103b — Native hot reload on Android.**
-  - Development builds load gameplay modules as separate `.so` files, which the editor pushes and the player reloads.
-  - Release builds stay static.
-  - iOS does not allow this (see 104).
-  - **Tests:** a changed C++ module and a changed Rust module reload on the emulator and keep their state as on the desktop.
-
-- [ ] **103c — Profiling on the phone.**
-  - Phase 85's traces (`.ackt`) captured on the phone and opened in the editor.
-  - GPU debug markers that Android GPU Inspector, Snapdragon Profiler, Arm Performance Studio and Xcode's Metal tools show.
-  - Memory reports against the phone's budget.
+- [ ] **100A22 — Profiling on the device.** *(Was 103c's shared and Apple half; Android's tools are 100B12.)*
+  - Phase 85's traces (`.ackt`) captured on the device and opened in the editor.
+  - GPU debug markers that Xcode's Metal tools and Instruments show.
+  - Memory reports against the device's budget.
   - Thermal and battery traces beside frame times.
-  - **Tests:** a trace from the emulator opens with frame, CPU and memory tracks; markers appear in a GPU capture.
+  - **Tests:** a trace from the simulator opens with frame, CPU and memory tracks; markers appear in an Xcode GPU capture.
 
-- [ ] **103d — Measurements.**
-  - Rows in `docs/perf.md` for every reference phone: load time, frame times in ms and fps per preset, memory, APK/AAB size, the time from save to change on the phone.
+- [ ] **100A23 — Measurements.** *(Was 103d, Apple devices.)*
+  - Rows in `docs/perf.md` for the MacBook Pro, the iPhone 14 and the iPad Pro: load time, frame times in ms and fps per preset, memory, `.app` and IPA size, the time from save to change on the device.
+  - Dynamic GI (Phase 13) on the MacBook Pro's M1 at 1080p, against the 6 ms budget the Phase 11 plan set for Apple M-series.
   - **ADR 0136.**
 
-**Done when:**
-- an edit in the editor shows up on a phone within 2 s for assets and graphs, and within the desktop's hot-reload time plus the transfer for native modules on Android.
-
-## Phase 104: iOS and iPadOS. Milestone: "Orchard"
-iOS and iPadOS builds from Windows through a Mac. Apple requires macOS and Xcode to compile and sign, and since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26 SDK. Ackee follows Unreal and Unity: everything up to the Xcode project is made on Windows, and compiling and signing run on a Mac reached over SSH or on a cloud macOS runner.
-
-This phase brings forward the Metal half of the deferred Phase 11; the rest of Phase 11 stays deferred. The minimum is iOS 16 and iPadOS 16 (decided 2026-11-11).
-
-**The hardware is in hand (2026-11-11),** so this phase is not blocked as Phase 90 is: the owner's M1 MacBook Pro (8 GB) builds and signs, the iPhone 14 and the iPad Pro (M2) are the test devices, and the owner has an Apple Developer Program account. The Mac only builds; desktop macOS as a target stays with the deferred Phase 11.
-
-- [ ] **104a — The Xcode project.**
-  - `ackee package --target ios` generates an Xcode project around a static library: the player and statically linked modules for `aarch64-apple-ios` (and the simulator).
-  - One app for iPhone and iPad (a universal target), with both device families' icons and launch screens.
-  - C++ modules are compiled with Apple clang (C++20 and C++23).
-  - Info.plist, icons, the launch screen, orientation, permission strings and the deployment target (iOS 16 by default, and the lowest accepted) come from `ackee.toml`'s `[ios]`.
-  - **Tests:** the project's files against a recorded set; it builds for the simulator on a macOS runner.
-
-- [ ] **104b — Remote builds.**
-  - `ackee package --target ios --remote <mac>` copies the project to a Mac over SSH, runs `xcodebuild` and brings back the `.ipa` and the log.
-  - The same command runs on a cloud macOS runner.
-  - The Mac must have Xcode installed. Certificates and provisioning profiles from the developer's Apple account stay on the Mac and are never read by Ackee; Ackee never signs in to an Apple account.
-  - `ackee doctor ios --remote <mac>` reports what the Mac has before a build is tried: the macOS and Xcode versions (Xcode 26 or newer for uploads), the iOS SDK, the Rust targets, free disk space and memory. It installs nothing.
-  - **A small Mac is the reference build machine** (the owner's has 8 GB):
-    - parallel compile jobs on the Mac are limited by its memory (`[ios] remote_jobs`, chosen from the Mac's memory when unset);
-    - debug information is line tables only, as in the engine's CI;
-    - build products stay on the Mac between builds, so a second build compiles only what changed;
-    - the build's time and peak memory go into `docs/perf.md`, for a first build and for a one-file change.
-  - **Tests:**
-    - a remote build of the spinner from Windows produces an `.ipa`;
-    - the villa builds on the 8 GB Mac without running out of memory;
-    - `doctor` on a fake Mac missing each piece reports each one.
-
-- [ ] **104c — Metal.**
-  - wgpu's Metal backend is verified for both tiers' passes on Apple GPUs:
-    - every Full pass that iOS supports;
-    - Downlevel everywhere.
-  - Fixes go into the vendored wgpu patches (never upstream).
-  - Verified on both GPUs in hand: the iPhone 14's A15 and the iPad Pro's M2. What each supports of the Full tier is recorded, pass by pass.
-  - **Tests:** reference frames on the iPhone 14, the iPad Pro and the simulator within the tiers' tolerances.
-
-- [ ] **104d — iOS as a platform.**
-  - Lifecycle, the audio session (categories, interruptions, the microphone permission), safe areas, haptics and GameController.
-  - Saves in the app container.
-  - **App Store rule 2.5.2:**
-    - code and graphs ship inside the app;
-    - no downloaded modules or graphs;
-    - mods and DLC on iOS are data only.
-  - The graph VM is an interpreter, so the no-JIT rule is already met.
-  - **iPad:**
-    - the window can be resized and shared with another app, so the game follows a size change as a desktop window does (102's safe areas and UI scaling included);
-    - 120 Hz ProMotion: pacing holds 8.33 ms (120 fps) where the game asks for it, and 16.67 ms (60 fps) or 33.3 ms (30 fps) otherwise;
-    - a pointer, a keyboard and a trackpad arrive as the desktop's mouse and keyboard input do.
-  - **2D.** The platformer is the first sample on both devices; its pixel-perfect camera (98) keeps whole-number scaling on the iPhone's and the iPad's screen sizes.
-  - **Tests:**
-    - resizing the iPad window keeps the world state and redraws at the new size;
-    - a 120 Hz run on the iPad Pro holds its frame time for ten minutes, in ms and fps;
-    - an interruption (a call) pauses and resumes audio;
-    - a pack with a graph mod is refused on iOS with a clear reason.
-
-- [ ] **104e — TestFlight.**
+#### Shipping on Apple's stores
+- [ ] **100A24 — TestFlight and the App Store.** *(Was 104e, with 101e's on-demand resources.)*
   - Upload to App Store Connect from the Mac with the App Store Connect API, using the developer's key on the Mac.
-  - Live link (103a) and traces (103c) also work on iOS. Native hot reload does not.
+  - `ackee package --chunk` maps to on-demand resources on iOS, with a size report against the store's limits.
+  - Mac App Store builds are sandboxed `.app`s from 100A3; a Developer ID build with notarization stays the default for macOS.
   - **ADR 0137.**
-  - **Tests:** a TestFlight build of the platformer installs on the iPhone 14 and the iPad Pro (manual, recorded in the phase notes).
+  - **Tests:** a TestFlight build of the platformer installs on the iPhone 14 and the iPad Pro (manual, recorded in the phase notes); a game loads an on-demand pack on the simulator.
 
-**Done when:**
-- the platformer and a 3D starter template, in Rust and C++, run on the iPhone 14 and the iPad Pro from a build started on Windows and compiled on the 8 GB MacBook Pro;
-- their parity reports match the desktop.
-
-## Phase 105: Store readiness and mobile samples. Milestone: "Both Stores"
-What a released phone game needs beyond running.
-
-- [ ] **105a — Store plugins, not core.**
-  - In-app purchases (Google Play Billing, StoreKit 2), ads and push notifications go through an extension shim, like the audio middleware shim, so no store SDK is in the engine's core.
+- [ ] **100A25 — Store plugins, not core.** *(Was 105a.)*
+  - In-app purchases (StoreKit 2 here, Google Play Billing in 100B13), ads and push notifications go through an extension shim, like the audio middleware shim, so no store SDK is in the engine's core.
   - A null backend for desktop and tests.
   - **Tests:** the null backend's purchase and restore flows in both SDKs.
 
-- [ ] **105b — App assets.**
-  - Icons in every size (adaptive icons on Android) from one source image.
+- [ ] **100A26 — App assets.** *(Was 105b.)*
+  - Icons in every size from one source image: the iOS and iPadOS sets and `.icns` for macOS (Android's adaptive icons are 100B13).
   - Splash and launch screens.
   - Store screenshots from the editor's device preview.
-  - **Tests:** the generated icon set has every required size.
+  - **Tests:** the generated icon sets have every required size.
 
-- [ ] **105c — Mobile samples.**
-  - The platformer, the 2D showcase (99g) and the top-down starter on Android and iOS, in Rust and C++.
-  - A phone parity job that runs their reports on a device or emulator.
+- [ ] **100A27 — Samples on Apple.** *(Was 105c, Apple side.)*
+  - The platformer, the top-down starter and a 3D starter template on macOS, iOS and iPadOS, in Rust and C++; the 2D showcase (99g) joins when Phase 99 lands.
+  - A parity job that runs their reports on the simulator and on the devices.
   - **Tests:** reports identical to the desktop in deterministic mode.
 
-- [ ] **105d — Budgets and the book.**
-  - Frame-time, memory and size budgets per reference phone, as rows in `docs/perf.md` in ms and fps.
-  - A book part, "Mobile games": setup, devices, presets, touch, live link, stores.
-  - The roadmap's Platform line moves mobile from "stretch" to supported.
+- [ ] **100A28 — Budgets and the book.** *(Was 105d; written for both parts.)*
+  - Frame-time, memory and size budgets per reference device, as rows in `docs/perf.md` in ms and fps.
+  - A book part, "Apple and Android": setup, devices, presets, touch, live link, stores, and macOS as a desktop target.
+  - The roadmap's platform line moves macOS, iOS and iPadOS to supported, and Android with them when Part B is done.
   - **ADR 0138.**
 
-**Done when:**
-- three samples ship as store-valid AAB and IPA builds;
-- their budgets are met on the reference phones;
-- the mobile book part is complete.
+**Part A is done when:**
+- [ ] the macOS job is green: Rust tests, Metal rendering, spinner and demo parity (C++ against Rust), editor screenshots and the `.app` smoke run;
+- [ ] the platformer and a 3D starter template, in Rust and C++, run on the iPhone 14 and the iPad Pro from a build started on Windows and compiled on the 8 GB MacBook Pro, and their parity reports match the desktop;
+- [ ] the villa (Full, Mobile High) runs on the iPad Pro at 33.3 ms (30 fps) and the platformer (Downlevel, Mobile Low) on the iPhone 14 at 16.67 ms (60 fps), for ten minutes without thermal collapse, with ASTC packs;
+- [ ] an edit in the editor shows up on the iPhone within 2 s for assets and graphs;
+- [ ] three samples ship as store-valid IPA builds through TestFlight and a notarized `.app`, within their budgets, and the book part's Apple chapters are complete.
+
+### Part B: Android (100B)
+Ackee builds, signs, installs and runs a game on an Android phone, entirely from Windows. The model:
+- Bevy's current path (cargo-ndk and GameActivity);
+- Unreal's Turnkey, which checks the SDK and NDK;
+- Godot's one-click deploy.
+
+The game ships as one native library: the player plus statically linked modules (ADR 0016), as the web plan already requires.
+
+The Android phone has not been bought (see *Still open*). Building, lifecycle, parity and the dev loop are tested on the emulator; the Quest 3 can run the builds as a real Android device. Whatever needs a phone (heat, pacing, GPU drivers, the budgets) stays unticked until there is one.
+
+#### Building and running
+- [ ] **100B1 — The toolchain check.** *(Was 100a.)*
+  - `ackee doctor android` finds the Android SDK, the NDK (r28 or newer, which aligns to 16 KB by default), JDK 17 and the build tools.
+  - It reports versions and prints what is missing, with links.
+  - The API levels are decided (2026-11-11): Android 10 (API 29) is the minimum, and builds target API 36, Google Play's rule since 31 Aug 2026.
+  - It never downloads or installs, and never accepts Google's licence for the developer.
+  - The required versions live in one table, so next year's target-API rise is a one-line change.
+  - **Tests:** a fake SDK tree with each piece missing reports each one.
+
+- [ ] **100B2 — Cross-compiling.** *(Was 100b.)*
+  - **Rust:** the player and gameplay crates for `aarch64-linux-android` (and `x86_64-linux-android` for the emulator).
+  - **C++:** modules through the NDK's clang with a CMake toolchain file (C++20 and C++23), linked whole-archive as on desktop.
+  - **Graph modules** run unchanged, since the VM is interpreted.
+  - **Dependencies:** every native dependency the player links is checked for 16 KB alignment (`llvm-readelf`); a check failing at build time names the library.
+  - **Tests:**
+    - spinner, demo and the platformer build for Android in both languages;
+    - the alignment check passes and catches a deliberately 4 KB-aligned library.
+
+- [ ] **100B3 — The app.** *(Was 100c.)*
+  - **Generated project:** a Gradle project (GameActivity through `android-activity`, which winit 0.30 uses) under `<project>/build-android/`.
+  - **Formats:**
+    - an APK for development;
+    - an AAB for Google Play, with the pack inside or as Play Asset Delivery packs (100B9).
+  - **Signing:**
+    - a debug keystore made automatically;
+    - a release keystore the developer creates, its passwords read from the environment, never stored in the project.
+  - **Settings from `ackee.toml`'s `[android]`:** application id, version code and name, minimum and target API (29 and 36 by default; a minimum below 29 is refused), orientation and icon.
+  - **Packaging:** `ackee package --target android [--aab]`.
+  - **Tests:**
+    - the APK installs and starts on the emulator in CI;
+    - the AAB passes `bundletool validate`;
+    - the version code rises on each release build when asked.
+
+- [ ] **100B4 — Life on a phone.** *(Was 100d.)*
+  - The surface is created on resume and dropped on suspend, as wgpu and Android require.
+  - The game pauses, audio stops and the game saves when sent to the background, and everything comes back on return.
+  - Saves and caches live in the app's internal storage (the `SaveStore` of 100A7).
+  - The VFS reads the pack from the APK's assets.
+  - Logs go to logcat. Crash reports use the existing Sentry-protocol path.
+  - **Tests:**
+    - a scripted pause/resume cycle on the emulator keeps the world state and does not leak the surface;
+    - a save made before a kill loads after restart.
+
+- [ ] **100B5 — Run on the device.** *(Was 100e.)*
+  - `ackee run --device [serial]` and the editor's **Play on Device**: build, `adb install`, launch, and stream logcat into the editor's console, filtered to the game.
+  - A device picker lists connected phones, emulators and (from 100A8) Apple devices.
+  - **Tests:** `run --device` on the emulator reaches the game's first frame and returns its log.
+
+- [ ] **100B6 — Parity on ARM.** *(Was 100f.)*
+  - Simulated runs of the parity rows on an Android device or emulator in deterministic mode.
+  - The physics hash and reports must equal the desktop ones, which proves the engine is deterministic across x86-64 and arm64 (the Apple side is proven by 100A27).
+  - **ADR 0133.**
+  - **Tests:** demo, platformer and net_arena reports on arm64 equal the Windows reports byte for byte.
+
+#### Android's side of the shared work
+- [ ] **100B7 — ETC2 and texture targeting.** *(Was 101c's ETC2 half.)*
+  - The cook encodes ETC2 for Android's GLES phones beside 100A11's ASTC, with the same pure-Rust rule and error budgets.
+  - Texture-format targeting in the AAB, so each phone downloads only the format it reads.
+  - **Tests:** ETC2 decodes back within its budget; an AAB with both formats validates.
+
+- [ ] **100B8 — Pacing and heat on Android.** *(Was 101d's Android half.)*
+  - Frame pacing to the display through Android's Choreographer (Swappy or Ackee's own).
+  - Thermal headroom from Android's performance hint and thermal APIs (ADPF), fed into 100A12's controller.
+  - **Tests:** simulated ADPF events step resolution and preset as 100A12's do; pacing holds 16.67 ms (60 fps) or 33.3 ms (30 fps) on the reference phone once there is one.
+
+- [ ] **100B9 — Packs on Google Play.** *(Was 101e's Android half.)*
+  - `ackee package --chunk` maps to Play Asset Delivery packs: install-time, fast-follow and on-demand.
+  - A size report against Google Play's limits.
+  - **Tests:**
+    - an AAB with three pack kinds validates;
+    - a game loads an on-demand pack after download in the emulator;
+    - the size report matches `bundletool`'s.
+
+- [ ] **100B10 — Android as a platform.** *(Was 102d's and 102e's Android halves.)*
+  - Sensors through Android's sensor manager and vibration patterns for 100A17's haptics.
+  - The on-screen keyboard and IME through GameActivity's text input.
+  - Android's back button as an action.
+  - Gamepads through Android's input devices, since gilrs does not cover Android.
+  - Runtime permissions for 100A19's API, with the reason shown before Android's prompt.
+  - **Tests:** the back button and a gamepad reach the action map on the emulator; a refused permission is reported once.
+
+- [ ] **100B11 — Live link and native hot reload on Android.** *(Was 103a's Android side and 103b.)*
+  - 100A21's live link over USB through `adb reverse`, or over Wi-Fi.
+  - Development builds load gameplay modules as separate `.so` files, which the editor pushes and the player reloads. Release builds stay static.
+  - **Tests:** an edited material and graph take effect on the emulator without a reinstall; a changed C++ module and a changed Rust module reload on the emulator and keep their state as on the desktop.
+
+- [ ] **100B12 — Profiling tools on Android.** *(Was 103c's Android half.)*
+  - GPU debug markers that Android GPU Inspector, Snapdragon Profiler and Arm Performance Studio show.
+  - 100A22's traces, memory reports and thermal tracks captured on the emulator and the phone.
+  - **Tests:** a trace from the emulator opens with frame, CPU and memory tracks.
+
+#### Shipping on Google Play
+- [ ] **100B13 — Google Play.** *(Was 105a's and 105b's Android halves.)*
+  - Google Play Billing as a backend of 100A25's store shim.
+  - Adaptive icons from 100A26's source image.
+  - **Tests:** the Play Billing backend's purchase and restore flows against Google's test products; the adaptive icon set has every required size.
+
+- [ ] **100B14 — Samples, measurements and budgets on Android.** *(Was 103d and 105c–105d, Android side.)*
+  - 100A27's samples on Android, in Rust and C++, with the phone parity job running their reports on the emulator.
+  - Rows in `docs/perf.md` for the Android phone once it is bought: load time, frame times in ms and fps per preset, memory, APK/AAB size, the time from save to change.
+  - The Android chapters of 100A28's book part.
+
+**Part B is done when:**
+- [ ] a developer with the Android SDK installed runs a sample on a phone (or the emulator, until there is one) from the editor in one click, and an AAB of it passes validation;
+- [ ] the parity reports on arm64 match the desktop;
+- [ ] an edit shows up on the phone within 2 s for assets and graphs, and within the desktop's hot-reload time plus the transfer for native modules;
+- [ ] once the phone is bought: the villa (Full, Mobile High) and the platformer (Downlevel, Mobile Low) run on it at 33.3 ms (30 fps) and 16.67 ms (60 fps) for ten minutes without thermal collapse, with ASTC or ETC2 packs;
+- [ ] three samples ship as store-valid AAB builds within their budgets, and the book part's Android chapters are complete.
+
+**The phase is done when both parts are.** Part A can be finished and announced first; Part B's figures on hardware wait only for the phone.
 
 ## Phase 106: Motion from intent. Milestone: "Second Nature"
 A character moves the way the player steers it. The engine predicts where the character is about to go from the stick, the camera and the world, and picks the animation that best continues the current pose along that path. This is motion matching, made into something a developer can switch on.
@@ -5512,7 +5591,7 @@ Two things players expect from a finished game and every developer otherwise wri
 
 **2D.** Photo mode in a 2D game pans and zooms within the room's bounds, at whole-number zoom for pixel art. The benchmark is the same.
 
-**Mobile.** The benchmark runs on a phone and adds battery temperature and throttling to its report (101). Photo shots are capped at the device's texture limit.
+**Mobile.** The benchmark runs on a phone and adds battery temperature and throttling to its report (100A12). Photo shots are capped at the device's texture limit.
 
 **Done when:** the villa has a photo mode and a benchmark with no code of its own beyond the settings, in Rust and in C++.
 
@@ -5586,7 +5665,7 @@ Phase 44 made a mod a pack in a load order, and 69e planned Steam Workshop witho
 - [ ] **111b — What a mod may do.**
   - Data by default: assets, levels, and graphs, which run in the interpreter with no access to files or the network.
   - Native code only where the game allows it, with a warning to the player.
-  - On iOS, data only, as the App Store requires (104d).
+  - On iOS, data only, as the App Store requires (100A7).
   - **Tests:** a graph mod that asks for a refused capability is stopped with the reason.
 
 - [ ] **111c — A mod kit.**
@@ -5609,7 +5688,7 @@ Phase 44 made a mod a pack in a load order, and 69e planned Steam Workshop witho
 ## Phase 112: A lighter global illumination. Milestone: "Afterglow" *(measured first)*
 Phase 13's dynamic global illumination is a Full-tier feature sized for a desktop GPU. Handhelds and phones that run the Full tier need a cheaper setting, as Unreal 5.8's "Lumen Lite" gives the Switch 2. Downlevel has baked lighting only.
 
-- [ ] **112a — Measure.** The cost of today's lighting, pass by pass, on the RTX 4070 at handheld resolutions, on the Legion Go under SteamOS (a real handheld with an AMD GPU), and on the iPad Pro once it runs (104), in ms and fps. The phase's targets are set from these numbers.
+- [ ] **112a — Measure.** The cost of today's lighting, pass by pass, on the RTX 4070 at handheld resolutions, on the Legion Go under SteamOS (a real handheld with an AMD GPU), and on the iPad Pro once it runs (100A), in ms and fps. The phase's targets are set from these numbers.
 
 - [ ] **112b — A `lite` setting on Full.**
   - `gi_quality = off | lite | full`, with `lite` chosen by the handheld and mobile presets.
@@ -5663,7 +5742,7 @@ The roadmap has no VR at all. OpenXR is the open standard every current headset 
 - [ ] **113e — Tools.** **Play in VR** from the editor, with a mirror window. A `starter_vr` template in Rust, C++ and graphs. **ABI:** `xr_state`, `xr_pose`, `xr_recenter`, `xr_haptic`, `xr_set_comfort`. A book part, and **ADR 0145**.
 
 - [ ] **113f — Running on the headset itself.**
-  - **The Quest 3** as a standalone device: an Android build (Phase 100) with the OpenXR loader for Android, the mobile presets, and the Downlevel or Full tier as its GPU allows.
+  - **The Quest 3** as a standalone device: an Android build (Phase 100, Part B) with the OpenXR loader for Android, the mobile presets, and the Downlevel or Full tier as its GPU allows.
   - Its budget is harder than a PC's: both eyes at about 2064 × 2208 each within 13.9 ms (72 fps) or 11.1 ms (90 fps) on a phone-class chip. Fixed foveation and a lower render scale are how it is met, and the figures are published in ms and fps.
   - **Passthrough** (the Quest 3's colour cameras, for mixed reality) as a stretch item: the game draws over the room instead of over a sky.
   - The Steam Frame (an ARM device running SteamOS) later, when there is one.
@@ -5981,7 +6060,7 @@ This phase adds an **opt-in** way for a Rust project to link the engine directly
 
 **2D.** The same in 2D: a 2D game may use any mode, and in `native` mode it can write typed sprite and tilemap systems and 2D render extensions.
 
-**Mobile.** Android and iOS link everything into one binary anyway (Phases 100 and 104). `builds` is what their store builds use. `native` works there too, since it is the same static link. Hot reload on a device stays Phase 103's, over the ABI.
+**Mobile.** Android and iOS link everything into one binary anyway (Phase 100). `builds` is what their store builds use. `native` works there too, since it is the same static link. Hot reload on a device stays Phase 100's (100B11), over the ABI.
 
 **Done when:**
 - [ ] A project switches from `abi` to `builds` to `native` and back from the editor's UI, each in one dialog, and builds and runs in each mode.
@@ -6002,20 +6081,13 @@ This phase adds an **opt-in** way for a Rust project to link the engine directly
 - engine upgrades breaking native games, accepted and stated (the native API follows the engine's version);
 - the soundness of hot patching, which is why 118e is measured first and has a fallback.
 
-## Deferred: Phase 11, macOS and Web. Milestone: "Everywhere"
+## Deferred: Phase 11, Web. Milestone: "Everywhere"
+**Split (2026-12-03):** the macOS half of this phase (the runtime, packaging and CI) moved into Phase 100, Apple and Android, as 100A1–100A4, and is the next work done. The web half below stays deferred.
+
 **Deferred (September 2026):** development is focused on Windows for now, so this phase is out of the sequence: Phase 12 follows Phase 10 directly, and nothing after it depends on this phase. It keeps its number so that the ADRs, branches and notes that mention Phase 11 stay right, and its plan is kept as written so it can be picked up later. Until then, the Downlevel tier is verified natively (the `wasm-check` job and the Full / Downlevel rule stay, since they cost little), and the web-tier checks that Phases 12 and 13 used to list are gathered at the end of this section.
 
 The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2** runs Downlevel (CPU-binned clustered lights, baked GI, no compute).
 
-- [ ] **macOS runtime**
-  - Shadow-copied `.dylib`s are re-signed ad hoc (`codesign -s - -f`) so hot reload works on Apple Silicon.
-  - Retina scale factor, Cmd shortcuts in the editor, a native app menu.
-- [ ] **macOS packaging:** `ackee package --target macos`
-  - The Phase 5 package layout (player, module, `<project>.ackpak`, `game.toml`) wrapped in a `.app` bundle: Info.plist, `.icns`, pack and `game.toml` under `Contents/Resources`. Optional universal2 build via `lipo`.
-  - Saves go to `~/Library/Application Support/<game>`, next to the existing `%APPDATA%` and `$XDG_DATA_HOME` locations.
-  - Shipped builds link modules statically (Phase 6), so the hardened runtime needs no library-validation exceptions.
-  - `--sign <identity> --entitlements <file>`; notarization with `notarytool` is documented, with the user supplying credentials.
-- [ ] **macOS CI:** editor screenshot test, C++ SDK builds with Apple Clang (C++20/23, modules off) and Homebrew LLVM 18 (modules on), and a `.app` smoke run.
 - [ ] **Web player** (`runtime/ackee_player/src/web.rs`)
   - `wasm32-unknown-unknown` with wasm-bindgen, started through winit's `spawn_app`.
   - Canvas sizing and DPI, pointer lock, fullscreen, pausing when the tab is hidden.
@@ -6040,7 +6112,6 @@ The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2
   - Playwright tests in `tests/web/` load builds with `?replay=<file>&frames=360&report=1` in headless Chrome on both tiers and collect the report JSON and a canvas PNG.
 
 **Done when:**
-- [ ] The macOS job is green: Rust tests, Metal rendering, spinner and demo parity (C++ vs Rust), editor screenshots, and the `.app` smoke run.
 - [ ] Web builds of spinner, demo and demo_graph (both Rust and C++) pass Playwright parity on the WebGPU and WebGL2 tiers, and in deterministic mode the web demo report equals the native one.
 - [ ] The lights sample renders on both web tiers within their light budgets.
 - [ ] A browser net_arena client (Rust and C++ builds) plays a scripted match against a native `ackee_server` in CI.
@@ -6049,7 +6120,7 @@ The Web target has two tiers: **WebGPU** runs the Full feature set, and **WebGL2
 **Picked up from later phases when this one lands:**
 - [ ] ABI: platform queries and save-store access (the `SaveStore` trait above).
 - [ ] Terrain (Phase 12): the terrain sample passes Playwright parity on the WebGPU and WebGL2 tiers; height precision and texture-format limits on WebGL2 are checked in the browser.
-- [ ] Dynamic GI (Phase 13): WebGPU uses reduced DDGI settings and WebGL2 stays on baked GI; the reduced settings render in the WebGPU Playwright job; the GI budget on Apple M-series is 6 ms at 1080p.
+- [ ] Dynamic GI (Phase 13): WebGPU uses reduced DDGI settings and WebGL2 stays on baked GI; the reduced settings render in the WebGPU Playwright job. (The GI budget on Apple M-series, 6 ms at 1080p, moved with macOS to Phase 100.)
 
 **Risks:** the C++-to-wasm toolchain (libc++, exceptions); WebGPU availability and flakiness in headless CI (fallback: a self-hosted GPU runner); float render targets on WebGL2; Safari's WebGPU and WebTransport gaps (WebSocket fallback); single-threaded physics performance in the browser.
 
@@ -6147,7 +6218,7 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 67 | Crowds ([ADR 0102](adr/0102-crowds-step-as-data.md)) | Agents in one crate, stepped in parallel from the start of the step and applied in order; since 2026-11-15 the engine keeps them as entities with a `CrowdAgent` each, a query term modules can name. |
 | 11 (deferred) | Web platform | wasm-bindgen, single-threaded, async init, IndexedDB saves, WebGPU→WebGL2 tier selection. |
 | 11 (deferred) | C++ modules on the web | wasi-sdk objects statically linked into the Rust wasm. Rejected: Emscripten (toolchain friction with wgpu) and side modules (separate memory breaks the pointer-based ABI). |
-| 11 (deferred) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
+| 100A (was 11) | macOS packaging and signing | `.app` bundles, ad-hoc signing for dev hot reload, Developer ID plus notarization for shipping. |
 | 68 | Generated ABI host shims | The host side of every ABI call generated from one table, so new calls add no `unsafe` blocks; the CI reports the count. |
 | 73 | Asset identity and the registry ([ADR 0105](adr/0105-asset-identity-and-the-registry.md)) | Stable ids in side-cars with redirects on rename; an incremental registry of types, tags and dependencies; a derived-data cache keyed by source, settings, tool version and device. |
 | 74 | Material graphs (an amendment to ADR 0039) | Graphs compiled into one fixed surface-inputs function the engine's lighting consumes; every material's pipeline built at start under a budget; a CPU evaluator for tests. |
@@ -6166,12 +6237,12 @@ Each is written as an ADR in `docs/adr/` when its phase starts. Phase 5 used 000
 | 97 | Sprites and 2D animation (ADR 0130, planned) | Sprite editor, importers, 2D clips on the animation graph, the skinning editor; Spine excluded. |
 | 98 | 2D worlds and cameras (ADR 0131, planned) | Rule tiles, data layers, LDtk/Tiled import, the 2D camera and pixel-perfect mode. |
 | 99 | 2D rendering, effects and light (ADR 0132, planned) | Sprite materials, effect layers, the 2D distance field, 2D particles, radiance-cascade GI. |
-| 100 | Android builds (ADR 0133, planned) | Android: one static library, GameActivity, Gradle, signing, lifecycle. |
-| 101 | Mobile rendering and the cook (ADR 0134, planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
-| 102 | Touch and the phone as a platform (ADR 0135, planned) | Touch, on-screen controls, safe areas, sensors, permissions. |
-| 103 | The dev loop on a phone (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
-| 104 | iOS and iPadOS (ADR 0137, planned) | iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
-| 105 | Store readiness (ADR 0138, planned) | Store shims, app assets, mobile parity and budgets. |
+| 100B | Android builds (ADR 0133, planned) | Android: one static library, GameActivity, Gradle, signing, lifecycle, ARM parity. |
+| 100A/100B | Mobile rendering and the cook (ADR 0134, planned) | Mobile presets, tile-friendly passes, ASTC/ETC2 in a pure-Rust cook, pacing and heat. |
+| 100A/100B | Touch and the phone as a platform (ADR 0135, planned) | Touch, on-screen controls, safe areas, sensors, permissions. |
+| 100A/100B | The dev loop on a device (ADR 0136, planned) | Live link, Android native hot reload, on-device profiling. |
+| 100A | macOS, iOS and iPadOS (ADR 0137, planned) | The macOS runtime and `.app`, iOS and iPadOS through remote Mac builds (a small Mac as the reference), Metal verification, App Store rules. |
+| 100A/100B | Store readiness (ADR 0138, planned) | Store shims, app assets, parity and budgets on devices. |
 | 106 | Motion from intent (ADR 0139, planned) | Intent prediction on the controller's model, self-preparing motion sets and coverage, adaptation for small sets, the Locomotion node, the open schema. |
 | 107 | Video playback (ADR 0140, planned) | Video: free formats only, a video as a texture, the sound clock, position as game state. |
 | 108 | Photo mode and a benchmark (ADR 0141, planned) | Photo mode's rules, the benchmark's report, first-run settings. |

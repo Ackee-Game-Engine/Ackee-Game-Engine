@@ -260,7 +260,14 @@ fn build_cpp(project: &Project, profile: Profile) -> Result<PathBuf, String> {
 
 /// Builds a C++ project as a static library (release) in `build_dir` and returns the directory
 /// holding it.
-pub fn build_cpp_static(project: &Project, build_dir: &std::path::Path) -> Result<PathBuf, String> {
+///
+/// `configure` adds arguments to CMake's first configure: an iOS build's toolchain settings
+/// (Phase 100A5).
+pub fn build_cpp_static_with(
+    project: &Project,
+    build_dir: &std::path::Path,
+    configure: &[String],
+) -> Result<PathBuf, String> {
     if !build_dir.join("CMakeCache.txt").is_file() {
         run(
             Command::new("cmake")
@@ -268,7 +275,8 @@ pub fn build_cpp_static(project: &Project, build_dir: &std::path::Path) -> Resul
                 .arg(&project.dir)
                 .arg("-B")
                 .arg(build_dir)
-                .args(["-DCMAKE_BUILD_TYPE=Release", "-DACKEE_STATIC_MODULES=ON"]),
+                .args(["-DCMAKE_BUILD_TYPE=Release", "-DACKEE_STATIC_MODULES=ON"])
+                .args(configure),
             "cmake configure",
         )?;
     }

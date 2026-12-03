@@ -1,10 +1,13 @@
 //! The per-user folders Ackee's programs use, in one place.
 //!
-//! | What | Windows | Elsewhere |
-//! |---|---|---|
-//! | a game's saves | `%APPDATA%\<name>\saves` | `$XDG_DATA_HOME/<name>/saves` |
-//! | rebuildable caches | `%LOCALAPPDATA%\<name>` | `$XDG_CACHE_HOME/<name>` |
-//! | settings | `%APPDATA%\<name>` | `$XDG_CONFIG_HOME/<name>` |
+//! | What | Windows | macOS | Elsewhere |
+//! |---|---|---|---|
+//! | a game's saves | `%APPDATA%\<name>\saves` | `~/Library/Application Support/<name>/saves` | `$XDG_DATA_HOME/<name>/saves` |
+//! | rebuildable caches | `%LOCALAPPDATA%\<name>` | `~/Library/Caches/<name>` | `$XDG_CACHE_HOME/<name>` |
+//! | settings | `%APPDATA%\<name>` | `~/Library/Application Support/<name>` | `$XDG_CONFIG_HOME/<name>` |
+//!
+//! A Mac uses the folders Apple's guidelines give (Phase 100A3), which a sandboxed Mac App
+//! Store build is redirected into its own container without a change here.
 //!
 //! The tools' own settings (the launcher's lists of projects and engines) live in
 //! [`ackee_settings_dir`], which `ACKEE_USER_DIR` moves: tests and CI set it, so a run never
@@ -14,6 +17,10 @@ use std::path::PathBuf;
 
 /// Moves [`ackee_settings_dir`] to a folder of the caller's choosing.
 pub const USER_DIR_ENV: &str = "ACKEE_USER_DIR";
+
+/// Under the home folder on macOS: what a game keeps (saves, settings) and what it can rebuild.
+const MAC_APPLICATION_SUPPORT: &str = "Library/Application Support";
+const MAC_CACHES: &str = "Library/Caches";
 
 /// An environment variable as a folder, where it is set and not empty.
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -28,9 +35,12 @@ fn home(rest: &str) -> Option<PathBuf> {
 }
 
 /// Where a game keeps its save files: `%APPDATA%\<name>\saves` on Windows,
+/// `~/Library/Application Support/<name>/saves` on macOS, and
 /// `$XDG_DATA_HOME/<name>/saves` (or `~/.local/share/<name>/saves`) elsewhere.
 pub fn user_save_dir(name: &str) -> Option<PathBuf> {
-    let base = if cfg!(windows) {
+    let base = if cfg!(target_os = "macos") {
+        home(MAC_APPLICATION_SUPPORT)
+    } else if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
         env_dir("XDG_DATA_HOME").or_else(|| home(".local/share"))
@@ -39,10 +49,12 @@ pub fn user_save_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// Where the engine keeps rebuildable caches (compiled pipelines, downloads):
-/// `%LOCALAPPDATA%\<name>` on Windows, `$XDG_CACHE_HOME/<name>` (or `~/.cache/<name>`)
-/// elsewhere.
+/// `%LOCALAPPDATA%\<name>` on Windows, `~/Library/Caches/<name>` on macOS, and
+/// `$XDG_CACHE_HOME/<name>` (or `~/.cache/<name>`) elsewhere.
 pub fn user_cache_dir(name: &str) -> Option<PathBuf> {
-    let base = if cfg!(windows) {
+    let base = if cfg!(target_os = "macos") {
+        home(MAC_CACHES)
+    } else if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
         env_dir("XDG_CACHE_HOME").or_else(|| home(".cache"))
@@ -51,9 +63,12 @@ pub fn user_cache_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// Where a program keeps settings the user chose: `%APPDATA%\<name>` on Windows,
-/// `$XDG_CONFIG_HOME/<name>` (or `~/.config/<name>`) elsewhere.
+/// `~/Library/Application Support/<name>` on macOS, and `$XDG_CONFIG_HOME/<name>` (or
+/// `~/.config/<name>`) elsewhere.
 pub fn user_config_dir(name: &str) -> Option<PathBuf> {
-    let base = if cfg!(windows) {
+    let base = if cfg!(target_os = "macos") {
+        home(MAC_APPLICATION_SUPPORT)
+    } else if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
         env_dir("XDG_CONFIG_HOME").or_else(|| home(".config"))
@@ -78,6 +93,24 @@ mod tests {
         if let Some(dir) = user_save_dir("my_game") {
             assert!(dir.ends_with(Path::new("my_game").join("saves")));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_keeps_them_under_library() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(
+            user_save_dir("my_game").unwrap(),
+            home.join("Library/Application Support/my_game/saves")
+        );
+        assert_eq!(
+            user_config_dir("my_game").unwrap(),
+            home.join("Library/Application Support/my_game")
+        );
+        assert_eq!(
+            user_cache_dir("my_game").unwrap(),
+            home.join("Library/Caches/my_game")
+        );
     }
 
     #[test]

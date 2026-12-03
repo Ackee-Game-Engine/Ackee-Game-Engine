@@ -90,6 +90,7 @@
 - [Editor extensions](editor-extensions.md)
 - [Threads](threads.md)
 - [Cooking and packaging](packaging.md)
+- [macOS, iPhone and iPad](macos.md)
 - [GPU tools](gpu-tools.md)
 - [Testing a game](testing.md)
 - [Behaviour trees and perception](behaviour.md)

@@ -59,7 +59,7 @@ use std::process::ExitCode;
 use ackee_engine::platform::DynamicResolutionConfig;
 use ackee_engine::prelude::*;
 use ackee_engine::vfs;
-use ackee_project::game_file::{GAME_FILE, GameFile};
+use ackee_project::game_file::GameFile;
 use ackee_project::user_dirs::{user_cache_dir, user_save_dir};
 
 pub use ackee_engine::script_host::ffi;
@@ -554,7 +554,8 @@ fn build_features() -> Vec<&'static str> {
     features
 }
 
-/// The game file to use: `--game`, or `game.toml` beside the player when no modules are given.
+/// The game file to use: `--game`, or `game.toml` beside the player (or in its `.app`'s
+/// `Contents/Resources`) when no modules are given.
 fn game_file_path(args: &Args) -> Option<PathBuf> {
     if let Some(path) = &args.game {
         return Some(path.clone());
@@ -562,8 +563,7 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
     if !args.modules.is_empty() || !args.graphs.is_empty() {
         return None;
     }
-    let beside = std::env::current_exe().ok()?.with_file_name(GAME_FILE);
-    beside.is_file().then_some(beside)
+    ackee_project::game_file::packaged_game_file(&std::env::current_exe().ok()?)
 }
 
 /// The `[debug]` of a `game.toml` beside the player, read even when `--module` or `--graph`
@@ -572,8 +572,7 @@ fn game_file_path(args: &Args) -> Option<PathBuf> {
 fn shipped_beside() -> Result<Option<ackee_project::DebugSection>, String> {
     let Some(beside) = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name(GAME_FILE))
-        .filter(|path| path.is_file())
+        .and_then(|exe| ackee_project::game_file::packaged_game_file(&exe))
     else {
         return Ok(None);
     };

@@ -16,6 +16,8 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+# App icons of every size from one PNG (Phase 100A26); already in the workspace for import.
+image.workspace = true
 ackee_anim.workspace = true
 ackee_bake.workspace = true
 ackee_engine.workspace = true

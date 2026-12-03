@@ -393,6 +393,52 @@ pub(crate) fn prepare_and_cook(
     Ok((pack, scene, input))
 }
 
+/// The game an iOS app carries (Phase 100A5): the pack, the notices and a game file that names
+/// the module linked into the player, in `out`. Returns the cook's summary.
+pub(crate) fn package_ios_game(
+    project: &Project,
+    out: &Path,
+    build_id: &str,
+) -> Result<String, String> {
+    let files = game_files(project)?;
+    let splash = splash_in_pack(project, &files)?;
+    let scene = relative_to(&files.scene, &files.root).expect("the scene is in its directory");
+    let input = files
+        .input
+        .as_deref()
+        .map(|input| {
+            relative_to(input, &files.root).ok_or_else(|| {
+                format!(
+                    "the input map `{}` must be in the scene's directory `{}` to be packaged",
+                    input.display(),
+                    files.root.display()
+                )
+            })
+        })
+        .transpose()?;
+    prepare_output(out)?;
+    let pack = out.join(pack_file_name(project));
+    let report = summary(&cook_to_file(&cook_options(project, &files), &pack)?, &pack);
+    write_notices(out)?;
+    let config = game_file(
+        project,
+        GameParts {
+            modules: Vec::new(),
+            linked: vec![project.manifest.project.name.clone()],
+            graphs: Vec::new(),
+            packs: Vec::new(),
+            scene,
+            input,
+            splash,
+            build_id: Some(build_id.to_owned()),
+        },
+    );
+    let config_path = out.join(GAME_FILE);
+    std::fs::write(&config_path, config.to_toml())
+        .map_err(|e| format!("cannot write `{}`: {e}", config_path.display()))?;
+    Ok(report)
+}
+
 /// Writes the licences of what a package contains that is not Ackee's own.
 pub(crate) fn write_notices(out: &Path) -> Result<(), String> {
     let notices = out.join(NOTICES_FILE);

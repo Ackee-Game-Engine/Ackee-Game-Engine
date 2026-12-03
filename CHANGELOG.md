@@ -21,6 +21,17 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   Show All is Option+H on a Mac, where Cmd+H hides the application.
 - macOS 26 is the oldest macOS supported: the engine, the C++ SDK and the games `ackee`
   builds all target it.
+- `ackee package --target macos` (Phase 100A3) makes `<Title>.app`: modules linked in, an
+  `Info.plist` from the new `[macos]` section of `ackee.toml` (`bundle_id`, `version`,
+  `build`, `category`), an `.icns` from `[package] icon`, signed ad hoc or with
+  `--sign <identity> [--entitlements file]` for the hardened runtime.
+- `ackee doctor macos` and `ackee doctor ios [--remote <mac>]` (Phase 100A6) check a Mac, this
+  one or one over SSH, for a build: the macOS and Xcode versions, the iOS SDKs, the Rust
+  targets, free disk and memory (and how many compile jobs that memory allows).
+- `[package] app_icon` (Phase 100A26): one square PNG of 1024 pixels or more, from which the
+  macOS `.icns` (16 to 1024 pixels, 1x and 2x) and the iOS and iPadOS icon set are made.
+- Mobile presets (Phase 100A9): Mobile Low, Mid and High in `ackee_render::mobile`, and
+  `content/devices.ron`, which picks one from the GPU and memory of a phone or tablet.
 - Touch (Phase 100A14): multi-touch with pressure through `ackee_platform`, and the tap,
   double tap, long press, swipe, pinch and rotate gestures read from it.
 - On-screen controls (Phase 100A15): virtual sticks (fixed or floating), buttons and swipe
@@ -38,6 +49,11 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - Render graph attachments (Phase 100A10): a pass declares its loads and stores, and
   `tile_audit` reports a store nobody reads or a load of something never written, the costs
   of a tile-based mobile GPU.
+- `ackee package --target ios [--simulator]` (Phase 100A5) makes an Xcode project for one
+  universal iPhone and iPad app around the player built as a static library, with
+  `Info.plist` from the new `[ios]` section (`bundle_id`, `version`, `build`,
+  `deployment_target`, iOS 16 by default, `orientation`, `team`) and `[permissions]`, a black
+  launch screen and the `[package] app_icon` icon set.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.
@@ -67,6 +83,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Changed
 
+- macOS: a game's saves, settings and caches live under `~/Library/Application Support/<game>`
+  and `~/Library/Caches/<game>`, where macOS applications keep them.
 - The engine is open source under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`),
   replacing the Ackee Engine License 1.0 and its royalty. The copyright holder is Ackee
   Technologies LLC.
@@ -84,6 +102,7 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 
 ### Fixed
 
+- C++ SDK: `ackee/data.hpp` includes `<iterator>`, so modules build with Apple clang's libc++.
 - macOS: Cmd+Q closes the window instead of ending the process, so the editor asks about
   unsaved changes and a game hears it as the close button.
 - macOS: hot-reloaded modules are signed again ad hoc after they are copied, so a rebuilt

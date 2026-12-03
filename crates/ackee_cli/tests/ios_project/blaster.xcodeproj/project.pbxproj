@@ -1,0 +1,282 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		2FD92960B06AB73AB18897A4 /* main.m */ = {isa = PBXBuildFile; fileRef = 034452E67EF551F67174655C /* main.m */; };
+		4A607B58A3043CCE8B1033CE /* LaunchScreen.storyboard */ = {isa = PBXBuildFile; fileRef = 1AD0B360C81A993AED2B4ED6 /* LaunchScreen.storyboard */; };
+		7EB2594A074DA4F7EAD2F339 /* Assets.xcassets */ = {isa = PBXBuildFile; fileRef = 66570C4AEA05E0A3276E6C3B /* Assets.xcassets */; };
+		996F9E38BA24630CB5AB4E93 /* Game */ = {isa = PBXBuildFile; fileRef = C70D8116CE1FEF7013D749C5 /* Game */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0195B5632B7F695683B8CDE3 /* blaster.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = blaster.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		034452E67EF551F67174655C /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		8F9F10C5FE9CA4CC1EDFB4AA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		1AD0B360C81A993AED2B4ED6 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		66570C4AEA05E0A3276E6C3B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C70D8116CE1FEF7013D749C5 /* Game */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Game; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		4FC859A2B48B1CEE54B21E13 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		71BA4E242F4B6242B8834710 = {
+			isa = PBXGroup;
+			children = (
+				CE12B8F2E70B158684407BE4 /* blaster */,
+				C70D8116CE1FEF7013D749C5 /* Game */,
+				D7706E3566493A7BAE709645 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		CE12B8F2E70B158684407BE4 /* blaster */ = {
+			isa = PBXGroup;
+			children = (
+				034452E67EF551F67174655C /* main.m */,
+				8F9F10C5FE9CA4CC1EDFB4AA /* Info.plist */,
+				1AD0B360C81A993AED2B4ED6 /* LaunchScreen.storyboard */,
+				66570C4AEA05E0A3276E6C3B /* Assets.xcassets */,
+			);
+			path = blaster;
+			sourceTree = "<group>";
+		};
+		D7706E3566493A7BAE709645 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0195B5632B7F695683B8CDE3 /* blaster.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4CE7B7B5B9D4CEAAF28CDB9A /* blaster */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 653DD976310E6DCB42D669E0;
+			buildPhases = (
+				DA58ED154CA0E06320615112 /* Sources */,
+				4FC859A2B48B1CEE54B21E13 /* Frameworks */,
+				C1C76964D0E1F570D9EBCEBC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = blaster;
+			productName = blaster;
+			productReference = 0195B5632B7F695683B8CDE3 /* blaster.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		609FAD2E62403D7453F21618 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2600;
+			};
+			buildConfigurationList = C3FBA1C20242861B079F0D7B;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 71BA4E242F4B6242B8834710;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = D7706E3566493A7BAE709645 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4CE7B7B5B9D4CEAAF28CDB9A /* blaster */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C1C76964D0E1F570D9EBCEBC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4A607B58A3043CCE8B1033CE /* LaunchScreen.storyboard */,
+				7EB2594A074DA4F7EAD2F339 /* Assets.xcassets */,
+				996F9E38BA24630CB5AB4E93 /* Game */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DA58ED154CA0E06320615112 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2FD92960B06AB73AB18897A4 /* main.m */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0265911237785E379A04D5A2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+			};
+			name = Debug;
+		};
+		6C51D2B58003290D649D866C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = NO;
+				SDKROOT = iphoneos;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		C243601F47529EE797265DA1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 42;
+				DEVELOPMENT_TEAM = ABCDE12345;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = blaster/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 1.2.0;
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(PROJECT_DIR)/lib/iphoneos/libblaster_player.a",
+					"-framework",
+					UIKit,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					Foundation,
+					"-framework",
+					AudioToolbox,
+					"-framework",
+					AVFoundation,
+					"-framework",
+					CoreAudio,
+					"-framework",
+					GameController,
+					"-lc++",
+					"-lobjc",
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"$(PROJECT_DIR)/lib/iphonesimulator/libblaster_player.a",
+					"-framework",
+					Metal,
+					"-lobjc",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.studio.blaster;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D136874FBC1FE51D9F876535 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 42;
+				DEVELOPMENT_TEAM = ABCDE12345;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = blaster/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 1.2.0;
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(PROJECT_DIR)/lib/iphoneos/libblaster_player.a",
+					"-framework",
+					UIKit,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					Foundation,
+					"-framework",
+					AudioToolbox,
+					"-framework",
+					AVFoundation,
+					"-framework",
+					CoreAudio,
+					"-framework",
+					GameController,
+					"-lc++",
+					"-lobjc",
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"$(PROJECT_DIR)/lib/iphonesimulator/libblaster_player.a",
+					"-framework",
+					Metal,
+					"-lobjc",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.studio.blaster;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C3FBA1C20242861B079F0D7B /* Build configuration list for PBXProject "blaster" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0265911237785E379A04D5A2 /* Debug */,
+				6C51D2B58003290D649D866C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		653DD976310E6DCB42D669E0 /* Build configuration list for PBXNativeTarget "blaster" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C243601F47529EE797265DA1 /* Debug */,
+				D136874FBC1FE51D9F876535 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 609FAD2E62403D7453F21618 /* Project object */;
+}

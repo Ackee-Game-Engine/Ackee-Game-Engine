@@ -20,6 +20,9 @@
 //!               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
 //! ackee package [project-dir] --server --target linux [--server-exe path]
 //!               [--server-module lib.so] [--out dir] [--build-id ID]
+//! ackee package [project-dir] --target macos [--sign identity [--entitlements file]]
+//!               [--chunk] [--out dir] [--build-id ID]
+//! ackee package [project-dir] --target ios [--simulator] [--out dir] [--build-id ID]
 //! ackee token new-key <file>
 //! ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
 //! ackee parity [name...] [--samples dir] [--out dir]
@@ -38,12 +41,16 @@
 //! ```
 
 mod about;
+mod app_icons;
 mod assets;
 mod builder;
 mod doctor;
+mod doctor_apple;
 mod face;
 mod icon;
+mod ios_project;
 mod launch;
+mod mac_app;
 mod mcp;
 mod nav;
 mod package;
@@ -236,6 +243,17 @@ USAGE:
         The server and a Rust or C++ module come built for x86_64-unknown-linux-gnu (on Linux
         or in WSL); a graph game packages from anywhere. Default output:
         <project>/dist/<name>_server_linux/
+    ackee package [project-dir] --target macos [--sign identity [--entitlements file]]
+                  [--chunk] [--out dir] [--build-id ID]
+        The game as a macOS application (Phase 100A3), built on a Mac: <Title>.app with its
+        modules linked in, Info.plist from [macos] in ackee.toml, the [package] icon as .icns,
+        and macOS 26 as its minimum. Signed ad hoc, or for the hardened runtime with --sign.
+    ackee package [project-dir] --target ios [--simulator] [--out dir] [--build-id ID]
+        The game as an Xcode project for iPhone and iPad (Phase 100A5), built on a Mac: the
+        player and its modules as a static library for devices (or, with --simulator, for the
+        Simulator), around which <name>.xcodeproj builds one universal app. Info.plist comes
+        from [ios] and [permissions] in ackee.toml, the icons from [package] app_icon. Xcode
+        signs it with [ios] team. Default output: <project>/dist/<name>-ios/
     ackee token new-key <file>
     ackee token issue --key <file> --subject N [--audience HEX] [--lifetime SECONDS]
         Connect tokens (Phase 69c): a backend's key a server takes with --token-key, and a token
@@ -1684,6 +1702,7 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             "--steam",
             "--steam-preview",
             "--upload-symbols",
+            "--simulator",
         ],
         &[
             "--out",
@@ -1692,8 +1711,18 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
             "--target",
             "--server-exe",
             "--server-module",
+            "--sign",
+            "--entitlements",
         ],
     )?;
+    if parsed.value("--target") != Some("macos")
+        && (parsed.value("--sign").is_some() || parsed.value("--entitlements").is_some())
+    {
+        return Err("--sign and --entitlements are for --target macos".into());
+    }
+    if parsed.value("--target") != Some("ios") && parsed.has("--simulator") {
+        return Err("--simulator is for --target ios".into());
+    }
     if let Some(target) = parsed.value("--target") {
         return package_for_target(&parsed, target);
     }
@@ -1878,9 +1907,15 @@ fn cmd_package(args: &[String]) -> Result<(), String> {
 /// `ackee package --server --target linux` (Phase 88b): the dedicated server alone, for Linux
 /// hosts and containers.
 fn package_for_target(parsed: &Parsed, target: &str) -> Result<(), String> {
+    if target == "macos" {
+        return package_for_macos(parsed);
+    }
+    if target == "ios" {
+        return package_for_ios(parsed);
+    }
     if target != "linux" {
         return Err(format!(
-            "--target takes `linux` (the host's own packages need no --target), got `{target}`"
+            "--target takes `linux`, `macos` or `ios` (the host's own packages need no --target), got `{target}`"
         ));
     }
     if !parsed.has("--server") {
@@ -2101,6 +2136,176 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
 }
 
 /// Fails unless `player` was built with deterministic physics.
+/// `ackee package --target macos` (Phase 100A3): the game built with its modules linked in,
+/// packaged as on every desktop, and wrapped in a signed `.app`.
+fn package_for_macos(parsed: &Parsed) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err(
+            "--target macos builds on a Mac: Apple's linker and codesign run only there \
+             (building from Windows through a Mac over SSH is Phase 100A6's --remote)"
+                .into(),
+        );
+    }
+    for flag in [
+        "--server",
+        "--steam",
+        "--steam-preview",
+        "--patch",
+        "--upload-symbols",
+    ] {
+        if parsed.has(flag) || parsed.value(flag).is_some() {
+            return Err(format!("{flag} is not supported with --target macos yet"));
+        }
+    }
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(parsed, &mut project)?;
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => {
+            package::default_dist(&project).join(format!("{}-macos", project.manifest.project.name))
+        }
+    };
+    let build_id = parsed
+        .value("--build-id")
+        .map_or_else(|| steampipe::new_build_id(&project), str::to_owned);
+    let staging = out.join(".package");
+    let layering = package::Layering {
+        chunk: parsed.has("--chunk"),
+        patch: None,
+        build_id: Some(build_id.clone()),
+    };
+    // Shipped builds link their modules in (Phase 6): nothing for library validation to refuse.
+    let packaged =
+        package::package_layered(&project, &package::Player::Static, &staging, &layering)?;
+    let app = mac_app::wrap(&project, &packaged.dir, &packaged.executable, &out)?;
+    let _ = std::fs::remove_dir_all(&staging);
+    let signing = mac_app::Signing {
+        identity: parsed.value("--sign").map(str::to_owned),
+        entitlements: parsed.value("--entitlements").map(PathBuf::from),
+    };
+    mac_app::sign(&app, &signing)?;
+    println!("packaged {} (build {build_id})", app.display());
+    println!("  {}", package::summary(&packaged.report, &packaged.pack));
+    match &signing.identity {
+        Some(identity) => println!(
+            "  signed by {identity} for the hardened runtime; notarize it with \
+             `xcrun notarytool submit` (see the book's macOS chapter)"
+        ),
+        None => println!("  signed ad hoc: it runs on this Mac; --sign <identity> to ship it"),
+    }
+    let info = mac_app::BundleInfo::of(&project, "", None);
+    if info.has_placeholder_id() {
+        println!(
+            "  note: the bundle id is {}; set `[macos] bundle_id` in ackee.toml before shipping",
+            info.bundle_id
+        );
+    }
+    println!("run it:  open \"{}\"", app.display());
+    Ok(())
+}
+
+/// `ackee package --target ios` (Phase 100A5): the cooked game, the player for one SDK as a
+/// static library, and the Xcode project around them.
+fn package_for_ios(parsed: &Parsed) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err(
+            "--target ios builds on a Mac: Xcode and Apple's linker run only there \
+             (building from another machine through a Mac over SSH is Phase 100A6's --remote)"
+                .into(),
+        );
+    }
+    for flag in [
+        "--server",
+        "--static",
+        "--steam",
+        "--steam-preview",
+        "--patch",
+        "--chunk",
+        "--upload-symbols",
+    ] {
+        if parsed.has(flag) || parsed.value(flag).is_some() {
+            return Err(format!("{flag} is not supported with --target ios"));
+        }
+    }
+    let mut project = Project::load(&parsed.project_dir()?)?;
+    apply_tool_flags(parsed, &mut project)?;
+    if project.manifest.project.language == ackee_project::Language::Graph {
+        return Err(
+            "a graph game has no module to link into an iOS build yet; iOS loads no libraries \
+             at run time"
+                .into(),
+        );
+    }
+    let mut app = ios_project::IosApp::of(&project)?;
+    let name = project.manifest.project.name.clone();
+    let out = match parsed.value("--out") {
+        Some(out) => PathBuf::from(out),
+        None => package::default_dist(&project).join(format!("{name}-ios")),
+    };
+    let build_id = parsed
+        .value("--build-id")
+        .map_or_else(|| steampipe::new_build_id(&project), str::to_owned);
+    let sdk = if parsed.has("--simulator") {
+        static_player::IosSdk::Simulator
+    } else {
+        static_player::IosSdk::Device
+    };
+
+    // The game first: broken assets fail before the long build.
+    let game = out.join("Game");
+    let cooked = package::package_ios_game(&project, &game, &build_id)?;
+
+    let (library, link) = static_player::build_ios(&project, sdk, &app.minimum)?;
+    let lib_dir = out.join("lib").join(sdk.xcode_name());
+    std::fs::create_dir_all(&lib_dir)
+        .map_err(|e| format!("cannot create `{}`: {e}", lib_dir.display()))?;
+    std::fs::copy(&library, lib_dir.join(format!("lib{name}_player.a")))
+        .map_err(|e| format!("cannot copy `{}`: {e}", library.display()))?;
+    std::fs::write(lib_dir.join("link.txt"), link.join(" "))
+        .map_err(|e| format!("cannot write link.txt: {e}"))?;
+    // The other SDK's flags, from its last build, so building it later changes nothing here.
+    let saved = |sdk: static_player::IosSdk| -> Vec<String> {
+        std::fs::read_to_string(out.join("lib").join(sdk.xcode_name()).join("link.txt"))
+            .map(|text| text.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default()
+    };
+    app.device_link = saved(static_player::IosSdk::Device);
+    app.simulator_link = saved(static_player::IosSdk::Simulator);
+    ios_project::write(&project, &app, &out)?;
+
+    let project_file = out.join(format!("{name}.xcodeproj"));
+    println!("packaged {} (build {build_id})", project_file.display());
+    println!("  {cooked}");
+    println!(
+        "  the player for {} is in lib/{}; package again {} for the other",
+        sdk.rust_target(),
+        sdk.xcode_name(),
+        match sdk {
+            static_player::IosSdk::Device => "with --simulator",
+            static_player::IosSdk::Simulator => "without --simulator",
+        }
+    );
+    if app.has_placeholder_id() {
+        println!(
+            "  note: the bundle id is {}; set `[ios] bundle_id` in ackee.toml before shipping",
+            app.bundle_id
+        );
+    }
+    if app.team.is_none() && sdk == static_player::IosSdk::Device {
+        println!("  note: no [ios] team: Xcode asks for one the first time it builds for a device");
+    }
+    match sdk {
+        static_player::IosSdk::Simulator => println!(
+            "build it:  xcodebuild -project \"{}\" -target {name} -sdk iphonesimulator",
+            project_file.display()
+        ),
+        static_player::IosSdk::Device => {
+            println!("open it:   open \"{}\"", project_file.display())
+        }
+    }
+    Ok(())
+}
+
 fn require_deterministic_player(player: &std::path::Path) -> Result<(), String> {
     let output = std::process::Command::new(player)
         .arg("--build-features")

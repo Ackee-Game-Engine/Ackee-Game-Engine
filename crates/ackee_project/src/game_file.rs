@@ -58,6 +58,36 @@ pub const GAME_FILE: &str = "game.toml";
 /// The dedicated server's game file, beside the server executable.
 pub const SERVER_FILE: &str = "server.toml";
 
+/// Where a packaged game's `game.toml` is for a player at `executable`, if there is one: beside
+/// the executable, or, for a player inside a macOS application bundle
+/// (`<Game>.app/Contents/MacOS/<player>`), in the bundle's `Contents/Resources`, where macOS
+/// keeps an application's files (Phase 100A3).
+pub fn packaged_game_file(executable: &std::path::Path) -> Option<std::path::PathBuf> {
+    game_file_candidates(executable)
+        .into_iter()
+        .find(|path| path.is_file())
+}
+
+fn game_file_candidates(executable: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![executable.with_file_name(GAME_FILE)];
+    let dir = executable.parent();
+    let contents = dir.and_then(std::path::Path::parent);
+    if dir.and_then(|d| d.file_name()) == Some("MacOS".as_ref())
+        && contents.and_then(|c| c.file_name()) == Some("Contents".as_ref())
+        && let Some(contents) = contents
+    {
+        out.push(contents.join("Resources").join(GAME_FILE));
+    }
+    // An iOS app is flat: the Xcode project copies the packaged game into `Game/` beside the
+    // executable (Phase 100A5).
+    if let Some(dir) = dir
+        && dir.extension() == Some("app".as_ref())
+    {
+        out.push(dir.join("Game").join(GAME_FILE));
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameFile {
     pub game: GameFileGame,
@@ -331,6 +361,30 @@ pub fn parse_graph_argument(text: &str) -> Result<(String, PathBuf), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_player_in_an_app_bundle_reads_the_bundles_resources() {
+        use std::path::Path;
+        let bundled = Path::new("/Games/Blaster.app/Contents/MacOS/blaster");
+        assert_eq!(
+            game_file_candidates(bundled),
+            [
+                Path::new("/Games/Blaster.app/Contents/MacOS/game.toml"),
+                Path::new("/Games/Blaster.app/Contents/Resources/game.toml"),
+            ]
+        );
+        let loose = Path::new("/Games/blaster/blaster");
+        assert_eq!(
+            game_file_candidates(loose),
+            [Path::new("/Games/blaster/game.toml")]
+        );
+        let ios = Path::new("/var/containers/Bundle/Application/X/Blaster.app/blaster");
+        assert_eq!(
+            game_file_candidates(ios)[1],
+            Path::new("/var/containers/Bundle/Application/X/Blaster.app/Game/game.toml")
+        );
+    }
+
     use super::*;
 
     #[test]

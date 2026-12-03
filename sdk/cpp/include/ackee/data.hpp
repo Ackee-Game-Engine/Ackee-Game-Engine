@@ -28,6 +28,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <iterator>  // std::default_sentinel_t; libc++ (Apple clang) does not bring it in with <vector>
 #include <string>
 #include <string_view>
 #include <tuple>

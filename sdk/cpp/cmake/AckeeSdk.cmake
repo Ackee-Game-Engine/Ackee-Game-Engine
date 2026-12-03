@@ -69,8 +69,11 @@ ${static_entry}#include \"${ACKEE_SDK_ROOT}/src/module_entry.cpp\"
     add_library(${target} MODULE ${ARG_SOURCES} "${entry}")
     target_link_libraries(${target} PRIVATE ackee::sdk)
     # `$<0:>` keeps multi-config generators from adding a Debug/Release subdirectory.
+    # A MODULE library is `.so` on macOS by CMake's default; the engine loads `.dylib` there
+    # (the platform's shared library suffix, as on every other platform).
     set_target_properties(${target} PROPERTIES
         PREFIX ""
+        SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>"
@@ -93,8 +96,11 @@ function(ackee_add_editor_extension target)
     add_library(${target} MODULE ${ARG_SOURCES})
     target_link_libraries(${target} PRIVATE ackee::sdk)
     # `$<0:>` keeps multi-config generators from adding a Debug/Release subdirectory.
+    # A MODULE library is `.so` on macOS by CMake's default; the engine loads `.dylib` there
+    # (the platform's shared library suffix, as on every other platform).
     set_target_properties(${target} PROPERTIES
         PREFIX ""
+        SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>"

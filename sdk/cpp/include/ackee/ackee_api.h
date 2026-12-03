@@ -232,6 +232,34 @@
 // An axis of the player's pad pushed one way past a threshold.
 #define ACKEE_BINDING_PAD_AXIS 4
 
+// A touch gesture, `ACKEE_GESTURE_*` in [`AckeeBinding::code`] (ABI 1.54, Phase 100A14):
+// pressed on the frame it is recognized. An older host answers none.
+#define ACKEE_BINDING_GESTURE 5
+
+// A touch gesture's kind: [`AckeeBinding::code`] of a gesture binding.
+#define ACKEE_GESTURE_TAP 0
+
+// The second tap of a pair, its first reported as a tap.
+#define ACKEE_GESTURE_DOUBLE_TAP 1
+
+// A still finger held for half a second, reported once.
+#define ACKEE_GESTURE_LONG_PRESS 2
+
+// A quick flick, by its main direction on screen.
+#define ACKEE_GESTURE_SWIPE_LEFT 3
+
+#define ACKEE_GESTURE_SWIPE_RIGHT 4
+
+#define ACKEE_GESTURE_SWIPE_UP 5
+
+#define ACKEE_GESTURE_SWIPE_DOWN 6
+
+// Two fingers moving apart or together.
+#define ACKEE_GESTURE_PINCH 7
+
+// Two fingers turning.
+#define ACKEE_GESTURE_ROTATE 8
+
 // [`AckeeBinding::code`] of a wheel binding: the wheel turned away from the player.
 #define ACKEE_WHEEL_UP 0
 

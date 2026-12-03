@@ -28,7 +28,7 @@ pub const SWIPE_DISTANCE: f32 = 50.0;
 pub const SWIPE_TIME: f64 = 0.5;
 
 /// What a finger did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TouchPhase {
     Started,
     Moved,
@@ -95,6 +95,86 @@ pub enum Gesture {
     },
 }
 
+/// Which gesture, for an input map's [`crate::Binding::Gesture`]: a swipe by its main
+/// direction, on screen.
+///
+/// ```ron
+/// "Jump": [Key(Space), PadButton(South), Gesture(Tap)],
+/// "Dodge": [PadButton(East), Gesture(SwipeLeft), Gesture(SwipeRight)],
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum GestureKind {
+    Tap,
+    DoubleTap,
+    LongPress,
+    SwipeLeft,
+    SwipeRight,
+    SwipeUp,
+    SwipeDown,
+    Pinch,
+    Rotate,
+}
+
+impl GestureKind {
+    /// Every kind, in the order of their ABI codes (`ACKEE_GESTURE_*`).
+    pub const ALL: [Self; 9] = [
+        Self::Tap,
+        Self::DoubleTap,
+        Self::LongPress,
+        Self::SwipeLeft,
+        Self::SwipeRight,
+        Self::SwipeUp,
+        Self::SwipeDown,
+        Self::Pinch,
+        Self::Rotate,
+    ];
+
+    /// The kind's ABI code (`ACKEE_GESTURE_*`).
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|kind| *kind == self).unwrap_or(0) as u32
+    }
+
+    pub fn from_index(index: u32) -> Option<Self> {
+        Self::ALL.get(index as usize).copied()
+    }
+}
+
+impl Gesture {
+    /// The gesture's kind.
+    pub fn kind(&self) -> GestureKind {
+        match *self {
+            Self::Tap { .. } => GestureKind::Tap,
+            Self::DoubleTap { .. } => GestureKind::DoubleTap,
+            Self::LongPress { .. } => GestureKind::LongPress,
+            Self::Swipe { direction, .. } => {
+                if direction.x.abs() >= direction.y.abs() {
+                    if direction.x < 0.0 {
+                        GestureKind::SwipeLeft
+                    } else {
+                        GestureKind::SwipeRight
+                    }
+                } else if direction.y < 0.0 {
+                    GestureKind::SwipeUp
+                } else {
+                    GestureKind::SwipeDown
+                }
+            }
+            Self::Pinch { .. } => GestureKind::Pinch,
+            Self::Rotate { .. } => GestureKind::Rotate,
+        }
+    }
+}
+
+/// One finger's event as the platform reported it this frame, for input recordings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchEventRaw {
+    pub id: u64,
+    pub phase: TouchPhase,
+    /// Physical pixels.
+    pub position: Vec2,
+    pub pressure: Option<f32>,
+}
+
 /// A finger's history the recognizer keeps.
 #[derive(Debug, Clone, Copy)]
 struct Tracked {
@@ -120,6 +200,8 @@ pub struct Touches {
     last_tap: Option<(f64, Vec2)>,
     /// The two fingers' distance and angle at the last pinch and rotate report.
     pair: Option<(f32, f32)>,
+    /// This frame's events, in order.
+    events: Vec<TouchEventRaw>,
 }
 
 impl Touches {
@@ -152,6 +234,16 @@ impl Touches {
         &self.gestures
     }
 
+    /// Whether a gesture of this kind was recognized this frame.
+    pub fn gestured(&self, kind: GestureKind) -> bool {
+        self.gestures.iter().any(|gesture| gesture.kind() == kind)
+    }
+
+    /// The finger events that arrived this frame, in order: what an input recording keeps.
+    pub fn events(&self) -> &[TouchEventRaw] {
+        &self.events
+    }
+
     /// The window's scale factor: points to physical pixels.
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale = scale;
@@ -181,6 +273,12 @@ impl Touches {
 
     /// One finger's event, as winit reports it.
     pub fn handle(&mut self, id: u64, phase: TouchPhase, position: Vec2, pressure: Option<f32>) {
+        self.events.push(TouchEventRaw {
+            id,
+            phase,
+            position,
+            pressure,
+        });
         match phase {
             TouchPhase::Started => {
                 self.down.retain(|tracked| tracked.touch.id != id);
@@ -300,14 +398,21 @@ impl Touches {
         self.started.clear();
         self.ended.clear();
         self.gestures.clear();
+        self.events.clear();
     }
 
     /// Lets go of every finger without a gesture: the window lost focus or the app went to
     /// the background.
     pub fn cancel_all(&mut self) {
-        let ids: Vec<u64> = self.down.iter().map(|t| t.touch.id).collect();
-        self.ended.extend(ids);
-        self.down.clear();
+        let down: Vec<Touch> = self.down.iter().map(|t| t.touch).collect();
+        for touch in down {
+            self.handle(
+                touch.id,
+                TouchPhase::Cancelled,
+                touch.position,
+                touch.pressure,
+            );
+        }
         self.pair = None;
         self.last_tap = None;
     }

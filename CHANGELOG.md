@@ -34,6 +34,8 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   `content/devices.ron`, which picks one from the GPU and memory of a phone or tablet.
 - Touch (Phase 100A14): multi-touch with pressure through `ackee_platform`, and the tap,
   double tap, long press, swipe, pinch and rotate gestures read from it.
+- Touch in the input map (Phase 100A14): `Gesture(...)` bindings, on-screen controls that a
+  map's pad bindings read, `InputDevice::Touch`, and touches in input recordings (format 8).
 - On-screen controls (Phase 100A15): virtual sticks (fixed or floating), buttons and swipe
   areas, each keeping its own finger, a stick reading as a gamepad stick does.
 - Phone and tablet screens (Phase 100A16): sizes, densities and safe areas of reference

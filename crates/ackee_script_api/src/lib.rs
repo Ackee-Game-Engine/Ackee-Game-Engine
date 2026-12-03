@@ -237,6 +237,24 @@ pub const ACKEE_BINDING_WHEEL: u32 = 2;
 pub const ACKEE_BINDING_PAD_BUTTON: u32 = 3;
 /// An axis of the player's pad pushed one way past a threshold.
 pub const ACKEE_BINDING_PAD_AXIS: u32 = 4;
+/// A touch gesture, `ACKEE_GESTURE_*` in [`AckeeBinding::code`] (ABI 1.54, Phase 100A14):
+/// pressed on the frame it is recognized. An older host answers none.
+pub const ACKEE_BINDING_GESTURE: u32 = 5;
+/// A touch gesture's kind: [`AckeeBinding::code`] of a gesture binding.
+pub const ACKEE_GESTURE_TAP: u32 = 0;
+/// The second tap of a pair, its first reported as a tap.
+pub const ACKEE_GESTURE_DOUBLE_TAP: u32 = 1;
+/// A still finger held for half a second, reported once.
+pub const ACKEE_GESTURE_LONG_PRESS: u32 = 2;
+/// A quick flick, by its main direction on screen.
+pub const ACKEE_GESTURE_SWIPE_LEFT: u32 = 3;
+pub const ACKEE_GESTURE_SWIPE_RIGHT: u32 = 4;
+pub const ACKEE_GESTURE_SWIPE_UP: u32 = 5;
+pub const ACKEE_GESTURE_SWIPE_DOWN: u32 = 6;
+/// Two fingers moving apart or together.
+pub const ACKEE_GESTURE_PINCH: u32 = 7;
+/// Two fingers turning.
+pub const ACKEE_GESTURE_ROTATE: u32 = 8;
 /// [`AckeeBinding::code`] of a wheel binding: the wheel turned away from the player.
 pub const ACKEE_WHEEL_UP: u32 = 0;
 pub const ACKEE_WHEEL_DOWN: u32 = 1;

@@ -1816,8 +1816,13 @@ pub fn resolve_ui_icons(world: &mut World) {
             ),
             ackee_platform::InputDevice::KeyboardMouse => !matches!(
                 b,
-                ackee_platform::Binding::PadButton(_) | ackee_platform::Binding::PadAxis { .. }
+                ackee_platform::Binding::PadButton(_)
+                    | ackee_platform::Binding::PadAxis { .. }
+                    | ackee_platform::Binding::Gesture(_)
             ),
+            ackee_platform::InputDevice::Touch => {
+                matches!(b, ackee_platform::Binding::Gesture(_))
+            }
         };
         let binding = bindings.iter().find(on_device).or(bindings.first())?;
         Some(ackee_scene::rich_text::glyph_for(&binding.name()))

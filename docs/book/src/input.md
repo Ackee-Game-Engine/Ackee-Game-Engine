@@ -189,6 +189,38 @@ Pads are not read while the window is in the background (what they held is relea
 are), nor while a recorded replay plays, so a pad on the desk cannot change a replay. In the
 editor a pad reaches the game while it plays and its view has focus, as the keyboard does.
 
+## Touch
+
+On a phone, a tablet or a touchscreen, `Input::touches()` holds the fingers down (their
+position, where they touched down and, where the screen measures it, their pressure) and the
+gestures recognized this frame: tap, double tap, long press, swipe, pinch and rotate. Gestures
+are timed by the engine's frame clock, so a replay recognizes the same ones.
+
+A game written for a pad plays by touch through its own input map, two ways:
+
+- **Gestures as bindings.** `Gesture(Tap)`, `Gesture(DoubleTap)`, `Gesture(LongPress)`,
+  `Gesture(SwipeLeft)` (and `Right`, `Up`, `Down`), `Gesture(Pinch)` and `Gesture(Rotate)`
+  press an action on the frame the gesture is recognized:
+
+  ```ron
+  "Jump": [Key(Space), PadButton(South), Gesture(Tap)],
+  "Dodge": [PadButton(East), Gesture(SwipeLeft), Gesture(SwipeRight)],
+  ```
+
+- **On-screen controls.** `Input::set_touch_controls` puts virtual sticks, buttons and swipe
+  areas on the screen (`ackee_platform::onscreen`), each standing for a pad stick or button.
+  The map's pad bindings read them beside the player's pad, so `PadButton(South)` is pressed by
+  the on-screen button and `analog: [(axis: LeftStickX)]` moves with the on-screen stick. Each
+  control keeps the finger that touched it until it lifts, so a thumb drifting off the stick
+  keeps steering.
+
+The player's device (`Input::last_device`) is `Touch` from the moment a finger touches down,
+so prompts can show touch rather than pad glyphs.
+
+Recordings (format 8) keep every finger's events in UI units, as they keep the cursor, so a
+replay touches the same places in a window of another size, and gestures and on-screen
+controls come out the same.
+
 ## Local players
 
 Up to four people can play at one machine, each on their own device: the keyboard and mouse

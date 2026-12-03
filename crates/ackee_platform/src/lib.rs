@@ -24,7 +24,7 @@ use ackee_core::math::Vec2;
 pub use actions::{
     AnalogBinding, AxisBinding, Binding, ClockEvent, INPUT_RECORDING_VERSION, InputMap,
     InputRecording, KeyEvent, MouseEvent, MouseInput, PadEvent, PadInput, PlatformEvent,
-    PlatformValue, TextEvent, WheelDirection,
+    PlatformValue, TextEvent, TouchEvent, WheelDirection,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::GamepadBackend;
@@ -178,6 +178,9 @@ pub struct Input {
     composition: Option<Composition>,
     /// Fingers on a touchscreen and their gestures (Phase 100A14).
     touches: touch::Touches,
+    /// The game's on-screen controls, and what they hold as a pad would.
+    touch_controls: Option<onscreen::TouchControls>,
+    touch_pad: onscreen::TouchPad,
 }
 
 impl Input {
@@ -191,6 +194,43 @@ impl Input {
     /// before gameplay runs.
     pub fn advance_touch(&mut self, seconds: f64) {
         self.touches.advance(seconds);
+        if let Some(controls) = &mut self.touch_controls {
+            controls.update(&self.touches, &mut self.touch_pad);
+        }
+    }
+
+    /// One finger's event: what the window reports, or what a replay plays back. Positions are
+    /// physical pixels.
+    pub fn touch_event(
+        &mut self,
+        id: u64,
+        phase: touch::TouchPhase,
+        position: Vec2,
+        pressure: Option<f32>,
+    ) {
+        if phase == touch::TouchPhase::Started {
+            self.pads.last_device = InputDevice::Touch;
+        }
+        self.touches.handle(id, phase, position, pressure);
+    }
+
+    /// Puts the game's on-screen controls in force (`None` takes them away); the input map's
+    /// pad bindings read what they hold from the next frame.
+    pub fn set_touch_controls(&mut self, controls: Option<onscreen::TouchControls>) {
+        self.touch_controls = controls;
+        if self.touch_controls.is_none() {
+            self.touch_pad = onscreen::TouchPad::default();
+        }
+    }
+
+    /// The on-screen controls in force, to draw them.
+    pub fn touch_controls(&self) -> Option<&onscreen::TouchControls> {
+        self.touch_controls.as_ref()
+    }
+
+    /// What the on-screen controls hold, as a pad would.
+    pub fn touch_pad(&self) -> &onscreen::TouchPad {
+        &self.touch_pad
     }
 
     /// Is the key currently held?
@@ -396,7 +436,7 @@ impl Input {
             WindowEvent::CursorLeft { .. } => self.cursor_position = None,
             WindowEvent::Touch(touch) => {
                 let pressure = touch.force.map(|force| force.normalized() as f32);
-                self.touches.handle(
+                self.touch_event(
                     touch.id,
                     touch.phase.into(),
                     Vec2::new(touch.location.x as f32, touch.location.y as f32),
@@ -452,6 +492,7 @@ impl Input {
         self.scroll_delta = Vec2::ZERO;
         self.text.clear();
         self.touches.end_frame();
+        self.touch_pad.end_frame();
         self.end_pad_frame();
     }
 

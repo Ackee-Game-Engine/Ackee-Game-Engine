@@ -10,6 +10,7 @@
 
 use ackee_core::math::Vec2;
 
+use crate::gamepad::{PadAxis, PadButton, PadStick};
 use crate::touch::Touches;
 
 /// Where a stick's centre is.
@@ -236,6 +237,83 @@ impl SwipeArea {
                     claimed.push(touch.id);
                 }
             }
+        }
+    }
+}
+
+/// What the on-screen controls hold this frame, as a pad would: the overlay the input map's
+/// pad bindings read beside the player's pad, so a game written for a pad is played by touch
+/// through its own action map.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TouchPad {
+    buttons: Vec<PadButton>,
+    previous_buttons: Vec<PadButton>,
+    axes: [f32; 6],
+    previous_axes: [f32; 6],
+}
+
+impl TouchPad {
+    pub fn button_down(&self, button: PadButton) -> bool {
+        self.buttons.contains(&button)
+    }
+
+    pub fn button_pressed(&self, button: PadButton) -> bool {
+        self.button_down(button) && !self.previous_buttons.contains(&button)
+    }
+
+    /// A stick axis (up and right positive) or a trigger.
+    pub fn axis(&self, axis: PadAxis) -> f32 {
+        self.axes[axis.index() as usize]
+    }
+
+    pub fn previous_axis(&self, axis: PadAxis) -> f32 {
+        self.previous_axes[axis.index() as usize]
+    }
+
+    /// The frame is over: what is held now is what was held for the next frame's presses.
+    pub(crate) fn end_frame(&mut self) {
+        self.previous_buttons.clone_from(&self.buttons);
+        self.previous_axes = self.axes;
+    }
+}
+
+/// A game's on-screen controls and the pad inputs they stand for.
+///
+/// Each frame ([`crate::Input::advance_touch`]) the controls read the fingers, in order (the
+/// sticks first, then the buttons, then the swipe areas, each keeping the fingers it took),
+/// and write a [`TouchPad`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TouchControls {
+    pub sticks: Vec<(VirtualStick, PadStick)>,
+    pub buttons: Vec<(VirtualButton, PadButton)>,
+    /// Look or aim areas, which a game reads itself ([`SwipeArea::delta`]).
+    pub swipes: Vec<SwipeArea>,
+}
+
+impl TouchControls {
+    pub(crate) fn update(&mut self, touches: &Touches, pad: &mut TouchPad) {
+        let mut claimed = Vec::new();
+        pad.axes = [0.0; 6];
+        pad.buttons.clear();
+        for (stick, which) in &mut self.sticks {
+            stick.update(touches, &mut claimed);
+            let (x, y) = which.axes();
+            let value = stick.value();
+            pad.axes[x.index() as usize] += value.x;
+            // The screen's y runs down; a pad's runs up.
+            pad.axes[y.index() as usize] -= value.y;
+        }
+        for (button, which) in &mut self.buttons {
+            button.update(touches, &mut claimed);
+            if button.down() && !pad.buttons.contains(which) {
+                pad.buttons.push(*which);
+            }
+        }
+        for swipe in &mut self.swipes {
+            swipe.update(touches, &mut claimed);
+        }
+        for axis in &mut pad.axes {
+            *axis = axis.clamp(-1.0, 1.0);
         }
     }
 }

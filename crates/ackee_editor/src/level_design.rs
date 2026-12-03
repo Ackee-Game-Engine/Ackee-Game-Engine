@@ -329,7 +329,9 @@ fn scatter_controls(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) {
         let on = panel.tool == LevelTool::Scatter;
         if ui
             .selectable_label(on, "Brush")
-            .on_hover_text("Drag in the scene view to scatter; hold Ctrl to erase")
+            .on_hover_text(crate::keymap::platform_text(
+                "Drag in the scene view to scatter; hold Ctrl to erase",
+            ))
             .clicked()
         {
             panel.tool = if on {
@@ -673,6 +675,7 @@ fn handles(
             i.key_pressed(egui::Key::Delete),
         )
     });
+    let delete = delete || crate::keymap::mac_delete_pressed(ui.ctx());
     if let Some(drag) = state.level_design.drag {
         let key = Some(format!("spline drag {}", state.level_design.strokes));
         let Some(entity) = editor.entity_with_scene_id(drag.id) else {

@@ -235,7 +235,9 @@ pub fn paste(editor: &mut Editor, state: &mut UiState, text: Option<String>, at:
         .filter(|t| Editor::is_entity_clipboard(t))
         .or_else(|| state.clipboard.clone());
     let Some(text) = text else {
-        state.notify("Nothing to paste: copy entities first (Ctrl+C)");
+        state.notify(crate::keymap::platform_text(
+            "Nothing to paste: copy entities first (Ctrl+C)",
+        ));
         return;
     };
     let result = editor.paste(&text, at);

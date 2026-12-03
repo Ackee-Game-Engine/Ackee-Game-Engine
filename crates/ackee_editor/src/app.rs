@@ -2161,6 +2161,10 @@ impl EditorApp {
         let bindings = crate::keymap::bindings(&self.ui.prefs.keys);
         let fire = |binding: crate::keymap::Binding| {
             ctx.input_mut(|i| i.consume_key(binding.modifiers(), binding.key))
+                // A Mac's delete key is ⌫: it does what Delete is bound to.
+                || (binding.key == Key::Delete
+                    && crate::keymap::mac_delete_pressed(ctx)
+                    && ctx.input_mut(|i| i.consume_key(binding.modifiers(), Key::Backspace)))
         };
         // Ctrl+Shift+Z redoes as well as the Redo shortcut, as it does everywhere.
         if pressed(command_shift(Key::Z)) {
@@ -2261,8 +2265,9 @@ impl EditorApp {
                 self.editor.set_bookmark(slot);
                 self.ui.notify(format!("Saved the view as bookmark {slot}"));
             } else if key(number) && !self.editor.recall_bookmark(slot) {
-                self.ui
-                    .notify(format!("No view saved as {slot}: Ctrl+{slot} saves one"));
+                self.ui.notify(crate::keymap::platform_text(&format!(
+                    "No view saved as {slot}: Ctrl+{slot} saves one"
+                )));
             }
         }
     }
@@ -2503,7 +2508,7 @@ impl EditorApp {
             if ui
                 .add_enabled(
                     editing && selection.is_some(),
-                    egui::Button::new("Delete").shortcut_text("Del"),
+                    egui::Button::new("Delete").shortcut_text(crate::keymap::platform_text("Del")),
                 )
                 .clicked()
             {
@@ -2700,7 +2705,7 @@ impl EditorApp {
             if crate::widgets::button(
                 ui,
                 Some(crate::icons::Icon::Search),
-                "Search or run    Ctrl+K",
+                &crate::keymap::platform_text("Search or run    Ctrl+K"),
                 crate::widgets::ButtonKind::Normal,
             )
             .on_hover_text("Run any command, create, select an entity, open an asset or a panel")
@@ -3171,9 +3176,9 @@ impl EditorApp {
         };
         if crate::widgets::button(ui, Some(crate::icons::Icon::Spark), label, kind)
             .on_hover_text(if editing {
-                "Its edits show in the History panel and undo with Ctrl+Z. Click to make it read-only."
+                crate::keymap::platform_text("Its edits show in the History panel and undo with Ctrl+Z. Click to make it read-only.")
             } else {
-                "It can look but not change anything. Click to let it edit."
+                "It can look but not change anything. Click to let it edit.".to_owned()
             })
             .clicked()
         {
@@ -3350,7 +3355,9 @@ impl EditorApp {
         };
         let icon = if editing { Icon::Play } else { Icon::Stop };
         if widgets::button(ui, Some(icon), &play_label, kind)
-            .on_hover_text("Play the scene in the editor (Ctrl+P)")
+            .on_hover_text(crate::keymap::platform_text(
+                "Play the scene in the editor (Ctrl+P)",
+            ))
             .clicked()
         {
             self.toggle_play();

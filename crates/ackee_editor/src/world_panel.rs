@@ -363,7 +363,9 @@ fn foliage(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     ui.add(egui::DragValue::new(&mut brush.seed).prefix("Seed "));
     ui.horizontal(|ui| {
         ui.toggle_value(&mut state.world.painting, "Paint")
-            .on_hover_text("Drag in the viewport to paint; hold Ctrl to erase");
+            .on_hover_text(crate::keymap::platform_text(
+                "Drag in the viewport to paint; hold Ctrl to erase",
+            ));
         let volume = editor.selection().filter(|&e| {
             editor
                 .description(e)

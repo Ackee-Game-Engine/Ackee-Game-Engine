@@ -147,6 +147,15 @@ pub fn platform_text(text: &str) -> String {
         .replace("Alt ", "⌥ ")
 }
 
+/// Whether ⌫ was pressed where Delete counts: on macOS, whose delete key is Backspace (a
+/// laptop's keyboard has no Delete beside it), and not while a text field has the keyboard,
+/// where ⌫ deletes text. Elsewhere, never: Backspace is not Delete there.
+pub fn mac_delete_pressed(ctx: &egui::Context) -> bool {
+    cfg!(target_os = "macos")
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input(|i| i.key_pressed(Key::Backspace))
+}
+
 /// Every command with a binding, the ones with more modifiers first (so Ctrl+Shift+G is
 /// looked for before Ctrl+G takes it).
 pub fn bindings(keys: &BTreeMap<String, String>) -> Vec<(Command, Binding)> {

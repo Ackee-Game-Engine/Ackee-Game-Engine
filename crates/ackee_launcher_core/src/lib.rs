@@ -46,6 +46,7 @@ pub mod projects;
 pub mod retarget;
 pub mod settings;
 mod store;
+pub mod tool_path;
 
 pub use engines::{EngineEntry, EngineList, EngineState};
 pub use inspect::{ProjectInfo, ProjectState, Space, inspect, scan};

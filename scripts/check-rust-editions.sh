@@ -12,7 +12,7 @@ if [[ $# -ge 1 ]]; then
 fi
 
 offenders=$(
-    cargo metadata --format-version 1 --no-deps "${manifest_args[@]}" | jq -r '
+    cargo metadata --format-version 1 --no-deps ${manifest_args[@]+"${manifest_args[@]}"} | jq -r '
         .packages[]
         | select(
             (.edition | tonumber) < 2024

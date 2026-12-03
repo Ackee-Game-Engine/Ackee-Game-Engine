@@ -35,7 +35,9 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
             ui,
             Icon::History,
             "No edits yet",
-            "Every change to the scene lists here. Ctrl+Z undoes, Ctrl+Y redoes.",
+            &crate::keymap::platform_text(
+                "Every change to the scene lists here. Ctrl+Z undoes, Ctrl+Y redoes.",
+            ),
         );
         return;
     }

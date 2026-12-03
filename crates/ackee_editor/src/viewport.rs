@@ -907,7 +907,7 @@ fn pilot(
         .description(entity)
         .and_then(|d| d.name)
         .unwrap_or_else(|| "entity".into());
-    let text = format!("Piloting {name}    Ctrl+Shift+P stops");
+    let text = crate::keymap::platform_text(&format!("Piloting {name}    Ctrl+Shift+P stops"));
     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), theme::TEXT);
     let pill = Rect::from_center_size(
         egui::pos2(rect.center().x, rect.top() + 22.0),
@@ -1380,7 +1380,12 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
             // Alt-dragging a gizmo handle copies the selection instead.
             && !(state.gizmo.is_focused() && editor.selection().is_some())
         {
-            Some(Navigation::Orbit)
+            // Alt+Ctrl (⌥⌘ on a Mac) pans, for a trackpad, which has no middle button.
+            Some(if input.modifiers.command {
+                Navigation::Pan
+            } else {
+                Navigation::Orbit
+            })
         } else {
             None
         };
@@ -1412,7 +1417,9 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
                 ui.ctx().request_repaint();
             }
         }
-        Some(Navigation::Pan) if pointer.middle_down() => editor.camera.pan(delta, rect.height()),
+        Some(Navigation::Pan) if pointer.middle_down() || pointer.primary_down() => {
+            editor.camera.pan(delta, rect.height());
+        }
         Some(Navigation::Orbit) if pointer.primary_down() => editor.camera.orbit(delta),
         Some(_) => state.navigation = None,
         None => {}
@@ -1427,6 +1434,12 @@ fn navigate(ui: &egui::Ui, editor: &mut Editor, state: &mut UiState, rect: Rect,
             } else {
                 editor.camera.zoom(scroll / 60.0);
             }
+        }
+        // A trackpad's pinch (and Ctrl+wheel, which egui turns into one): the view's distance
+        // follows the fingers, 0.88 a step being what one `zoom` step moves.
+        let pinch = input.zoom_delta();
+        if pinch != 1.0 && pinch > 0.0 {
+            editor.camera.zoom(pinch.ln() / -(0.88f32.ln()));
         }
     }
 }

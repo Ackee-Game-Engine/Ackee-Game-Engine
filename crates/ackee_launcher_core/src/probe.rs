@@ -270,6 +270,9 @@ pub fn run(program: &Path, args: &[&str], timeout: Duration) -> Result<Captured,
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(path) = crate::tool_path::tool_path() {
+        command.env("PATH", path);
+    }
     hide_console(&mut command);
     let mut child = command
         .spawn()

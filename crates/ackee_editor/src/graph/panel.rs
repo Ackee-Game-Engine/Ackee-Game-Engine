@@ -109,12 +109,24 @@ fn header(ui: &mut egui::Ui, tab: &mut GraphTab, registry: &NodeRegistry) {
         let can_undo = tab.doc.history().undo_label().is_some();
         let can_redo = tab.doc.history().redo_label().is_some();
         ui.add_enabled_ui(can_undo, |ui| {
-            if widgets::icon_button(ui, Icon::Undo, "Undo (Ctrl+Z)").clicked() {
+            if widgets::icon_button(
+                ui,
+                Icon::Undo,
+                &crate::keymap::platform_text("Undo (Ctrl+Z)"),
+            )
+            .clicked()
+            {
                 tab.doc.undo();
             }
         });
         ui.add_enabled_ui(can_redo, |ui| {
-            if widgets::icon_button(ui, Icon::Redo, "Redo (Ctrl+Y)").clicked() {
+            if widgets::icon_button(
+                ui,
+                Icon::Redo,
+                &crate::keymap::platform_text("Redo (Ctrl+Y)"),
+            )
+            .clicked()
+            {
                 tab.doc.redo();
             }
         });

@@ -51,11 +51,14 @@ leads; **Up** and **Down** move, **Enter** runs the lit row, **Tab** narrows the
 kind of thing, **Esc** closes it. Changing the scene from it is refused while the game runs,
 as it is everywhere else.
 
+On a Mac, ⌘ is the editor's Ctrl and ⌫ its Delete, and the menus show them so; with a
+trackpad, two-finger click and drag looks, ⌥⌘-drag pans, ⌥-drag orbits and a pinch zooms.
+
 ## Panels
 
 - **Viewport:** the scene camera, or the game camera while playing. Right-drag to look (with
-  WASD/QE to fly, and the wheel to set how fast), middle-drag to pan, Alt+left-drag to orbit,
-  the wheel to zoom, **F** to frame the selection and **Home** everything. Click to select,
+  WASD/QE to fly, and the wheel to set how fast), middle-drag (or Alt+Ctrl+left-drag) to pan,
+  Alt+left-drag to orbit, the wheel or a pinch to zoom, **F** to frame the selection and **Home** everything. Click to select,
   Ctrl+click to add or take away, Shift+click to add, and drag a rectangle over empty space to
   select what is inside it. **W / E / R** (or **Space**, which goes round them) switch between
   the move, rotate and scale gizmos, with local/world space and snapping in the toolbar; the

@@ -30,6 +30,12 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   which `--upload-symbols` sends under their Mach-O UUIDs; a Steam game's `libsteam_api.dylib` goes in
   `Contents/MacOS`; the launcher's Stop ends what a build started; the C++ SDK builds with
   Apple Clang.
+- macOS: C++ modules build as `.dylib` (CMake named them `.so`, which `ackee` could not find); the
+  launcher started from the Finder finds `cargo` and `cmake` (`~/.cargo/bin`,
+  `/opt/homebrew/bin`), which an app's `PATH` lacks there; the editor's ⌫ deletes as Delete
+  does, a pinch zooms the view and ⌥⌘-drag pans it (a trackpad has no middle button), and its
+  hints say ⌘ rather than Ctrl; crash reports name the macOS version, the chip and the memory;
+  `scripts/ci-local.sh` and `check-rust-editions.sh` run under macOS's bash 3.2 and BSD sed.
 - Nightly and stable release channels, with prebuilt archives for Windows and Linux
   ([docs/RELEASING.md](docs/RELEASING.md)).
 - `ackee --version` names the channel, commit and day of a released build.

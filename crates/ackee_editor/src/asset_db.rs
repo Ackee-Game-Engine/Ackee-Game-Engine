@@ -272,10 +272,10 @@ pub fn dialog(
                 if let Some(changed) =
                     state.report(bulk.and_then(|bulk| editor.edit_assets(&edit.paths, &bulk)))
                 {
-                    state.notify(format!(
+                    state.notify(crate::keymap::platform_text(&format!(
                         "Changed {changed} file{}; Ctrl+Z takes it back",
                         if changed == 1 { "" } else { "s" }
-                    ));
+                    )));
                     close = true;
                 }
             }

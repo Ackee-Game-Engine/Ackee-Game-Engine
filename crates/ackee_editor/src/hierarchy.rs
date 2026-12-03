@@ -548,10 +548,10 @@ fn visibility_toggles(ui: &mut egui::Ui, editor: &mut Editor, entity: Entity, ro
         lock,
         locked,
         (Icon::Unlock, Icon::Lock),
-        if locked {
-            "Unlock: let the scene view pick and move it"
+        &if locked {
+            "Unlock: let the scene view pick and move it".to_owned()
         } else {
-            "Lock: the scene view won't pick or move it (Ctrl+L)"
+            crate::keymap::platform_text("Lock: the scene view won't pick or move it (Ctrl+L)")
         },
         "lock",
     ) {

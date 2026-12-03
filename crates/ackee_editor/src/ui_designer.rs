@@ -632,6 +632,7 @@ fn canvas(ui: &mut Ui, designer: &mut UiDesigner, drag: &mut Option<Drag>) {
                 i.key_pressed(egui::Key::Delete),
             )
         });
+        let delete = delete || crate::keymap::mac_delete_pressed(ui.ctx());
         let step = if ui.input(|i| i.modifiers.shift) {
             10.0
         } else {

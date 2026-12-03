@@ -741,6 +741,10 @@ impl Model {
         command
             .args(args)
             .env(ackee_project::user_dirs::USER_DIR_ENV, self.registry.dir());
+        // Started from the Finder, the launcher has no `~/.cargo/bin` on its `PATH`.
+        if let Some(path) = ackee_launcher_core::tool_path::tool_path() {
+            command.env("PATH", path);
+        }
         command
     }
 

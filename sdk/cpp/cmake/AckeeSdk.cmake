@@ -75,6 +75,10 @@ ${static_entry}#include \"${ACKEE_SDK_ROOT}/src/module_entry.cpp\"
         VISIBILITY_INLINES_HIDDEN ON
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>")
+    # CMake names a module `.so` on macOS; the engine loads `.dylib` there, as Rust builds it.
+    if(APPLE)
+        set_target_properties(${target} PROPERTIES SUFFIX ".dylib")
+    endif()
 endfunction()
 
 #[[
@@ -99,6 +103,10 @@ function(ackee_add_editor_extension target)
         VISIBILITY_INLINES_HIDDEN ON
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin$<0:>")
+    # CMake names a module `.so` on macOS; the engine loads `.dylib` there, as Rust builds it.
+    if(APPLE)
+        set_target_properties(${target} PROPERTIES SUFFIX ".dylib")
+    endif()
 endfunction()
 
 #[[

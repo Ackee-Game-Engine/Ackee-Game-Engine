@@ -60,3 +60,13 @@ reason = "Phase 26 (ADR 0151): a system's query rows, resources and commands rea
 crate = "sdk/rust/ackee_macros"
 extra = 1
 reason = "Phase 26 (ADR 0151): the #[system] macro's generated entry point, which turns the host's raw system context into the typed parameters"
+
+[[allow]]
+crate = "crates/ackee_engine"
+extra = 6
+reason = "macOS keyboard labels (Phase 11, src/key_labels_macos.rs): the Text Input Sources and UCKeyTranslate are Carbon C calls (the current layout, its uchr data and bytes, the keyboard type, the translation and the release), each with its safety comment"
+
+[[allow]]
+crate = "crates/ackee_platform"
+extra = 5
+reason = "macOS (Phase 11): ⌘Q routed to the window's close through applicationShouldTerminate: added to winit's delegate with class_addMethod, and its main-thread marker (2, src/macos_quit.rs); the Dock icon's NSBitmapImageRep over the icon's pixels (3, src/window_icon.rs); each with its safety comment"

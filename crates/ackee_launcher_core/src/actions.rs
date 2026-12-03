@@ -129,6 +129,9 @@ pub fn build_command(root: &Path, release: bool, target_dir: Option<&Path>) -> C
     if let Some(target_dir) = target_dir {
         command.env("CARGO_TARGET_DIR", target_dir);
     }
+    if let Some(path) = crate::tool_path::tool_path() {
+        command.env("PATH", path);
+    }
     command
 }
 

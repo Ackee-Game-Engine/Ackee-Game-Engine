@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct SystemInfo {
     /// `windows`, `linux`, ...
     pub os: String,
-    /// The version the OS reports (`10.0.26200` on Windows 11), or `unknown`.
+    /// The version the OS reports (`10.0.26200` on Windows 11, `15.3.1` on macOS), or
+    /// `unknown`.
     pub os_version: String,
     /// `x86_64`, `aarch64`, ...
     pub arch: String,
@@ -61,9 +62,30 @@ fn cpu_brand() -> Option<String> {
         .map(|(_, name)| name.trim().to_owned())
 }
 
-#[cfg(all(not(target_arch = "x86_64"), not(target_os = "linux")))]
+#[cfg(all(not(target_arch = "x86_64"), target_os = "macos"))]
+fn cpu_brand() -> Option<String> {
+    sysctl("machdep.cpu.brand_string")
+}
+
+#[cfg(all(
+    not(target_arch = "x86_64"),
+    not(any(target_os = "linux", target_os = "macos"))
+))]
 fn cpu_brand() -> Option<String> {
     None
+}
+
+/// A value macOS's `sysctl` names (`kern.osproductversion`), read with the command rather
+/// than `sysctlbyname`: a report is composed by a process that has not crashed, where starting
+/// a program is cheap and safe, and the command needs no `unsafe`.
+#[cfg(target_os = "macos")]
+fn sysctl(name: &str) -> Option<String> {
+    let output = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", name])
+        .output()
+        .ok()?;
+    let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !value.is_empty()).then_some(value)
 }
 
 #[cfg(windows)]
@@ -97,7 +119,13 @@ fn os_version() -> Option<String> {
         .map(|name| name.trim_matches('"').to_owned())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// The product version (`15.3.1`), as About This Mac gives it.
+#[cfg(target_os = "macos")]
+fn os_version() -> Option<String> {
+    sysctl("kern.osproductversion")
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn os_version() -> Option<String> {
     None
 }
@@ -131,7 +159,12 @@ fn memory_bytes() -> Option<u64> {
     Some(kib * 1024)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn memory_bytes() -> Option<u64> {
+    sysctl("hw.memsize")?.parse().ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn memory_bytes() -> Option<u64> {
     None
 }
@@ -145,11 +178,11 @@ mod tests {
         let info = SystemInfo::current();
         assert_eq!(info.os, std::env::consts::OS);
         assert!(info.logical_cores > 0);
-        if cfg!(any(windows, target_os = "linux")) {
+        if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             assert_ne!(info.os_version, "unknown");
             assert!(info.memory_mib > 0);
         }
-        if cfg!(target_arch = "x86_64") {
+        if cfg!(any(target_arch = "x86_64", target_os = "macos")) {
             assert_ne!(info.cpu, "unknown");
         }
     }

@@ -134,10 +134,15 @@ pub const NVIDIA_VENDOR: u32 = 0x10DE;
 /// NGX on a device.
 pub fn probe(adapter_info: &wgpu::AdapterInfo) -> Result<(), UpscaleError> {
     if adapter_info.vendor != NVIDIA_VENDOR {
-        return Err(UpscaleError::Unavailable(format!(
-            "DLSS needs an NVIDIA GPU; {} is vendor {:#06x}",
-            adapter_info.name, adapter_info.vendor
-        )));
+        // Metal gives no PCI vendor id (0): an Apple GPU says so by name instead.
+        return Err(UpscaleError::Unavailable(if adapter_info.vendor == 0 {
+            format!("DLSS needs an NVIDIA GPU; {} is not one", adapter_info.name)
+        } else {
+            format!(
+                "DLSS needs an NVIDIA GPU; {} is vendor {:#06x}",
+                adapter_info.name, adapter_info.vendor
+            )
+        }));
     }
     if !matches!(
         adapter_info.backend,

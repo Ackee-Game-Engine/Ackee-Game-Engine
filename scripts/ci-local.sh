@@ -113,7 +113,8 @@ step_editions() {
     bash scripts/check-rust-editions.sh || return 1
     local manifest=crates/ackee_core/Cargo.toml
     cp "$manifest" "$out/ackee_core.Cargo.toml.bak"
-    sed -i 's/^edition.workspace = true\r\?$/edition = "2021"/' "$manifest"
+    # perl, not `sed -i`, whose BSD form on macOS takes a backup suffix and has no `\?`.
+    perl -pi -e 's/^edition\.workspace = true\r?$/edition = "2021"/' "$manifest"
     local accepted=0
     bash scripts/check-rust-editions.sh && accepted=1
     cp "$out/ackee_core.Cargo.toml.bak" "$manifest"
@@ -641,7 +642,8 @@ for step in "${steps[@]}"; do
         results+=("FAIL  $step ($(($(date +%s) - started))s, see $log)")
         failed=1
     fi
-    echo "${results[-1]}"
+    # Not `results[-1]`: macOS's bash 3.2 has no negative subscripts.
+    echo "${results[${#results[@]} - 1]}"
     # The regress step compares what the parity step has just rendered rather than rendering it
     # again.
     if [[ $step == parity ]]; then

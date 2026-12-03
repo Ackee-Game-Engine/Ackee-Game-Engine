@@ -19,6 +19,7 @@ ackee_geometry.workspace = true
 ackee_gpu_jobs.workspace = true
 bytemuck.workspace = true
 ackee_import.workspace = true
+ackee_platform.workspace = true
 ackee_project.workspace = true
 ackee_scene.workspace = true
 image.workspace = true

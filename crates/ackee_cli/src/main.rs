@@ -108,7 +108,7 @@ USAGE:
         project's [net] port unless --listen says otherwise.
     ackee edit [project-dir] [--scene level.ron] [--mute] [--mcp [--allow list]]
                [--live-link]
-               [--screenshot out.png [--size WxH] [--select Name] [--play frames]]
+               [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--device N]]
         Build, then open the project in the Ackee Editor. The editor's Build button
         rebuilds and hot-reloads the gameplay module. With --mcp the editor also listens
         on a localhost socket (written to <project>/.ackee/mcp.json) that
@@ -2364,6 +2364,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
             "--frames",
             "--graph",
             "--allow",
+            "--device",
         ],
     )?;
     let project = Project::load(&parsed.project_dir()?)?;
@@ -2402,6 +2403,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
         "--frames",
         "--graph",
         "--allow",
+        "--device",
     ] {
         if let Some(value) = parsed.value(option) {
             command.args([option, value]);

@@ -419,6 +419,14 @@ pub struct UiState {
     pub language_preview: Option<String>,
     /// The locale the played game chose, put back when the preview is turned off.
     pub language_before: Option<String>,
+    /// The device the Game view plays inside (Phase 100A18), from the Show menu; `None` plays
+    /// in the whole view as the desktop does.
+    pub device_preview: Option<ackee_editor_core::device_preview::DevicePreview>,
+    /// The mouse as a finger while the device preview is on.
+    pub touch_sim: ackee_editor_core::device_preview::TouchSim,
+    /// Whether the editor put the preview's `Device` into the played world, so turning the
+    /// preview off takes it out again.
+    pub device_inserted: bool,
     /// The project's editor preferences (`.ackee/editor.ron`), and whether their window
     /// shows the keyboard page.
     pub prefs: crate::prefs::Preferences,
@@ -772,6 +780,9 @@ impl EditorApp {
                 show: Default::default(),
                 language_preview: None,
                 language_before: None,
+                device_preview: None,
+                touch_sim: Default::default(),
+                device_inserted: false,
                 prefs: Default::default(),
                 prefs_keyboard: false,
                 last_autosave: Instant::now(),
@@ -1040,6 +1051,61 @@ impl EditorApp {
             "Ackee Editor - {}{project}{state}",
             self.editor.scene_title()
         )
+    }
+
+    /// The device preview, while the Game view shows it.
+    pub fn device_preview(&self) -> Option<ackee_editor_core::device_preview::DevicePreview> {
+        self.ui
+            .device_preview
+            .filter(|_| self.ui.view == ViewCamera::Game)
+    }
+
+    /// Tells the played world what the device preview shows (Phase 100A18): the screen's size,
+    /// its safe area and orientation in a `Device`, and gesture distances in the device's
+    /// points. Follows a lock the game set, logs the haptics it played, and takes the `Device`
+    /// out and lifts the mouse's fingers when the preview is turned off or play stops.
+    pub fn sync_device_preview(&mut self) {
+        use ackee_platform::device::Device;
+        let playing = !self.editor.is_editing();
+        let Some(mut preview) = self.device_preview().filter(|_| playing) else {
+            let lifted = self.ui.touch_sim.cancel();
+            if let Some(input) = self.editor.game_input_mut() {
+                for finger in lifted {
+                    input.touch_event(finger.id, finger.phase, finger.position, None);
+                }
+            }
+            if std::mem::take(&mut self.ui.device_inserted)
+                && let Some(world) = self.editor.game_world_mut()
+            {
+                world.remove_resource::<Device>();
+            }
+            return;
+        };
+        let Some([width, height]) = self.ui.viewport_pixels else {
+            return;
+        };
+        let pixels = [width as f32, height as f32];
+        let Some(world) = self.editor.game_world_mut() else {
+            return;
+        };
+        let haptics = match world.resource_mut::<Device>() {
+            Some(device) => {
+                preview.follow(device);
+                device.take_haptics()
+            }
+            None => Vec::new(),
+        };
+        world.insert_resource(preview.device(pixels));
+        if let Some(input) = world.resource_mut::<ackee_platform::Input>() {
+            input.set_window_size(ackee_engine::core::math::Vec2::new(pixels[0], pixels[1]));
+            let points = preview.profile().size(preview.orientation)[0];
+            input.set_scale_factor(pixels[0] / points.max(1.0));
+        }
+        for (kind, intensity) in haptics {
+            ackee_engine::core::log::info!("device preview: haptic {kind:?} at {intensity:.2}");
+        }
+        self.ui.device_preview = Some(preview);
+        self.ui.device_inserted = true;
     }
 
     /// Whether keyboard and mouse events should reach the game.

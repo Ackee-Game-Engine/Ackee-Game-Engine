@@ -466,6 +466,42 @@ fn view_controls(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
              layout cuts short loses its closing bracket and text that never went through a \
              string table stands out",
         );
+        // The device preview (Phase 100A18): play in a phone's or tablet's screen.
+        ui.menu_button("Device", |ui| {
+            use ackee_editor_core::device_preview::DevicePreview;
+            if ui.radio(state.device_preview.is_none(), "The Whole View").clicked() {
+                state.device_preview = None;
+            }
+            for (index, name) in DevicePreview::screen_names().enumerate() {
+                let on = state.device_preview.is_some_and(|p| p.screen == index);
+                if ui.radio(on, name).clicked() {
+                    let mut preview = state.device_preview.unwrap_or_default();
+                    preview.screen = index;
+                    state.device_preview = Some(preview);
+                }
+            }
+            ui.separator();
+            if ui
+                .add_enabled(state.device_preview.is_some(), egui::Button::new("Turn the Device"))
+                .clicked()
+                && let Some(preview) = &mut state.device_preview
+            {
+                preview.flip();
+            }
+            ui.label(
+                egui::RichText::new(
+                    "The mouse is a finger; hold Option (Alt) for two, mirrored about the \
+                     screen's centre, to pinch and turn",
+                )
+                .size(11.0)
+                .color(theme::TEXT_TERTIARY),
+            );
+        })
+        .response
+        .on_hover_text(
+            "Play in the Game view inside a phone or tablet: its screen's size and shape, the \
+             notch and the safe area, touch from the mouse, and the device turned",
+        );
         ui.separator();
         ui.add_enabled_ui(!show.game_view, |ui| {
             ui.checkbox(&mut show.grid, "Grid");
@@ -672,6 +708,88 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut UiState) {
     }
 }
 
+/// The device preview's body: a phone's dark glass and metal.
+const DEVICE_BODY: Color32 = Color32::from_rgb(18, 18, 20);
+/// The body's and the notch's edge, so both read against a dark panel and a dark game.
+const DEVICE_EDGE: Color32 = Color32::from_rgb(78, 78, 84);
+
+fn rect_of([left, top, width, height]: [f32; 4]) -> Rect {
+    Rect::from_min_size(Pos2::new(left, top), egui::vec2(width, height))
+}
+
+/// Over the game's image: the screen's rounded corners, the notch, and the safe area dashed.
+fn draw_device(painter: &egui::Painter, layout: &ackee_editor_core::device_preview::PreviewLayout) {
+    let screen = rect_of(layout.screen);
+    // The corners outside the screen's rounding, filled with the body as fans from the corner.
+    let radius = layout
+        .screen_radius
+        .min(screen.width() * 0.5)
+        .min(screen.height() * 0.5);
+    let mut mesh = egui::epaint::Mesh::default();
+    for (corner, centre, from) in [
+        (
+            screen.left_top(),
+            screen.left_top() + egui::vec2(radius, radius),
+            std::f32::consts::PI,
+        ),
+        (
+            screen.right_top(),
+            screen.right_top() + egui::vec2(-radius, radius),
+            -std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            screen.right_bottom(),
+            screen.right_bottom() - egui::vec2(radius, radius),
+            0.0,
+        ),
+        (
+            screen.left_bottom(),
+            screen.left_bottom() + egui::vec2(radius, -radius),
+            std::f32::consts::FRAC_PI_2,
+        ),
+    ] {
+        const STEPS: u32 = 10;
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(corner, DEVICE_BODY);
+        for step in 0..=STEPS {
+            let angle = from + std::f32::consts::FRAC_PI_2 * step as f32 / STEPS as f32;
+            mesh.colored_vertex(
+                centre + radius * egui::vec2(angle.cos(), angle.sin()),
+                DEVICE_BODY,
+            );
+        }
+        for step in 0..STEPS {
+            mesh.add_triangle(base, base + 1 + step, base + 2 + step);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    if let Some(notch) = layout.notch.map(rect_of) {
+        painter.rect(
+            notch,
+            (notch.width().min(notch.height()) * 0.5).min(255.0),
+            Color32::BLACK,
+            Stroke::new(1.0, DEVICE_EDGE),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let safe = rect_of(layout.safe);
+    if safe != screen {
+        let corners = [
+            safe.left_top(),
+            safe.right_top(),
+            safe.right_bottom(),
+            safe.left_bottom(),
+            safe.left_top(),
+        ];
+        painter.extend(egui::Shape::dashed_line(
+            &corners,
+            Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.8)),
+            6.0,
+            4.0,
+        ));
+    }
+}
+
 /// One view of the scene: the scene view itself (`extra` is `None`), rendered by the GPU, or
 /// one of the extra views of a split layout, drawn as a wireframe.
 fn scene_pane(
@@ -694,19 +812,35 @@ fn scene_pane(
     if main && crate::import::files_hovering(ui.ctx()) {
         crate::import::drop_highlight(ui, rect, "Drop to import and place here");
     }
+    // The device preview (Phase 100A18): the game draws in the phone's screen, not the view.
+    let device = state
+        .device_preview
+        .filter(|_| main && state.view == ViewCamera::Game)
+        .map(|preview| preview.layout([rect.left(), rect.top(), rect.width(), rect.height()]));
+    let screen = device.map_or(rect, |layout| rect_of(layout.screen));
     if main {
         state.viewport_pixels = Some([
-            (rect.width() * pixels_per_point).round().max(1.0) as u32,
-            (rect.height() * pixels_per_point).round().max(1.0) as u32,
+            (screen.width() * pixels_per_point).round().max(1.0) as u32,
+            (screen.height() * pixels_per_point).round().max(1.0) as u32,
         ]);
         state.viewport_rect = Some([
-            rect.left() * pixels_per_point,
-            rect.top() * pixels_per_point,
-            rect.width() * pixels_per_point,
-            rect.height() * pixels_per_point,
+            screen.left() * pixels_per_point,
+            screen.top() * pixels_per_point,
+            screen.width() * pixels_per_point,
+            screen.height() * pixels_per_point,
         ]);
     }
     let painter = ui.painter_at(rect);
+    if let Some(layout) = &device {
+        painter.rect_filled(rect, 0.0, theme::INSET);
+        painter.rect(
+            rect_of(layout.body),
+            layout.body_radius.min(255.0),
+            DEVICE_BODY,
+            Stroke::new(1.5, DEVICE_EDGE),
+            egui::StrokeKind::Inside,
+        );
+    }
     match state.viewport_texture {
         _ if !main || (state.wireframe && !(state.view == ViewCamera::Game)) => {
             painter.rect_filled(rect, 0.0, theme::WIREFRAME_BACKGROUND);
@@ -715,14 +849,17 @@ fn scene_pane(
         Some(texture) => {
             painter.image(
                 texture,
-                rect,
+                screen,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
         }
         None => {
-            painter.rect_filled(rect, 0.0, theme::INSET);
+            painter.rect_filled(screen, 0.0, theme::INSET);
         }
+    }
+    if let Some(layout) = &device {
+        draw_device(&painter, layout);
     }
 
     // The running game wears the play color around its view.

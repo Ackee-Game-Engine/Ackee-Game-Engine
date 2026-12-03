@@ -19,6 +19,7 @@ pub mod build;
 pub mod camera;
 pub mod character_creator;
 pub mod curves;
+pub mod device_preview;
 mod editor;
 pub mod effect_editor;
 pub mod extension_actions;

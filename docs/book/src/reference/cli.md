@@ -103,11 +103,13 @@ scene).
 ```text
 ackee edit [project-dir] [--scene level.ron] [--mute] [--frames N]
            [--mcp [--allow list]] [--live-link]
-           [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--graph file.graph.ron]]
+           [--screenshot out.png [--size WxH] [--select Name] [--play frames] [--device N]
+                                 [--graph file.graph.ron]]
 ```
 
 Builds, then opens the project in the editor. With `--screenshot`, it renders the editor
-headless and exits (`--graph` opens a graph file in a graph tab first); `--frames` quits after
+headless and exits (`--graph` opens a graph file in a graph tab first; `--device` shows the
+Game view inside the Nth device of Show → Device, 0 for the iPhone 14); `--frames` quits after
 N frames.
 
 A project that is already open in an editor is not opened a second time: `ackee edit` asks

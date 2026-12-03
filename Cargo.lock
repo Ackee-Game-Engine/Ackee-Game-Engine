@@ -379,6 +379,7 @@ dependencies = [
  "ackee_geometry",
  "ackee_gpu_jobs",
  "ackee_import",
+ "ackee_platform",
  "ackee_project",
  "ackee_scene",
  "bytemuck",

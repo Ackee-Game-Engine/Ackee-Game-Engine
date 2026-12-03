@@ -145,6 +145,7 @@ pub fn screenshot(
     style(&context);
     let step = Duration::from_secs_f64(1.0 / 60.0);
     for frame in 0..frames.max(1) {
+        app.sync_device_preview();
         app.update(step);
         let texture = app.sync_viewport_texture(&mut painter);
         let input = egui::RawInput {

@@ -120,5 +120,5 @@ after_open = "stay"   # or "minimize" or "close": what the launcher does once a 
 ## What it does not do yet
 
 Engines are source checkouts you build. The launcher does not download a prebuilt engine,
-update itself or an engine, or install anything; those wait for the engine's distribution
-terms. It has no account to sign in to, no store and no news feed.
+update itself or an engine, or install anything: a [release archive](getting-started.md#download-a-build)
+is downloaded and unpacked by hand. It has no account to sign in to, no store and no news feed.

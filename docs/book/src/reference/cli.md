@@ -62,9 +62,10 @@ its graph modules are compiled to report their errors instead.
 ## `ackee run`
 
 ```text
-ackee run [project-dir] [--frames N] [--screenshot out.png] [--no-hot-reload] [--mute]
+ackee run [project-dir] [--frames N] [--screenshot out.png] [--simulate] [--no-hot-reload] [--mute]
           [--release] [--headless-size WxH] [--frame-times WARMUP]
           [--replay input.ron] [--record input.ron] [--report report.json] [--profile trace.json]
+          [--anim-trace run.animtrace] [--record-take take.sequence.ron [--take-targets A,B/C]]
           [--listen addr:port [--token-key FILE] [--audience HEX] [--insecure]
            | --connect host:port [--token TOKEN]]
 ackee run [project-dir] --server [--listen addr:port] [--frames N] [--report report.json]
@@ -78,12 +79,15 @@ scene).
 |---|---|
 | `--frames N` | Quit after N frames |
 | `--screenshot out.png` | Render headless (no window) and save the last frame |
+| `--simulate` | Run without a window or a GPU, which is what an automated run wants |
 | `--headless-size WxH` | The size a `--screenshot` run renders at (default 1280x720) |
 | `--frame-times WARMUP` | Time every headless frame past the first WARMUP and print mean, median, 99th percentile and worst. Each frame waits for the GPU to finish, so the times cover its work too |
 | `--release` | Build the gameplay module in release, like a shipped game, and don't hot reload |
 | `--replay` / `--record` | Play back or record keyboard and mouse input ([Input](../input.md)) |
 | `--report report.json` | Write globals, entity positions and sounds played when the game exits |
 | `--profile trace.json` | Record a Chrome trace ([Profiling](../profiling.md)) |
+| `--anim-trace run.animtrace` | Record what the animation debugger reads |
+| `--record-take take.sequence.ron` | Record the gameplay into a sequence; `--take-targets` names the entities to record by path (default: every named top-level entity) |
 | `--mute` | No audio output |
 | `--no-hot-reload` | Don't watch the module and assets |
 | `--listen addr:port` | Host the game: a listen server with a local player ([Networking](../networking.md#running-a-networked-game)) |
@@ -135,12 +139,15 @@ not), the animations and whether they key morph weights, the textures, what the 
 as a cooked model as it is and quantized, and who owns it.
 
 A model that will not import is an error and the command exits non-zero with the importer's
-own message — a skeleton of 300 joints says how many it has. Everything else is a warning and
-the command still succeeds:
+own message — a skeleton over the joint limit says how many it has. Everything else is a
+warning and the command still succeeds:
 
 | Warning | |
 |---|---|
-| Over 192 joints | The Downlevel tier keeps its palette in a uniform block and cannot skin the model |
+| Over 1,024 joints | Over the joint budget: the palette costs memory a frame for each one drawn, which a crowd multiplies |
+| Weighted to joints past 192 | The Downlevel tier's palette holds 192, so it draws the primitive in skin sections, a draw each |
+| Vertices bound to more than eight joints | The Full tier skins all twelve, the Downlevel tier the eight strongest |
+| Some ARKit shapes but not all 52 | A face performance will not drive all of the face; a face map can name them instead |
 | A texture over 4096 on a side | More memory than most machines have to spare on one character |
 | No `asset.copyright` | Nothing in the file says who made it |
 | No `LICENSES.md` above the model mentions it | Every asset the engine ships has to be listed with its licence |
@@ -231,7 +238,7 @@ stopping on the last cue. A file that is not a WAV falls back to the last cue's 
 ## `ackee bake`
 
 ```text
-ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu]
+ackee bake [project-dir] [--scene level.ron] [--cpu | --gpu] [--reflections [--verify]]
 ```
 
 Bakes the light probe volumes of the startup scene (or `--scene`, relative to the project
@@ -250,10 +257,14 @@ a second over it) and, on the GPU, the time spent opening it:
 baked 891 probes on the GPU: NVIDIA GeForce RTX 4070 (Vulkan) in 1785 ms: 61 ms tracing (14561 probes/s), 573 ms opening the GPU and building its shaders
 ```
 
+`--reflections` captures the scene's reflection probes that name a `captured` file instead: the
+scene drawn from each probe's centre into a cube on the GPU, prefiltered on the CPU (the
+default) or with `--gpu` on the GPU; `--verify` does both and holds them to each other.
+
 ## `ackee nav`
 
 ```text
-ackee nav bake [project-dir] [--scene level.ron]
+ackee nav bake [project-dir] [--scene level.ron] [--gpu | --cpu] [--verify]
 ackee nav info [project-dir] [--scene level.ron]
 ```
 
@@ -261,19 +272,38 @@ ackee nav info [project-dir] [--scene level.ron]
 `environment.navigation` names and writes `<scene>.nav` beside it: the file the player loads while
 the scene still matches it, byte for byte what `ackee cook` would write. `info` says what a baked
 file holds — each agent type's polygons, tiles and links, or a flyer's grid — and whether it is
-still current for the scene as it is now ([Navigation](../navigation.md)).
+still current for the scene as it is now ([Navigation](../navigation.md)). `--gpu` rasterizes
+and filters the tiles on the GPU, the same bytes as the CPU (the default); `--verify` bakes on
+both and fails on any byte of difference.
 
 ## `ackee render`
 
 ```text
-ackee render [project-dir] --out <dir> [--replay r.ron]
-             [--frames N] [--size WxH] [--samples N] [--release]
+ackee render [project-dir] --out <dir> [--replay r.ron | --sequence s.sequence.ron]
+             [--frames N] [--size WxH] [--samples N] [--fps N] [--shot NAME] [--release]
+             [--exr half|float] [--passes depth,normals,motion,id] [--burn-in]
 ```
 
 Renders the project's startup scene offline, with no window and no frame budget, as a PNG
 sequence (`frame_00000.png` onward) in `--out`. Defaults: 1920x1080, 60 frames, 1 sample.
+With `--sequence` it renders a sequence (its length at 60 frames a second unless told; `--shot`
+renders one of its shots, `--fps` sets the rate); `--exr` writes an OpenEXR a frame beside each
+PNG with the `--passes` asked for, and `--burn-in` draws the title, shot, lens, frame and
+timecode into the PNGs.
 
 Each output frame is accumulated from `--samples` sub-frames, each a real step of the simulation jittered inside its pixel, averaged in linear light — so the anti-aliasing and the motion blur are the same operation. At `--samples 1` it is the player's `--screenshot` byte for byte. It reads no clock: two runs of the same replay write the same files. See [Cinematic capture](../rendering.md#cinematic-capture).
+
+## `ackee terrain`, `ackee pcg`, `ackee perf`, `ackee trace` and `ackee test`
+
+These are documented with the work they belong to:
+
+| Command | What it does | Where |
+|---|---|---|
+| `ackee terrain generate / preview / build / import / export / scatter / rivers / obstacles` | Generates a terrain's tiles from a generator graph and a seed, previews one node, rebuilds the tiles from a layer stack, brings heightmaps in and out, scatters, routes rivers and places obstacles | [Procedural terrain](../terrain-generation.md) |
+| `ackee pcg nodes / check / run` | Lists the point graph nodes, checks a point graph, and runs one over an area with a seed | [Point graphs](../point-graphs.md#from-the-command-line-and-mcp) |
+| `ackee perf` | Runs the performance scenarios of samples or a project and compares two runs (`--compare`) | [Profiling](../profiling.md#performance-runs) |
+| `ackee trace info / compare / export` | Reads, compares and exports a recorded trace | [Profiling](../profiling.md#traces) |
+| `ackee test` | Runs a game's tests, each in a process of its own (`--jobs`) | [Testing a game](../testing.md#running-them) |
 
 ## `ackee cook`
 
@@ -324,6 +354,8 @@ the target where it has one (default output `<project>/translations/<locale>.po`
 ```text
 ackee package [project-dir] [--out dir] [--static | --server] [--chunk] [--patch old-dir]
               [--steam [--steam-preview]] [--build-id ID] [--upload-symbols]
+ackee package [project-dir] --server --target linux [--server-exe path]
+              [--server-module lib.so] [--out dir] [--build-id ID]
 ```
 
 Cooks the assets, builds the module in release mode, and assembles the player, module, pack
@@ -333,7 +365,9 @@ instead of shipped as a library (no hot reload; not for graph projects, which ha
 With `--server` the folder also gets the dedicated server, `<name>_server`, and its
 `server.toml`; it can't be combined with `--static`, because the server loads the module as a
 library. Projects with `[physics] deterministic = true` need a player built with the
-`deterministic` feature. See [Cooking and packaging](../packaging.md).
+`deterministic` feature. See [Cooking and packaging](../packaging.md). `--server --target linux`
+packages the dedicated server alone for Linux (the server, the module, the pack, `server.toml`,
+a Dockerfile, a systemd unit and an Agones fleet) in `<project>/dist/<name>_server_linux/`.
 
 Every package's `game.toml` is stamped with a build id (`<name>-<time>`, or `--build-id`), which
 crash reports carry. `--steam` writes SteamPipe's app and depot build scripts into
@@ -555,6 +589,7 @@ ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--inpu
              [--frame-generation | --no-frame-generation]   (the window only)
              [--frame-rate-limit FPS]                       (the window only)
              [--window-mode MODE] [--monitor N]             (the window only)
+             [--splash KEY=VALUE,...] [--window-icon FILE]  (the window only)
              [--headless-size WxH] [--frame-times WARMUP]   (with --screenshot)
              [--capture dir [--capture-samples N]]
              [--project ackee.toml] [--physics-debug] [--require-deterministic]
@@ -610,6 +645,12 @@ and neither changes a `--screenshot`, `--simulate` or `--capture` run.
 override `[window] mode` and `monitor` for one run (ABI 1.20). Alt+Enter in the windowed player
 goes between a window and the last fullscreen mode, whatever either says.
 
+`--splash background=#rrggbb,track=#rrggbb,fill=#rrggbb,progress_end=N,image=PATH` overrides
+`game.toml`'s `[window.splash]`, shown while the renderer builds its pipelines
+([The startup splash](../rendering.md#the-startup-splash)). `--window-icon icon.ico|icon.png`
+is the window's icon where the executable has none of its own; `ackee run` passes
+`[package] icon`.
+
 `--backend auto|vulkan|dx12` overrides `[window] backend` for one run: the GPU backend the window
 renders with, falling back to the other and then to GL where its device will not come up. A
 player's choice saved from the game's options (`backend` by name) wins over both, and
@@ -636,7 +677,7 @@ Serves the Model Context Protocol, so an assistant can work on the project. See
 [MCP tools](mcp-tools.md) for everything it offers.
 
 ```text
-ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live]
+ackee mcp [--stdio] [project-dir] [--scene level.ron] [--allow read,edit,code,build,run,live,network]
 ackee mcp --attach [project-dir]
 ```
 
@@ -645,7 +686,7 @@ ackee mcp --attach [project-dir]
 
 The protocol goes over stdin and stdout; the server's own logs go to stderr. `--scene` opens
 a scene other than the project's startup one. `--allow` replaces `[mcp] allow` from
-`ackee.toml` for this run; the default is everything but `live`.
+`ackee.toml` for this run; the default is everything but `live` and `network`.
 
 `--attach` does not serve anything itself: it connects to the editor already open on the
 project (`ackee edit --mcp`) and passes bytes between this process's stdin and stdout and

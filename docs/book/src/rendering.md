@@ -2442,15 +2442,12 @@ At `--samples 1` the capture places no jitter and takes the frame's own step, so
 the player's `--screenshot` would have given, byte for byte. Nothing in it reads a clock: two
 runs of the same replay write the same files.
 
-The player can do the same thing while it plays a replay:
+The loop is the player's: `ackee render` starts `ackee_player` with `--capture frames/
+--capture-samples 4` and the replay, and the player takes the same options directly.
 
-```sh
-ackee run my_game --replay walk.ron --capture frames/ --capture-samples 4
-```
-
-PNG sequences only for now. The readback gives the display-referred frame the post chain
-produced, so an EXR of it would be a PNG with more bytes in it; real EXR wants the HDR target
-read back before tonemapping, which is a change to the renderer rather than to this loop.
+`--exr half` (or `float`) also writes an OpenEXR beside each PNG, read back before the post
+chain so it holds the scene's linear light, with depth, normal, motion and object-id passes
+when `--passes` asks for them ([The movie render](sequences.md#the-movie-render)).
 
 ## The deferred pipeline
 

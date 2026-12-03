@@ -113,7 +113,7 @@ THE SOFTWARE.
 ------------------------------------------------------------------------------
 Minimal AgX, by Benjamin Wrensch
   Where: crates/ackee_render: the AgX tonemapper's constants and curve fit
-    (grading.rs and shaders/post.wgsl)
+    (grading.rs and shaders/post.wesl)
   Licence: MIT
 ------------------------------------------------------------------------------
 

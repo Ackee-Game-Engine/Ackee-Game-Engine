@@ -592,5 +592,3 @@ already sits on the grid, so what goes into a pack comes out of it bit for bit.
   own simplifier (see [The character creator](character-creator.md)) and not by `ackee cook`.
 - **Asynchronous character loading.** A character is loaded while the entity spawns, which is what
   keeps replays and screenshots frame-exact. A budgeted background load is not built.
-- **A Character tab in the editor.** The content browser knows the file kinds; the creator is a
-  headless API for now.

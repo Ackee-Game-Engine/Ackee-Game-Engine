@@ -310,9 +310,9 @@ moves to, and drops a change only when a release does the same thing. In either 
   shader model is 6.9 or above, and `RayQuery<RAY_FLAG_NONE>` as before otherwise).
 - **Reason:** DXR 1.2 has a ray query traverse a BLAS's opacity micromaps only when the
   `RayQuery` object is declared with Shader Model 6.9's second template argument; naga 30
-  hard-codes `RayQuery<RAY_FLAG_NONE>`. The patched wgpu-hal (change 4 above) sets the option on
+  hard-codes `RayQuery<RAY_FLAG_NONE>`. The patched wgpu-hal (change 5 above) sets the option on
   a device of raytracing tier 1.2 compiling Shader Model 6.9, so no other device's HLSL changes.
-- **Test:** as wgpu-hal's change 4. Without the flag the D3D12 ray queries ignore the micromaps
+- **Test:** as wgpu-hal's change 5. Without the flag the D3D12 ray queries ignore the micromaps
   altogether: with the option forced off, the layout proof found 81 of its 170 micro-triangles
   answered against their state, every one of them hit as a candidate (checked 2026-10-03 on the
   RTX 4070 with the Agility SDK 1.619.6 and DXC 1.9).

@@ -21,12 +21,14 @@ engine = "0.1.0"           # the version of the engine that last saved the proje
 [game]                     # a scene-based game
 scene = "../blaster_assets/level.ron"   # relative to this file
 input = "../blaster_assets/input.ron"
+save_version = 0           # written into every save slot; save_peek(slot, "@version") reads it
 
 [window]
 title = "Ackee Blaster (Rust)"          # default: the project name
 width = 1280
 height = 720
 vsync = true
+hdr = "off"                # or "auto": present to an HDR surface where the display offers one
 close_on_escape = true     # false for a game with a pause menu of its own, which then offers quitting
 frame_generation = false   # present a generated frame between every two rendered ones (the
                            # windowed player only); see the upscaling chapter
@@ -37,6 +39,8 @@ dynamic_resolution = false # or true, or { budget_ms = 16.6, min = 0.5, max = 1.
                            # GPU time a frame, in the windowed player outside a replay only;
                            # true takes those defaults, and a table turns it on unless it says
                            # enabled = false
+pipelined_rendering = true # draw each frame on a render thread while the next is simulated
+                           # (the windowed player only); false waits for the draw
 backend = "auto"           # or "vulkan" or "dx12" ("d3d12" too): the GPU backend the windowed
                            # player renders with. auto is Vulkan on Windows (ADR 0066) and wgpu's
                            # choice elsewhere; a device that will not come up falls back to the
@@ -106,6 +110,11 @@ dir = "../graph_interop_assets/graphs"  # relative to this file
 
 The editor's Project Settings dialog rewrites `[game]`, `[physics.layers]` and `[window]` and
 keeps everything else, including comments.
+
+Other tables are described where they matter: `[graphics]` in
+[`ackee new`](cli.md#ackee-new), `[render]` in [Rendering](../rendering.md), `[audio]` in
+[Audio](../audio.md), `[cvars]` in [The console](../console.md), and `[texture_groups]` and
+`[cook] small_textures` in [Textures and meshes for small cards](../small-cards.md).
 
 ### `[cook]`
 
@@ -196,9 +205,11 @@ allow = ["read", "edit", "code", "build", "run"]
 ```
 
 `read` looks at the project, `edit` changes scenes and assets, `code` reads and writes the
-source tree, `build` runs the compiler and the packager, `run` runs the game, and `live`
-drives an editor you have open. The default is the list above — everything but `live` — so a
-server never takes hold of a window unless the project says it may. `ackee mcp --allow` (and
+source tree, `build` runs the compiler and the packager, `run` runs the game, `live`
+drives an editor you have open, and `network` reaches the internet (searching and downloading
+from the free asset libraries). The default is the list above — everything but `live` and
+`network` — so a server never takes hold of a window or contacts anything unless the project
+says it may. `ackee mcp --allow` (and
 `ackee edit --mcp --allow`) replaces it for one run. See
 [AI assistants](../assistants.md).
 
@@ -284,11 +295,18 @@ performance overlay (`F10` unless named, `"none"` for no overlay). See
 ([Profiling a running game](../profiling.md#profiling-a-running-game)); a run from `ackee run`
 always may.
 
+`console_key` opens the drop-down console in a development build (`Backquote` unless named,
+`"none"` for none), and `development = true` makes a packaged build a test build, whose console
+opens and which takes development console variables; a run from `ackee run` always is one. See
+[The console](../console.md).
+
 ```toml
 [debug]
 lines = false
-overlay_key = "Backquote"
+overlay_key = "F10"
 profile_stream = false
+console_key = "Backquote"
+development = false
 ```
 
 ### `[editor]`

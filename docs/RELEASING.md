@@ -38,7 +38,7 @@ archive; the `scripts/fetch-*` scripts and the book say how to add each.
 
 One version for the whole workspace, `version` under `[workspace.package]` in `Cargo.toml`,
 following [Semantic Versioning](https://semver.org). The scripting ABI has its own number
-(1.51 today) and its own rule, which no engine version overrides: it is append-only, and a
+(1.53 today) and its own rule, which no engine version overrides: it is append-only, and a
 game compiled against an older minor keeps loading.
 
 - **Before 1.0,** a minor version (0.1 → 0.2) may change behaviour, file formats and the Rust

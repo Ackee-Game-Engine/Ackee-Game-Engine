@@ -49,6 +49,15 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
   Technologies LLC.
 - The repository is `Ackee-Game-Engine/Ackee-Game-Engine` on GitHub. Links to the old
   address redirect.
+- Player settings are written crash-safely: to `<file>.tmp`, flushed and renamed over the old
+  one, with a `.bak` copy kept from the last start, so a crash or power cut mid-write no longer
+  wipes them and an unreadable file gives way to the backup.
+- Settings of the machine (`scalability.*`, `ackee.backend` and a game's own `device.*` names)
+  are kept in `device_settings.ron` beside `player_settings.ron`, so a cloud that syncs the
+  player's settings no longer carries one machine's resolution, upscaler and ray tracing to
+  another. Gameplay reads and writes them as before; an older file is split on the first start.
+- Spawning a prefab parses its files once and keeps them until they change on the disk or a
+  pack is mounted, where every spawn parsed them again; hot reload still sees every edit.
 
 ### Fixed
 
@@ -60,3 +69,7 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - Physics worlds stepped at once from several threads no longer wait for ever when there
   are as many of them as the engine has workers: steps take turns in the pool. One world
   stepped from one thread, which is every game, is unchanged. 2D physics was never affected.
+- GPU-driven culling no longer drops what crosses the top or bottom edge of the frame (its
+  frustum planes were not normalized), nor meshlets facing the camera on a stretched model (the
+  normal cone is now tested in the mesh's own space); virtual geometry had the same faults.
+- The Steamworks shim builds on Linux with g++.

@@ -38,6 +38,8 @@ parity run and the terrain's content hash both depend on.
 | `level.ron` | The scene. |
 | `input.ron` | An empty input map: the day drives itself. |
 | `replays/day.ron` | An empty replay: its job is to say how long a run is. |
+| `sounds/*.sound.ron` | The three ambience beds' sound settings: looped, on the ambience bus, started silent. |
+| `water/sea.water.ron` | The sea round the island, whose waves follow the weather. |
 
 ## Baked, and committed because two runs have to read the same bytes
 

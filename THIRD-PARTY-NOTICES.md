@@ -13,7 +13,7 @@ Two generated files hold the full texts for what ships in binaries. Both are gen
   player, the server and the Rust SDK). `ackee package` writes it into every game as
   `THIRD-PARTY-NOTICES.txt`.
 - [`licenses/engine-notices.txt`](licenses/engine-notices.txt): what the engine's own programs
-  contain (the `ackee` command, the editor, the player and the server).
+  contain (the `ackee` command, the editor, the launcher, the player and the server).
 
 ## In the engine's source
 
@@ -23,7 +23,7 @@ Two generated files hold the full texts for what ships in binaries. Both are gen
 | Hanken Grotesk, a font | `crates/ackee_ui_kit/fonts/` (the editor and the launcher) | SIL Open Font License 1.1 | [OFL-HankenGrotesk.txt](crates/ackee_ui_kit/fonts/OFL-HankenGrotesk.txt) |
 | Azeret Mono, a font | `crates/ackee_ui_kit/fonts/` (the editor and the launcher, and the wordmark in `docs/branding`) | SIL Open Font License 1.1 | [OFL-AzeretMono.txt](crates/ackee_ui_kit/fonts/OFL-AzeretMono.txt) |
 | AMD FidelityFX SDK v1.1.4: FSR 1, the FSR 3.1 upscaler and FSR 3 frame generation, ported to WGSL and Rust | `crates/ackee_upscale` | MIT | [crates/ackee_upscale/LICENSES.md](crates/ackee_upscale/LICENSES.md), with every ported file listed, and the header of each ported shader |
-| Minimal AgX by Benjamin Wrensch: the AgX tonemapper's constants and curve fit | `crates/ackee_render/src/grading.rs`, `crates/ackee_render/src/shaders/post.wgsl` | MIT | [licenses/components/Minimal-AgX.txt](licenses/components/Minimal-AgX.txt), and the comment beside each copy |
+| Minimal AgX by Benjamin Wrensch: the AgX tonemapper's constants and curve fit | `crates/ackee_render/src/grading.rs`, `crates/ackee_render/src/shaders/post.wesl` | MIT | [licenses/components/Minimal-AgX.txt](licenses/components/Minimal-AgX.txt), and the comment beside each copy |
 | NVAPI's declarations for NVIDIA Reflex: the function ids, parameter structures and marker numbers of its low latency calls, transcribed from `nvapi.h`, `nvapi_lite_common.h` and `nvapi_interface.h` (<https://github.com/NVIDIA/nvapi>). No NVIDIA library is linked or shipped; the calls go to the `nvapi64.dll` the display driver installs | `crates/ackee_render/src/low_latency/nvapi.rs` | MIT | [licenses/components/NVAPI.txt](licenses/components/NVAPI.txt), and the comment at the head of the file |
 | The Rust crates in `Cargo.lock` | compiled in | their own; none is GPL or AGPL only | the two generated files above |
 
@@ -35,7 +35,9 @@ licence texts are in `licenses/engine-notices.txt` under `epaint_default_fonts`.
 
 Some of those crates compile in C and C++ from other projects: ufbx (MIT or Unlicense),
 meshoptimizer (MIT), basis_universal (Apache-2.0), zstd (BSD) and ring's BoringSSL and fiat-crypto
-code. Their notices are in the generated files too.
+code. Their notices are in the generated files too. One is a Rust port rather than compiled C:
+zvidlib-vorbis-encoder, which encodes sounds to Ogg Vorbis at cook, is ported from libvorbis
+1.3.7's encoder (BSD-3-Clause, [licenses/components/libvorbis.txt](licenses/components/libvorbis.txt)).
 
 ## Content
 

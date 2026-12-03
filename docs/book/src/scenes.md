@@ -39,7 +39,7 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `bloom_intensity` | `0.35` | Strength of the bloom |
 | `tonemapping` | `true` | ACES tonemapping; `false` keeps exact colors (useful for 2D) |
 | `ambient_occlusion` | none | `Some((radius: 0.5, intensity: 1.0))` darkens creases and contact areas ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
-| `anti_aliasing` | `None` | `Fxaa` or `Taa` smooth jagged edges ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing)) |
+| `anti_aliasing` | `None` | `Fxaa` or `Taa` smooth jagged edges; `Fsr` and `Dlss` upscale instead of TAA ([Rendering](rendering.md#ambient-occlusion-and-anti-aliasing), [Upscaling](upscaling.md)) |
 | `dynamic_gi` | `false` | Indirect light that follows the scene as it changes ([Rendering](rendering.md#turning-it-on)). Ignored on WebGL2-class GPUs |
 | `reflections` | `false` | Smooth surfaces mirror what is on the screen ([Rendering](rendering.md#reflections)). Ignored on WebGL2-class GPUs |
 | `exposure_mode` | none | `Physical` meters from the camera's lens, `Auto((min_ev: -2.0, max_ev: 16.0))` from the frame ([Rendering](rendering.md#exposure)) |
@@ -54,6 +54,13 @@ game's *asset directory*. Keep everything the game loads inside it: that directo
 | `parameters` | none | Named `vec4`s materials multiply by ([Rendering](rendering.md#global-material-parameters)) |
 | `gravity` | `(0.0, -9.81, 0.0)` | Physics gravity |
 | `seed` | `1` | Seed of the gameplay random generator |
+
+The environment also holds `image_sky_weight` and `star_catalogue` ([Skies](skies.md)),
+`upscaler_quality` and `sharpness` ([Upscaling](upscaling.md)), `weather` and
+`volumetric_clouds` ([Weather](weather.md)), `hair`, `cloth` and `wind` ([Hair and cloth](hair-and-cloth.md)),
+`navigation` ([Navigation](navigation.md)), `floating_origin` ([Large worlds](large-worlds.md)),
+`physics_2d` and `ambient_2d` ([2D](two-d.md)), `post_effects`
+([Rendering extras](rendering-extras.md)) and `rules` ([Gameplay frameworks](gameplay-frameworks.md)).
 
 An entity can also carry `reflection_probe: Some((size: (10.0, 6.0, 10.0), blend: 1.0))`: smooth surfaces in that box reflect the room around the probe rather than the sky ([Rendering](rendering.md#reflection-probes)). And `planar_reflection: Some((half_size: (30.0, 30.0)))` makes its local XZ plane a mirror that shows the scene itself: a lake, a polished floor, a mirror on a wall ([Rendering](rendering.md#planar-reflections)).
 
@@ -104,6 +111,27 @@ Every field is optional.
 | `rigid_body`, `collider`, `joint`, `character_controller` | [Physics](physics.md) |
 | `ragdoll` | [Ragdolls](ragdolls.md) |
 | `terrain`, `streaming_source` | [Terrain](terrain.md) |
+| `reflection_probe`, `planar_reflection` | [Reflection probes](rendering.md#reflection-probes), [Planar reflections](rendering.md#planar-reflections) |
+| `room`, `portal` | [Rooms and portals](rendering.md#rooms-and-portals) |
+| `effect`, `trail` | [Particles](particles.md) |
+| `property_animation`, `cine_camera` | [Sequences](sequences.md) |
+| `character`, `socket`, `hair`, `cloth` | [Characters](characters.md), [Hair and cloth](hair-and-cloth.md) |
+| `nav_link`, `nav_area` | [Navigation](navigation.md) |
+| `reverb_zone` | [Audio](audio.md) |
+| `streaming_volume` | [Streaming](streaming.md) |
+| `blackboard`, `behaviour`, `perception`, `perceivable`, `state_machine` | [Behaviour](behaviour.md) |
+| `vehicle` | [Vehicles](vehicles.md) |
+| `water_body`, `buoyancy`, `swimmer` | [Water](water.md) |
+| `wind_zone` | [Weather](weather.md) |
+| `weather_volume`, `storm_cell`, `wind_motor` | [Weather over the world](weather-map.md) |
+| `tags`, `attributes`, `smart_object`, `abilities`, `camera_rig`, `pawn` | [Gameplay frameworks](gameplay-frameworks.md) |
+| `tilemap`, `physics_2d`, `light_2d`, `skeleton_2d` | [2D](two-d.md) |
+| `world_canvas` | [In-game UI](ui.md) |
+| `destructible`, `soft_body` | [Destruction and soft bodies](destruction.md) |
+| `lens_flare`, `vat_crowd`, `impostor` | [Rendering extras](rendering-extras.md) |
+| `blockout`, `spline`, `vertex_paint` | [Level design](level-design.md) |
+| `procedural` | [Point graphs](point-graphs.md) |
+| `world_partition`, `grid_layer`, `data_layer`, `painted_foliage`, `foliage_volume` | [Long views](far-field.md) |
 | `components` | Gameplay components: `(type: "Name", properties: { "field": value })` |
 | `children` | Child entities, whose transforms are relative to this one |
 

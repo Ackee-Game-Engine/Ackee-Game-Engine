@@ -44,6 +44,21 @@ The tools sit on top: `ackee_cli` (`ackee`), `runtime/ackee_player`, `runtime/ac
 `ackee_bake` (the light baker both of them use) and `ackee_mcp` (the
 [MCP server](../assistants.md) behind `ackee mcp` and `ackee edit --mcp`).
 
+Beside the layers sit crates for one area each, which the engine and the tools use: `ackee_anim`
+(the animation runtime, IK, cloth and hair), `ackee_curve` (keyed curves), `ackee_character` (the
+character creator's core), `ackee_2d` and `ackee_physics2d` (2D), `ackee_destruction`,
+`ackee_crowd`, `ackee_water`, `ackee_nav` (navigation), `ackee_terragen` (procedural terrain),
+`ackee_pcg` (point graphs), `ackee_material` (material graphs), `ackee_fx` (effect graphs),
+`ackee_gameplay` (tags, attributes, effects and data tables), `ackee_synth` (procedural audio),
+`ackee_audio_middleware` and `ackee_audio_shim` (FMOD and Wwise), `ackee_voice`,
+`ackee_platform_services` and `ackee_steam` (achievements, cloud saves and Steamworks),
+`ackee_report` (crash reports), `ackee_gpu_jobs` (GPU paths for the tools), `ackee_assetdb` (the
+asset database) and `ackee_import` (importing from other tools, never linked into a game). The ABI
+is `ackee_script_api` (the C declarations) over `ackee_abi_core` (the generated shims), and the
+editor's extension ABI is `ackee_editor_api`. The Ackee Launcher is `ackee_launcher` over
+`ackee_launcher_core`, drawn with `ackee_ui_kit`, which it shares with the editor. The full list,
+with what each crate holds, is the crate table in `docs/ARCHITECTURE.md`.
+
 ## A frame
 
 A frame runs the stages of the app's schedule, then renders:

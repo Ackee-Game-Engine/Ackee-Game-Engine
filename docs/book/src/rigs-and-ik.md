@@ -445,9 +445,6 @@ It picks the ground up on the step the tile arrives.
 
 ## What is not here yet
 
-- **Aim offsets** — a pose picked from a pitch and a yaw — are not built. A two-dimensional blend
-  space driven from an aim direction does the same job today; see
-  [Animation graphs](animation-graphs.md).
 - **Hand targets that follow a moving socket with an orientation.** `ik_target_socket` takes the
   socket's position; the end joint's rotation is left to the animation. Use `ik_target` with a
   rotation you work out yourself where the orientation matters.

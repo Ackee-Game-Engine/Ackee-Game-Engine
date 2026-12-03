@@ -86,9 +86,10 @@ solved exactly, so their stiffness does nothing, but their limits still hold.
 
 ## Rig nodes
 
-The **Animation|Rig** category of an animation graph holds five nodes. Each takes a pose and
-corrects it in the character's model space, so it blends, layers and sits inside states like any
-other pose node.
+The **Animation|Rig** category of an animation graph holds the five nodes below, and the two
+warps of [The Animator's Desk](animators-desk.md) (**Orientation Warp** and **Slope Warp**). Each
+takes a pose and corrects it in the character's model space, so it blends, layers and sits inside
+states like any other pose node.
 
 | Node | What it does |
 |---|---|

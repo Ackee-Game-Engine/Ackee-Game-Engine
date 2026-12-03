@@ -7,8 +7,9 @@ profile, its materials, its maps, its grooms and the `*.character.ron` that name
 
 Two bakes of one recipe are the same bytes, so a baked character is something to commit.
 
-The creator is `crates/ackee_character`, a headless library. There is no editor tab for it yet;
-what follows is the API and the file formats, which is all of it.
+The creator is `crates/ackee_character`, a headless library. The editor's **Character** tab and
+the `creator.*` MCP tools drive it (see [The editor](editor.md#the-character-creator)); what
+follows is the API and the file formats underneath them.
 
 ## The pack
 
@@ -534,9 +535,6 @@ beside it — `ackee import` warns when a model is not in one.
 
 ## What is not there yet
 
-- **A Character tab in the editor.** The content browser knows a `*.creator.ron` and a
-  `*.humanbase.glb` when it sees one; editing a recipe with sliders and a live preview is not
-  built, and the API above is what there is.
 - **Wrinkle maps and region masks are not generated.** The `Skin` template takes them (see
   [3D rendering](rendering.md#skin-eyes-and-teeth)); the bake writes a base colour, an
   occlusion-and-roughness map, a pore normal and an iris, and a material that wants the other two

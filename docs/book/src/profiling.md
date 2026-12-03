@@ -171,10 +171,12 @@ Start the editor from [RenderDoc](https://renderdoc.org) (**Launch Application**
 
 ## Profiling a running game
 
-The player can serve its profiler on localhost while it runs:
+The player can serve its profiler on localhost while it runs. `--profile-port` is the player's
+own option (`ackee run` does not take it), so start `ackee_player` with the module and scene:
 
 ```bash
-target/debug/ackee run samples/demo_rust --profile-port 7878
+target/debug/ackee_player --module target/debug/demo_rust.dll \
+    --scene samples/demo_assets/level.ron --profile-port 7878
 ```
 
 In the editor's Profiler, type the port and press **Attach**: the graph and tables show the

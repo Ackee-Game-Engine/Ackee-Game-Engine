@@ -30,7 +30,7 @@ packed into sheets by `tools/blender_art/blaster/sheets.py`. Made for the Ackee 
 
 ## Written by hand
 
-`level.ron`, `input.ron`, `prefabs/*.ron`, `replays/play.ron`.
+`level.ron`, `input.ron`, `prefabs/*.ron`, `replays/play.ron`, `ui/hud.ui.ron`.
 
 ## Size
 

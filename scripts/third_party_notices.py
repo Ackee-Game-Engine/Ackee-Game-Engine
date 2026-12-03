@@ -92,7 +92,7 @@ COMPONENTS = [
     {
         "name": "Minimal AgX, by Benjamin Wrensch",
         "where": "crates/ackee_render: the AgX tonemapper's constants and curve fit "
-        "(grading.rs and shaders/post.wgsl)",
+        "(grading.rs and shaders/post.wesl)",
         "in": {"game", "engine"},
         "licence": "MIT",
         "text": "licenses/components/Minimal-AgX.txt",

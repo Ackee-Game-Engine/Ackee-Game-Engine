@@ -10,3 +10,4 @@ the engine's own licence.
 | `sounds/*.wav` | Twenty effects, synthesized by `scripts/make_breachline_sounds.py` from sine sweeps, filtered noise and envelopes. Seeded, so a rerun writes the same bytes. No recorded audio. |
 | `input.ron` | An empty input map. Breachline reads keys and mouse buttons itself, because its bindings are the player's to change. |
 | `replays/*.ron` | Scripted input, written by hand, for checking the game headless. |
+| `tags.ron`, `effects/*.effect.ron` | The game's gameplay tags and the effects of a hit and a medkit, written by hand. |

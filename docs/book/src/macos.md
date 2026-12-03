@@ -120,3 +120,17 @@ platform; `ackee doctor ios` reports either one missing:
 ```text
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ```
+
+## Pipelines warmed before play
+
+On the mobile tier the renderer builds a few pipelines the first frame that needs them (a
+face that talks, a character's morphing shadow), and on a phone compiling one mid-frame is a
+visible hitch. Record what a level builds with a test run:
+
+```text
+ackee_player --scene levels/villa.scene.ron --replay replays/walkthrough.ron --record-pipelines
+```
+
+That adds them to `levels/villa.scene.pipelines.ron`, beside the scene. Check the file in:
+the cook packs it with the level, and every run that loads the level builds the list first, so
+its first frames build none. Recording again (another replay, another tier) adds to the list.

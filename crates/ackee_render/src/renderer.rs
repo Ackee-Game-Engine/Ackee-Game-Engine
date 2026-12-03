@@ -7264,6 +7264,71 @@ impl Renderer {
         }
     }
 
+    /// The level has loaded: from here, a pipeline a frame has to build is counted in
+    /// [`Renderer::pipelines_built_since_load`] (Phase 100A13).
+    pub fn mark_loaded(&mut self) {
+        self.frame.sync_mut().scene.built_in_frames = 0;
+    }
+
+    /// Pipelines frames built since [`Renderer::mark_loaded`]: each one compiled mid-play,
+    /// a hitch on a phone. A level warmed with what a test run recorded builds none.
+    pub fn pipelines_built_since_load(&self) -> u32 {
+        self.frame.sync().scene.built_in_frames
+    }
+
+    /// The pipelines this renderer built on demand, for a level's warm list: what
+    /// [`Renderer::warm_pipelines`] builds at load on the next run. Sorted, so a recording of
+    /// the same level is the same file.
+    pub fn pipeline_warm_list(&self) -> crate::PipelineWarmList {
+        let scene = &self.frame.sync().scene;
+        let mut list = crate::PipelineWarmList::default();
+        for key in scene.forward.keys().filter(|key| key.morphing) {
+            list.forward.push(crate::WarmForward {
+                template: key.template,
+                skinned: key.skinned,
+                double_sided: key.double_sided,
+                mirrored: key.mirrored,
+            });
+        }
+        list.overdraw = scene.overdraw_morphing.keys().copied().collect();
+        list.shadows = scene.shadows_morphing.keys().copied().collect();
+        list.sort();
+        list
+    }
+
+    /// Builds the pipelines a warm list names that are not built yet, before play, so the
+    /// first frames that draw with them do not stop to compile them. Returns how many it
+    /// built. Through the pipeline cache where the backend has one.
+    pub fn warm_pipelines(&mut self, list: &crate::PipelineWarmList) -> usize {
+        let frame = self.frame.sync_mut();
+        let device = frame.device.clone();
+        let scene = &mut frame.scene;
+        let mut built = 0;
+        for warm in &list.forward {
+            built += usize::from(scene.ensure_forward(
+                &device,
+                PipelineKey {
+                    template: warm.template,
+                    skinned: warm.skinned,
+                    double_sided: warm.double_sided,
+                    morphing: true,
+                    graph: 0,
+                    mirrored: warm.mirrored,
+                },
+            ));
+        }
+        for &skinned in &list.overdraw {
+            built += usize::from(scene.ensure_overdraw(&device, skinned));
+        }
+        for &(mode, skinned) in &list.shadows {
+            // Only the shadow modes there are.
+            if mode <= 2 {
+                built += usize::from(scene.ensure_shadow(&device, mode, skinned));
+            }
+        }
+        built
+    }
+
     /// Adds line segments to draw over the next frame, hidden behind scene geometry unless
     /// `on_top`. The queue is cleared once that frame is rendered.
     pub fn draw_debug_lines(&mut self, lines: impl IntoIterator<Item = crate::DebugLine>) {
@@ -17907,17 +17972,22 @@ impl RenderFrame {
         }
         // The pipelines and per-mesh groups a morphing draw needs, built the first frame that
         // asks for them. A Full-tier frame poses its faces in a compute pass and never does.
+        let mut built = 0;
         for draw in forward.iter().filter(|d| d.key.morphing) {
-            self.scene.ensure_forward(&self.device, draw.key);
+            built += u32::from(self.scene.ensure_forward(&self.device, draw.key));
             // The overdraw view draws the same vertices through a pipeline of its own. Built
             // whether or not the frame is in that view, so that turning the view on mid-frame
             // can never find a pipeline missing.
-            self.scene.ensure_overdraw(&self.device, draw.key.skinned);
+            built += u32::from(self.scene.ensure_overdraw(&self.device, draw.key.skinned));
         }
         for draw in shadow_casters.iter().flatten().filter(|d| d.key.morphing) {
-            self.scene
-                .ensure_shadow(&self.device, draw.shadow_mode(), draw.key.skinned);
+            built += u32::from(self.scene.ensure_shadow(
+                &self.device,
+                draw.shadow_mode(),
+                draw.key.skinned,
+            ));
         }
+        self.scene.built_in_frames += built;
         for draw in forward
             .iter()
             .chain(shadow_casters.iter().flatten())
@@ -24567,6 +24637,10 @@ struct ScenePipelines {
     /// skinned)` and `skinned`. The forward ones go into `forward` beside the rest.
     shadows_morphing: std::collections::HashMap<(u8, bool), wgpu::RenderPipeline>,
     overdraw_morphing: std::collections::HashMap<bool, wgpu::RenderPipeline>,
+    /// Pipelines frames had to build since the level loaded ([`Renderer::mark_loaded`]): each
+    /// one a hitch on a phone, which [`Renderer::warm_pipelines`] moves to the load (Phase
+    /// 100A13).
+    built_in_frames: u32,
     /// What a morphing pipeline is built from, kept because the first frame that needs one is
     /// not the frame the renderer started on.
     morph_parts: MorphPipelineParts,
@@ -24653,10 +24727,11 @@ impl ScenePipelines {
         }
     }
 
-    /// Builds the forward pipeline for a morphing key, if it is not there already.
-    fn ensure_forward(&mut self, device: &wgpu::Device, key: PipelineKey) {
+    /// Builds the forward pipeline for a morphing key, if it is not there already; whether it
+    /// built one.
+    fn ensure_forward(&mut self, device: &wgpu::Device, key: PipelineKey) -> bool {
         if !key.morphing || self.forward.contains_key(&key) {
-            return;
+            return false;
         }
         let parts = &self.morph_parts;
         let transparent = key.template == MaterialTemplate::Transparent;
@@ -24707,13 +24782,14 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.forward.insert(key, pipeline);
+        true
     }
 
     /// The overdraw debug view's morphing pipeline: the same vertex stage, drawn additively
     /// with no depth test.
-    fn ensure_overdraw(&mut self, device: &wgpu::Device, skinned: bool) {
+    fn ensure_overdraw(&mut self, device: &wgpu::Device, skinned: bool) -> bool {
         if self.overdraw_morphing.contains_key(&skinned) {
-            return;
+            return false;
         }
         let parts = &self.morph_parts;
         let layout = parts.layout(device, skinned);
@@ -24761,12 +24837,13 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.overdraw_morphing.insert(skinned, pipeline);
+        true
     }
 
     /// A cascade's morphing casters, in a shadow mode ([`Draw::shadow_mode`]).
-    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) {
+    fn ensure_shadow(&mut self, device: &wgpu::Device, mode: u8, skinned: bool) -> bool {
         if self.shadows_morphing.contains_key(&(mode, skinned)) {
-            return;
+            return false;
         }
         // A dithered caster takes the masked vertex stage, which hands on the coverage.
         let masked = mode != 0;
@@ -24827,6 +24904,7 @@ impl ScenePipelines {
             cache: parts.cache.as_ref(),
         });
         self.shadows_morphing.insert((mode, skinned), pipeline);
+        true
     }
 }
 
@@ -25532,6 +25610,7 @@ fn create_scene_pipelines(
         tints,
         shadows_morphing: std::collections::HashMap::new(),
         overdraw_morphing: std::collections::HashMap::new(),
+        built_in_frames: 0,
         morph_parts: MorphPipelineParts {
             forward: shader,
             shadow: shadow_shader,

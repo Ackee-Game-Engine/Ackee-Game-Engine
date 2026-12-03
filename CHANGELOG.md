@@ -43,6 +43,9 @@ Everything up to the first release: the engine as the roadmap's Phases 0–93 re
 - Runtime permissions (Phase 100A19): the microphone, camera and notifications asked for
   through one API, never prompting twice, refused before the platform sees a request that
   `[permissions]` in `ackee.toml` gives no reason for.
+- Pipelines warmed before play (Phase 100A13): `ackee_player --record-pipelines` writes the
+  pipelines a level built in play to `<scene>.pipelines.ron`, which every run that loads the
+  level builds first; `Renderer::pipelines_built_since_load` counts what a frame still built.
 - Heat and battery (Phase 100A12): a controller that lowers the render scale, then the mobile
   preset, then the frame rate as a device warms, and steps back with hysteresis; battery
   saver and a 30 fps mode.

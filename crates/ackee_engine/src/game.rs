@@ -121,6 +121,7 @@ impl Plugin for GamePlugin {
                 ),
                 Err(error) => ackee_core::log::error!(%error, "failed to load the startup scene"),
             }
+            warm_level_pipelines(world, &scene_path);
         });
         add_game_systems(app.schedule_mut(), self.hot_reload);
         if self.hot_reload {
@@ -2316,6 +2317,7 @@ pub fn process_requests(world: &mut World) {
         let path = assets.root.join(path);
         if path.is_file() {
             note_scene(&path, &assets.root);
+            warm_level_pipelines(world, &path);
             assets.scene = path;
             if let Some(kept) = world.resource_mut::<GameAssets>() {
                 kept.scene = assets.scene.clone();
@@ -2418,6 +2420,44 @@ fn scene_label(scene: &Path, asset_root: &Path) -> String {
 /// Tells a crash report which scene is being played.
 fn note_scene(scene: &Path, asset_root: &Path) {
     ackee_report::set_scene(Some(&scene_label(scene, asset_root)));
+}
+
+/// Builds the pipelines the level's last test run recorded (`<scene>.pipelines.ron`, Phase
+/// 100A13) before it plays, so its first frames compile none, and starts counting the ones a
+/// frame still has to build from here.
+pub fn warm_level_pipelines(world: &mut World, scene: &Path) {
+    let Some(renderer) = world.resource_mut::<ackee_render::Renderer>() else {
+        return;
+    };
+    let list = ackee_render::PipelineWarmList::path_for_scene(scene);
+    if ackee_vfs::is_file(&list) {
+        match ackee_render::PipelineWarmList::load(&list) {
+            Ok(list) => {
+                let built = renderer.warm_pipelines(&list);
+                ackee_core::log::info!(built, "warmed the level's pipelines");
+            }
+            Err(error) => ackee_core::log::warn!(%error, "the level's pipeline list is unreadable"),
+        }
+    }
+    renderer.mark_loaded();
+}
+
+/// Adds what this run's renderer built on demand to the level's pipeline list
+/// (`<scene>.pipelines.ron`), which the next run warms at load (`--record-pipelines`).
+/// Returns the file and how many pipelines frames built after the level loaded.
+pub fn record_level_pipelines(world: &World, scene: &Path) -> Result<(PathBuf, u32), String> {
+    let renderer = world
+        .resource::<ackee_render::Renderer>()
+        .ok_or("no renderer to record pipelines from")?;
+    let path = ackee_render::PipelineWarmList::path_for_scene(scene);
+    let mut list = if path.is_file() {
+        ackee_render::PipelineWarmList::load(&path)?
+    } else {
+        ackee_render::PipelineWarmList::default()
+    };
+    list.merge(&renderer.pipeline_warm_list());
+    list.save(&path)?;
+    Ok((path, renderer.pipelines_built_since_load()))
 }
 
 /// Loads a scene file (resolving prefabs relative to it) and spawns it.

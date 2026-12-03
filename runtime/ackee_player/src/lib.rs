@@ -76,7 +76,7 @@ pub struct StaticModule {
 }
 
 const USAGE: &str = "usage: ackee_player --module <path>... [--graph name=dir]... [--scene level.ron [--input input.ron]] [--pack game.ackpak] \
-                     [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] \
+                     [--component <Type|module.Type>]... [--replay r.ron] [--record r.ron] [--report r.json] [--record-pipelines] \
                      [--save-dir dir] [--frames N] [--screenshot out.png | --simulate] [--no-hot-reload] [--mute] \
                      [--title T] [--window-size WxH] [--no-vsync] [--frame-rate-limit FPS] [--hdr] [--frame-generation | --no-frame-generation] [--dynamic-resolution BUDGET_MS[,MIN,MAX] | --no-dynamic-resolution] [--pipelined-rendering | --no-pipelined-rendering] [--low-latency off|on|boost] [--keep-open-on-escape] [--backend auto|vulkan|dx12] [--window-mode MODE] [--monitor N] [--splash KEY=VALUE,...] [--window-icon FILE] [--profile trace.json] [--profile-port PORT [--profile-wait]] [--trace run.ackt] [--anim-trace run.animtrace] [--cvar name=value]... [--cvar-profile NAME] [--console-replay lines.txt] [--console-record lines.txt] [--project ackee.toml] [--physics-debug] [--threads N] [--crash-test panic|native|stack-overflow] [--crash-dsn DSN] [--telemetry-endpoint URL] [--game-asks-consent] [--locale TAG | -language STEAM_NAME]
                      [--headless-size WxH] [--frame-times WARMUP] [--perf-report report.json]   (with --screenshot)
@@ -146,6 +146,9 @@ struct Args {
     sequence: Option<String>,
     record: Option<PathBuf>,
     report: Option<PathBuf>,
+    /// `--record-pipelines`: add the pipelines frames built on demand to the level's list
+    /// (`<scene>.pipelines.ron`), which later runs build at load (Phase 100A13).
+    record_pipelines: bool,
     save_dir: Option<PathBuf>,
     /// `game.toml`'s `[platform] steam_app_id` (Phase 44b).
     steam_app_id: Option<u32>,
@@ -343,6 +346,7 @@ fn parse_args() -> Result<Args, String> {
             "--sequence" => args.sequence = Some(value("--sequence")?),
             "--record" => args.record = Some(value("--record")?.into()),
             "--report" => args.report = Some(value("--report")?.into()),
+            "--record-pipelines" => args.record_pipelines = true,
             "--save-dir" => args.save_dir = Some(value("--save-dir")?.into()),
             "--simulate" => args.simulate = true,
             "--crash-test" => args.crash_test = Some(value("--crash-test")?),
@@ -1843,6 +1847,18 @@ fn run(static_modules: &[StaticModule]) -> Result<(), String> {
                             Ok(()) => println!("recorded input to {}", path.display()),
                             Err(e) => eprintln!("error: {e}"),
                         }
+                    }
+                });
+            }
+            if args.record_pipelines {
+                let scene = scene.clone();
+                app.add_shutdown_system(move |world| {
+                    match ackee_engine::game::record_level_pipelines(world, &scene) {
+                        Ok((path, built)) => println!(
+                            "recorded the level's pipelines to {} ({built} built during play)",
+                            path.display()
+                        ),
+                        Err(e) => eprintln!("error: {e}"),
                     }
                 });
             }
